@@ -25,6 +25,7 @@ pub(crate) struct Invocation {
     pub continue_session: bool,
     pub resume_session: bool,
     pub model: Option<ModelPattern>,
+    pub chatgpt: Option<PlanSelection>,
     pub model_scope: Option<Vec<String>>,
     pub reasoning: Option<Reasoning>,
     pub image: Vec<PathBuf>,
@@ -49,6 +50,25 @@ pub(crate) struct Invocation {
 pub(crate) struct ModelPattern {
     pub provider: Option<String>,
     pub text: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlanSelection {
+    pub profile: ion_app::auth::chatgpt::ProfileId,
+    pub slug: String,
+}
+
+fn plan_selection(value: &str) -> Result<PlanSelection, String> {
+    let (profile, slug) = value
+        .split_once('/')
+        .filter(|(_, slug)| !slug.is_empty())
+        .ok_or_else(|| "expected PROFILE/MODEL from ion chatgpt models".to_owned())?;
+    Ok(PlanSelection {
+        profile: profile
+            .parse()
+            .map_err(|_| "invalid ChatGPT profile ID".to_owned())?,
+        slug: slug.to_owned(),
+    })
 }
 
 #[derive(Subcommand)]
@@ -103,6 +123,11 @@ pub(crate) enum Action {
     },
     /// Show credential sources without displaying secrets.
     Auth,
+    /// Manage local Sign in with ChatGPT and plan access.
+    Chatgpt {
+        #[command(subcommand)]
+        action: ChatGptAction,
+    },
     /// Inspect explicit executable user commands.
     Commands {
         #[command(subcommand)]
@@ -172,6 +197,28 @@ impl From<ExposureArg> for McpExposure {
             ExposureArg::Hidden => Self::Hidden,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ChatGptAction {
+    /// List saved account registrations and their local status.
+    Accounts,
+    /// Sign in using the system browser; omit PROFILE to add an account.
+    Login {
+        profile: Option<ion_app::auth::chatgpt::ProfileId>,
+    },
+    /// Explicitly request plan consent for a signed-in account.
+    EnablePlan {
+        profile: ion_app::auth::chatgpt::ProfileId,
+    },
+    /// List models available to this ChatGPT account.
+    Models {
+        profile: ion_app::auth::chatgpt::ProfileId,
+    },
+    /// Sign out and attempt revocation for this account only.
+    Logout {
+        profile: ion_app::auth::chatgpt::ProfileId,
+    },
 }
 
 #[derive(Subcommand)]
@@ -285,6 +332,8 @@ fn options() -> Vec<Arg> {
             .help("Constrain --model to this provider; model text may include a namespace"),
         Arg::new("model").long("model").value_name("MODEL")
             .help("Known model identity or ID/name substring; PROVIDER/MODEL scopes the match; does not change the saved default"),
+        Arg::new("chatgpt").long("chatgpt").value_name("PROFILE/MODEL").value_parser(plan_selection)
+            .help("Use this exact account and model with ChatGPT plan billing"),
         Arg::new("models").long("models").value_name("PATTERNS")
             .help("Ordered comma-separated model patterns for fresh selection and cycling; overrides saved scope; empty clears it for this invocation"),
         Arg::new("reasoning").long("reasoning").value_parser(clap::value_parser!(Reasoning))
@@ -328,7 +377,7 @@ fn applicable(command: &str, option: &str) -> bool {
         }
         "session" | "continue_session" => coding || saved,
         "resume_session" => matches!(command, "chat" | "run") || saved,
-        "provider" | "model" | "reasoning" => coding || command == "compact",
+        "provider" | "model" | "reasoning" | "chatgpt" => coding || command == "compact",
         "models"
         | "completion_delivery"
         | "code_mode"
@@ -510,6 +559,11 @@ fn normalize(mut matches: ArgMatches, interactive: bool) -> Result<Invocation> {
             Ok::<_, anyhow::Error>(patterns)
         })
         .transpose()?;
+    let chatgpt = one::<PlanSelection>(&mut levels, "chatgpt")?;
+    ensure!(
+        chatgpt.is_none() || (model.is_none() && model_scope.is_none()),
+        "--chatgpt conflicts with --provider, --model and --models"
+    );
     Ok(Invocation {
         action,
         cwd: one(&mut levels, "cwd")?,
@@ -517,6 +571,7 @@ fn normalize(mut matches: ArgMatches, interactive: bool) -> Result<Invocation> {
         continue_session,
         resume_session,
         model,
+        chatgpt,
         model_scope,
         reasoning: one(&mut levels, "reasoning")?,
         image: many(&mut levels, "image"),

@@ -18,8 +18,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use start::{DEFAULT_STARTUP_TIMEOUT_MS, MAX_STARTUP_TIMEOUT_MS};
 
-use super::{Application, ApplicationRuntime, CodingApplication, CodingRole};
-use crate::{BackgroundOwner, BackgroundRunSnapshot, Resources, Selection};
+use super::{Application, ApplicationRuntime, CodingApplication, CodingModel, CodingRole};
+use crate::{BackgroundOwner, BackgroundRunSnapshot, Resources};
 
 const DEFAULT_JOIN_MS: u64 = 60_000;
 const DEFAULT_WAIT_MS: u64 = 300_000;
@@ -39,7 +39,7 @@ pub(super) struct Subagent {
 /// A child captures no application owner and enables no recursive built-in.
 struct ChildApplication {
     coding: CodingApplication,
-    selected: Selection,
+    selected: CodingModel,
 }
 impl Application for ChildApplication {
     fn session_retirements(&self) -> Option<crate::SessionRetirements> {
@@ -69,7 +69,7 @@ impl Subagent {
     pub(super) fn new(
         parent: &CodingApplication,
         cwd: &Path,
-        selected: &Selection,
+        selected: &CodingModel,
         owner: &crate::ApplicationOwner,
         environment: Arc<crate::CommandEnvironment>,
         search_settings: Arc<crate::SearchSettings>,
@@ -79,6 +79,7 @@ impl Subagent {
             application: Arc::new(ChildApplication {
                 coding: CodingApplication {
                     host: parent.host.clone(),
+                    chatgpt: parent.chatgpt.clone(),
                     external_tools: parent.external_tools.clone(),
                     mcp_tools: parent.mcp_tools.clone(),
                     code_mode: parent.code_mode,

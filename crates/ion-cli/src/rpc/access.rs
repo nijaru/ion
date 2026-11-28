@@ -130,6 +130,15 @@ impl Control {
                 });
             }
             "list_models" => {
+                let current = self.host.agent().model();
+                if ion_app::ChatGptPlan::is_saved_identity(current) {
+                    let value = json!([{"provider":current.provider,"model":current.model,
+                        "label":"ChatGPT plan (pinned for this launch)","image_input":false}]);
+                    self.queue_access(id, "list_models", credit, async move {
+                        Ok(AccessData::Json(value))
+                    });
+                    return Ok(true);
+                }
                 let services = self.services.clone();
                 let io = self.host.session().io()?;
                 self.queue_access(id, "list_models", credit, async move {

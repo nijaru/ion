@@ -48,7 +48,7 @@ Construct a `ChatGptPlan` with the selected store and profile ID. Call `models()
 
 The binding keeps the bearer inside the official OpenAI transport and resolves it again at dispatch. It streams stateless Responses and does not send a provider-side output token cap. The store serializes refresh across processes and saves the replacement before returning it to the transport. If the outcome is unknown, sign in again with the same profile. Stop in-flight requests before `disconnect()`. Signing out also invalidates pending sign-ins for that profile. If it returns `RemoteUnconfirmed`, local tokens are gone but the user may still need to disconnect the app in [ChatGPT Settings](https://chatgpt.com/settings/usage). The native store uses Unix file permissions, not encryption; don't sync or restore it, or replace the directory while a handle is open.
 
-This SDK has been tested against loopback fixtures only. It does not launch a browser. The CLI still uses API keys for OpenAI Responses.
+The SDK does not launch a browser. The CLI uses the same store and binding through `ion chatgpt` and `--chatgpt PROFILE/MODEL`, separate from the API-key route. The integration has been verified offline only.
 
 ## Cancellation and resource lifetime
 

@@ -176,7 +176,25 @@ async fn owned_close_releases_writer_without_stopping_a_sibling_or_losing_histor
         .unwrap()
         .unwrap();
     assert!(report.cleanup_errors.is_empty());
-    let reopened = Session::open(path).unwrap();
+    let at_model = |expected_model| SessionTarget::OpenAtModel {
+        path: path.clone(),
+        expected_id: id,
+        expected_model,
+    };
+    let stale = at_model(None)
+        .prepare(None, CancellationToken::new())
+        .join()
+        .await
+        .err()
+        .expect("the completed Turn changed the model preference");
+    assert!(stale.to_string().contains("saved Session model changed"));
+    let model = Session::inspect_metadata(&path).unwrap().last_model;
+    assert!(model.is_some());
+    let reopened = at_model(model)
+        .prepare(None, CancellationToken::new())
+        .join()
+        .await
+        .unwrap();
     assert_eq!(
         history.request_receipt(&key).await.unwrap().unwrap().end,
         Some(ion_core::TurnEndReason::Completed)

@@ -8,10 +8,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use ion_ai::{Content, Message};
-use ion_app::{Application, CredentialStatus, Host, Resources, SavedSelection};
+use ion_app::{
+    Application, ChatGptPlan, CodingModel, CredentialStatus, Host, Resources, SavedSelection,
+};
 use ion_core::{ForkPoint, Session};
 
 mod agent_events;
+mod chatgpt;
 mod cli;
 mod clipboard;
 mod clipboard_reader;
@@ -80,6 +83,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         return Ok(io::stdout().lock().write_all(notices.as_bytes())?);
     }
     let mut host = Host::from_environment()?;
+    let explicit_scope = cli.model_scope.is_some();
     if let Some(patterns) = cli.model_scope {
         host = host.with_model_scope(patterns);
         // Validate an explicit invocation even when --model or a saved Session
@@ -108,6 +112,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         Action::ClipboardRead | Action::SyntaxLicenses => {
             unreachable!("standalone command handled before Host setup")
         }
+        Action::Chatgpt { action } => chatgpt::run(&host, action).await,
         Action::Doctor => doctor::run(&host, &configured_cwd(cli.cwd)?),
         Action::Models { query } => {
             let query = query.unwrap_or_default().to_ascii_lowercase();
@@ -569,45 +574,60 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 Some(session) => session.model_preference()?,
                 None => metadata.and_then(|metadata| metadata.last_model),
             };
-            let selection = match cli.model {
-                Some(pattern) => {
-                    models.resolve_pattern(&pattern.text, pattern.provider.as_deref(), credentials)
-                }
-                None => models.choose(None, previous.clone(), credentials),
-            };
-            // Browsing an already-selected conversation is not model access.
-            // Explicit new inputs or a different model retain startup preflight.
-            let passive_reopen = passive_candidate
-                && previous.as_ref().is_some_and(|previous| selection.as_ref().is_ok_and(|selected| {
-                    selected.provider == previous.provider && selected.model == previous.model
-                }));
-            let selected = if interactive_setup && !passive_reopen {
-                // Don't hold the writer across a model picker or credential
-                // entry. A saved path must still resolve on later acquisition.
+            let automatic_model = cli.chatgpt.is_none() && cli.model.is_none();
+            let restore_plan = automatic_model
+                && previous.as_ref().is_some_and(ChatGptPlan::is_saved_identity);
+            let selected = if cli.chatgpt.is_some() || restore_plan {
+                ensure!(!explicit_scope, "--models does not select ChatGPT plan models; use --chatgpt PROFILE/MODEL");
+                // Catalog discovery may await the account and network. Never
+                // carry a Session writer through that boundary.
                 drop(opened.take());
                 if let Some(receipt) = early_retirement.take() {
                     receipt.join().await?;
                 }
-                let selected = match selection {
-                    Ok(selected) => Some(selected),
-                    Err(error) if error.is::<ion_app::ModelSelectionRequired>() => None,
-                    Err(error) => return Err(error),
-                };
-                let choose_default = !saved && selected.is_none();
-                let Some(selected) =
-                    terminal_client::setup_model(&host, selected, choose_default, &keys, &themes, &terminated)
-                        .await?
-                else {
-                    return Ok(());
-                };
-                selected
+                CodingModel::ChatGpt(chatgpt::resolve(&host, cli.chatgpt, previous.as_ref(), &stop).await?)
             } else {
-                selection?
+                let selection = match cli.model {
+                    Some(pattern) => {
+                        models.resolve_pattern(&pattern.text, pattern.provider.as_deref(), credentials)
+                    }
+                    None => models.choose(None, previous.clone(), credentials),
+                };
+                // Browsing an already-selected conversation is not model access.
+                // Explicit new inputs or a different model retain startup preflight.
+                let passive_reopen = passive_candidate
+                    && previous.as_ref().is_some_and(|previous| selection.as_ref().is_ok_and(|selected| {
+                        selected.provider == previous.provider && selected.model == previous.model
+                    }));
+                let selected = if interactive_setup && !passive_reopen {
+                    // Don't hold the writer across a model picker or credential
+                    // entry. A saved path must still resolve on later acquisition.
+                    drop(opened.take());
+                    if let Some(receipt) = early_retirement.take() {
+                        receipt.join().await?;
+                    }
+                    let selected = match selection {
+                        Ok(selected) => Some(selected),
+                        Err(error) if error.is::<ion_app::ModelSelectionRequired>() => None,
+                        Err(error) => return Err(error),
+                    };
+                    let choose_default = !saved && selected.is_none();
+                    let Some(selected) =
+                        terminal_client::setup_model(&host, selected, choose_default, &keys, &themes, &terminated)
+                            .await?
+                    else {
+                        return Ok(());
+                    };
+                    selected
+                } else {
+                    selection?
+                };
+                if !passive_reopen {
+                    selected.require_access(credentials)?;
+                }
+                CodingModel::Configured(selected)
             };
             ensure!(!stop.is_cancelled(), "application startup interrupted");
-            if !passive_reopen {
-                selected.require_access(credentials)?;
-            }
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let mut sources = cli
                 .image
@@ -643,7 +663,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             sources.extend(paths.into_iter().map(ion_app::attachments::AttachmentSource::File));
             let prepared = ion_app::attachments::prepare_attachments(
                 &selected.identity(),
-                selected.image_input,
+                selected.image_input(),
                 sources,
                 ion_core::AgentLimits::default().max_request_bytes,
                 stop.child_token(),
@@ -685,7 +705,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     let messages = ion_app::preflight_messages(
                         messages,
                         ion_core::AgentLimits {
-                            image_input: selected.image_input,
+                            image_input: selected.image_input(),
                             ..ion_core::AgentLimits::default()
                         },
                     )?;
@@ -728,6 +748,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             ensure!(!stop.is_cancelled(), "application startup interrupted");
             let target = match (opened, &location) {
                 (Some(session), _) => ion_app::SessionTarget::Acquired(session),
+                (None, Some((id, _))) if automatic_model => ion_app::SessionTarget::OpenAtModel {
+                    path,
+                    expected_id: *id,
+                    expected_model: previous,
+                },
                 (None, Some((id, _))) => ion_app::SessionTarget::Open { path, expected_id: Some(*id) },
                 (None, None) => ion_app::SessionTarget::Create(path),
             };

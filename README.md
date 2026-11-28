@@ -40,7 +40,20 @@ ion doctor
 
 `login` takes an API key at a masked terminal prompt. Skip it if the route already has credentials through its supported environment variable or needs no key. `auth` shows sources without displaying secrets; `doctor` checks configuration offline. These setup commands do not send model requests. For a custom compatible endpoint, see `ion use --help`; supply the endpoint and wire format for your actual service rather than a catalog route.
 
-For example, `ion use openai gpt-6.2-sol` selects the OpenAI Responses API with `OPENAI_API_KEY` or an API key saved with `ion login openai`. It does not use a ChatGPT subscription login.
+For example, `ion use openai gpt-6.2-sol` selects the OpenAI Responses API with `OPENAI_API_KEY` or an API key saved with `ion login openai`. It does not use your ChatGPT plan.
+
+To use a ChatGPT plan, sign in through the system browser and select an account and model explicitly:
+
+```sh
+ion chatgpt login
+ion chatgpt accounts
+ion chatgpt models PROFILE
+ion chat --chatgpt PROFILE/MODEL
+```
+
+Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, use `ion chatgpt enable-plan PROFILE` to grant permission. A plan launch is pinned to that account and model. Reopening its Session restores that exact binding or reports why it is unavailable; it never bills another account or an API key automatically. Use `ion inspect` to read history without model access. Stop running clients for that account before `ion chatgpt logout PROFILE`.
+
+ChatGPT plan access is an OpenAI preview. Ion's integration has been tested with offline fixtures, not a live account.
 
 `ion use google gemini-4-hydrogen` selects Gemini's GenerateContent API. Set `GEMINI_API_KEY` or run `ion login google` with a Gemini API key. Ion keeps the conversation in its Session and sends the history with each request. Long decode is not supported. For a custom route, `--wire gemini-generate-content` takes an API base URL (such as `https://generativelanguage.googleapis.com/v1beta`), not a model method URL. Custom routes must follow the same signed tool-call contract.
 

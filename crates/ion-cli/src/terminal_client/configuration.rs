@@ -323,6 +323,14 @@ pub(super) enum ModelRequest {
     Cycle(ion_app::ModelCycleDirection),
 }
 
+pub(super) fn require_switchable_model(model: &ModelRef) -> Result<()> {
+    anyhow::ensure!(
+        !ion_app::ChatGptPlan::is_saved_identity(model),
+        "This ChatGPT plan launch is pinned. Relaunch with --chatgpt PROFILE/MODEL to change it."
+    );
+    Ok(())
+}
+
 pub(super) fn select_model(
     runtime: &SessionControl<EditorDraft>,
     ui: &mut Frontend,
@@ -333,6 +341,7 @@ pub(super) fn select_model(
         !runtime.is_busy(),
         "This action is available after the operation"
     );
+    require_switchable_model(runtime.agent().model())?;
     let current = runtime.agent().model().clone();
     let io = runtime.session().io()?;
     ui.session_io

@@ -9,7 +9,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat},
+    fs::{AtFlags, Dir, Mode, OFlags, mkdirat, open, openat, renameat, unlinkat},
     io::Errno,
     process::geteuid,
 };
@@ -138,6 +138,31 @@ impl<'a> RecordFile<'a> {
         }
         result
     }
+}
+
+pub(super) fn profile_names(
+    directory: &File,
+    stop: &CancellationToken,
+) -> Result<Vec<String>, StoreError> {
+    let mut names = Vec::new();
+    let entries = Dir::read_from(directory).map_err(|_| StoreError::Storage)?;
+    for entry in entries {
+        check_stop(stop)?;
+        let entry = entry.map_err(|_| StoreError::Storage)?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name.strip_prefix("profile-").is_some_and(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
 }
 
 pub(super) fn open_root(path: &Path) -> Result<File, StoreError> {

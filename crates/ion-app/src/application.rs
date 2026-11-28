@@ -7,8 +7,8 @@ use ion_core::{Agent, Session, ToolOutput, ToolSelection, ToolSource};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CommandCatalog, Host, LocalTools, QuestionCustody, Resources, Selection, SessionOptions,
-    SessionSetup, SessionTarget,
+    ChatGptModel, CommandCatalog, Host, LocalTools, QuestionCustody, Resources, Selection,
+    SessionOptions, SessionSetup, SessionTarget,
 };
 
 mod owner;
@@ -107,11 +107,40 @@ enum CodingRole {
     Subagent,
 }
 
+/// A resolved coding model; plan authority is never representable as a
+/// configured HTTP endpoint or API-key credential.
+#[derive(Clone)]
+pub enum CodingModel {
+    Configured(Selection),
+    ChatGpt(ChatGptModel),
+}
+
+impl From<Selection> for CodingModel {
+    fn from(value: Selection) -> Self {
+        Self::Configured(value)
+    }
+}
+
+impl CodingModel {
+    pub fn identity(&self) -> ModelRef {
+        match self {
+            Self::Configured(model) => model.identity(),
+            Self::ChatGpt(model) => model.identity().clone(),
+        }
+    }
+
+    pub fn image_input(&self) -> bool {
+        matches!(self, Self::Configured(model) if model.image_input)
+    }
+}
+
 /// The local coding application: native tools, managed delegation, discovered
 /// resources and optional additional tools. Shared control owns none of these defaults.
 #[derive(Clone)]
 pub struct CodingApplication {
     host: Arc<Host>,
+    // A plan launch pins one exact route for subsequent reloads and rebinds.
+    chatgpt: Option<ChatGptModel>,
     external_tools: Option<Arc<dyn ToolSource>>,
     mcp_tools: Option<Arc<crate::McpTools>>,
     code_mode: bool,
@@ -147,6 +176,7 @@ impl CodingApplication {
         ));
         Self {
             host,
+            chatgpt: None,
             external_tools,
             mcp_tools: None,
             code_mode: false,
@@ -220,12 +250,13 @@ impl CodingApplication {
         &self,
         target: SessionTarget,
         cwd: std::path::PathBuf,
-        selected: Selection,
+        selected: impl Into<CodingModel>,
         options: SessionOptions,
         resources: Resources,
         stop: tokio_util::sync::CancellationToken,
     ) -> crate::binding::SetupPreparation {
         let application = self.clone();
+        let selected = selected.into();
         crate::binding::SetupPreparation::start(stop, move |stop| {
             let session = target.acquire(Some(&cwd))?;
             anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
@@ -247,7 +278,7 @@ impl CodingApplication {
     pub fn setup(
         &self,
         session: Arc<Session>,
-        selected: Selection,
+        selected: impl Into<CodingModel>,
         reasoning: Option<ion_ai::Reasoning>,
         questions: Option<QuestionCustody>,
         resources: Resources,
@@ -257,11 +288,17 @@ impl CodingApplication {
             .cwd()
             .context("coding requires a working directory")?;
         let catalog = self.host.sessions(Some(cwd.to_path_buf()));
-        let runtime = self.runtime_with_selection(cwd, &selected, questions.clone())?;
+        let selected = selected.into();
+        let mut recipe = self.clone();
+        recipe.chatgpt = match &selected {
+            CodingModel::ChatGpt(model) => Some(model.clone()),
+            CodingModel::Configured(_) => None,
+        };
+        let runtime = recipe.runtime_with_selection(cwd, &selected, questions.clone())?;
         SessionSetup::from_prepared(
             session,
             catalog,
-            Arc::new(self.clone()),
+            Arc::new(recipe),
             resources,
             runtime,
             reasoning,
@@ -272,7 +309,7 @@ impl CodingApplication {
     fn runtime_with_selection(
         &self,
         cwd: &Path,
-        selected: &Selection,
+        selected: &CodingModel,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime> {
         let settings = if self.command_environment.is_none() {
@@ -303,20 +340,20 @@ impl CodingApplication {
         let native = Arc::new(
             LocalTools::with_environment(cwd, environment.clone())?.with_project_instructions(),
         );
-        let mut sources: Vec<Arc<dyn ToolSource>> = vec![
-            native.clone(),
-            Arc::new(crate::WebTools::new()?),
-            Arc::new(crate::SearchTools::coding(
+        let mut sources: Vec<Arc<dyn ToolSource>> =
+            vec![native.clone(), Arc::new(crate::WebTools::new()?)];
+        if let CodingModel::Configured(selected) = selected {
+            sources.push(Arc::new(crate::SearchTools::coding(
                 selected,
                 self.host.credentials(),
                 &search_settings,
-            )?),
-            Arc::new(crate::ProcessTools::with_environment(
-                cwd,
-                self.processes.clone(),
-                environment.clone(),
-            )?),
-        ];
+            )?));
+        }
+        sources.push(Arc::new(crate::ProcessTools::with_environment(
+            cwd,
+            self.processes.clone(),
+            environment.clone(),
+        )?));
         if let CodingRole::Main(owner) = &self.role {
             sources.push(Arc::new(subagent::Subagent::new(
                 self,
@@ -367,13 +404,20 @@ impl CodingApplication {
         } else {
             tools
         };
-        let agent = self.host.agent(selected, Arc::new(tools))?;
+        let tools = Arc::new(tools);
+        let (agent, provider_usage) = match selected {
+            CodingModel::Configured(model) => (
+                self.host.agent(model, tools)?,
+                crate::ProviderUsage::for_selection(model, self.host.credentials()),
+            ),
+            CodingModel::ChatGpt(model) => (model.agent(tools), None),
+        };
         Ok(ApplicationRuntime {
             agent,
             shell: Some(native),
             allow_file_attachments: true,
             processes: Some(self.processes.clone()),
-            provider_usage: crate::ProviderUsage::for_selection(selected, self.host.credentials()),
+            provider_usage,
         })
     }
 }
@@ -420,10 +464,20 @@ impl Application for CodingApplication {
         model: Option<&ModelRef>,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime> {
-        let selected = self
-            .host
-            .models()
-            .choose(None, model.cloned(), self.host.credentials())?;
+        let selected = match &self.chatgpt {
+            Some(pinned) => {
+                anyhow::ensure!(
+                    model.is_none_or(|model| model == pinned.identity()),
+                    "this ChatGPT plan launch is pinned to its selected model; relaunch to change models"
+                );
+                CodingModel::ChatGpt(pinned.clone())
+            }
+            None => self
+                .host
+                .models()
+                .choose(None, model.cloned(), self.host.credentials())?
+                .into(),
+        };
         self.runtime_with_selection(
             cwd.context("coding requires a working directory")?,
             &selected,

@@ -140,11 +140,19 @@ impl Start {
                     let selected = if identity == inherited_application.selected.identity() {
                         inherited_application.selected.clone()
                     } else {
+                        ensure!(
+                            !matches!(
+                                inherited_application.selected,
+                                super::CodingModel::ChatGpt(_)
+                            ),
+                            "ChatGPT plan children must inherit the parent's model and account"
+                        );
                         inherited_application
                             .coding
                             .host
                             .models()
                             .resolve_identity(&identity)?
+                            .into()
                     };
                     Arc::new(ChildApplication {
                         coding: inherited_application.coding.clone(),

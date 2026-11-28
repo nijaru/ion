@@ -24,6 +24,13 @@ pub enum SessionTarget {
         path: PathBuf,
         expected_id: Option<uuid::Uuid>,
     },
+    /// Compare the saved model after acquiring the writer when preflight
+    /// resolved a route from an earlier snapshot.
+    OpenAtModel {
+        path: PathBuf,
+        expected_id: uuid::Uuid,
+        expected_model: Option<ModelRef>,
+    },
     OpenOrCreate(PathBuf),
     /// Reuse an already validated writer. Acquisition still checks workspace.
     Acquired(Arc<Session>),
@@ -48,6 +55,22 @@ impl SessionTarget {
         let (session, expected_id) = match self {
             Self::Create(path) => (Arc::new(Session::create(path, cwd)?), None),
             Self::Open { path, expected_id } => (Arc::new(Session::open(path)?), expected_id),
+            Self::OpenAtModel {
+                path,
+                expected_id,
+                expected_model,
+            } => {
+                let session = Self::Open {
+                    path,
+                    expected_id: Some(expected_id),
+                }
+                .acquire(cwd)?;
+                ensure!(
+                    session.model_preference()? == expected_model,
+                    "saved Session model changed during startup; reopen it to use the current model"
+                );
+                return Ok(session);
+            }
             Self::OpenOrCreate(path) if path.try_exists()? => {
                 (Arc::new(Session::open(path)?), None)
             }

@@ -375,11 +375,28 @@ impl ProfileStore {
         stop: &CancellationToken,
     ) -> Result<Profile, StoreError> {
         let (_file, record) = self.lock_profile(id, stop).await?;
-        Ok(Profile {
-            id: id.clone(),
-            identity: record.identity,
-            status: record.state.status(),
-        })
+        Ok(record.profile(id.clone()))
+    }
+
+    /// Local account inventory, ordered by issued ID. Includes signed-out
+    /// registrations so callers can reuse them instead of creating new ones.
+    pub async fn profiles(&self, stop: &CancellationToken) -> Result<Vec<Profile>, StoreError> {
+        check_stop(stop)?;
+        let mut profiles = Vec::new();
+        for name in files::profile_names(&self.directory, stop)? {
+            let file = RecordFile::lock(&self.directory, &name, stop).await?;
+            let Some(record) = file.read::<Record>()? else {
+                continue;
+            };
+            let id: ProfileId = record.client_id.parse().map_err(|_| StoreError::Storage)?;
+            if profile_name(&id) != name {
+                return Err(StoreError::ProfileMismatch);
+            }
+            validate_record(&record, &id, self.host)?;
+            profiles.push(record.profile(id));
+        }
+        profiles.sort_unstable_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        Ok(profiles)
     }
 
     pub(crate) fn plan_provider(&self, id: &ProfileId) -> String {
@@ -668,6 +685,14 @@ impl Record {
         }
     }
 
+    fn profile(self, id: ProfileId) -> Profile {
+        Profile {
+            id,
+            identity: self.identity,
+            status: self.state.status(),
+        }
+    }
+
     fn advance_sign_in_epoch(&mut self) -> Result<(), StoreError> {
         self.sign_in_epoch = self
             .sign_in_epoch
@@ -825,6 +850,11 @@ fn read_record(
     let Some(record) = file.read::<Record>()? else {
         return Ok(None);
     };
+    validate_record(&record, id, host)?;
+    Ok(Some(record))
+}
+
+fn validate_record(record: &Record, id: &ProfileId, host: HostId) -> Result<(), StoreError> {
     if record.client_id != id.as_str() || record.host_id.parse::<HostId>().ok() != Some(host) {
         return Err(StoreError::ProfileMismatch);
     }
@@ -855,5 +885,5 @@ fn read_record(
     if !valid {
         return Err(StoreError::Storage);
     }
-    Ok(Some(record))
+    Ok(())
 }

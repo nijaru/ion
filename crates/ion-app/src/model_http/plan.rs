@@ -30,6 +30,37 @@ impl ChatGptPlan {
         Self::with_urls(store, profile, MODELS, RESPONSES, true)
     }
 
+    /// Whether an identity belongs to the reserved plan route family.
+    pub fn is_saved_identity(model: &ModelRef) -> bool {
+        model
+            .provider
+            .starts_with(crate::auth::chatgpt::PLAN_ROUTE_PREFIX)
+    }
+
+    /// Restore the original account and verify the exact slug against a fresh
+    /// catalog. Never use a different registration when the saved one is gone.
+    pub async fn restore(
+        store: ProfileStore,
+        model: &ModelRef,
+        stop: &CancellationToken,
+    ) -> anyhow::Result<ChatGptModel> {
+        anyhow::ensure!(
+            Self::is_saved_identity(model),
+            "not a ChatGPT plan identity"
+        );
+        let accounts = store.profiles(stop).await?;
+        let account = accounts
+            .into_iter()
+            .find(|profile| store.plan_provider(profile.id()) == model.provider)
+            .ok_or_else(|| {
+                anyhow::anyhow!("saved ChatGPT plan account is not available on this installation")
+            })?;
+        Ok(Self::new(store, account.id().clone())?
+            .models(stop)
+            .await?
+            .bind_saved(model)?)
+    }
+
     fn with_urls(
         store: ProfileStore,
         profile: ProfileId,
@@ -203,6 +234,7 @@ impl ChatGptModels {
 
 /// The chosen plan model and immutable first-party transport. The route ID is
 /// installation- and profile-specific without storing the account ID in Sessions.
+#[derive(Clone)]
 pub struct ChatGptModel {
     identity: ModelRef,
     service: Arc<HttpModelService>,

@@ -184,10 +184,23 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
         .is_err()
     );
 
-    let tools = Arc::new(ToolSet::new([Arc::new(Echo) as Arc<dyn ToolSource>]));
-    let agent = bound.agent(tools);
+    use crate::{Application, CodingApplication, CodingModel};
+    let host = Arc::new(host);
+    let application = CodingApplication::new(host.clone(), Some(Arc::new(Echo)))
+        .with_tool_selection(ion_core::ToolSelection::include(["echo".to_owned()]));
     let session =
         Arc::new(Session::create(fixture.dir.join("turn.sqlite"), Some(&fixture.dir)).unwrap());
+    let setup = application
+        .setup(
+            session.clone(),
+            CodingModel::ChatGpt(bound.clone()),
+            None,
+            None,
+            host.resources(&fixture.dir).unwrap(),
+        )
+        .unwrap();
+    let agent = setup.agent().clone();
+    assert_eq!(agent.model(), identity);
     let (answer, ()) = tokio::join!(
         agent.submit(
             session.clone(),
@@ -215,7 +228,13 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
             }
             assert_eq!(body["tools"][0]["type"], "namespace");
             assert_eq!(body["tools"][0]["name"], "ion");
-            assert_eq!(body["tools"][0]["tools"][0]["name"], "echo");
+            assert!(
+                body["tools"][0]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == "echo")
+            );
             let call = json!({"type":"function_call","namespace":"ion","name":"echo","id":"fc_1","call_id":"call_1","status":"completed","arguments":"{\"text\":\"plan-tool\"}"});
             write_sse(&mut socket, &complete("resp_tool", call.clone())).await;
             drop(socket);
@@ -234,6 +253,7 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
         }
     );
     assert_eq!(answer.unwrap(), "answer");
+    assert_eq!(session.model_preference().unwrap().as_ref(), Some(identity));
 
     let provider = peer.provider();
     let (outcome, ()) = tokio::join!(
@@ -264,7 +284,9 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     );
     assert_eq!(session.view().unwrap().entries, before);
     peer.none().await;
+    drop(setup);
     session.shutdown().await.unwrap();
+    application.owner().unwrap().join_shutdown().await.unwrap();
 }
 
 #[tokio::test]
