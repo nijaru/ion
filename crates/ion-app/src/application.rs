@@ -410,7 +410,9 @@ impl CodingApplication {
                 self.host.agent(model, tools)?,
                 crate::ProviderUsage::for_selection(model, self.host.credentials()),
             ),
-            CodingModel::ChatGpt(model) => (model.agent(tools), None),
+            CodingModel::ChatGpt(model) => {
+                (model.agent_with_clock(tools, self.host.clock.clone()), None)
+            }
         };
         Ok(ApplicationRuntime {
             agent,

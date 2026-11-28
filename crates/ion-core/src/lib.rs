@@ -40,6 +40,9 @@
 //! requesting cancellation through the token or [`Operation::request_stop`],
 //! keep and await the operation. Errors and cancellation do not undo effects.
 //! Executors must settle work they retain or explicitly transfer its ownership.
+//! The native constructors supply a Tokio clock. Use [`Agent::with_clock`] to
+//! override it or [`Agent::with_tool_set_and_clock`] to construct an agent
+//! directly with host-supplied time.
 //!
 //! Before destroying the Tokio runtime, complete [`Session::shutdown`] to close
 //! execution admission and join retained work. Transferred background jobs
@@ -51,6 +54,7 @@
 //! reconciliation when a host may redeliver the same input.
 
 mod agent;
+mod clock;
 mod code_gateway;
 mod completion;
 mod composition;
@@ -71,6 +75,9 @@ mod tool_result;
 mod tool_set;
 mod transcript;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use clock::TokioClock;
+pub use clock::{Clock, MonotonicTime};
 pub use completion::{
     CompletionDelivery, CompletionInbox, CompletionNotice, CompletionPermit, CompletionReceipt,
     CompletionRevocation, CompletionSignal, CompletionStatus,

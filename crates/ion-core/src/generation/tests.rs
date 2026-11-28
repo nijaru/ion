@@ -1,4 +1,5 @@
 use super::*;
+use crate::clock::test_clock::FakeClock;
 use ion_ai::{BoxFuture, Message, ModelRef, ModelStream, Role, ToolCall};
 use std::sync::{
     Mutex,
@@ -64,6 +65,83 @@ fn request() -> ModelRequest {
     }
 }
 
+#[test]
+fn backoff_waits_for_the_clock_and_cancellation_drops_the_wait() {
+    use futures_util::FutureExt;
+    use ion_ai::{Script, ScriptedModelService};
+
+    for cancel in [false, true] {
+        let clock = FakeClock::default();
+        let origin = clock.now();
+        let busy = ProviderError {
+            kind: ProviderErrorKind::Overloaded,
+            message: "busy".into(),
+            retry_after_ms: None,
+        };
+        let service = Arc::new(ScriptedModelService::new([
+            Script::OpenError(busy.clone()),
+            Script::OpenError(busy),
+            Script::Stream(vec![ModelStreamEvent::Completed(ModelResponse {
+                message: Message {
+                    role: Role::Assistant,
+                    content: vec![Content::Text("done".into())],
+                    provider_replay: None,
+                },
+                usage: Usage::known(100, 1),
+                termination: ResponseTermination::Completed,
+                returned_model: None,
+            })]),
+        ]));
+        let model: Arc<dyn ModelService> = service.clone();
+        let mut request = request();
+        let stop = CancellationToken::new();
+        let mut observe = |_| {};
+        let mut attempt = std::pin::pin!(generate_with_retry(
+            &clock,
+            &model,
+            &mut request,
+            &stop,
+            &mut observe,
+            |_| { std::future::ready(Ok(())) }
+        ));
+
+        assert!(attempt.as_mut().now_or_never().is_none());
+        assert_eq!(
+            clock.next_sleep().now_or_never().unwrap(),
+            origin.checked_add(Duration::from_millis(500)).unwrap()
+        );
+        clock.advance(Duration::from_millis(499));
+        assert!(attempt.as_mut().now_or_never().is_none());
+        assert_eq!(service.requests().len(), 1);
+
+        clock.advance(Duration::from_millis(1));
+        assert!(attempt.as_mut().now_or_never().is_none());
+        assert_eq!(
+            clock.next_sleep().now_or_never().unwrap(),
+            origin.checked_add(Duration::from_millis(1500)).unwrap()
+        );
+        assert_eq!(service.requests().len(), 2);
+        assert_eq!(clock.pending_sleeps(), 1);
+        if cancel {
+            stop.cancel();
+            assert!(matches!(
+                attempt.now_or_never().unwrap().outcome,
+                Err(AgentError::Cancelled)
+            ));
+            clock.advance(Duration::from_secs(1));
+            assert_eq!(service.requests().len(), 2);
+        } else {
+            clock.advance(Duration::from_secs(1));
+            let attempt = attempt.now_or_never().unwrap();
+            assert!(attempt.outcome.is_ok());
+            assert_eq!(attempt.route.reason, ModelRouteReason::Retry);
+            assert_eq!(attempt.timing, clock.now()..clock.now());
+            assert_eq!(service.requests().len(), 3);
+        }
+        assert_eq!(clock.pending_sleeps(), 0);
+    }
+}
+
 #[tokio::test]
 async fn cancellation_prevents_provider_construction_including_cache_warm() {
     for warming in [false, true] {
@@ -78,9 +156,14 @@ async fn cancellation_prevents_provider_construction_including_cache_warm() {
             !refresh_prompt_cache(&model, request(), &stop, &mut None).await
         } else {
             matches!(
-                generate_with_retry(&model, &mut request(), &stop, &mut |_| {}, |_| {
-                    std::future::ready(Ok(()))
-                })
+                generate_with_retry(
+                    &crate::TokioClock::default(),
+                    &model,
+                    &mut request(),
+                    &stop,
+                    &mut |_| {},
+                    |_| { std::future::ready(Ok(())) }
+                )
                 .await
                 .outcome,
                 Err(AgentError::Cancelled)
@@ -138,6 +221,7 @@ async fn retry_borrows_one_frozen_history_and_changes_only_attempt_reason() {
         .push(Message::user_input("read this".into(), []));
     let history = request.messages.as_ptr().addr();
     let step = generate_with_retry(
+        &crate::TokioClock::default(),
         &model,
         &mut request,
         &CancellationToken::new(),
@@ -506,6 +590,7 @@ async fn only_generated_output_bars_retry_after_a_stream_error() {
         let mut retries = 0;
         let mut notices = 0;
         let result = generate_with_retry(
+            &crate::TokioClock::default(),
             &model,
             &mut request,
             &CancellationToken::new(),
@@ -568,6 +653,7 @@ async fn completion_only_text_keeps_distinct_live_blocks() {
         )]));
     let mut live = crate::LiveTranscript::default();
     let attempt = generate_with_retry(
+        &crate::TokioClock::default(),
         &model,
         &mut request(),
         &CancellationToken::new(),
@@ -632,10 +718,12 @@ async fn completion_only_attempt_evidence_does_not_depend_on_observer_events() {
                 })],
             )]));
         let mut request = request();
-        let before = tokio::time::Instant::now();
+        let clock = crate::TokioClock::default();
+        let before = clock.now();
         // Summaries deliberately suppress provisional presentation, but still
         // must not replay any output, including completion-only thinking/calls.
         let attempt = generate_with_retry(
+            &clock,
             &service,
             &mut request,
             &CancellationToken::new(),
@@ -648,6 +736,6 @@ async fn completion_only_attempt_evidence_does_not_depend_on_observer_events() {
         assert!(attempt.context_length_exceeded());
         assert!(before <= attempt.timing.start);
         assert!(attempt.timing.start <= attempt.timing.end);
-        assert!(attempt.timing.end <= tokio::time::Instant::now());
+        assert!(attempt.timing.end <= clock.now());
     }
 }

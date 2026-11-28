@@ -8,6 +8,7 @@ use ion_ai::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    Clock, MonotonicTime,
     agent::{AgentError, AgentEvent, AgentLimits},
     generation::{GeneratedResponse, GenerationAttempt, generate_with_retry},
     session::{
@@ -86,7 +87,7 @@ pub(crate) struct IssuedRequest {
 pub(crate) struct RequestStep {
     pub generated: GeneratedResponse,
     pub plan: RequestPlan,
-    pub started: tokio::time::Instant,
+    pub started: MonotonicTime,
 }
 
 pub(crate) struct RequestSettings<'a> {
@@ -383,6 +384,7 @@ impl RequestPlan {
     pub async fn issue<F>(
         mut self,
         io: &crate::SessionIo,
+        clock: &dyn Clock,
         model: &Arc<dyn ModelService>,
         stop: &CancellationToken,
         observe: &mut F,
@@ -414,8 +416,13 @@ impl RequestPlan {
             session.activate_request_calibration(&measurement, &scope)
         })
         .await?;
-        let attempt =
-            generate_with_retry(model, &mut prepared.request, stop, observe, |observed| {
+        let attempt = generate_with_retry(
+            clock,
+            model,
+            &mut prepared.request,
+            stop,
+            observe,
+            |observed| {
                 io.run_with(move |session| {
                     session
                         .record_uncommitted_usage(
@@ -425,8 +432,9 @@ impl RequestPlan {
                         )
                         .map_err(AgentError::from)
                 })
-            })
-            .await;
+            },
+        )
+        .await;
         // Retain the route actually used by pre-output retry for cache warming.
         prepared.request.route = attempt.route.clone();
         Ok(IssuedRequest {

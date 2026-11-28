@@ -559,6 +559,7 @@ fn selected_output(
     reason = "one composed call binds its active operation, frozen catalogue and publisher"
 )]
 pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
+    clock: &dyn crate::Clock,
     runtime: &Arc<dyn CodeRuntime>,
     limits: CodeLimits,
     session: &Arc<Session>,
@@ -586,9 +587,6 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
         || limits.max_output_bytes == 0
         || limits.audit_admission_bytes == 0
         || limits.execution_budget.is_zero()
-        || tokio::time::Instant::now()
-            .checked_add(limits.execution_budget)
-            .is_none()
     {
         return Ok(failure("invalid code_mode admission limits"));
     }
@@ -695,7 +693,7 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
                         }
                     };
                     gateway
-                        .run(session, &child_stop, execution)
+                        .run(clock, session, &child_stop, execution)
                         .await
                         .map(|execution| match execution {
                             ToolExecution::Observed { output, .. } => {

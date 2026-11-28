@@ -60,7 +60,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use ion_core::{Agent, AgentLimits, PromptCacheWarmingPolicy, ToolSet};
+use ion_core::{Agent, AgentLimits, Clock, PromptCacheWarmingPolicy, TokioClock, ToolSet};
 
 pub use application::{
     Application, ApplicationOwner, ApplicationRuntime, CodingApplication, CodingModel,
@@ -131,6 +131,7 @@ pub struct Host {
     state_root: PathBuf,
     credentials: CredentialStore,
     models: ModelStore,
+    clock: Arc<dyn Clock>,
     resource_selection: ResourceSelection,
     user_resource_settings: bool,
 }
@@ -144,6 +145,7 @@ impl Host {
             state_root,
             credentials,
             models,
+            clock: Arc::new(TokioClock::default()),
             resource_selection: ResourceSelection::default(),
             user_resource_settings: false,
         }
@@ -168,6 +170,12 @@ impl Host {
     }
     pub fn models(&self) -> &ModelStore {
         &self.models
+    }
+
+    /// Supply the clock for all Agents bound by this Host.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Capture invocation-local model preferences without changing saved routes
@@ -244,13 +252,14 @@ impl Host {
             .with_required_credential(selected.requires_key),
         );
         Ok(Arc::new(
-            Agent::with_tool_set(service, tools, selected.identity()).with_limits(AgentLimits {
-                max_output_tokens: selected.max_output_tokens,
-                context_window_tokens: selected.context_window_tokens,
-                image_input: selected.image_input,
-                prompt_cache_warming: prompt_cache_warming(selected),
-                ..AgentLimits::default()
-            }),
+            Agent::with_tool_set_and_clock(service, tools, selected.identity(), self.clock.clone())
+                .with_limits(AgentLimits {
+                    max_output_tokens: selected.max_output_tokens,
+                    context_window_tokens: selected.context_window_tokens,
+                    image_input: selected.image_input,
+                    prompt_cache_warming: prompt_cache_warming(selected),
+                    ..AgentLimits::default()
+                }),
         ))
     }
 }

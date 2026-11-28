@@ -245,6 +245,7 @@ async fn context_report_is_passive_and_shares_issuance_accounting() {
     let issued = plan
         .issue(
             &session.io().unwrap(),
+            &crate::TokioClock::default(),
             &model_service,
             &CancellationToken::new(),
             &mut |_| {},
@@ -944,6 +945,7 @@ async fn tiny_calibrated_estimate_cannot_relax_the_retained_byte_limit() {
     let result = plan
         .issue(
             &session.io().unwrap(),
+            &crate::TokioClock::default(),
             &model_service,
             &CancellationToken::new(),
             &mut |_| {},

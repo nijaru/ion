@@ -180,8 +180,13 @@ impl Agent {
                     })?;
                 check_access = false;
             }
-            let attempt =
-                generate_with_retry(&self.service, &mut request, stop, &mut |_| {}, |observed| {
+            let attempt = generate_with_retry(
+                self.clock.as_ref(),
+                &self.service,
+                &mut request,
+                stop,
+                &mut |_| {},
+                |observed| {
                     io.run_with(move |session| {
                         session
                             .record_uncommitted_usage(
@@ -191,8 +196,9 @@ impl Agent {
                             )
                             .map_err(AgentError::from)
                     })
-                })
-                .await;
+                },
+            )
+            .await;
             let overflow = attempt.context_length_exceeded();
             // Estimates can miss provider capacity. Halve the remaining settled
             // cuts, never replay a partial summary or change the model/authority.

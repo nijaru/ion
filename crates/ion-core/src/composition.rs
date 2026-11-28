@@ -98,6 +98,7 @@ pub struct CodeTask {
 /// runnable guest work cumulatively, including reply resolution/serialization;
 /// only idle bridge waits may be excluded. Signal failure before closing the
 /// sender, and do not cancel transferred effects on successful guest return.
+/// Refuse an execution budget outside the runtime's supported range at startup.
 /// A waiting guest must not occupy capacity required by its host bridge work.
 /// `tools_json` is the complete bounded JSON array of exact callable names from
 /// the frozen catalogue, not executable authority. Its bytes are charged against

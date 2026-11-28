@@ -9,7 +9,11 @@ use ion_ai::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{AgentError, AgentEvent};
+use crate::{
+    Clock, MonotonicTime,
+    agent::{AgentError, AgentEvent},
+    clock::sleep,
+};
 
 #[cfg(test)]
 mod tests;
@@ -58,7 +62,7 @@ pub(crate) struct GenerationAttempt {
     pub outcome: Result<ModelResponse, AgentError>,
     pub route: ModelRoute,
     pub output: OutputObservation,
-    pub timing: std::ops::Range<tokio::time::Instant>,
+    pub timing: std::ops::Range<MonotonicTime>,
     /// Unsettled evidence: failed attempts consume it through account_failure.
     pub usage: Option<ObservedUsage>,
 }
@@ -86,6 +90,7 @@ impl GenerationAttempt {
 }
 
 pub(crate) async fn generate_with_retry<F, A, Accounting>(
+    clock: &dyn Clock,
     model: &Arc<dyn ModelService>,
     request: &mut ModelRequest,
     stop: &CancellationToken,
@@ -98,7 +103,7 @@ where
     Accounting: std::future::Future<Output = Result<(), AgentError>> + Send,
 {
     if let Err(error) = model.validate_controls(&request.route.effective, &request.controls) {
-        let now = tokio::time::Instant::now();
+        let now = clock.now();
         return GenerationAttempt {
             outcome: Err(error.into()),
             route: request.route.clone(),
@@ -114,7 +119,7 @@ where
         if attempt > 0 {
             request.route.reason = ModelRouteReason::Retry;
         }
-        let mut evidence = generate_once(model, request, stop, observe).await;
+        let mut evidence = generate_once(clock, model, request, stop, observe).await;
         request.route.reason = reason;
         // Settle failed evidence before any redispatch. A required accounting
         // write failing blocks the request just like other Session commits.
@@ -145,11 +150,12 @@ where
                     delay_ms: delay.as_millis() as u64,
                 });
                 tokio::select! {
-                    () = tokio::time::sleep(delay) => {},
+                    biased;
                     () = stop.cancelled() => {
                         evidence.outcome = Err(AgentError::Cancelled);
                         return evidence;
                     },
+                    () = sleep(clock, delay) => {},
                 }
             }
             _ => return evidence,
@@ -159,6 +165,7 @@ where
 }
 
 async fn generate_once<F>(
+    clock: &dyn Clock,
     model: &Arc<dyn ModelService>,
     request: &ModelRequest,
     stop: &CancellationToken,
@@ -168,7 +175,7 @@ where
     F: FnMut(AgentEvent) + Send,
 {
     let route = request.route.clone();
-    let started = tokio::time::Instant::now();
+    let started = clock.now();
     let mut usage = None;
     let (outcome, output_observed) =
         stream_response(model, request, stop, observe, &mut usage).await;
@@ -180,7 +187,7 @@ where
         } else {
             OutputObservation::Unobserved
         },
-        timing: started..tokio::time::Instant::now(),
+        timing: started..clock.now(),
         usage,
     }
 }

@@ -1,12 +1,12 @@
 //! Optional provider prefix refresh while owned tool execution continues.
 //! Optimization failures never override committed effect outcomes.
-use std::sync::Arc;
+use std::time::Duration;
 
-use ion_ai::{ModelRequest, ModelService};
+use ion_ai::ModelRequest;
 use tokio_util::sync::CancellationToken;
 
-use super::AgentError;
-use crate::{generation::refresh_prompt_cache, tool_set::ToolExecution};
+use super::{Agent, AgentError};
+use crate::{MonotonicTime, generation::refresh_prompt_cache, tool_set::ToolExecution};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PromptCacheWarmingPolicy {
@@ -55,29 +55,28 @@ impl PromptCacheWarmingPolicy {
 
     /// No immediate refresh: a lifetime within the safety margin cannot be
     /// extended economically and must not create a zero-delay request loop.
-    fn refresh_after(self) -> Option<std::time::Duration> {
+    fn refresh_after(self) -> Option<Duration> {
         let ninety_percent = self.lifetime_seconds.saturating_mul(9) / 10;
         let ten_second_margin = self.lifetime_seconds.checked_sub(10)?;
-        (ten_second_margin > 0)
-            .then(|| std::time::Duration::from_secs(ninety_percent.min(ten_second_margin)))
+        (ten_second_margin > 0).then(|| Duration::from_secs(ninety_percent.min(ten_second_margin)))
     }
 }
 
-const ACTIVE_CACHE_WARMING_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const ACTIVE_CACHE_WARMING_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 pub(super) struct PromptCacheWarmer {
     policy: PromptCacheWarmingPolicy,
-    refresh_after: std::time::Duration,
-    next_refresh: tokio::time::Instant,
-    expires_at: tokio::time::Instant,
-    stop_at: tokio::time::Instant,
+    refresh_after: Duration,
+    next_refresh: MonotonicTime,
+    expires_at: MonotonicTime,
+    stop_at: MonotonicTime,
 }
 
 impl PromptCacheWarmer {
     pub(super) fn new(
         policy: PromptCacheWarmingPolicy,
         usage: ion_ai::Usage,
-        request_started: tokio::time::Instant,
+        request_started: MonotonicTime,
     ) -> Option<Self> {
         if !policy.should_warm(usage) {
             return None;
@@ -87,9 +86,10 @@ impl PromptCacheWarmer {
         if refresh_after >= ACTIVE_CACHE_WARMING_LIMIT {
             return None;
         }
-        let next_refresh = request_started + refresh_after;
-        let expires_at = request_started + std::time::Duration::from_secs(policy.lifetime_seconds);
-        let stop_at = request_started + ACTIVE_CACHE_WARMING_LIMIT;
+        let next_refresh = request_started.checked_add(refresh_after)?;
+        let expires_at =
+            request_started.checked_add(Duration::from_secs(policy.lifetime_seconds))?;
+        let stop_at = request_started.checked_add(ACTIVE_CACHE_WARMING_LIMIT)?;
         Some(Self {
             policy,
             refresh_after,
@@ -99,19 +99,26 @@ impl PromptCacheWarmer {
         })
     }
 
-    fn reschedule(&mut self, usage: ion_ai::Usage, refresh_started: tokio::time::Instant) -> bool {
+    fn reschedule(&mut self, usage: ion_ai::Usage, refresh_started: MonotonicTime) -> bool {
         if !self.policy.should_warm(usage) {
             return false;
         }
-        self.next_refresh = refresh_started + self.refresh_after;
-        self.expires_at =
-            refresh_started + std::time::Duration::from_secs(self.policy.lifetime_seconds);
-        self.next_refresh < self.stop_at
+        let (Some(next_refresh), Some(expires_at)) = (
+            refresh_started
+                .checked_add(self.refresh_after)
+                .filter(|next| *next < self.stop_at),
+            refresh_started.checked_add(Duration::from_secs(self.policy.lifetime_seconds)),
+        ) else {
+            return false;
+        };
+        self.next_refresh = next_refresh;
+        self.expires_at = expires_at;
+        true
     }
 }
 
 pub(super) async fn execute_with_cache_warming(
-    service: &Arc<dyn ModelService>,
+    agent: &Agent,
     io: &crate::SessionIo,
     turn: u64,
     request: &ModelRequest,
@@ -122,7 +129,7 @@ pub(super) async fn execute_with_cache_warming(
     enum Selected {
         Tool(Result<ToolExecution, AgentError>),
         Refresh {
-            started: tokio::time::Instant,
+            started: MonotonicTime,
             completed: bool,
         },
         Stopped,
@@ -139,10 +146,11 @@ pub(super) async fn execute_with_cache_warming(
         let mut observed = None;
         let outcome = {
             let refresh = async {
-                tokio::time::sleep_until(deadline).await;
-                let started = tokio::time::Instant::now();
+                agent.clock.sleep_until(deadline).await;
+                let started = agent.clock.now();
                 let completed = started < valid_until
-                    && refresh_prompt_cache(service, request.clone(), stop, &mut observed).await;
+                    && refresh_prompt_cache(&agent.service, request.clone(), stop, &mut observed)
+                        .await;
                 (started, completed)
             };
             tokio::pin!(refresh);

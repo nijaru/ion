@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::{Session, SessionError};
+use crate::{Clock, MonotonicTime, Session, SessionError};
 
 pub(crate) struct Gateway {
     site: DelegationSite,
@@ -15,7 +15,7 @@ pub(crate) struct Gateway {
 
 struct PendingTransfer {
     slot: Box<dyn BackgroundSlot>,
-    deadline: tokio::time::Instant,
+    deadline: MonotonicTime,
 }
 struct Running {
     job: BackgroundJob,
@@ -33,6 +33,7 @@ impl Gateway {
 
     pub(crate) async fn run<T: Send>(
         mut self,
+        clock: &dyn Clock,
         parent: &Arc<Session>,
         stop: &CancellationToken,
         tool: impl Future<Output = T> + Send,
@@ -109,7 +110,7 @@ impl Gateway {
                     } else { Ok(known.clone()) };
                     let _ = run.reply.send(result);
                 }
-                () = async { tokio::time::sleep_until(deadline.expect("pending transfer deadline")).await }, if deadline.is_some() => {
+                () = async { clock.sleep_until(deadline.expect("pending transfer deadline")).await }, if deadline.is_some() => {
                     let run = running.as_mut().expect("retained foreground child");
                     let transfer = run.transfer.take().expect("pending destination");
                     // A closure racing the select can still be observed before
@@ -166,7 +167,7 @@ impl Gateway {
                     // This budget observes the live admission/join, including
                     // materialization and Host setup, not synchronous recipe preflight.
                     let deadline = match task.background.as_ref().filter(|p| !p.join_timeout.is_zero()) {
-                        Some(plan) => match tokio::time::Instant::now().checked_add(plan.join_timeout) {
+                        Some(plan) => match clock.deadline_after(plan.join_timeout) {
                             Some(deadline) => Some(deadline),
                             None => { let _ = sender.send(Err("join budget exceeds the clock range".into())); continue; }
                         },

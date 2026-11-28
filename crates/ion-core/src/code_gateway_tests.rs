@@ -214,6 +214,7 @@ fn inspection_has_capacity_independent_of_the_waiting_guest() {
         let guest: Arc<dyn CodeRuntime> = Arc::new(Guest { await_reply: true });
         let catalog = ToolSet::new([]).snapshot();
         let output = run(
+            &crate::TokioClock::default(),
             &guest,
             CodeLimits {
                 execution_budget: Duration::from_secs(1),
@@ -281,6 +282,7 @@ async fn namespace_and_replies_share_one_delivery_budget() {
         let entries = session.view().unwrap().entries.len();
         let guest: Arc<dyn CodeRuntime> = Arc::new(Describer);
         let output = run(
+            &crate::TokioClock::default(),
             &guest,
             CodeLimits {
                 max_host_bytes: budget,
@@ -330,6 +332,7 @@ async fn unawaited_inspection_fault_blocks_parent_success() {
     let guest: Arc<dyn CodeRuntime> = Arc::new(Guest { await_reply: false });
     let catalog = ToolSet::new([]).snapshot();
     let output = run(
+        &crate::TokioClock::default(),
         &guest,
         CodeLimits::default(),
         &session,

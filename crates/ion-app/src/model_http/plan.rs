@@ -2,7 +2,7 @@
 //! billing mode cannot be overridden by API-key or model configuration.
 
 use ion_ai::ModelRef;
-use ion_core::{Agent, ToolSet};
+use ion_core::{Agent, Clock, TokioClock, ToolSet};
 use serde::Deserialize;
 
 use super::*;
@@ -252,10 +252,16 @@ impl ChatGptModel {
     /// Bind the shared engine with caller-owned local tools and conservative
     /// planning limits. Discovery does not establish model capacities.
     pub fn agent(&self, tools: Arc<ToolSet>) -> Arc<Agent> {
-        Arc::new(Agent::with_tool_set(
+        self.agent_with_clock(tools, Arc::new(TokioClock::default()))
+    }
+
+    /// Bind the shared engine using the caller's clock.
+    pub fn agent_with_clock(&self, tools: Arc<ToolSet>, clock: Arc<dyn Clock>) -> Arc<Agent> {
+        Arc::new(Agent::with_tool_set_and_clock(
             self.service(),
             tools,
             self.identity.clone(),
+            clock,
         ))
     }
 }

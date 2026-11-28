@@ -5,6 +5,8 @@ use super::{
     cache_warming::{PromptCacheWarmer, execute_with_cache_warming},
 };
 use crate::{
+    Clock, MonotonicTime,
+    clock::sleep,
     request::RequestPlan,
     session::ModelContextSnapshot,
     tool_set::{ToolDispatch, ToolExecution},
@@ -28,7 +30,7 @@ impl OrderedBatch {
         plan: RequestPlan,
         policy: Option<PromptCacheWarmingPolicy>,
         usage: ion_ai::Usage,
-        started: tokio::time::Instant,
+        started: MonotonicTime,
     ) -> Self {
         let warmer = policy.and_then(|policy| PromptCacheWarmer::new(policy, usage, started));
         Self {
@@ -57,6 +59,7 @@ impl OrderedBatch {
         F: FnMut(AgentEvent) + Send,
     {
         let session = io.session();
+        let clock = agent.clock.as_ref();
         let catalog = self.plan.catalog();
         let mut activate_tools: Vec<ion_ai::ToolSpec> = Vec::new();
         for (index, call) in self.calls.iter().enumerate() {
@@ -109,6 +112,7 @@ impl OrderedBatch {
                             .await,
                     )),
                     ToolDispatch::Composition(runtime, limits) => crate::code_gateway::run(
+                        clock,
                         runtime,
                         limits,
                         session,
@@ -124,14 +128,14 @@ impl OrderedBatch {
                     .await
                     .map(ToolExecution::output),
                     ToolDispatch::Execution(execution) => {
-                        Ok(observe_execution(execution, preview, occurrence, observe).await)
+                        Ok(observe_execution(clock, execution, preview, occurrence, observe).await)
                     }
                     ToolDispatch::Rejected(reason) => Ok(ToolExecution::NotDispatched { reason }),
                 }
             });
-            let tool = Box::pin(async { gateway.run(session, stop, tool).await? });
+            let tool = Box::pin(async { gateway.run(clock, session, stop, tool).await? });
             let execution = execute_with_cache_warming(
-                &agent.service,
+                agent,
                 io,
                 turn,
                 self.plan.request(),
@@ -199,6 +203,7 @@ impl OrderedBatch {
 // Deliver the first preview promptly and coalesce subsequent updates. Always
 // continue polling execution while throttled, and prefer the final result.
 async fn observe_execution(
+    clock: &dyn Clock,
     execution: impl Future<Output = ToolExecution>,
     mut progress: tokio::sync::watch::Receiver<crate::ToolOutputPreview>,
     occurrence: crate::ToolOccurrence,
@@ -223,7 +228,72 @@ async fn observe_execution(
         tokio::select! {
             biased;
             result = &mut execution => return result,
-            () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+            () = sleep(clock, std::time::Duration::from_millis(50)) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MonotonicTime, OutputStream, ToolOutputPreview, clock::test_clock::FakeClock};
+    use std::time::Duration;
+    use tokio::sync::{mpsc, oneshot, watch};
+
+    #[tokio::test]
+    async fn preview_throttle_uses_host_time_and_releases_its_wait_on_completion() {
+        let clock = FakeClock::default();
+        let (output, progress) = watch::channel(ToolOutputPreview::default());
+        let (previews, mut observed) = mpsc::unbounded_channel();
+        let (finish, completed) = oneshot::channel();
+        let mut observe = |event| {
+            if let AgentEvent::ToolOutputProgress { preview, .. } = event {
+                previews.send(preview).unwrap();
+            }
+        };
+        let execution = observe_execution(
+            &clock,
+            async { completed.await.unwrap() },
+            progress,
+            crate::ToolOccurrence {
+                assistant_entry: 1,
+                ordinal: 0,
+            },
+            &mut observe,
+        );
+        tokio::pin!(execution);
+
+        output.send_modify(|preview| preview.append(OutputStream::Stdout, b"a"));
+        assert!(futures_util::poll!(&mut execution).is_pending());
+        assert_eq!(
+            observed.try_recv().unwrap().bytes(OutputStream::Stdout),
+            b"a"
+        );
+        assert_eq!(
+            clock.next_sleep().await,
+            MonotonicTime::from_elapsed(Duration::from_millis(50))
+        );
+
+        output.send_modify(|preview| preview.append(OutputStream::Stdout, b"b"));
+        clock.advance(Duration::from_millis(49));
+        assert!(futures_util::poll!(&mut execution).is_pending());
+        assert!(observed.try_recv().is_err());
+        clock.advance(Duration::from_millis(1));
+        assert!(futures_util::poll!(&mut execution).is_pending());
+        assert_eq!(
+            observed.try_recv().unwrap().bytes(OutputStream::Stdout),
+            b"ab"
+        );
+        assert_eq!(clock.pending_sleeps(), 1);
+        finish
+            .send(ToolExecution::NotDispatched {
+                reason: "fixture".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            execution.await,
+            ToolExecution::NotDispatched { .. }
+        ));
+        assert_eq!(clock.pending_sleeps(), 0);
     }
 }

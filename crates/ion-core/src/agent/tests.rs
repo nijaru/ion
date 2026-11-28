@@ -2,12 +2,14 @@ use super::*;
 use crate::tool_result::ToolOutput;
 use crate::{
     ForkPoint, Session, SessionEntry, ToolActivityKind, ToolDefinition, ToolExecutor, ToolExposure,
-    ToolPresentation, ToolRegistration,
+    ToolPresentation, ToolRegistration, clock::test_clock::FakeClock,
 };
 use ion_ai::{
     BoxFuture, ImageContent, Message, ModelResponse, ModelStreamEvent, Script,
     ScriptedModelService, ToolCall, ToolSpec, Usage,
 };
+use std::time::Duration;
+use tokio::sync::Notify;
 
 mod optional_compaction;
 
@@ -485,7 +487,8 @@ async fn issued_request_keeps_capability_and_metadata_until_its_calls_settle() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-struct SlowRead;
+#[derive(Default)]
+struct SlowRead(Option<Arc<Notify>>);
 
 impl ToolSource for SlowRead {
     fn registrations(self: Arc<Self>) -> Vec<ToolRegistration> {
@@ -512,7 +515,10 @@ impl ToolSource for SlowRead {
 impl ToolExecutor for SlowRead {
     fn execute<'a>(&'a self, _invocation: crate::ToolInvocation<'a>) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            match &self.0 {
+                Some(release) => release.notified().await,
+                None => tokio::time::sleep(Duration::from_secs(30)).await,
+            }
             ToolOutput {
                 artifacts: Vec::new(),
                 value: serde_json::json!({"content":"ok"}),
@@ -523,7 +529,7 @@ impl ToolExecutor for SlowRead {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn streaming_cache_warm_replays_request_without_entering_model_context() {
     let root = std::env::temp_dir().join(format!("ion-cache-warm-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir(&root).unwrap();
@@ -549,7 +555,7 @@ async fn streaming_cache_warm_replays_request_without_entering_model_context() {
             content: vec![Content::Text("ignored refresh output".into())],
             provider_replay: None,
         },
-        usage: Usage::known(100_000, 1),
+        usage: Usage::known_with_cache(100_000, 1, 100_000, 0),
         termination: ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens),
         returned_model: Some("test".into()),
     })]);
@@ -558,7 +564,15 @@ async fn streaming_cache_warm_replays_request_without_entering_model_context() {
         warm,
         response(vec![Content::Text("done".into())]),
     ]));
-    let agent = Agent::new(service.clone(), Arc::new(SlowRead), model()).with_limits(AgentLimits {
+    let clock = Arc::new(FakeClock::default());
+    let release = Arc::new(Notify::new());
+    let agent = Agent::new(
+        service.clone(),
+        Arc::new(SlowRead(Some(release.clone()))),
+        model(),
+    )
+    .with_clock(clock.clone())
+    .with_limits(AgentLimits {
         prompt_cache_warming: Some(PromptCacheWarmingPolicy {
             // The shortest lifetime with a usable refresh point; the
             // warm entry lands one second into the tool call.
@@ -571,19 +585,27 @@ async fn streaming_cache_warm_replays_request_without_entering_model_context() {
         ..AgentLimits::default()
     });
 
-    assert_eq!(
-        agent
-            .submit(
-                session.clone(),
-                "inspect".into(),
-                "test".into(),
-                CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .unwrap(),
-        "done"
+    let operation = agent.submit(
+        session.clone(),
+        "inspect".into(),
+        "test".into(),
+        CancellationToken::new(),
+        |_| {},
     );
+    assert_eq!(
+        clock.next_sleep().await,
+        crate::MonotonicTime::from_elapsed(Duration::from_secs(1))
+    );
+    assert_eq!(service.requests().len(), 1);
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        clock.next_sleep().await,
+        crate::MonotonicTime::from_elapsed(Duration::from_secs(2))
+    );
+    assert_eq!(service.requests().len(), 2);
+    release.notify_one();
+    assert_eq!(operation.await.unwrap(), "done");
+    assert_eq!(clock.pending_sleeps(), 0);
 
     let requests = service.requests();
     assert_eq!(requests.len(), 3);
@@ -621,12 +643,13 @@ async fn streaming_cache_warm_replays_request_without_entering_model_context() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn unfinished_cache_refresh_retains_usage_when_tool_finishes_or_stop_joins() {
     struct WarmStream {
         inner: Arc<ScriptedModelService>,
         stop: CancellationToken,
         cancel: bool,
+        refreshing: Arc<Notify>,
     }
     impl ModelService for WarmStream {
         fn validate_access(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
@@ -649,6 +672,7 @@ async fn unfinished_cache_refresh_retains_usage_when_tool_finishes_or_stop_joins
             }
             let stop = self.stop.clone();
             let cancel = self.cancel;
+            let refreshing = self.refreshing.clone();
             Box::pin(async move {
                 use futures_util::StreamExt;
                 let prefix = futures_util::stream::iter([Ok(ModelStreamEvent::Usage(Usage {
@@ -659,6 +683,7 @@ async fn unfinished_cache_refresh_retains_usage_when_tool_finishes_or_stop_joins
                     if cancel {
                         stop.cancel();
                     }
+                    refreshing.notify_one();
                     std::future::pending::<Result<ModelStreamEvent, ProviderError>>().await
                 });
                 Ok(Box::pin(prefix.chain(tail)) as ion_ai::ModelStream)
@@ -671,6 +696,9 @@ async fn unfinished_cache_refresh_retains_usage_when_tool_finishes_or_stop_joins
         let path = root.join("session.sqlite");
         let session = Arc::new(Session::create(&path, Some(&root)).unwrap());
         let stop = CancellationToken::new();
+        let clock = Arc::new(FakeClock::default());
+        let release = Arc::new(Notify::new());
+        let refreshing = Arc::new(Notify::new());
         let inner = Arc::new(ScriptedModelService::new([
             Script::Stream(vec![ModelStreamEvent::Completed(ModelResponse {
                 message: Message {
@@ -694,10 +722,12 @@ async fn unfinished_cache_refresh_retains_usage_when_tool_finishes_or_stop_joins
                 inner: inner.clone(),
                 stop: stop.clone(),
                 cancel,
+                refreshing: refreshing.clone(),
             }),
-            Arc::new(SlowRead),
+            Arc::new(SlowRead(Some(release.clone()))),
             model(),
         )
+        .with_clock(clock.clone())
         .with_limits(AgentLimits {
             prompt_cache_warming: Some(PromptCacheWarmingPolicy {
                 lifetime_seconds: 11,
@@ -708,15 +738,22 @@ async fn unfinished_cache_refresh_retains_usage_when_tool_finishes_or_stop_joins
             }),
             ..AgentLimits::default()
         });
-        let result = agent
-            .submit(
-                session.clone(),
-                "inspect".into(),
-                "test".into(),
-                stop,
-                |_| {},
-            )
-            .await;
+        let operation = agent.submit(
+            session.clone(),
+            "inspect".into(),
+            "test".into(),
+            stop,
+            |_| {},
+        );
+        assert_eq!(
+            clock.next_sleep().await,
+            crate::MonotonicTime::from_elapsed(Duration::from_secs(1))
+        );
+        clock.advance(Duration::from_secs(1));
+        refreshing.notified().await;
+        release.notify_one();
+        let result = operation.await;
+        assert_eq!(clock.pending_sleeps(), 0);
         if cancel {
             assert!(matches!(result, Err(AgentError::Cancelled)));
         } else {
@@ -815,16 +852,17 @@ async fn cache_warming_requires_a_usable_refresh_point() {
             inner: service.clone(),
             delay: std::time::Duration::from_secs(delay_seconds),
         });
-        let agent = Agent::new(delayed, Arc::new(SlowRead), model()).with_limits(AgentLimits {
-            prompt_cache_warming: Some(PromptCacheWarmingPolicy {
-                lifetime_seconds,
-                cache_write_microusd_per_million: 5_000_000,
-                cache_read_microusd_per_million: 200_000,
-                output_microusd_per_million: 20_000_000,
-                minimum_savings_microusd: 0,
-            }),
-            ..AgentLimits::default()
-        });
+        let agent =
+            Agent::new(delayed, Arc::new(SlowRead::default()), model()).with_limits(AgentLimits {
+                prompt_cache_warming: Some(PromptCacheWarmingPolicy {
+                    lifetime_seconds,
+                    cache_write_microusd_per_million: 5_000_000,
+                    cache_read_microusd_per_million: 200_000,
+                    output_microusd_per_million: 20_000_000,
+                    minimum_savings_microusd: 0,
+                }),
+                ..AgentLimits::default()
+            });
         let result = agent
             .submit(
                 session.clone(),
@@ -897,6 +935,7 @@ async fn transient_provider_error_retries_only_before_stream_output() {
     };
     let mut retry_delay = None;
     let generated = generate_with_retry(
+        agent.clock.as_ref(),
         &agent.service,
         &mut request,
         &CancellationToken::new(),
@@ -927,6 +966,7 @@ async fn transient_provider_error_retries_only_before_stream_output() {
     let agent = Agent::new(service.clone(), Arc::new(TestTools::new(&root)), model());
     let mut visible = String::new();
     let error = generate_with_retry(
+        agent.clock.as_ref(),
         &agent.service,
         &mut request,
         &CancellationToken::new(),
@@ -954,6 +994,7 @@ async fn transient_provider_error_retries_only_before_stream_output() {
     ]));
     let agent = Agent::new(service.clone(), Arc::new(TestTools::new(&root)), model());
     let error = generate_with_retry(
+        agent.clock.as_ref(),
         &agent.service,
         &mut request,
         &CancellationToken::new(),

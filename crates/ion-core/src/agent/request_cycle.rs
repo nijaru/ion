@@ -174,7 +174,13 @@ impl<'a> RequestCycle<'a> {
             }
             let output_budget = output_budget.ok_or(AgentError::ContextTooLarge)?;
             let issued = plan
-                .issue(self.io, &self.agent.service, self.stop, observe)
+                .issue(
+                    self.io,
+                    self.agent.clock.as_ref(),
+                    &self.agent.service,
+                    self.stop,
+                    observe,
+                )
                 .await?;
             let attempt = issued.attempt;
             if !assistant_seen

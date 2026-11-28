@@ -15,10 +15,12 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::tool_set::ToolSource;
 use crate::{
-    RequestReceipt, SubmissionRequest,
+    Clock, RequestReceipt, SubmissionRequest,
     session::{Session, SessionError, StoredToolActivity, TurnAdmission, TurnEndReason},
-    tool_set::{ToolActivity, ToolSet, ToolSource},
+    tool_set::{ToolActivity, ToolSet},
 };
 
 /// A durable receipt, with a new retained operation only for the first admission.
@@ -116,11 +118,13 @@ pub struct Agent {
     service: Arc<dyn ModelService>,
     model: ModelRef,
     tools: Arc<ToolSet>,
+    clock: Arc<dyn Clock>,
     limits: AgentLimits,
     recovery_scope: Option<crate::AuthorityScope>,
 }
 
 impl Agent {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         service: Arc<dyn ModelService>,
         tools: Arc<dyn ToolSource>,
@@ -129,18 +133,40 @@ impl Agent {
         Self::with_tool_set(service, Arc::new(ToolSet::new([tools])), model)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_tool_set(
         service: Arc<dyn ModelService>,
         tools: Arc<ToolSet>,
         model: ModelRef,
     ) -> Self {
+        Self::with_tool_set_and_clock(
+            service,
+            tools,
+            model,
+            Arc::new(crate::TokioClock::default()),
+        )
+    }
+
+    /// Bind the agent to the host clock used throughout each live Turn.
+    pub fn with_tool_set_and_clock(
+        service: Arc<dyn ModelService>,
+        tools: Arc<ToolSet>,
+        model: ModelRef,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             service,
             model,
             tools,
+            clock,
             limits: AgentLimits::default(),
             recovery_scope: None,
         }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn with_limits(mut self, limits: AgentLimits) -> Self {

@@ -157,6 +157,7 @@ impl Fixture {
         tokio::spawn(async move {
             let guest: Arc<dyn CodeRuntime> = Arc::new(Guest { abandon_reply });
             run(
+                &crate::TokioClock::default(),
                 &guest,
                 CodeLimits::default(),
                 &session,
