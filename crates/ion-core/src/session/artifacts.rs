@@ -43,6 +43,25 @@ pub struct ArtifactPage {
     pub next_offset: Option<u64>,
 }
 
+impl ArtifactPage {
+    /// A UTF-8 view of the page. A final incomplete character can be deferred
+    /// to the next read at `offset + text.len()`. At EOF it is invalid UTF-8.
+    /// The caller is responsible for making text safe for its display surface.
+    pub fn utf8_prefix(&self) -> Option<&str> {
+        match std::str::from_utf8(&self.bytes) {
+            Ok(text) => Some(text),
+            Err(error)
+                if error.error_len().is_none()
+                    && error.valid_up_to() > 0
+                    && self.next_offset.is_some() =>
+            {
+                std::str::from_utf8(&self.bytes[..error.valid_up_to()]).ok()
+            }
+            Err(_) => None,
+        }
+    }
+}
+
 /// Narrow capture capability. Keeping it keeps the Session writer lease alive.
 #[derive(Clone)]
 pub struct ArtifactSink(Arc<Session>, Option<CaptureOrigin>);
@@ -572,7 +591,9 @@ pub(super) fn validate(
             |row| row.get(0),
         )
         .optional()?;
-    let encoded = receipt.flatten().ok_or(SessionError::InvalidHistory)?;
+    let encoded = receipt
+        .flatten()
+        .ok_or(SessionError::ArtifactUnavailable(reference.id))?;
     if serde_json::from_slice::<ArtifactRef>(&encoded)? != *reference {
         return Err(SessionError::InvalidHistory);
     }
@@ -582,7 +603,7 @@ pub(super) fn validate(
 /// The caller has already authorized this exact source observation. Page checks
 /// covered chunks, not the entire artifact per page. SHA receipts detect capture
 /// and copy defects; SQLite plus hashes are not hostile-host tamper protection.
-fn read_page(
+pub(super) fn read_page(
     connection: &Connection,
     reference: &ArtifactRef,
     offset: u64,
@@ -595,6 +616,10 @@ fn read_page(
     let end = offset.saturating_add(limit as u64).min(reference.bytes);
     let mut data = Vec::with_capacity(limit);
     let mut cursor = offset;
+    let corrupt = |reason| SessionError::CorruptArtifact {
+        id: reference.id,
+        reason,
+    };
     if end > offset {
         let mut statement = connection.prepare("SELECT byte_offset,body,checksum FROM artifact_chunks WHERE artifact=?1 AND byte_offset >= (SELECT max(byte_offset) FROM artifact_chunks WHERE artifact=?1 AND byte_offset<=?2) AND byte_offset<?3 ORDER BY byte_offset")?;
         let mut rows = statement.query(params![
@@ -616,9 +641,11 @@ fn read_page(
                 || start > cursor
                 || chunk_end <= cursor
                 || chunk_end > reference.bytes
-                || chunk_checksum(reference.id, start, &body) != hash
             {
-                return Err(SessionError::InvalidHistory);
+                return Err(corrupt("invalid chunk range"));
+            }
+            if chunk_checksum(reference.id, start, &body) != hash {
+                return Err(corrupt("chunk checksum mismatch"));
             }
             let next = end.min(chunk_end);
             data.extend_from_slice(&body[(cursor - start) as usize..(next - start) as usize]);
@@ -626,7 +653,7 @@ fn read_page(
         }
     }
     if cursor != end {
-        return Err(SessionError::InvalidHistory);
+        return Err(corrupt("missing bytes in the requested range"));
     }
     Ok(ArtifactPage {
         offset,
@@ -644,21 +671,7 @@ pub(super) fn page(
     let page = read_page(connection, reference, offset, limit)?;
     // Defer only an incomplete character at a text page boundary, never malformed
     // bytes at EOF. Tiny, binary or unaligned requests keep the exact raw range.
-    let text = match std::str::from_utf8(&page.bytes) {
-        Ok(text) => Some(text),
-        Err(error)
-            if error.error_len().is_none()
-                && error.valid_up_to() > 0
-                && page.next_offset.is_some() =>
-        {
-            Some(
-                std::str::from_utf8(&page.bytes[..error.valid_up_to()])
-                    .expect("valid_up_to bounds a valid UTF-8 prefix"),
-            )
-        }
-        Err(_) => None,
-    }
-    .filter(|text| {
+    let text = page.utf8_prefix().filter(|text| {
         text.chars()
             .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
     });

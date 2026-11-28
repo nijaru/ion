@@ -16,7 +16,13 @@ pub(super) fn start(ui: &mut Frontend, session: &Arc<Session>) -> Result<()> {
     let Some(captures) = ui
         .details
         .as_ref()
-        .and_then(|details| details.view.visible_captures())
+        .and_then(|details| match &details.capture {
+            Some(view) => details
+                .captures()
+                .get(view.selected()?)
+                .map(std::slice::from_ref),
+            None => details.view.visible_captures(),
+        })
     else {
         anyhow::bail!("Scroll to the capture summary to save output");
     };

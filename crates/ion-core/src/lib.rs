@@ -109,8 +109,9 @@ pub use session::{
     RequestKey, RequestReceipt, Session, SessionEntry, SessionError, SessionHistory,
     SessionInputPreview, SessionIo, SessionMetadata, SessionPresentation, SessionReader,
     SessionRetirement, SessionRetirements, SessionStatus, SessionView, StoredToolActivity,
-    SubmissionRequest, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget, TranscriptCursor,
-    TranscriptPage, TurnEndReason, TurnListing, TurnSummary, UnobservedUserShell, UserShellOutcome,
+    SubmissionRequest, ToolCapturePage, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget,
+    TranscriptCursor, TranscriptPage, TurnEndReason, TurnListing, TurnSummary, UnobservedUserShell,
+    UserShellOutcome,
 };
 pub use session_usage::{ModelUsage, SessionUsage, SessionUsageSnapshot, TokenCount, UsageTotals};
 pub use tool_policy::{ToolDecision, ToolPolicy, ToolPolicyRequest};

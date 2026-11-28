@@ -8,9 +8,16 @@ use ion_core::{
     Session, SessionError, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget,
     TranscriptActivity, TranscriptActivityIdentity, TranscriptItem,
 };
+use ion_terminal::KeyEvent;
+use ratatui::text::Line;
 
-use super::{EditorDraft, Frontend, Picker, PickerItem, PickerValue, session_io::ReadOutput};
+use super::{
+    Action, EditorDraft, Frontend, Picker, PickerItem, PickerValue, retained_output,
+    session_io::ReadOutput,
+};
 use crate::{
+    keybindings::{DETAILS, KeyAction, KeyBindings},
+    presentation_style::Theme,
     transcript_detail::{DetailView, result_contains, tools},
     transcript_render::activity::{activity_subject, state_label},
 };
@@ -18,6 +25,7 @@ use crate::{
 pub(super) struct Inspection {
     pub(super) view: DetailView,
     pub(super) source: Source,
+    pub(super) capture: Option<retained_output::View>,
 }
 
 pub(super) enum Source {
@@ -31,6 +39,7 @@ impl Inspection {
         Self {
             view,
             source: Source::Live,
+            capture: None,
         }
     }
 
@@ -38,6 +47,7 @@ impl Inspection {
         Self {
             view,
             source: Source::HistoryPage,
+            capture: None,
         }
     }
 }
@@ -49,6 +59,40 @@ pub(super) struct Position {
 }
 
 impl Inspection {
+    pub(super) fn captures(&self) -> &[ion_core::ArtifactRef] {
+        command_captures(&self.source)
+    }
+
+    pub(super) fn capture_rows(
+        &mut self,
+        width: usize,
+        height: usize,
+        keys: &KeyBindings,
+        theme: &Theme,
+        status: Option<&str>,
+    ) -> Vec<Line<'static>> {
+        self.capture.as_mut().expect("capture owns viewport").rows(
+            width,
+            height,
+            command_captures(&self.source),
+            keys,
+            theme,
+            status,
+        )
+    }
+
+    pub(super) fn controls(&self, keys: &KeyBindings) -> String {
+        let detail = self.view.controls(keys);
+        if self.captures().is_empty() {
+            detail
+        } else {
+            format!(
+                "{} browse output · {detail}",
+                keys.hint(KeyAction::BrowseOutput)
+            )
+        }
+    }
+
     pub(super) fn position(&self) -> Option<Position> {
         match &self.source {
             Source::Recorded(tool) => Some(Position {
@@ -57,6 +101,20 @@ impl Inspection {
             }),
             _ => None,
         }
+    }
+}
+
+fn command_captures(source: &Source) -> &[ion_core::ArtifactRef] {
+    match source {
+        Source::Recorded(tool)
+            if tool.activity.activity.kind == ion_core::ToolActivityKind::Command =>
+        {
+            tool.activity
+                .result
+                .as_ref()
+                .map_or(&[], |result| &result.artifacts)
+        }
+        _ => &[],
     }
 }
 
@@ -186,6 +244,7 @@ fn read_tool(
             inspection: Box::new(Inspection {
                 view: DetailView::new(Some((tool.number, tool.activity.identity))),
                 source: Source::Recorded(Box::new(tool)),
+                capture: None,
             }),
             from,
         })
@@ -285,4 +344,98 @@ fn picker(items: Vec<PickerItem>, searched: bool) -> Result<Picker, &'static str
         selected: 0,
         items,
     })
+}
+
+impl Frontend {
+    pub(super) fn detail_key(&mut self, key: KeyEvent) -> Action {
+        let Some(action) = self.keys.action(DETAILS, key) else {
+            return Action::None;
+        };
+        if key.repeat && action.requires_fresh_press() {
+            return Action::None;
+        }
+        if let Some(inspection) = &mut self.details {
+            let count = inspection.captures().len();
+            if let Some(capture) = &mut inspection.capture {
+                if matches!(action, KeyAction::Cancel | KeyAction::ExpandTools) {
+                    inspection.capture = None;
+                    self.status.clear();
+                    return Action::None;
+                }
+                return capture.key(action, count);
+            }
+            if action == KeyAction::BrowseOutput {
+                if count == 0 {
+                    self.status = "No retained captures in this committed command view".into();
+                    return Action::None;
+                }
+                let (view, next) = retained_output::View::open(count);
+                inspection.capture = Some(view);
+                self.status.clear();
+                return next;
+            }
+        }
+        match action {
+            KeyAction::Cancel | KeyAction::ExpandTools => {
+                if let Some(history) = &mut self.history_view {
+                    if let Some(view) = history.restore_archive() {
+                        self.details = Some(Inspection::page(view));
+                        return Action::None;
+                    }
+                    if history.is_archive() {
+                        self.history_view = None;
+                    } else {
+                        history.close_inspection();
+                    }
+                }
+                self.details = None;
+                if self.pickers.active().is_none() {
+                    self.status = "Details closed".into();
+                }
+            }
+            KeyAction::Earlier | KeyAction::Later
+                if self
+                    .details
+                    .as_ref()
+                    .and_then(Inspection::position)
+                    .is_some() =>
+            {
+                return Action::InspectAdjacent(action == KeyAction::Later);
+            }
+            KeyAction::Earlier | KeyAction::Later
+                if let Some(history) = &mut self.history_view
+                    && history.archive_at_page()
+                    && self.details.as_ref().is_some_and(|inspection| {
+                        inspection.view.at_page_edge(action == KeyAction::Later)
+                    }) =>
+            {
+                history.turn_archive_page(action == KeyAction::Later);
+            }
+            KeyAction::InspectEntry => {
+                if let Some(history) = &mut self.history_view
+                    && let Some(inspection) = &mut self.details
+                {
+                    history.expand_archive(&mut inspection.view);
+                }
+            }
+            KeyAction::SaveOutput => return Action::SaveOutput,
+            KeyAction::Copy => {
+                if self
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.view.copy_evidence())
+                    .is_some()
+                {
+                    return Action::CopyDetail;
+                }
+                self.status = "No selected tool evidence; open /tool N to copy".into();
+            }
+            _ => {
+                if let Some(details) = &mut self.details {
+                    details.view.navigate(action);
+                }
+            }
+        }
+        Action::None
+    }
 }

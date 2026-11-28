@@ -82,7 +82,9 @@ Command rows distinguish nonzero exits from signal termination. Recorded wait fa
 
 Use `/tools output TEXT` to find a top-level operation by a case-sensitive snippet from its recorded result, such as a test diagnostic. It searches text in the saved result, not the contents of raw captures. Open a match to inspect it without rerunning the command. While work is running, `/tool` uses the live transcript so an open result can update. When idle, `/tool` opens one committed result, and `/tool all` opens paged committed history. Left and Right browse that same snapshot. In `/tool all`, scroll an oversized-entry notice to the top and press Enter to expand it; Esc returns to the page. If the evidence exceeds the inspection limit, use `/export`.
 
-When command output spills, **Full output** points to a temporary file for the stream. **Partial output** means the stream did not reach EOF. Open the file directly or copy it somewhere permanent. If it’s gone, expand the result and press `s` when **save output** appears to [save the retained bytes](sessions.md#read-an-artifact) without rerunning the command.
+In a committed command result, press `o` to browse retained output, even after the temporary spill file is gone. If there are multiple captures, select a stream with Up or Down and press Enter. Press `o` again to switch streams. Left and Right turn byte pages. Up, Down, Page Up, and Page Down scroll within the current page. The header shows the stream, byte range (end exclusive), total bytes, and whether capture reached EOF. Press `s` to [save the selected stream's exact bytes](sessions.md#read-an-artifact), including binary or non-UTF-8 data. You can also save from a visible capture summary in tool detail.
+
+Esc returns to the same tool detail. Press Esc again to return to the composer. Alt-L opens the latest tool detail without disturbing the draft or caret.
 
 ## External editors and terminal state
 

@@ -31,6 +31,12 @@ pub struct ToolEvidenceCursor {
     head: u64,
 }
 
+impl ToolEvidenceCursor {
+    fn is_current(self, session: uuid::Uuid, selection: u64, revision: u64) -> bool {
+        self.session == session && self.selection == selection && self.cut <= revision
+    }
+}
+
 pub enum ToolEvidenceTarget {
     Latest,
     Number(NonZeroUsize),
@@ -42,6 +48,12 @@ pub struct ToolEvidence {
     pub number: NonZeroUsize,
     pub total: usize,
     pub activity: TranscriptActivity,
+}
+
+#[derive(Debug)]
+pub struct ToolCapturePage {
+    pub capture: ArtifactRef,
+    pub page: ArtifactPage,
 }
 
 pub struct TranscriptPage {
@@ -346,10 +358,7 @@ impl Session {
                 cut: store.working.state.sequence,
                 head: index.tool_head(),
             });
-            if cursor.session != self.id()
-                || cursor.selection != index.selection
-                || cursor.cut > store.working.state.sequence
-            {
+            if !cursor.is_current(self.id(), index.selection, store.working.state.sequence) {
                 return Ok(None);
             }
             let total = index.tool_count(cursor.head);
@@ -396,6 +405,81 @@ impl Session {
             total,
             activity,
         }))
+    }
+
+    pub(super) fn tool_capture_page(
+        &self,
+        cursor: ToolEvidenceCursor,
+        occurrence: ToolOccurrence,
+        index: usize,
+        offset: u64,
+    ) -> Result<ToolCapturePage, SessionError> {
+        let connection = self.open_file_reader()?;
+        let (snapshot, result_entry) = {
+            let store = self.lock_store()?;
+            let tools = &store.working.context_index;
+            let revision = store.working.state.sequence;
+            if !cursor.is_current(self.id(), tools.selection, revision) {
+                return Err(SessionError::StaleToolEvidence);
+            }
+            if tools.tool_number(cursor.head, occurrence).is_none() {
+                return Err(SessionError::ToolCaptureNotObserved);
+            }
+            let result_entry =
+                tools.tool_batch(occurrence.assistant_entry).results[occurrence.ordinal];
+            if result_entry == 0 || result_entry > cursor.cut {
+                return Err(SessionError::ToolCaptureNotObserved);
+            }
+            let snapshot = connection.unchecked_transaction()?;
+            self.check_read_snapshot(&snapshot, revision)?;
+            (snapshot, result_entry)
+        };
+        let SessionEntry::Assistant {
+            turn,
+            message,
+            tool_activities,
+            ..
+        } = read_entry(&snapshot, occurrence.assistant_entry)?
+        else {
+            return Err(SessionError::InvalidHistory);
+        };
+        let call = message
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                Content::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .nth(occurrence.ordinal)
+            .ok_or(SessionError::InvalidHistory)?;
+        let activity = tool_activities
+            .get(occurrence.ordinal)
+            .filter(|activity| activity.call_id == call.id)
+            .ok_or(SessionError::InvalidHistory)?;
+        if activity.activity.kind != crate::ToolActivityKind::Command {
+            return Err(SessionError::ToolCaptureNotObserved);
+        }
+        let SessionEntry::ToolResult {
+            turn: recorded,
+            result,
+        } = read_entry(&snapshot, result_entry)?
+        else {
+            return Err(SessionError::InvalidHistory);
+        };
+        if recorded != turn || result.call_id != call.id || result.name != call.name {
+            return Err(SessionError::InvalidHistory);
+        }
+        let crate::ToolOutcome::Observed { output, .. } = result.outcome else {
+            return Err(SessionError::ToolCaptureNotObserved);
+        };
+        let retained = output.artifacts.len();
+        let capture = output
+            .artifacts
+            .into_iter()
+            .nth(index)
+            .ok_or(SessionError::ToolCaptureOutOfRange { index, retained })?;
+        let page = artifacts::read_page(&snapshot, &capture, offset, artifacts::PAGE_BYTES)?;
+        Ok(ToolCapturePage { capture, page })
     }
 
     /// Visit top-level tool summaries and saved results, newest first, at one

@@ -54,6 +54,7 @@ actions! {
     Copy, "app.message.copy", COMPOSER | DETAILS, ["ctrl+x"], "Copy answer or selected tool evidence";
     Transcript, "app.transcript.open", COMPOSER | HISTORY, ["alt+t"], "Open or close the read-only transcript";
     ExpandTools, "app.tools.expand", COMPOSER | DETAILS | HISTORY, ["ctrl+o"], "Inspect output (shared inline) or expand/collapse it; close inspection";
+    InspectLatestTool, "app.tools.inspectLatest", COMPOSER, ["alt+l"], "Inspect the latest tool without replacing the draft";
     FollowUp, "app.message.followUp", COMPOSER, ["alt+enter"], "Queue a follow-up while busy; submit normally when idle";
     Dequeue, "app.message.dequeue", COMPOSER, ["alt+up"], "Withdraw queued steering and follow-ups; cycle returned drafts";
     Scope, "tui.select.toggleScope", PICKER, ["tab"], "Toggle model shortlist/all routes or launch Session folder scope";
@@ -93,7 +94,8 @@ actions! {
     PageDown, "tui.editor.pageDown", COMPOSER | DETAILS | CHOICE | HISTORY, ["pagedown"], "Scroll transcript/details or question preview/review down";
     DetailUp, "app.details.up", DETAILS | HISTORY, ["up"], "Scroll details or transcript up one row";
     DetailDown, "app.details.down", DETAILS | HISTORY, ["down"], "Scroll details or transcript down one row";
-    SaveOutput, "app.details.saveOutput", DETAILS, ["s"], "Save retained output from the first visible capture summary";
+    SaveOutput, "app.details.saveOutput", DETAILS, ["s"], "Save the selected capture or the first visible capture summary";
+    BrowseOutput, "app.details.browseOutput", DETAILS, ["o"], "Browse retained command output";
     InspectEntry, "app.details.inspectEntry", DETAILS, ["enter"], "Expand omitted evidence at the top of an archived page";
     DetailStart, "app.details.start", DETAILS, ["home"], "Jump to the start of the current detail page";
     DetailEnd, "app.details.end", DETAILS | HISTORY, ["end"], "Jump to the end of details or follow the transcript tail";
@@ -114,7 +116,9 @@ impl KeyAction {
                 | Self::Transcript
                 | Self::Attachments
                 | Self::ExpandTools
+                | Self::InspectLatestTool
                 | Self::SaveOutput
+                | Self::BrowseOutput
                 | Self::InspectEntry
                 | Self::CycleReasoning
                 | Self::QuestionCollapse

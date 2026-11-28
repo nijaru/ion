@@ -773,3 +773,265 @@ fn shared_shell_typed_images_remain_durable_but_not_model_or_history_text() {
     drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
+    use crate::{ToolActivityKind, ToolOutcome, ToolResultProjection, ToolSettlement};
+
+    let (root, path, session) = fixture();
+    let (turn, _) = session.begin_turn("capture".into(), model()).unwrap();
+    let calls = ["command", "sibling"];
+    session
+        .commit_assistant(
+            turn,
+            AssistantRecord {
+                message: Message {
+                    role: Role::Assistant,
+                    content: calls
+                        .into_iter()
+                        .map(|id| {
+                            Content::ToolCall(ToolCall {
+                                id: id.into(),
+                                name: "exec".into(),
+                                arguments: json!({"command":"fixture"}),
+                                raw_arguments: None,
+                            })
+                        })
+                        .collect(),
+                    provider_replay: None,
+                },
+                tool_activities: calls
+                    .into_iter()
+                    .map(|id| StoredToolActivity {
+                        call_id: id.into(),
+                        activity: ToolActivity {
+                            kind: ToolActivityKind::Command,
+                            subject: None,
+                        },
+                    })
+                    .collect(),
+                execution: ModelExecution {
+                    route: ion_ai::ModelRoute {
+                        logical: model(),
+                        effective: model(),
+                        reason: ion_ai::ModelRouteReason::UserRequest,
+                    },
+                    returned_model: None,
+                },
+                usage: Usage::unknown(),
+            },
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    let occurrence = session.tool_occurrence(turn, "command").unwrap();
+    let sibling = session.tool_occurrence(turn, "sibling").unwrap();
+    let reader = session.reader().unwrap();
+    let target = || ToolEvidenceTarget::Occurrence(occurrence);
+    let before = reader
+        .tool_evidence(None, target())
+        .await
+        .unwrap()
+        .unwrap()
+        .cursor;
+    let limit = artifacts::PAGE_BYTES;
+    let payload = (0..limit * 17 + 9)
+        .map(|i| (i % 251) as u8)
+        .collect::<Vec<_>>();
+    let sink = session.artifact_sink();
+    let stdout = sink.capture("stdout", &payload).unwrap();
+    let stderr = sink.start("stderr").unwrap().finish(false).unwrap();
+    session
+        .record_tool_settlement_with_context(
+            turn,
+            occurrence,
+            ToolSettlement {
+                call_id: "command".into(),
+                name: "exec".into(),
+                outcome: ToolOutcome::Observed {
+                    output: crate::ToolOutput {
+                        artifacts: vec![stdout.clone(), stderr.clone()],
+                        ..crate::ToolOutput::success(json!({"stdout":"preview"}))
+                    },
+                    projection: ToolResultProjection::Observed,
+                },
+            },
+            None,
+        )
+        .unwrap();
+    let pinned = reader
+        .tool_evidence(None, target())
+        .await
+        .unwrap()
+        .unwrap()
+        .cursor;
+    session
+        .record_tool_settlement_with_context(
+            turn,
+            sibling,
+            ToolSettlement {
+                call_id: "sibling".into(),
+                name: "exec".into(),
+                outcome: ToolOutcome::Unknown,
+            },
+            None,
+        )
+        .unwrap();
+    let sibling_result = i64::try_from(session.entry_count().unwrap()).unwrap();
+    session
+        .end_turn(turn, TurnEndReason::Completed, &BTreeSet::new())
+        .unwrap();
+    let selected = session.context_position().unwrap().head_entry;
+    let with_sibling = reader
+        .tool_evidence(None, target())
+        .await
+        .unwrap()
+        .unwrap()
+        .cursor;
+    let connection = Connection::open(&path).unwrap();
+    let sibling_body: Vec<u8> = connection
+        .query_row(
+            "SELECT body FROM entries WHERE seq=?1",
+            [sibling_result],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE entries SET body=?1 WHERE seq=?2",
+            params![
+                br#"{"kind":"invalid_sibling_fixture"}"#.as_slice(),
+                sibling_result
+            ],
+        )
+        .unwrap();
+
+    assert!(matches!(
+        reader.tool_capture_page(before, occurrence, 0, 0).await,
+        Err(SessionError::ToolCaptureNotObserved)
+    ));
+    assert!(matches!(
+        reader.tool_capture_page(pinned, sibling, 0, 0).await,
+        Err(SessionError::ToolCaptureNotObserved)
+    ));
+    assert!(matches!(
+        reader
+            .tool_capture_page(pinned, occurrence, usize::MAX, 0)
+            .await,
+        Err(SessionError::ToolCaptureOutOfRange { retained: 2, .. })
+    ));
+    let empty = reader
+        .tool_capture_page(pinned, occurrence, 1, 0)
+        .await
+        .unwrap();
+    assert_eq!(empty.capture, stderr);
+    assert!(!empty.capture.complete);
+    assert_eq!(
+        empty.page,
+        ArtifactPage {
+            offset: 0,
+            bytes: vec![],
+            next_offset: None
+        }
+    );
+
+    let mut next = Some(0);
+    let mut rebuilt = Vec::new();
+    while let Some(offset) = next {
+        let page = reader
+            .tool_capture_page(with_sibling, occurrence, 0, offset)
+            .await
+            .unwrap();
+        assert_eq!(page.capture, stdout);
+        assert_eq!(page.page.offset, offset);
+        assert!(page.page.bytes.len() <= limit);
+        rebuilt.extend_from_slice(&page.page.bytes);
+        next = page.page.next_offset;
+    }
+    assert_eq!(rebuilt, payload);
+    // One read straddles the 256 KiB storage chunk boundary.
+    let offset = (limit * 16 - 3) as u64;
+    let cross = reader
+        .tool_capture_page(pinned, occurrence, 0, offset)
+        .await
+        .unwrap();
+    assert_eq!(cross.page.bytes, payload[offset as usize..][..limit]);
+    let eof = reader
+        .tool_capture_page(pinned, occurrence, 0, stdout.bytes)
+        .await
+        .unwrap();
+    assert!(eof.page.bytes.is_empty() && eof.page.next_offset.is_none());
+    assert!(matches!(
+        reader
+            .tool_capture_page(pinned, occurrence, 0, stdout.bytes + 1)
+            .await,
+        Err(SessionError::InvalidArtifactRange)
+    ));
+
+    connection
+        .execute(
+            "UPDATE artifact_chunks SET checksum='wrong' WHERE artifact=?1 AND byte_offset=0",
+            [stdout.id.to_string()],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+        Err(SessionError::CorruptArtifact {
+            reason: "chunk checksum mismatch",
+            ..
+        })
+    ));
+    connection
+        .execute(
+            "DELETE FROM artifact_chunks WHERE artifact=?1 AND byte_offset=0",
+            [stdout.id.to_string()],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+        Err(SessionError::CorruptArtifact {
+            reason: "missing bytes in the requested range",
+            ..
+        })
+    ));
+    connection
+        .execute(
+            "UPDATE artifacts SET receipt=NULL WHERE id=?1",
+            [stdout.id.to_string()],
+        )
+        .unwrap();
+    assert!(
+        matches!(reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+        Err(SessionError::ArtifactUnavailable(id)) if id == stdout.id)
+    );
+
+    let other = Arc::new(Session::create(root.join("other.sqlite"), Some(&root)).unwrap());
+    assert!(matches!(
+        other
+            .reader()
+            .unwrap()
+            .tool_capture_page(pinned, occurrence, 0, 0)
+            .await,
+        Err(SessionError::StaleToolEvidence)
+    ));
+    connection
+        .execute(
+            "UPDATE entries SET body=?1 WHERE seq=?2",
+            params![sibling_body, sibling_result],
+        )
+        .unwrap();
+    for head in [0, selected] {
+        session
+            .prepare_navigation(session.context_position().unwrap(), head)
+            .unwrap()
+            .commit()
+            .unwrap();
+        assert!(matches!(
+            reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+            Err(SessionError::StaleToolEvidence)
+        ));
+    }
+
+    drop((connection, sink, reader, session, other));
+    fs::remove_dir_all(root).unwrap();
+}

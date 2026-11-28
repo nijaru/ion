@@ -47,8 +47,8 @@ mod delegation_tests;
 pub(crate) mod history;
 mod presentation;
 pub use presentation::{
-    PresentationCursor, SessionPresentation, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget,
-    TranscriptCursor, TranscriptPage,
+    PresentationCursor, SessionPresentation, ToolCapturePage, ToolEvidence, ToolEvidenceCursor,
+    ToolEvidenceTarget, TranscriptCursor, TranscriptPage,
 };
 mod projection;
 mod prompt_recall;
@@ -2145,6 +2145,19 @@ pub enum SessionError {
     InvalidWorkingDirectory,
     #[error("artifact offset or page limit is out of range")]
     InvalidArtifactRange,
+    #[error("tool evidence selection changed; reopen the tool inspector")]
+    StaleToolEvidence,
+    #[error("selected tool has no committed command observation at this cut")]
+    ToolCaptureNotObserved,
+    #[error("capture index {index} is out of range ({retained} retained captures)")]
+    ToolCaptureOutOfRange { index: usize, retained: usize },
+    #[error("retained artifact {0} has no stored receipt")]
+    ArtifactUnavailable(uuid::Uuid),
+    #[error("retained artifact {id} is corrupt: {reason}")]
+    CorruptArtifact {
+        id: uuid::Uuid,
+        reason: &'static str,
+    },
     #[error("no committed result references artifact {0}")]
     ArtifactNotReferenced(uuid::Uuid),
     #[error("Session storage failed: {0}")]

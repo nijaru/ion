@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::display_text::{fit_line, push_wrapped};
-use crate::keybindings::{self, COMPLETION, COMPOSER, DETAILS, HISTORY, KeyAction, KeyBindings};
+use crate::keybindings::{self, COMPLETION, COMPOSER, HISTORY, KeyAction, KeyBindings};
 use crate::terminal_commands::Builtin;
 use crate::transcript_detail::DetailView;
 use anyhow::{Context, Result};
@@ -57,6 +57,7 @@ mod provider_usage;
 mod question;
 mod recovery;
 mod resource_commands;
+mod retained_output;
 mod session_io;
 mod session_search;
 mod setup;
@@ -457,6 +458,11 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                                 && let Err(error) = evidence::adjacent(&mut ui, runtime.session(), later)
                             {
                                 ui.status = format!("{error:#}");
+                            }
+                        },
+                        Action::ReadCapture(step) => {
+                            if let Err(error) = retained_output::start(&mut ui, runtime.session(), step) {
+                                ui.status = format!("Cannot read retained output: {error:#}");
                             }
                         },
                         Action::SaveOutput => {
@@ -903,6 +909,7 @@ enum Action {
     PasteClipboard,
     CopyDetail,
     InspectAdjacent(bool),
+    ReadCapture(retained_output::Step),
     SaveOutput,
     Command(CommandInput),
     Pick(PickerValue),
@@ -1224,6 +1231,9 @@ impl Frontend {
                 }
                 Action::None
             }
+            Some(KeyAction::InspectLatestTool) => {
+                Action::Command(CommandInput::Shortcut(Builtin::Tool))
+            }
             Some(KeyAction::Transcript) => {
                 self.editor.completion.clear();
                 self.pickers.cancel_files();
@@ -1304,11 +1314,13 @@ impl Frontend {
         self.invalidate_interaction_paint();
         match self.input_target() {
             interaction::InputTarget::Details => {
-                self.details
-                    .as_mut()
-                    .expect("derived inspector focus")
-                    .view
-                    .scroll_by(if down { 3 } else { -3 });
+                let details = self.details.as_mut().expect("derived inspector focus");
+                let movement = if down { 3 } else { -3 };
+                if let Some(capture) = &mut details.capture {
+                    capture.scroll(movement);
+                } else {
+                    details.view.scroll_by(movement);
+                }
             }
             interaction::InputTarget::History => {
                 if let Some(history) = &mut self.history_view {
@@ -1379,73 +1391,6 @@ impl Frontend {
                 self.details = Some(evidence::Inspection::page(DetailView::at_source(source)));
             }
         }
-    }
-
-    fn detail_key(&mut self, key: KeyEvent) -> Action {
-        match self.keys.action(DETAILS, key) {
-            Some(KeyAction::ExpandTools | KeyAction::InspectEntry) if key.repeat => {}
-            Some(KeyAction::Cancel | KeyAction::ExpandTools) => {
-                if let Some(history) = &mut self.history_view {
-                    if let Some(view) = history.restore_archive() {
-                        self.details = Some(evidence::Inspection::page(view));
-                        return Action::None;
-                    }
-                    if history.is_archive() {
-                        self.history_view = None;
-                    } else {
-                        history.close_inspection();
-                    }
-                }
-                self.details = None;
-                if self.pickers.active().is_none() {
-                    self.status = "Details closed".into();
-                }
-            }
-            Some(action @ (KeyAction::Earlier | KeyAction::Later))
-                if self
-                    .details
-                    .as_ref()
-                    .and_then(evidence::Inspection::position)
-                    .is_some() =>
-            {
-                return Action::InspectAdjacent(action == KeyAction::Later);
-            }
-            Some(action @ (KeyAction::Earlier | KeyAction::Later))
-                if let Some(history) = &mut self.history_view
-                    && history.archive_at_page()
-                    && self.details.as_ref().is_some_and(|inspection| {
-                        inspection.view.at_page_edge(action == KeyAction::Later)
-                    }) =>
-            {
-                history.turn_archive_page(action == KeyAction::Later);
-            }
-            Some(KeyAction::InspectEntry) => {
-                if let Some(history) = &mut self.history_view
-                    && let Some(inspection) = &mut self.details
-                {
-                    history.expand_archive(&mut inspection.view);
-                }
-            }
-            Some(KeyAction::SaveOutput) => return Action::SaveOutput,
-            Some(KeyAction::Copy) => {
-                if self
-                    .details
-                    .as_ref()
-                    .and_then(|details| details.view.copy_evidence())
-                    .is_some()
-                {
-                    return Action::CopyDetail;
-                }
-                self.status = "No selected tool evidence; open /tool N to copy".into();
-            }
-            Some(action) => {
-                if let Some(details) = &mut self.details {
-                    details.view.navigate(action);
-                }
-            }
-            None => {}
-        }
-        Action::None
     }
 
     fn discard_provisional(&mut self) {
@@ -1937,6 +1882,24 @@ fn modal_rows(
     ui.invalidate_interaction_paint();
     let width = width.max(1) as usize;
     let height = height.max(1) as usize;
+    if ui
+        .details
+        .as_ref()
+        .is_some_and(|inspection| inspection.capture.is_some())
+    {
+        let status = visible_status(ui, operation);
+        let inspector = ui.details.as_mut().expect("capture owns viewport");
+        return (
+            inspector.capture_rows(
+                width,
+                height,
+                &ui.keys,
+                ui.themes.theme(),
+                status.as_deref(),
+            ),
+            None,
+        );
+    }
     let inspector = ui.details.as_mut().expect("inspector owns viewport");
     match &inspector.source {
         evidence::Source::HistoryPage => {
@@ -1994,11 +1957,8 @@ fn modal_rows(
     rows.resize_with(height, || Line::raw(""));
 
     let controls = show_controls.then(|| {
-        ui.details
-            .as_ref()
-            .expect("inspector owns viewport")
-            .view
-            .controls(&ui.keys)
+        let inspector = ui.details.as_ref().expect("inspector owns viewport");
+        inspector.controls(&ui.keys)
     });
     let mut next_row = viewport;
     for label in controls.iter().chain(status.iter()).take(status_height) {

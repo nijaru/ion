@@ -246,6 +246,21 @@ impl SessionReader {
             .await
     }
 
+    /// Read up to 16 KiB from one retained capture in a committed, top-level
+    /// command observation. The capture index is zero-based within that result.
+    /// Appends never add observations to the cursor's cut. Select a fresh tool
+    /// after changing the Session or its selected context.
+    pub async fn tool_capture_page(
+        &self,
+        cursor: super::ToolEvidenceCursor,
+        occurrence: crate::ToolOccurrence,
+        index: usize,
+        offset: u64,
+    ) -> Result<super::ToolCapturePage, SessionError> {
+        self.run(move |session| session.tool_capture_page(cursor, occurrence, index, offset))
+            .await
+    }
+
     pub async fn transcript_evidence(
         &self,
         page: super::TranscriptCursor,

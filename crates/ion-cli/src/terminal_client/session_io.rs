@@ -20,6 +20,10 @@ pub(super) enum ReadOutput {
         inspection: Box<super::evidence::Inspection>,
         from: Option<super::evidence::Position>,
     },
+    Capture {
+        id: uuid::Uuid,
+        result: Result<ion_core::ToolCapturePage, ion_core::SessionError>,
+    },
     Status(String),
     Notice(String),
     CredentialRemoved(String),
@@ -585,11 +589,13 @@ pub(super) fn apply(
                     == ui
                         .details
                         .as_ref()
+                        .filter(|view| view.capture.is_none())
                         .and_then(super::evidence::Inspection::position)
             {
                 ui.details = Some(*inspection);
             }
         }
+        Ok(ReadOutput::Capture { id, result }) => super::retained_output::finish(ui, id, result),
         Ok(ReadOutput::Status(status)) => ui.status = status,
         Ok(ReadOutput::Notice(notice)) => ui.print(notice),
         Ok(ReadOutput::CredentialRemoved(provider)) => {
