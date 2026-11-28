@@ -175,6 +175,15 @@ impl ModelChoice {
     }
 }
 
+pub(crate) fn validate_configured_provider(provider: &str) -> Result<()> {
+    validate_provider_id(provider)?;
+    ensure!(
+        !provider.starts_with(crate::auth::chatgpt::PLAN_ROUTE_PREFIX),
+        "ChatGPT plan models require an explicit account binding"
+    );
+    Ok(())
+}
+
 pub struct ModelStore {
     root: PathBuf,
     scope_override: Option<Vec<String>>,
@@ -195,7 +204,7 @@ impl ModelStore {
     }
 
     pub fn save_default(&self, saved: &SavedSelection) -> Result<Selection> {
-        validate_provider_id(&saved.provider)?;
+        validate_configured_provider(&saved.provider)?;
         // Serialize read/modify/publish, including between separate CLI processes.
         // Keep the lock inode stable while replacing the configuration document.
         let _lock = config_file::lock(&self.root.join("models.lock"), Visibility::Private)?;
@@ -521,7 +530,7 @@ impl ModelStore {
     }
 
     fn resolve_saved(&self, saved: &SavedSelection) -> Result<Selection> {
-        validate_provider_id(&saved.provider)?;
+        validate_configured_provider(&saved.provider)?;
         ensure!(
             saved.context_window_tokens != Some(0),
             "context window must be greater than zero"

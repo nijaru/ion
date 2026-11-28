@@ -59,6 +59,8 @@ struct Item {
 
 pub(super) struct ResponsesState {
     pub(super) budget: ResponseBudget,
+    mode: ResponsesMode,
+    request_id: Option<String>,
     id: Option<String>,
     model: Option<String>,
     items: BTreeMap<usize, Item>,
@@ -71,6 +73,8 @@ impl Default for ResponsesState {
     fn default() -> Self {
         Self {
             budget: ResponseBudget::default(),
+            mode: ResponsesMode::Api,
+            request_id: None,
             id: None,
             model: None,
             items: BTreeMap::new(),
@@ -216,6 +220,14 @@ impl Item {
 }
 
 impl ResponsesState {
+    pub(super) fn new(mode: ResponsesMode, request_id: Option<String>) -> Self {
+        Self {
+            mode,
+            request_id,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn accept(
         &mut self,
         value: &Value,
@@ -480,7 +492,7 @@ impl ResponsesState {
                     return Err(invalid("duplicate Responses item finalization"));
                 }
                 item.check(&value["item"])?;
-                project_output(std::slice::from_ref(&value["item"]), false)?;
+                project_output(std::slice::from_ref(&value["item"]), false, self.mode)?;
                 self.budget.retain_value(&value["item"])?;
                 item.final_item = Some(value["item"].clone());
                 item.channels.clear();
@@ -508,7 +520,7 @@ impl ResponsesState {
                 // Retain the native terminal array, including terminal-only
                 // reasoning. It remains coupled to its neutral projection.
                 self.budget.retain_value(&response["output"])?;
-                let content = project_output(output, completed)?;
+                let content = project_output(output, completed, self.mode)?;
                 let termination = if completed {
                     ResponseTermination::Completed
                 } else {
@@ -545,12 +557,21 @@ impl ResponsesState {
                 events.push(ModelStreamEvent::Completed(response));
             }
             "response.failed" | "error" => {
-                let mut failure = if kind == "response.failed" {
+                let envelope = if kind == "response.failed" {
                     self.metadata(&value["response"], &mut events)?;
-                    chat_stream_error(&json!({"error":value["response"]["error"]}))
+                    json!({"error":value["response"]["error"]})
                 } else {
-                    chat_stream_error(&json!({"error":value}))
+                    json!({"error":value})
                 };
+                let mut failure = chat_stream_error(&envelope);
+                if self.mode == ResponsesMode::ChatGptPlan {
+                    annotate_plan_failure(
+                        &mut failure,
+                        None,
+                        Some(&envelope),
+                        self.request_id.as_deref(),
+                    );
+                }
                 // A failed terminal record can itself contain generated output.
                 // Publish that evidence before raising the classified error.
                 if kind == "response.failed"

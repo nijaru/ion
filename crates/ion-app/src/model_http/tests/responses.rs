@@ -1,10 +1,14 @@
-use super::super::responses_request::{RESPONSES_REPLAY, project_output, responses_body as encode};
+use super::super::responses_request::{RESPONSES_REPLAY, project_output};
 use super::*;
+
+fn encode(request: &ModelRequest, endpoint: &Url) -> Result<Value, ProviderError> {
+    super::super::responses_request::responses_body(request, endpoint, ResponsesMode::Api)
+}
 
 fn responses_body(request: &ModelRequest) -> Result<Value, ProviderError> {
     encode(
         request,
-        &reqwest::Url::parse("http://localhost/v1/responses").unwrap(),
+        &Url::parse("http://localhost/v1/responses").unwrap(),
     )
 }
 
@@ -428,7 +432,7 @@ fn stateless_request_retains_native_phases_refusals_and_tool_status() {
     ];
     request.messages.push(Message {
         role: Role::Assistant,
-        content: project_output(&output, true).unwrap(),
+        content: project_output(&output, true, ResponsesMode::Api).unwrap(),
         provider_replay: Some(ProviderReplay::new(
             "test",
             RESPONSES_REPLAY,
@@ -943,7 +947,7 @@ fn migrated_aliases_pair_results_without_rewriting_native_continuation() {
     let conflict = vec![call_item("ion_0", "{}")];
     r.messages.push(Message {
         role: Role::Assistant,
-        content: project_output(&conflict, true).unwrap(),
+        content: project_output(&conflict, true, ResponsesMode::Api).unwrap(),
         provider_replay: Some(ProviderReplay::new(
             "test",
             RESPONSES_REPLAY,

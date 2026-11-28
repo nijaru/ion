@@ -4,14 +4,7 @@ mod files;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    fmt,
-    fs::File,
-    path::Path,
-    str::FromStr,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{fmt, fs::File, path::Path, str::FromStr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -105,7 +98,7 @@ pub enum ConnectionStatus {
 }
 
 /// Non-secret snapshot. `Connected` describes the local grant, not a probe of
-/// provider availability; use `ProfileStore::access` before dispatch.
+/// provider availability.
 pub struct Profile {
     id: ProfileId,
     identity: Option<identity::Identity>,
@@ -127,20 +120,15 @@ impl Profile {
     }
 }
 
-/// Short-lived access for this exact account and the official ChatGPT plan
-/// resource. The host must not cache it across requests or send it to another
-/// origin. It does not confer authority to refresh or export tokens.
-pub struct PlanAccess {
+/// Short-lived bearer retained only within the official plan transport.
+pub(crate) struct PlanAccess {
     token: String,
     expires_at: u64,
 }
 
 impl PlanAccess {
-    pub fn bearer(&self) -> &str {
+    pub(crate) fn bearer(&self) -> &str {
         &self.token
-    }
-    pub fn expires_at(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(self.expires_at)
     }
 }
 
@@ -335,10 +323,19 @@ impl ProfileStore {
         })
     }
 
+    pub(crate) fn plan_provider(&self, id: &ProfileId) -> String {
+        let mut digest = Sha256::new();
+        digest.update(b"ion-chatgpt-plan-v1\0");
+        digest.update(self.host.0.as_bytes());
+        digest.update(id.as_str().as_bytes());
+        let digest = format!("{:x}", digest.finalize());
+        format!("{}{:.32}", super::PLAN_ROUTE_PREFIX, digest)
+    }
+
     /// Resolve again immediately before each model request. Does not hold the
     /// lease after returning; like any short-lived credential, the result may
     /// be revoked before dispatch. Never falls back to another payment route.
-    pub async fn access(
+    pub(crate) async fn access(
         &self,
         id: &ProfileId,
         stop: &CancellationToken,

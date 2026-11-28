@@ -13,7 +13,8 @@ use crate::{ProviderError, ProviderErrorKind};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationControls {
-    /// Positive output cap. A provider without an optional cap still sends one.
+    /// Positive output cap for local planning. Encoders omit it on routes
+    /// that do not support a provider-side cap.
     pub max_output_tokens: u32,
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,

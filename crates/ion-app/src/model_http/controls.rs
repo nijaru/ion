@@ -121,15 +121,31 @@ fn anthropic_budget(effort: Reasoning, max_output: u32) -> Result<u32, ProviderE
     Ok(budget)
 }
 
-fn responses_control_fields(
+pub(super) fn responses_control_fields(
     model: &str,
     controls: &ion_ai::GenerationControls,
+    mode: ResponsesMode,
 ) -> Result<Value, ProviderError> {
-    if controls.max_output_tokens < 16 {
-        return Err(invalid("Responses requires at least 16 output tokens"));
-    }
+    let mut fields = if mode == ResponsesMode::ChatGptPlan {
+        if controls.temperature.is_some() || controls.top_p.is_some() {
+            return Err(unsupported(
+                "explicit sampling is not supported by the ChatGPT plan route",
+            ));
+        }
+        if matches!(controls.tool_choice, ToolChoice::Named(_)) {
+            return Err(unsupported(
+                "forcing a named function is not supported by the ChatGPT plan route",
+            ));
+        }
+        // Plan HTTP requests do not accept a provider-side output limit.
+        json!({})
+    } else {
+        if controls.max_output_tokens < 16 {
+            return Err(invalid("Responses requires at least 16 output tokens"));
+        }
+        json!({"max_output_tokens":controls.max_output_tokens})
+    };
     let profile = ResponsesProfile::for_model(model);
-    let mut fields = json!({"max_output_tokens":controls.max_output_tokens});
     match controls.reasoning {
         Reasoning::ProviderDefault => {}
         Reasoning::Off => {
@@ -195,7 +211,7 @@ pub(super) fn control_fields(
         return anthropic_control_fields(model, controls, native_anthropic);
     }
     if wire == HttpWire::OpenAiResponses {
-        return responses_control_fields(&model.model, controls);
+        return responses_control_fields(&model.model, controls, ResponsesMode::Api);
     }
     if wire == HttpWire::GeminiGenerateContent {
         return super::gemini_request::gemini_controls(model, controls);

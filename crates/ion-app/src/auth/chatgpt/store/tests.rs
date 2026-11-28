@@ -1,3 +1,5 @@
+mod plan;
+
 use super::*;
 use crate::auth::chatgpt::{
     ISSUER, RESOURCE, SCOPES,
@@ -13,6 +15,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
     process::Stdio,
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -185,7 +188,7 @@ async fn remembers_a_callback_then_uses_only_the_verified_profile_after_reopen()
     ));
     let access = reopened.access(&id, stop).await.unwrap();
     assert_eq!(access.bearer(), "fixture-access");
-    assert!(access.expires_at() > SystemTime::now());
+    assert!(access.expires_at > provider::unix_now().unwrap());
     let other = fixture
         .install(&CLIENT.to_ascii_uppercase(), 3600, None)
         .await;

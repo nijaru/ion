@@ -7,6 +7,32 @@ use super::*;
 use crate::catalog::ResponsesProfile;
 
 pub(super) const RESPONSES_REPLAY: &str = "openai_responses_output";
+const PLAN_NAMESPACE: &str = "ion";
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum ResponsesMode {
+    #[default]
+    Api,
+    ChatGptPlan,
+}
+
+impl ResponsesMode {
+    pub(super) fn controls(
+        self,
+        model: &ion_ai::ModelRef,
+        controls: &ion_ai::GenerationControls,
+    ) -> Result<Value, ProviderError> {
+        controls.validate()?;
+        controls::responses_control_fields(&model.model, controls, self)
+    }
+
+    fn namespace(self) -> Option<&'static str> {
+        match self {
+            Self::Api => None,
+            Self::ChatGptPlan => Some(PLAN_NAMESPACE),
+        }
+    }
+}
 
 pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, ProviderError> {
     value
@@ -20,6 +46,7 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, Provide
 pub(super) fn project_output(
     output: &[Value],
     completed: bool,
+    mode: ResponsesMode,
 ) -> Result<Vec<Content>, ProviderError> {
     let mut content = Vec::new();
     let mut ids = BTreeSet::new();
@@ -86,9 +113,9 @@ pub(super) fn project_output(
                     let namespace = namespace
                         .as_str()
                         .ok_or_else(|| invalid("invalid Responses function namespace"))?;
-                    if !namespace.is_empty() {
+                    if !namespace.is_empty() && Some(namespace) != mode.namespace() {
                         return Err(unsupported(
-                            "Responses namespaced functions are not in the flat tool catalogue",
+                            "Responses function is outside the registered namespace",
                         ));
                     }
                 }
@@ -132,6 +159,7 @@ fn visible(content: &[Content]) -> Vec<&Content> {
 fn replay_output<'a>(
     message: &'a Message,
     request: &ModelRequest,
+    mode: ResponsesMode,
 ) -> Result<Option<(&'a [Value], bool)>, ProviderError> {
     let Some(replay) = provider_replay(message, &request.route.effective.provider)? else {
         return Ok(None);
@@ -144,7 +172,7 @@ fn replay_output<'a>(
         .ok_or_else(|| invalid("invalid Responses output replay"))?;
     // Truncated calls are retained as non-dispatched calls by Core. Their raw
     // argument text must remain coupled to the original continuation record.
-    let projection = project_output(output, false)?;
+    let projection = project_output(output, false, mode)?;
     if visible(&projection) != visible(&message.content) {
         return Err(invalid("Responses replay differs from committed content"));
     }
@@ -164,14 +192,10 @@ fn image(image: &ion_ai::ImageContent) -> Value {
 pub(super) fn responses_body(
     request: &ModelRequest,
     endpoint: &reqwest::Url,
+    mode: ResponsesMode,
 ) -> Result<Value, ProviderError> {
     validate_request(request)?;
-    let mut body = control_fields(
-        &request.route.effective,
-        &request.controls,
-        HttpWire::OpenAiResponses,
-        false,
-    )?;
+    let mut body = mode.controls(&request.route.effective, &request.controls)?;
     let mut input = Vec::new();
     if let Some(instructions) = &request.instructions {
         if endpoint.scheme() == "https"
@@ -190,7 +214,7 @@ pub(super) fn responses_body(
     let mut ids = ToolIds::default();
     for message in &request.messages {
         transcript.begin(message)?;
-        let replay = replay_output(message, request)?;
+        let replay = replay_output(message, request, mode)?;
         let mut parts = Vec::new();
         let mut aliases = BTreeMap::new();
         for part in &message.content {
@@ -210,8 +234,12 @@ pub(super) fn responses_body(
                         if !parts.is_empty() {
                             input.push(json!({"type":"message","role":"assistant","content":std::mem::take(&mut parts)}));
                         }
-                        input.push(json!({"type":"function_call","call_id":id.as_ref(),"name":call.name,
-                            "arguments":call.raw_arguments.clone().unwrap_or_else(||call.arguments.to_string())}));
+                        let mut item = json!({"type":"function_call","call_id":id.as_ref(),"name":call.name,
+                            "arguments":call.raw_arguments.clone().unwrap_or_else(||call.arguments.to_string())});
+                        if let Some(namespace) = mode.namespace() {
+                            item["namespace"] = json!(namespace);
+                        }
+                        input.push(item);
                     }
                 }
                 Part::ToolResult { result, id } => {
@@ -256,16 +284,19 @@ pub(super) fn responses_body(
     body["store"] = json!(false);
     body["include"] = json!(["reasoning.encrypted_content"]);
     if !request.tools.is_empty() {
-        body["tools"] = Value::Array(
-            request
-                .tools
-                .iter()
-                .map(|tool| {
-                    json!({"type":"function","name":tool.name,
-            "description":tool.description,"parameters":tool.input_schema,"strict":false})
-                })
-                .collect(),
-        );
+        let functions = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({"type":"function","name":tool.name,
+                "description":tool.description,"parameters":tool.input_schema,"strict":false})
+            })
+            .collect::<Vec<_>>();
+        body["tools"] = if let Some(namespace) = mode.namespace() {
+            json!([{"type":"namespace","name":namespace,"description":"Local tools available to Ion","tools":functions}])
+        } else {
+            Value::Array(functions)
+        };
         body["parallel_tool_calls"] = json!(request.controls.parallel_tool_calls);
         body["tool_choice"] = match &request.controls.tool_choice {
             ToolChoice::Auto => json!("auto"),

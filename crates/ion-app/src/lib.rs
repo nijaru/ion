@@ -96,7 +96,9 @@ pub use mcp::{
     McpServerSnapshot, McpServerStatus, McpStartup, McpStdioServer, McpToolCounts, McpTools,
     McpValue,
 };
-pub use model_http::{HttpModelService, HttpWire};
+pub use model_http::{
+    ChatGptModel, ChatGptModels, ChatGptPlan, HttpModelService, HttpWire, PlanModel,
+};
 pub use model_setup::{
     ModelChoice, ModelChoices, ModelCycleDirection, ModelScopeChoices, ModelScopeEntry,
     ModelSelectionRequired, ModelStore, SavedSelection, Selection, Wire,
@@ -227,6 +229,7 @@ impl Host {
     /// Binding does not grant model access: credentials are checked at admission
     /// and dispatch, leaving passive Session inspection available without a key.
     pub fn agent(&self, selected: &Selection, tools: Arc<ToolSet>) -> Result<Arc<Agent>> {
+        model_setup::validate_configured_provider(&selected.provider)?;
         let resolver = self
             .credentials
             .resolver(&selected.provider, selected.api_key_env.as_deref())?;

@@ -33,6 +33,7 @@ mod errors;
 mod gemini;
 mod gemini_request;
 mod limits;
+mod plan;
 mod responses;
 mod responses_request;
 mod tool_ids;
@@ -56,8 +57,10 @@ use errors::{
 use gemini::GeminiState;
 use gemini_request::{gemini_body, stream_url as gemini_stream_url};
 use limits::{ResponseBudget, StreamBudget};
+pub use plan::{ChatGptModel, ChatGptModels, ChatGptPlan, PlanModel};
+use plan::{annotate_plan_failure, plan_request_id};
 use responses::ResponsesState;
-use responses_request::responses_body;
+use responses_request::{ResponsesMode, responses_body};
 
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_ERROR_BODY: usize = 16 * 1024;
@@ -109,10 +112,20 @@ pub struct HttpModelService {
     client: Client,
     endpoint: Url,
     wire: HttpWire,
-    credentials: Arc<dyn CredentialResolver>,
-    requires_key: bool,
+    auth: RouteAuth,
     capabilities: ModelCapabilities,
     context_window_tokens: Option<u32>,
+}
+
+enum RouteAuth {
+    Key {
+        resolver: Arc<dyn CredentialResolver>,
+        required: bool,
+    },
+    Plan {
+        plan: Arc<ChatGptPlan>,
+        model: ion_ai::ModelRef,
+    },
 }
 
 impl HttpModelService {
@@ -201,8 +214,10 @@ impl HttpModelService {
             client,
             endpoint,
             wire,
-            credentials,
-            requires_key: false,
+            auth: RouteAuth::Key {
+                resolver: credentials,
+                required: false,
+            },
             capabilities,
             context_window_tokens,
         })
@@ -211,25 +226,49 @@ impl HttpModelService {
     /// Require a credential for this selected route. Constructors otherwise allow
     /// anonymous custom endpoints; wire format alone does not imply access policy.
     pub fn with_required_credential(mut self, required: bool) -> Self {
-        self.requires_key = required;
+        if let RouteAuth::Key {
+            required: policy, ..
+        } = &mut self.auth
+        {
+            *policy = required;
+        }
         self
+    }
+
+    fn responses_mode(&self) -> ResponsesMode {
+        match &self.auth {
+            RouteAuth::Key { .. } => ResponsesMode::Api,
+            RouteAuth::Plan { .. } => ResponsesMode::ChatGptPlan,
+        }
+    }
+
+    fn validate_binding(&self, requested: &ion_ai::ModelRef) -> Result<(), ProviderError> {
+        if let RouteAuth::Plan { model, .. } = &self.auth
+            && requested != model
+        {
+            return Err(invalid(
+                "model does not match the selected ChatGPT plan binding",
+            ));
+        }
+        Ok(())
     }
 
     async fn credential_header(&self) -> Result<Option<HeaderValue>, ProviderError> {
         // The caller owns lookup cancellation by dropping this future. No lookup
         // or provider request is spawned into an independent task.
-        let key = self
-            .credentials
-            .resolve(CancellationToken::new())
-            .await
-            .map_err(|_| {
-                error(
-                    ProviderErrorKind::Authentication,
-                    "credential resolution failed",
-                )
-            })?;
+        let stop = CancellationToken::new();
+        let (resolver, required) = match &self.auth {
+            RouteAuth::Plan { plan, .. } => return plan.authorization(&stop).await.map(Some),
+            RouteAuth::Key { resolver, required } => (resolver, *required),
+        };
+        let key = resolver.resolve(stop).await.map_err(|_| {
+            error(
+                ProviderErrorKind::Authentication,
+                "credential resolution failed",
+            )
+        })?;
         let Some(key) = key else {
-            return if self.requires_key {
+            return if required {
                 Err(error(
                     ProviderErrorKind::Authentication,
                     "provider credential required",
@@ -295,8 +334,11 @@ impl ModelService for HttpModelService {
         model: &ion_ai::ModelRef,
         controls: &ion_ai::GenerationControls,
     ) -> Result<(), ProviderError> {
-        let native = self.native_anthropic();
-        control_fields(model, controls, self.wire, native).map(|_| ())
+        self.validate_binding(model)?;
+        if self.wire == HttpWire::OpenAiResponses {
+            return self.responses_mode().controls(model, controls).map(|_| ());
+        }
+        control_fields(model, controls, self.wire, self.native_anthropic()).map(|_| ())
     }
 
     fn context_encoding_overhead(
@@ -315,6 +357,9 @@ impl ModelService for HttpModelService {
         request: &'a ModelRequest,
     ) -> BoxFuture<'a, Result<ModelStream, ProviderError>> {
         Box::pin(async move {
+            self.validate_binding(&request.route.logical)?;
+            self.validate_binding(&request.route.effective)?;
+            let mode = self.responses_mode();
             let native_anthropic = self.native_anthropic();
             let endpoint = if self.wire == HttpWire::GeminiGenerateContent {
                 gemini_stream_url(&self.endpoint, &request.route.effective.model)?
@@ -324,7 +369,7 @@ impl ModelService for HttpModelService {
             let mut anthropic_betas = None;
             let mut anthropic_prefix = None;
             let mut body = match self.wire {
-                HttpWire::OpenAiResponses => responses_body(request, &self.endpoint)?,
+                HttpWire::OpenAiResponses => responses_body(request, &self.endpoint, mode)?,
                 HttpWire::GeminiGenerateContent => gemini_body(request)?,
                 HttpWire::AnthropicMessages => {
                     let prepared = anthropic_request_for_route(
@@ -344,14 +389,6 @@ impl ModelService for HttpModelService {
             {
                 body["cache_control"] = json!({"type":"ephemeral"});
             }
-            let mut decoder = match self.wire {
-                HttpWire::OpenAiResponses => Decoder::Responses(ResponsesState::default()),
-                HttpWire::GeminiGenerateContent => Decoder::Gemini(GeminiState::default()),
-                HttpWire::AnthropicMessages => Decoder::Anthropic(AnthropicState::new(
-                    anthropic_prefix.expect("Anthropic request supplies prefix digest"),
-                )),
-                _ => Decoder::Chat(ChatState::new(self.wire)),
-            };
             let credential = self.credential_header().await?;
             let mut post = self
                 .client
@@ -388,6 +425,9 @@ impl ModelService for HttpModelService {
                 .and_then(|h| h.to_str().ok())
                 .and_then(|h| h.split(';').next())
                 .map(str::trim);
+            let plan_request_id = (mode == ResponsesMode::ChatGptPlan)
+                .then(|| plan_request_id(response.headers()))
+                .flatten();
             let is_sse = mime.is_some_and(|mime| mime.eq_ignore_ascii_case("text/event-stream"));
             let is_json = mime.is_some_and(is_json_media_type);
             let is_problem =
@@ -396,35 +436,7 @@ impl ModelService for HttpModelService {
             if !success || is_json {
                 let status = response.status().as_u16();
                 let retry_after_ms = parse_retry_after(response.headers());
-                let mut body = Vec::new();
-                let mut body_failure = None;
-                // Diagnostics are optional and cannot hold a known failure
-                // open indefinitely by trickling bytes below the size cap.
-                let deadline = tokio::time::Instant::now() + ERROR_BODY_TIMEOUT;
-                while body.len() < MAX_ERROR_BODY {
-                    let chunk = match tokio::time::timeout_at(deadline, response.chunk()).await {
-                        Ok(Ok(Some(chunk))) => chunk,
-                        Ok(Ok(None)) => break,
-                        Ok(Err(_)) => {
-                            body_failure =
-                                Some(transport("provider error response body could not be read"));
-                            break;
-                        }
-                        Err(_) => {
-                            body_failure = Some(error(
-                                ProviderErrorKind::Timeout,
-                                "provider error response body timed out",
-                            ));
-                            break;
-                        }
-                    };
-                    append_error_prefix(&mut body, &chunk);
-                }
-                let value = if body_failure.is_none() {
-                    serde_json::from_slice::<Value>(&body).ok()
-                } else {
-                    None
-                };
+                let (value, body_failure) = read_http_diagnostic(&mut response).await;
                 let problem = value
                     .as_ref()
                     .filter(|_| is_problem)
@@ -454,7 +466,14 @@ impl ModelService for HttpModelService {
                 let kind = classify_status_error(status, provider_error);
                 let detail = provider_error
                     .and_then(provider_error_detail_value)
-                    .or(problem);
+                    .or(problem)
+                    .or_else(|| {
+                        if mode == ResponsesMode::ChatGptPlan {
+                            value.as_ref().and_then(problem_detail)
+                        } else {
+                            None
+                        }
+                    });
                 let mut message = detail.map_or_else(
                     || format!("provider returned HTTP {status}"),
                     |detail| format!("provider returned HTTP {status}: {detail}"),
@@ -467,15 +486,34 @@ impl ModelService for HttpModelService {
                 if let Some(delay_ms) = retry_after_ms {
                     message.push_str(&format!("; retry after {} ms", delay_ms));
                 }
-                return Err(ProviderError {
+                let mut failure = ProviderError {
                     kind,
                     message,
                     retry_after_ms,
-                });
+                };
+                if mode == ResponsesMode::ChatGptPlan {
+                    annotate_plan_failure(
+                        &mut failure,
+                        Some(status),
+                        value.as_ref(),
+                        plan_request_id.as_deref(),
+                    );
+                }
+                return Err(failure);
             }
             if !is_sse {
                 return Err(invalid("provider response is not text/event-stream"));
             }
+            let mut decoder = match self.wire {
+                HttpWire::OpenAiResponses => {
+                    Decoder::Responses(ResponsesState::new(mode, plan_request_id))
+                }
+                HttpWire::GeminiGenerateContent => Decoder::Gemini(GeminiState::default()),
+                HttpWire::AnthropicMessages => Decoder::Anthropic(AnthropicState::new(
+                    anthropic_prefix.expect("Anthropic request supplies prefix digest"),
+                )),
+                _ => Decoder::Chat(ChatState::new(self.wire)),
+            };
             let wire = self.wire;
             let context_window_tokens = self.context_window_tokens;
             let output = OutputContract::from(request);
@@ -539,6 +577,37 @@ impl ModelService for HttpModelService {
             Ok(stream)
         })
     }
+}
+
+async fn read_http_diagnostic(
+    response: &mut reqwest::Response,
+) -> (Option<Value>, Option<ProviderError>) {
+    // Diagnostics are optional and cannot hold a known failure open by
+    // trickling bytes beneath the size cap.
+    let deadline = tokio::time::Instant::now() + ERROR_BODY_TIMEOUT;
+    let mut body = Vec::new();
+    while body.len() < MAX_ERROR_BODY {
+        match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => append_error_prefix(&mut body, &chunk),
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) => {
+                return (
+                    None,
+                    Some(transport("provider error response body could not be read")),
+                );
+            }
+            Err(_) => {
+                return (
+                    None,
+                    Some(error(
+                        ProviderErrorKind::Timeout,
+                        "provider error response body timed out",
+                    )),
+                );
+            }
+        }
+    }
+    (serde_json::from_slice(&body).ok(), None)
 }
 
 fn normalize_capacity(

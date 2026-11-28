@@ -23,8 +23,8 @@ use url::Url;
 use uuid::Uuid;
 
 pub use store::{
-    ConnectionStatus, Disconnect, PendingSignIn, PlanAccess, Profile, ProfileId, ProfileStore,
-    SignIn, StoreError,
+    ConnectionStatus, Disconnect, PendingSignIn, Profile, ProfileId, ProfileStore, SignIn,
+    StoreError,
 };
 
 const ISSUER: &str = "https://auth.openai.com";
@@ -33,6 +33,7 @@ const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const JWKS: &str = "https://auth.openai.com/.well-known/jwks.json";
 const DYNAMIC_CLIENT: &str = "dynamic_agent_client";
 const RESOURCE: &str = "https://api.openai.com/v1";
+pub(crate) const PLAN_ROUTE_PREFIX: &str = "chatgpt-plan-";
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const RESPONSE_LIMIT: usize = 128 * 1024;
