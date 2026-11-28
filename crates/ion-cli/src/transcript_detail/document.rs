@@ -5,8 +5,9 @@ use super::{Entry, EntryKey};
 use crate::display_text::{Component, MappedLine, Mapping, Origin};
 use crate::presentation_style::{Role, Theme};
 use crate::transcript_render::{
-    BlockLayout, ReadingPoint, kind_label, source_message_layout, source_thinking_layout,
-    state_label,
+    BlockLayout, ReadingPoint,
+    activity::{kind_label, state_label},
+    source_message_layout, source_thinking_layout,
 };
 use ion_core::{ToolActivityKind, TranscriptActivity, TranscriptItem};
 use ratatui::text::{Line, Span};

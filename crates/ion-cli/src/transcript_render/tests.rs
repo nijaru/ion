@@ -1,4 +1,9 @@
-use super::*;
+use super::{activity::action_label, *};
+use crate::tool_output::OutputDetail;
+use ion_core::{
+    ActivityGroup, ActivityResult, ActivityState, ToolActivity, ToolActivityKind,
+    TranscriptActivity,
+};
 use ratatui::style::Color;
 
 fn distinct_theme() -> Theme {
@@ -124,6 +129,92 @@ fn narrow_compact_edit_header_keeps_diff_counts_on_the_action_row() {
             );
         }
     }
+}
+
+#[test]
+fn compact_command_headers_fit_one_row_and_expanded_headers_keep_the_full_command() {
+    let theme = distinct_theme();
+    let keys = crate::keybindings::KeyBindings::default();
+    let command = "python3 -B scripts/check_checkout.py --fixture checkout-界界👩‍💻 --case subtotal";
+    let failed = activity(
+        "exec",
+        ToolActivityKind::Command,
+        command,
+        ActivityState::Failed,
+        Some(serde_json::json!({"exit_code": 7, "stderr": "bad subtotal\n"})),
+    );
+    let mut running = activity(
+        "exec",
+        ToolActivityKind::Command,
+        command,
+        ActivityState::Running,
+        None,
+    );
+    running.identity = ion_core::TranscriptActivityIdentity::Tool(ion_core::ToolOccurrence {
+        assistant_entry: 17,
+        ordinal: 1,
+    });
+    let source = ion_core::TranscriptSource { entry: 17, part: 0 };
+    let group = |activities| {
+        TranscriptItem::ActivityGroup(ActivityGroup {
+            source,
+            turn: 1,
+            open: true,
+            activities,
+            thinking: vec![],
+        })
+    };
+    let options = |detail| {
+        RenderOptions::new(
+            detail,
+            &keys,
+            &theme,
+            ThinkingVisibility::Hidden,
+            std::path::Path::new("/workspace"),
+        )
+    };
+    let compact = options(OutputDetail::Compact);
+    let expanded = options(OutputDetail::Expanded);
+    let single = group(vec![running.clone()]);
+    for width in 1..=95 {
+        let block = layout(&single, width, &compact);
+        assert_eq!(block.rows.len(), 1, "{width}: {:?}", block.rows);
+        let row = &block.rows[0];
+        assert!(row.width() <= width);
+        assert_eq!(row.style.fg, theme.style(Role::Running).fg);
+        let reading_point = block.reading_point(0);
+        assert_eq!(block.locate(reading_point), Some(0));
+        assert_eq!(
+            layout(&single, width, &expanded).locate(reading_point),
+            Some(0)
+        );
+    }
+
+    let width = 70;
+    let siblings = group(vec![failed, running]);
+    let compact = layout(&siblings, width, &compact);
+    let failure = compact.rows[1].to_string();
+    assert!(failure.starts_with("├ Exited 7 python3"));
+    assert!(failure.ends_with('…'));
+    assert_eq!(compact.rows[1].style.fg, theme.style(Role::Error).fg);
+    assert_eq!(compact.rows[2].to_string(), "│ └ stderr");
+    assert_eq!(compact.rows[3].to_string(), "│   bad subtotal");
+    assert!(compact.rows[4].to_string().starts_with("└ Running python3"));
+    assert_eq!(compact.rows.len(), 5);
+
+    let expanded = layout(&siblings, width, &expanded);
+    assert_eq!(expanded.rows.len(), 7);
+    let first = expanded.rows[1].to_string();
+    let continuation = expanded.rows[2].to_string();
+    assert_eq!(
+        format!(
+            "{}{}",
+            first.strip_prefix("├ ").unwrap(),
+            continuation.strip_prefix("│ ").unwrap()
+        ),
+        format!("Exited 7 {command}")
+    );
+    assert!(expanded.rows[6].to_string().starts_with("  "));
 }
 
 #[test]
@@ -774,7 +865,6 @@ fn plain_window_rows(
     .map(ToString::to_string)
     .collect()
 }
-use ion_core::{ActivityResult, ToolActivity, TranscriptActivity};
 
 #[test]
 fn output_modes_disclose_ranges_streams_and_uncoalesced_observations() {

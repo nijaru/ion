@@ -12,7 +12,7 @@ use ion_core::{
 use super::{EditorDraft, Frontend, Picker, PickerItem, PickerValue, session_io::ReadOutput};
 use crate::{
     transcript_detail::{DetailView, result_contains, tools},
-    transcript_render::{activity_subject, state_label},
+    transcript_render::activity::{activity_subject, state_label},
 };
 
 pub(super) struct Inspection {

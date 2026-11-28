@@ -16,6 +16,82 @@ fn item(entry: u64) -> TranscriptItem {
 }
 
 #[test]
+fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
+    use ion_core::{
+        ActivityGroup, ActivityResult, ActivityState, ToolActivity, ToolActivityKind,
+        ToolOccurrence, TranscriptActivity, TranscriptActivityIdentity,
+    };
+    use serde_json::json;
+
+    let command = "python3 scripts/check_checkout.py --case checkout-with-multiple-items";
+    let projection = TranscriptProjection {
+        items: vec![TranscriptItem::ActivityGroup(ActivityGroup {
+            source: TranscriptSource { entry: 1, part: 0 },
+            turn: 1,
+            open: false,
+            thinking: vec![],
+            activities: vec![TranscriptActivity {
+                identity: TranscriptActivityIdentity::Tool(ToolOccurrence {
+                    assistant_entry: 1,
+                    ordinal: 0,
+                }),
+                call_id: "check".into(),
+                name: "exec".into(),
+                activity: ToolActivity {
+                    kind: ToolActivityKind::Command,
+                    subject: Some(command.into()),
+                },
+                arguments: json!({"command": command}),
+                children: vec![],
+                state: ActivityState::Completed,
+                result: Some(ActivityResult {
+                    value: json!({"exit_code": 0, "stdout": "check passed\n"}),
+                    artifacts: vec![],
+                    image_mime_types: vec![],
+                    is_error: false,
+                    projection: Some(ion_core::ToolResultProjection::Observed),
+                }),
+            }],
+        })],
+    };
+    let keys = crate::keybindings::KeyBindings::default();
+    let theme = Theme::default();
+    let options = RenderOptions::new(
+        OutputDetail::Compact,
+        &keys,
+        &theme,
+        ThinkingVisibility::Hidden,
+        std::path::Path::new("/workspace"),
+    );
+    let native = options.clone().with_inspector_hint(true);
+    let mut document = fixtures::document(projection.clone());
+    let mut presenter = BlockPresenter::default();
+    let mut view = ConversationView::default();
+    let width = 30;
+    let primary = presenter.publication(&document, width, Rows::Pending, &native);
+    assert_eq!(primary.len(), 3);
+    assert!(primary[0].to_string().starts_with("• Ran python3"));
+    assert!(primary[0].to_string().ends_with('…'));
+    assert_eq!(primary[1].to_string(), "  └ stdout");
+    assert_eq!(primary[2].to_string(), "    check passed");
+    assert_eq!(
+        presenter.window(&document, &mut view, (width, 10), false, false, &options),
+        primary
+    );
+    fixtures::publish(&mut document);
+    assert!(
+        presenter
+            .publication(&document, width, Rows::Pending, &native)
+            .is_empty()
+    );
+    let reopened = fixtures::document(projection);
+    assert_eq!(
+        BlockPresenter::default().publication(&reopened, width, Rows::Pending, &native),
+        primary
+    );
+}
+
+#[test]
 fn inline_tail_keeps_spacing_without_retaining_archive_layouts() {
     let tail = TranscriptItem::UserShell(ion_core::UserShellActivity {
         source: TranscriptSource {

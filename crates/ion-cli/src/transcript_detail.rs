@@ -3,7 +3,10 @@ mod document;
 
 use crate::keybindings::KeyAction;
 use crate::presentation_style::Theme;
-use crate::transcript_render::{ContentRoot, kind_label, state_label};
+use crate::transcript_render::{
+    ContentRoot,
+    activity::{kind_label, state_label},
+};
 use document::{Anchor, Document, Field};
 #[cfg(test)]
 use ion_core::TranscriptProjection;

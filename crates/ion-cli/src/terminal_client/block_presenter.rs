@@ -377,7 +377,8 @@ impl BlockPresenter {
         if budget == 0 {
             return vec![];
         }
-        let mut rows = crate::transcript_render::context_summary(items, width, options.theme);
+        let mut rows =
+            crate::transcript_render::activity::context_summary(items, width, options.theme);
         if rows.is_empty() {
             rows.push(Line::styled(
                 crate::display_text::fit_line("… earlier conversation · /tool all", width),
@@ -387,7 +388,7 @@ impl BlockPresenter {
             ));
         }
         rows.truncate(budget.saturating_sub(2).clamp(1, 3));
-        let attention = crate::transcript_render::attention(items, width, options);
+        let attention = crate::transcript_render::activity::attention(items, width, options);
         if let Some(attention) = &attention
             && rows.len() < budget
         {

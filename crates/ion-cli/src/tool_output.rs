@@ -283,7 +283,7 @@ pub(crate) fn render_folded_summary(
         &format!(
             "… {} {} outputs folded · {}",
             activities.len(),
-            crate::transcript_render::kind_label(first.activity.kind),
+            crate::transcript_render::activity::kind_label(first.activity.kind),
             detail.details_hint()
         ),
         width,
@@ -306,7 +306,7 @@ pub(crate) fn render_folded_observation(
     observations::notices(&mut notices, &result.value, prefix, width, detail);
     let range = compact_read_range(activity);
     if !notices.is_empty() || range.is_some() {
-        let subject = crate::transcript_render::activity_subject(activity, detail.cwd)
+        let subject = crate::transcript_render::activity::activity_subject(activity, detail.cwd)
             .unwrap_or_else(|| activity.name.clone());
         let label = range.map_or_else(|| subject.clone(), |range| format!("{subject}: {range}"));
         note(rows, prefix, &label, width, detail.theme);
