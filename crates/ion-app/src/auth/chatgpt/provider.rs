@@ -5,7 +5,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::{ISSUER, JWKS, RESOURCE, SignInError, TOKEN, identity, read_json, visible_ascii};
+use super::{
+    ISSUER, JWKS, PlanGrant, RESOURCE, SignInError, TOKEN, identity, read_json, visible_ascii,
+};
 
 pub(super) const DISCOVERY: &str = "https://auth.openai.com/.well-known/openid-configuration";
 
@@ -258,7 +260,33 @@ impl RefreshTime {
 }
 
 impl TokenReply {
-    pub(super) fn into_tokens(
+    /// An authorization-code exchange must prove identity even when the
+    /// returned grant cannot fund plan usage. Do not retain an unusable bearer.
+    pub(super) fn into_grant(self, received: u64) -> Result<(PlanGrant, String), SignInError> {
+        let scope = self.scope.as_deref().unwrap_or_default();
+        if !valid_scope(scope) {
+            return Err(SignInError::TokenResponse);
+        }
+        if has_plan_scope(scope) {
+            let (tokens, id_token) = self.into_tokens(received, None)?;
+            return Ok((
+                PlanGrant::Enabled(tokens),
+                id_token.ok_or(SignInError::Identity)?,
+            ));
+        }
+        let id_token = self
+            .id_token
+            .filter(|token| valid_token(token))
+            .ok_or(SignInError::Identity)?;
+        let refresh_token = match self.refresh_token {
+            token if token.is_empty() => None,
+            token if valid_token(&token) => Some(token),
+            _ => return Err(SignInError::TokenResponse),
+        };
+        Ok((PlanGrant::Disabled { refresh_token }, id_token))
+    }
+
+    fn into_tokens(
         self,
         received: u64,
         previous_scope: Option<&str>,
@@ -267,9 +295,6 @@ impl TokenReply {
             .scope
             .or_else(|| previous_scope.map(str::to_owned))
             .ok_or(SignInError::TokenResponse)?;
-        if !has_plan_scope(&scope) {
-            return Err(SignInError::Consent);
-        }
         if !self.token_type.eq_ignore_ascii_case("Bearer")
             || self.expires_in == 0
             || self.expires_in > 86_400
@@ -312,11 +337,7 @@ impl TokenSet {
     pub(super) fn valid(&self) -> bool {
         valid_token(&self.access_token)
             && valid_token(&self.refresh_token)
-            && self.scope.len() <= 4096
-            && self
-                .scope
-                .bytes()
-                .all(|byte| byte == b' ' || byte.is_ascii_graphic())
+            && valid_scope(&self.scope)
             && has_plan_scope(&self.scope)
             && self.expires_at > 0
             && UNIX_EPOCH
@@ -327,6 +348,13 @@ impl TokenSet {
 
 pub(super) fn valid_token(token: &str) -> bool {
     visible_ascii(token, 32 * 1024)
+}
+
+fn valid_scope(scope: &str) -> bool {
+    scope.len() <= 4096
+        && scope
+            .bytes()
+            .all(|byte| byte == b' ' || byte.is_ascii_graphic())
 }
 
 fn has_plan_scope(scope: &str) -> bool {

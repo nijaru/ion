@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{
-    Authorization, CodeExchange, Grant, HostId, SignInError,
+    Authorization, CodeExchange, Grant, HostId, PlanGrant, SignInError, SignInTarget,
     callback::valid_client,
     identity,
     provider::{self, OPENAI, Provider, RefreshError, TokenSet, valid_token},
@@ -33,6 +33,10 @@ pub enum StoreError {
     ProfileMismatch,
     #[error("finish or disconnect this ChatGPT profile before signing in again")]
     AlreadyConnected,
+    #[error("ChatGPT plan usage is disabled; explicitly enable it for this account")]
+    PlanDisabled,
+    #[error("this ChatGPT profile is not signed in with plan usage disabled")]
+    NotAwaitingPlanConsent,
     #[error("this ChatGPT sign-in attempt was superseded; start a new one")]
     SignInSuperseded,
     #[error(transparent)]
@@ -91,6 +95,8 @@ impl fmt::Display for ProfileId {
 pub enum ConnectionStatus {
     SignedOut,
     Connected,
+    /// The identity is verified, but the grant does not authorize plan usage.
+    PlanDisabled,
     NeedsSignIn,
     VerificationPending,
     RevocationPending,
@@ -135,6 +141,8 @@ impl PlanAccess {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Disconnect {
     AlreadySignedOut,
+    /// Signed out locally; the grant had no renewable session to revoke.
+    NoRenewableSession,
     Revoked,
     /// Local credentials were cleared. Tell the user they can disconnect the
     /// app in ChatGPT Settings; a remote renewable session may still exist.
@@ -147,6 +155,13 @@ pub struct SignIn {
     store: ProfileStore,
     browser: Authorization,
     epoch: Option<u64>,
+    intent: SignInIntent,
+}
+
+#[derive(Clone, Copy)]
+enum SignInIntent {
+    Ordinary,
+    EnablePlan,
 }
 
 impl SignIn {
@@ -158,7 +173,9 @@ impl SignIn {
     /// before spending its code. No credentials have been granted yet.
     pub async fn callback(self, stop: &CancellationToken) -> Result<PendingSignIn, StoreError> {
         let exchange = self.browser.callback(stop).await?;
-        self.store.accept_callback(exchange, self.epoch, stop).await
+        self.store
+            .accept_callback(exchange, self.epoch, self.intent, stop)
+            .await
     }
 }
 
@@ -168,6 +185,7 @@ pub struct PendingSignIn {
     store: ProfileStore,
     exchange: CodeExchange,
     epoch: u64,
+    intent: SignInIntent,
 }
 
 impl PendingSignIn {
@@ -188,7 +206,7 @@ impl PendingSignIn {
     ) -> Result<ProfileId, StoreError> {
         let id = self.exchange.profile.clone();
         let (file, mut record) = self.store.lock_profile(&id, stop).await?;
-        if record.sign_in_epoch != self.epoch || !record.state.accepts_sign_in() {
+        if record.sign_in_epoch != self.epoch || !record.state.accepts_sign_in(self.intent) {
             return Err(StoreError::SignInSuperseded);
         }
         // Do not hold a lease while the user is in the browser. Once the
@@ -196,15 +214,13 @@ impl PendingSignIn {
         // so a concurrent sign-out either fences this attempt or revokes it.
         record.advance_sign_in_epoch()?;
         check_stop(stop)?;
-        // A lost exchange response can leave a remote grant even though no
-        // local credentials were installed. Never report confirmed sign-out.
-        let previous = std::mem::replace(&mut record.state, State::SignInUnknown);
+        let fence = record.state.fence_exchange();
         file.write(&record)?;
         let grant = match self.exchange.exchange(provider, stop).await {
             Err(error @ SignInError::CodeExpired) => {
                 // The provider definitively refused this code. Keep the
                 // advanced epoch but restore the previous credential status.
-                record.state = previous;
+                fence.restore(&mut record.state);
                 file.write(&record)?;
                 return Err(error.into());
             }
@@ -265,20 +281,61 @@ impl ProfileStore {
     ) -> Result<SignIn, StoreError> {
         let epoch = if let Some(id) = profile {
             let (_, record) = self.lock_profile(id, stop).await?;
-            if !record.state.accepts_sign_in() {
+            if matches!(record.state, State::PlanDisabled(_)) {
+                return Err(StoreError::PlanDisabled);
+            }
+            if !record.state.accepts_sign_in(SignInIntent::Ordinary) {
                 return Err(StoreError::AlreadyConnected);
             }
             Some(record.sign_in_epoch)
         } else {
             None
         };
+        let target = profile.map_or(SignInTarget::New, SignInTarget::Returning);
+        self.start_browser(target, epoch, SignInIntent::Ordinary, stop)
+            .await
+    }
+
+    /// Request plan consent for an already signed-in, disabled profile. Call
+    /// this only in response to the user's explicit choice to enable usage.
+    /// The resulting authorization URL contains an ID token hint; do not log it.
+    pub async fn begin_plan_consent(
+        &self,
+        profile: &ProfileId,
+        stop: &CancellationToken,
+    ) -> Result<SignIn, StoreError> {
+        let (file, record) = self.lock_profile(profile, stop).await?;
+        let State::PlanDisabled(disabled) = record.state else {
+            return Err(StoreError::NotAwaitingPlanConsent);
+        };
+        drop(file);
+        self.start_browser(
+            SignInTarget::EnablePlan {
+                profile,
+                id_token_hint: &disabled.id_token,
+            },
+            Some(record.sign_in_epoch),
+            SignInIntent::EnablePlan,
+            stop,
+        )
+        .await
+    }
+
+    async fn start_browser(
+        &self,
+        target: SignInTarget<'_>,
+        epoch: Option<u64>,
+        intent: SignInIntent,
+        stop: &CancellationToken,
+    ) -> Result<SignIn, StoreError> {
         check_stop(stop)?;
-        let browser = Authorization::start(self.host, profile).await?;
+        let browser = Authorization::start(self.host, target).await?;
         check_stop(stop)?;
         Ok(SignIn {
             store: self.clone(),
             browser,
             epoch,
+            intent,
         })
     }
 
@@ -286,6 +343,7 @@ impl ProfileStore {
         &self,
         exchange: CodeExchange,
         epoch: Option<u64>,
+        intent: SignInIntent,
         stop: &CancellationToken,
     ) -> Result<PendingSignIn, StoreError> {
         let epoch = match epoch {
@@ -307,6 +365,7 @@ impl ProfileStore {
             store: self.clone(),
             exchange,
             epoch,
+            intent,
         })
     }
 
@@ -409,6 +468,7 @@ impl ProfileStore {
                 let client = provider::client().map_err(|_| StoreError::VerificationPending)?;
                 verify_rotation(file, record, provider, client, stop).await
             }
+            State::PlanDisabled(_) => Err(StoreError::PlanDisabled),
             State::RefreshUnknown => Err(StoreError::RefreshUnknown),
             _ => Err(StoreError::SignInRequired),
         }
@@ -434,7 +494,7 @@ impl ProfileStore {
         let (file, mut record) = self.lock_profile(id, stop).await?;
         check_stop(stop)?;
         record.advance_sign_in_epoch()?;
-        let refresh_token = match record.state {
+        let (refresh_token, exchange_uncertain) = match record.state {
             State::SignedOut => {
                 file.write(&record)?;
                 return Ok(Disconnect::AlreadySignedOut);
@@ -449,15 +509,34 @@ impl ProfileStore {
                 file.write(&record)?;
                 return Ok(Disconnect::RemoteUnconfirmed);
             }
-            State::Active(grant) | State::Verifying(grant) => grant.tokens.refresh_token,
-            State::Revoking { refresh_token } => refresh_token,
+            State::PlanDisabled(disabled) => {
+                let Some(refresh_token) = disabled.refresh_token else {
+                    let (state, result) = if disabled.exchange_uncertain {
+                        (State::LocalOnly, Disconnect::RemoteUnconfirmed)
+                    } else {
+                        (State::SignedOut, Disconnect::NoRenewableSession)
+                    };
+                    record.state = state;
+                    file.write(&record)?;
+                    return Ok(result);
+                };
+                (refresh_token, disabled.exchange_uncertain)
+            }
+            State::Active(grant) | State::Verifying(grant) => (grant.tokens.refresh_token, false),
+            State::Revoking {
+                refresh_token,
+                exchange_uncertain,
+            } => (refresh_token, exchange_uncertain),
         };
-        record.state = State::Revoking { refresh_token };
+        record.state = State::Revoking {
+            refresh_token,
+            exchange_uncertain,
+        };
         file.write(&record)?;
-        let State::Revoking { refresh_token } = &record.state else {
+        let State::Revoking { refresh_token, .. } = &record.state else {
             unreachable!("just fenced sign-out");
         };
-        let revoked = match provider::client() {
+        let revoked_known_session = match provider::client() {
             Ok(client) => tokio::select! {
                 biased;
                 () = stop.cancelled() => false,
@@ -465,6 +544,9 @@ impl ProfileStore {
             },
             Err(_) => false,
         };
+        // Revoking the last known token cannot settle an exchange whose
+        // result we never received or could not trust.
+        let revoked = revoked_known_session && !exchange_uncertain;
         record.state = if revoked {
             State::SignedOut
         } else {
@@ -602,14 +684,23 @@ impl Record {
         {
             return Err(StoreError::ProfileMismatch);
         }
-        if grant.tokens.expires_at <= provider::unix_now().map_err(|_| StoreError::Storage)? {
-            return Err(StoreError::SignInRequired);
-        }
+        self.state = match grant.plan {
+            PlanGrant::Enabled(tokens) => {
+                if tokens.expires_at <= provider::unix_now().map_err(|_| StoreError::Storage)? {
+                    return Err(StoreError::SignInRequired);
+                }
+                State::Active(CredentialSet {
+                    tokens,
+                    id_token: grant.id_token,
+                })
+            }
+            PlanGrant::Disabled { refresh_token } => State::PlanDisabled(DisabledGrant {
+                id_token: grant.id_token,
+                refresh_token,
+                exchange_uncertain: false,
+            }),
+        };
         self.identity = Some(grant.identity);
-        self.state = State::Active(CredentialSet {
-            tokens: grant.tokens,
-            id_token: grant.id_token,
-        });
         Ok(())
     }
 
@@ -640,22 +731,41 @@ enum State {
     LocalOnly,
     SignInUnknown,
     Active(CredentialSet),
+    PlanDisabled(DisabledGrant),
     RefreshUnknown,
     Verifying(CredentialSet),
     InvalidRotation,
-    Revoking { refresh_token: String },
+    Revoking {
+        refresh_token: String,
+        #[serde(default)]
+        exchange_uncertain: bool,
+    },
 }
 
 impl State {
-    fn accepts_sign_in(&self) -> bool {
-        matches!(
-            self,
-            Self::SignedOut
-                | Self::LocalOnly
-                | Self::SignInUnknown
-                | Self::RefreshUnknown
-                | Self::InvalidRotation
-        )
+    fn accepts_sign_in(&self, intent: SignInIntent) -> bool {
+        match intent {
+            SignInIntent::EnablePlan => matches!(self, Self::PlanDisabled(_)),
+            SignInIntent::Ordinary => matches!(
+                self,
+                Self::SignedOut
+                    | Self::LocalOnly
+                    | Self::SignInUnknown
+                    | Self::RefreshUnknown
+                    | Self::InvalidRotation
+            ),
+        }
+    }
+
+    fn fence_exchange(&mut self) -> ExchangeFence {
+        // Preserve the verified identity-only grant when explicit reconsent
+        // is interrupted. A missing reply is not proof of remote refusal.
+        match self {
+            Self::PlanDisabled(disabled) => {
+                ExchangeFence::Disabled(std::mem::replace(&mut disabled.exchange_uncertain, true))
+            }
+            _ => ExchangeFence::Previous(std::mem::replace(self, Self::SignInUnknown)),
+        }
     }
 
     fn status(&self) -> ConnectionStatus {
@@ -663,6 +773,7 @@ impl State {
             Self::SignedOut => ConnectionStatus::SignedOut,
             Self::LocalOnly => ConnectionStatus::RemoteUnconfirmed,
             Self::Active(_) => ConnectionStatus::Connected,
+            Self::PlanDisabled(_) => ConnectionStatus::PlanDisabled,
             Self::SignInUnknown | Self::RefreshUnknown | Self::InvalidRotation => {
                 ConnectionStatus::NeedsSignIn
             }
@@ -670,6 +781,34 @@ impl State {
             Self::Revoking { .. } => ConnectionStatus::RevocationPending,
         }
     }
+}
+
+enum ExchangeFence {
+    Previous(State),
+    Disabled(bool),
+}
+
+impl ExchangeFence {
+    fn restore(self, state: &mut State) {
+        match self {
+            Self::Previous(previous) => *state = previous,
+            Self::Disabled(uncertain) => {
+                let State::PlanDisabled(disabled) = state else {
+                    unreachable!("consent fence keeps the disabled grant");
+                };
+                disabled.exchange_uncertain = uncertain;
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct DisabledGrant {
+    id_token: String,
+    // If the provider issued a renewable session, retain this solely so
+    // sign-out can revoke it. Never refresh or dispatch with a disabled grant.
+    refresh_token: Option<String>,
+    exchange_uncertain: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -704,7 +843,12 @@ fn read_record(
         State::Active(active) | State::Verifying(active) => {
             record.identity.is_some() && active.tokens.valid() && valid_token(&active.id_token)
         }
-        State::Revoking { refresh_token } => {
+        State::PlanDisabled(disabled) => {
+            record.identity.is_some()
+                && valid_token(&disabled.id_token)
+                && disabled.refresh_token.as_deref().is_none_or(valid_token)
+        }
+        State::Revoking { refresh_token, .. } => {
             record.identity.is_some() && valid_token(refresh_token)
         }
     };

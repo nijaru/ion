@@ -114,17 +114,17 @@ impl ChatGptPlan {
         &self,
         stop: &CancellationToken,
     ) -> Result<HeaderValue, ProviderError> {
-        let access = self
-            .store
-            .access(&self.profile, stop)
-            .await
-            .map_err(|failure| {
-                if failure == StoreError::Cancelled {
-                    cancelled()
-                } else {
-                    error(ProviderErrorKind::Authentication, &failure.to_string())
-                }
-            })?;
+        let access =
+            self.store
+                .access(&self.profile, stop)
+                .await
+                .map_err(|failure| match failure {
+                    StoreError::Cancelled => cancelled(),
+                    StoreError::PlanDisabled => {
+                        error(ProviderErrorKind::Permission, &failure.to_string())
+                    }
+                    _ => error(ProviderErrorKind::Authentication, &failure.to_string()),
+                })?;
         let mut value =
             HeaderValue::from_str(&format!("Bearer {}", access.bearer())).map_err(|_| {
                 error(

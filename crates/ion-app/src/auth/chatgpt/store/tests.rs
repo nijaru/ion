@@ -1,3 +1,4 @@
+mod consent;
 mod plan;
 
 use super::*;
@@ -49,13 +50,13 @@ impl Fixture {
                     sub: SUBJECT.into(),
                     email: Some("fixture@example.invalid".into()),
                 },
-                tokens: TokenSet {
+                plan: PlanGrant::Enabled(TokenSet {
                     access_token: format!("access:{client}"),
                     refresh_token: format!("refresh:{client}"),
                     scope: SCOPES.into(),
                     expires_at: provider::unix_now().unwrap() + remaining,
                     refresh_after,
-                },
+                }),
                 id_token: "local-fixture-id".into(),
             })
             .unwrap();

@@ -66,8 +66,6 @@ pub enum SignInError {
     TokenResponse,
     #[error("could not verify ChatGPT identity for this registration")]
     Identity,
-    #[error("ChatGPT plan usage was not granted")]
-    Consent,
 }
 
 /// One ID per local installation. Persist it before registering a client and
@@ -114,8 +112,23 @@ struct ExchangeBinding {
     nonce: String,
 }
 
+enum SignInTarget<'a> {
+    New,
+    Returning(&'a ProfileId),
+    EnablePlan {
+        profile: &'a ProfileId,
+        id_token_hint: &'a str,
+    },
+}
+
 impl Authorization {
-    async fn start(host: HostId, client: Option<&ProfileId>) -> Result<Self, SignInError> {
+    async fn start(host: HostId, target: SignInTarget<'_>) -> Result<Self, SignInError> {
+        let client = match target {
+            SignInTarget::New => None,
+            SignInTarget::Returning(profile) | SignInTarget::EnablePlan { profile, .. } => {
+                Some(profile)
+            }
+        };
         let state = random_value()?;
         let nonce = random_value()?;
         let verifier = random_value()?;
@@ -137,8 +150,17 @@ impl Authorization {
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
         ]);
-        if client.is_none() {
-            url.query_pairs_mut().append_pair("agent_name_hint", "Ion");
+        match target {
+            SignInTarget::New => {
+                url.query_pairs_mut().append_pair("agent_name_hint", "Ion");
+            }
+            SignInTarget::EnablePlan { id_token_hint, .. } => {
+                // Use standard OAuth consent until the provider confirms
+                // support for its separate force_reconsent parameter.
+                url.query_pairs_mut()
+                    .extend_pairs([("id_token_hint", id_token_hint), ("prompt", "consent")]);
+            }
+            SignInTarget::Returning(_) => {}
         }
         Ok(Self {
             url,
@@ -219,8 +241,7 @@ impl CodeExchange {
         }
         let issued_at = provider::unix_now()?;
         let reply: provider::TokenReply = read_json(reply, SignInError::TokenResponse).await?;
-        let (tokens, id_token) = reply.into_tokens(issued_at, None)?;
-        let id_token = id_token.ok_or(SignInError::Identity)?;
+        let (plan, id_token) = reply.into_grant(issued_at)?;
         let verified = provider
             .identity(
                 &client,
@@ -231,7 +252,7 @@ impl CodeExchange {
             .await?;
         Ok(Grant {
             identity: verified,
-            tokens,
+            plan,
             id_token,
         })
     }
@@ -239,8 +260,13 @@ impl CodeExchange {
 
 struct Grant {
     identity: identity::Identity,
-    tokens: provider::TokenSet,
+    plan: PlanGrant,
     id_token: String,
+}
+
+enum PlanGrant {
+    Enabled(provider::TokenSet),
+    Disabled { refresh_token: Option<String> },
 }
 
 async fn read_json<T: DeserializeOwned>(

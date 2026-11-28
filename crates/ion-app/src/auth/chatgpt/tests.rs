@@ -197,9 +197,18 @@ pub(super) async fn with_token_server<T>(
     subject: &str,
     complete: impl AsyncFnOnce(&provider::Provider<'_>) -> T,
 ) -> T {
+    let response = code_reply(&query, key, subject);
+    with_code_response(query, key, response, complete).await
+}
+
+pub(super) async fn with_code_response<T>(
+    query: Query,
+    key: &FixtureKey,
+    response: String,
+    complete: impl AsyncFnOnce(&provider::Provider<'_>) -> T,
+) -> T {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let response = code_reply(&query, key, subject);
     let keys = key.keys().to_string();
     let server = tokio::spawn(async move {
         let (mut socket, head, body) = read_request(&listener).await;
@@ -250,7 +259,9 @@ async fn native_sign_in_binds_the_code_pkce_issuer_and_client() {
             .len(),
         45
     );
-    let auth = Authorization::start(host(), None).await.unwrap();
+    let auth = Authorization::start(host(), SignInTarget::New)
+        .await
+        .unwrap();
     assert!(auth.url.as_str().starts_with(AUTHORIZE));
     let first: Query = auth.url.query_pairs().into_owned().collect();
     assert_eq!(first["client_id"], DYNAMIC_CLIENT);
@@ -274,22 +285,33 @@ async fn native_sign_in_binds_the_code_pkce_issuer_and_client() {
         grant.identity.email.as_deref(),
         Some("fixture@example.invalid")
     );
-    assert_eq!(grant.tokens.access_token, "fixture-access");
-    assert_eq!(grant.tokens.refresh_token, "fixture-refresh");
+    let PlanGrant::Enabled(tokens) = grant.plan else {
+        panic!("the full grant enables plan usage");
+    };
+    assert_eq!(tokens.access_token, "fixture-access");
+    assert_eq!(tokens.refresh_token, "fixture-refresh");
     assert!(
-        grant
-            .tokens
+        tokens
             .scope
             .split_ascii_whitespace()
             .any(|scope| scope == "chatgpt.tokens.use.direct")
     );
-    assert!(grant.tokens.expires_at > provider::unix_now().unwrap());
-    let auth = Authorization::start(host(), Some(&id)).await.unwrap();
+    assert!(tokens.expires_at > provider::unix_now().unwrap());
+    let auth = Authorization::start(host(), SignInTarget::Returning(&id))
+        .await
+        .unwrap();
     let (returning, next) = deliver(auth.url.clone(), auth.callback(&stop), None).await;
     assert_eq!(returning.profile, id);
     assert_eq!(next["client_id"], CLIENT);
     assert_eq!(next["ext_agent_host_id"], first["ext_agent_host_id"]);
-    assert!(!next.contains_key("agent_name_hint"));
+    for name in [
+        "agent_name_hint",
+        "prompt",
+        "force_reconsent",
+        "id_token_hint",
+    ] {
+        assert!(!next.contains_key(name));
+    }
     for name in ["state", "nonce", "code_challenge"] {
         assert_ne!(first[name], next[name]);
     }
@@ -297,7 +319,9 @@ async fn native_sign_in_binds_the_code_pkce_issuer_and_client() {
 
 #[tokio::test]
 async fn unrelated_callbacks_cannot_settle_attempt_and_denial_never_yields_a_code() {
-    let auth = Authorization::start(host(), None).await.unwrap();
+    let auth = Authorization::start(host(), SignInTarget::New)
+        .await
+        .unwrap();
     let query: Query = auth.url.query_pairs().into_owned().collect();
     let (url, address) = location(&query);
     let attempt = tokio::spawn(async move { auth.callback(&CancellationToken::new()).await });
@@ -398,7 +422,9 @@ fn signed_identity_checks_claims_and_pinned_keys() {
 
 #[tokio::test]
 async fn cancelled_wait_closes_local_listener_and_token_failures_never_follow_redirects() {
-    let auth = Authorization::start(host(), None).await.unwrap();
+    let auth = Authorization::start(host(), SignInTarget::New)
+        .await
+        .unwrap();
     let (_, address) = location(&auth.url.query_pairs().into_owned().collect());
     let stop = CancellationToken::new();
     stop.cancel();
@@ -417,12 +443,14 @@ async fn cancelled_wait_closes_local_listener_and_token_failures_never_follow_re
         (
             "200 OK",
             r#"{"scope":"openid email profile"}"#,
-            SignInError::Consent,
+            SignInError::Identity,
         ),
         ("307 Temporary Redirect", "", SignInError::ExchangeRejected),
     ] {
-        let (exchange, _) =
-            deliver_raw(Authorization::start(host(), None).await.unwrap(), CLIENT).await;
+        let auth = Authorization::start(host(), SignInTarget::New)
+            .await
+            .unwrap();
+        let (exchange, _) = deliver_raw(auth, CLIENT).await;
         let issued = exchange.profile.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -447,7 +475,9 @@ async fn cancelled_wait_closes_local_listener_and_token_failures_never_follow_re
                 .await
                 .is_err()
         );
-        let returning = Authorization::start(host(), Some(&issued)).await.unwrap();
+        let returning = Authorization::start(host(), SignInTarget::Returning(&issued))
+            .await
+            .unwrap();
         let query: Query = returning.url.query_pairs().into_owned().collect();
         assert_eq!(query["client_id"], CLIENT);
     }
@@ -455,8 +485,10 @@ async fn cancelled_wait_closes_local_listener_and_token_failures_never_follow_re
 
 #[tokio::test]
 async fn stop_after_token_post_drops_the_wait_without_replaying_the_code() {
-    let (exchange, _) =
-        deliver_raw(Authorization::start(host(), None).await.unwrap(), CLIENT).await;
+    let auth = Authorization::start(host(), SignInTarget::New)
+        .await
+        .unwrap();
+    let (exchange, _) = deliver_raw(auth, CLIENT).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (observed, seen) = tokio::sync::oneshot::channel();
