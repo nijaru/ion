@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Stdout, Write};
+use std::io::{self, IsTerminal, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, LazyLock, Mutex, MutexGuard, Once, TryLockError, Weak,
@@ -120,6 +120,15 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    /// Probe chat I/O without taking custody or changing terminal modes.
+    /// Input uses the controlling terminal, not the process's stdin.
+    pub fn check_available() -> io::Result<()> {
+        if !io::stdout().is_terminal() {
+            return Err(io::Error::other("standard output is not a terminal"));
+        }
+        File::open("/dev/tty").map(|_| ())
+    }
+
     pub async fn enter() -> io::Result<Self> {
         Self::with_requirements(TerminalRequirements::default()).await
     }

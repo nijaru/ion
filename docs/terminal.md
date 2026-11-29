@@ -1,6 +1,6 @@
 # Terminal chat
 
-Run `ion` in a terminal, or explicitly use `ion chat`, after [configuring a model](../README.md#set-up-a-model). The default surface is inline native scrollback; `ion --tui-mode fullscreen` selects fullscreen conversation view. Both are experimental, not qualified for daily use.
+Run `ion` in a terminal, or explicitly use `ion chat`, after [configuring a model](../README.md#set-up-a-model). The default surface is inline native scrollback; `ion --tui-mode fullscreen` selects fullscreen conversation view. Both are experimental, not qualified for daily use. Explicit `ion chat` uses the controlling terminal for input even if stdin is redirected. Use `ion run` to submit piped input.
 
 For a pane dedicated to Ion, use `ion chat --dedicated-pane`. Ion clears the pane and rebuilds its inline transcript after a resize instead of trying to locate the old composer. This keeps the draft in place logically and lets the terminal handle scrolling and selection. Use it only in a fresh pane: Ion can clear existing terminal scrollback, including shell output. In Rex, for example, run `rex run -- ion chat --dedicated-pane`.
 

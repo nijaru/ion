@@ -346,6 +346,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             mcp_cli::run(action, &config)
         }
         action => {
+            let interactive_setup = matches!(action, Action::Chat { .. });
+            if interactive_setup {
+                ion_terminal::TerminalSession::check_available()
+                    .context("interactive chat requires a terminal")?;
+            }
             // Pure owners precede startup UI; the same owner later admits all
             // coding work. Passive commands without a picker keep OS defaults.
             let application = matches!(
@@ -383,20 +388,12 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 async move {
             let credentials = host.credentials();
             let models = host.models();
-            let keys = if cli.resume_session
-                || (matches!(action, Action::Chat { .. })
-                    && io::stdin().is_terminal()
-                    && io::stdout().is_terminal())
-            {
+            let keys = if cli.resume_session || interactive_setup {
                 keybindings::KeyBindings::load(host.config_root())?
             } else {
                 keybindings::KeyBindings::default()
             };
-            let themes = if cli.resume_session
-                || (matches!(action, Action::Chat { .. })
-                    && io::stdin().is_terminal()
-                    && io::stdout().is_terminal())
-            {
+            let themes = if cli.resume_session || interactive_setup {
                 themes::Themes::load(host.config_root(), cli.use_theme.as_deref())?
             } else {
                 themes::Themes::default()
@@ -506,9 +503,6 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 _ => {}
             }
 
-            let interactive_setup = matches!(action, Action::Chat { .. })
-                && io::stdin().is_terminal()
-                && io::stdout().is_terminal();
             let passive_candidate = interactive_setup && cli.image.is_empty()
                 && matches!(&action, Action::Chat { input } if input.is_empty());
             // Passive reopen and explicit copies can retain the validated

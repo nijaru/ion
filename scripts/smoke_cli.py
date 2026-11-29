@@ -665,6 +665,12 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             assert b"--model" not in help_text and b"--cwd" not in help_text
         assert b"openai-responses" in run("use", "--help").stdout
 
+        no_terminal = root / "no-terminal.sqlite"
+        calls = len(requests)
+        refused = run("--cwd", workspace, "--session", no_terminal, "chat", check=False)
+        assert refused.returncode == 1 and b"interactive chat requires a terminal" in refused.stderr
+        assert not no_terminal.exists() and len(requests) == calls
+
         restricted = root / "retained-tool-policy.sqlite"
         run("use", "retained", "model", "--endpoint", endpoint, "--wire", "chat-completions")
         run("--cwd", workspace, "--session", restricted, "--read-only",

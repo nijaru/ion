@@ -123,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Terminal:
-    def __init__(self, cwd, env, mode, args=None, redirected_tty=False, reply_cursor=True):
+    def __init__(self, cwd, env, mode, args=None, redirected_tty=False, reply_cursor=True, redirected_stdin=False):
         self.reply_cursor = reply_cursor
         self.master, slave = pty.openpty()
         os.set_blocking(self.master, False)
@@ -139,7 +139,9 @@ class Terminal:
             self.redirected_master, redirected_slave = pty.openpty()
             self.redirected_modes = termios.tcgetattr(redirected_slave)
         command = [binary, "--cwd", cwd, "--tui-mode", mode, "chat"] if args is None else [binary, *args]
-        self.child = subprocess.Popen(command, cwd=cwd, env=env, stdin=redirected_slave if redirected_tty else slave, stdout=slave, stderr=slave, preexec_fn=attach)
+        stdin = subprocess.DEVNULL if redirected_stdin else redirected_slave if redirected_tty else slave
+        self.child = subprocess.Popen(command, cwd=cwd, env=env, stdin=stdin,
+                                      stdout=slave, stderr=slave, preexec_fn=attach)
         os.close(slave)
         if redirected_tty:
             os.close(redirected_slave)
@@ -455,10 +457,12 @@ def exercise_saved_model_access(work, base_env, endpoint):
         assert saved["last_model"] == {"provider": "openai", "model": "gpt-5.4-mini"}, saved["last_model"]
         defaults = (home / "models.json").read_bytes()
         before = len(requests)
-        variants = (["--session", database], ["--continue"],
-                    ["--session", database, "--provider", "openai", "--model", "gpt-5.4-mini"])
-        for index, selector in enumerate(variants):
-            terminal = Terminal(cwd, env, mode, ["--cwd", cwd, "--tui-mode", mode, *selector])
+        variants = ((["--session", database], False), (["--continue"], False),
+                    (["--session", database, "chat"], True),
+                    (["--session", database, "--provider", "openai", "--model", "gpt-5.4-mini"], False))
+        for index, (selector, redirect) in enumerate(variants):
+            terminal = Terminal(cwd, env, mode, ["--cwd", cwd, "--tui-mode", mode, *selector],
+                                redirected_stdin=redirect)
             try:
                 terminal.wait(lambda: "openai API key:" in terminal.text() or
                               ("API key · openai/gpt-5.4-mini" in terminal.text() and "›" in terminal.text()))
