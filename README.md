@@ -55,7 +55,7 @@ Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, u
 
 ChatGPT plan access is an OpenAI preview. Ion's integration has been tested with offline fixtures, not a live account.
 
-`ion use google gemini-4-hydrogen` selects Gemini's GenerateContent API. Set `GEMINI_API_KEY` or run `ion login google` with a Gemini API key. Ion keeps the conversation in its Session and sends the history with each request. Long decode is not supported. For a custom route, `--wire gemini-generate-content` takes an API base URL (such as `https://generativelanguage.googleapis.com/v1beta`), not a model method URL. Custom routes must follow the same signed tool-call contract.
+Set `GEMINI_API_KEY` or run `ion login google` to use Gemini's GenerateContent API. Neon is the default Google model. Run `ion models google` to list the available models or `ion use google gemini-4-neon` to select Neon explicitly. Ion keeps the conversation in its Session and sends the history with each request. Long decode is not supported. For a custom route, `--wire gemini-generate-content` takes an API base URL (such as `https://generativelanguage.googleapis.com/v1beta`), not a model method URL. Custom routes must follow the same signed tool-call contract.
 
 Configuration, saved credentials, resources and Sessions use `~/.ion` by default, or `ION_HOME` when set. Workspace `.ion` files are separate. Ion does not automatically migrate old XDG storage.
 

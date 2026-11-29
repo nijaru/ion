@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = Path(os.environ.get("ION_SMOKE_BIN", ROOT / "target/debug/ion"))
-MODEL = "gemini-4-hydrogen"
-ENDPOINT = f"/v1beta/models/{MODEL}:streamGenerateContent?alt=sse"
+NEON = "gemini-4-neon"
+ARGON = "gemini-4-argon"
 SIGNATURE = "c2lnbmVkLWNhbGw="
 SIGNED = [
     {"text": "A signed thought", "thought": True, "thoughtSignature": "c2lnbmVkLXRob3VnaHQ="},
@@ -26,13 +26,13 @@ requests = {}
 errors = []
 
 
-def event(*parts, finish=None, usage=None):
+def event(*parts, finish=None, usage=None, model=NEON):
     candidate = {"index": 0}
     if parts:
         candidate["content"] = {"role": "model", "parts": parts}
     if finish:
         candidate["finishReason"] = finish
-    payload = {"candidates": [candidate], "modelVersion": MODEL}
+    payload = {"candidates": [candidate], "modelVersion": model}
     if usage is not None:
         payload["usageMetadata"] = usage
     return f"data: {json.dumps(payload)}\n\n".encode()
@@ -41,8 +41,9 @@ def event(*parts, finish=None, usage=None):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
-            assert self.path.endswith(ENDPOINT), self.path
-            route = self.path[:-len(ENDPOINT)]
+            route, endpoint = self.path.split("/v1beta/", 1)
+            model = ARGON if route == "/high" else NEON
+            assert endpoint == f"models/{model}:streamGenerateContent?alt=sse", self.path
             assert self.headers["x-goog-api-key"] == "fixture-key"
             assert "Authorization" not in self.headers and "key=" not in self.path
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -78,11 +79,18 @@ class Handler(BaseHTTPRequestHandler):
                 assert body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "XHIGH"
                 text = "GEMINI_DONE" if len(history) == 2 else "GEMINI_REOPENED"
                 self.wfile.write(event({"text": text}, finish="STOP"))
-            elif route in ("/unsigned", "/truncated"):
+            elif route == "/high":
+                assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "HIGH", "includeThoughts": True}
+                self.wfile.write(event({"text": "ARGON_HIGH"}, finish="STOP", model=ARGON))
+            elif route in ("/unsigned", "/duplicate", "/truncated"):
                 call = {"functionCall": {"name": "write", "args": {"path": "forbidden.txt", "content": "never"}}}
-                if route == "/truncated":
+                if route != "/unsigned":
                     call["thoughtSignature"] = SIGNATURE
-                self.wfile.write(event(call, finish="STOP" if route == "/unsigned" else None))
+                if route == "/duplicate":
+                    call["functionCall"]["id"] = "duplicate"
+                    self.wfile.write(event(call, call, finish="STOP"))
+                else:
+                    self.wfile.write(event(call, finish="STOP" if route == "/unsigned" else None))
             else:
                 raise AssertionError(route)
         except Exception as error:
@@ -103,8 +111,8 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
 
-    def use(route):
-        subprocess.run([BINARY, "use", "gemini-fixture", MODEL, "--wire", "gemini-generate-content",
+    def use(route, model=NEON):
+        subprocess.run([BINARY, "use", "gemini-fixture", model, "--wire", "gemini-generate-content",
                         "--endpoint", base + route, "--api-key-env", "GEMINI_FIXTURE_KEY"],
                        env=env, check=True, capture_output=True, timeout=15)
 
@@ -113,6 +121,16 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
                 "--tools", "write", *args]
 
     try:
+        # Doctor resolves the local catalog without authenticating or sending a request.
+        key_env = env.copy()
+        for key, selected in [("GEMINI_API_KEY", f"google/{NEON}"),
+                              ("ANTHROPIC_API_KEY", "anthropic/claude-opus-5-5"),
+                              ("OPENAI_API_KEY", "openai/gpt-5.5")]:
+            key_env[key] = "fixture-key"
+            doctor = subprocess.run([BINARY, "--cwd", workspace, "doctor"], env=key_env, text=True,
+                                    capture_output=True, check=True, timeout=15)
+            assert f"ok\tmodel\t{selected} " in doctor.stdout, doctor.stdout
+
         use("/ok")
         child = subprocess.Popen(command("ok", "--reasoning", "xhigh", "run", "Write both files"),
                                  env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -154,7 +172,16 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
         assert len(requests["/ok"]) == 3
         assert (workspace / "one.txt").read_text() == "edited after the first run\n"
 
-        for route in ("/unsigned", "/truncated"):
+        use("/high", ARGON)
+        high = subprocess.run(command("high", "--reasoning", "high", "run", "Use high effort"),
+                              env=env, text=True, capture_output=True, check=True, timeout=20)
+        assert "ARGON_HIGH" in high.stdout and len(requests["/high"]) == 1
+        refused = subprocess.run(command("high", "--reasoning", "xhigh", "run", "Do not send"),
+                                 env=env, text=True, capture_output=True, timeout=20)
+        assert refused.returncode != 0 and "does not support xhigh" in refused.stderr, refused
+        assert len(requests["/high"]) == 1
+
+        for route in ("/unsigned", "/duplicate", "/truncated"):
             use(route)
             result = subprocess.run(command(route[1:], "run", "Do not execute an unsettled call"),
                                     env=env, text=True, capture_output=True, timeout=20)
@@ -172,4 +199,4 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
         server.server_close()
         thread.join(timeout=5)
 
-print("Gemini: SSE terminal custody, signed/ID-less parallel tools, exact reopen, credentials, and refusal: OK", flush=True)
+print("Gemini: Neon default and xhigh replay, Argon high and local xhigh refusal, signed/ID-less parallel tools, credentials, and invalid call refusal: OK", flush=True)

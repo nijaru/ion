@@ -559,7 +559,9 @@ impl ModelStore {
                     catalog::CatalogWire::MiMoChat => HttpWire::MiMoChat,
                     catalog::CatalogWire::OpenRouterChat => HttpWire::OpenRouterChat,
                     catalog::CatalogWire::AnthropicMessages(_) => HttpWire::AnthropicMessages,
-                    catalog::CatalogWire::GeminiGenerateContent => HttpWire::GeminiGenerateContent,
+                    catalog::CatalogWire::GeminiGenerateContent(_) => {
+                        HttpWire::GeminiGenerateContent
+                    }
                 },
                 api_key_env: Some(model.api_key_env.into()),
                 max_output_tokens: model.max_output_tokens,
@@ -891,7 +893,7 @@ mod tests {
         let gemini = store
             .resolve_identity(&ModelRef {
                 provider: "google".into(),
-                model: catalog::GEMINI_HYDROGEN.into(),
+                model: "gemini-4-neon".into(),
             })
             .unwrap();
         assert_eq!(gemini.wire, HttpWire::GeminiGenerateContent);

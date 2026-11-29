@@ -1,8 +1,8 @@
 //! Curated starting points for the model wire APIs Ion currently implements.
 //!
-//! Each entry records when it was checked against its provider model page.
-//! A context window
-//! includes input and output tokens; it is not an independent input allowance.
+//! Each entry records a provider reference and when its metadata was checked.
+//! A context window includes input and output tokens; it is not an independent
+//! input allowance.
 //! Catalog membership says the wire route exists, not that an account has access
 //! to the model or that a live request has been qualified.
 //! Claude 5 models emit signed thinking by default. The Messages route retains
@@ -20,7 +20,7 @@ pub enum CatalogWire {
     MiMoChat,
     OpenRouterChat,
     AnthropicMessages(AnthropicProfile),
-    GeminiGenerateContent,
+    GeminiGenerateContent(GeminiProfile),
 }
 
 /// Verified OpenAI Responses effort and default-thinking behavior. An unknown
@@ -39,6 +39,23 @@ impl ResponsesProfile {
     pub(crate) fn for_model(id: &str) -> Option<Self> {
         match find("openai", id)?.wire {
             CatalogWire::OpenAiResponses(profile) => Some(profile),
+            _ => None,
+        }
+    }
+}
+
+/// Verified upper thinking level for GenerateContent. Both profiles support
+/// Low, Medium and High.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeminiProfile {
+    High,
+    XHigh,
+}
+
+impl GeminiProfile {
+    pub(crate) fn for_model(id: &str) -> Option<Self> {
+        match find("google", id)?.wire {
+            CatalogWire::GeminiGenerateContent(profile) => Some(profile),
             _ => None,
         }
     }
@@ -232,7 +249,6 @@ pub struct CatalogModel {
 
 const CHECKED_ON: &str = "2026-09-26";
 const DIRECT_CHECKED_ON: &str = "2026-11-28";
-pub(crate) const GEMINI_HYDROGEN: &str = "gemini-4-hydrogen";
 const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/responses";
 const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 const CLAUDE_1M: (u32, u32) = (1_000_000, 128_000);
@@ -282,6 +298,29 @@ const fn anthropic_model(
         max_output_tokens,
         image_input: true,
         capabilities,
+        source_url,
+        checked_on: DIRECT_CHECKED_ON,
+    }
+}
+
+const fn gemini_model(
+    id: &'static str,
+    label: &'static str,
+    max_output_tokens: u32,
+    profile: GeminiProfile,
+    source_url: &'static str,
+) -> CatalogModel {
+    CatalogModel {
+        provider: "google",
+        id,
+        label,
+        wire: CatalogWire::GeminiGenerateContent(profile),
+        endpoint: "https://generativelanguage.googleapis.com/v1beta",
+        api_key_env: "GEMINI_API_KEY",
+        context_window: 1_048_576,
+        max_output_tokens,
+        image_input: true,
+        capabilities: ModelCapabilities::conservative(),
         source_url,
         checked_on: DIRECT_CHECKED_ON,
     }
@@ -464,20 +503,70 @@ const MODELS: &[CatalogModel] = &[
         ANTHROPIC_CACHE_ONLY,
         "https://platform.claude.com/docs/en/models/haiku-4-5/overview",
     ),
-    CatalogModel {
-        provider: "google",
-        id: GEMINI_HYDROGEN,
-        label: "Gemini 4 Hydrogen",
-        wire: CatalogWire::GeminiGenerateContent,
-        endpoint: "https://generativelanguage.googleapis.com/v1beta",
-        api_key_env: "GEMINI_API_KEY",
-        context_window: 1_048_576,
-        max_output_tokens: 65_536,
-        image_input: true,
-        capabilities: ModelCapabilities::conservative(),
-        source_url: "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
-        checked_on: DIRECT_CHECKED_ON,
-    },
+    // Limits and effort tiers cross-checked against Pi 1.7.0's direct Google catalog.
+    gemini_model(
+        "gemini-4-neon",
+        "Gemini 4 Neon",
+        65_536,
+        GeminiProfile::XHigh,
+        "https://aistudio.google.com/docs/models/gemini-4-neon",
+    ),
+    gemini_model(
+        "gemini-4-hydrogen",
+        "Gemini 4 Hydrogen",
+        65_536,
+        GeminiProfile::XHigh,
+        "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+    ),
+    gemini_model(
+        "gemini-4-carbon",
+        "Gemini 4 Carbon",
+        32_768,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-4-carbon",
+    ),
+    gemini_model(
+        "gemini-4-argon",
+        "Gemini 4 Argon",
+        32_768,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-4-argon",
+    ),
+    gemini_model(
+        "gemini-3.8-flash",
+        "Gemini 3.8 Flash",
+        65_536,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+    ),
+    gemini_model(
+        "gemini-3.7-flash",
+        "Gemini 3.7 Flash",
+        65_536,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-3.7-flash",
+    ),
+    gemini_model(
+        "gemini-3.6-flash",
+        "Gemini 3.6 Flash",
+        65_536,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+    ),
+    gemini_model(
+        "gemini-3.5-flash",
+        "Gemini 3.5 Flash",
+        65_536,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-3.5-flash",
+    ),
+    gemini_model(
+        "gemini-3.5-flash-lite",
+        "Gemini 3.5 Flash Lite",
+        65_536,
+        GeminiProfile::High,
+        "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+    ),
 ];
 
 pub fn models() -> &'static [CatalogModel] {
@@ -530,5 +619,36 @@ mod tests {
             find("openrouter", "openai/gpt-5.4").map(|model| model.endpoint),
             Some(OPENROUTER_ENDPOINT)
         );
+    }
+
+    #[test]
+    fn direct_gemini_profiles_have_exact_limits_and_prefer_neon() {
+        use GeminiProfile::{High, XHigh};
+
+        let google = models().iter().filter(|model| model.provider == "google");
+        assert_eq!(google.clone().next().unwrap().id, "gemini-4-neon");
+        let expected = [
+            ("gemini-4-neon", 65_536, XHigh),
+            ("gemini-4-hydrogen", 65_536, XHigh),
+            ("gemini-4-carbon", 32_768, High),
+            ("gemini-4-argon", 32_768, High),
+            ("gemini-3.8-flash", 65_536, High),
+            ("gemini-3.7-flash", 65_536, High),
+            ("gemini-3.6-flash", 65_536, High),
+            ("gemini-3.5-flash", 65_536, High),
+            ("gemini-3.5-flash-lite", 65_536, High),
+        ];
+        assert_eq!(google.count(), expected.len());
+        for (id, output, profile) in expected {
+            let model = find("google", id).unwrap();
+            assert_eq!(model.context_window, 1_048_576, "{id}");
+            assert_eq!(model.max_output_tokens, output, "{id}");
+            assert!(model.image_input, "{id}");
+            assert_eq!(GeminiProfile::for_model(id), Some(profile), "{id}");
+        }
+        for id in ["Gemini-4-Neon", "gemini-4", "gemini-4-neon-custom"] {
+            assert!(find("google", id).is_none(), "{id}");
+            assert_eq!(GeminiProfile::for_model(id), None, "{id}");
+        }
     }
 }

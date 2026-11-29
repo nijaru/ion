@@ -2075,7 +2075,7 @@ fn settings_cycle_only_rendered_choices_and_keep_search_and_draft() {
 #[tokio::test]
 async fn reasoning_choices_use_adapter_support_and_preselect_current() {
     let mut fixture = Fixture::new();
-    for (wire, model_name, expected) in [
+    let cases = [
         (
             Wire::ChatCompletions,
             "model",
@@ -2164,7 +2164,26 @@ async fn reasoning_choices_use_adapter_support_and_preselect_current() {
                 ion_ai::Reasoning::Max,
             ],
         ),
-    ] {
+    ];
+    let gemini = [
+        ("gemini-4-neon", 5),
+        ("gemini-4-hydrogen", 5),
+        ("gemini-4-carbon", 4),
+        ("gemini-4-argon", 4),
+        ("gemini-3.8-flash", 4),
+        ("gemini-3.7-flash", 4),
+        ("gemini-3.6-flash", 4),
+        ("gemini-3.5-flash", 4),
+        ("gemini-3.5-flash-lite", 4),
+        ("gemini-4-neon-custom", 1),
+    ]
+    .map(|(model, count)| {
+        use ion_ai::Reasoning::{High, Low, Medium, ProviderDefault, XHigh};
+
+        let levels = [ProviderDefault, Low, Medium, High, XHigh];
+        (Wire::GeminiGenerateContent, model, levels[..count].to_vec())
+    });
+    for (wire, model_name, expected) in cases.into_iter().chain(gemini) {
         fixture
             .control
             .select_reasoning(ion_ai::Reasoning::ProviderDefault)
@@ -2201,12 +2220,13 @@ async fn reasoning_choices_use_adapter_support_and_preselect_current() {
                 _ => panic!("only reasoning choices"),
             })
             .collect();
-        assert_eq!(actual, expected);
+        assert_eq!(actual, expected, "{model_name}");
         for (index, level) in expected.iter().enumerate() {
             let next = (expected.len() > 1).then(|| expected[(index + 1) % expected.len()]);
             assert_eq!(
                 configuration::next_reasoning(fixture.control.agent(), *level).unwrap(),
-                next
+                next,
+                "{model_name} {level}"
             );
         }
         assert!(

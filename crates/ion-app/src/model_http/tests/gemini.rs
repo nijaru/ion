@@ -3,18 +3,118 @@ use super::super::{
     gemini_request::stream_url,
 };
 use super::*;
-use crate::catalog::GEMINI_HYDROGEN;
 
-fn request_for_gemini() -> ModelRequest {
+fn request_for_gemini(id: &str) -> ModelRequest {
     let mut request = request();
     request.route = ModelRoute::direct(
         ModelRef {
             provider: "google".into(),
-            model: GEMINI_HYDROGEN.into(),
+            model: id.into(),
         },
         ModelRouteReason::UserRequest,
     );
     request
+}
+
+#[test]
+fn gemini_effort_preflight_and_encoding_share_exact_profiles() {
+    let service = HttpModelService::new(
+        "http://127.0.0.1:1",
+        HttpWire::GeminiGenerateContent,
+        Arc::new(|| None),
+    )
+    .unwrap();
+    for (id, levels) in [
+        ("gemini-4-neon", 4),
+        ("gemini-4-hydrogen", 4),
+        ("gemini-4-carbon", 3),
+        ("gemini-4-argon", 3),
+        ("gemini-3.8-flash", 3),
+        ("gemini-3.7-flash", 3),
+        ("gemini-3.6-flash", 3),
+        ("gemini-3.5-flash", 3),
+        ("gemini-3.5-flash-lite", 3),
+        ("gemini-4-neon-custom", 0),
+    ] {
+        let mut r = request_for_gemini(id);
+        service
+            .validate_controls(&r.route.effective, &r.controls)
+            .unwrap();
+        assert_eq!(
+            gemini_body(&r).unwrap()["generationConfig"],
+            json!({"maxOutputTokens":1024,"candidateCount":1}),
+            "{id}"
+        );
+        for (reasoning, level) in [
+            (Reasoning::Low, "LOW"),
+            (Reasoning::Medium, "MEDIUM"),
+            (Reasoning::High, "HIGH"),
+            (Reasoning::XHigh, "XHIGH"),
+        ]
+        .into_iter()
+        .take(levels)
+        {
+            r.controls.reasoning = reasoning;
+            service
+                .validate_controls(&r.route.effective, &r.controls)
+                .unwrap();
+            assert_eq!(
+                gemini_body(&r).unwrap()["generationConfig"]["thinkingConfig"],
+                json!({"thinkingLevel":level,"includeThoughts":true}),
+                "{id} {reasoning}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn gemini_unsupported_controls_refuse_before_transport() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = HttpModelService::new(
+        &format!("http://{}", listener.local_addr().unwrap()),
+        HttpWire::GeminiGenerateContent,
+        Arc::new(|| -> Option<String> {
+            panic!("unsupported controls must fail before credential lookup")
+        }),
+    )
+    .unwrap();
+    for (id, reasoning, temperature, top_p) in [
+        ("gemini-4-argon", Reasoning::XHigh, None, None),
+        ("gemini-4-carbon", Reasoning::XHigh, None, None),
+        ("gemini-3.8-flash", Reasoning::XHigh, None, None),
+        ("gemini-3.7-flash", Reasoning::XHigh, None, None),
+        ("gemini-3.6-flash", Reasoning::XHigh, None, None),
+        ("gemini-3.5-flash", Reasoning::XHigh, None, None),
+        ("gemini-3.5-flash-lite", Reasoning::XHigh, None, None),
+        ("gemini-4-neon-custom", Reasoning::Low, None, None),
+        ("gemini-4-neon-custom", Reasoning::XHigh, None, None),
+        ("gemini-4-neon", Reasoning::Off, None, None),
+        ("gemini-4-neon", Reasoning::Max, None, None),
+        ("gemini-4-neon", Reasoning::BudgetTokens(1024), None, None),
+        ("gemini-4-neon", Reasoning::ProviderDefault, Some(0.5), None),
+        ("gemini-4-neon", Reasoning::ProviderDefault, None, Some(0.5)),
+    ] {
+        let mut r = request_for_gemini(id);
+        r.controls.reasoning = reasoning;
+        r.controls.temperature = temperature;
+        r.controls.top_p = top_p;
+        let preflight = service
+            .validate_controls(&r.route.effective, &r.controls)
+            .unwrap_err();
+        assert_eq!(preflight.kind, ProviderErrorKind::Unsupported, "{id}");
+        let failure = service
+            .stream(&r)
+            .await
+            .err()
+            .expect("request was accepted");
+        assert_eq!(failure.kind, preflight.kind, "{id}");
+        assert_eq!(failure.message, preflight.message, "{id}");
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), listener.accept())
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -24,7 +124,7 @@ fn gemini_api_base_cannot_override_the_selected_model_or_carry_a_query() {
     assert_eq!(base, "https://example.invalid/proxy/v1beta");
     let base = Url::parse(&base).unwrap();
     assert_eq!(
-        stream_url(&base, GEMINI_HYDROGEN).unwrap().as_str(),
+        stream_url(&base, "gemini-4-hydrogen").unwrap().as_str(),
         "https://example.invalid/proxy/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
     );
     for id in [
@@ -47,7 +147,7 @@ fn gemini_api_base_cannot_override_the_selected_model_or_carry_a_query() {
 
 #[test]
 fn gemini_native_replay_keeps_signed_part_boundaries_and_checks_projection() {
-    let mut r = request_for_gemini();
+    let mut r = request_for_gemini("gemini-4-hydrogen");
     let parts = vec![
         json!({"text":"Hel","thoughtSignature":"YQ=="}),
         json!({"text":"lo"}),
@@ -67,7 +167,7 @@ fn gemini_native_replay_keeps_signed_part_boundaries_and_checks_projection() {
         provider_replay: Some(ProviderReplay::new(
             "google",
             GEMINI_REPLAY,
-            json!({"model":GEMINI_HYDROGEN,"parts":parts}),
+            json!({"model":"gemini-4-hydrogen","parts":parts}),
         )),
     });
     let image = ion_ai::ImageContent::from_bytes(&[
@@ -108,7 +208,7 @@ fn gemini_native_replay_keeps_signed_part_boundaries_and_checks_projection() {
         gemini_body(&r).unwrap_err().kind,
         ProviderErrorKind::Unsupported
     );
-    r.route.effective.model = GEMINI_HYDROGEN.into();
+    r.route.effective.model = "gemini-4-hydrogen".into();
     r.messages[1].content[0] = Content::Text("tampered".into());
     assert_eq!(
         gemini_body(&r).unwrap_err().kind,
@@ -123,7 +223,7 @@ fn gemini_native_replay_keeps_signed_part_boundaries_and_checks_projection() {
 
 #[test]
 fn gemini_finish_and_accounting_do_not_promote_partial_calls() {
-    let r = request_for_gemini();
+    let r = request_for_gemini("gemini-4-hydrogen");
     let output = OutputContract::from(&r);
     let mut state = GeminiState::default();
     let offered = json!({"candidates":[{"content":{"parts":[{

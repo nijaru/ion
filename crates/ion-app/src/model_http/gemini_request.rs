@@ -6,7 +6,7 @@ use super::*;
 use ion_ai::ModelRef;
 use std::borrow::Cow;
 
-use crate::catalog::GEMINI_HYDROGEN;
+use crate::catalog::GeminiProfile;
 
 pub(super) fn resolve_base(mut url: Url) -> Result<Url, ProviderError> {
     let path = url.path().trim_end_matches('/');
@@ -76,16 +76,18 @@ pub(super) fn gemini_controls(
                 "Gemini GenerateContent does not support this reasoning setting",
             ));
         }
-        _ if model.model != GEMINI_HYDROGEN => {
-            return Err(unsupported(
-                "explicit effort is not verified for this Gemini model",
-            ));
-        }
         Reasoning::Low => "LOW",
         Reasoning::Medium => "MEDIUM",
         Reasoning::High => "HIGH",
         Reasoning::XHigh => "XHIGH",
     };
+    let profile = GeminiProfile::for_model(&model.model)
+        .ok_or_else(|| unsupported("explicit effort is not verified for this Gemini model"))?;
+    if controls.reasoning == Reasoning::XHigh && profile != GeminiProfile::XHigh {
+        return Err(unsupported(
+            "Gemini GenerateContent does not support xhigh for this model",
+        ));
+    }
     config["thinkingConfig"] = json!({"thinkingLevel":level,"includeThoughts":true});
     Ok(config)
 }
