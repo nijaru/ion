@@ -27,6 +27,7 @@ pub(super) struct ChatState {
     wire: HttpWire,
     calls: BTreeMap<u64, ChatCall>,
     finish: Option<String>,
+    openrouter_failure: Option<&'static str>,
     model: Option<String>,
     usage: UsageState,
 }
@@ -43,6 +44,7 @@ impl Default for ChatState {
             wire: HttpWire::ChatCompletions,
             calls: BTreeMap::new(),
             finish: None,
+            openrouter_failure: None,
             model: None,
             usage: UsageState::default(),
         }
@@ -102,6 +104,21 @@ impl ChatState {
             return Err(invalid("unexpected response choice index"));
         }
         let finish = optional_string(choice, "finish_reason")?;
+        // OpenRouter can mask upstream failures behind an ordinary stop. Keep
+        // known failure codes across a trailing usage frame; don't treat an
+        // unknown native reason as evidence of failure.
+        if self.wire == HttpWire::OpenRouterChat
+            && self.openrouter_failure.is_none()
+            && let Some(reason) = choice.get("native_finish_reason").and_then(Value::as_str)
+        {
+            self.openrouter_failure = [
+                "MALFORMED_RESPONSE",
+                "OTHER",
+                "insufficient_system_resource",
+            ]
+            .into_iter()
+            .find(|known| reason.eq_ignore_ascii_case(known));
+        }
         let delta = &choice["delta"];
         if !delta.is_null() && !delta.is_object() {
             return Err(invalid("invalid response delta"));
@@ -274,10 +291,30 @@ impl ChatState {
         let finish = self
             .finish
             .ok_or_else(|| transport("[DONE] arrived before finish_reason"))?;
+        if finish == "stop"
+            && let Some(reason) = self.openrouter_failure
+            && self.calls.is_empty()
+            && self.text.iter().all(|(_, text)| text.trim().is_empty())
+        {
+            // The engine will only retry this before observing output. In
+            // particular, reasoning already shown to a reader isn't replayed.
+            return Err(error(
+                ProviderErrorKind::Server,
+                &format!("OpenRouter returned no answer (upstream: {reason})"),
+            ));
+        }
         let termination = match finish.as_str() {
             "stop" | "tool_calls" => ResponseTermination::Completed,
             "length" => ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens),
             "content_filter" => ResponseTermination::Incomplete(IncompleteReason::ContentFilter),
+            // Compatible servers sometimes report a failed generation without
+            // a separate error envelope. This is not an unsupported dialect.
+            "error" => {
+                return Err(error(
+                    ProviderErrorKind::Server,
+                    "provider stopped generation with an error",
+                ));
+            }
             _ => return Err(unsupported("unsupported Chat Completions finish_reason")),
         };
         // Some OpenAI-compatible gateways end a streamed function call with

@@ -2569,6 +2569,77 @@ async fn chat_stream_error_preserves_bounded_reason_and_never_completes() {
     let long = json!({"error":{"message":"x".repeat(1000)}});
     let error = state.accept(&long).unwrap_err();
     assert_eq!(error.message.len(), "provider stream error: ".len() + 500);
+
+    let mut state = ChatState::default();
+    state
+        .accept(&json!({"choices":[{"delta":{},"finish_reason":"error"}]}))
+        .unwrap();
+    let error = state
+        .complete(&OutputContract::from(&request()))
+        .unwrap_err();
+    assert_eq!(error.kind, ProviderErrorKind::Server);
+}
+
+#[tokio::test]
+async fn openrouter_detects_known_upstream_failures_reported_as_empty_stops() {
+    for (wire, delta, reason, failure) in [
+        (
+            HttpWire::OpenRouterChat,
+            json!({}),
+            "insufficient_system_resource",
+            true,
+        ),
+        (
+            HttpWire::OpenRouterChat,
+            json!({"reasoning":"considering"}),
+            "MALFORMED_RESPONSE",
+            true,
+        ),
+        (
+            HttpWire::OpenRouterChat,
+            json!({"content":"  "}),
+            "OTHER",
+            true,
+        ),
+        (
+            HttpWire::OpenRouterChat,
+            json!({"content":"answer"}),
+            "MALFORMED_RESPONSE",
+            false,
+        ),
+        (HttpWire::OpenRouterChat, json!({}), "end_turn", false),
+        (
+            HttpWire::ChatCompletions,
+            json!({}),
+            "MALFORMED_RESPONSE",
+            false,
+        ),
+    ] {
+        let body = format!(
+            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":delta}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"stop","native_finish_reason":reason}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}),
+        );
+        let endpoint = serve(body, "200 OK").await;
+        let model = HttpModelService::new(&endpoint, wire, Arc::new(|| None)).unwrap();
+        let events: Vec<_> = model.stream(&request()).await.unwrap().collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Ok(ModelStreamEvent::Usage(_))))
+        );
+        match events.last().unwrap() {
+            Err(error) if failure => {
+                assert_eq!(error.kind, ProviderErrorKind::Server);
+                assert!(error.message.contains(reason), "{error}");
+            }
+            Ok(ModelStreamEvent::Completed(response)) if !failure => {
+                assert!(response.is_complete())
+            }
+            event => panic!("unexpected terminal event on {wire:?}/{reason}: {event:?}"),
+        }
+    }
 }
 
 #[tokio::test]
