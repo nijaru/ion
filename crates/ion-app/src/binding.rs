@@ -315,7 +315,8 @@ impl SessionSetup {
 
     /// Explicit blocking construction for offline factories and blocking workers.
     /// An omitted model restores the Session preference, then the application's
-    /// default for a fresh Session. Omitted reasoning restores its saved value.
+    /// default for a fresh Session. Omitted reasoning preserves its saved value;
+    /// the current adapter checks compatibility before model work.
     pub fn new(
         session: Arc<Session>,
         catalog: SessionCatalog,
@@ -325,10 +326,18 @@ impl SessionSetup {
         questions: Option<QuestionCustody>,
     ) -> Result<Self> {
         let questions = questions.map(Arc::new);
-        let model = model.cloned().or(session.model_preference()?);
-        let resources = application.resources(session.cwd())?;
-        let runtime = application.runtime(session.cwd(), model.as_ref(), questions.clone())?;
-        validate_model(&runtime, model.as_ref())?;
+        let cwd = session.cwd();
+        let saved = if model.is_none() {
+            session.model_preference()?
+        } else {
+            None
+        };
+        let resources = application.resources(cwd)?;
+        let runtime = match &saved {
+            Some(saved) => application.restore_runtime(cwd, saved, questions.clone())?,
+            None => application.runtime(cwd, model, questions.clone())?,
+        };
+        validate_model(&runtime, model.or(saved.as_ref()))?;
         Self::from_prepared(
             session,
             catalog,
@@ -355,10 +364,10 @@ impl SessionSetup {
             "catalog and Session working directories differ"
         );
         let commands = application.commands(session.cwd())?;
+        // Only an explicit change must validate here. Restoring a Session
+        // must not hide history if its saved effort no longer fits the route.
         if let Some(reasoning) = reasoning {
             runtime.agent.select_reasoning(&session, reasoning)?;
-        } else {
-            runtime.agent.validate_reasoning(session.reasoning()?)?;
         }
         let retirements = application.session_retirements();
         let shared_retirements = retirements.is_some();
@@ -457,12 +466,7 @@ fn check_stop(stop: &CancellationToken) -> Result<()> {
 }
 
 impl BindingSource {
-    fn prepare(
-        &self,
-        cwd: Option<&Path>,
-        model: Option<&ModelRef>,
-        reasoning: Reasoning,
-    ) -> Result<PreparedBinding> {
+    fn prepare(&self, cwd: Option<&Path>, model: Option<&ModelRef>) -> Result<PreparedBinding> {
         let resources = self.application.resources(cwd)?;
         let commands = self.application.commands(cwd)?;
         let runtime = match model {
@@ -474,7 +478,6 @@ impl BindingSource {
                 .runtime(cwd, None, self.questions.clone())?,
         };
         validate_model(&runtime, model)?;
-        runtime.agent.validate_reasoning(reasoning)?;
         Ok(PreparedBinding {
             resources,
             commands,
@@ -555,8 +558,11 @@ impl BindingSource {
             BindingChange::NewSession => {
                 let _idle = self.session.reserve_idle()?;
                 // New Sessions reset reasoning, unlike conversation copies.
-                let prepared =
-                    self.prepare(self.session.cwd(), None, Reasoning::ProviderDefault)?;
+                let prepared = self.prepare(self.session.cwd(), None)?;
+                prepared
+                    .runtime
+                    .agent
+                    .validate_reasoning(Reasoning::ProviderDefault)?;
                 check_stop(&stop)?;
                 let path = self.catalog.new_path()?;
                 let mut selection = prepared.runtime.agent.tool_selection().clone();
@@ -583,10 +589,6 @@ impl BindingSource {
                     commands: self.application.commands(self.session.cwd())?,
                     runtime: self.runtime.clone(),
                 };
-                prepared
-                    .runtime
-                    .agent
-                    .validate_reasoning(self.session.reasoning()?)?;
                 check_stop(&stop)?;
                 let path = self.catalog.new_path()?;
                 let session = Arc::new(self.session.clone_to(path)?);
@@ -598,8 +600,8 @@ impl BindingSource {
             }
             BindingChange::ForkSession(point) => {
                 let _idle = self.session.reserve_idle()?;
-                let (model, reasoning) = self.session.fork_preferences(point)?;
-                let prepared = self.prepare(self.session.cwd(), Some(&model), reasoning)?;
+                let (model, _) = self.session.fork_preferences(point)?;
+                let prepared = self.prepare(self.session.cwd(), Some(&model))?;
                 check_stop(&stop)?;
                 let path = self.catalog.new_path()?;
                 let session = Arc::new(self.session.fork_to(path, point)?);
@@ -614,11 +616,7 @@ impl BindingSource {
                 head_entry,
             } => {
                 let mut navigation = self.session.prepare_navigation(expected, head_entry)?;
-                let prepared = self.prepare(
-                    self.session.cwd(),
-                    navigation.model(),
-                    navigation.reasoning(),
-                )?;
+                let prepared = self.prepare(self.session.cwd(), navigation.model())?;
                 check_stop(&stop)?;
                 let position = navigation.commit()?;
                 Ok(BindingDelta {
@@ -665,7 +663,7 @@ impl BindingSource {
                     "session belongs to another working directory"
                 );
                 let model = session.model_preference()?;
-                let prepared = self.prepare(session.cwd(), model.as_ref(), session.reasoning()?)?;
+                let prepared = self.prepare(session.cwd(), model.as_ref())?;
                 check_stop(&stop)?;
                 drop(target_idle);
                 Ok(BindingDelta {

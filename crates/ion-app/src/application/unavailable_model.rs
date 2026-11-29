@@ -1,6 +1,5 @@
 use ion_ai::{
-    BoxFuture, GenerationControls, ModelRef, ModelRequest, ModelService, ModelStream,
-    ProviderError, ProviderErrorKind,
+    BoxFuture, ModelRef, ModelRequest, ModelService, ModelStream, ProviderError, ProviderErrorKind,
 };
 
 /// Identity and diagnostics only: no provider adapter, credentials or fallback.
@@ -22,16 +21,6 @@ impl UnavailableModel {
 impl ModelService for UnavailableModel {
     fn validate_access(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(async { Err(self.0.clone()) })
-    }
-
-    fn validate_controls(
-        &self,
-        _: &ModelRef,
-        controls: &GenerationControls,
-    ) -> Result<(), ProviderError> {
-        // Browse even with saved provider-specific reasoning. Its replacement
-        // adapter validates that preference before an explicit model change.
-        controls.validate()
     }
 
     fn stream<'a>(

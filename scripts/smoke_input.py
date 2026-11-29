@@ -411,17 +411,18 @@ def exercise_recovery_sources(work, env):
         print(f"Ion {mode} uncertain custody inspect/save/discard/no replay: OK", flush=True)
 
 
+def available_after_refusal(terminal):
+    # The last operation can remain an error after a successful local repair.
+    # That resting marker is not an active admission fence.
+    output = terminal.lifecycle_output
+    marker = output[output.rfind(b"\x1b]7501;"):]
+    frame = painted_text(output)
+    return (re.match(rb"\x1b\]7501;state=(idle|done|error):[^\x1b]*\x1b\\", marker) is not None
+            and "prompts blocked" not in frame and "Session refresh required" not in frame)
+
+
 def exercise_saved_model_access(work, base_env, endpoint):
     """Saved model identity permits browsing, not unauthenticated execution."""
-    def available_after_refusal(terminal):
-        # The last operation remains an error even after a successful local
-        # model change. That resting marker is not an active admission fence.
-        output = terminal.lifecycle_output
-        marker = output[output.rfind(b"\x1b]7501;"):]
-        frame = painted_text(output)
-        return (re.match(rb"\x1b\]7501;state=(idle|done|error):[^\x1b]*\x1b\\", marker) is not None
-                and "prompts blocked" not in frame and "Session refresh required" not in frame)
-
     for mode in ("inline", "fullscreen"):
         cwd = work / (mode + "-saved-access")
         cwd.mkdir()
@@ -548,7 +549,8 @@ def exercise_removed_model(work, env, endpoint):
                 terminal.output.clear()
                 terminal.send("/model replacement/fixture\r")
                 terminal.wait(lambda: "Selected replacement/fixture" in terminal.text()
-                              and "context ~" in terminal.text())
+                              and "custom · replacement/fixture" in painted_text(terminal.lifecycle_output)
+                              and available_after_refusal(terminal))
                 terminal.send("AFTER_ROUTE_REPAIR\r")
                 terminal.wait_ready(lambda: "DONE_AFTER_ROUTE_REPAIR" in terminal.text())
                 assert len(requests) == before + 1 and user_text(requests[-1]) == "AFTER_ROUTE_REPAIR"
@@ -557,6 +559,52 @@ def exercise_removed_model(work, env, endpoint):
             terminal.close()
     requests.clear()
     print("Removed saved model: passive startup/switch, non-admission and explicit repair: OK", flush=True)
+
+
+def exercise_stale_reasoning(work, env, endpoint):
+    cwd = work / "stale-reasoning"
+    cwd.mkdir()
+    home = cwd / "ion"
+    env = dict(env, ION_HOME=str(home))
+
+    def run(*args, check=True):
+        return subprocess.run([binary, *map(str, args)], env=env, cwd=cwd,
+                              capture_output=True, check=check, timeout=12)
+
+    route = ("use", "local-fixture", "fixture", "--endpoint", endpoint, "--wire")
+    run(*route, "chat-completions")
+    run("--reasoning", "high", "run", "SEED_REASONING")
+    assert requests[-1]["reasoning_effort"] == "high"
+    database, = home.rglob("*.sqlite")
+    saved = run("--session", database, "inspect").stdout
+    run(*route, "llama-cpp-no-thinking")
+    before = len(requests)
+    for command in (("run", "NEVER_ADMIT"), ("compact",)):
+        refused = run("--session", database, *command, check=False)
+        assert refused.returncode == 1 and b"needs reasoning replay" in refused.stderr, refused
+    terminal = Terminal(cwd, env, "inline", ["--session", database])
+    try:
+        terminal.wait_ready(lambda: "SEED_REASONING" in terminal.text()
+                            and "reasoning high" in terminal.text())
+        terminal.send("NEVER_ADMIT\r")
+        terminal.wait(lambda: "Prompt returned: not durably accepted" in terminal.text()
+                      and "needs reasoning replay" in terminal.text())
+        terminal.wait(lambda: "› NEVER_ADMIT" in painted_text(terminal.lifecycle_output))
+        assert run("--session", database, "inspect").stdout == saved and len(requests) == before
+        terminal.output.clear()
+        terminal.send(b"\x15/reasoning default\r")
+        terminal.wait(lambda: "Generation effort selected" in terminal.text()
+                      and "reasoning default" in painted_text(terminal.lifecycle_output)
+                      and available_after_refusal(terminal))
+        terminal.send("AFTER_REASONING_REPAIR\r")
+        terminal.wait_ready(lambda: "DONE_AFTER_REASONING_REPAIR" in terminal.text())
+        assert len(requests) == before + 1 and user_text(requests[-1]) == "AFTER_REASONING_REPAIR"
+        assert requests[-1]["chat_template_kwargs"] == {"enable_thinking": False}
+        terminal.finish()
+    finally:
+        terminal.close()
+    requests.clear()
+    print("Stale saved reasoning: passive history, pre-admission refusal and explicit repair: OK", flush=True)
 
 
 def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
@@ -1846,8 +1894,7 @@ def exercise_resume(work, base_env, endpoint):
             terminal.wait(lambda: "1 match(es)" in terminal.text())
             query = '"BETA_NAMED" "RESUME_BETA"'
             terminal.send(query)
-            terminal.paint()
-            assert query in terminal.text() and selected(terminal, current=True), terminal.text()[-2500:]
+            terminal.wait(lambda: query in terminal.text() and selected(terminal, current=True))
             terminal.output.clear()
             terminal.send(b"\x0e")
             # Incremental publication need not repaint the unchanged result row.
@@ -2271,6 +2318,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_recovery_sources(work, env)
         exercise_resume(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_removed_model(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_stale_reasoning(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_scoped_models(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_configuration(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
