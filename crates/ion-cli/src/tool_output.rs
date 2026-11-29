@@ -30,14 +30,12 @@ pub(crate) struct RenderOptions<'a> {
     pub theme: &'a Theme,
     pub detail: OutputDetail,
     pub thinking: ThinkingVisibility,
-    expand_hint: Option<String>,
     inspect_command: &'static str,
 }
 
 impl<'a> RenderOptions<'a> {
     pub(crate) fn new(
         detail: OutputDetail,
-        keys: &crate::keybindings::KeyBindings,
         theme: &'a Theme,
         thinking: ThinkingVisibility,
         cwd: &'a std::path::Path,
@@ -47,16 +45,8 @@ impl<'a> RenderOptions<'a> {
             theme,
             detail,
             thinking,
-            expand_hint: keys.bound_hint(crate::keybindings::KeyAction::ExpandTools),
             inspect_command: "/tools",
         }
-    }
-
-    pub(crate) fn with_inspector_hint(mut self, immutable_scrollback: bool) -> Self {
-        if immutable_scrollback {
-            self.expand_hint = None;
-        }
-        self
     }
 
     pub(crate) fn for_user_shell(&self) -> Self {
@@ -66,11 +56,8 @@ impl<'a> RenderOptions<'a> {
         }
     }
 
-    pub(crate) fn details_hint(&self) -> &str {
-        match self.detail {
-            OutputDetail::Compact => self.expand_hint.as_deref().unwrap_or(self.inspect_command),
-            OutputDetail::Expanded => self.inspect_command,
-        }
+    pub(crate) fn details_hint(&self) -> &'static str {
+        self.inspect_command
     }
 }
 
@@ -599,7 +586,6 @@ pub(crate) mod tests {
                 120,
                 &RenderOptions::new(
                     detail,
-                    &crate::keybindings::KeyBindings::default(),
                     &Theme::default(),
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -614,7 +600,6 @@ pub(crate) mod tests {
                 200,
                 &RenderOptions::new(
                     detail,
-                    &crate::keybindings::KeyBindings::default(),
                     &Theme::default(),
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -670,7 +655,6 @@ pub(crate) mod tests {
                 120,
                 &RenderOptions::new(
                     detail,
-                    &crate::keybindings::KeyBindings::default(),
                     &Theme::default(),
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -688,7 +672,6 @@ pub(crate) mod tests {
 
     #[test]
     fn retained_artifact_display_uses_typed_metadata_for_commands_reads_and_external_tools() {
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         for kind in [
             ToolActivityKind::Command,
@@ -721,7 +704,6 @@ pub(crate) mod tests {
             for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
                 let detail = RenderOptions::new(
                     mode,
-                    &keys,
                     &theme,
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -786,7 +768,6 @@ pub(crate) mod tests {
             children: vec![],
             child_progress: None,
         };
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         for (state, mode, compact) in [
             (ActivityState::Completed, OutputDetail::Compact, true),
@@ -804,7 +785,6 @@ pub(crate) mod tests {
                 100,
                 &RenderOptions::new(
                     mode,
-                    &keys,
                     &theme,
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -840,7 +820,6 @@ pub(crate) mod tests {
             100,
             &RenderOptions::new(
                 OutputDetail::Compact,
-                &keys,
                 &theme,
                 ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),
@@ -854,11 +833,9 @@ pub(crate) mod tests {
 
     #[test]
     fn successful_truncated_stdout_keeps_a_bounded_tail_in_compact_output() {
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         let detail = RenderOptions::new(
             OutputDetail::Compact,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -898,7 +875,6 @@ pub(crate) mod tests {
     #[test]
     fn failed_mutations_show_the_generic_error_and_its_full_cause() {
         let cause = "write failed\ncaused by: permission denied (os error 13)";
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         for kind in [ToolActivityKind::Write, ToolActivityKind::Edit] {
             let activity = TranscriptActivity {
@@ -933,7 +909,6 @@ pub(crate) mod tests {
                     100,
                     &RenderOptions::new(
                         mode,
-                        &keys,
                         &theme,
                         ThinkingVisibility::Hidden,
                         std::path::Path::new("/workspace"),
@@ -966,7 +941,6 @@ pub(crate) mod tests {
             reason: "Operator refused this call — café 🦀".into(),
         };
         let output = outcome.inspection_output();
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         for kind in [
             ToolActivityKind::Read,
@@ -1006,7 +980,6 @@ pub(crate) mod tests {
                     120,
                     &RenderOptions::new(
                         mode,
-                        &keys,
                         &theme,
                         ThinkingVisibility::Hidden,
                         std::path::Path::new("/workspace"),
@@ -1036,7 +1009,6 @@ pub(crate) mod tests {
 
     #[test]
     fn wait_failures_keep_their_own_source_and_expansion() {
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
             for width in [20, 100] {
@@ -1048,7 +1020,6 @@ pub(crate) mod tests {
                     width,
                     &RenderOptions::new(
                         mode,
-                        &keys,
                         &theme,
                         ThinkingVisibility::Hidden,
                         std::path::Path::new("/workspace"),

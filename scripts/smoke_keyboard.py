@@ -379,10 +379,9 @@ def exercise(mode, supported=True, panic=False, editor_fault=None, grapheme_mode
                         assert requests[-1]["messages"][-1]["content"] == "retained composer"
                 if mode == "inline":
                     checkpoint = len(output)
-                    os.write(master, b"\x0f")
-                    until(lambda: terminal.alternate and any(
-                        title in output[checkpoint:] for title in (b"Conversation", b"Tool 1:")
-                    ))
+                    os.write(master, b"/tool all\r" if editor_fault else b"\x0f")
+                    title = b"Conversation" if editor_fault else b"Tool 1:"
+                    until(lambda: terminal.alternate and title in output[checkpoint:])
                     assert terminal.stacks[1][-1] == expected
                     checkpoint = len(output)
                     os.write(master, b"\x0f")

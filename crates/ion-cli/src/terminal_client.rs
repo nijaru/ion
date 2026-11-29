@@ -464,6 +464,11 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                         Action::ChildTasks(target) => {
                             tasks::jump(&mut ui, background.as_deref(), target);
                         },
+                        Action::InspectOutput => {
+                            if let Err(error) = evidence::open_latest_output(&runtime, &mut ui) {
+                                ui.status = format!("{error:#}");
+                            }
+                        },
                         Action::InspectAdjacent(later) => {
                             if !ui.session_io.command_slot_occupied()
                                 && let Err(error) = evidence::adjacent(&mut ui, runtime.session(), later)
@@ -919,6 +924,7 @@ enum Action {
     Recover,
     PasteClipboard,
     CopyDetail,
+    InspectOutput,
     InspectAdjacent(bool),
     ChildTasks(crate::tool_output::delegation::TaskTarget),
     ReadCapture(retained_output::Step),
@@ -980,15 +986,10 @@ impl Frontend {
 
     #[cfg(test)]
     fn pending_history_rows(&mut self, width: usize) -> Vec<Line<'static>> {
-        self.history_rows(width, conversation::Rows::Pending, true)
+        self.history_rows(width, conversation::Rows::Pending)
     }
 
-    fn history_rows(
-        &mut self,
-        width: usize,
-        selection: conversation::Rows,
-        immutable_scrollback: bool,
-    ) -> Vec<Line<'static>> {
+    fn history_rows(&mut self, width: usize, selection: conversation::Rows) -> Vec<Line<'static>> {
         let mut rows = Vec::new();
         if let Some(banner) = self.conversation.banner() {
             rows.push(Line::default());
@@ -1001,12 +1002,10 @@ impl Frontend {
             selection,
             &crate::tool_output::RenderOptions::new(
                 self.output_detail,
-                &self.keys,
                 self.themes.theme(),
                 self.thinking_visibility,
                 &self.cwd,
-            )
-            .with_inspector_hint(immutable_scrollback),
+            ),
         );
         rows.extend(content);
         rows
@@ -1236,19 +1235,7 @@ impl Frontend {
                 }
                 Action::None
             }
-            Some(KeyAction::ExpandTools) => {
-                if self.mode == TuiMode::Inline && !self.dedicated_pane {
-                    self.details = Some(evidence::Inspection::live(DetailView::latest_output(
-                        self.conversation.items(),
-                    )));
-                } else {
-                    self.toggle_tool_output();
-                }
-                Action::None
-            }
-            Some(KeyAction::InspectLatestTool) => {
-                Action::Command(CommandInput::Shortcut(Builtin::Tool))
-            }
+            Some(KeyAction::InspectOutput) => Action::InspectOutput,
             Some(KeyAction::Transcript) => {
                 self.editor.completion.clear();
                 self.pickers.cancel_files();
@@ -1365,7 +1352,7 @@ impl Frontend {
         let page = history.page_rows.max(1) as isize;
         match action {
             KeyAction::Cancel | KeyAction::Transcript => self.history_view = None,
-            KeyAction::ExpandTools => {
+            KeyAction::InspectOutput => {
                 let view = history
                     .open_inspection()
                     .map_or_else(|| DetailView::new(None), DetailView::at_source);
@@ -1521,8 +1508,7 @@ fn draw_prepared(
     } else {
         conversation::Rows::Pending
     };
-    let immutable_scrollback = !screen.is_dedicated();
-    let commit_rows = ui.history_rows(width.max(1) as usize, selection, immutable_scrollback);
+    let commit_rows = ui.history_rows(width.max(1) as usize, selection);
     let width = width.max(1) as usize;
     let physical_budget = height.max(1) as usize;
     let dock = dock::Dock::prepare(ui, operation, model, queued, width, physical_budget);
@@ -1534,12 +1520,10 @@ fn draw_prepared(
         operation.is_some(),
         &crate::tool_output::RenderOptions::new(
             ui.output_detail,
-            &ui.keys,
             ui.themes.theme(),
             ui.thinking_visibility,
             &ui.cwd,
-        )
-        .with_inspector_hint(immutable_scrollback),
+        ),
     );
     let body_height = live_rows.len();
     let cursor = dock.cursor.map(|(row, col)| (body_height + row, col));
@@ -1718,7 +1702,6 @@ fn draw_history_fullscreen(
             false,
             &crate::tool_output::RenderOptions::new(
                 ui.output_detail,
-                &ui.keys,
                 ui.themes.theme(),
                 ui.thinking_visibility,
                 &ui.cwd,
@@ -1733,7 +1716,7 @@ fn draw_history_fullscreen(
         .map_or_else(String::new, |key| format!(" · {key} close"));
     let inspect = ui
         .keys
-        .bound_hint(KeyAction::ExpandTools)
+        .bound_hint(KeyAction::InspectOutput)
         .map_or_else(String::new, |key| format!(" · {key} inspect"));
     let question = if ui.question.is_some() {
         " · question pending"
@@ -1780,7 +1763,6 @@ fn draw_chat_fullscreen(
         operation.is_some(),
         &crate::tool_output::RenderOptions::new(
             ui.output_detail,
-            &ui.keys,
             ui.themes.theme(),
             ui.thinking_visibility,
             &ui.cwd,

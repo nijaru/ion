@@ -270,7 +270,7 @@ for mode in ("inline", "fullscreen"):
                     step = 4
                 if step == 4 and b"PRIVATE_OUTPUT" in segment and b"not shared with model" in segment and b"Full output (stdout):" in segment:
                     segment_start = len(output)
-                    os.write(master, b"\x0f" if mode == "inline" else b"/tool all\r")
+                    os.write(master, b"\x0f")
                     step = 5
                 if step == 5 and b"Conversation" in segment and b"PRIVATE_OUTPUT" in segment and b"save output" in segment:
                     spills = [path for path in work.glob("ion-*") if path.is_file() and path.read_bytes() == b"PRIVATE_OUTPUT\n\xff"]

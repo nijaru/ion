@@ -38,10 +38,8 @@ fn has_color(rows: &[Line<'_>], text: &str, color: Color) -> bool {
 #[test]
 fn turn_terminations_are_literal_wrapped_status_not_assistant_markdown() {
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -85,7 +83,6 @@ fn turn_terminations_are_literal_wrapped_status_not_assistant_markdown() {
 #[test]
 fn narrow_compact_edit_header_keeps_diff_counts_on_the_action_row() {
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let edit = activity(
         "edit",
         ToolActivityKind::Edit,
@@ -105,7 +102,6 @@ fn narrow_compact_edit_header_keeps_diff_counts_on_the_action_row() {
     for detail in [OutputDetail::Compact, OutputDetail::Expanded] {
         let options = RenderOptions::new(
             detail,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -134,7 +130,6 @@ fn narrow_compact_edit_header_keeps_diff_counts_on_the_action_row() {
 #[test]
 fn compact_command_headers_fit_one_row_and_expanded_headers_keep_the_full_command() {
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let command = "python3 -B scripts/check_checkout.py --fixture checkout-界界👩‍💻 --case subtotal";
     let failed = activity(
         "exec",
@@ -167,7 +162,6 @@ fn compact_command_headers_fit_one_row_and_expanded_headers_keep_the_full_comman
     let options = |detail| {
         RenderOptions::new(
             detail,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -221,7 +215,6 @@ fn compact_command_headers_fit_one_row_and_expanded_headers_keep_the_full_comman
 fn mutation_totals_and_capture_omissions_remain_distinct_from_effect_state() {
     use serde_json::json;
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let edit = activity(
         "edit",
         ToolActivityKind::Edit,
@@ -245,7 +238,6 @@ fn mutation_totals_and_capture_omissions_remain_distinct_from_effect_state() {
     for detail in [OutputDetail::Compact, OutputDetail::Expanded] {
         let options = RenderOptions::new(
             detail,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -337,10 +329,8 @@ fn mutation_totals_and_capture_omissions_remain_distinct_from_effect_state() {
 #[test]
 fn custom_theme_reaches_nested_markdown_without_theming_source_inspection() {
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Visible,
         std::path::Path::new("/workspace"),
@@ -392,7 +382,6 @@ fn custom_theme_reaches_nested_markdown_without_theming_source_inspection() {
 fn custom_theme_styles_activity_and_diff_semantics_but_not_observations() {
     use serde_json::json;
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let mut parent = activity(
         "parent",
         ToolActivityKind::External,
@@ -453,7 +442,6 @@ fn custom_theme_styles_activity_and_diff_semantics_but_not_observations() {
     for detail in [OutputDetail::Compact, OutputDetail::Expanded] {
         let options = RenderOptions::new(
             detail,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -517,7 +505,7 @@ fn custom_theme_styles_activity_and_diff_semantics_but_not_observations() {
 }
 
 #[test]
-fn disclosure_hints_follow_configured_or_disabled_detail_action() {
+fn disclosure_hints_point_to_recorded_tools() {
     use serde_json::json;
     let activities = vec![
         activity(
@@ -558,46 +546,31 @@ fn disclosure_hints_follow_configured_or_disabled_detail_action() {
         open: false,
         activities,
     })];
-    for (config, immutable_scrollback, expected) in [
-        (r#"{"app.tools.expand":"f8"}"#, false, "F8"),
-        (r#"{"app.tools.expand":[]}"#, false, "/tools"),
-        (r#"{"app.tools.expand":"f8"}"#, true, "/tools"),
+    let theme = Theme::default();
+    let options = RenderOptions::new(
+        OutputDetail::Compact,
+        &theme,
+        ThinkingVisibility::Hidden,
+        std::path::Path::new("/workspace"),
+    );
+    let published = rows(&items, 160, &options);
+    for label in [
+        "read outputs folded",
+        "earlier stdout lines",
+        "stdout truncated",
+        "more diff",
     ] {
-        let keys = crate::keybindings::KeyBindings::parse(config.as_bytes()).unwrap();
-        let theme = Theme::default();
-        let options = RenderOptions::new(
-            OutputDetail::Compact,
-            &keys,
-            &theme,
-            ThinkingVisibility::Hidden,
-            std::path::Path::new("/workspace"),
-        )
-        .with_inspector_hint(immutable_scrollback);
-        let published = rows(&items, 160, &options);
-        for label in [
-            "read outputs folded",
-            "earlier stdout lines",
-            "stdout truncated",
-            "more diff",
-        ] {
-            let notice = published
-                .iter()
-                .find(|row| row.to_string().contains(label))
-                .unwrap();
-            assert!(notice.to_string().contains(expected), "{notice}");
-        }
-        let live = window_rows(&items, 160, 4, &options);
-        assert!(
-            live.iter()
-                .any(|row| row.to_string().contains("more · /tools"))
-        );
-        assert!(
-            published
-                .iter()
-                .chain(&live)
-                .all(|row| !row.to_string().contains("Ctrl-O"))
-        );
+        let notice = published
+            .iter()
+            .find(|row| row.to_string().contains(label))
+            .unwrap();
+        assert!(notice.to_string().contains("/tools"), "{notice}");
     }
+    let live = window_rows(&items, 160, 4, &options);
+    assert!(
+        live.iter()
+            .any(|row| row.to_string().contains("more · /tools"))
+    );
 }
 
 #[test]
@@ -626,7 +599,6 @@ fn thinking_visibility_preserves_literal_source_and_wrapping() {
             width,
             &RenderOptions::new(
                 OutputDetail::Expanded,
-                &crate::keybindings::KeyBindings::default(),
                 &Theme::default(),
                 ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),
@@ -644,7 +616,6 @@ fn thinking_visibility_preserves_literal_source_and_wrapping() {
                 3,
                 &RenderOptions::new(
                     OutputDetail::Compact,
-                    &crate::keybindings::KeyBindings::default(),
                     &Theme::default(),
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace")
@@ -656,7 +627,6 @@ fn thinking_visibility_preserves_literal_source_and_wrapping() {
                 3,
                 &RenderOptions::new(
                     OutputDetail::Compact,
-                    &crate::keybindings::KeyBindings::default(),
                     &Theme::default(),
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace")
@@ -668,7 +638,6 @@ fn thinking_visibility_preserves_literal_source_and_wrapping() {
             width,
             &RenderOptions::new(
                 OutputDetail::Compact,
-                &crate::keybindings::KeyBindings::default(),
                 &Theme::default(),
                 ThinkingVisibility::Visible,
                 std::path::Path::new("/workspace"),
@@ -685,7 +654,6 @@ fn thinking_visibility_preserves_literal_source_and_wrapping() {
         80,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Visible,
             std::path::Path::new("/workspace"),
@@ -718,7 +686,6 @@ fn thinking_visibility_preserves_literal_source_and_wrapping() {
         3,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Visible,
             std::path::Path::new("/workspace"),
@@ -765,18 +732,15 @@ fn interleaved_thinking_is_transparent_when_hidden_and_breaks_visible_folds() {
         ],
         thinking: Vec::new(),
     };
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let hidden = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
     let shown = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Visible,
         std::path::Path::new("/workspace"),
@@ -834,7 +798,6 @@ fn plain_rows(projection: &TranscriptProjection, width: usize) -> Vec<String> {
         width,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -855,7 +818,6 @@ fn plain_window_rows(
         budget,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -915,7 +877,6 @@ fn output_modes_disclose_ranges_streams_and_uncoalesced_observations() {
         120,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -978,7 +939,6 @@ fn output_modes_disclose_ranges_streams_and_uncoalesced_observations() {
         120,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1000,7 +960,6 @@ fn output_modes_disclose_ranges_streams_and_uncoalesced_observations() {
             width,
             &RenderOptions::new(
                 OutputDetail::Expanded,
-                &crate::keybindings::KeyBindings::default(),
                 &Theme::default(),
                 ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),
@@ -1018,7 +977,6 @@ fn output_modes_disclose_ranges_streams_and_uncoalesced_observations() {
         120,
         &RenderOptions::new(
             OutputDetail::Expanded,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1074,7 +1032,6 @@ fn activity_styles_follow_typed_state_and_wrapping_keeps_the_tree() {
         24,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1114,7 +1071,6 @@ fn activity_styles_follow_typed_state_and_wrapping_keeps_the_tree() {
         6,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1152,7 +1108,6 @@ fn clipped_markdown_retains_inline_style_and_code_indentation() {
                     3,
                     &RenderOptions::new(
                         OutputDetail::Compact,
-                        &crate::keybindings::KeyBindings::default(),
                         &Theme::default(),
                         ThinkingVisibility::Hidden,
                         std::path::Path::new("/workspace")
@@ -1168,7 +1123,6 @@ fn clipped_markdown_retains_inline_style_and_code_indentation() {
             3,
             &RenderOptions::new(
                 OutputDetail::Compact,
-                &crate::keybindings::KeyBindings::default(),
                 &Theme::default(),
                 ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),
@@ -1213,7 +1167,6 @@ fn markdown_is_assistant_presentation_not_user_or_inspection_source() {
         80,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1244,7 +1197,6 @@ fn markdown_is_assistant_presentation_not_user_or_inspection_source() {
         80,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1364,12 +1316,10 @@ fn shell_preview_shows_observed_output_outcome_and_context_choice() {
         120,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
-        )
-        .with_inspector_hint(true),
+        ),
     );
     assert!(
         archive
@@ -1458,7 +1408,6 @@ fn recorded_discovery_and_external_output_is_visible_including_nested_calls() {
             "LAST_REMOTE_ERROR",
         ),
     ];
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     for (kind, value, first, last) in cases {
         for nested in [false, true] {
@@ -1508,7 +1457,6 @@ fn recorded_discovery_and_external_output_is_visible_including_nested_calls() {
                     120,
                     &RenderOptions::new(
                         mode,
-                        &keys,
                         &theme,
                         ThinkingVisibility::Hidden,
                         std::path::Path::new("/workspace"),
@@ -1626,7 +1574,6 @@ fn external_structured_values_and_capture_notices_are_literal_and_width_safe() {
             Some(value),
         )],
     })];
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
         for width in [1, 8, 24, 120] {
@@ -1635,7 +1582,6 @@ fn external_structured_values_and_capture_notices_are_literal_and_width_safe() {
                 width,
                 &RenderOptions::new(
                     mode,
-                    &keys,
                     &theme,
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -1698,7 +1644,6 @@ fn external_structured_values_and_capture_notices_are_literal_and_width_safe() {
             120,
             &RenderOptions::new(
                 mode,
-                &keys,
                 &theme,
                 ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),
@@ -1734,7 +1679,6 @@ fn external_structured_values_and_capture_notices_are_literal_and_width_safe() {
         120,
         &RenderOptions::new(
             OutputDetail::Compact,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1816,7 +1760,6 @@ fn grouped_tools_are_hierarchical_and_mutations_are_visually_distinct() {
         100,
         &RenderOptions::new(
             OutputDetail::Expanded,
-            &crate::keybindings::KeyBindings::default(),
             &Theme::default(),
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1934,13 +1877,11 @@ fn failed_command_surfaces_recorded_exit_and_stderr() {
         };
         for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
             let theme = Theme::default();
-            let keys = crate::keybindings::KeyBindings::default();
             let rendered = rows(
                 &projection.items,
                 100,
                 &RenderOptions::new(
                     mode,
-                    &keys,
                     &theme,
                     ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -1979,10 +1920,8 @@ fn failed_command_surfaces_recorded_exit_and_stderr() {
 #[test]
 fn submitted_prompts_keep_literal_text_and_connected_rails_without_padding() {
     let theme = distinct_theme();
-    let keys = crate::keybindings::KeyBindings::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -2204,12 +2143,10 @@ fn file_labels_are_relative_but_external_paths_and_nonfile_subjects_stay_literal
             activities,
         })],
     };
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     for detail in [OutputDetail::Compact, OutputDetail::Expanded] {
         let options = RenderOptions::new(
             detail,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),

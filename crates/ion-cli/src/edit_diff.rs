@@ -218,7 +218,6 @@ mod tests {
             80,
             &crate::tool_output::RenderOptions::new(
                 crate::tool_output::OutputDetail::Compact,
-                &crate::keybindings::KeyBindings::default(),
                 &crate::presentation_style::Theme::default(),
                 crate::transcript_render::ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),
@@ -243,7 +242,6 @@ mod tests {
                     width,
                     &crate::tool_output::RenderOptions::new(
                         mode,
-                        &crate::keybindings::KeyBindings::default(),
                         &crate::presentation_style::Theme::default(),
                         crate::transcript_render::ThinkingVisibility::Hidden,
                         std::path::Path::new("/workspace"),
@@ -301,7 +299,6 @@ mod tests {
                 width,
                 &crate::tool_output::RenderOptions::new(
                     crate::tool_output::OutputDetail::Compact,
-                    &crate::keybindings::KeyBindings::default(),
                     &crate::presentation_style::Theme::default(),
                     crate::transcript_render::ThinkingVisibility::Hidden,
                     std::path::Path::new("/workspace"),
@@ -338,7 +335,6 @@ mod tests {
             80,
             &crate::tool_output::RenderOptions::new(
                 crate::tool_output::OutputDetail::Expanded,
-                &crate::keybindings::KeyBindings::default(),
                 &crate::presentation_style::Theme::default(),
                 crate::transcript_render::ThinkingVisibility::Hidden,
                 std::path::Path::new("/workspace"),

@@ -169,7 +169,7 @@ impl Frontend {
             items: vec![
                 PickerItem {
                     label: format!("Tool output: {}", self.output_detail.label()),
-                    detail: Some("Show recorded details without switching views".into()),
+                    detail: Some("Set how much tool output appears in chat".into()),
                     value: PickerValue::Setting(Setting::Output(next_output)),
                 },
                 PickerItem {
@@ -194,14 +194,6 @@ impl Frontend {
     pub(super) fn set_tui_mode(&mut self, mode: super::TuiMode) {
         self.mode = mode;
         self.view.follow_end();
-    }
-
-    pub(super) fn toggle_tool_output(&mut self) {
-        let next = match self.output_detail {
-            OutputDetail::Compact => OutputDetail::Expanded,
-            OutputDetail::Expanded => OutputDetail::Compact,
-        };
-        self.apply_setting(Setting::Output(next));
     }
 
     pub(super) fn apply_setting(&mut self, setting: Setting) {

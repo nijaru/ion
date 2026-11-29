@@ -53,8 +53,7 @@ actions! {
     Attachments, "app.attachments.manage", COMPOSER, ["alt+i"], "Inspect or remove a draft attachment";
     Copy, "app.message.copy", COMPOSER | DETAILS, ["ctrl+x"], "Copy answer or selected tool evidence";
     Transcript, "app.transcript.open", COMPOSER | HISTORY, ["alt+t"], "Open or close the read-only transcript";
-    ExpandTools, "app.tools.expand", COMPOSER | DETAILS | HISTORY, ["ctrl+o"], "Inspect output (shared inline) or expand/collapse it; close inspection";
-    InspectLatestTool, "app.tools.inspectLatest", COMPOSER, ["alt+l"], "Inspect the latest tool without replacing the draft";
+    InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY, ["ctrl+o"], "Inspect the latest tool or shell output, inspect the current transcript page, or close inspection";
     FollowUp, "app.message.followUp", COMPOSER, ["alt+enter"], "Queue a follow-up while busy; submit normally when idle";
     Dequeue, "app.message.dequeue", COMPOSER, ["alt+up"], "Withdraw queued steering and follow-ups; cycle returned drafts";
     Scope, "tui.select.toggleScope", PICKER, ["tab"], "Toggle model shortlist/all routes or launch Session folder scope";
@@ -118,8 +117,7 @@ impl KeyAction {
                 | Self::External
                 | Self::Transcript
                 | Self::Attachments
-                | Self::ExpandTools
-                | Self::InspectLatestTool
+                | Self::InspectOutput
                 | Self::SaveOutput
                 | Self::BrowseOutput
                 | Self::ChildTasks

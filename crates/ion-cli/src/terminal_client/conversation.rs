@@ -262,7 +262,7 @@ impl Conversation {
             .as_ref()
             .is_some_and(|live| live.operation == operation)
     }
-    pub(super) fn items(&self) -> impl Iterator<Item = &TranscriptItem> + Clone {
+    pub(super) fn items(&self) -> impl DoubleEndedIterator<Item = &TranscriptItem> + Clone {
         self.canonical.items.iter().chain(self.live_suffix().iter())
     }
     fn live_suffix(&self) -> &[TranscriptItem] {

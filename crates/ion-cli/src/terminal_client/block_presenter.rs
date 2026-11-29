@@ -140,7 +140,6 @@ struct Format {
     theme: Theme,
     detail: OutputDetail,
     thinking: ThinkingVisibility,
-    details_hint: String,
 }
 
 struct Layout {
@@ -208,7 +207,6 @@ impl BlockPresenter {
             theme: options.theme.clone(),
             detail: options.detail,
             thinking: options.thinking,
-            details_hint: options.details_hint().to_owned(),
         };
         if selection_changed || self.format.as_ref() != Some(&format) {
             self.layouts.clear();

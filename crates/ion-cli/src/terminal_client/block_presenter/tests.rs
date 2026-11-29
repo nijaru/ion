@@ -55,21 +55,18 @@ fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
             }],
         })],
     };
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
-    let native = options.clone().with_inspector_hint(true);
     let mut document = fixtures::document(projection.clone());
     let mut presenter = BlockPresenter::default();
     let mut view = ConversationView::default();
     let width = 30;
-    let primary = presenter.publication(&document, width, Rows::Pending, &native);
+    let primary = presenter.publication(&document, width, Rows::Pending, &options);
     assert_eq!(primary.len(), 3);
     assert!(primary[0].to_string().starts_with("• Ran python3"));
     assert!(primary[0].to_string().ends_with('…'));
@@ -82,12 +79,12 @@ fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
     fixtures::publish(&mut document);
     assert!(
         presenter
-            .publication(&document, width, Rows::Pending, &native)
+            .publication(&document, width, Rows::Pending, &options)
             .is_empty()
     );
     let reopened = fixtures::document(projection);
     assert_eq!(
-        BlockPresenter::default().publication(&reopened, width, Rows::Pending, &native),
+        BlockPresenter::default().publication(&reopened, width, Rows::Pending, &options),
         primary
     );
 }
@@ -116,12 +113,10 @@ fn inline_tail_keeps_spacing_without_retaining_archive_layouts() {
     });
     let mut presenter = BlockPresenter::default();
     let mut view = ConversationView::default();
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = |thinking| {
         RenderOptions::new(
             OutputDetail::Compact,
-            &keys,
             &theme,
             thinking,
             std::path::Path::new("/workspace"),
@@ -165,11 +160,9 @@ fn reading_anchor_survives_stream_growth_and_reflow_then_returns_to_follow_end()
     });
     let mut presenter = BlockPresenter::default();
     let mut view = ConversationView::default();
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -201,11 +194,9 @@ fn resizing_a_hundred_line_message_keeps_line_ninety_in_view() {
     let document = fixtures::document(TranscriptProjection {
         items: vec![assistant(1, vec![TranscriptPart::Text(text)])],
     });
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -309,11 +300,9 @@ fn long_source_reading_survives_bidirectional_reflow_without_text_identity_or_dr
             .map(|line| format!("| MARK{line:03} | **value** &amp; `technical_code` |\n"))
             .collect::<String>()
     );
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -413,11 +402,9 @@ fn long_source_reading_survives_bidirectional_reflow_without_text_identity_or_dr
 
 #[test]
 fn disclosure_and_theme_changes_reuse_the_reading_parts_original_bytes() {
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let compact = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -459,7 +446,6 @@ fn disclosure_and_theme_changes_reuse_the_reading_parts_original_bytes() {
     );
     let expanded = RenderOptions::new(
         OutputDetail::Expanded,
-        &keys,
         &changed,
         ThinkingVisibility::Visible,
         std::path::Path::new("/workspace"),
@@ -549,18 +535,15 @@ fn activity_reading_uses_occurrences_and_children_through_fold_and_reflow() {
             activities: vec![first, second.clone(), parent],
         })],
     });
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let expanded = RenderOptions::new(
         OutputDetail::Expanded,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
     let compact = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -633,11 +616,9 @@ async fn interleaved_text_blocks_render_on_distinct_rows() {
             },
         );
     }
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -695,11 +676,9 @@ async fn growing_uncommitted_text_keeps_its_original_byte_location() {
             text: text.clone()
         }
     ));
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -809,18 +788,15 @@ async fn streamed_thinking_retains_its_source_when_committed_inside_an_activity_
             text: text.clone()
         }
     ));
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let shown = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Visible,
         std::path::Path::new("/workspace"),
     );
     let hidden = RenderOptions::new(
         OutputDetail::Expanded,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -915,7 +891,6 @@ fn normalized_html_code_and_link_destinations_reflow_within_the_parser_component
         let document = fixtures::document(TranscriptProjection {
             items: vec![assistant(1, vec![TranscriptPart::Text(source.into())])],
         });
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         let mut changed = theme.clone();
         changed.set_color(
@@ -924,14 +899,12 @@ fn normalized_html_code_and_link_destinations_reflow_within_the_parser_component
         );
         let options = RenderOptions::new(
             OutputDetail::Expanded,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
         );
         let themed = RenderOptions::new(
             OutputDetail::Expanded,
-            &keys,
             &changed,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),
@@ -1128,7 +1101,6 @@ fn deep_tool_child_shell_and_diff_fields_survive_remeasurement_and_hidden_disclo
             }),
         ],
     });
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let mut changed = theme.clone();
     changed.set_color(
@@ -1137,14 +1109,12 @@ fn deep_tool_child_shell_and_diff_fields_survive_remeasurement_and_hidden_disclo
     );
     let expanded = RenderOptions::new(
         OutputDetail::Expanded,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
     let compact = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &changed,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -1237,18 +1207,15 @@ fn folded_notices_keep_their_actual_owner_when_reading_starts_compact() {
         children: vec![],
         child_progress: None,
     };
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let compact = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
     let expanded = RenderOptions::new(
         OutputDetail::Expanded,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -1404,18 +1371,15 @@ fn repeated_observation_items_and_value_leaves_keep_distinct_reading_coordinates
             activities: vec![search.clone(), parent],
         })],
     });
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let expanded = RenderOptions::new(
         OutputDetail::Expanded,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
     let compact = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -1527,11 +1491,9 @@ fn idle_fullscreen_keeps_the_continuous_tail_and_repeated_notice_reading_points(
     let response = "HELP0\nHELP1\nHELP2\nHELP3\nHELP4\nunsafe\u{1b}[2J";
     document.note(response.into(), false);
     document.note(response.into(), false);
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -1607,7 +1569,6 @@ fn readiness_retains_offsets_in_its_semantic_message_after_remeasurement() {
             notices,
         }],
     });
-    let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
     let mut changed = theme.clone();
     changed.set_color(
@@ -1616,14 +1577,12 @@ fn readiness_retains_offsets_in_its_semantic_message_after_remeasurement() {
     );
     let options = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &theme,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
     );
     let themed = RenderOptions::new(
         OutputDetail::Compact,
-        &keys,
         &changed,
         ThinkingVisibility::Hidden,
         std::path::Path::new("/workspace"),
@@ -1719,11 +1678,9 @@ fn child_preview_reading_tracks_its_occurrence_through_resize_and_settlement() {
     for inline in [true, false] {
         let mut presenter = BlockPresenter::default();
         let mut view = ConversationView::default();
-        let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
         let mut options = RenderOptions::new(
             OutputDetail::Compact,
-            &keys,
             &theme,
             ThinkingVisibility::Hidden,
             std::path::Path::new("/workspace"),

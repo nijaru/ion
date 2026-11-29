@@ -1493,7 +1493,6 @@ async fn committed_roots_publish_during_work_but_unobserved_shells_remain_mutabl
             false,
             &crate::tool_output::RenderOptions::new(
                 ui.output_detail,
-                &ui.keys,
                 ui.themes.theme(),
                 ui.thinking_visibility,
                 &ui.cwd,
@@ -1685,8 +1684,12 @@ fn operation_status_keeps_controls_and_stop_intent_visible() {
 }
 
 #[test]
-fn tool_expansion_preserves_composer_and_viewport() {
-    for (mode, dedicated_pane) in [(TuiMode::Inline, true), (TuiMode::Fullscreen, false)] {
+fn output_inspection_shortcut_has_the_same_intent_in_every_terminal_mode() {
+    for (mode, dedicated_pane) in [
+        (TuiMode::Inline, false),
+        (TuiMode::Inline, true),
+        (TuiMode::Fullscreen, false),
+    ] {
         let mut ui = Frontend {
             mode,
             dedicated_pane,
@@ -1699,18 +1702,16 @@ fn tool_expansion_preserves_composer_and_viewport() {
             ..Frontend::default()
         };
         ui.view.scroll(-1);
-        let toggle = KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL);
-        assert!(matches!(ui.key(toggle, None, None), Action::None));
+        let inspect = KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL);
+        assert!(matches!(ui.key(inspect, None, None), Action::InspectOutput));
         assert!(ui.view.is_reading());
         assert_eq!(ui.input_target(), interaction::InputTarget::Composer);
         assert_eq!(ui.mode, mode);
-        assert_eq!(ui.output_detail, crate::tool_output::OutputDetail::Expanded);
         assert_eq!(ui.editor.draft, "draft 🦀\nnext");
         assert_eq!(ui.editor.cursor, 6);
-        let mut repeated = toggle;
+        let mut repeated = inspect;
         repeated.repeat = true;
-        ui.key(repeated, None, None);
-        assert_eq!(ui.output_detail, crate::tool_output::OutputDetail::Expanded);
+        assert!(matches!(ui.key(repeated, None, None), Action::None));
         ui.key(
             KeyEvent::new(KeyCode::Char('X'), Modifiers::NONE),
             None,
@@ -1718,7 +1719,6 @@ fn tool_expansion_preserves_composer_and_viewport() {
         );
         assert_eq!(ui.editor.draft, "draft X🦀\nnext");
         assert_eq!(ui.editor.cursor, 7);
-        assert!(matches!(ui.key(toggle, None, None), Action::None));
         assert_eq!(ui.mode, mode);
         assert!(ui.view.is_reading());
         assert_eq!(ui.output_detail, crate::tool_output::OutputDetail::Compact);
@@ -1736,7 +1736,8 @@ fn output_detail_and_viewport_are_independent() {
     let mut ui = Frontend::default();
     for mode in [TuiMode::Inline, TuiMode::Fullscreen] {
         ui.set_tui_mode(mode);
-        ui.toggle_tool_output();
+        ui.output_settings("expanded", ion_core::CompletionDelivery::Inbox)
+            .unwrap();
         assert_eq!(ui.output_detail, OutputDetail::Expanded);
         assert_eq!(ui.mode, mode);
         ui.output_settings("compact", ion_core::CompletionDelivery::Inbox)

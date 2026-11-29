@@ -349,6 +349,32 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
                 assert time.monotonic() < deadline, f"command did not complete: {text}"
                 time.sleep(0.02)
 
+        # Fullscreen opens the same committed inspector rather than changing
+        # the transcript's disclosure setting. Return to the exact draft/caret.
+        command("/tui fullscreen", "Fullscreen TUI")
+        tmux("send-keys", "-t", "ion", "-l", "OUTPUT_DRAFT")
+        tmux("send-keys", "-t", "ion", "Left", "C-o")
+        while True:
+            pane = tmux("capture-pane", "-p", "-t", "ion")
+            if "Tool 3: exec" in pane and "FIRST_HIDDEN" in pane:
+                break
+            assert time.monotonic() < deadline, f"fullscreen did not open committed output:\n{pane}"
+            time.sleep(0.02)
+        assert "OUTPUT_DRAFT" not in pane, pane
+        tmux("send-keys", "-t", "ion", "Escape")
+        while "OUTPUT_DRAFT" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
+            assert time.monotonic() < deadline, f"fullscreen did not restore the draft:\n{pane}"
+            time.sleep(0.02)
+        tmux("send-keys", "-t", "ion", "X")
+        while "OUTPUT_DRAFXT" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
+            assert time.monotonic() < deadline, f"fullscreen did not restore the draft and caret:\n{pane}"
+            time.sleep(0.02)
+        assert "FIRST_HIDDEN" not in pane, "inspection changed chat disclosure"
+        tmux("send-keys", "-t", "ion", "End", "C-u")
+        command("/tui inline", "native terminal scrollback")
+        check_history()
+        assert len(requests) == 2, "output inspection submitted the draft"
+
         def resize_unsent_draft(sizes):
             draft = "UNSENT_RESIZE café 界 👩‍💻"
             tmux("send-keys", "-t", "ion", "-l", draft)

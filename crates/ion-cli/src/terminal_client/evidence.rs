@@ -160,6 +160,48 @@ impl Select {
     }
 }
 
+pub(super) fn open_latest_output(
+    control: &SessionControl<EditorDraft>,
+    ui: &mut Frontend,
+) -> Result<()> {
+    // Direct shell previews are provisional and not in the transcript.
+    // Don't send the operator to an unrelated older result mid-command.
+    if control
+        .state()
+        .operation
+        .is_some_and(|operation| operation.kind == ion_app::OperationKind::Shell)
+    {
+        ui.status = "Inspect shell output when the command finishes".into();
+        return Ok(());
+    }
+
+    enum Output {
+        Tool(TranscriptActivityIdentity),
+        Shell(ion_core::TranscriptSource),
+    }
+
+    let latest = ui.conversation.items().rev().find_map(|item| match item {
+        TranscriptItem::ActivityGroup(group) => group
+            .activities
+            .last()
+            .map(|activity| Output::Tool(activity.identity)),
+        TranscriptItem::UserShell(shell) => Some(Output::Shell(shell.source)),
+        _ => None,
+    });
+    match latest {
+        Some(Output::Tool(identity)) => open(control, ui, Select::Identity(identity)),
+        Some(Output::Shell(source)) => {
+            // Shell runs are transcript entries, not model tool occurrences.
+            ui.details = Some(Inspection::live(DetailView::at_source(source)));
+            Ok(())
+        }
+        None => {
+            ui.status = "No tool or shell output yet".into();
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn open(
     control: &SessionControl<EditorDraft>,
     ui: &mut Frontend,
@@ -232,6 +274,7 @@ fn read_tool(
     from: Option<Position>,
 ) -> Result<()> {
     let reader = session.reader()?;
+    let target_focus = ui.input_target();
     ui.session_io.start(session, async move {
         let tool = match reader
             .tool_evidence(from.map(|pos| pos.cursor), target)
@@ -257,6 +300,7 @@ fn read_tool(
                 capture: None,
             }),
             from,
+            target_focus,
         })
     })
 }
@@ -367,7 +411,7 @@ impl Frontend {
         if let Some(inspection) = &mut self.details {
             let count = inspection.captures().len();
             if let Some(capture) = &mut inspection.capture {
-                if matches!(action, KeyAction::Cancel | KeyAction::ExpandTools) {
+                if matches!(action, KeyAction::Cancel | KeyAction::InspectOutput) {
                     inspection.capture = None;
                     self.status.clear();
                     return Action::None;
@@ -392,7 +436,7 @@ impl Frontend {
             }
         }
         match action {
-            KeyAction::Cancel | KeyAction::ExpandTools => {
+            KeyAction::Cancel | KeyAction::InspectOutput => {
                 if let Some(history) = &mut self.history_view {
                     if let Some(view) = history.restore_archive() {
                         self.details = Some(Inspection::page(view));

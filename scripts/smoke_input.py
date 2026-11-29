@@ -660,20 +660,11 @@ def exercise_slash_input(work, base_env, endpoint):
             terminal.output.clear()
             terminal.send("/slash-capture payload")
             terminal.send(b"\x0f")
-            if mode == "inline":
-                terminal.wait(lambda: "Conversation ·" in terminal.text())
-                terminal.send(b"\x0f")
-                terminal.wait(lambda: "Details closed" in terminal.text())
-            else:
-                terminal.wait(lambda: "Tool output: expanded" in terminal.text())
-                assert "Conversation ·" not in terminal.text(), "expansion stole composer input"
+            terminal.wait(lambda: "No tool or shell output yet" in terminal.text())
+            assert "Conversation ·" not in terminal.text(), "inspection opened without any output"
             terminal.send("_expanded\r")
             terminal.wait(lambda: len(requests) == before + 4 and b"state=done" in terminal.output)
             assert user_text(requests[-1]) == "EXPANDED_payload_expanded", requests[-1]
-            terminal.output.clear()
-            if mode == "fullscreen":
-                terminal.send(b"\x0f")
-                terminal.wait(lambda: "Tool output: compact" in terminal.text())
             release.clear()
             terminal.output.clear()
             terminal.send("WAIT_HISTORY\r")
@@ -700,7 +691,7 @@ def exercise_slash_input(work, base_env, endpoint):
             assert started == [*literals, "EXPANDED_payload_expanded", "WAIT_HISTORY"], started
             assert steered == [steering, second_steer], steered
             terminal.output.clear()
-            terminal.send("/settings expanded\r" if mode == "inline" else b"\x0f")
+            terminal.send("/settings expanded\r")
             terminal.wait(lambda: "Tool output: expanded" in terminal.text())
             terminal.send("EXIT_EXPANDED\r")
             terminal.wait(lambda: len(requests) == before + 8 and b"state=done" in terminal.output)
@@ -1002,7 +993,7 @@ def exercise_keybindings(work, base_env, endpoint):
             "tui.input.submit": "ctrl+s", "tui.input.tab": "ctrl+t",
             "tui.select.confirm": "alt+enter", "tui.select.cancel": "alt+x",
             "tui.select.down": "ctrl+n", "tui.select.up": "ctrl+p",
-            "app.tools.expand": "alt+o", "app.message.copy": [],
+            "app.tools.inspect": "alt+o", "app.message.copy": [],
             "tui.select.toggleScope": "ctrl+f",
             "app.session.toggleNamedFilter": "alt+n",
         }
@@ -1107,13 +1098,10 @@ def exercise_keybindings(work, base_env, endpoint):
             terminal.paint()
             terminal.output.clear()
             terminal.send(b"!printf '%s' $$ > key.pid; touch key.ready; while :; do sleep 0.01; done\x13")
-            terminal.wait(lambda: (cwd / "key.ready").exists())
+            terminal.wait(lambda: (cwd / "key.ready").exists() and "Running shell" in terminal.text())
             pid = int((cwd / "key.pid").read_text())
             terminal.send(b"\x1bo")
-            terminal.wait(lambda: ("Conversation ·" if mode == "inline" else "Tool output: expanded") in terminal.text())
-            terminal.output.clear()
-            terminal.send(b"\x1bo")
-            terminal.wait(lambda: ("Details closed" if mode == "inline" else "Tool output: compact") in terminal.text())
+            terminal.wait(lambda: "Inspect shell output when the command finishes" in terminal.text())
             terminal.send(b"/tool all\x13")
             terminal.wait(lambda: "Conversation ·" in terminal.text())
             terminal.send(b"\x03\x03")

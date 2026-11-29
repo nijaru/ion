@@ -481,7 +481,6 @@ fn local_output_keeps_history_order_across_publication_and_reflow() {
             false,
             &crate::tool_output::RenderOptions::new(
                 ui.output_detail,
-                &ui.keys,
                 ui.themes.theme(),
                 ui.thinking_visibility,
                 &ui.cwd,
@@ -1897,7 +1896,6 @@ fn child_rows_are_bounded_in_both_transcript_modes() {
                 };
                 let options = crate::tool_output::RenderOptions::new(
                     output_detail,
-                    &ui.keys,
                     ui.themes.theme(),
                     ui.thinking_visibility,
                     &ui.cwd,

@@ -123,24 +123,30 @@ fn rows(ui: &mut Frontend, width: u16) -> String {
 async fn capture_inspector_pages_selects_exports_and_returns_to_exact_draft() {
     let mut fixture = Fixture::new();
     record(&fixture).await;
+    let projection =
+        ion_core::TranscriptProjection::from_session(&fixture.control.session().view().unwrap());
     let mut ui = Frontend {
         cwd: fixture.root.clone(),
+        conversation: super::super::conversation::Conversation::history_page(projection),
         ..Frontend::default()
     };
     ui.editor.draft = "  unsent 🦀\n  draft  ".into();
     ui.editor.cursor = 2;
     let action = ui.key(
-        KeyEvent::new(KeyCode::Char('l'), Modifiers::ALT),
+        KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL),
         None,
         None,
     );
-    assert!(matches!(
-        action,
-        Action::Command(super::super::CommandInput::Shortcut(
-            crate::terminal_commands::Builtin::Tool
-        ))
-    ));
-    evidence::open(&fixture.control, &mut ui, evidence::Select::Number(1)).unwrap();
+    assert!(matches!(action, Action::InspectOutput));
+    evidence::open_latest_output(&fixture.control, &mut ui).unwrap();
+    let late = ui.session_io.complete().await;
+    let transcript = KeyEvent::new(KeyCode::Char('t'), Modifiers::ALT);
+    ui.key(transcript, None, None);
+    session_io::apply(&mut fixture.control, &mut ui, late).unwrap();
+    assert!(ui.details.is_none() && ui.history_view.is_some());
+    ui.key(transcript, None, None);
+
+    evidence::open_latest_output(&fixture.control, &mut ui).unwrap();
     finish_page(&mut fixture, &mut ui).await;
     let detail = rows(&mut ui, 96);
     assert!(detail.contains("browse output"));

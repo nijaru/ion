@@ -64,7 +64,8 @@ fn remapped_hunk_keys_keep_the_detail_position_through_output_disclosure() {
         press(&mut ui, KeyCode::Char('n'));
     }
     for width in [96, 40, 96] {
-        ui.toggle_tool_output();
+        ui.output_settings("expanded", ion_core::CompletionDelivery::Inbox)
+            .unwrap();
         press(&mut ui, KeyCode::Enter);
         let rows = modal_rows(&mut ui, None, width, 24).0;
         assert_eq!(rows[0].to_string(), "@@ -9 +9 @@");

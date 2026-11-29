@@ -48,7 +48,7 @@ A pending clipboard read in the composer is cancelled first. At idle, Ctrl-C cle
 
 To leave chat, enter `/quit` or press Ctrl-D once with an empty composer and no attachments. Two quick Ctrl-C presses also exit if the composer was already empty; clearing a draft cannot turn into an exit.
 
-Reported key repeats cannot submit input, accept completions or choices, toggle tool output or question/picker controls, open an external editor, or start another cancellation. Ordinary held-key editing and navigation still repeat. Legacy terminals cannot distinguish auto-repeat from another press.
+Reported key repeats cannot submit input, accept completions or choices, open or close output inspection, toggle question/picker controls, open an external editor, or start another cancellation. Ordinary held-key editing and navigation still repeat. Legacy terminals cannot distinguish auto-repeat from another press.
 
 ## Local recovery
 
@@ -70,7 +70,7 @@ Press Alt-T in the composer to browse committed transcript pages. Use Up and Dow
 
 Manual `!` and `!!` commands and direct agent-run commands show recent output while they run. When the command finishes, the saved result replaces the live preview.
 
-In a shared inline pane, Ctrl-O opens the latest tool result without rewriting scrollback. If the most recent output is from a manual shell run, it opens the conversation inspector instead. Press Esc or Ctrl-O to return to the draft. In fullscreen or a dedicated pane, Ctrl-O expands or collapses tool output in place.
+Press Ctrl-O in chat to inspect the latest tool or finished manual shell output in any terminal mode. A running manual shell’s live preview stays in chat. Press Esc or Ctrl-O to return to your draft and caret. This does not rewrite scrollback or change how much output appears in chat. Use `/settings expanded` or `/settings compact` to change that. The inspection key is configurable as `app.tools.inspect`.
 
 Compact mode shows recent command output, with a longer preview for manual `!` and `!!` commands. It hides successful file contents, directory listings, and search matches while keeping result counts, partial ranges, capture warnings, and errors visible. Use `/tool N` for a specific result or `/tool all` for the conversation, including manual shell output.
 
@@ -88,7 +88,7 @@ Use `/tools output TEXT` to find a top-level operation by a case-sensitive snipp
 
 In a committed command result, press `o` to browse retained output, even after the temporary spill file is gone. If there are multiple captures, select a stream with Up or Down and press Enter. Press `o` again to switch streams. Left and Right turn byte pages. Up, Down, Page Up, and Page Down scroll within the current page. The header shows the stream, byte range (end exclusive), total bytes, and whether capture reached EOF. Press `s` to [save the selected stream's exact bytes](sessions.md#read-an-artifact), including binary or non-UTF-8 data. You can also save from a visible capture summary in tool detail.
 
-Esc returns to the same tool detail. Press Esc again to return to the composer. Alt-L opens the latest tool detail without disturbing the draft or caret.
+Esc returns to the same tool detail. Press Esc again to return to the composer.
 
 ## External editors and terminal state
 

@@ -19,6 +19,7 @@ pub(super) enum ReadOutput {
     Inspection {
         inspection: Box<super::evidence::Inspection>,
         from: Option<super::evidence::Position>,
+        target_focus: super::interaction::InputTarget,
     },
     Capture {
         id: uuid::Uuid,
@@ -584,14 +585,19 @@ pub(super) fn apply(
                 }
             }
         }
-        Ok(ReadOutput::Inspection { inspection, from }) => {
-            if from.is_none()
-                || from
-                    == ui
-                        .details
-                        .as_ref()
-                        .filter(|view| view.capture.is_none())
-                        .and_then(super::evidence::Inspection::position)
+        Ok(ReadOutput::Inspection {
+            inspection,
+            from,
+            target_focus,
+        }) => {
+            if ui.input_target() == target_focus
+                && (from.is_none()
+                    || from
+                        == ui
+                            .details
+                            .as_ref()
+                            .filter(|view| view.capture.is_none())
+                            .and_then(super::evidence::Inspection::position))
             {
                 ui.details = Some(*inspection);
             }
