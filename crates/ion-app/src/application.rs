@@ -103,7 +103,7 @@ pub enum ModelBilling {
     ApiKey,
     CustomApiKey,
     CustomEndpoint,
-    ChatGptPlan(crate::auth::chatgpt::ProfileId),
+    ChatGptPlan(Option<crate::auth::chatgpt::ProfileId>),
 }
 
 #[derive(Clone)]
@@ -425,7 +425,7 @@ impl CodingApplication {
             CodingModel::ChatGpt(model) => (
                 model.agent_with_clock(tools, self.host.clock.clone()),
                 None,
-                ModelBilling::ChatGptPlan(model.profile().clone()),
+                ModelBilling::ChatGptPlan(model.profile().cloned()),
             ),
         };
         Ok(ApplicationRuntime {
@@ -485,8 +485,7 @@ impl Application for CodingApplication {
             Some(pinned) => {
                 anyhow::ensure!(
                     model.is_none_or(|model| model == pinned.identity()),
-                    "this ChatGPT plan launch is pinned to {}/{}; relaunch with the desired Session or use `ion inspect` offline",
-                    pinned.profile(),
+                    "this ChatGPT plan launch is pinned to the saved account and model {}; relaunch with the desired Session or use `ion inspect` offline",
                     pinned.identity().model
                 );
                 CodingModel::ChatGpt(pinned.clone())

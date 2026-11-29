@@ -249,6 +249,7 @@ pub(super) fn apply(
         ControlUpdate::Accepted { .. } => {
             // No editor custody remains here. In particular, a later history
             // read failure must never reconstruct or replay accepted input.
+            ui.provider_usage.prompt_accepted();
             ui.status.clear();
         }
         ControlUpdate::Activity(Observation::Event { operation, event }) => {

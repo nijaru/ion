@@ -576,15 +576,21 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let automatic_model = cli.chatgpt.is_none() && cli.model.is_none();
             let restore_plan = automatic_model
                 && previous.as_ref().is_some_and(ChatGptPlan::is_saved_identity);
-            let selected = if cli.chatgpt.is_some() || restore_plan {
+            let (selected, passive_reopen) = if cli.chatgpt.is_some() || restore_plan {
                 ensure!(!explicit_scope, "--models does not select ChatGPT plan models; use --chatgpt PROFILE/MODEL");
-                // Catalog discovery may await the account and network. Never
-                // carry a Session writer through that boundary.
-                drop(opened.take());
-                if let Some(receipt) = early_retirement.take() {
-                    receipt.join().await?;
+                if restore_plan && passive_candidate {
+                    (CodingModel::ChatGpt(chatgpt::restore_saved(
+                        &host, previous.as_ref().context("missing saved ChatGPT model")?,
+                    )?), true)
+                } else {
+                    // Catalog discovery may await the account and network. Never
+                    // carry a Session writer through that boundary.
+                    drop(opened.take());
+                    if let Some(receipt) = early_retirement.take() {
+                        receipt.join().await?;
+                    }
+                    (CodingModel::ChatGpt(chatgpt::resolve(&host, cli.chatgpt, previous.as_ref(), &stop).await?), false)
                 }
-                CodingModel::ChatGpt(chatgpt::resolve(&host, cli.chatgpt, previous.as_ref(), &stop).await?)
             } else {
                 let selection = match cli.model {
                     Some(pattern) => {
@@ -624,7 +630,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 if !passive_reopen {
                     selected.require_access(credentials)?;
                 }
-                CodingModel::Configured(selected)
+                (CodingModel::Configured(selected), passive_reopen)
             };
             ensure!(!stop.is_cancelled(), "application startup interrupted");
             let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -762,8 +768,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let startup = if matches!(client, Client::Headless(headless::Request::Compact(_), _)) {
                 ion_app::McpStartup::default()
             } else {
-                host.external_tools(session_cwd, stop.clone())
+                host.prepare_external_tools(session_cwd, stop.clone())
             };
+            if !passive_reopen {
+                startup.start_connections();
+            }
             let mut interrupted = stop.is_cancelled();
             let external_mcp = startup.tools;
             let mut handed_off = false;
@@ -857,6 +866,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                             attachments: attachments.into_sources(),
                             startup_diagnostics,
                             initial_prompts: prompts,
+                            passive_reopen,
                             tui_mode: cli.tui_mode,
                             dedicated_pane: cli.dedicated_pane,
                             keys,

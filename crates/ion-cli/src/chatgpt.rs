@@ -49,16 +49,22 @@ pub(crate) async fn resolve(
         ))
     } else {
         let model = saved.context("a saved ChatGPT plan model is required")?;
-        let profiles = if host.config_root().join("chatgpt").try_exists()? {
-            Some(store(host, stop).await.with_context(|| format!(
-                "cannot open the saved ChatGPT binding {}/{}. Check `ion chatgpt accounts`. `ion inspect` works offline",
-                model.provider, model.model
-            ))?)
-        } else {
-            None
-        };
-        ChatGptPlan::restore(profiles, model, stop).await
+        let bound = restore_saved(host, model)?;
+        let service = bound.service();
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => anyhow::bail!("ChatGPT account check interrupted"),
+            result = service.validate_access() => result?,
+        }
+        Ok(bound)
     }
+}
+
+pub(crate) fn restore_saved(host: &Host, model: &ion_ai::ModelRef) -> Result<ChatGptModel> {
+    Ok(ChatGptModel::saved(
+        host.config_root().join("chatgpt"),
+        model.clone(),
+    )?)
 }
 
 pub(crate) async fn run(host: &Host, action: ChatGptAction) -> Result<()> {

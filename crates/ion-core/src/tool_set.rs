@@ -179,7 +179,9 @@ pub trait ToolSource: Send + Sync {
         Box::pin(async {})
     }
 
-    fn refresh<'a>(&'a self, _stop: CancellationToken) -> BoxFuture<'a, Vec<String>> {
+    /// Prepare or refresh dynamic tools at an active request boundary, not a
+    /// passive catalog read. The source owns any longer-lived resources.
+    fn refresh(self: Arc<Self>, _stop: CancellationToken) -> BoxFuture<'static, Vec<String>> {
         Box::pin(async { Vec::new() })
     }
 }
@@ -314,7 +316,7 @@ impl ToolSet {
             if stop.is_cancelled() {
                 break;
             }
-            diagnostics.extend(source.refresh(stop.clone()).await);
+            diagnostics.extend(source.clone().refresh(stop.clone()).await);
         }
         diagnostics
     }

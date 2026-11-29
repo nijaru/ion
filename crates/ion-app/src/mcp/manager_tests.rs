@@ -65,14 +65,16 @@ async fn shutdown_preserves_unpublished_cleanup_errors_separately_from_operation
             }
             assert_eq!(
                 manager.snapshot()[0].status,
-                if cleanup_fails {
-                    McpServerStatus::CleanupFailed
-                } else {
-                    McpServerStatus::Unavailable
+                match (cleanup_fails, with_reconnect) {
+                    (true, _) => McpServerStatus::CleanupFailed,
+                    (false, true) => McpServerStatus::Unavailable,
+                    (false, false) => McpServerStatus::NotConnected,
                 }
             );
             let mut refused = true;
             if cleanup_fails {
+                manager.start_initial();
+                assert_eq!(manager.initial_work().len(), 0);
                 match manager.reconnect("peer") {
                     Ok(mut retry) => {
                         refused = false;

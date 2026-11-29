@@ -84,7 +84,13 @@ for line in sys.stdin:
     for server in &source.servers() {
         server.tool_list_version.fetch_add(1, Ordering::AcqRel);
     }
-    assert!(source.refresh(CancellationToken::new()).await.is_empty());
+    assert!(
+        source
+            .clone()
+            .refresh(CancellationToken::new())
+            .await
+            .is_empty()
+    );
     let refreshed = ion_core::ToolSet::new([source.clone() as Arc<dyn ToolSource>]).snapshot();
     for (server, original) in [("a", "b__c"), ("a__b", "c")] {
         let expected = if server == "a" {

@@ -39,8 +39,6 @@ impl Default for Footer {
                 Field::Context,
                 Field::InputTokens,
                 Field::OutputTokens,
-                Field::ProviderBalance,
-                Field::ProviderKeyUsage,
                 Field::Workspace,
             ],
         }
@@ -142,9 +140,10 @@ pub(super) fn rows(
             .current()
             .and_then(|reading| provider_usage_text(field, reading)),
         Field::Model => Some(match &ui.model_billing {
-            Some(ModelBilling::ChatGptPlan(profile)) => {
+            Some(ModelBilling::ChatGptPlan(Some(profile))) => {
                 format!("ChatGPT plan ({profile}) · {}", model.model)
             }
+            Some(ModelBilling::ChatGptPlan(None)) => format!("ChatGPT plan · {}", model.model),
             Some(ModelBilling::ApiKey) => format!("API key · {}/{}", model.provider, model.model),
             Some(ModelBilling::CustomApiKey) => {
                 format!("custom API key · {}/{}", model.provider, model.model)
@@ -233,7 +232,7 @@ mod tests {
             (ModelBilling::CustomApiKey, "custom API key · "),
             (ModelBilling::CustomEndpoint, "custom · "),
             (
-                ModelBilling::ChatGptPlan("oaiapp_example".parse().unwrap()),
+                ModelBilling::ChatGptPlan(Some("oaiapp_example".parse().unwrap())),
                 "ChatGPT plan (oaiapp_example)",
             ),
         ] {

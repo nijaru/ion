@@ -6,11 +6,9 @@ For a pane dedicated to Ion, use `ion chat --dedicated-pane`. Ion clears the pan
 
 `/help` lists commands, `/help COMMAND` shows usage and `/help keys` shows effective keybindings. The keys below are defaults.
 
-Reopening a Session with a saved, available model and no launch input shows its history even if that provider's key is missing. Ion keeps the saved model rather than switching providers. A new prompt without the required credential returns its draft and attachments without starting a Turn; use `/login` or explicitly select another model. First-run setup, launch inputs and explicit changes to another model still use startup credential checks.
+Reopening a Session on its saved model without a launch prompt shows history without checking provider access or starting [MCP connections](mcp.md). The saved route stays selected even if its API key or ChatGPT account is unavailable. Sending a prompt checks access before starting a Turn. If access is refused, Ion returns the draft and attachments; repair the credential or explicitly select another route. First-run setup, launch inputs, and explicit model changes still check access before use.
 
-On reopen, normal chat shows the selected branch from the beginning. Alt-T is a separate way to browse the transcript without moving the composer.
-
-Opening chat loads application resources and starts configured [MCP connections](mcp.md) in the background. Use `ion --session ID inspect` for credential-free, read-only inspection without that setup.
+Normal chat shows the selected branch from the beginning. Alt-T browses the transcript without moving the composer. On passive reopen, the first accepted prompt starts configured MCP connections; `/mcp` can inspect them without connecting, and `/mcp reconnect SERVER` starts one explicitly. `ion --session ID inspect` reads history without opening chat.
 
 ## Input and orientation
 

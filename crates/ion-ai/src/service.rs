@@ -14,9 +14,10 @@ pub type ModelStream =
 
 pub trait ModelService: Send + Sync {
     /// Check current model access before durable admission. This may resolve
-    /// credentials but must not issue generation or model transport. The caller
-    /// owns cancellation by dropping the future. This is not an atomic grant:
-    /// adapters must recheck access at dispatch. Forwarding services must delegate.
+    /// credentials or check account model availability, but must not send a
+    /// generation request. The caller owns cancellation by dropping the future.
+    /// This is not an atomic grant: adapters recheck access at dispatch.
+    /// Forwarding services must delegate.
     fn validate_access(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(async { Ok(()) })
     }

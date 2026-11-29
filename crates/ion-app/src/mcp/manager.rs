@@ -45,6 +45,7 @@ pub struct McpTools {
 }
 #[derive(Default)]
 struct ManagerState {
+    started: bool,
     servers: std::collections::BTreeMap<String, Arc<Server>>,
     connections: std::collections::BTreeMap<String, Arc<ConnectionWork>>,
     cleanup_failures: std::collections::BTreeMap<String, String>,
@@ -163,11 +164,19 @@ impl Drop for McpReconnect {
 }
 
 impl McpStartup {
+    /// Start admitted connections now rather than at the first request.
+    pub fn start_connections(&self) {
+        if let Some(tools) = &self.tools {
+            tools.start_initial();
+        }
+    }
+
     /// Wait for every initial generation (for hosts requiring a complete inventory).
     pub async fn wait_for_all(mut self) -> Self {
         let Some(tools) = self.tools.as_ref() else {
             return self;
         };
+        tools.start_initial();
         let work = tools.initial_work();
         for result in join_all(work.iter().map(|work| work.joined())).await {
             if let Err(error) = result {
@@ -194,6 +203,13 @@ impl McpTools {
     /// Admit the trusted definitions and start their owned connection workers.
     /// A host that starts a manager must shut it down and join before exit.
     pub fn start(config: &McpConfig, cwd: &Path, stop: CancellationToken) -> McpStartup {
+        let startup = Self::prepare(config, cwd, stop);
+        startup.start_connections();
+        startup
+    }
+
+    /// Admit definitions without launching processes or opening connections.
+    pub(crate) fn prepare(config: &McpConfig, cwd: &Path, stop: CancellationToken) -> McpStartup {
         let (saved, diagnostics) = match config.load_startup() {
             Ok(saved) => saved,
             Err(error) => {
@@ -208,7 +224,7 @@ impl McpTools {
             .filter(|(_, definition)| definition.enabled())
             .collect();
         let tools = (!definitions.is_empty() && !stop.is_cancelled()).then(|| {
-            let manager = Arc::new(Self {
+            Arc::new(Self {
                 definitions,
                 cwd: cwd.to_owned(),
                 state: SyncRwLock::new(ManagerState::default()),
@@ -217,25 +233,37 @@ impl McpTools {
                 closing: CancellationToken::new(),
                 startup_stop: stop,
                 changes: watch::Sender::new(()),
-            });
-            {
-                let mut state = manager
-                    .state
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for (name, definition) in &manager.definitions {
-                    let work = manager.start_connection(
-                        name,
-                        definition.clone(),
-                        manager.startup_stop.child_token(),
-                        true,
-                    );
-                    state.connections.insert(name.clone(), work);
-                }
-            }
-            manager
+            })
         });
         McpStartup { tools, diagnostics }
+    }
+
+    fn start_initial(self: &Arc<Self>) {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.started || self.closing.is_cancelled() || self.startup_stop.is_cancelled() {
+            return;
+        }
+        state.started = true;
+        for (name, definition) in &self.definitions {
+            if state.cleanup_failures.contains_key(name) {
+                continue;
+            }
+            // An explicit connect may already own this peer. Do not retry it,
+            // even if that first attempt failed or had an unknown outcome.
+            state.connections.entry(name.clone()).or_insert_with(|| {
+                self.start_connection(
+                    name,
+                    definition.clone(),
+                    self.startup_stop.child_token(),
+                    true,
+                )
+            });
+        }
+        drop(state);
+        self.changes.send_replace(());
     }
 
     fn initial_work(&self) -> Vec<Arc<ConnectionWork>> {
@@ -620,7 +648,13 @@ impl ToolSource for McpTools {
         })
     }
 
-    fn refresh<'a>(&'a self, stop: CancellationToken) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(self.refresh_changed(stop))
+    fn refresh(self: Arc<Self>, stop: CancellationToken) -> BoxFuture<'static, Vec<String>> {
+        Box::pin(async move {
+            if stop.is_cancelled() {
+                return Vec::new();
+            }
+            self.start_initial();
+            self.refresh_changed(stop).await
+        })
     }
 }

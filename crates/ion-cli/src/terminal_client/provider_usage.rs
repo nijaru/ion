@@ -9,6 +9,7 @@ const REFRESH: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct UsageStatus {
+    deferred: bool,
     source: Option<Arc<ProviderUsage>>,
     next: Option<Instant>,
     pending: Option<BoxFuture<'static, Option<ProviderUsageReading>>>,
@@ -16,7 +17,21 @@ pub(super) struct UsageStatus {
 }
 
 impl UsageStatus {
+    pub(super) fn new(deferred: bool) -> Self {
+        Self {
+            deferred,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn prompt_accepted(&mut self) {
+        self.deferred = false;
+    }
+
     pub(super) fn bind(&mut self, source: Option<&Arc<ProviderUsage>>) {
+        if self.deferred {
+            return;
+        }
         if match (&self.source, source) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             (None, None) => true,

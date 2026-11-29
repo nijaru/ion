@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ChatGptPlan, Host, HttpWire, Selection, catalog::ModelCapabilities};
+use crate::{ChatGptModel, ChatGptPlan, Host, HttpWire, Selection, catalog::ModelCapabilities};
 use ion_ai::{
     BoxFuture, Content, GenerationControls, Message, ModelRef, ModelRequest, ModelRoute,
     ModelRouteReason, PromptCacheIntent, ProviderErrorKind, Reasoning, Role, ToolChoice, ToolSpec,
@@ -105,6 +105,57 @@ impl ToolSource for Echo {
 }
 
 #[tokio::test]
+async fn saved_binding_checks_the_exact_account_and_model_only_on_access() {
+    let fixture = Fixture::new().await;
+    let peer = Loopback::new().await;
+    let profile = fixture.install(CLIENT, 3600, None).await;
+    let other = fixture.install("oaiapp_ion_unrelated", 3600, None).await;
+    let base = format!("http://{}", peer.listener.local_addr().unwrap());
+    let model = ModelRef {
+        provider: fixture.store.plan_provider(&profile),
+        model: MODEL.into(),
+    };
+    let saved = ChatGptModel::saved_for_fixture(fixture.root(), model.clone(), &base);
+    let missing_root = fixture.dir.join("missing");
+    let missing = ChatGptModel::saved_for_fixture(missing_root.clone(), model.clone(), &base);
+    assert_eq!(saved.identity(), &model);
+    assert!(saved.profile().is_none());
+    assert!(!missing_root.exists());
+    assert_eq!(
+        missing.service().validate_access().await.unwrap_err().kind,
+        ProviderErrorKind::Authentication
+    );
+    assert!(!missing_root.exists());
+    let service = saved.service();
+    let (result, ()) = tokio::join!(
+        service.validate_access(),
+        list(
+            &peer,
+            &profile,
+            json!({"models": [listed(OTHER_MODEL, "Other model")]})
+        )
+    );
+    assert!(result.unwrap_err().message.contains("not listed"));
+    assert!(saved.profile().is_none());
+    let (result, ()) = tokio::join!(
+        service.validate_access(),
+        list(
+            &peer,
+            &profile,
+            json!({"models": [listed(MODEL, "Plan model")]})
+        )
+    );
+    result.unwrap();
+    assert_eq!(saved.profile(), Some(&profile));
+    assert_ne!(saved.profile(), Some(&other));
+    // No repeat catalog lookup during ordinary valid access checks.
+    timeout(Duration::from_millis(500), service.validate_access())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     let fixture = Fixture::new().await;
     let stop = &fixture.stop;
@@ -147,8 +198,6 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     );
     let b = b.unwrap();
     let bound = a.bind(MODEL).unwrap();
-    assert!(a.bind_saved(bound.identity()).is_ok());
-    assert!(b.bind_saved(bound.identity()).is_err());
     let identity = bound.identity();
     assert_ne!(b.bind(MODEL).unwrap().identity(), identity);
     assert!(!identity.provider.contains(CLIENT));

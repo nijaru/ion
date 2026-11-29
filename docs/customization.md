@@ -48,10 +48,10 @@ shows how much remains under an OpenRouter key's own cap, or the key's reported
 spend if cap information is unavailable. It does not show OpenRouter account
 credit or other budget limits.
 
-Ion reads these fields with the selected inference credential at startup and
-about once a minute, without blocking chat. Unsupported providers, proxy
-routes, and unavailable readings omit the field. Remove the corresponding
-field from the footer to disable these reads.
+These fields are off by default. If enabled, Ion reads them with the selected
+inference credential about once a minute. On passive reopen, reads wait until
+your first prompt is accepted. Unsupported providers, proxy routes, and
+unavailable readings omit the field.
 
 ## Keep extra skill and prompt paths
 

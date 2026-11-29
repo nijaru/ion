@@ -7,6 +7,7 @@ use super::{McpExposure, McpTools};
 #[serde(rename_all = "snake_case")]
 pub enum McpServerStatus {
     Available,
+    NotConnected,
     Unavailable,
     Connecting,
     Reconnecting,
@@ -76,6 +77,8 @@ impl McpTools {
                     } else {
                         McpServerStatus::Reconnecting
                     }
+                } else if attempt.is_none() {
+                    McpServerStatus::NotConnected
                 } else {
                     McpServerStatus::Unavailable
                 };

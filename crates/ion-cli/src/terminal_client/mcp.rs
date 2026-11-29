@@ -25,6 +25,7 @@ fn servers(control: &SessionControl<EditorDraft>) -> Result<Vec<McpServerSnapsho
 fn status(value: McpServerStatus) -> &'static str {
     match value {
         McpServerStatus::Available => "available",
+        McpServerStatus::NotConnected => "not connected",
         McpServerStatus::Unavailable => "unavailable",
         McpServerStatus::Connecting => "connecting",
         McpServerStatus::Reconnecting => "reconnecting",
@@ -101,9 +102,14 @@ fn actions(server: &McpServerSnapshot) -> Picker {
     }];
     if matches!(
         server.status,
-        McpServerStatus::Available | McpServerStatus::Unavailable
+        McpServerStatus::Available | McpServerStatus::NotConnected | McpServerStatus::Unavailable
     ) {
-        items.push(PickerItem { label: "Reconnect shared server".into(),
+        let label = if server.status == McpServerStatus::NotConnected {
+            "Connect server"
+        } else {
+            "Reconnect shared server"
+        };
+        items.push(PickerItem { label: label.into(),
             detail: Some("Stops and joins this connection's in-flight requests, including child requests, before replacement. Does not stop whole Turns or replay calls. Failure leaves this server unavailable.".into()),
             value: PickerValue::Mcp(McpChoice::Reconnect(name.into())) });
     }

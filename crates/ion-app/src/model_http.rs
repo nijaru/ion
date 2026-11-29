@@ -124,10 +124,7 @@ enum RouteAuth {
         resolver: Arc<dyn CredentialResolver>,
         missing_key: Option<String>,
     },
-    Plan {
-        plan: Arc<ChatGptPlan>,
-        model: ion_ai::ModelRef,
-    },
+    Plan(Arc<plan::PlanBinding>),
 }
 
 impl HttpModelService {
@@ -237,13 +234,13 @@ impl HttpModelService {
     fn responses_mode(&self) -> ResponsesMode {
         match &self.auth {
             RouteAuth::Key { .. } => ResponsesMode::Api,
-            RouteAuth::Plan { .. } => ResponsesMode::ChatGptPlan,
+            RouteAuth::Plan(_) => ResponsesMode::ChatGptPlan,
         }
     }
 
     fn validate_binding(&self, requested: &ion_ai::ModelRef) -> Result<(), ProviderError> {
-        if let RouteAuth::Plan { model, .. } = &self.auth
-            && requested != model
+        if let RouteAuth::Plan(binding) = &self.auth
+            && requested != &binding.identity
         {
             return Err(invalid(
                 "model does not match the selected ChatGPT plan binding",
@@ -257,7 +254,7 @@ impl HttpModelService {
         // or provider request is spawned into an independent task.
         let stop = CancellationToken::new();
         let (resolver, missing_key) = match &self.auth {
-            RouteAuth::Plan { plan, .. } => return plan.authorization(&stop).await.map(Some),
+            RouteAuth::Plan(binding) => return binding.authorization(&stop).await.map(Some),
             RouteAuth::Key {
                 resolver,
                 missing_key,
@@ -508,14 +505,14 @@ impl ModelService for HttpModelService {
                     message,
                     retry_after_ms,
                 };
-                if let RouteAuth::Plan { plan, .. } = &self.auth {
+                if let RouteAuth::Plan(binding) = &self.auth {
                     annotate_plan_failure(
                         &mut failure,
                         Some(status),
                         value.as_ref(),
                         plan_request_id.as_deref(),
                     );
-                    plan.finish_failure(&mut failure, plan_credential.as_ref());
+                    binding.finish_failure(&mut failure, plan_credential.as_ref());
                 }
                 return Err(failure);
             }

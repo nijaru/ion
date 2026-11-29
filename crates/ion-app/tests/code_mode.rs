@@ -447,7 +447,6 @@ async fn history_retrieves_compacted_evidence_through_direct_and_code_mode_route
 
 #[derive(Default)]
 struct DiscoverySource {
-    pending: std::sync::atomic::AtomicBool,
     published: std::sync::atomic::AtomicBool,
 }
 impl ToolSource for DiscoverySource {
@@ -482,15 +481,6 @@ impl ToolSource for DiscoverySource {
             })
             .collect()
     }
-    fn refresh<'a>(&'a self, _: CancellationToken) -> ion_ai::BoxFuture<'a, Vec<String>> {
-        Box::pin(async move {
-            if self.pending.load(std::sync::atomic::Ordering::SeqCst) {
-                self.published
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-            Vec::new()
-        })
-    }
 }
 impl ion_core::ToolExecutor for DiscoverySource {
     fn execute<'a>(
@@ -499,9 +489,8 @@ impl ion_core::ToolExecutor for DiscoverySource {
     ) -> ion_ai::BoxFuture<'a, ion_core::ToolOutput> {
         Box::pin(async move {
             // Publish a changed source while the issued guest retains its catalogue.
-            self.pending
+            self.published
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.refresh(CancellationToken::new()).await;
             ion_core::ToolOutput {
                 value: json!("executed"),
                 images: Vec::new(),

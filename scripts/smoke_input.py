@@ -251,31 +251,51 @@ for line in sys.stdin:
 ''')
     subprocess.run([binary, "use", "smoke", "smoke-model", "--endpoint", endpoint, "--wire", "chat-completions"],
                    env=env, check=True, capture_output=True)
+    variants = (("inline", True), ("inline", False), ("fullscreen", True), ("fullscreen", False))
     for exposure in ("deferred", "direct"):
-        subprocess.run([binary, "mcp", "add", "slow", "--exposure", exposure, sys.executable, script],
-                       env=env, check=True, capture_output=True)
-        for mode, release_server in (("inline", True), ("inline", False), ("fullscreen", True), ("fullscreen", False)):
+        fixtures = []
+        for mode, release_server in variants:
             cwd = work / f"{exposure}-mcp-{mode}-{release_server}"
             cwd.mkdir()
-            terminal = Terminal(cwd, env, mode)
+            args = None
+            if exposure == "direct":
+                # Seed the history before the connection exists. A later explicit
+                # Send, not browsing or opening /mcp, must start the server.
+                subprocess.run([binary, "--cwd", cwd, "run", "MCP_SAVED_HISTORY"],
+                               env=env, check=True, capture_output=True)
+                args = ["--cwd", cwd, "--continue", "--tui-mode", mode]
+            fixtures.append((cwd, mode, release_server, args))
+        subprocess.run([binary, "mcp", "add", "slow", "--exposure", exposure, sys.executable, script],
+                       env=env, check=True, capture_output=True)
+        for cwd, mode, release_server, args in fixtures:
+            terminal = Terminal(cwd, env, mode, args)
             pid = None
             try:
-                terminal.wait_ready(lambda: "›" in terminal.text() and (cwd / "mcp.pid").exists())
-                pid = int((cwd / "mcp.pid").read_text())
+                before_open = len(requests)
+                if exposure == "direct":
+                    terminal.wait_ready(lambda: "DONE_MCP_SAVED_HISTORY" in terminal.text())
+                    assert not (cwd / "mcp.pid").exists() and len(requests) == before_open
+                else:
+                    terminal.wait_ready(lambda: "›" in terminal.text() and (cwd / "mcp.pid").exists())
+                    pid = int((cwd / "mcp.pid").read_text())
                 terminal.output.clear()
                 if exposure == "deferred":
                     terminal.send("MCP_DEFERRED_ORDINARY\r")
                     terminal.wait(lambda: "DONE_MCP_DEFERRED_ORDINARY" in terminal.text() and b"state=done" in terminal.output)
                     terminal.output.clear()
                 terminal.send("/mcp\r")
-                terminal.wait(lambda: "slow · connecting" in terminal.text())
+                state = "not connected" if exposure == "direct" else "connecting"
+                terminal.wait(lambda: f"slow · {state}" in terminal.text())
+                if exposure == "direct":
+                    assert not (cwd / "mcp.pid").exists() and len(requests) == before_open
                 terminal.send(b"\x1b")
                 terminal.paint()
                 terminal.output.clear()
                 before = len(requests)
                 if exposure == "direct":
                     terminal.send("MCP_DIRECT_READY\r")
-                    terminal.wait(lambda: b"state=working" in terminal.output)
+                    terminal.wait(lambda: b"state=working" in terminal.output and (cwd / "mcp.pid").exists())
+                    pid = int((cwd / "mcp.pid").read_text())
                     terminal.paint()
                     assert len(requests) == before, "provider request escaped direct readiness"
                     if release_server:
@@ -284,7 +304,7 @@ for line in sys.stdin:
                         assert len(requests) == before + 2 and (cwd / "mcp.called").exists()
                     else:
                         terminal.send(b"\x03")
-                        terminal.wait_ready(lambda: "Turn 1 stopped" in terminal.text())
+                        terminal.wait_ready(lambda: "Turn 2 stopped" in terminal.text())
                         assert len(requests) == before and not (cwd / "mcp.release").exists()
                         os.kill(pid, 0)  # A stopped request didn't cancel the shared connection.
                 elif release_server:
@@ -483,6 +503,47 @@ def exercise_saved_model_access(work, base_env, endpoint):
         assert not list((home / "credentials").glob("*.key")) and not unexpected_connections
         requests.clear()
         print(f"Saved model {mode}: keyless passive reopen, exact refusal, explicit repair and headless preflight: OK", flush=True)
+
+
+def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
+    for mode in ("inline", "fullscreen"):
+        cwd = work / (mode + "-saved-plan-access")
+        cwd.mkdir()
+        home = cwd / "ion"
+        env = dict(base_env, ION_HOME=str(home))
+        subprocess.run([binary, "use", "plan-fixture", "seed", "--endpoint", endpoint,
+                        "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+        subprocess.run([binary, "--cwd", cwd, "run", "CHATGPT_HISTORY_SEED"], env=env,
+                       check=True, capture_output=True)
+        database, = home.rglob("*.sqlite")
+        # A valid saved preference from an installation whose profile is absent.
+        model = {"provider": "chatgpt-plan-" + "1" * 32, "model": "pinned-fixture"}
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("INSERT INTO entries(body) VALUES (?)", (json.dumps({
+                "kind": "model_selected", "data": {"model": model},
+            }).encode(),))
+        def inspect():
+            return subprocess.run([binary, "--session", database, "inspect"], env=env,
+                                  check=True, capture_output=True).stdout
+        saved = inspect()
+        assert json.loads(saved)["last_model"] == model
+        before = len(requests)
+        terminal = Terminal(cwd, env, mode, ["--session", database, "--tui-mode", mode])
+        try:
+            terminal.wait_ready(lambda: "ChatGPT plan · pinned-fixture" in terminal.text()
+                                and "DONE_CHATGPT_HISTORY_SEED" in terminal.text())
+            assert inspect() == saved and len(requests) == before
+            terminal.send("KEEP_THIS_DRAFT\r")
+            terminal.wait(lambda: "Prompt returned: not durably accepted" in terminal.text()
+                          and "saved ChatGPT plan account is not available" in terminal.text())
+            assert "› KEEP_THIS_DRAFT" in painted_text(terminal.lifecycle_output)
+            assert inspect() == saved and len(requests) == before
+            assert not (home / "chatgpt").exists()
+            terminal.send(b"\x03")
+            terminal.finish()
+        finally:
+            terminal.close()
+        print(f"Saved ChatGPT {mode}: offline history, missing account refused at Send, draft intact: OK", flush=True)
 
 
 def exercise_editor_tty(work, base_env, endpoint):
@@ -2158,6 +2219,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
     try:
         exercise_onboarding(work, env, f"http://127.0.0.1:{server.server_port}/v1")
         exercise_saved_model_access(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_saved_chatgpt_without_profile(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_slash_input(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_editor_tty(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         subprocess.run([binary, "use", "smoke", "smoke-model", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1/chat/completions", "--wire", "chat-completions"], env=env, check=True, capture_output=True)

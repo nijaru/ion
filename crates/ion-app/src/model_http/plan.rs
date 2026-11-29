@@ -1,10 +1,12 @@
 //! The first-party ChatGPT plan route. The selected account, endpoint and
 //! billing mode cannot be overridden by API-key or model configuration.
 
-use anyhow::Context;
+use std::path::PathBuf;
+
 use ion_ai::ModelRef;
 use ion_core::{Agent, Clock, TokioClock, ToolSet};
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use super::*;
 use crate::auth::chatgpt::{ProfileId, ProfileStore, StoreError};
@@ -21,14 +23,44 @@ pub struct ChatGptPlan {
     store: ProfileStore,
     profile: ProfileId,
     provider: String,
+    endpoints: Arc<PlanEndpoints>,
+}
+
+struct PlanEndpoints {
     client: Client,
     models: Url,
     responses: Url,
 }
 
+impl PlanEndpoints {
+    fn new(models: &str, responses: &str, https_only: bool) -> Result<Arc<Self>, ProviderError> {
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .https_only(https_only)
+            .connect_timeout(DISCOVERY_TIMEOUT)
+            .build()
+            .map_err(|_| transport("ChatGPT plan HTTP client setup failed"))?;
+        Ok(Arc::new(Self {
+            client,
+            models: parse_endpoint(models)?,
+            responses: parse_endpoint(responses)?,
+        }))
+    }
+
+    fn official() -> Result<Arc<Self>, ProviderError> {
+        Self::new(MODELS, RESPONSES, true)
+    }
+}
+
 impl ChatGptPlan {
     pub fn new(store: ProfileStore, profile: ProfileId) -> Result<Self, ProviderError> {
-        Self::with_urls(store, profile, MODELS, RESPONSES, true)
+        Ok(Self::with_endpoints(
+            store,
+            profile,
+            PlanEndpoints::official()?,
+        ))
     }
 
     /// Whether an identity belongs to the reserved plan route family.
@@ -38,84 +70,23 @@ impl ChatGptPlan {
             .starts_with(crate::auth::chatgpt::PLAN_ROUTE_PREFIX)
     }
 
-    /// Restore the original account and verify the exact slug against a fresh
-    /// catalog. Never use a different registration when the saved one is gone.
-    pub async fn restore(
-        store: Option<ProfileStore>,
-        model: &ModelRef,
-        stop: &CancellationToken,
-    ) -> anyhow::Result<ChatGptModel> {
-        anyhow::ensure!(
-            Self::is_saved_identity(model),
-            "not a ChatGPT plan identity"
-        );
-        let unavailable = || {
-            anyhow::anyhow!(
-                "saved ChatGPT plan account is not available for binding {}/{}. Run `ion chatgpt accounts` to check this installation or `ion inspect` to read the Session offline. To use a different route, relaunch with `--chatgpt PROFILE/MODEL` or `--model PROVIDER/MODEL`, or start a new Session after `ion chatgpt login`.",
-                model.provider,
-                model.model
-            )
-        };
-        let store = store.ok_or_else(unavailable)?;
-        let accounts = store.profiles(stop).await.map_err(|error| {
-            anyhow::anyhow!(
-                "cannot read the saved ChatGPT binding {}/{}: {error}. Check `ion chatgpt accounts`. `ion inspect` works offline.",
-                model.provider,
-                model.model
-            )
-        })?;
-        let account = accounts
-            .into_iter()
-            .find(|profile| store.plan_provider(profile.id()) == model.provider)
-            .ok_or_else(unavailable)?;
-        let plan = Self::new(store, account.id().clone())?;
-        async { plan.models(stop).await?.bind_saved(model) }
-            .await
-            .with_context(|| {
-                format!(
-                    "saved ChatGPT plan binding {}/{}",
-                    account.id(),
-                    model.model
-                )
-            })
-    }
-
-    fn with_urls(
+    fn with_endpoints(
         store: ProfileStore,
         profile: ProfileId,
-        models: &str,
-        responses: &str,
-        https_only: bool,
-    ) -> Result<Self, ProviderError> {
+        endpoints: Arc<PlanEndpoints>,
+    ) -> Self {
         let provider = store.plan_provider(&profile);
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .https_only(https_only)
-            .connect_timeout(DISCOVERY_TIMEOUT)
-            .build()
-            .map_err(|_| transport("ChatGPT plan HTTP client setup failed"))?;
-        Ok(Self {
+        Self {
             store,
             profile,
             provider,
-            client,
-            models: parse_endpoint(models)?,
-            responses: parse_endpoint(responses)?,
-        })
+            endpoints,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn for_fixture(store: ProfileStore, profile: ProfileId, base: &str) -> Self {
-        Self::with_urls(
-            store,
-            profile,
-            &format!("{base}/v1/models"),
-            &format!("{base}/v1/responses"),
-            false,
-        )
-        .unwrap()
+        Self::with_endpoints(store, profile, fixture_endpoints(base))
     }
 
     /// Fetch this account's picker choices in provider order. Fetch again when
@@ -133,8 +104,9 @@ impl ChatGptPlan {
     async fn fetch_models(&self, stop: &CancellationToken) -> Result<ChatGptModels, ProviderError> {
         let auth = self.authorization(stop).await?;
         let mut response = self
+            .endpoints
             .client
-            .get(self.models.clone())
+            .get(self.endpoints.models.clone())
             .header("accept", "application/json")
             .header(AUTHORIZATION, auth.clone())
             .send()
@@ -266,46 +238,26 @@ impl ChatGptModels {
 
     /// Bind exactly a listed slug to this account's plan.
     pub fn bind(&self, slug: &str) -> Result<ChatGptModel, ProviderError> {
-        let listed = self
-            .entries
-            .iter()
-            .find(|model| model.slug == slug)
-            .ok_or_else(|| {
-                let profile = &self.plan.profile;
-                invalid(&format!(
-                    "model {slug} is not listed for ChatGPT profile {profile}. Run `ion chatgpt models {profile}` and explicitly select a model with `--chatgpt PROFILE/MODEL`. `ion inspect` works offline."
-                ))
-            })?;
+        self.require_listed(slug)?;
         let identity = ModelRef {
             provider: self.plan.provider.clone(),
-            model: listed.slug.clone(),
+            model: slug.to_owned(),
         };
-        let service = Arc::new(HttpModelService {
-            client: self.plan.client.clone(),
-            endpoint: self.plan.responses.clone(),
-            wire: HttpWire::OpenAiResponses,
-            auth: RouteAuth::Plan {
-                plan: Arc::new(self.plan.clone()),
-                model: identity.clone(),
-            },
-            capabilities: ModelCapabilities::conservative(),
-            context_window_tokens: None,
-        });
-        Ok(ChatGptModel {
+        Ok(ChatGptModel::bound(
             identity,
-            profile: self.plan.profile.clone(),
-            service,
-        })
+            &self.plan.endpoints,
+            PlanAccess::Listed(self.plan.clone()),
+        ))
     }
 
-    /// Restore a saved model only when the installation, profile and slug match.
-    pub fn bind_saved(&self, model: &ModelRef) -> Result<ChatGptModel, ProviderError> {
-        if model.provider != self.plan.provider {
-            return Err(invalid(
-                "saved model does not belong to the selected ChatGPT plan account",
-            ));
+    fn require_listed(&self, slug: &str) -> Result<(), ProviderError> {
+        if self.entries.iter().any(|model| model.slug == slug) {
+            return Ok(());
         }
-        self.bind(&model.model)
+        let profile = &self.plan.profile;
+        Err(invalid(&format!(
+            "model {slug} is not listed for ChatGPT profile {profile}. Run `ion chatgpt models {profile}` and explicitly select a model with `--chatgpt PROFILE/MODEL`."
+        )))
     }
 }
 
@@ -313,18 +265,60 @@ impl ChatGptModels {
 /// installation- and profile-specific without storing the account ID in Sessions.
 #[derive(Clone)]
 pub struct ChatGptModel {
-    identity: ModelRef,
-    profile: ProfileId,
+    binding: Arc<PlanBinding>,
     service: Arc<HttpModelService>,
 }
 
 impl ChatGptModel {
-    pub fn identity(&self) -> &ModelRef {
-        &self.identity
+    /// Bind only the saved identity. Local profile resolution and discovery
+    /// wait for admission. A missing account or slug never selects a fallback.
+    pub fn saved(directory: PathBuf, identity: ModelRef) -> Result<Self, ProviderError> {
+        Self::saved_with_endpoints(directory, identity, PlanEndpoints::official()?)
     }
 
-    pub fn profile(&self) -> &ProfileId {
-        &self.profile
+    fn saved_with_endpoints(
+        directory: PathBuf,
+        identity: ModelRef,
+        endpoints: Arc<PlanEndpoints>,
+    ) -> Result<Self, ProviderError> {
+        if !ChatGptPlan::is_saved_identity(&identity) || !valid_slug(&identity.model) {
+            return Err(invalid("invalid saved ChatGPT plan identity"));
+        }
+        Ok(Self::bound(
+            identity,
+            &endpoints,
+            PlanAccess::Saved {
+                directory,
+                endpoints: endpoints.clone(),
+                listed: OnceCell::new(),
+            },
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn saved_for_fixture(directory: PathBuf, identity: ModelRef, base: &str) -> Self {
+        Self::saved_with_endpoints(directory, identity, fixture_endpoints(base)).unwrap()
+    }
+
+    fn bound(identity: ModelRef, endpoints: &PlanEndpoints, access: PlanAccess) -> Self {
+        let binding = Arc::new(PlanBinding { identity, access });
+        let service = Arc::new(HttpModelService {
+            client: endpoints.client.clone(),
+            endpoint: endpoints.responses.clone(),
+            wire: HttpWire::OpenAiResponses,
+            auth: RouteAuth::Plan(binding.clone()),
+            capabilities: ModelCapabilities::conservative(),
+            context_window_tokens: None,
+        });
+        Self { binding, service }
+    }
+
+    pub fn identity(&self) -> &ModelRef {
+        &self.binding.identity
+    }
+
+    pub fn profile(&self) -> Option<&ProfileId> {
+        self.binding.listed().map(|plan| &plan.profile)
     }
 
     pub fn service(&self) -> Arc<dyn ModelService> {
@@ -342,10 +336,129 @@ impl ChatGptModel {
         Arc::new(Agent::with_tool_set_and_clock(
             self.service(),
             tools,
-            self.identity.clone(),
+            self.identity().clone(),
             clock,
         ))
     }
+}
+
+enum PlanAccess {
+    Listed(ChatGptPlan),
+    Saved {
+        directory: PathBuf,
+        endpoints: Arc<PlanEndpoints>,
+        listed: OnceCell<ChatGptPlan>,
+    },
+}
+
+/// Immutable saved identity plus proof of the exact account's catalog match.
+/// Failed or cancelled access never installs a replacement binding.
+pub(super) struct PlanBinding {
+    pub(super) identity: ModelRef,
+    access: PlanAccess,
+}
+
+impl PlanBinding {
+    fn listed(&self) -> Option<&ChatGptPlan> {
+        match &self.access {
+            PlanAccess::Listed(plan) => Some(plan),
+            PlanAccess::Saved { listed, .. } => listed.get(),
+        }
+    }
+
+    pub(super) async fn authorization(
+        &self,
+        stop: &CancellationToken,
+    ) -> Result<HeaderValue, ProviderError> {
+        let plan = match &self.access {
+            PlanAccess::Listed(plan) => plan,
+            PlanAccess::Saved {
+                directory,
+                endpoints,
+                listed,
+            } => {
+                listed
+                    .get_or_try_init(|| self.check_saved(directory, endpoints, stop))
+                    .await?
+            }
+        };
+        plan.authorization(stop).await
+    }
+
+    async fn check_saved(
+        &self,
+        directory: &std::path::Path,
+        endpoints: &Arc<PlanEndpoints>,
+        stop: &CancellationToken,
+    ) -> Result<ChatGptPlan, ProviderError> {
+        let unavailable = || {
+            error(
+                ProviderErrorKind::Authentication,
+                &format!(
+                    "saved ChatGPT plan account is not available for {}/{}. Check `ion chatgpt accounts`, or explicitly relaunch with `--chatgpt PROFILE/MODEL` or `--model PROVIDER/MODEL`. `ion inspect` works offline.",
+                    self.identity.provider, self.identity.model,
+                ),
+            )
+        };
+        let store_error = |failure| match failure {
+            StoreError::Cancelled => cancelled(),
+            _ => error(
+                ProviderErrorKind::Authentication,
+                &format!(
+                    "cannot read the saved ChatGPT plan account: {failure}. Check `ion chatgpt accounts`."
+                ),
+            ),
+        };
+        if !directory.try_exists().map_err(|_| unavailable())? {
+            return Err(unavailable());
+        }
+        let store = ProfileStore::open(directory, stop)
+            .await
+            .map_err(store_error)?;
+        let accounts = store.profiles(stop).await.map_err(store_error)?;
+        let account = accounts
+            .into_iter()
+            .find(|profile| store.plan_provider(profile.id()) == self.identity.provider)
+            .ok_or_else(unavailable)?;
+        let plan = ChatGptPlan::with_endpoints(store, account.id().clone(), endpoints.clone());
+        let verified = async {
+            plan.models(stop)
+                .await?
+                .require_listed(&self.identity.model)
+        };
+        verified.await.map_err(|mut failure| {
+            failure.message = format!(
+                "saved ChatGPT plan binding {}/{}: {}",
+                plan.profile, self.identity.model, failure.message
+            );
+            failure
+        })?;
+        Ok(plan)
+    }
+
+    pub(super) fn finish_failure(
+        &self,
+        failure: &mut ProviderError,
+        authorization: Option<&HeaderValue>,
+    ) {
+        if let Some(plan) = self.listed() {
+            plan.finish_failure(failure, authorization);
+        }
+    }
+}
+
+fn valid_slug(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+#[cfg(test)]
+fn fixture_endpoints(base: &str) -> Arc<PlanEndpoints> {
+    PlanEndpoints::new(
+        &format!("{base}/v1/models"),
+        &format!("{base}/v1/responses"),
+        false,
+    )
+    .unwrap()
 }
 
 #[derive(Deserialize)]
@@ -375,11 +488,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<PlanModel>, ProviderError> {
         let slug = model
             .slug
             .as_deref()
-            .filter(|value| {
-                !value.is_empty()
-                    && value.len() <= 256
-                    && value.bytes().all(|byte| byte.is_ascii_graphic())
-            })
+            .filter(|value| valid_slug(value))
             .ok_or_else(|| invalid("invalid ChatGPT model slug"))?;
         let display_name = model
             .display_name

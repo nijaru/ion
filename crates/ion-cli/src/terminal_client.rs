@@ -193,6 +193,7 @@ pub struct ChatInit {
     pub attachments: Vec<AttachmentSource>,
     pub startup_diagnostics: Vec<String>,
     pub initial_prompts: Vec<String>,
+    pub passive_reopen: bool,
     pub tui_mode: TuiMode,
     pub dedicated_pane: bool,
     pub(crate) keys: KeyBindings,
@@ -221,6 +222,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         keys: init.keys,
         themes: init.themes,
         model_billing: runtime.model_billing().cloned(),
+        provider_usage: provider_usage::UsageStatus::new(init.passive_reopen),
         ..Frontend::default()
     };
     let mut interrupt = init.interrupt;

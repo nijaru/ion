@@ -595,8 +595,9 @@ impl Agent {
             .await
     }
 
-    /// Validate local access to the bound model without generation or model
-    /// transport. This does not grant access for a later admission or dispatch.
+    /// Validate access to the bound model before admission, without generation.
+    /// A provider may require credential or account discovery I/O. This does
+    /// not grant access for a later admission or dispatch.
     pub async fn preflight_access(&self, stop: &CancellationToken) -> Result<(), AgentError> {
         tokio::select! {
             biased;

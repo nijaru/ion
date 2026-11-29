@@ -214,8 +214,9 @@ impl Host {
         McpConfig::with_project(&self.config_root, cwd)
     }
 
-    /// Start owned MCP connections without waiting for their inventory.
-    pub fn external_tools(
+    /// Admit trusted MCP definitions without contacting peers. The first
+    /// request prepares them unless the client starts connections explicitly.
+    pub fn prepare_external_tools(
         &self,
         cwd: &Path,
         stop: tokio_util::sync::CancellationToken,
@@ -229,7 +230,7 @@ impl Host {
                 };
             }
         };
-        McpTools::start(&config, cwd, stop)
+        McpTools::prepare(&config, cwd, stop)
     }
 
     /// Bind a selected HTTP route to a complete caller-owned tool set. This

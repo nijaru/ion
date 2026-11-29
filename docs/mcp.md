@@ -4,8 +4,10 @@ Use `ion mcp add` for a local stdio server or `ion mcp add-http` for a remote
 Streamable HTTP server. `ion mcp list` shows saved configuration; `/mcp` in chat
 shows connection status and tool counts.
 
-Enabled servers connect in parallel without blocking chat from opening. Model
-requests wait for connecting servers configured to expose direct tools. Deferred
+Enabled servers connect in parallel. A passive Session reopen waits until the
+first accepted prompt to start them. To connect one before then, use
+`/mcp reconnect SERVER`. Model requests wait for servers configured to expose
+direct tools. Deferred
 servers don't block ordinary requests: `tool_search` waits for their inventory
 when called and loads matching schemas for the next request. Use `/mcp` to check
 if a server is still connecting or why it failed. Both exposure modes respect the
