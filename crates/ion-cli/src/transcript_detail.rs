@@ -37,9 +37,17 @@ struct Boundary {
 
 type ToolSelection = (NonZeroUsize, TranscriptActivityIdentity);
 
+#[derive(Clone, Copy, Default)]
+enum Target {
+    #[default]
+    Conversation,
+    Tool(ToolSelection),
+    Shell(TranscriptSource),
+}
+
 #[derive(Default)]
 pub struct DetailView {
-    tool: Option<ToolSelection>,
+    target: Target,
     through: Option<Boundary>,
     anchor: Option<Anchor>,
     hunk_aligned: bool,
@@ -61,6 +69,25 @@ struct Page {
     evidence: Option<String>,
     adjacent_tools: [Option<ToolSelection>; 2],
     child_task: Option<TaskTarget>,
+}
+
+impl Page {
+    fn single(revision: u64, width: usize, theme: &Theme, document: Document) -> Self {
+        Self {
+            revision,
+            width,
+            theme: theme.clone(),
+            end: 1,
+            total: 1,
+            before: None,
+            later: None,
+            last: None,
+            document,
+            evidence: None,
+            adjacent_tools: [None, None],
+            child_task: None,
+        }
+    }
 }
 
 enum Entry<'a> {
@@ -94,7 +121,14 @@ impl Entry<'_> {
 impl DetailView {
     pub fn new(tool: Option<ToolSelection>) -> Self {
         Self {
-            tool,
+            target: tool.map_or(Target::Conversation, Target::Tool),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn shell(source: TranscriptSource) -> Self {
+        Self {
+            target: Target::Shell(source),
             ..Self::default()
         }
     }
@@ -124,20 +158,10 @@ impl DetailView {
         let mut document = Document::new(theme);
         let number = evidence.number.to_string();
         document.activity(&evidence.activity, &number, width);
-        self.page = Some(Page {
-            revision: 0,
-            width,
-            theme: theme.clone(),
-            end: 1,
-            total: 1,
-            before: None,
-            later: None,
-            last: None,
-            document,
-            evidence: Some(format_activity(&number, &evidence.activity)),
-            adjacent_tools: [None, None],
-            child_task: detail_target(&evidence.activity),
-        });
+        let mut page = Page::single(0, width, theme, document);
+        page.evidence = Some(format_activity(&number, &evidence.activity));
+        page.child_task = detail_target(&evidence.activity);
+        self.page = Some(page);
     }
 
     /// Canonical refresh invalidates measurement, not the reader's source point.
@@ -215,7 +239,7 @@ impl DetailView {
             KeyAction::PreviousHunk | KeyAction::NextHunk => {
                 self.jump_hunk(action == KeyAction::NextHunk);
             }
-            KeyAction::Earlier | KeyAction::Later if self.tool.is_some() => {
+            KeyAction::Earlier | KeyAction::Later if matches!(self.target, Target::Tool(_)) => {
                 if let Some(tool) = page.adjacent_tools[usize::from(action == KeyAction::Later)] {
                     *self = Self::new(Some(tool));
                 }
@@ -226,7 +250,7 @@ impl DetailView {
                 self.hunk_aligned = false;
                 self.invalidate();
             }
-            KeyAction::Later => {
+            KeyAction::Later if matches!(self.target, Target::Conversation) => {
                 self.through = page.later;
                 self.anchor = None;
                 self.hunk_aligned = false;
@@ -248,7 +272,7 @@ impl DetailView {
         if let Some(&row) = target {
             self.anchor = Some(page.document.anchor(row));
             self.hunk_aligned = true;
-            if self.tool.is_none() {
+            if matches!(self.target, Target::Conversation) {
                 self.through = page.last;
             }
         }
@@ -280,10 +304,16 @@ impl DetailView {
         } else {
             page.document.len.saturating_sub(height.max(1))
         };
-        // A chosen tool is a document to read from its heading. Only the
+        // Single results start at their heading. Only the unfocused
         // conversation view follows the tail until the reader moves away.
         self.anchor.as_ref().map_or_else(
-            || if self.tool.is_some() { 0 } else { limit },
+            || {
+                if matches!(self.target, Target::Conversation) {
+                    limit
+                } else {
+                    0
+                }
+            },
             |anchor| page.document.locate(anchor).min(limit),
         )
     }
@@ -306,14 +336,18 @@ impl DetailView {
             limit.max(top)
         };
         let next = top.saturating_add_signed(movement).min(ceiling);
-        if movement > 0 && next == limit && self.tool.is_none() && page.end == page.total {
+        if movement > 0
+            && next == limit
+            && matches!(self.target, Target::Conversation)
+            && page.end == page.total
+        {
             self.anchor = None;
             self.through = None;
             self.hunk_aligned = false;
         } else if next != top {
             self.anchor = Some(page.document.anchor(next));
             self.hunk_aligned = next > limit;
-            if movement < 0 && self.tool.is_none() {
+            if movement < 0 && matches!(self.target, Target::Conversation) {
                 self.through = page.last;
             }
         }
@@ -365,7 +399,7 @@ impl DetailView {
 
     fn prepare_source<'a>(
         &mut self,
-        items: impl Iterator<Item = &'a TranscriptItem>,
+        mut items: impl Iterator<Item = &'a TranscriptItem>,
         notices: &[String],
         revision: u64,
         width: usize,
@@ -376,6 +410,25 @@ impl DetailView {
         if self.page.as_ref().is_some_and(|page| {
             page.revision == revision && page.width == width && &page.theme == theme
         }) {
+            return;
+        }
+        if let Target::Shell(source) = self.target {
+            let mut document = Document::new(theme);
+            let shell = items.find_map(|item| match item {
+                TranscriptItem::UserShell(shell) if shell.source == source => Some(shell),
+                _ => None,
+            });
+            if let Some(shell) = shell {
+                document.shell(shell, width);
+            } else {
+                document.generated(
+                    EntryKey::Fact(source),
+                    Field::Heading,
+                    "Shell result not found",
+                    width,
+                );
+            }
+            self.page = Some(Page::single(revision, width, theme, document));
             return;
         }
         // Build a layout from references into the inspector's source document.
@@ -450,7 +503,7 @@ impl DetailView {
         let mut evidence = None;
         let mut adjacent_tools = [None, None];
         let mut child_task = None;
-        if let Some((number, identity)) = &mut self.tool {
+        if let Target::Tool((number, identity)) = &mut self.target {
             let mut previous = None;
             let mut tool_entries = entries
                 .iter()
@@ -567,7 +620,9 @@ impl DetailView {
     }
 
     pub fn copy_evidence(&self) -> Option<(NonZeroUsize, &str)> {
-        let number = self.tool?.0;
+        let Target::Tool((number, _)) = self.target else {
+            return None;
+        };
         Some((number, self.page.as_ref()?.evidence.as_deref()?))
     }
 
@@ -583,23 +638,20 @@ impl DetailView {
 
     pub(crate) fn controls(&self, keys: &crate::keybindings::KeyBindings) -> String {
         let hunks = self.hunk_controls(keys);
-        let title = self.tool.map_or_else(
-            || {
-                format!(
-                    "Conversation{hunks} · {} older / {} newer",
-                    keys.hint(KeyAction::Earlier),
-                    keys.hint(KeyAction::Later)
-                )
-            },
-            |(number, _)| {
-                format!(
-                    "Tool {number}{hunks} · {}/{} prev/next · {} copy",
-                    keys.hint(KeyAction::Earlier),
-                    keys.hint(KeyAction::Later),
-                    keys.hint(KeyAction::Copy)
-                )
-            },
-        );
+        let title = match self.target {
+            Target::Conversation => format!(
+                "Conversation{hunks} · {} older / {} newer",
+                keys.hint(KeyAction::Earlier),
+                keys.hint(KeyAction::Later)
+            ),
+            Target::Tool((number, _)) => format!(
+                "Tool {number}{hunks} · {}/{} prev/next · {} copy",
+                keys.hint(KeyAction::Earlier),
+                keys.hint(KeyAction::Later),
+                keys.hint(KeyAction::Copy)
+            ),
+            Target::Shell(_) => "Shell output".into(),
+        };
         let save = self.visible_captures().map_or_else(String::new, |_| {
             format!("{} save output · ", keys.hint(KeyAction::SaveOutput))
         });

@@ -310,7 +310,11 @@ fn inspection_keeps_group_thinking_in_source_order_without_renumbering_tools() {
 }
 
 fn read_marker(view: &mut DetailView, marker: &str) {
-    let direction = if view.tool.is_some() { 1 } else { -1 };
+    let direction = if matches!(view.target, Target::Tool(_)) {
+        1
+    } else {
+        -1
+    };
     for _ in 0..10_000 {
         if view.window(8)[0].contains(marker) {
             return;

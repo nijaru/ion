@@ -216,7 +216,8 @@ for mode in ("inline", "fullscreen"):
         }
         subprocess.run([binary, "use", "smoke", "shell-model", "--endpoint", "http://127.0.0.1:9/v1/chat/completions", "--wire", "chat-completions"], env=env, capture_output=True, check=True)
         master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        # Both capture summaries fit on one screen in the conversation view.
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 100, 0, 0))
 
         def attach_terminal():
             os.setsid()
@@ -262,7 +263,9 @@ for mode in ("inline", "fullscreen"):
                 if step == 2 and b"exit 0" in segment:
                     assert b"VISIBLE_OUTPUT" in segment, "compact settlement hid short stdout"
                     segment_start = len(output)
-                    os.write(master, b"!printf '%s%s\\n' FAILED_ STDERR >&2; exit 7\r")
+                    # Both adjacent commands retain raw bytes. Ctrl-O must
+                    # select the second command, not the first visible capture.
+                    os.write(master, b"!printf '%s%s\\n\\376' FAILED_ STDERR >&2; exit 7\r")
                     step = 3
                 if step == 3 and b"FAILED_STDERR" in segment and b"exit 7" in segment:
                     segment_start = len(output)
@@ -272,7 +275,8 @@ for mode in ("inline", "fullscreen"):
                     segment_start = len(output)
                     os.write(master, b"\x0f")
                     step = 5
-                if step == 5 and b"Conversation" in segment and b"PRIVATE_OUTPUT" in segment and b"save output" in segment:
+                if step == 5 and b"PRIVATE_OUTPUT" in segment and b"save output" in segment:
+                    assert b"FAILED_STDERR" not in segment, "Ctrl-O showed an older shell result"
                     spills = [path for path in work.glob("ion-*") if path.is_file() and path.read_bytes() == b"PRIVATE_OUTPUT\n\xff"]
                     assert len(spills) == 1, spills
                     assert spills[0].stat().st_mode & 0o777 == 0o600
@@ -300,12 +304,15 @@ for mode in ("inline", "fullscreen"):
             entries = observed_shells(view)
             assert len(entries) == 3, entries
             assert entries[0][1]["output"]["value"]["stdout"] == "VISIBLE_OUTPUT\n" and not entries[0][0]["exclude_from_context"]
-            assert entries[1][1]["output"]["value"]["stderr"] == "FAILED_STDERR\n" and entries[1][1]["output"]["value"]["exit_code"] == 7 and entries[1][1]["output"]["is_error"]
+            assert entries[1][1]["output"]["value"]["stderr"] == "FAILED_STDERR\n\ufffd" and entries[1][1]["output"]["value"]["exit_code"] == 7 and entries[1][1]["output"]["is_error"]
+            assert entries[1][1]["output"]["artifacts"][0]["label"] == "stderr"
             assert entries[2][1]["output"]["value"]["stdout"] == "PRIVATE_OUTPUT\n\ufffd" and entries[2][0]["exclude_from_context"]
             output_path = Path(entries[2][1]["output"]["value"]["stdout_file"])
             assert output_path.parent == work and not output_path.exists()
-            (saved,) = workspace.glob("ion-output-*/stdout-0.bin")
-            assert saved.read_bytes() == b"PRIVATE_OUTPUT\n\xff"
+            saved_files = list(workspace.glob("ion-output-*/*.bin"))
+            captured = [(path.name, path.read_bytes()) for path in saved_files]
+            assert captured == [("stdout-0.bin", b"PRIVATE_OUTPUT\n\xff")], captured
+            (saved,) = saved_files
             assert saved.stat().st_mode & 0o777 == 0o600
             assert saved.parent.stat().st_mode & 0o777 == 0o700
             transcript = (workspace / "session.txt").read_text()

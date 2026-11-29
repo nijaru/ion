@@ -225,65 +225,62 @@ impl Document {
                         width,
                     );
                 }
-                TranscriptItem::UserShell(shell) => {
-                    self.generated(
-                        key,
-                        Field::Heading,
-                        if shell.exclude_from_context {
-                            "User shell · not shared with model"
-                        } else {
-                            "User shell · shared with model"
-                        },
-                        width,
-                    );
-                    self.raw(key, Field::Command, "", &shell.command, width);
-                    match &shell.outcome {
-                        Some(ion_core::UserShellOutcome::Observed { output }) => {
-                            self.generated(
-                                key,
-                                Field::ResultLabel,
-                                if output.is_error {
-                                    "Result marked as error"
-                                } else {
-                                    "Result marked as successful"
-                                },
-                                width,
-                            );
-                            if let Some(fields) = command_fields(&output.value) {
-                                self.command_result(
-                                    key,
-                                    fields,
-                                    &output.artifacts,
-                                    output.is_error,
-                                    width,
-                                );
-                            } else {
-                                self.json(key, JsonField::Result, &output.value, width);
-                                self.artifacts(key, &output.artifacts, width);
-                            }
-                            for (index, image) in output.images.iter().enumerate() {
-                                self.generated(
-                                    key,
-                                    Field::Image(index),
-                                    &format!("[image: {}]", image.mime_type().as_str()),
-                                    width,
-                                );
-                            }
-                        }
-                        Some(ion_core::UserShellOutcome::Unknown) | None => {
-                            self.generated(
-                                key,
-                                Field::ResultNotice,
-                                ion_core::UserShellOutcome::unknown_notice(),
-                                width,
-                            );
-                        }
-                    }
-                }
+                TranscriptItem::UserShell(shell) => self.shell(shell, width),
                 TranscriptItem::ActivityGroup(_) => {
                     unreachable!("groups are flattened into tool entries")
                 }
             },
+        }
+    }
+
+    pub fn shell(&mut self, shell: &ion_core::UserShellActivity, width: usize) {
+        let key = EntryKey::Fact(shell.source);
+        self.generated(
+            key,
+            Field::Heading,
+            if shell.exclude_from_context {
+                "User shell · not shared with model"
+            } else {
+                "User shell · shared with model"
+            },
+            width,
+        );
+        self.raw(key, Field::Command, "", &shell.command, width);
+        match &shell.outcome {
+            Some(ion_core::UserShellOutcome::Observed { output }) => {
+                self.generated(
+                    key,
+                    Field::ResultLabel,
+                    if output.is_error {
+                        "Result marked as error"
+                    } else {
+                        "Result marked as successful"
+                    },
+                    width,
+                );
+                if let Some(fields) = command_fields(&output.value) {
+                    self.command_result(key, fields, &output.artifacts, output.is_error, width);
+                } else {
+                    self.json(key, JsonField::Result, &output.value, width);
+                    self.artifacts(key, &output.artifacts, width);
+                }
+                for (index, image) in output.images.iter().enumerate() {
+                    self.generated(
+                        key,
+                        Field::Image(index),
+                        &format!("[image: {}]", image.mime_type().as_str()),
+                        width,
+                    );
+                }
+            }
+            Some(ion_core::UserShellOutcome::Unknown) | None => {
+                self.generated(
+                    key,
+                    Field::ResultNotice,
+                    ion_core::UserShellOutcome::unknown_notice(),
+                    width,
+                );
+            }
         }
     }
 

@@ -191,8 +191,8 @@ pub(super) fn open_latest_output(
     match latest {
         Some(Output::Tool(identity)) => open(control, ui, Select::Identity(identity)),
         Some(Output::Shell(source)) => {
-            // Shell runs are transcript entries, not model tool occurrences.
-            ui.details = Some(Inspection::live(DetailView::at_source(source)));
+            // Bind display and capture actions to this exact shell record.
+            ui.details = Some(Inspection::live(DetailView::shell(source)));
             Ok(())
         }
         None => {
