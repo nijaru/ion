@@ -302,12 +302,10 @@ for mode in ("inline", "fullscreen"):
             listing = subprocess.run([binary, "--cwd", workspace, "sessions"], env=env, capture_output=True, text=True, check=True).stdout
             session_id = listing.split("\t")[0]
             hint, = re.findall(rb"To resume: ([^\r\n]+)", output)
-            expected = ["ion", "--session", session_id, "chat", "--read-only"]
-            if mode == "fullscreen":
-                expected.append("--tui-mode=fullscreen")
-            assert shlex.split(hint.decode()) == expected, hint
+            assert shlex.split(hint.decode()) == ["ion", "--session", session_id, "chat"], hint
             inspect = subprocess.run([binary, "--cwd", workspace, "--session", session_id, "inspect"], env=env, capture_output=True, text=True, check=True).stdout
             view = json.loads(inspect)
+            assert view["entries"][0]["kind"] == "tool_selection", view
             entries = observed_shells(view)
             assert len(entries) == 3, entries
             assert entries[0][1]["output"]["value"]["stdout"] == "VISIBLE_OUTPUT\n" and not entries[0][0]["exclude_from_context"]

@@ -664,6 +664,16 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             help_text = run(verb, "--help").stdout
             assert b"--model" not in help_text and b"--cwd" not in help_text
         assert b"openai-responses" in run("use", "--help").stdout
+
+        restricted = root / "retained-tool-policy.sqlite"
+        run("use", "retained", "model", "--endpoint", endpoint, "--wire", "chat-completions")
+        run("--cwd", workspace, "--session", restricted, "--read-only",
+            "run", "Start with restricted tools")
+        allowed = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+        assert "read" in allowed and "exec" not in allowed, allowed
+        run("--session", restricted, "run", "Resume without tool flags")
+        reopened_tools = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+        assert reopened_tools == allowed, reopened_tools
     finally:
         batch_release.set()
         server.shutdown()

@@ -203,7 +203,7 @@ impl PreparedRequest {
             .as_ref()
             .map_or(&[], |context| context.tools.as_slice());
         let catalog = catalog.map_or_else(
-            || tools.request_catalog(previous),
+            || tools.session_catalog(previous, session.tool_selection(), true),
             |catalog| catalog.with_previous(previous),
         );
         let context = ModelContextSnapshot {
@@ -264,7 +264,7 @@ impl PreparedRequest {
             .previous
             .as_ref()
             .map_or(&[], |context| context.tools.as_slice());
-        let catalog = tools.request_catalog(previous);
+        let catalog = tools.session_catalog(previous, session.tool_selection(), true);
         let context = ModelContextSnapshot {
             instructions: instructions.into(),
             tools: catalog.declared_specs(),

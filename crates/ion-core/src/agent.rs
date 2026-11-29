@@ -271,6 +271,15 @@ impl Agent {
         self.tools.snapshot()
     }
 
+    pub fn session_tool_catalog(&self, session: &Session) -> crate::tool_set::ToolCatalog {
+        self.tools
+            .session_catalog(&[], session.tool_selection(), false)
+    }
+
+    pub fn tool_selection(&self) -> &crate::ToolSelection {
+        self.tools.selection()
+    }
+
     pub fn submit<F>(
         &self,
         session: Arc<Session>,

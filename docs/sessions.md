@@ -4,7 +4,7 @@ Ion saves conversations in SQLite. Reopening a Session restores history; it does
 
 ## Find and reopen
 
-When you leave a nonempty chat normally, Ion prints a resume command. Run it with the same `ION_HOME`. The command keeps launch options such as `--read-only`, tool filters, and explicit resource paths, but does not resubmit launch prompts or attachments.
+When you leave a nonempty chat normally, Ion prints a short resume command. Run it with the same `ION_HOME`. A Session created with `--read-only`, `--tools`, or `--exclude-tools` remembers that restriction; you do not need to repeat those flags. Reopening does not resubmit launch prompts or attachments, or re-enable invocation-only opt-ins.
 
 A full UUID works from any directory and reuses the saved working directory. Short IDs only match the current workspace. Sessions saved outside Ion’s catalog use their database path instead.
 

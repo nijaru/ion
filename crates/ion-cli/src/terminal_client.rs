@@ -135,7 +135,7 @@ pub enum TuiMode {
 }
 
 impl TuiMode {
-    pub(crate) const fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Inline => "inline",
             Self::Fullscreen => "fullscreen",
@@ -194,7 +194,6 @@ pub struct ChatInit {
     pub startup_diagnostics: Vec<String>,
     pub initial_prompts: Vec<String>,
     pub passive_reopen: bool,
-    pub(crate) resume: crate::cli::resume::Options,
     pub tui_mode: TuiMode,
     pub dedicated_pane: bool,
     pub(crate) keys: KeyBindings,
@@ -613,11 +612,31 @@ pub async fn chat(init: ChatInit) -> Result<()> {
     if outcome.is_ok()
         && std::io::stdout().is_terminal()
         && ui.conversation.items().next().is_some()
-        && let Some(command) = init.resume.command(runtime.catalog(), runtime.session())
+        && let Some(command) = resume_command(runtime.catalog(), runtime.session())
     {
         crate::print_stdout(format_args!("To resume: {command}"))?;
     }
     outcome
+}
+
+fn resume_command(
+    catalog: &ion_app::SessionCatalog,
+    session: &ion_core::Session,
+) -> Option<String> {
+    let path = session.file_path().ok()?;
+    if catalog.is_managed_path(path) {
+        return Some(format!("ion --session {} chat", session.id()));
+    }
+    // An external Session needs its absolute database path even from another cwd.
+    let path = std::path::absolute(path).ok()?;
+    let path = path.to_str()?;
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!(
+        "ion --session {} chat",
+        shlex::try_quote(path).ok()?
+    ))
 }
 
 // Shorten display labels only; selectors and current-Session matching use full IDs.

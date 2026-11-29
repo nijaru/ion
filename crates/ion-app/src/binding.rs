@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use ion_ai::{ModelRef, Reasoning};
-use ion_core::{Agent, ContextPosition, ForkPoint, Session};
+use ion_core::{Agent, ContextPosition, ForkPoint, Session, ToolSelection};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -52,8 +52,19 @@ impl SessionTarget {
     }
 
     pub(crate) fn acquire(self, cwd: Option<&Path>) -> Result<Arc<Session>> {
+        self.acquire_with_tool_selection(cwd, ToolSelection::all())
+    }
+
+    pub(crate) fn acquire_with_tool_selection(
+        self,
+        cwd: Option<&Path>,
+        selection: ToolSelection,
+    ) -> Result<Arc<Session>> {
         let (session, expected_id) = match self {
-            Self::Create(path) => (Arc::new(Session::create(path, cwd)?), None),
+            Self::Create(path) => (
+                Arc::new(Session::create_with_tool_selection(path, cwd, selection)?),
+                None,
+            ),
             Self::Open { path, expected_id } => (Arc::new(Session::open(path)?), expected_id),
             Self::OpenAtModel {
                 path,
@@ -74,7 +85,10 @@ impl SessionTarget {
             Self::OpenOrCreate(path) if path.try_exists()? => {
                 (Arc::new(Session::open(path)?), None)
             }
-            Self::OpenOrCreate(path) => (Arc::new(Session::create(path, cwd)?), None),
+            Self::OpenOrCreate(path) => (
+                Arc::new(Session::create_with_tool_selection(path, cwd, selection)?),
+                None,
+            ),
             Self::Acquired(session) => (session, None),
         };
         ensure!(
@@ -540,7 +554,15 @@ impl BindingSource {
                     self.prepare(self.session.cwd(), None, Reasoning::ProviderDefault)?;
                 check_stop(&stop)?;
                 let path = self.catalog.new_path()?;
-                let session = Arc::new(Session::create(path, self.session.cwd())?);
+                let mut selection = prepared.runtime.agent.tool_selection().clone();
+                if let Some(saved) = self.session.tool_selection() {
+                    selection = selection.narrowed_by(saved);
+                }
+                let session = Arc::new(Session::create_with_tool_selection(
+                    path,
+                    self.session.cwd(),
+                    selection,
+                )?);
                 prepared.runtime.agent.select_model(&session)?;
                 Ok(BindingDelta {
                     prepared: PreparedChange::Replacement(session, prepared),

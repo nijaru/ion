@@ -3,9 +3,11 @@
 /// Application-selected model-visible tool loadout. Patterns use `*` as a
 /// wildcard; exclusions win over inclusions. Selection narrows what the model can
 /// call for this application; it is not an OS sandbox or authority grant.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolSelection {
-    include: Option<Vec<String>>,
+    // Match at least one pattern in every group, and none of the exclusions.
+    include: Vec<Vec<String>>,
     exclude: Vec<String>,
 }
 
@@ -18,7 +20,7 @@ impl ToolSelection {
     /// `all()` to leave inclusion unrestricted.
     pub fn include(patterns: impl IntoIterator<Item = String>) -> Self {
         Self {
-            include: Some(patterns.into_iter().collect()),
+            include: vec![patterns.into_iter().collect()],
             exclude: Vec::new(),
         }
     }
@@ -28,21 +30,27 @@ impl ToolSelection {
         self
     }
 
-    /// The explicit inclusion patterns, or no inclusion filter.
-    pub fn included_patterns(&self) -> Option<&[String]> {
-        self.include.as_deref()
-    }
-
-    pub fn excluded_patterns(&self) -> &[String] {
-        &self.exclude
+    /// Apply an independent restriction; neither selection can enlarge the other.
+    pub fn narrowed_by(mut self, restriction: &Self) -> Self {
+        for group in &restriction.include {
+            if !self.include.contains(group) {
+                self.include.push(group.clone());
+            }
+        }
+        for pattern in &restriction.exclude {
+            if !self.exclude.contains(pattern) {
+                self.exclude.push(pattern.clone());
+            }
+        }
+        self
     }
 
     pub fn is_filtered(&self) -> bool {
-        self.include.is_some() || !self.exclude.is_empty()
+        !self.include.is_empty() || !self.exclude.is_empty()
     }
 
     pub fn allows(&self, name: &str) -> bool {
-        let included = self.include.as_ref().is_none_or(|patterns| {
+        let included = self.include.iter().all(|patterns| {
             patterns
                 .iter()
                 .any(|pattern| tool_name_matches(pattern, name))

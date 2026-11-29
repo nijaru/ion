@@ -38,14 +38,6 @@ impl ResourcePaths {
         })
     }
 
-    pub fn includes_defaults(&self) -> bool {
-        self.include_defaults
-    }
-
-    pub fn explicit_paths(&self) -> &[PathBuf] {
-        &self.paths
-    }
-
     pub(super) fn append_configured(
         &mut self,
         config_root: &Path,

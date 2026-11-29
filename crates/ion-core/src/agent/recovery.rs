@@ -59,10 +59,12 @@ impl Agent {
             return Ok((None, None));
         };
         let previous = session.model_context()?;
-        let catalog = self.tools.snapshot_with_previous(
+        let catalog = self.tools.session_catalog(
             previous
                 .as_ref()
                 .map_or(&[], |context| context.tools.as_slice()),
+            session.tool_selection(),
+            false,
         );
         let binding = self
             .request_settings(instructions)

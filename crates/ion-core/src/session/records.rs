@@ -5,6 +5,11 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum SessionEntry {
+    /// Optional first entry: the Session's immutable model-tool restriction.
+    /// It only narrows the current host's loadout, including on future opens.
+    ToolSelection {
+        selection: crate::ToolSelection,
+    },
     /// Select a validated historical context without rewriting execution facts.
     ContextSelected {
         head_entry: u64,

@@ -269,7 +269,8 @@ impl CodingApplication {
         let application = self.clone();
         let selected = selected.into();
         crate::binding::SetupPreparation::start(stop, move |stop| {
-            let session = target.acquire(Some(&cwd))?;
+            let selection = application.tool_selection(options.questions.is_some());
+            let session = target.acquire_with_tool_selection(Some(&cwd), selection)?;
             anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
             application.setup(
                 session,
@@ -315,6 +316,22 @@ impl CodingApplication {
             reasoning,
             questions,
         )
+    }
+
+    fn tool_selection(&self, ask_available: bool) -> ToolSelection {
+        match &self.selection {
+            SelectionPolicy::Explicit(selection) => selection.clone(),
+            SelectionPolicy::ReadOnly => {
+                let mut names = READ_ONLY_TOOLS
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>();
+                if ask_available {
+                    names.push("ask_user_question".into());
+                }
+                ToolSelection::include(names)
+            }
+        }
     }
 
     fn runtime_with_selection(
@@ -386,21 +403,8 @@ impl CodingApplication {
                 .map(|tools| tools.clone() as Arc<dyn ToolSource>),
         );
         sources.extend(self.external_tools.iter().cloned());
-        let selection = match &self.selection {
-            SelectionPolicy::Explicit(selection) => selection.clone(),
-            SelectionPolicy::ReadOnly => {
-                let mut names = READ_ONLY_TOOLS
-                    .iter()
-                    .map(|name| (*name).to_owned())
-                    .collect::<Vec<_>>();
-                if ask_available {
-                    names.push("ask_user_question".into());
-                }
-                ToolSelection::include(names)
-            }
-        };
         let tools = ion_core::ToolSet::new(sources)
-            .with_selection(selection)
+            .with_selection(self.tool_selection(ask_available))
             .with_history();
         let tools = if self.code_mode {
             tools.with_code_mode(

@@ -330,15 +330,23 @@ impl ToolSet {
     /// Freeze one coherent executable catalog and restore previously declared
     /// deferred tools only when their provider-neutral definition is unchanged.
     pub fn snapshot_with_previous(&self, previous: &[ToolSpec]) -> ToolCatalog {
-        self.build_catalog(previous, false)
+        self.session_catalog(previous, None, false)
     }
 
-    pub(crate) fn request_catalog(&self, previous: &[ToolSpec]) -> ToolCatalog {
-        self.build_catalog(previous, true)
+    pub(crate) fn selection(&self) -> &ToolSelection {
+        &self.selection
     }
 
-    fn build_catalog(&self, previous: &[ToolSpec], allow_wait: bool) -> ToolCatalog {
-        let discovery = (allow_wait && self.selection.allows(TOOL_SEARCH_NAME))
+    pub(crate) fn session_catalog(
+        &self,
+        previous: &[ToolSpec],
+        restriction: Option<&ToolSelection>,
+        allow_wait: bool,
+    ) -> ToolCatalog {
+        let constrained =
+            restriction.map(|restriction| self.selection.clone().narrowed_by(restriction));
+        let selection = constrained.as_ref().unwrap_or(&self.selection);
+        let discovery = (allow_wait && selection.allows(TOOL_SEARCH_NAME))
             .then(|| {
                 self.sources
                     .iter()
@@ -352,8 +360,7 @@ impl ToolSet {
                 sources: self.sources.clone(),
                 schemas: Arc::clone(&self.schemas),
             });
-        let (registrations, mut positions) =
-            Self::source_registrations(&self.sources, &self.selection);
+        let (registrations, mut positions) = Self::source_registrations(&self.sources, selection);
         let mut any_miss = false;
         let mut entries = registrations
             .into_iter()
@@ -373,7 +380,7 @@ impl ToolSet {
         if let Some((runtime, limits)) = &self.composition {
             let definition = crate::composition::definition(*limits);
             let name = definition.spec.name.clone();
-            if self.selection.allows(&name) {
+            if selection.allows(&name) {
                 let (compiled, hit) = self.schemas.compile(&name, &definition.spec.input_schema);
                 any_miss |= !hit;
                 let routed = RoutedTool::with_schema(
@@ -393,7 +400,7 @@ impl ToolSet {
         if self.history {
             let definition = crate::session::history::definition();
             let name = definition.spec.name.clone();
-            if self.selection.allows(&name) {
+            if selection.allows(&name) {
                 let (compiled, hit) = self.schemas.compile(&name, &definition.spec.input_schema);
                 any_miss |= !hit;
                 let routed = RoutedTool::with_schema(definition, ToolRoute::History, compiled);
@@ -410,7 +417,7 @@ impl ToolSet {
         ToolCatalog::from_entries(
             entries,
             previous,
-            self.selection.clone(),
+            selection.clone(),
             self.policy.clone(),
             discovery,
         )
@@ -1261,7 +1268,7 @@ mod tests {
         let (inventory, receive) = tokio::sync::watch::channel(None);
         let tools = ToolSet::new([Arc::new(PendingSource(receive)) as Arc<dyn ToolSource>]);
         let fixed = tools.snapshot();
-        let issued = tools.request_catalog(&[]);
+        let issued = tools.session_catalog(&[], None, true);
         assert!(!fixed.is_declared(TOOL_SEARCH_NAME));
         assert!(issued.is_declared(TOOL_SEARCH_NAME));
         let call = ToolCall {
@@ -1307,12 +1314,20 @@ mod tests {
                 .is_none()
         );
         let saved = issued.context_after_discovery(&activate);
-        assert!(tools.request_catalog(&saved).is_declared("lookup"));
+        assert!(
+            tools
+                .session_catalog(&saved, None, true)
+                .is_declared("lookup")
+        );
 
         let mut changed = Stub::new("lookup", "replacement");
         changed.definition.exposure = ToolExposure::Deferred;
         inventory.send_replace(Some(Arc::new(changed)));
-        assert!(!tools.request_catalog(&saved).is_declared("lookup"));
+        assert!(
+            !tools
+                .session_catalog(&saved, None, true)
+                .is_declared("lookup")
+        );
     }
 
     #[test]

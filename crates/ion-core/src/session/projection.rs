@@ -139,6 +139,7 @@ pub(super) fn message_from_entry(coordinate: u64, entry: &SessionEntry) -> Optio
         | SessionEntry::UserShellSettled { .. }
         | SessionEntry::ModelSelected { .. }
         | SessionEntry::ReasoningSelected { .. }
+        | SessionEntry::ToolSelection { .. }
         | SessionEntry::EffectiveModelChanged { .. }
         | SessionEntry::ProviderReplayRebased { .. }
         | SessionEntry::ModelContextChanged { .. }

@@ -197,6 +197,7 @@ fn document(view: &SessionView, mut doc: impl Document) -> String {
             | SessionEntry::TurnResumed { .. }
             | SessionEntry::ModelSelected { .. }
             | SessionEntry::ReasoningSelected { .. }
+            | SessionEntry::ToolSelection { .. }
             | SessionEntry::EffectiveModelChanged { .. }
             | SessionEntry::UserShellSettled { .. }
             | SessionEntry::DelegationAdmitted { .. }

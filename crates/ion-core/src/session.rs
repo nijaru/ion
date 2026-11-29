@@ -12,7 +12,7 @@ use std::{fs, time::Duration};
 #[cfg(any(unix, test))]
 use crate::operation::Executor;
 use crate::operation::{IdleSession, Operation, OperationError, OperationFailure, OperationOwner};
-use crate::tool_set::ToolActivity;
+use crate::tool_set::{ToolActivity, ToolSelection};
 #[cfg(test)]
 use ion_ai::ToolResult;
 use ion_ai::{
@@ -352,6 +352,7 @@ struct State {
     last_id: u64,
     last_end: Option<(u64, TurnEndReason)>,
     last_model: Option<ModelRef>,
+    tool_selection: Option<Arc<ToolSelection>>,
     reasoning: Reasoning,
     last_effective_model: Option<ModelRef>,
     last_context: Option<ModelContextSnapshot>,
@@ -394,6 +395,12 @@ impl State {
     ) -> Result<EntryTransition, SessionError> {
         let mut transition = EntryTransition::default();
         match entry {
+            SessionEntry::ToolSelection { selection } => {
+                if self.sequence != 0 || !selection.is_filtered() {
+                    return Err(SessionError::InvalidHistory);
+                }
+                self.tool_selection = Some(Arc::new(selection.clone()));
+            }
             SessionEntry::ContextSelected { .. } => {
                 if self.active.is_some() || self.pending_shell.is_some() || !self.pending.is_empty()
                 {
@@ -749,6 +756,8 @@ struct HistoryProjection {
 pub struct Session {
     journal: Option<OwnedJournal>,
     header: Header,
+    // Immutable after the initial entry, so catalog reads never take the store lock.
+    tool_selection: Option<Arc<ToolSelection>>,
     pub(crate) operations: Arc<OperationOwner>,
     storage: Arc<storage::StorageWork>,
 }
@@ -797,14 +806,41 @@ impl Session {
         Ok(store)
     }
 
-    #[cfg(unix)]
     pub fn create(path: impl AsRef<Path>, cwd: Option<&Path>) -> Result<Self, SessionError> {
-        Self::create_initial(path.as_ref(), cwd, uuid::Uuid::new_v4(), &[], None)
+        Self::create_with_tool_selection(path, cwd, ToolSelection::all())
+    }
+
+    /// Set a model-tool restriction for this Session without granting tools.
+    /// Unrestricted creation needs no metadata entry.
+    #[cfg(unix)]
+    pub fn create_with_tool_selection(
+        path: impl AsRef<Path>,
+        cwd: Option<&Path>,
+        selection: ToolSelection,
+    ) -> Result<Self, SessionError> {
+        let selection = selection
+            .is_filtered()
+            .then_some(SessionEntry::ToolSelection { selection });
+        Self::create_initial(
+            path.as_ref(),
+            cwd,
+            uuid::Uuid::new_v4(),
+            selection.as_slice(),
+            None,
+        )
     }
 
     #[cfg(not(unix))]
-    pub fn create(_: impl AsRef<Path>, _: Option<&Path>) -> Result<Self, SessionError> {
+    pub fn create_with_tool_selection(
+        _: impl AsRef<Path>,
+        _: Option<&Path>,
+        _: ToolSelection,
+    ) -> Result<Self, SessionError> {
         Err(SessionError::FilePlatformUnsupported)
+    }
+
+    pub fn tool_selection(&self) -> Option<&ToolSelection> {
+        self.tool_selection.as_deref()
     }
 
     #[cfg(unix)]
@@ -856,6 +892,7 @@ impl Session {
         executor: Executor,
     ) -> Self {
         Self {
+            tool_selection: store.working.state.tool_selection.clone(),
             journal: Some(OwnedJournal {
                 store: Mutex::new(store),
                 file,

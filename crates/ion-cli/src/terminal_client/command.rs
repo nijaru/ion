@@ -642,7 +642,7 @@ pub(super) fn handle_builtin(
                 args == "unavailable",
                 "use /tools [output TEXT|unavailable]"
             );
-            let catalog = runtime.agent().tool_catalog();
+            let catalog = runtime.agent().session_tool_catalog(runtime.session());
             let mut notices = catalog.unavailable().peekable();
             if notices.peek().is_none() {
                 ui.status = "No unavailable tool registrations".into();

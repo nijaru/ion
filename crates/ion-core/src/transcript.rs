@@ -345,6 +345,7 @@ impl TranscriptProjection {
                 SessionEntry::ContextSelected { .. }
                 | SessionEntry::ModelSelected { .. }
                 | SessionEntry::ReasoningSelected { .. }
+                | SessionEntry::ToolSelection { .. }
                 | SessionEntry::EffectiveModelChanged { .. }
                 | SessionEntry::ProviderReplayRebased { .. }
                 | SessionEntry::ModelContextChanged { .. }

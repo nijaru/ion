@@ -48,6 +48,9 @@ struct Inspection {
     rename_all = "snake_case"
 )]
 enum EntryInspection {
+    ToolSelection {
+        selection: ion_core::ToolSelection,
+    },
     ContextSelected {
         head_entry: u64,
     },
