@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crossterm::terminal;
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::PollFlags;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use termwiz::input::{self as term_input, InputParser};
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -18,9 +18,11 @@ use tokio::sync::mpsc;
 mod error;
 mod paste;
 mod query;
+mod wait;
 pub use error::InputError;
 use paste::{Frame as InputFrame, PasteFramer};
 use query::TerminalReplyFilter;
+use wait::InputWait;
 
 /// Terminal dimensions in columns and rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +221,7 @@ impl Reader {
 
     fn join(self) -> io::Result<ReaderReturn> {
         self.stop.store(true, Ordering::Release);
-        // Closing the peer wakes poll even if the reader has not entered it yet.
+        // Closing the peer wakes the readiness wait even if it hasn't started yet.
         // The flag also stops a reader waiting on the bounded channel instead.
         drop(self.wake);
         self.thread
@@ -809,19 +811,17 @@ fn read_chunks(
     stop: &AtomicBool,
 ) -> Option<io::Result<Vec<u8>>> {
     let mut buffer = [0u8; 8192];
-    let mut fds = [
-        PollFd::new(file, PollFlags::IN),
-        PollFd::new(wake, PollFlags::IN),
-    ];
+    let mut wait = match InputWait::new(file.as_fd(), wake.as_fd()) {
+        Ok(wait) => wait,
+        Err(error) => return send_chunk(&sender, Err(error.into()), stop).err(),
+    };
     while !stop.load(Ordering::Acquire) {
-        match poll(&mut fds, None) {
-            Ok(_) => {}
+        let readiness = match wait.ready() {
+            Ok(Some(flags)) if !stop.load(Ordering::Acquire) => flags,
+            Ok(_) => break,
             Err(rustix::io::Errno::INTR) => continue,
             Err(error) => return send_chunk(&sender, Err(error.into()), stop).err(),
-        }
-        if !fds[1].revents().is_empty() || stop.load(Ordering::Acquire) {
-            break;
-        }
+        };
         match rustix::io::read(file, &mut buffer) {
             Ok(0) => break,
             Ok(size) => {
@@ -832,8 +832,8 @@ fn read_chunks(
             // Job-control signals can interrupt a background read before `fg`
             // restores the foreground group. No bytes were consumed on EINTR.
             Err(rustix::io::Errno::INTR) => continue,
-            Err(rustix::io::Errno::AGAIN) if fds[0].revents().contains(PollFlags::HUP) => break,
-            Err(rustix::io::Errno::AGAIN) if !fds[0].revents().contains(PollFlags::ERR) => continue,
+            Err(rustix::io::Errno::AGAIN) if readiness.contains(PollFlags::HUP) => break,
+            Err(rustix::io::Errno::AGAIN) if !readiness.contains(PollFlags::ERR) => continue,
             Err(rustix::io::Errno::AGAIN) => {
                 return send_chunk(&sender, Err(rustix::io::Errno::IO.into()), stop).err();
             }
