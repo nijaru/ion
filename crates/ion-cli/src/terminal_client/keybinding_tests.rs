@@ -302,6 +302,31 @@ fn completion_navigation_precedes_a_repeated_composer_activation() {
 }
 
 #[test]
+fn follow_up_command_completion_keeps_the_submission_intent() {
+    let mut ui = Frontend::default();
+    ui.replace_draft_atomic("/hel".into());
+    let key = KeyEvent::new(KeyCode::Enter, Modifiers::ALT);
+    ui.refresh_completion(None, None, false);
+    ui.editor.completion.painted_rows(80, 6, &ui.keys);
+    assert!(matches!(
+        ui.key(
+            KeyEvent {
+                repeat: true,
+                ..key
+            },
+            None,
+            None
+        ),
+        Action::None
+    ));
+    assert_eq!(ui.editor.draft, "/hel");
+    assert!(matches!(
+        ui.key(key, None, None),
+        Action::Queue(source) if source.literal == "/help " && source.cursor == 6
+    ));
+}
+
+#[test]
 fn completion_navigation_interrupts_composer_yank_affinity() {
     let mut ui = Frontend {
         keys: KeyBindings::parse(br#"{"tui.select.down":"alt+y"}"#).unwrap(),

@@ -1101,7 +1101,10 @@ impl Frontend {
                 .map_or(Action::None, Action::Pick);
         }
         let mut input = self.keys.action(COMPOSER, key);
-        let completion_key = self.keys.action(COMPLETION, key);
+        let completion_key = self
+            .keys
+            .action(COMPLETION, key)
+            .or(input.filter(|action| *action == KeyAction::FollowUp));
         self.refresh_completion(resources, commands, input == Some(KeyAction::Tab));
         if (self.editor.completion.active() || self.editor.completion.wants_files())
             && completion_key == Some(KeyAction::Cancel)
@@ -1122,7 +1125,7 @@ impl Frontend {
                         .move_selection(completion_key == Some(KeyAction::SelectDown));
                     return Action::None;
                 }
-                Some(KeyAction::Tab | KeyAction::Confirm) => {
+                Some(confirm @ (KeyAction::Tab | KeyAction::Confirm | KeyAction::FollowUp)) => {
                     if key.repeat {
                         return Action::None;
                     }
@@ -1135,15 +1138,16 @@ impl Frontend {
                     else {
                         return Action::None;
                     };
-                    let run = completion_key == Some(KeyAction::Confirm)
-                        && self.editor.completion.completes_command();
+                    let command = self.editor.completion.completes_command();
                     self.editor.replace_text(range, &text, cursor);
                     self.editor.completion.clear();
-                    if !run {
-                        return Action::None;
-                    }
-                    // Use the same submission path as a fully typed command.
-                    input = Some(KeyAction::Submit);
+                    // For commands, preserve the intent the fully typed text
+                    // would have. File completion only edits the draft.
+                    input = match (command, confirm) {
+                        (true, KeyAction::Confirm) => Some(KeyAction::Submit),
+                        (true, KeyAction::FollowUp) => Some(KeyAction::FollowUp),
+                        _ => return Action::None,
+                    };
                 }
                 _ => {}
             }
