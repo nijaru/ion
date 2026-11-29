@@ -32,7 +32,7 @@ async fn required_credential_is_checked_at_preflight_and_again_after_logout() {
         store.resolver(&provider, None).unwrap(),
     )
     .unwrap()
-    .with_required_credential(true);
+    .require_credential("fixture key required".into());
 
     authentication(service.validate_access().await);
     authentication(service.stream(&request()).await);
@@ -113,8 +113,12 @@ async fn required_and_optional_routes_dispatch_with_the_selected_wire_header() {
         });
         let service =
             HttpModelService::new(&endpoint, wire, Arc::new(move || key.map(str::to_owned)))
-                .unwrap()
-                .with_required_credential(key.is_some());
+                .unwrap();
+        let service = if key.is_some() {
+            service.require_credential("fixture key required".into())
+        } else {
+            service
+        };
         service.validate_access().await.unwrap();
         drop(service.stream(&request()).await.unwrap());
         let headers = server.await.unwrap();
@@ -128,4 +132,41 @@ async fn required_and_optional_routes_dispatch_with_the_selected_wire_header() {
             assert!(!headers.contains("x-api-key:"));
         }
     }
+}
+
+#[tokio::test]
+async fn saved_key_removal_does_not_turn_a_bound_custom_route_anonymous() {
+    let root = std::env::temp_dir().join(format!("ion-bound-key-{}", uuid::Uuid::now_v7()));
+    let host = crate::Host::new(root.clone(), root.join("state"));
+    let provider = "custom";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let selected = host
+        .models()
+        .save_default(&crate::SavedSelection {
+            provider: provider.into(),
+            model: "fixture".into(),
+            endpoint: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+            wire: Some(crate::Wire::ChatCompletions),
+            api_key_env: None,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            image_input: false,
+        })
+        .unwrap();
+    let tools = Arc::new(ion_core::ToolSet::new(Vec::new()));
+    let (_, billing) = host.agent_with_billing(&selected, tools.clone()).unwrap();
+    assert_eq!(billing, crate::ModelBilling::CustomEndpoint);
+    host.credentials()
+        .save_api_key(provider, "fixture-key")
+        .unwrap();
+    let (agent, billing) = host.agent_with_billing(&selected, tools).unwrap();
+    assert_eq!(billing, crate::ModelBilling::CustomApiKey);
+    let stop = CancellationToken::new();
+    agent.preflight_access(&stop).await.unwrap();
+    host.credentials().remove(provider).unwrap();
+    let refusal = agent.preflight_access(&stop).await.unwrap_err().to_string();
+    assert!(refusal.contains("`ion login custom`"), "{refusal}");
+    assert!(!refusal.contains("fixture-key"));
+    no_connection(&listener).await;
+    std::fs::remove_dir_all(root).unwrap();
 }

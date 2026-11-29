@@ -1,5 +1,6 @@
 //! Ephemeral binding identity and cached Core planning chrome; no render-time I/O.
 use ion_ai::ModelRef;
+use ion_app::ModelBilling;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
@@ -140,7 +141,19 @@ pub(super) fn rows(
             .provider_usage
             .current()
             .and_then(|reading| provider_usage_text(field, reading)),
-        Field::Model => Some(format!("{}/{}", model.provider, model.model)),
+        Field::Model => Some(match &ui.model_billing {
+            Some(ModelBilling::ChatGptPlan(profile)) => {
+                format!("ChatGPT plan ({profile}) · {}", model.model)
+            }
+            Some(ModelBilling::ApiKey) => format!("API key · {}/{}", model.provider, model.model),
+            Some(ModelBilling::CustomApiKey) => {
+                format!("custom API key · {}/{}", model.provider, model.model)
+            }
+            Some(ModelBilling::CustomEndpoint) => {
+                format!("custom · {}/{}", model.provider, model.model)
+            }
+            None => format!("{}/{}", model.provider, model.model),
+        }),
         Field::Session => (!ui.session_label.is_empty()).then(|| ui.session_label.clone()),
         Field::Workspace => (!ui.cwd.as_os_str().is_empty()).then(|| ui.cwd.display().to_string()),
         Field::Reasoning => ui
@@ -208,6 +221,31 @@ pub(super) fn rows(
 mod tests {
     use super::*;
     use crate::terminal_client::Editor;
+
+    #[test]
+    fn billing_route_stays_visible_before_long_identifiers() {
+        let model = ModelRef {
+            provider: "chatgpt-plan-opaque-installation-binding".into(),
+            model: "long-provider-model-identifier".into(),
+        };
+        for (billing, prefix) in [
+            (ModelBilling::ApiKey, "API key · "),
+            (ModelBilling::CustomApiKey, "custom API key · "),
+            (ModelBilling::CustomEndpoint, "custom · "),
+            (
+                ModelBilling::ChatGptPlan("oaiapp_example".parse().unwrap()),
+                "ChatGPT plan (oaiapp_example)",
+            ),
+        ] {
+            let ui = Frontend {
+                model_billing: Some(billing),
+                ..Frontend::default()
+            };
+            let text = rows(&ui, Some(&model), 34, 1)[0].to_string();
+            assert!(text.starts_with(prefix), "{text}");
+            assert!(text.width() <= 34);
+        }
+    }
 
     #[test]
     fn provider_key_usage_is_distinct_from_account_balance() {

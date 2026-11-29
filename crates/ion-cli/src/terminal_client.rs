@@ -28,6 +28,7 @@ use ion_terminal::{
 use ratatui::text::Line;
 use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
+use unicode_width::UnicodeWidthStr;
 mod activity;
 mod attach;
 mod block_presenter;
@@ -180,6 +181,7 @@ struct Frontend {
     context_estimate: Option<Result<ion_core::ContextReport, ion_core::AgentError>>,
     usage_totals: ion_core::UsageTotals,
     provider_usage: provider_usage::UsageStatus,
+    model_billing: Option<ion_app::ModelBilling>,
 }
 
 pub struct ChatInit {
@@ -215,6 +217,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         dedicated_pane: init.dedicated_pane,
         keys: init.keys,
         themes: init.themes,
+        model_billing: runtime.model_billing().cloned(),
         ..Frontend::default()
     };
     let mut interrupt = init.interrupt;
@@ -1569,7 +1572,7 @@ fn settlement_program_status(outcome: &ion_app::OperationOutcome) -> ProgramStat
     }
 }
 
-fn status_feedback(ui: &Frontend) -> Option<String> {
+fn status_feedback(ui: &Frontend, width: usize) -> Option<String> {
     if let Some(prompt) = ui.gestures.prompt() {
         return Some(prompt.to_owned());
     }
@@ -1577,7 +1580,6 @@ fn status_feedback(ui: &Frontend) -> Option<String> {
         .then(|| ui.editor.error.map(|error| error.to_string()))
         .flatten();
     let notice = editor_error.as_deref().unwrap_or(&ui.status);
-    let idle = notice.is_empty();
     let attachment = if ui.editor.attachments.is_empty() {
         String::new()
     } else {
@@ -1597,13 +1599,7 @@ fn status_feedback(ui: &Frontend) -> Option<String> {
             ui.keys.hint(KeyAction::Dequeue)
         )
     };
-    let mut status = if idle {
-        format!("{attachment}{recovery}")
-            .trim_start_matches(" · ")
-            .to_owned()
-    } else {
-        format!("{notice}{attachment}{recovery}")
-    };
+    let mut status = notice.to_owned();
     if ui.session_io.has_command_read() && !ui.session_io.blocked {
         let pending = if ui.session_io.blocks_input() {
             "Preparing local command · prompts wait"
@@ -1636,6 +1632,19 @@ fn status_feedback(ui: &Frontend) -> Option<String> {
             status.push_str(&hint);
         }
     }
+    let detail = format!("{attachment}{recovery}");
+    if !detail.is_empty() {
+        let detail_width = detail.width();
+        let last_row = status.rsplit('\n').next().unwrap_or_default();
+        if status.is_empty() {
+            status.push_str(detail.trim_start_matches(" · "));
+        } else if last_row.width() + detail_width > width {
+            status.push('\n');
+            status.push_str(detail.trim_start_matches(" · "));
+        } else {
+            status.push_str(&detail);
+        }
+    }
     if ui.clipboard_cancel_target().is_some() {
         let controls = format!("{} cancels paste", ui.keys.hint(KeyAction::Interrupt));
         return Some(if status.is_empty() {
@@ -1647,8 +1656,12 @@ fn status_feedback(ui: &Frontend) -> Option<String> {
     (!status.is_empty()).then_some(status)
 }
 
-fn visible_status(ui: &Frontend, operation: Option<ActiveOperation>) -> Option<String> {
-    let feedback = status_feedback(ui);
+fn visible_status(
+    ui: &Frontend,
+    operation: Option<ActiveOperation>,
+    width: usize,
+) -> Option<String> {
+    let feedback = status_feedback(ui, width);
     if ui.gestures.prompt().is_some() || ui.clipboard_cancel_target().is_some() {
         return feedback;
     }
@@ -1887,7 +1900,7 @@ fn modal_rows(
         .as_ref()
         .is_some_and(|inspection| inspection.capture.is_some())
     {
-        let status = visible_status(ui, operation);
+        let status = visible_status(ui, operation, width);
         let inspector = ui.details.as_mut().expect("capture owns viewport");
         return (
             inspector.capture_rows(
@@ -1934,7 +1947,7 @@ fn modal_rows(
         .and_then(HistoryViewport::inspection_status);
     let status = inspection_status
         .map(str::to_owned)
-        .or_else(|| visible_status(ui, operation));
+        .or_else(|| visible_status(ui, operation, width));
     let status = if ui.question.is_some() {
         Some(status.map_or_else(
             || "Question waiting · close this view to answer".into(),

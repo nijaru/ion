@@ -8,9 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use ion_ai::{Content, Message};
-use ion_app::{
-    Application, ChatGptPlan, CodingModel, CredentialStatus, Host, Resources, SavedSelection,
-};
+use ion_app::{Application, ChatGptPlan, CodingModel, Host, Resources, SavedSelection};
 use ion_core::{ForkPoint, Session};
 
 mod agent_events;
@@ -27,6 +25,7 @@ mod inspection;
 mod keybindings;
 mod markdown;
 mod mcp_cli;
+mod model_auth;
 mod presentation_style;
 mod publication;
 mod rpc;
@@ -117,7 +116,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         Action::Models { query } => {
             let query = query.unwrap_or_default().to_ascii_lowercase();
             for choice in models.choices(credentials)? {
-                let model = choice.selected;
+                let model = &choice.selected;
                 if !model.provider.contains(&query)
                     && !model.model.to_ascii_lowercase().contains(&query)
                     && !choice.label.to_ascii_lowercase().contains(&query)
@@ -129,7 +128,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     metadata_field(&model.provider),
                     metadata_field(&model.model),
                     metadata_field(choice.label),
-                    status_label(choice.credential)
+                    metadata_field(&model_auth::choice_label(&choice))
                 ))?;
             }
             Ok(())
@@ -222,12 +221,12 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         Action::Auth => {
             let mut seen = BTreeSet::new();
             for choice in models.choices(credentials)? {
-                let model = choice.selected;
+                let model = &choice.selected;
                 if seen.insert(model.provider.clone()) {
                     print_stdout(format_args!(
                         "{}: {}",
                         metadata_field(&model.provider),
-                        status_label(choice.credential)
+                        metadata_field(&model_auth::source(&choice.credential))
                     ))?;
                 }
             }
@@ -984,12 +983,4 @@ fn metadata_field(text: &str) -> String {
 
 fn metadata_character(ch: char) -> char {
     if ch.is_control() { ' ' } else { ch }
-}
-
-fn status_label(status: CredentialStatus) -> &'static str {
-    match status {
-        CredentialStatus::Environment => "environment key",
-        CredentialStatus::Saved => "saved login",
-        CredentialStatus::Missing => "no credential",
-    }
 }

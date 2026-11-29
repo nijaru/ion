@@ -49,7 +49,7 @@ mod tests {
             .zip([
                 CredentialStatus::Missing,
                 CredentialStatus::Saved,
-                CredentialStatus::Environment,
+                CredentialStatus::Environment("OPENAI_API_KEY".into()),
             ])
             .map(|(entry, credential)| ModelChoice {
                 selected: store

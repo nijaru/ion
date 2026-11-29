@@ -4,7 +4,7 @@ use std::process::Stdio;
 use anyhow::{Context, Result, ensure};
 use ion_app::{
     ChatGptModel, ChatGptPlan, Host,
-    auth::chatgpt::{ConnectionStatus, Disconnect, Profile, ProfileStore, SignIn},
+    auth::chatgpt::{ConnectionStatus, Disconnect, Profile, ProfileStore, SignIn, StoreError},
 };
 use tokio::{
     process::Command,
@@ -27,21 +27,37 @@ pub(crate) async fn resolve(
     saved: Option<&ion_ai::ModelRef>,
     stop: &CancellationToken,
 ) -> Result<ChatGptModel> {
-    ensure!(
-        host.config_root().join("chatgpt").try_exists()?,
-        "no ChatGPT account is saved; use `ion chatgpt login`"
-    );
-    let store = store(host, stop).await?;
     if let Some(selected) = explicit {
-        Ok(ChatGptPlan::new(store, selected.profile)?
-            .models(stop)
-            .await?
-            .bind(&selected.slug)?)
+        ensure!(
+            host.config_root().join("chatgpt").try_exists()?,
+            "no ChatGPT account is saved for {}/{}. Run `ion chatgpt login` and `ion chatgpt accounts`. `ion inspect` works offline.",
+            selected.profile,
+            selected.slug
+        );
+        let resolved: Result<_> = async {
+            Ok(
+                ChatGptPlan::new(store(host, stop).await?, selected.profile.clone())?
+                    .models(stop)
+                    .await?
+                    .bind(&selected.slug)?,
+            )
+        }
+        .await;
+        resolved.with_context(|| format!(
+            "ChatGPT plan binding {}/{}. Check `ion chatgpt accounts` or use `ion inspect` offline",
+            selected.profile, selected.slug
+        ))
     } else {
         let model = saved.context("a saved ChatGPT plan model is required")?;
-        ChatGptPlan::restore(store, model, stop).await.context(
-            "cannot restore the saved ChatGPT plan model; check `ion chatgpt accounts` or inspect the Session offline",
-        )
+        let profiles = if host.config_root().join("chatgpt").try_exists()? {
+            Some(store(host, stop).await.with_context(|| format!(
+                "cannot open the saved ChatGPT binding {}/{}. Check `ion chatgpt accounts`. `ion inspect` works offline",
+                model.provider, model.model
+            ))?)
+        } else {
+            None
+        };
+        ChatGptPlan::restore(profiles, model, stop).await
     }
 }
 
@@ -80,7 +96,14 @@ async fn manage(host: &Host, action: ChatGptAction, stop: &CancellationToken) ->
             }
         }
         ChatGptAction::Login { profile } => {
-            let attempt = store.begin_sign_in(profile.as_ref(), stop).await?;
+            let attempt = match store.begin_sign_in(profile.as_ref(), stop).await {
+                Err(StoreError::PlanDisabled) if let Some(profile) = &profile => {
+                    anyhow::bail!(
+                        "plan usage is disabled for ChatGPT profile {profile}. Run `ion chatgpt enable-plan {profile}`."
+                    )
+                }
+                result => result?,
+            };
             authenticate(&store, attempt, "login", stop).await?;
         }
         ChatGptAction::EnablePlan { profile } => {
@@ -93,7 +116,7 @@ async fn manage(host: &Host, action: ChatGptAction, stop: &CancellationToken) ->
                 .await?;
             for model in choices.entries() {
                 print_stdout(format_args!(
-                    "{profile}/{}\t{}",
+                    "{profile}/{}\t{}\tChatGPT plan ({profile})",
                     metadata_field(model.slug()),
                     metadata_field(model.display_name())
                 ))?;

@@ -440,7 +440,7 @@ def exercise_saved_model_access(work, base_env, endpoint):
             terminal = Terminal(cwd, env, mode, ["--cwd", cwd, "--tui-mode", mode, *selector])
             try:
                 terminal.wait(lambda: "openai API key:" in terminal.text() or
-                              ("openai/gpt-5.4-mini" in terminal.text() and "›" in terminal.text()))
+                              ("API key · openai/gpt-5.4-mini" in terminal.text() and "›" in terminal.text()))
                 assert "API key:" not in terminal.text(), "passive saved-model reopen solicited a key"
                 terminal.wait_ready(lambda: "›" in terminal.text())
                 terminal.send("/recovery\r")
@@ -581,7 +581,7 @@ def exercise_slash_input(work, base_env, endpoint):
         literals = ["  /Users/nick/project/src/main.rs\nInspect this file 🦀  ",
                     "/unregistered-command literal prompt", "/skill:missing literal skill input"]
         try:
-            terminal.wait_ready(lambda: "smoke/slash-model · reasoning default · /help" in terminal.text())
+            terminal.wait_ready(lambda: "custom · smoke/slash-model · reasoning default · /help" in terminal.text())
             for index, literal in enumerate(literals, 1):
                 terminal.output.clear()
                 terminal.send("\x1b[200~" + literal + "\x1b[201~\r")
@@ -678,7 +678,7 @@ def exercise_usage(work, base_env, endpoint):
         release.clear()
         try:
             terminal.wait(lambda: len(requests) == before + 1 and b"state=done" in terminal.output)
-            terminal.wait(lambda: "↑1017 · ↓17 · R555 · smoke/model" in terminal.text())
+            terminal.wait(lambda: "↑1017 · ↓17 · R555 · custom · smoke/model" in terminal.text())
             terminal.output.clear()
             terminal.send("/session\r")
             terminal.wait(lambda: "Total tokens: 1034" in terminal.text())
@@ -700,7 +700,7 @@ def exercise_usage(work, base_env, endpoint):
             assert not release.is_set() and len(requests) == before + 2
             release.set()
             terminal.wait(lambda: b"state=done" in terminal.output)
-            terminal.wait(lambda: "↑1017+? · ↓17+? · R555+? · smoke/model" in terminal.text())
+            terminal.wait(lambda: "↑1017+? · ↓17+? · R555+? · custom · smoke/model" in terminal.text())
             terminal.output.clear()
             terminal.send("/session\r")
             terminal.wait(lambda: "Total tokens: 1034 reported (incomplete)" in terminal.text())
@@ -969,8 +969,10 @@ def exercise_keybindings(work, base_env, endpoint):
                     return []
                 return re.findall(r"^(› |  )(\S+/\S+)", text.rsplit("Choose model", 1)[1], re.MULTILINE)
 
-            catalog = [identity for _, identity in model_choices()]
-            assert len(catalog) > 1, catalog
+            # Even the wide picker can start partway through the catalog.
+            inventory = subprocess.check_output([binary, "models"], env=env, text=True)
+            catalog = [line.split("\t", 1)[0] for line in inventory.splitlines()]
+            assert len(model_choices()) > 1, catalog
             primary = "Alt-Enter select · Alt-X closes"
             hint = "Ctrl-B/Ctrl-G page" if mode == "fullscreen" else "PageUp/PageDown page"
             if mode == "fullscreen":
@@ -1269,7 +1271,7 @@ def exercise_orientation(work, env, endpoint):
         terminal = Terminal(cwd, env, mode, ["--cwd", str(cwd), "--tui-mode", mode,
                                             "--model", "other/VENDOR", "chat"])
         try:
-            terminal.wait_ready(lambda: "other/vendor/model · reasoning default · /help" in terminal.text()
+            terminal.wait_ready(lambda: "custom · other/vendor/model · reasoning default · /help" in terminal.text()
                                 and re.search(r"context ~[0-9]+/\?", terminal.text()))
             database, = set((work / "ion").rglob("*.sqlite")) - previous
             with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
@@ -1293,7 +1295,7 @@ def exercise_orientation(work, env, endpoint):
             terminal.send(b"\x15\x0b")
             terminal.output.clear()
             terminal.send("/model smoke-model\r")
-            terminal.wait_ready(lambda: "smoke/smoke-model · reasoning default · /help" in terminal.text())
+            terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning default · /help" in terminal.text())
             previous = set((work / "ion").rglob("*.sqlite"))
             terminal.output.clear()
             terminal.send("/new\r")
@@ -1305,7 +1307,7 @@ def exercise_orientation(work, env, endpoint):
             for preference in ("high", "low", "default"):
                 terminal.output.clear()
                 terminal.send(f"/reasoning {preference}\r")
-                terminal.wait_ready(lambda: f"smoke/smoke-model · reasoning {preference} · /help" in terminal.text()
+                terminal.wait_ready(lambda: f"custom · smoke/smoke-model · reasoning {preference} · /help" in terminal.text()
                                     and re.search(r"context ~[0-9]+/\?", terminal.text()))
             terminal.output.clear()
             terminal.send("ORIENTATION_🦀\x01")
@@ -1315,7 +1317,7 @@ def exercise_orientation(work, env, endpoint):
             if mode == "fullscreen":
                 for rows, columns in ((1, 12), (4, 30), (30, 100)):
                     terminal.resize(rows, columns)
-                terminal.wait_ready(lambda: "smoke/smoke-model · reasoning default · /help" in terminal.text())
+                terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning default · /help" in terminal.text())
             terminal.wait(lambda: "ORIENTATION_🦀" in terminal.text())
             assert len(requests) == before, "presentation admitted model input"
             terminal.send("PREFIX_\r")
@@ -1466,7 +1468,7 @@ def exercise_configuration(work, base_env, endpoint):
         before = len(requests)
         terminal = Terminal(cwd, env, mode)
         try:
-            terminal.wait_ready(lambda: "smoke/smoke-model · reasoning default · /help" in terminal.text())
+            terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning default · /help" in terminal.text())
             release.clear()
             terminal.send("WAIT_HISTORY\r")
             terminal.wait(lambda: len(requests) == before + 1)
@@ -1529,11 +1531,11 @@ def exercise_configuration(work, base_env, endpoint):
             terminal.send("high")
             terminal.paint()
             terminal.send("\r")
-            terminal.wait_ready(lambda: "smoke/smoke-model · reasoning high · /help" in terminal.text())
+            terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning high · /help" in terminal.text())
             for effort in ("default", "off", "low", "medium", "high"):
                 terminal.output.clear()
                 terminal.send(b"\x1b[Z")  # Shift-Tab cycles the supported effort and wraps.
-                terminal.wait_ready(lambda: f"smoke/smoke-model · reasoning {effort} · /help" in terminal.text())
+                terminal.wait_ready(lambda: f"custom · smoke/smoke-model · reasoning {effort} · /help" in terminal.text())
             assert len(requests) == before, "reasoning cycling issued a provider request"
             # The next ready route cannot carry the current reasoning policy.
             # A failed preflight must not skip ahead or replace the old binding.
@@ -1605,7 +1607,7 @@ def exercise_configuration(work, base_env, endpoint):
             terminal.send("\x03")
             terminal.wait(lambda: "read login credential" in terminal.text())
             assert not credential.exists(), "cancelled model auth saved a key"
-            terminal.wait_ready(lambda: "smoke/smoke-model · reasoning high · /help" in terminal.text())
+            terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning high · /help" in terminal.text())
             terminal.send("\x15")
             terminal.paint()
             terminal.output.clear()
@@ -1618,7 +1620,7 @@ def exercise_configuration(work, base_env, endpoint):
             terminal.send("\r")
             terminal.wait(lambda: "openai API key:" in terminal.text())
             terminal.send("DISPOSABLE_MODEL_KEY\rSECRET_TAIL_SHOULD_NOT_SUBMIT\r")
-            terminal.wait_ready(lambda: "openai/gpt-5.4-mini · reasoning high · /help" in terminal.text())
+            terminal.wait_ready(lambda: "API key · openai/gpt-5.4-mini · reasoning high · /help" in terminal.text())
             assert credential.read_text() == "DISPOSABLE_MODEL_KEY"
             assert credential.stat().st_mode & 0o777 == 0o600
             assert len(requests) == before, "configuration or secret typeahead admitted input"
@@ -1634,7 +1636,7 @@ def exercise_configuration(work, base_env, endpoint):
             # A fresh press must still choose, not submit the buried draft.
             terminal.output.clear()
             terminal.send("\r")
-            terminal.wait_ready(lambda: "smoke/smoke-model · reasoning high · /help" in terminal.text())
+            terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning high · /help" in terminal.text())
             terminal.send(b"\x1b[13;1:2u\x1b[13;3:2u\x1b[13;1:2u")
             terminal.paint()
             assert len(requests) == before, "held picker key admitted the retained draft"

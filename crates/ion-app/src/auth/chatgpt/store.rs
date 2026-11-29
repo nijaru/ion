@@ -53,6 +53,10 @@ pub enum StoreError {
     Cancelled,
     #[error("sign in again to use this ChatGPT profile")]
     SignInRequired,
+    #[error("this ChatGPT profile is signed out")]
+    SignedOut,
+    #[error("ChatGPT sign-out is pending")]
+    SignOutPending,
     #[error("ChatGPT refused this client registration")]
     InvalidClient,
     #[error("ChatGPT refresh outcome is unknown; sign in again without reusing the old token")]
@@ -487,6 +491,8 @@ impl ProfileStore {
             }
             State::PlanDisabled(_) => Err(StoreError::PlanDisabled),
             State::RefreshUnknown => Err(StoreError::RefreshUnknown),
+            State::SignedOut | State::LocalOnly => Err(StoreError::SignedOut),
+            State::Revoking { .. } => Err(StoreError::SignOutPending),
             _ => Err(StoreError::SignInRequired),
         }
     }
@@ -743,6 +749,8 @@ impl Record {
         file.write(&self)?;
         check_stop(stop)?;
         if access.expires_at <= provider::unix_now().map_err(|_| StoreError::Storage)? {
+            self.state = State::InvalidRotation;
+            file.write(&self)?;
             return Err(StoreError::SignInRequired);
         }
         Ok(access)

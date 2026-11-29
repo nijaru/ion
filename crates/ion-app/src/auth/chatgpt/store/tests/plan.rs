@@ -266,10 +266,14 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     assert_eq!(outcome.unwrap(), Disconnect::RemoteUnconfirmed);
     let before = session.view().unwrap().entries;
     assert!(agent.context_report(&session, "inspect only").is_ok());
-    assert_eq!(
-        bound.service().validate_access().await.unwrap_err().kind,
-        ProviderErrorKind::Authentication
+    let failure = bound.service().validate_access().await.unwrap_err();
+    assert_eq!(failure.kind, ProviderErrorKind::Authentication);
+    assert!(
+        failure
+            .message
+            .contains(&format!("`ion chatgpt login {first}`"))
     );
+    assert!(failure.message.contains("`ion inspect` works offline"));
     assert!(
         agent
             .submit(
@@ -386,7 +390,8 @@ async fn plan_failures_preserve_admission_status_and_streamed_usage_limits() {
             &mut socket,
             "401 Unauthorized",
             "x-request-id: req_401\r\n",
-            r#"{"detail":"The signed permission was not accepted"}"#,
+            &json!({"detail": format!("The signed permission was not accepted (access:{profile})")})
+                .to_string(),
         )
         .await;
     });
@@ -396,9 +401,16 @@ async fn plan_failures_preserve_admission_status_and_streamed_usage_limits() {
         "HTTP 401",
         "The signed permission was not accepted",
         "req_401",
+        "[redacted]",
     ] {
         assert!(error.message.contains(field));
     }
+    assert!(
+        error
+            .message
+            .contains(&format!("`ion chatgpt login {profile}`"))
+    );
+    assert!(!error.message.contains(&format!("access:{profile}")));
 
     let (stream, ()) = tokio::join!(service.stream(&request), async {
         let (mut socket, _) =

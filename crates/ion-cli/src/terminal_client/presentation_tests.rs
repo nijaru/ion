@@ -769,7 +769,7 @@ async fn clipboard_cancel_is_immediate_without_applying_input_or_clearing_the_dr
         // stopping admitted work, even while a Turn is running.
         assert_eq!(ui.stop_key(key, Some(target.clone())), None);
         assert!(
-            visible_status(&ui, None)
+            visible_status(&ui, None, 100)
                 .unwrap()
                 .starts_with("Ctrl-C cancels paste")
         );

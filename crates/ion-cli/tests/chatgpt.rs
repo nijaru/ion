@@ -2,6 +2,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
+    net::TcpListener,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -50,18 +51,22 @@ impl Sandbox {
         output
     }
 
-    fn configure_fallback(&self) {
+    fn configure_fallback(&self) -> TcpListener {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
         success(self.call(&[
             "use",
             "openai",
             "offline-default",
             "--endpoint",
-            "http://127.0.0.1:1/v1/responses",
+            &endpoint,
             "--wire",
             "openai-responses",
             "--api-key-env",
             "OPENAI_API_KEY",
         ]));
+        listener
     }
 
     fn install_fixture(&self) {
@@ -119,7 +124,7 @@ fn refusal(output: Output, message: &str) {
 #[test]
 fn account_commands_are_explicit_and_disabled_access_never_dispatches() {
     let sandbox = Sandbox::new();
-    sandbox.configure_fallback();
+    let fallback = sandbox.configure_fallback();
     assert!(success(sandbox.call(&["chatgpt", "accounts"])).is_empty());
     let selection = format!("{PROFILE}/model");
     refusal(
@@ -138,7 +143,7 @@ fn account_commands_are_explicit_and_disabled_access_never_dispatches() {
     );
     refusal(
         sandbox.call(&["chatgpt", "models", PROFILE]),
-        "plan usage is disabled",
+        &format!("ion chatgpt enable-plan {PROFILE}"),
     );
     refusal(
         sandbox.call(&["run", "--chatgpt", &selection, "prompt"]),
@@ -167,12 +172,19 @@ fn account_commands_are_explicit_and_disabled_access_never_dispatches() {
             .unwrap()
             .contains(HINT)
     );
+    assert_no_request(&fallback);
+}
+
+fn assert_no_request(listener: &TcpListener) {
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
 }
 
 #[tokio::test]
 async fn saved_model_never_uses_another_profile_or_api_key_default() {
     let sandbox = Sandbox::new();
-    sandbox.configure_fallback();
+    let fallback = sandbox.configure_fallback();
     sandbox.install_fixture();
     let path = sandbox.0.join("saved.sqlite");
     let model = ModelRef {
@@ -186,17 +198,131 @@ async fn saved_model_never_uses_another_profile_or_api_key_default() {
     let path = path.to_str().unwrap();
 
     let before = success(sandbox.call(&["inspect", "--session", path]));
+    let binding = format!("{PROFILE}/saved-model");
+    let opaque_binding = format!("{PROVIDER}/saved-model");
+    let enable = format!("ion chatgpt enable-plan {PROFILE}");
+    let login = format!("ion chatgpt login {PROFILE}");
+    let profile_path = sandbox.vault().join(PROFILE_FILE);
+    for (state, expected_binding, expected) in [
+        ("plan_disabled", binding.as_str(), enable.as_str()),
+        ("signed_out", binding.as_str(), login.as_str()),
+        ("refresh_unknown", binding.as_str(), login.as_str()),
+        ("invalid_rotation", binding.as_str(), login.as_str()),
+        ("missing", opaque_binding.as_str(), "ion chatgpt accounts"),
+        ("no-vault", opaque_binding.as_str(), "ion chatgpt accounts"),
+    ] {
+        match state {
+            "plan_disabled" => {}
+            "missing" => fs::remove_file(&profile_path).unwrap(),
+            "no-vault" => fs::remove_dir_all(sandbox.vault()).unwrap(),
+            _ => {
+                fs::remove_file(&profile_path).unwrap();
+                save(
+                    &profile_path,
+                    json!({
+                        "client_id": PROFILE, "host_id": HOST,
+                        "identity": {"sub":"fixture-account"},
+                        "state": {"status":state}
+                    }),
+                );
+            }
+        }
+        let output = sandbox.call(&["run", "--session", path, "continue"]);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        for text in [expected_binding, expected, "ion inspect", "offline"] {
+            assert!(diagnostic.contains(text), "{state}: {diagnostic}");
+        }
+        assert!(!diagnostic.contains(OTHER));
+        refusal(output, expected);
+        assert_eq!(
+            success(sandbox.call(&["inspect", "--session", path])),
+            before
+        );
+        assert_no_request(&fallback);
+    }
+}
+
+#[tokio::test]
+async fn model_inventory_and_saved_key_refusal_use_local_auth_metadata() {
+    let sandbox = Sandbox::new();
+    let fallback = sandbox.configure_fallback();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        fallback.local_addr().unwrap()
+    );
+    success(sandbox.call(&[
+        "use",
+        "local",
+        "keyless",
+        "--endpoint",
+        &endpoint,
+        "--wire",
+        "chat-completions",
+    ]));
+    success(sandbox.call(&[
+        "use",
+        "local-keyed",
+        "keyed",
+        "--endpoint",
+        &endpoint,
+        "--wire",
+        "chat-completions",
+        "--api-key-env",
+        "ION_TEST_CUSTOM_KEY",
+    ]));
+    let credentials = ion_app::CredentialStore::new(sandbox.0.join("credentials"));
+    let saved = "fixture-saved-key-must-not-be-printed";
+    let env = "fixture-environment-key-must-not-be-printed";
+    credentials.save_api_key("openai", saved).unwrap();
+    credentials.save_api_key("anthropic", saved).unwrap();
+    let command = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ion"))
+            .current_dir(&sandbox.0)
+            .env_clear()
+            .env("ION_HOME", &sandbox.0)
+            .env("OPENAI_API_KEY", env)
+            .env("ION_TEST_CUSTOM_KEY", env)
+            .args(args)
+            .output()
+            .unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(saved) && !text.contains(env));
+        }
+        output
+    };
+    let inventory = success(command(&["models"]));
+    for (model, source) in [
+        ("openai/gpt-6.2-sol", "env: OPENAI_API_KEY"),
+        ("anthropic/claude-fable-5-2", "saved key"),
+        ("google/gemini-4-neon", "no key"),
+        ("local/keyless", "custom · no key"),
+        ("local-keyed/keyed", "custom · env: ION_TEST_CUSTOM_KEY"),
+    ] {
+        assert!(
+            inventory
+                .lines()
+                .any(|line| { line.split('\t').next() == Some(model) && line.ends_with(source) }),
+            "missing {model}: {source}"
+        );
+    }
+
+    let path = sandbox.0.join("keyed.sqlite");
+    let session = Session::create(&path, Some(&sandbox.0)).unwrap();
+    session
+        .select_model(ModelRef {
+            provider: "local-keyed".into(),
+            model: "keyed".into(),
+        })
+        .unwrap();
+    session.shutdown().await.unwrap();
+    drop(session);
+    let path = path.to_str().unwrap();
+    let before = success(command(&["inspect", "--session", path]));
     refusal(
         sandbox.call(&["run", "--session", path, "continue"]),
-        "plan usage is disabled",
+        "no local-keyed credential; set ION_TEST_CUSTOM_KEY or run `ion login local-keyed`",
     );
-    fs::remove_file(sandbox.vault().join(PROFILE_FILE)).unwrap();
-    refusal(
-        sandbox.call(&["run", "--session", path, "continue"]),
-        "saved ChatGPT plan account is not available",
-    );
-    assert_eq!(
-        success(sandbox.call(&["inspect", "--session", path])),
-        before
-    );
+    assert_eq!(success(command(&["inspect", "--session", path])), before);
+    assert_no_request(&fallback);
 }

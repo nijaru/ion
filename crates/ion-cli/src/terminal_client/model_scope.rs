@@ -36,14 +36,10 @@ impl Pickers {
             if indices.contains_key(&entry) {
                 continue;
             }
-            let status = if choice.is_ready() {
-                "ready"
-            } else {
-                "needs API key"
-            };
+            let status = crate::model_auth::choice_label(&choice);
             let option = choice.selected;
             let label = format!(
-                "{}/{}  {}  {status}",
+                "{}/{}  {status}  {}",
                 option.provider, option.model, choice.label
             );
             indices.insert(entry.clone(), entries.len());
@@ -330,6 +326,8 @@ pub(super) fn model_match_rank(query: &str, model: &ModelRef, label: &str) -> Op
         Some(1)
     } else if label.to_ascii_lowercase().contains(query)
         || fields.iter().any(|field| field.contains(query))
+        || ion_app::catalog::find(&model.provider, &model.model)
+            .is_some_and(|entry| entry.label.to_ascii_lowercase().contains(query))
     {
         Some(2)
     } else if query.chars().take(65).count() <= 64 {

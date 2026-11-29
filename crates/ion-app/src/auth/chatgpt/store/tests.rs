@@ -169,7 +169,7 @@ async fn remembers_a_callback_then_uses_only_the_verified_profile_after_reopen()
     assert_eq!(pending.status(), ConnectionStatus::SignedOut);
     assert!(matches!(
         reopened.access(&id, &fixture.stop).await,
-        Err(StoreError::SignInRequired)
+        Err(StoreError::SignedOut)
     ));
     let stop = &fixture.stop;
     let connected = with_token_server(query, &FixtureKey::new(), SUBJECT, async |provider| {
@@ -305,7 +305,7 @@ async fn sign_out_after_dispatch_revokes_the_grant_before_returning() {
     assert_eq!(finished.unwrap(), id);
     assert!(matches!(
         reopened.access_at(&id, &provider, stop).await,
-        Err(StoreError::SignInRequired)
+        Err(StoreError::SignedOut)
     ));
 }
 
@@ -772,7 +772,7 @@ async fn terminal_refresh_clears_secrets_but_retains_the_correct_registration() 
                 &mut peer.refresh().await,
                 "400 Bad Request",
                 "",
-                r#"{"error":"refresh_token_reused","error_description":"must not be reported"}"#,
+                r#"{"error":"invalid_grant","error_description":"must not be reported"}"#,
             )
             .await;
         }
@@ -785,13 +785,25 @@ async fn terminal_refresh_clears_secrets_but_retains_the_correct_registration() 
     assert_eq!(profile.id().as_str(), CLIENT);
     assert!(matches!(
         reopen.access_at(&id, &provider, &fixture.stop).await,
-        Err(StoreError::SignInRequired)
+        Err(StoreError::SignedOut)
     ));
     assert!(
         !fs::read_to_string(fixture.file(&id))
             .unwrap()
             .contains("refresh:")
     );
+    let base = format!("http://{}", peer.listener.local_addr().unwrap());
+    let model_error = crate::ChatGptPlan::for_fixture(reopen, id, &base)
+        .models(&fixture.stop)
+        .await
+        .err()
+        .expect("invalid_grant must prevent catalog access");
+    assert!(
+        model_error
+            .message
+            .contains(&format!("`ion chatgpt login {CLIENT}`"))
+    );
+    assert!(!model_error.message.contains("must not be reported"));
     peer.none().await;
 }
 
@@ -914,7 +926,7 @@ async fn dropped_sign_out_cannot_reenable_access_and_can_finish_revocation() {
     );
     assert!(matches!(
         store.access_at(&id, &provider, &fixture.stop).await,
-        Err(StoreError::SignInRequired)
+        Err(StoreError::SignOutPending)
     ));
     let (result, ()) = tokio::join!(store.disconnect_at(&id, &provider, &fixture.stop), async {
         let (mut socket, form) = receive().await;

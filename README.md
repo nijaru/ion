@@ -30,7 +30,7 @@ ion models
 ion auth
 ```
 
-Choose a provider ID and model ID from the catalog that you are authorized to use. Replace `PROVIDER` and `MODEL` below; catalog inclusion does not guarantee account access.
+Choose a provider ID and model ID from the catalog. `ion models` shows the local key source for each route, including the environment variable name if it takes precedence over a saved key. `custom` marks user-configured endpoints. The list describes local configuration only.
 
 ```sh
 ion use PROVIDER MODEL
@@ -51,7 +51,7 @@ ion chatgpt models PROFILE
 ion chat --chatgpt PROFILE/MODEL
 ```
 
-Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, use `ion chatgpt enable-plan PROFILE` to grant permission. A plan launch is pinned to that account and model. Reopening its Session restores that exact binding or reports why it is unavailable; it never bills another account or an API key automatically. Use `ion inspect` to read history without model access. Stop running clients for that account before `ion chatgpt logout PROFILE`.
+Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, use `ion chatgpt enable-plan PROFILE` to grant permission. A plan launch is pinned to that account and model. Reopening its Session requires that exact binding. If Ion asks you to sign in again, use `ion chatgpt login PROFILE` for the named profile. Use `ion inspect --session ID` to read history offline. To change billing routes explicitly, relaunch with `--chatgpt PROFILE/MODEL` or `--model PROVIDER/MODEL`. Stop running clients for that account before `ion chatgpt logout PROFILE`.
 
 ChatGPT plan access is an OpenAI preview. Ion's integration has been tested with offline fixtures, not a live account.
 

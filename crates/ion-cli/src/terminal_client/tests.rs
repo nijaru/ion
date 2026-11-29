@@ -1666,6 +1666,7 @@ fn operation_status_keeps_controls_and_stop_intent_visible() {
                 kind: operation,
                 stop_requested: false,
             }),
+            100,
         )
         .unwrap();
         assert!(status.starts_with("Esc stops"));
@@ -1677,6 +1678,7 @@ fn operation_status_keeps_controls_and_stop_intent_visible() {
             kind: OperationKind::Coding,
             stop_requested: true,
         }),
+        100,
     )
     .unwrap();
     assert!(status.starts_with("Cancelling turn…") && !status.contains("Esc stops"));
@@ -1934,7 +1936,7 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
         "{text}"
     );
     assert!(text.find("shortlist/second").unwrap() < text.find("shortlist/first").unwrap());
-    assert!(text.contains("ready"), "custom loopback routes need no key");
+    assert!(text.contains("custom · no key"), "{text}");
     assert!(
         !text.contains("fixture/fixture"),
         "out-of-scope current model must not widen the list"

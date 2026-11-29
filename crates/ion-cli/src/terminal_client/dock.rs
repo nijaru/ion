@@ -306,9 +306,9 @@ impl Dock {
         let earlier_rows = status.len();
         let activity = operation.filter(|op| !op.is_cancelled());
         let status_value = if activity.is_some() {
-            status_feedback(ui)
+            status_feedback(ui, width)
         } else {
-            visible_status(ui, operation)
+            visible_status(ui, operation, width)
         };
         if let Some(value) = status_value {
             crate::display_text::push_wrapped(&mut status, &value, width);
@@ -446,7 +446,7 @@ impl Dock {
         let confirming = ui.gestures.prompt().is_some();
         let reserve = usize::from(!confirming && height > query.lines.len());
         let controls = ui.pickers.controls(&ui.keys, width);
-        let status = visible_status(ui, operation);
+        let status = visible_status(ui, operation, width);
         let metadata_budget = height.saturating_sub(query.lines.len() + reserve);
         let metadata: Vec<_> = if confirming {
             status

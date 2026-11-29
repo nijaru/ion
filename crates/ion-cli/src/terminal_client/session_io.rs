@@ -457,6 +457,7 @@ pub(super) fn binding_finished(
         .cwd()
         .context("terminal coding requires a working directory")?
         .to_owned();
+    ui.model_billing = control.model_billing().cloned();
     ui.session_io.generation += 1;
     ui.session_io.request_refresh();
     match finished.result {

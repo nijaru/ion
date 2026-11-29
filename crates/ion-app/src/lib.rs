@@ -64,7 +64,7 @@ use ion_core::{Agent, AgentLimits, Clock, PromptCacheWarmingPolicy, TokioClock, 
 
 pub use application::{
     Application, ApplicationOwner, ApplicationRuntime, CodingApplication, CodingModel,
-    PreparedShell, ShellOutputObserver, UserShell,
+    ModelBilling, PreparedShell, ShellOutputObserver, UserShell,
 };
 pub use auth::{CredentialStatus, CredentialStore};
 pub use binding::{
@@ -237,30 +237,53 @@ impl Host {
     /// Binding does not grant model access: credentials are checked at admission
     /// and dispatch, leaving passive Session inspection available without a key.
     pub fn agent(&self, selected: &Selection, tools: Arc<ToolSet>) -> Result<Arc<Agent>> {
+        Ok(self.agent_with_billing(selected, tools)?.0)
+    }
+
+    fn agent_with_billing(
+        &self,
+        selected: &Selection,
+        tools: Arc<ToolSet>,
+    ) -> Result<(Arc<Agent>, ModelBilling)> {
         model_setup::validate_configured_provider(&selected.provider)?;
-        let resolver = self
-            .credentials
-            .resolver(&selected.provider, selected.api_key_env.as_deref())?;
-        let service = Arc::new(
-            HttpModelService::new_with_capabilities(
-                &selected.endpoint,
-                selected.wire,
-                resolver,
-                selected.capabilities,
-                selected.context_window_tokens,
-            )?
-            .with_required_credential(selected.requires_key),
+        let (resolver, keyed) = self.credentials.model_resolver(
+            &selected.provider,
+            selected.api_key_env.as_deref(),
+            selected.requires_key,
+        )?;
+        let service = HttpModelService::new_with_capabilities(
+            &selected.endpoint,
+            selected.wire,
+            resolver,
+            selected.capabilities,
+            selected.context_window_tokens,
+        )?;
+        let service = if keyed {
+            service.require_credential(selected.missing_key_message())
+        } else {
+            service
+        };
+        let agent = Arc::new(
+            Agent::with_tool_set_and_clock(
+                Arc::new(service),
+                tools,
+                selected.identity(),
+                self.clock.clone(),
+            )
+            .with_limits(AgentLimits {
+                max_output_tokens: selected.max_output_tokens,
+                context_window_tokens: selected.context_window_tokens,
+                image_input: selected.image_input,
+                prompt_cache_warming: prompt_cache_warming(selected),
+                ..AgentLimits::default()
+            }),
         );
-        Ok(Arc::new(
-            Agent::with_tool_set_and_clock(service, tools, selected.identity(), self.clock.clone())
-                .with_limits(AgentLimits {
-                    max_output_tokens: selected.max_output_tokens,
-                    context_window_tokens: selected.context_window_tokens,
-                    image_input: selected.image_input,
-                    prompt_cache_warming: prompt_cache_warming(selected),
-                    ..AgentLimits::default()
-                }),
-        ))
+        let billing = match (selected.is_custom(), keyed) {
+            (true, true) => ModelBilling::CustomApiKey,
+            (true, false) => ModelBilling::CustomEndpoint,
+            (false, _) => ModelBilling::ApiKey,
+        };
+        Ok((agent, billing))
     }
 }
 

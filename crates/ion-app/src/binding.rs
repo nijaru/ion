@@ -678,6 +678,10 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
     pub fn provider_usage(&self) -> Option<&Arc<crate::ProviderUsage>> {
         self.setup.runtime.provider_usage.as_ref()
     }
+
+    pub fn model_billing(&self) -> Option<&crate::ModelBilling> {
+        self.setup.runtime.billing.as_deref()
+    }
     pub fn resources(&self) -> &Resources {
         self.setup.resources()
     }

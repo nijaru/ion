@@ -269,7 +269,7 @@ async fn committed_context_refresh_fault_blocks_prompt_with_attachments_until_re
     assert!(ui.session_io.blocked);
     assert!(ui.session_io.refresh_error.is_some());
     assert!(
-        crate::terminal_client::visible_status(&ui, None)
+        crate::terminal_client::visible_status(&ui, None, 100)
             .unwrap()
             .contains("prompts blocked")
     );
@@ -817,12 +817,12 @@ async fn stale_history_cut_does_not_erase_newer_publication() {
     })
     .await;
     assert_eq!(
-        super::super::visible_status(&ui, None).as_deref(),
+        super::super::visible_status(&ui, None, 100).as_deref(),
         Some("Reading local state…")
     );
     assert!(ui.session_io.reports_work());
     ui.session_io.read.as_mut().unwrap().projection_revision = Some(revision);
-    assert!(super::super::visible_status(&ui, None).is_none());
+    assert!(super::super::visible_status(&ui, None, 100).is_none());
     assert!(!ui.session_io.reports_work());
     ui.session_io.blocked = true;
     assert!(ui.session_io.reports_work());

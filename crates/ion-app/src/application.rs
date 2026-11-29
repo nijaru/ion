@@ -80,6 +80,7 @@ pub struct ApplicationRuntime {
     /// delegation joins/releases this child's scope before returning its result.
     pub processes: Option<Arc<crate::ProcessOwner>>,
     pub provider_usage: Option<Arc<crate::ProviderUsage>>,
+    pub billing: Option<Arc<ModelBilling>>,
 }
 
 impl ApplicationRuntime {
@@ -91,8 +92,18 @@ impl ApplicationRuntime {
             allow_file_attachments: false,
             processes: None,
             provider_usage: None,
+            billing: None,
         }
     }
+}
+
+/// The selected route's billing authority, without credential material.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ModelBilling {
+    ApiKey,
+    CustomApiKey,
+    CustomEndpoint,
+    ChatGptPlan(crate::auth::chatgpt::ProfileId),
 }
 
 #[derive(Clone)]
@@ -405,14 +416,17 @@ impl CodingApplication {
             tools
         };
         let tools = Arc::new(tools);
-        let (agent, provider_usage) = match selected {
-            CodingModel::Configured(model) => (
-                self.host.agent(model, tools)?,
-                crate::ProviderUsage::for_selection(model, self.host.credentials()),
-            ),
-            CodingModel::ChatGpt(model) => {
-                (model.agent_with_clock(tools, self.host.clock.clone()), None)
+        let (agent, provider_usage, billing) = match selected {
+            CodingModel::Configured(model) => {
+                let (agent, billing) = self.host.agent_with_billing(model, tools)?;
+                let usage = crate::ProviderUsage::for_selection(model, self.host.credentials());
+                (agent, usage, billing)
             }
+            CodingModel::ChatGpt(model) => (
+                model.agent_with_clock(tools, self.host.clock.clone()),
+                None,
+                ModelBilling::ChatGptPlan(model.profile().clone()),
+            ),
         };
         Ok(ApplicationRuntime {
             agent,
@@ -420,6 +434,7 @@ impl CodingApplication {
             allow_file_attachments: true,
             processes: Some(self.processes.clone()),
             provider_usage,
+            billing: Some(Arc::new(billing)),
         })
     }
 }
@@ -470,15 +485,27 @@ impl Application for CodingApplication {
             Some(pinned) => {
                 anyhow::ensure!(
                     model.is_none_or(|model| model == pinned.identity()),
-                    "this ChatGPT plan launch is pinned to its selected model; relaunch to change models"
+                    "this ChatGPT plan launch is pinned to {}/{}; relaunch with the desired Session or use `ion inspect` offline",
+                    pinned.profile(),
+                    pinned.identity().model
                 );
                 CodingModel::ChatGpt(pinned.clone())
             }
-            None => self
-                .host
-                .models()
-                .choose(None, model.cloned(), self.host.credentials())?
-                .into(),
+            None => {
+                if let Some(model) =
+                    model.filter(|model| crate::ChatGptPlan::is_saved_identity(model))
+                {
+                    anyhow::bail!(
+                        "saved ChatGPT plan binding {}/{} requires a separate launch. Reopen this Session with `ion --session ID` to resolve its exact account, or use `ion inspect --session ID` offline.",
+                        model.provider,
+                        model.model
+                    );
+                }
+                self.host
+                    .models()
+                    .choose(None, model.cloned(), self.host.credentials())?
+                    .into()
+            }
         };
         self.runtime_with_selection(
             cwd.context("coding requires a working directory")?,

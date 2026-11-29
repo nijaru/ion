@@ -122,7 +122,7 @@ pub struct HttpModelService {
 enum RouteAuth {
     Key {
         resolver: Arc<dyn CredentialResolver>,
-        required: bool,
+        missing_key: Option<String>,
     },
     Plan {
         plan: Arc<ChatGptPlan>,
@@ -218,7 +218,7 @@ impl HttpModelService {
             wire,
             auth: RouteAuth::Key {
                 resolver: credentials,
-                required: false,
+                missing_key: None,
             },
             capabilities,
             context_window_tokens,
@@ -227,12 +227,9 @@ impl HttpModelService {
 
     /// Require a credential for this selected route. Constructors otherwise allow
     /// anonymous custom endpoints; wire format alone does not imply access policy.
-    pub fn with_required_credential(mut self, required: bool) -> Self {
-        if let RouteAuth::Key {
-            required: policy, ..
-        } = &mut self.auth
-        {
-            *policy = required;
+    pub fn require_credential(mut self, message: String) -> Self {
+        if let RouteAuth::Key { missing_key, .. } = &mut self.auth {
+            *missing_key = Some(message);
         }
         self
     }
@@ -259,9 +256,12 @@ impl HttpModelService {
         // The caller owns lookup cancellation by dropping this future. No lookup
         // or provider request is spawned into an independent task.
         let stop = CancellationToken::new();
-        let (resolver, required) = match &self.auth {
+        let (resolver, missing_key) = match &self.auth {
             RouteAuth::Plan { plan, .. } => return plan.authorization(&stop).await.map(Some),
-            RouteAuth::Key { resolver, required } => (resolver, *required),
+            RouteAuth::Key {
+                resolver,
+                missing_key,
+            } => (resolver, missing_key),
         };
         let key = resolver.resolve(stop).await.map_err(|_| {
             error(
@@ -270,13 +270,9 @@ impl HttpModelService {
             )
         })?;
         let Some(key) = key else {
-            return if required {
-                Err(error(
-                    ProviderErrorKind::Authentication,
-                    "provider credential required",
-                ))
-            } else {
-                Ok(None)
+            return match missing_key {
+                Some(message) => Err(error(ProviderErrorKind::Authentication, message)),
+                None => Ok(None),
             };
         };
         if key.is_empty() || key.chars().any(char::is_control) {
@@ -395,6 +391,9 @@ impl ModelService for HttpModelService {
             let gemini_credential = (self.wire == HttpWire::GeminiGenerateContent)
                 .then(|| credential.clone())
                 .flatten();
+            let plan_credential = (mode == ResponsesMode::ChatGptPlan)
+                .then(|| credential.clone())
+                .flatten();
             let mut post = self
                 .client
                 .post(endpoint)
@@ -509,13 +508,14 @@ impl ModelService for HttpModelService {
                     message,
                     retry_after_ms,
                 };
-                if mode == ResponsesMode::ChatGptPlan {
+                if let RouteAuth::Plan { plan, .. } = &self.auth {
                     annotate_plan_failure(
                         &mut failure,
                         Some(status),
                         value.as_ref(),
                         plan_request_id.as_deref(),
                     );
+                    plan.finish_failure(&mut failure, plan_credential.as_ref());
                 }
                 return Err(failure);
             }

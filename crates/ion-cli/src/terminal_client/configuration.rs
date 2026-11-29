@@ -6,7 +6,7 @@ use ion_ai::{ModelRef, ProviderErrorKind, Reasoning};
 use ion_app::{CredentialStatus, Host, SessionControl};
 use ion_core::AgentError;
 
-use super::picker::{ModelScope, PickerItem, Pickers};
+use super::picker::PickerItem;
 use super::{EditorDraft, Frontend, Picker, PickerValue};
 use crate::{tool_output::OutputDetail, transcript_render::ThinkingVisibility};
 
@@ -14,76 +14,6 @@ use crate::{tool_output::OutputDetail, transcript_render::ThinkingVisibility};
 pub(super) enum Setting {
     Output(OutputDetail),
     Thinking(ThinkingVisibility),
-}
-
-impl Pickers {
-    #[cfg(test)]
-    pub fn open_models(
-        &mut self,
-        services: &Host,
-        current: Option<&ModelRef>,
-        title: &'static str,
-    ) -> Result<()> {
-        let choices = services
-            .models()
-            .selection_choices(services.credentials())?;
-        self.apply_models(choices, current, title);
-        Ok(())
-    }
-
-    pub(super) fn apply_models(
-        &mut self,
-        choices: ion_app::ModelChoices,
-        current: Option<&ModelRef>,
-        title: &'static str,
-    ) {
-        let items: Vec<_> = choices
-            .all
-            .into_iter()
-            .map(|choice| {
-                let option = choice.selected;
-                let identity = option.identity();
-                PickerItem {
-                    label: format!(
-                        "{}/{}  {}  {}{}",
-                        option.provider,
-                        option.model,
-                        choice.label,
-                        if option.requires_key && choice.credential == CredentialStatus::Missing {
-                            "needs API key"
-                        } else {
-                            "ready"
-                        },
-                        if current == Some(&identity) {
-                            " (current)"
-                        } else {
-                            ""
-                        }
-                    ),
-                    detail: None,
-                    value: PickerValue::Model(identity),
-                }
-            })
-            .collect();
-        let selected = items.iter().position(
-            |item| matches!(&item.value, PickerValue::Model(model) if Some(model) == current),
-        );
-        let mut picker = Picker {
-            title,
-            query: String::new(),
-            selected: 0,
-            items,
-        };
-        let matching = picker.matches(false, choices.preferred.as_deref());
-        picker.selected = selected
-            .and_then(|selected| matching.iter().position(|index| *index == selected))
-            .unwrap_or(0);
-        self.open(picker);
-        self.models = choices.preferred.map(|identities| ModelScope {
-            identities,
-            scoped: true,
-        });
-    }
 }
 
 fn reasoning_levels(agent: &ion_core::Agent) -> Result<Vec<Reasoning>> {
@@ -191,7 +121,7 @@ impl Picker {
         let mut providers = BTreeMap::<String, (bool, bool)>::new();
         for choice in services.models().choices(services.credentials())? {
             let sources = providers.entry(choice.selected.provider).or_default();
-            sources.0 |= choice.credential == CredentialStatus::Environment;
+            sources.0 |= matches!(choice.credential, CredentialStatus::Environment(_));
             sources.1 |= choice.credential == CredentialStatus::Saved;
         }
         let items = providers.into_iter().map(|(provider, (environment, saved))| PickerItem {

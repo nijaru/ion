@@ -115,6 +115,10 @@ impl std::fmt::Display for ModelSelectionRequired {
 impl std::error::Error for ModelSelectionRequired {}
 
 impl Selection {
+    pub fn is_custom(&self) -> bool {
+        catalog::find(&self.provider, &self.model).is_none()
+    }
+
     pub fn identity(&self) -> ModelRef {
         ModelRef {
             provider: self.provider.clone(),
@@ -130,20 +134,18 @@ impl Selection {
 
     pub fn require_access(&self, credentials: &CredentialStore) -> Result<()> {
         if self.credential_missing(credentials)? {
-            if let Some(env_name) = &self.api_key_env {
-                bail!(
-                    "no {} credential; set {} or run `ion login {}`",
-                    self.provider,
-                    env_name,
-                    self.provider
-                );
-            }
-            bail!(
-                "no {provider} credential; run `ion login {provider}`",
-                provider = self.provider
-            );
+            bail!("{}", self.missing_key_message());
         }
         Ok(())
+    }
+
+    pub(crate) fn missing_key_message(&self) -> String {
+        let provider = &self.provider;
+        let supply = self
+            .api_key_env
+            .as_ref()
+            .map_or_else(String::new, |name| format!("set {name} or "));
+        format!("no {provider} credential; {supply}run `ion login {provider}`")
     }
 }
 

@@ -23,9 +23,9 @@ pub struct CredentialStore {
     root: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum CredentialStatus {
-    Environment,
+    Environment(String),
     Saved,
     Missing,
 }
@@ -78,7 +78,7 @@ impl CredentialStore {
         if let Some(env_name) = env_name
             && environment_key(env_name)?.is_some()
         {
-            return Ok(CredentialStatus::Environment);
+            return Ok(CredentialStatus::Environment(env_name.into()));
         }
         Ok(if self.load_api_key(provider)?.is_some() {
             CredentialStatus::Saved
@@ -100,7 +100,43 @@ impl CredentialStore {
             store: self.clone(),
             provider: provider.to_owned(),
             env_name: env_name.map(str::to_owned),
+            allow_saved: true,
         }))
+    }
+
+    /// Choose the credential source for a model binding. If that source is
+    /// later removed, dispatch must refuse instead of using a different one.
+    pub(crate) fn model_resolver(
+        &self,
+        provider: &str,
+        env_name: Option<&str>,
+        requires_key: bool,
+    ) -> Result<(Arc<dyn CredentialResolver>, bool)> {
+        ensure!(env_name != Some(""), "credential environment name is empty");
+        if let Some(name) = env_name
+            && std::env::var_os(name).is_some_and(|value| !value.is_empty())
+        {
+            return Ok((
+                Arc::new(StoredResolver {
+                    store: self.clone(),
+                    provider: provider.into(),
+                    env_name: Some(name.into()),
+                    allow_saved: false,
+                }),
+                true,
+            ));
+        }
+        // For an optional custom route, a configured saved key makes this
+        // binding keyed. Validate the file and read its value at dispatch.
+        if !requires_key
+            && self
+                .key_path(provider)?
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok((Arc::new(|| None), false));
+        }
+        Ok((self.resolver(provider, None)?, true))
     }
 
     fn key_path(&self, provider: &str) -> Result<PathBuf> {
@@ -146,6 +182,7 @@ struct StoredResolver {
     store: CredentialStore,
     provider: String,
     env_name: Option<String>,
+    allow_saved: bool,
 }
 
 impl CredentialResolver for StoredResolver {
@@ -163,7 +200,8 @@ impl CredentialResolver for StoredResolver {
                 .map_or(Ok(None), environment_key)
                 .and_then(|key| match key {
                     Some(key) => Ok(Some(key)),
-                    None => self.store.load_api_key(&self.provider),
+                    None if self.allow_saved => self.store.load_api_key(&self.provider),
+                    None => Ok(None),
                 })
                 .map_err(|_| CredentialResolutionError::Unavailable)?;
             if stop.is_cancelled() {

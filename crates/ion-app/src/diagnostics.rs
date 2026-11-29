@@ -46,7 +46,7 @@ impl Host {
                     .credentials()
                     .status(&selected.provider, selected.api_key_env.as_deref())
                 {
-                    Ok(CredentialStatus::Environment) => (
+                    Ok(CredentialStatus::Environment(_)) => (
                         Ready,
                         "environment credential present; not authenticated".into(),
                     ),
