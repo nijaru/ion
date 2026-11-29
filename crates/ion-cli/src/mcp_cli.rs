@@ -124,6 +124,7 @@ pub(super) fn run(action: McpAction, config: &McpConfig) -> Result<()> {
                 enabled: true,
                 url,
                 description,
+                protocol_version: None,
                 bearer_token_env,
                 headers: headers
                     .into_iter()

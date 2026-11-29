@@ -13,6 +13,27 @@ when called and loads matching schemas for the next request. Use `/mcp` to check
 if a server is still connecting or why it failed. Both exposure modes respect the
 [selected tool loadout](tool-control.md#select-the-models-tools).
 
+## Connect to a stateless HTTP server
+
+If a Streamable HTTP server requires MCP `2026-07-28`, add `protocol_version`
+to its entry in `$ION_HOME/mcp.json` (default `~/.ion/mcp.json`):
+
+```json
+{
+  "servers": {
+    "docs": {
+      "url": "https://docs.example.com/mcp",
+      "protocol_version": "2026-07-28"
+    }
+  }
+}
+```
+
+This is the only supported pin, and it applies only to HTTP. Ion sends
+`server/discover` instead of `initialize`, with no fallback to older versions.
+Leave the field out to keep the existing handshake. Ion does not start
+stateless change subscriptions or continue calls that return `input_required`.
+
 ## Use Context7 for library documentation
 
 Export `CONTEXT7_API_KEY` in the environment that will launch Ion. Then register

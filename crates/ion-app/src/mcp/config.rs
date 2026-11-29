@@ -131,6 +131,13 @@ pub struct McpHttpServer {
     )]
     pub description: Option<String>,
     pub url: String,
+    /// Omit to keep the legacy initialize handshake.
+    #[serde(
+        default,
+        deserialize_with = "present_policy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub protocol_version: Option<McpHttpProtocolVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bearer_token_env: Option<String>,
     /// Header values use the same non-recursive environment templates as stdio env.
@@ -145,6 +152,24 @@ pub struct McpHttpServer {
     /// Exact remote names win; otherwise the first matching `*` pattern wins.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub tool_exposure: IndexMap<String, McpExposure>,
+}
+
+/// Protocol revisions that can be explicitly pinned for Streamable HTTP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum McpHttpProtocolVersion {
+    #[serde(rename = "2026-07-28")]
+    Stateless,
+}
+
+impl<'de> Deserialize<'de> for McpHttpProtocolVersion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match String::deserialize(deserializer).as_deref() {
+            Ok("2026-07-28") => Ok(Self::Stateless),
+            _ => Err(D::Error::custom(
+                "MCP protocol_version must be \"2026-07-28\"",
+            )),
+        }
+    }
 }
 
 fn enabled_by_default() -> bool {
@@ -700,6 +725,47 @@ mod tests {
     }
 
     #[test]
+    fn protocol_pin_is_exact_and_http_only() {
+        let legacy = json!({"url":"https://example.com/mcp"});
+        let McpServer::Http(server) = parse_server("remote", legacy.clone()).unwrap() else {
+            panic!("expected an HTTP server");
+        };
+        assert_eq!(server.protocol_version, None);
+        assert_eq!(serde_json::to_value(server).unwrap(), legacy);
+
+        let mut pinned = legacy.clone();
+        pinned["protocol_version"] = json!("2026-07-28");
+        let McpServer::Http(server) = parse_server("remote", pinned.clone()).unwrap() else {
+            panic!("expected an HTTP server");
+        };
+        assert_eq!(
+            server.protocol_version,
+            Some(McpHttpProtocolVersion::Stateless)
+        );
+        assert_eq!(serde_json::to_value(server).unwrap(), pinned);
+
+        for invalid in [
+            json!("2025-11-25"),
+            json!("auto"),
+            json!("2026-07-28 "),
+            json!({"2026-07-28": null}),
+            json!(7),
+            Value::Null,
+        ] {
+            let mut configured = legacy.clone();
+            configured["protocol_version"] = invalid;
+            assert!(parse_server("remote", configured).is_err());
+        }
+        assert!(
+            parse_server(
+                "local",
+                json!({"command":"python3", "protocol_version":"2026-07-28"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn exposure_defaults_to_direct_and_round_trips_explicit_modes() {
         let direct: McpStdioServer = serde_json::from_value(serde_json::json!({
             "command": "python3"
@@ -767,7 +833,7 @@ mod tests {
         let config = McpConfig::with_project(&root.join("user"), &root).unwrap();
         let manifest = r#"{"servers":{
             "local":{"command":"python3","args":["worker.py"],"cwd":"data","env":{"TOKEN":"${MISSING}"},"exposure":"deferred","tool_exposure":{"z*":"hidden","*":"direct"}},
-            "remote":{"url":"https://example.com/mcp","headers":{"X-Key":"${MISSING}"},"exposure":"hidden","tool_exposure":{"z*":"hidden","*":"direct"}}
+            "remote":{"url":"https://example.com/mcp","protocol_version":"2026-07-28","headers":{"X-Key":"${MISSING}"},"exposure":"hidden","tool_exposure":{"z*":"hidden","*":"direct"}}
         }}"#;
         for project in [false, true] {
             let path = if project {
@@ -1141,6 +1207,7 @@ mod tests {
                 enabled: true,
                 description: None,
                 url: url.into(),
+                protocol_version: None,
                 bearer_token_env: bearer_token_env.map(str::to_owned),
                 headers: Default::default(),
                 exposure: McpExposure::Direct,

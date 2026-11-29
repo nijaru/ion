@@ -100,6 +100,8 @@ jobs:
         run: python3 scripts/smoke_code_mode.py
       - name: MCP refresh smoke
         run: python3 scripts/smoke_mcp.py
+      - name: Stateless MCP HTTP smoke
+        run: python3 scripts/smoke_mcp_stateless.py
       - name: Explicit shared MCP reconnect smoke
         run: python3 scripts/smoke_mcp_reconnect.py
       - name: MCP configuration helper smoke

@@ -380,7 +380,7 @@ fn apply_custom_headers(
 ) -> HttpResult<reqwest::RequestBuilder> {
     for (name, value) in custom_headers {
         // Mirrors the SDK's reserved names. MCP-Protocol-Version is reserved
-        // but allowed because the worker injects it after initialization.
+        // but allowed here because the worker injects it.
         if ["accept", "mcp-session-id", "last-event-id"]
             .iter()
             .any(|reserved| name.as_str().eq_ignore_ascii_case(reserved))
@@ -795,6 +795,7 @@ mod tests {
                     enabled: true,
                     description: None,
                     url: format!("http://{address}/mcp"),
+                    protocol_version: None,
                     bearer_token_env: None,
                     headers: Default::default(),
                     exposure: McpExposure::Direct,

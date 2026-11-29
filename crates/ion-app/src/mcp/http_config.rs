@@ -113,6 +113,7 @@ mod tests {
             enabled: true,
             description: None,
             url: "https://example.test/mcp".into(),
+            protocol_version: None,
             bearer_token_env: None,
             headers: BTreeMap::new(),
             exposure: McpExposure::Direct,

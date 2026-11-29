@@ -371,6 +371,7 @@ async fn failed_http_startup_closes_pending_request_before_runtime_teardown() {
                 enabled: true,
                 description: None,
                 url: format!("http://{address}/mcp"), bearer_token_env: None,
+                protocol_version: None,
                 headers: Default::default(),
                 exposure: McpExposure::Direct,
                 tool_exposure: Default::default(),

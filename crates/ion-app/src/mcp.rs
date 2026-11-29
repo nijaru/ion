@@ -62,7 +62,10 @@ mod resource_tests;
 #[cfg(test)]
 mod schema_tests;
 
-pub use config::{McpConfig, McpExposure, McpHttpServer, McpListing, McpServer, McpStdioServer};
+pub use config::{
+    McpConfig, McpExposure, McpHttpProtocolVersion, McpHttpServer, McpListing, McpServer,
+    McpStdioServer,
+};
 
 #[derive(Clone)]
 struct ChangeHandler(Arc<AtomicU64>);
@@ -79,7 +82,7 @@ struct Server {
     description: Option<String>,
     exposure: McpExposure,
     tool_exposure: IndexMap<String, McpExposure>,
-    /// The initialize handshake advertised resource operations. Capabilities are
+    /// The server advertised resource operations at startup. Capabilities are
     /// fixed for the connection, so callers do not need a second discovery round.
     resources: bool,
     client: Arc<RwLock<Option<Connection>>>,

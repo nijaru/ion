@@ -1,8 +1,14 @@
 //! Owned protocol services, HTTP workers and local root processes.
-use std::{future::Future, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    future::{Future, ready},
+    path::Path,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
 use super::{
-    ChangeHandler, Client, McpServer,
+    ChangeHandler, Client, McpHttpProtocolVersion, McpServer,
     framing::{BoundedLineReader, MAX_MCP_MESSAGE_BYTES},
     http::OwnedHttpClient,
     http_config, launch,
@@ -10,8 +16,10 @@ use super::{
     stderr,
 };
 use anyhow::{Context, Result};
+use futures_util::future::Either;
 use rmcp::{
-    RoleClient,
+    ClientLifecycleMode, ClientServiceExt, RoleClient,
+    model::{ClientRequest, JsonRpcMessage, ProtocolVersion},
     service::{QuitReason, RxJsonRpcMessage, ServiceExt, TxJsonRpcMessage},
     transport::{
         StreamableHttpClientTransport, Transport, common::client_side_sse::SseRetryPolicy,
@@ -77,6 +85,12 @@ impl Connection {
                 (initialized, OwnedTransport::Stdio { process, stderr })
             }
             McpServer::Http(server) => {
+                let lifecycle = match server.protocol_version {
+                    Some(McpHttpProtocolVersion::Stateless) => ClientLifecycleMode::Discover {
+                        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                    },
+                    None => ClientLifecycleMode::Initialize,
+                };
                 let inherited = std::env::vars_os().collect();
                 let mut config = http_config::configuration(server, &inherited, cwd, stop.clone())
                     .await
@@ -97,10 +111,14 @@ impl Connection {
                 let initialized = initialize(
                     name,
                     &stop,
-                    handler.serve(Tracked(HttpLease {
-                        transport: Some(transport),
-                        returned: Some(returned),
-                    })),
+                    handler.serve_with_lifecycle(
+                        Tracked(HttpLease {
+                            transport: Some(transport),
+                            returned: Some(returned),
+                            discover_sent: false,
+                        }),
+                        lifecycle,
+                    ),
                 )
                 .await;
                 (
@@ -287,6 +305,7 @@ pub(super) fn combine_cleanup<T>(result: Result<T>, cleanup: Result<()>) -> Resu
 struct HttpLease {
     transport: Option<HttpTransport>,
     returned: Option<oneshot::Sender<HttpTransport>>,
+    discover_sent: bool,
 }
 
 impl Drop for HttpLease {
@@ -304,10 +323,22 @@ impl Transport<RoleClient> for HttpLease {
         &mut self,
         item: TxJsonRpcMessage<RoleClient>,
     ) -> impl Future<Output = std::result::Result<(), Self::Error>> + Send + 'static {
-        self.transport
-            .as_mut()
-            .expect("HTTP lease owns transport")
-            .send(item)
+        // rmcp may repeat discovery if a version rejection advertises the very
+        // same version. Ion pins one revision, so there is nothing to negotiate.
+        if matches!(&item, JsonRpcMessage::Request(request)
+            if matches!(request.request, ClientRequest::DiscoverRequest(_)))
+            && std::mem::replace(&mut self.discover_sent, true)
+        {
+            return Either::Left(ready(Err(StreamableHttpError::UnexpectedServerResponse(
+                "pinned MCP discovery was rejected; not retrying".into(),
+            ))));
+        }
+        Either::Right(
+            self.transport
+                .as_mut()
+                .expect("HTTP lease owns transport")
+                .send(item),
+        )
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
