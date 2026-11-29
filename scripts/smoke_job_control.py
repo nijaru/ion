@@ -152,9 +152,9 @@ def exercise(mode):
             job = os.tcgetpgrp(master)
             assert job != shell.pid and job > 0, "Ion is not a distinct foreground job"
 
-            def suspend(key):
+            def suspend(request):
                 checkpoint = len(terminal.output)
-                terminal.send(key)
+                request()
                 terminal.until(lambda: PROMPT in terminal.output[checkpoint:])
                 state = subprocess.check_output(["ps", "-o", "stat=", "-p", str(job)]).strip()
                 assert b"T" in state, (job, state)
@@ -185,7 +185,12 @@ def exercise(mode):
 
             terminal.send("\x1b[200~  keep 🦀\ntail\x1b[201~")
             terminal.send(b"\x1b[D" * 4)
-            suspend(b"\x1a")
+            # Keep legacy and enhanced Ctrl-Z coverage, and exercise the
+            # process signal in both an idle and a running chat.
+            if mode == "inline":
+                suspend(lambda: os.kill(job, signal.SIGTSTP))
+            else:
+                suspend(lambda: terminal.send(b"\x1a"))
             assert not requests, "suspension admitted an unsent draft"
             # Both terminal-global preferences and stty changes belong to the
             # shell's new acquisition. An editor scope's retained baseline must
@@ -212,7 +217,10 @@ def exercise(mode):
             assert requests[0]["messages"][-1]["content"] == "  keep 🦀\nXtail", requests[0]
 
             terminal.send("follow 🦀\x1b[D")
-            suspend(b"\x1b[122;5u")  # Enhanced-keyboard Ctrl-Z while a Turn is running.
+            if mode == "fullscreen":
+                suspend(lambda: os.kill(job, signal.SIGTSTP))
+            else:
+                suspend(lambda: terminal.send(b"\x1b[122;5u"))
             release.set()
             assert response_sent.wait(5), "fixture response did not finish while Ion was stopped"
             checkpoint = len(terminal.output)
@@ -237,7 +245,7 @@ def exercise(mode):
             endings = [entry for entry in facts if entry["kind"] == "turn_ended"]
             assert len(endings) == 2 and all(entry["data"]["reason"] == "completed" for entry in endings), endings
             assert len([entry for entry in facts if entry["kind"] == "turn_started"]) == 2
-            print(f"Ion {mode} Ctrl-Z/fg: fresh shell stty, retained cursor, resize, busy no-replay: OK")
+            print(f"Ion {mode} Ctrl-Z and SIGTSTP/fg: fresh shell stty, retained cursor, resize, busy no-replay: OK")
         finally:
             release.set()
             if job is not None:
@@ -291,7 +299,10 @@ def exercise_startup(choice):
             terminal.send(query)
             terminal.until(lambda: query in CSI.sub(b"", terminal.output))
             checkpoint = len(terminal.output)
-            terminal.send(b"\x1a")
+            if choice == "Session":
+                os.kill(job, signal.SIGTSTP)
+            else:
+                terminal.send(b"\x1a")
             terminal.until(lambda: PROMPT in terminal.output[checkpoint:])
             assert b"T" in subprocess.check_output(["ps", "-o", "stat=", "-p", str(job)])
             assert os.tcgetpgrp(master) == shell.pid
@@ -322,7 +333,7 @@ def exercise_startup(choice):
             job = None
             assert not list((work / "ion").rglob("*.sqlite")), "chooser allocated a Session"
             assert not (work / "ion/models.json").exists(), "chooser changed model defaults"
-            print(f"Startup {choice} Ctrl-Z/fg: fresh shell anchor, retained query, no admission: OK")
+            print(f"Startup {choice} suspend/fg: fresh shell anchor, retained query, no admission: OK")
         finally:
             if job is not None:
                 try:

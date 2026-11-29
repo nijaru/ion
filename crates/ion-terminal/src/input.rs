@@ -179,8 +179,7 @@ impl MouseEvent {
     }
 }
 
-/// All terminal-originated input consumed by a frontend. Stream end is
-/// `None`, not an event.
+/// Input consumed by a terminal frontend. Stream end is `None`, not an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
     Key(KeyEvent),
@@ -190,6 +189,8 @@ pub enum InputEvent {
     Resize(Size),
     /// The neutral color snapshot or its refresh-needed status changed.
     ColorsChanged,
+    /// An external SIGTSTP was received while the frontend owns the terminal.
+    SuspendRequested,
 }
 
 #[derive(Debug)]

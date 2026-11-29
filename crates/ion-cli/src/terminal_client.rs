@@ -236,7 +236,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         let questions = runtime
             .attach_question_responder()
             .context("attach the terminal question consumer")?;
-        terminal_owner = Some(TerminalSession::enter()
+        terminal_owner = Some(TerminalSession::enter_with_job_control()
             .await
             .context("interactive chat requires a terminal")?);
         let terminal = terminal_owner.as_mut().expect("entered terminal");
@@ -363,7 +363,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                     ui.finish_history_read(current);
                     continue;
                 },
-                event = terminal.next_input() => event,
+                event = terminal.next_input_with_job_control() => event,
                 joined = async { (&mut ui.clipboard_job.as_mut().expect("pending clipboard").task).await }, if ui.clipboard_job.is_some() => {
                     if let Err(error) = finish_joined_clipboard_paste(&mut ui, joined) {
                         ui.status = format!("Paste failed: {error:#}");
@@ -409,6 +409,10 @@ pub async fn chat(init: ChatInit) -> Result<()> {
             let event = event.context("terminal input ended unexpectedly")?;
             invalidate_resized_input(terminal, screen, &mut ui)?;
             match event? {
+                InputEvent::SuspendRequested => {
+                    suspend_terminal(terminal, screen, &mut ui, &mut program).await?;
+                    poll_control = true;
+                },
                 InputEvent::Key(key) => {
                     if ui.begin_key(key) { continue; }
                     if ui.keys.matches(KeyAction::Suspend, key) {

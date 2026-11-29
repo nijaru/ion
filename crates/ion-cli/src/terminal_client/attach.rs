@@ -249,7 +249,7 @@ async fn drive(
             }
             InputEvent::Resize(_) => {}
             InputEvent::Rejected(error) => notice = Some(error.to_string()),
-            InputEvent::Mouse(_) | InputEvent::ColorsChanged => {}
+            InputEvent::Mouse(_) | InputEvent::ColorsChanged | InputEvent::SuspendRequested => {}
         }
     }
 }

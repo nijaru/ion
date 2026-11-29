@@ -1712,6 +1712,7 @@ name = "ion-terminal"
 version = "0.0.0"
 dependencies = [
  "crossterm",
+ "libc",
  "ratatui",
  "rustix",
  "termwiz",

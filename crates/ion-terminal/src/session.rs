@@ -17,6 +17,10 @@ use crate::publication::PreparedPaint;
 use crate::requirements::TerminalRequirements;
 use crate::{CapabilitySupport, PaintReceipt, ProgramStatus, Screen};
 
+#[path = "job_control.rs"]
+mod job_control;
+use job_control::JobControl;
+
 #[path = "modes.rs"]
 mod modes;
 use modes::{ExternalCustody, PrivateMode, TerminalState};
@@ -109,6 +113,8 @@ impl Write for TerminalWriter<'_> {
 /// The process's exclusive physical terminal owner. Normal transitions,
 /// output, and the panic hook use the same mode custody and output lock.
 pub struct TerminalSession {
+    // Drop the signal scope before relinquishing the physical owner registry.
+    job_control: Option<JobControl>,
     state: Arc<Mutex<State>>,
     input: InputStream,
 }
@@ -119,6 +125,20 @@ impl TerminalSession {
     }
 
     pub async fn with_requirements(requirements: TerminalRequirements) -> io::Result<Self> {
+        Self::enter_owner(requirements, false).await
+    }
+
+    /// Trap SIGTSTP while raw modes are owned by this terminal. The host must
+    /// reserve SIGTSTP for this terminal client and service suspension requests
+    /// through `next_input_with_job_control` and `suspend_to_job_control`.
+    pub async fn enter_with_job_control() -> io::Result<Self> {
+        Self::enter_owner(TerminalRequirements::default(), true).await
+    }
+
+    async fn enter_owner(
+        requirements: TerminalRequirements,
+        job_control: bool,
+    ) -> io::Result<Self> {
         install_panic_hook();
         let state = {
             let mut owner = PANIC_OWNER
@@ -138,6 +158,7 @@ impl TerminalSession {
         let mut session = Self {
             state,
             input: InputStream::new()?,
+            job_control: job_control.then(JobControl::enter).transpose()?,
         };
         session.lock().activate()?;
         session.negotiate_keyboard().await?;
@@ -174,7 +195,17 @@ impl TerminalSession {
         output.flush()
     }
 
+    /// Read only terminal input. Secret entry and attached process views defer
+    /// pending suspension requests until the resumable frontend takes over.
     pub async fn next_input(&mut self) -> Option<io::Result<InputEvent>> {
+        self.read_input(false).await
+    }
+
+    pub async fn next_input_with_job_control(&mut self) -> Option<io::Result<InputEvent>> {
+        self.read_input(true).await
+    }
+
+    async fn read_input(&mut self, job_control: bool) -> Option<io::Result<InputEvent>> {
         loop {
             // notify_waiters reaches futures created before the notification,
             // even before their first poll. Create this before checking custody
@@ -186,6 +217,9 @@ impl TerminalSession {
             let event = tokio::select! {
                 biased;
                 () = panicked => continue,
+                () = JobControl::requested(self.job_control.as_mut()), if job_control => {
+                    Some(Ok(InputEvent::SuspendRequested))
+                },
                 event = self.input.next() => event,
             };
             if let Err(error) = self.check_active() {
@@ -504,6 +538,9 @@ impl TerminalSession {
     }
 
     fn reacquire_input(&mut self) -> io::Result<()> {
+        if let Some(job_control) = &mut self.job_control {
+            job_control.reacquire()?;
+        }
         self.input.resume()?;
         self.input.reacquire_observations();
         self.lock().activate()
@@ -512,7 +549,12 @@ impl TerminalSession {
     pub fn restore(&mut self) -> io::Result<()> {
         let input = self.input.suspend();
         let modes = self.lock().restore();
-        input.and(modes)
+        // Restore inherited job-control behavior only after removing raw modes
+        // and the input reader. An external editor can then stop normally.
+        input.and(modes.and_then(|()| match &mut self.job_control {
+            Some(job_control) => job_control.release(),
+            None => Ok(()),
+        }))
     }
 }
 

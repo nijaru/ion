@@ -38,7 +38,7 @@ pub async fn setup_model(
         !termination.is_cancelled(),
         "application startup interrupted"
     );
-    let mut terminal = TerminalSession::enter().await?;
+    let mut terminal = TerminalSession::enter_with_job_control().await?;
     let mut ui = Frontend {
         keys: keys.clone(),
         themes: themes.clone(),
@@ -86,7 +86,7 @@ pub async fn choose_session(
         !termination.is_cancelled(),
         "application startup interrupted"
     );
-    let mut terminal = TerminalSession::enter().await?;
+    let mut terminal = TerminalSession::enter_with_job_control().await?;
     let mut ui = Frontend {
         keys: keys.clone(),
         themes: themes.clone(),
@@ -117,13 +117,16 @@ pub async fn choose_session(
                     }
                     continue;
                 },
-                event = terminal.next_input() => event,
+                event = terminal.next_input_with_job_control() => event,
             };
             terminal
                 .check_active()
                 .context("Session picker terminal failed")?;
             invalidate_resized_input(&terminal, &mut screen, &mut ui)?;
             match event.context("Session picker input ended")?? {
+                InputEvent::SuspendRequested => {
+                    suspend_terminal(&mut terminal, &mut screen, &mut ui, &mut program).await?;
+                }
                 InputEvent::Key(key) if keys.matches(KeyAction::Suspend, key) => {
                     suspend_terminal(&mut terminal, &mut screen, &mut ui, &mut program).await?;
                 }
@@ -274,13 +277,16 @@ async fn run(
             biased;
             _ = ui.termination.cancelled() => anyhow::bail!("application startup interrupted"),
             _ = tokio::time::sleep(std::time::Duration::from_millis(50)), if !painted => continue,
-            event = terminal.next_input() => event.context("model setup input ended")??,
+            event = terminal.next_input_with_job_control() => event.context("model setup input ended")??,
         };
         terminal
             .check_active()
             .context("model setup terminal failed")?;
         invalidate_resized_input(terminal, screen, ui)?;
         match event {
+            InputEvent::SuspendRequested => {
+                suspend_terminal(terminal, screen, ui, &mut program).await?;
+            }
             InputEvent::Key(key) if ui.keys.matches(KeyAction::Suspend, key) => {
                 suspend_terminal(terminal, screen, ui, &mut program).await?;
             }
