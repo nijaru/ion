@@ -63,6 +63,7 @@ impl<'a> RenderOptions<'a> {
 
 pub(crate) mod delegation;
 mod observations;
+mod stream;
 pub(crate) use observations::compact_count as compact_discovery_count;
 
 pub(crate) enum RecordedExit {
@@ -508,11 +509,12 @@ fn render_text(
             }
             continue;
         }
-        let source = MappedLine::component(
-            Line::from(Span::raw(text.to_owned())),
-            Component::Field(field),
-            byte,
-        );
+        let component = Component::Field(field);
+        let source = if matches!(field, Field::Stdout | Field::Stderr) {
+            stream::mapped_line(text, component, byte)
+        } else {
+            MappedLine::component(Line::from(Span::raw(text.to_owned())), component, byte)
+        };
         let visible = if expanded {
             source
         } else {
@@ -829,6 +831,44 @@ pub(crate) mod tests {
             rows.iter()
                 .any(|row| row.line.to_string().contains("SHORT_WARNING"))
         );
+    }
+
+    #[test]
+    fn command_preview_keeps_the_latest_text_and_original_wrapped_byte_positions() {
+        let theme = Theme::default();
+        let detail = RenderOptions::new(
+            OutputDetail::Expanded,
+            &theme,
+            ThinkingVisibility::Hidden,
+            std::path::Path::new("/workspace"),
+        );
+        let text = "STALE\r\x1b[31m甲\x1b[32mFAIL\x1b[0m\r\n\x1b]8;;unfinished\nNEXT";
+        let mut rows = Vec::new();
+        render_command(&mut rows, &json!({"stdout": text}), "", 7, &detail, 4, true);
+        let visible: Vec<_> = rows.iter().map(|row| row.line.to_string()).collect();
+        assert!(
+            visible.iter().any(|row| row.trim() == "甲FAI"),
+            "{visible:?}"
+        );
+        assert!(
+            visible.iter().any(|row| row.trim() == "NEXT"),
+            "{visible:?}"
+        );
+        assert!(
+            !visible
+                .iter()
+                .any(|row| row.contains("STALE") || row.contains('['))
+        );
+        let wrapped = rows
+            .iter()
+            .find(|row| row.line.to_string().trim() == "L")
+            .unwrap();
+        let last = text.find("FAIL").unwrap() + 3;
+        assert!(wrapped.map.iter().any(|mapping| mapping.origin
+            == crate::display_text::Origin::Component {
+                component: Component::Field(Field::Stdout),
+                bytes: last..last + 1,
+            }));
     }
 
     #[test]

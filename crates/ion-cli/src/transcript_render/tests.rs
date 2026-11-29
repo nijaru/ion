@@ -905,7 +905,8 @@ fn output_modes_disclose_ranges_streams_and_uncoalesced_observations() {
     assert!(compact.contains("LAST_STDOUT") && !compact.contains("FIRST_STDOUT"));
     assert!(
         compact.contains("stderr")
-            && compact.contains("diagnostic�[2J")
+            && compact.contains("diagnostic")
+            && !compact.contains("[2J")
             && !compact.contains('\u{1b}')
     );
     assert!(compact.contains("1 earlier stdout lines"));
