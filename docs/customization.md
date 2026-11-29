@@ -134,8 +134,9 @@ After `/reload`, use `/prompts` or type `/review-change` to discover it:
 
 Templates support positional arguments such as `$1`, all arguments with `$@`,
 and defaults such as `${2:-the current diff}`. These are text substitutions, not
-shell execution or environment expansion. Quoted arguments keep spaces together.
-Expanded arguments are not recursively interpreted as another resource command.
+shell execution or environment expansion. Quotes at the start of an argument
+keep spaces together; apostrophes within words stay literal. Expanded arguments
+are not recursively interpreted as another resource command.
 Choose a name that does not conflict with a built-in slash command; terminal
 chat reports conflicts rather than advertising the template as usable.
 

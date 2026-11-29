@@ -191,6 +191,13 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         assert "AUDIT_BODY_MARKER" in requests[baseline + 1]["messages"][-1]["content"]
         assert "User request: src/lib.rs" in requests[baseline + 1]["messages"][-1]["content"]
 
+        (prompts / "ask.md").write_text("Second: $2\nAll: $@\n")
+        for text in ("why doesn't this work", "why doesn't the user's cache work"):
+            result = subprocess.run([binary, "--cwd", workspace, "run", f"/ask {text}"], env=env, check=True, capture_output=True, text=True)
+            assert result.stdout.strip() == "RESOURCE_OK", result
+            assert requests[-1]["messages"][-1]["content"].strip() == f"Second: doesn't\nAll: {text}"
+        (prompts / "ask.md").unlink()
+
         # Explicit paths are invocation-local, ordered and inert. A standalone
         # Markdown file need not live in a directory matching its skill name.
         selected_file = workspace / "chosen.md"

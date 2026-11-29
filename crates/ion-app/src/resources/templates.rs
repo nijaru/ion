@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::{
     ResourceDiagnostic, ResourcePaths, frontmatter, project_directories, read_resource, valid_name,
 };
-use crate::command_args::parse_args;
+use crate::command_args::parse_prompt_args;
 
 #[derive(Debug, Clone)]
 pub struct PromptTemplate {
@@ -191,7 +191,7 @@ impl PromptTemplate {
                 max_output_bytes
             );
         }
-        substitute(&self.body, &parse_args(raw_args)?, max_output_bytes)
+        substitute(&self.body, &parse_prompt_args(raw_args)?, max_output_bytes)
     }
 }
 

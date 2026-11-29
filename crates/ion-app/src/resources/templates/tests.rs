@@ -27,6 +27,24 @@ fn substitution_preserves_semantics_under_raw_argument_and_output_byte_caps() {
         ("${bad}", "", 6, Some("${bad}")),
         ("$1", r"a\ b", 4, Some("a b")),
         ("$1", "'$@'", 4, Some("$@")),
+        (
+            "$2: $@",
+            "why doesn't this work",
+            64,
+            Some("doesn't: why doesn't this work"),
+        ),
+        (
+            "$2: $@",
+            "why doesn't the user's cache work",
+            64,
+            Some("doesn't: why doesn't the user's cache work"),
+        ),
+        (
+            "$1 / $2",
+            "'two words' can't",
+            32,
+            Some("two words / can't"),
+        ),
         ("$1", "'unterminated", 64, None),
         ("$1", "unfinished\\", 64, None),
     ];

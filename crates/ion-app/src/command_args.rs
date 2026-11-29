@@ -1,11 +1,26 @@
-//! One literal argv parser for prompt templates and explicit user commands.
-//! Quotes and escapes group argv; there is no variable, glob or command
-//! substitution. Expansion and execution remain separate owners.
+//! Literal arguments for prompt templates and explicit user commands.
+//! Both support quoting and escapes, not variable, glob or command
+//! substitution. Only executable argv recognizes quotes inside an argument.
 
 use anyhow::{Result, anyhow};
 
-/// Tokenize literal user arguments. This never consults a shell or filesystem.
+/// Tokenize literal executable arguments without consulting a shell or filesystem.
 pub fn parse_args(input: &str) -> Result<Vec<String>> {
+    parse(input, QuotePosition::Anywhere)
+}
+
+/// Prompt arguments often contain natural prose; quotes only open a new argument.
+pub(crate) fn parse_prompt_args(input: &str) -> Result<Vec<String>> {
+    parse(input, QuotePosition::ArgumentStart)
+}
+
+#[derive(Clone, Copy)]
+enum QuotePosition {
+    Anywhere,
+    ArgumentStart,
+}
+
+fn parse(input: &str, position: QuotePosition) -> Result<Vec<String>> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut quote = None;
@@ -13,7 +28,7 @@ pub fn parse_args(input: &str) -> Result<Vec<String>> {
     let mut chars = input.chars();
     while let Some(ch) = chars.next() {
         match (quote, ch) {
-            (None, '\'' | '"') => {
+            (None, '\'' | '"') if !started || matches!(position, QuotePosition::Anywhere) => {
                 quote = Some(ch);
                 started = true;
             }
@@ -77,6 +92,10 @@ mod tests {
             ["one", "two words", "three $HOME", "four five"]
         );
         assert_eq!(parse_args("\"; rm -rf nope\"").unwrap(), ["; rm -rf nope"]);
+        assert_eq!(
+            parse_args("--label='two words'").unwrap(),
+            ["--label=two words"]
+        );
         assert!(parse_args("'unclosed").is_err());
         assert!(parse_args("trailing\\").is_err());
     }
