@@ -243,9 +243,12 @@ impl ToolExecutor for Subagent {
             };
             match input {
                 Input::Start(start) => {
+                    let Some(selection) = invocation.tool_selection() else {
+                        return failure("subagent requires the calling request's tool selection");
+                    };
                     let startup_timeout_ms = start.startup_timeout_ms;
                     let prepared = match start
-                        .prepare(self, reasoning, origin.turn(), invocation.stop())
+                        .prepare(self, reasoning, origin.turn(), selection, invocation.stop())
                         .await
                     {
                         Ok(prepared) => prepared,

@@ -172,6 +172,7 @@ pub struct ToolInvocation<'a> {
     reasoning: Option<Reasoning>,
     delegation: Option<crate::delegation::AdmissionPort>,
     model_messages: &'a [Message],
+    tool_selection: Option<&'a crate::ToolSelection>,
     artifacts: Option<crate::ArtifactSink>,
     progress: Option<ToolOutputProgress>,
 }
@@ -188,6 +189,7 @@ impl<'a> ToolInvocation<'a> {
             reasoning: None,
             delegation: None,
             model_messages: &[],
+            tool_selection: None,
             artifacts: None,
             progress: None,
         }
@@ -213,6 +215,17 @@ impl<'a> ToolInvocation<'a> {
     pub(crate) fn with_model_messages(mut self, messages: &'a [Message]) -> Self {
         self.model_messages = messages;
         self
+    }
+
+    pub(crate) fn with_tool_selection(mut self, selection: &'a crate::ToolSelection) -> Self {
+        self.tool_selection = Some(selection);
+        self
+    }
+
+    /// Filter used by the dispatching catalog, including any Session restriction.
+    /// Available to routed executors; this does not grant execution authority.
+    pub fn tool_selection(&self) -> Option<&crate::ToolSelection> {
+        self.tool_selection
     }
 
     /// Retain raw evidence in this Session. Untracked execution must supply an
@@ -310,6 +323,7 @@ impl<'a> ToolInvocation<'a> {
                 delegation: Some(port),
                 reasoning: Some(reasoning),
                 model_messages: &[],
+                tool_selection: None,
                 artifacts: None,
                 progress: None,
                 origin: Some(ToolOrigin {

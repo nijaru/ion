@@ -828,6 +828,7 @@ impl ToolCatalog {
                             reason: "stopped before executor dispatch".into(),
                         };
                     }
+                    let invocation = invocation.with_tool_selection(&self.selection);
                     ToolExecution::output(executor.execute(invocation).await)
                 }))
             }

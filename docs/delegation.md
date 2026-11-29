@@ -4,7 +4,7 @@ Ask Ion to delegate a self-contained task, for example:
 
 > Start a background subagent to review the parser's error handling without editing files. Return its task handle. Keep working on the caller tests here.
 
-The coding `subagent` tool starts another Session using the same engine. The child inherits the captured parent model route, reasoning setting, workspace and selected tools unless supported options explicitly override them. It does not automatically get a separate worktree or sandbox. Give concurrent writers separate workspaces; a read-only request is an instruction, not filesystem isolation.
+The coding `subagent` tool starts another Session using the same engine. The child inherits the parent's model route, reasoning setting and workspace unless you override them. Its tools are limited by the calling request's filter, including any restriction saved in the parent Session. Resuming a child also respects any restriction already saved in the child Session. It does not automatically get a separate worktree or sandbox. Give concurrent writers separate workspaces; a read-only request is an instruction, not filesystem isolation.
 
 A child cannot recursively invoke the built-in subagent tool. If `subagent` is excluded from the parent's tools, the model cannot use it.
 

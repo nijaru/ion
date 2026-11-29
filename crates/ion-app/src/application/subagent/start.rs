@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use ion_ai::{Message, ModelRef, Reasoning};
-use ion_core::{DelegationTarget, ForkPoint};
+use ion_core::{DelegationTarget, ForkPoint, ToolSelection};
 use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -66,6 +66,7 @@ impl Start {
         host: &Subagent,
         inherited_reasoning: Reasoning,
         turn: u64,
+        inherited_selection: &ToolSelection,
         stop: &CancellationToken,
     ) -> Result<PreparedStart> {
         ensure!(
@@ -128,18 +129,20 @@ impl Start {
         let join_timeout_ms = matches!(self.mode, Mode::Foreground)
             .then(|| self.join_timeout_ms.unwrap_or(DEFAULT_JOIN_MS));
         let inherited_application = host.application.clone();
+        let selection = inherited_application
+            .coding
+            .tool_selection(false)
+            .narrowed_by(inherited_selection);
         let parent_cwd = host.cwd.clone();
         let directory = host.directory.clone();
         let authority = host.authority.clone();
         let mut preparation =
             DelegationPreparation::start(Some(self.startup_timeout_ms), stop, move |stop| {
                 check_stop(&stop)?;
-                let application = if let Some(identity) = identity {
-                    // Same identity retains the captured route, including unsaved
-                    // overrides. Alternate identity is resolved exactly once here.
-                    let selected = if identity == inherited_application.selected.identity() {
-                        inherited_application.selected.clone()
-                    } else {
+                // Same identity retains the captured route, including unsaved
+                // overrides. Alternate identity is resolved exactly once here.
+                let selected = match identity {
+                    Some(identity) if identity != inherited_application.selected.identity() => {
                         ensure!(
                             !matches!(
                                 inherited_application.selected,
@@ -153,14 +156,16 @@ impl Start {
                             .models()
                             .resolve_identity(&identity)?
                             .into()
-                    };
-                    Arc::new(ChildApplication {
-                        coding: inherited_application.coding.clone(),
-                        selected,
-                    })
-                } else {
-                    inherited_application
+                    }
+                    _ => inherited_application.selected.clone(),
                 };
+                let application = Arc::new(ChildApplication {
+                    coding: inherited_application
+                        .coding
+                        .clone()
+                        .with_tool_selection(selection),
+                    selected,
+                });
                 let target = if let Some(path) = self.resume {
                     DelegationTarget::resume(parent_cwd.join(path))?
                 } else {

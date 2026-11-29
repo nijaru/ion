@@ -116,13 +116,21 @@ try {
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 users = [m["content"] for m in body["messages"] if m["role"] == "user"]
                 task = users[0]
-                phase = next((x for x in reversed(users) if x in ("BASE", "FOLLOW2", "FOLLOW3")), task)
+                phase = next((x for x in reversed(users) if x in ("BASE", "FOLLOW2", "FOLLOW3", "PARENT_ONE", "PARENT_TWO")), task)
                 requests.append((phase, body))
                 count = sum(p == phase for p, _ in requests)
-                if task == "PARENT_ONE":
-                    delta = tool("code_mode", {"code": first_code(parent_for(task))}) if count == 1 else {"content": "FIRST_PARENT_DONE"}
-                elif task == "PARENT_TWO":
-                    delta = tool("subagent", {"action": "start", "task": "FOLLOW3", "resume": str(resumed_path), "cwd": "child"}) if count == 1 else {"content": "SECOND_PARENT_DONE"}
+                if task == "PARENT_ONE_SEED":
+                    if phase == "PARENT_ONE":
+                        delta = tool("code_mode", {"code": first_code(parent_for(phase))}) if count == 1 else {"content": "FIRST_PARENT_DONE"}
+                    else:
+                        delta = {"content": "Seeded the restricted Code Mode parent"}
+                elif task == "PARENT_TWO_SEED":
+                    names = {t["function"]["name"] for t in body.get("tools", [])}
+                    assert names == {"read", "exec", "subagent"}, names
+                    if phase == "PARENT_TWO":
+                        delta = tool("subagent", {"action": "start", "task": "FOLLOW3", "resume": str(resumed_path), "cwd": "child"}) if count == 1 else {"content": "SECOND_PARENT_DONE"}
+                    else:
+                        delta = {"content": "Seeded the restricted parent"}
                 else:
                     assert task == "BASE", users
                     assert body["model"] == {"BASE": "saved", "FOLLOW2": "parent", "FOLLOW3": "fresh"}[phase], body["model"]
@@ -134,8 +142,8 @@ try {
                     if phase != "BASE":
                         assert any(m["role"] == "assistant" and m.get("content") == "SAVED:" + nonce for m in body["messages"]), body["messages"]
                         assert nonce in json.dumps([m for m in body["messages"] if m["role"] == "tool"])
-                    if phase == "FOLLOW3":
-                        assert "write" not in names, "old conversation cannot restore an excluded executor"
+                    expected = {"read", "exec"} if phase == "FOLLOW3" else {"read", "exec", "write", "code_mode"}
+                    assert names == expected, (phase, "child did not inherit the reopened parent's filter", names)
                     if count == 1:
                         delta = tool("exec", {"command": "exec " + shlex.join([sys.executable, str(program), phase, nonce]), "timeout_ms": 20000})
                     elif phase == "FOLLOW2" and count == 2:
@@ -175,13 +183,14 @@ try {
 
         configure("saved", "saved")
         configure("smoke", "parent")
-        output = run("--tools", "read,write,exec,subagent,code_mode", "--code-mode", "--json", "run", "PARENT_ONE")
+        run("--tools", "read,write,exec,subagent,code_mode", "run", "PARENT_ONE_SEED")
+        output = run("--continue", "--code-mode", "--json", "run", "PARENT_ONE")
         records = [json.loads(line) for line in output.stdout.splitlines()]
         completed = next(r for r in records if r["type"] == "tool_finished")
         assert "result" in completed["output"], completed
         result = completed["output"]["result"]
-        assert "unsupported" not in result, result
         assert not failures, failures
+        assert "unsupported" not in result, result
         first = result["first"]
         [second] = result["second"]["value"]["runs"]
         assert first["id"] != second["id"] and first["child_session"] == second["child_session"]
@@ -203,7 +212,8 @@ try {
         before_header, before_entries = facts(resumed_path)
         marker.write_text("CURRENT_CHILD_RESOURCES_V2\n")
         configure("fresh", "fresh")
-        output = run("--tools", "read,exec,subagent", "--json", "run", "PARENT_TWO")
+        run("--tools", "read,exec,subagent", "run", "PARENT_TWO_SEED")
+        output = run("--continue", "--json", "run", "PARENT_TWO")
         records = [json.loads(line) for line in output.stdout.splitlines()]
         third = next(r["output"] for r in records if r["type"] == "tool_finished")
         assert third["child_session"] == first["child_session"] and len({first["id"], second["id"], third["id"]}) == 3
@@ -231,13 +241,14 @@ try {
         assert set(admissions) == set(outcomes) == {first["id"], second["id"], third["id"]}
         for report in (first, second, third):
             assert outcomes[report["id"]] == report["outcome"]
-        assert [sum(p == phase for p, _ in requests) for phase in ("PARENT_ONE", "BASE", "FOLLOW2", "PARENT_TWO", "FOLLOW3")] == [2, 2, 3, 2, 2]
+        phases = ("PARENT_ONE_SEED", "PARENT_ONE", "BASE", "FOLLOW2", "PARENT_TWO_SEED", "PARENT_TWO", "FOLLOW3")
+        assert [sum(p == phase for p, _ in requests) for phase in phases] == [1, 2, 2, 3, 1, 2, 2]
         for phase in ("BASE", "FOLLOW2", "FOLLOW3"):
             assert (child_cwd / (phase + ".effect")).read_text() == nonce
             assert Path((child_cwd / (phase + ".cwd")).read_text()).samefile(child_cwd)
             pid = int((child_cwd / (phase + ".pid")).read_text())
             assert subprocess.run(["ps", "-p", str(pid)], capture_output=True, check=False).returncode != 0
-        print("coding resume: same durable conversation, independent retained runs and stale controls, exclusive pre-admission refusal, fresh routes/resources/grants across restart; HTTP/native/facts verified: OK")
+        print("coding resume: same durable conversation, independent retained runs, fresh routes/resources, saved parent tool filters; HTTP/native/facts verified: OK")
     finally:
         server.shutdown()
         server.server_close()
