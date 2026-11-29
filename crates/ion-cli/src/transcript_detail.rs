@@ -8,8 +8,6 @@ use crate::transcript_render::{
     activity::{kind_label, state_label},
 };
 use document::{Anchor, Document, Field};
-#[cfg(test)]
-use ion_core::TranscriptProjection;
 use ion_core::{
     AgentEvent, LiveTranscript, TranscriptActivity, TranscriptActivityIdentity, TranscriptItem,
     TranscriptSource,
@@ -43,6 +41,7 @@ pub struct DetailView {
     tool: Option<ToolSelection>,
     through: Option<Boundary>,
     anchor: Option<Anchor>,
+    hunk_aligned: bool,
     initial_source: Option<TranscriptSource>,
     viewport: usize,
     page: Option<Page>,
@@ -231,6 +230,9 @@ impl DetailView {
             KeyAction::PageDown => self.scroll_by(self.viewport.saturating_sub(2).max(1) as isize),
             KeyAction::DetailStart => self.scroll_by(isize::MIN),
             KeyAction::DetailEnd => self.scroll_by(isize::MAX),
+            KeyAction::PreviousHunk | KeyAction::NextHunk => {
+                self.jump_hunk(action == KeyAction::NextHunk);
+            }
             KeyAction::Earlier | KeyAction::Later if self.tool.is_some() => {
                 if let Some(tool) = page.adjacent_tools[usize::from(action == KeyAction::Later)] {
                     *self = Self::new(Some(tool));
@@ -239,14 +241,34 @@ impl DetailView {
             KeyAction::Earlier if page.before.is_some() => {
                 self.through = page.before;
                 self.anchor = None;
+                self.hunk_aligned = false;
                 self.invalidate();
             }
             KeyAction::Later => {
                 self.through = page.later;
                 self.anchor = None;
+                self.hunk_aligned = false;
                 self.invalidate();
             }
             _ => {}
+        }
+    }
+
+    fn jump_hunk(&mut self, forward: bool) {
+        let Some(page) = &self.page else { return };
+        let top = self.top(page, self.viewport);
+        let hunks = &page.document.hunks;
+        let target = if forward {
+            hunks.get(hunks.partition_point(|row| *row <= top))
+        } else {
+            hunks[..hunks.partition_point(|row| *row < top)].last()
+        };
+        if let Some(&row) = target {
+            self.anchor = Some(page.document.anchor(row));
+            self.hunk_aligned = true;
+            if self.tool.is_none() {
+                self.through = page.last;
+            }
         }
     }
 
@@ -269,7 +291,13 @@ impl DetailView {
     }
 
     fn top(&self, page: &Page, height: usize) -> usize {
-        let limit = page.document.len.saturating_sub(height.max(1));
+        // Put an explicit hunk jump at the top even when a short patch fits
+        // on one screen or the final hunk has little content after it.
+        let limit = if self.hunk_aligned {
+            page.document.len.saturating_sub(1)
+        } else {
+            page.document.len.saturating_sub(height.max(1))
+        };
         // A chosen tool is a document to read from its heading. Only the
         // conversation view follows the tail until the reader moves away.
         self.anchor.as_ref().map_or_else(
@@ -278,18 +306,31 @@ impl DetailView {
         )
     }
 
+    pub(crate) fn hunk_aligned(&self) -> bool {
+        self.hunk_aligned
+    }
+
     /// Positive movement reads newer rows; only deliberate navigation replaces
     /// the source point. Measurement/clamping never accumulates reflow drift.
     pub(crate) fn scroll_by(&mut self, movement: isize) {
         let Some(page) = &self.page else { return };
         let top = self.top(page, self.viewport);
         let limit = page.document.len.saturating_sub(self.viewport.max(1));
-        let next = top.saturating_add_signed(movement).min(limit);
+        // When a hunk starts below the normal scroll limit, scroll up from
+        // that row without snapping. End explicitly restores the bottom view.
+        let ceiling = if movement == isize::MAX {
+            limit
+        } else {
+            limit.max(top)
+        };
+        let next = top.saturating_add_signed(movement).min(ceiling);
         if movement > 0 && next == limit && self.tool.is_none() && page.end == page.total {
             self.anchor = None;
             self.through = None;
+            self.hunk_aligned = false;
         } else if next != top {
             self.anchor = Some(page.document.anchor(next));
+            self.hunk_aligned = next > limit;
             if movement < 0 && self.tool.is_none() {
                 self.through = page.last;
             }
@@ -552,17 +593,18 @@ impl DetailView {
     }
 
     pub(crate) fn controls(&self, keys: &crate::keybindings::KeyBindings) -> String {
+        let hunks = self.hunk_controls(keys);
         let title = self.tool.map_or_else(
             || {
                 format!(
-                    "Conversation · {} older / {} newer",
+                    "Conversation{hunks} · {} older / {} newer",
                     keys.hint(KeyAction::Earlier),
                     keys.hint(KeyAction::Later)
                 )
             },
             |(number, _)| {
                 format!(
-                    "Tool {number} · {}/{} prev/next · {} copy",
+                    "Tool {number}{hunks} · {}/{} prev/next · {} copy",
                     keys.hint(KeyAction::Earlier),
                     keys.hint(KeyAction::Later),
                     keys.hint(KeyAction::Copy)
@@ -579,6 +621,31 @@ impl DetailView {
             keys.hint(KeyAction::Cancel),
             keys.hint(KeyAction::ExpandTools)
         )
+    }
+
+    fn hunk_controls(&self, keys: &crate::keybindings::KeyBindings) -> String {
+        let Some(page) = &self.page else {
+            return String::new();
+        };
+        let count = page.document.hunks.len();
+        if count == 0 {
+            return String::new();
+        }
+        let shortcut = match (
+            keys.bound_hint(KeyAction::PreviousHunk),
+            keys.bound_hint(KeyAction::NextHunk),
+        ) {
+            (Some(previous), Some(next)) => format!("{previous}/{next} hunk"),
+            (Some(previous), None) => format!("{previous} prev hunk"),
+            (None, Some(next)) => format!("{next} next hunk"),
+            (None, None) => return String::new(),
+        };
+        page.document
+            .hunk_position(self.top(page, self.viewport))
+            .map_or_else(
+                || format!(" · {shortcut}"),
+                |position| format!(" · {shortcut} {position}/{count}"),
+            )
     }
 }
 
@@ -697,861 +764,4 @@ fn push_field(text: &mut String, field: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ion_ai::{Content, Message, ResponseTermination, ToolCall};
-    use ion_core::{AgentEvent, ToolOutput};
-    use ion_core::{
-        StoredToolActivity, ToolActivity, ToolActivityKind, TranscriptMessage, TranscriptPart,
-        UserShellActivity,
-    };
-
-    fn activity(ordinal: usize) -> TranscriptActivity {
-        TranscriptActivity {
-            identity: TranscriptActivityIdentity::Tool(ion_core::ToolOccurrence {
-                assistant_entry: 2,
-                ordinal,
-            }),
-            call_id: format!("call-{ordinal}"),
-            name: "exec".into(),
-            activity: ToolActivity {
-                kind: ToolActivityKind::Command,
-                subject: Some("check".into()),
-            },
-            arguments: serde_json::json!({}),
-            state: ion_core::ActivityState::Completed,
-            result: Some(ion_core::ActivityResult {
-                projection: Some(ion_core::ToolResultProjection::Observed),
-                value: serde_json::json!({"stdout": "done"}),
-                image_mime_types: vec![],
-                artifacts: vec![],
-                is_error: false,
-            }),
-            children: vec![],
-        }
-    }
-
-    fn tool_history(activities: Vec<TranscriptActivity>) -> TranscriptProjection {
-        TranscriptProjection {
-            items: vec![TranscriptItem::ActivityGroup(ion_core::ActivityGroup {
-                thinking: Vec::new(),
-                source: TranscriptSource { entry: 2, part: 0 },
-                turn: 1,
-                activities,
-                open: true,
-            })],
-        }
-    }
-
-    #[test]
-    fn tool_navigation_tracks_identity_and_invalidates_old_evidence() {
-        let selected = activity(1);
-        let mut view = DetailView::new(Some((NonZeroUsize::MIN, selected.identity)));
-        let first = tool_history(vec![selected.clone(), activity(2)]);
-        view.prepare(first.items.iter(), &[], 0, 80);
-        view.navigate(KeyAction::Earlier);
-        assert!(view.copy_evidence().unwrap().1.contains("Call ID: call-1"));
-        view.navigate(KeyAction::Later);
-        assert!(view.copy_evidence().is_none());
-
-        let updated = tool_history(vec![activity(0), selected, activity(2)]);
-        view.prepare(updated.items.iter(), &[], 1, 80);
-        let (number, text) = view.copy_evidence().unwrap();
-        assert_eq!(number.get(), 3);
-        assert!(text.contains("Call ID: call-2"));
-        view.navigate(KeyAction::Later);
-        assert_eq!(view.copy_evidence().unwrap().0.get(), 3);
-        view.navigate(KeyAction::Earlier);
-        view.prepare(updated.items.iter(), &[], 1, 80);
-        assert!(view.copy_evidence().unwrap().1.contains("Call ID: call-1"));
-    }
-
-    #[test]
-    fn selected_tools_open_at_the_heading_and_can_scroll_to_the_end() {
-        let mut first = activity(0);
-        let mut second = activity(1);
-        for tool in [&mut first, &mut second] {
-            tool.result.as_mut().unwrap().value = serde_json::json!({
-                "stdout": (1..=60).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n"),
-            });
-        }
-        let identity = first.identity;
-        let history = tool_history(vec![first, second]);
-        let mut view = DetailView::new(Some((NonZeroUsize::MIN, identity)));
-        view.prepare(history.items.iter(), &[], 0, 30);
-        assert!(view.window(8)[0].starts_with("Tool 1: exec"));
-        for height in [8, 20] {
-            view.window(height);
-            let step = height - 2;
-            view.navigate(KeyAction::PageDown);
-            assert_eq!(view.window(height)[0], view.rows()[step]);
-            view.navigate(KeyAction::PageUp);
-            assert!(view.window(height)[0].starts_with("Tool 1: exec"));
-        }
-        view.window(8);
-        view.navigate(KeyAction::DetailEnd);
-        assert!(view.window(8).join("\n").contains("line 60"));
-        let bottom = view.anchor.clone();
-        view.prepare(history.items.iter(), &[], 0, 24);
-        assert_eq!(view.anchor, bottom);
-        view.navigate(KeyAction::DetailStart);
-        assert!(view.window(8)[0].starts_with("Tool 1: exec"));
-        view.navigate(KeyAction::Later);
-        view.prepare(history.items.iter(), &[], 0, 24);
-        assert!(view.window(8)[0].starts_with("Tool 2: exec"));
-    }
-
-    #[test]
-    fn termination_is_a_source_anchored_inspection_entry_after_continuation() {
-        let history = TranscriptProjection {
-            items: vec![
-                TranscriptItem::TurnTermination {
-                    source: TranscriptSource { entry: 2, part: 0 },
-                    turn: 1,
-                    reason: ion_core::TurnTermination::Cancelled,
-                },
-                TranscriptItem::TurnTermination {
-                    source: TranscriptSource { entry: 4, part: 0 },
-                    turn: 2,
-                    reason: ion_core::TurnTermination::Failed("provider: InvalidRequest".into()),
-                },
-            ],
-        };
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 80);
-        let text = view.rows().join("\n");
-        assert!(
-            text.contains("Turn 1 stopped")
-                && text.contains("Turn 2 failed · provider: InvalidRequest"),
-            "{text}"
-        );
-        for _ in 0..view.rows().len() {
-            if view.window(1)[0].contains("Turn 1 stopped") {
-                break;
-            }
-            view.scroll_by(-1);
-        }
-        assert!(view.window(1)[0].contains("Turn 1 stopped"));
-        let anchor = view.anchor.clone();
-        assert_eq!(
-            anchor.as_ref().unwrap().entry,
-            EntryKey::Fact(TranscriptSource { entry: 2, part: 0 })
-        );
-        view.prepare(history.items.iter(), &[], 0, 25);
-        assert!(view.window(1)[0].contains("Turn 1 stopped"));
-        assert_eq!(view.anchor, anchor);
-        view.scroll_by(isize::MAX);
-        assert!(view.window(8).join("\n").contains("InvalidRequest"));
-    }
-
-    #[test]
-    fn inspection_keeps_group_thinking_in_source_order_without_renumbering_tools() {
-        let mut history = tool_history(vec![activity(0), activity(1)]);
-        let TranscriptItem::ActivityGroup(group) = &mut history.items[0] else {
-            unreachable!()
-        };
-        group.thinking = vec![
-            ion_core::GroupThinking {
-                source: TranscriptSource { entry: 4, part: 0 },
-                before: 1,
-                text: "**BETWEEN**\r\nkept literally".into(),
-            },
-            ion_core::GroupThinking {
-                source: TranscriptSource { entry: 6, part: 0 },
-                before: 2,
-                text: "TRAILING".into(),
-            },
-        ];
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 80);
-        let text = view.rows().join("\n");
-        let positions = [
-            "Tool 1:",
-            "**BETWEEN**",
-            "kept literally",
-            "Tool 2:",
-            "TRAILING",
-        ]
-        .map(|needle| text.find(needle).unwrap());
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
-        assert_eq!(tools(history.items.iter()).count(), 2);
-        let note = entries(history.items.iter()).nth(1).unwrap();
-        assert_eq!(
-            note.key(),
-            EntryKey::Fact(TranscriptSource { entry: 4, part: 0 })
-        );
-        read_marker(&mut view, "**BETWEEN**");
-        let retained = view.anchor.clone();
-        view.prepare(history.items.iter(), &[], 0, 23);
-        assert!(view.window(8)[0].contains("**BETWEEN**"));
-        assert_eq!(view.anchor, retained);
-    }
-
-    fn read_marker(view: &mut DetailView, marker: &str) {
-        let direction = if view.tool.is_some() { 1 } else { -1 };
-        for _ in 0..10_000 {
-            if view.window(8)[0].contains(marker) {
-                return;
-            }
-            view.scroll_by(direction);
-        }
-        panic!("marker not reachable: {marker}");
-    }
-
-    #[test]
-    fn nested_json_child_fields_survive_sibling_growth_and_tool_renumbering() {
-        let mut parent = activity(0);
-        let mut child = activity(1);
-        child.identity = TranscriptActivityIdentity::Child {
-            parent: ion_core::ToolOccurrence {
-                assistant_entry: 2,
-                ordinal: 0,
-            },
-            child: 0,
-        };
-        let payload = format!(
-            "{}TARGET_MARKER{}",
-            "😀\t\n\"\\\u{1b}".repeat(80),
-            "suffix".repeat(100)
-        );
-        child.arguments = serde_json::json!({"nested": [{"0": {"payload": payload}}]});
-        parent.children.push(child);
-        let identity = parent.identity;
-        let mut history = tool_history(vec![parent]);
-        let mut view = DetailView::new(Some((NonZeroUsize::new(1).unwrap(), identity)));
-        view.prepare(history.items.iter(), &[], 0, 50);
-        read_marker(&mut view, "TARGET_MARKER");
-        let visible = view.window(8)[0].clone();
-        let point = view.anchor.clone();
-        let TranscriptItem::ActivityGroup(group) = &mut history.items[0] else {
-            panic!()
-        };
-        let parent = &mut group.activities[0];
-        parent.result.as_mut().unwrap().value =
-            serde_json::json!({"stdout": "preceding output".repeat(100)});
-        parent.children[0].arguments["nested"][0]["0"]["a"] =
-            serde_json::json!("new sibling".repeat(100));
-        let mut later = activity(3);
-        later.identity = TranscriptActivityIdentity::Child {
-            parent: ion_core::ToolOccurrence {
-                assistant_entry: 2,
-                ordinal: 0,
-            },
-            child: 1,
-        };
-        parent.children.push(later);
-        group.activities.insert(0, activity(20));
-        view.invalidate();
-        view.prepare(history.items.iter(), &[], 1, 50);
-        assert_eq!(view.window(8)[0], visible);
-        assert_eq!(view.copy_evidence().unwrap().0.get(), 2);
-        assert!(view.copy_evidence().unwrap().1.contains("TARGET_MARKER"));
-        for width in [3, 80, 1, 17, 50, 120, 50] {
-            view.prepare(history.items.iter(), &[], 1, width);
-            assert!(
-                view.window(12)
-                    .iter()
-                    .all(|row| unicode_width::UnicodeWidthStr::width(row.as_str()) <= width)
-            );
-            assert_eq!(
-                view.anchor, point,
-                "remeasurement rewrote the raw scalar point"
-            );
-        }
-        assert_eq!(view.window(8)[0], visible);
-        // A removed selection must not silently adopt the new tool at its ordinal.
-        let TranscriptItem::ActivityGroup(group) = &mut history.items[0] else {
-            panic!()
-        };
-        group.activities.remove(1);
-        view.prepare(history.items.iter(), &[], 2, 50);
-        assert!(view.rows().join("").contains("Tool result not found"));
-        assert!(view.copy_evidence().is_none());
-    }
-
-    #[test]
-    fn single_row_scroll_crosses_wrapped_generated_fields_and_json_escapes() {
-        let mut tool = activity(0);
-        tool.arguments = serde_json::json!({"a long key": "\u{1f}\n\t\\\""});
-        let identity = tool.identity;
-        let history = tool_history(vec![tool]);
-        for width in [1, 2, 3, 6] {
-            let mut view = DetailView::new(Some((NonZeroUsize::new(1).unwrap(), identity)));
-            view.prepare(history.items.iter(), &[], 0, width);
-            view.window(2);
-            view.scroll_by(isize::MIN);
-            let rows = view.rows();
-            for first in 0..rows.len() - 1 {
-                assert_eq!(
-                    view.window(2),
-                    rows[first..first + 2],
-                    "unreachable row {first} at width {width}"
-                );
-                view.scroll_by(1);
-            }
-        }
-    }
-
-    #[test]
-    fn reading_page_heading_pins_the_semantic_history_boundary() {
-        let mut history = TranscriptProjection {
-            items: (1..=40)
-                .map(|entry| {
-                    TranscriptItem::Assistant(TranscriptMessage {
-                        source: Some(TranscriptSource { entry, part: 0 }),
-                        turn: Some(entry),
-                        steering: false,
-                        parts: vec![TranscriptPart::Text(format!("ANSWER_{entry}"))],
-                    })
-                })
-                .collect(),
-        };
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 80);
-        view.window(8);
-        view.scroll_by(isize::MIN);
-        history
-            .items
-            .push(TranscriptItem::Assistant(TranscriptMessage {
-                source: Some(TranscriptSource { entry: 41, part: 0 }),
-                turn: Some(41),
-                steering: false,
-                parts: vec![TranscriptPart::Text("new arrival".into())],
-            }));
-        view.prepare(history.items.iter(), &[], 1, 80);
-        assert!(view.window(8)[0].contains("entries 9–40 of 41"));
-        assert!(!view.rows().join("\n").contains("new arrival"));
-    }
-
-    #[test]
-    fn literal_tab_expansion_rows_have_distinct_source_positions() {
-        let layout = crate::transcript_render::BlockLayout::literal("\tX", 1);
-        for row in 0..layout.rows.len() {
-            let point = layout.reading_point(row);
-            assert_eq!(layout.locate(point), Some(row));
-            for width in [2, 8, 1] {
-                let reflow = crate::transcript_render::BlockLayout::literal("\tX", width);
-                assert!(reflow.locate(point).is_some());
-            }
-            assert_eq!(
-                crate::transcript_render::BlockLayout::literal("\tX", 1).locate(point),
-                Some(row)
-            );
-        }
-        assert_eq!(
-            layout.reading_point(1).point,
-            crate::transcript_render::TextPoint::Expansion {
-                source: crate::display_text::SourceKind::Raw,
-                byte: 0,
-                offset: 1,
-            }
-        );
-    }
-
-    #[test]
-    fn multiline_results_are_readable_and_keep_exact_evidence_and_source_positions() {
-        let mut tool = activity(0);
-        let identity = tool.identity;
-        let stderr = "Traceback (most recent call last):\n  File \"test_calculator.py\", line 7\n    path = r\"C:\\temp\\n\"\n\u{1b}]52;c;Zm9v\u{7}\nAssertionError: 😀 != 5\n";
-        let value = serde_json::json!({
-            "exit_code": 1, "stderr": stderr, "stdout": "", "cancelled": false,
-            "stderr_file": "/tmp/diagnostics", "stderr_truncated": true,
-            "stderr_omitted_bytes": 4096
-        });
-        tool.state = ion_core::ActivityState::Failed;
-        let result = tool.result.as_mut().unwrap();
-        result.is_error = true;
-        result.value = value.clone();
-        let mut history = tool_history(vec![tool]);
-        let mut view = DetailView::new(Some((NonZeroUsize::new(1).unwrap(), identity)));
-        view.prepare(history.items.iter(), &[], 0, 80);
-        let rows = view.rows();
-        for expected in [
-            "Traceback (most recent call last):",
-            "File \"test_calculator.py\", line 7",
-            r#"path = r"C:\temp\n""#,
-            "AssertionError: 😀 != 5",
-        ] {
-            assert!(
-                rows.iter().any(|row| row.trim() == expected),
-                "missing readable result line {expected:?}: {rows:?}"
-            );
-        }
-        assert!(rows.iter().all(|row| !row.contains(['\u{1b}', '\u{7}'])));
-        let first_row = |needle: &str| rows.iter().position(|row| row.contains(needle)).unwrap();
-        assert!(first_row("\"exit_code\": 1") < first_row("/tmp/diagnostics"));
-        for marker in [
-            "/tmp/diagnostics",
-            "\"stderr_truncated\": true",
-            "\"stderr_omitted_bytes\": 4096",
-        ] {
-            assert!(first_row(marker) < first_row("Traceback"));
-            assert_eq!(rows.iter().filter(|row| row.contains(marker)).count(), 1);
-        }
-        assert!(first_row("Traceback") < first_row("Result metadata"));
-        assert!(first_row("Result metadata") < first_row("\"cancelled\": false"));
-        assert!(first_row("Result metadata") < first_row("\"stdout\""));
-        assert!(view.copy_evidence().unwrap().1.contains(&json_text(&value)));
-        let marker = rows
-            .iter()
-            .position(|row| row.contains("AssertionError"))
-            .unwrap();
-        view.window(2);
-        view.scroll_by(isize::MIN);
-        view.scroll_by(isize::try_from(marker).unwrap());
-        let visible = view.window(2)[0].clone();
-        assert!(visible.contains("AssertionError"));
-        let anchor = view.anchor.clone();
-        assert_eq!(
-            anchor.as_ref().unwrap().point.unwrap().point,
-            crate::transcript_render::TextPoint::Raw(stderr.find("AssertionError").unwrap())
-        );
-        let TranscriptItem::ActivityGroup(group) = &mut history.items[0] else {
-            panic!()
-        };
-        group.activities[0].result.as_mut().unwrap().value["earlier"] =
-            serde_json::json!("preceding metadata\n".repeat(100));
-        view.invalidate();
-        for width in [12, 1, 120, 80] {
-            view.prepare(history.items.iter(), &[], 1, width);
-            assert_eq!(view.anchor, anchor);
-            assert!(
-                view.window(2)
-                    .iter()
-                    .all(|row| { unicode_width::UnicodeWidthStr::width(row.as_str()) <= width })
-            );
-        }
-        assert_eq!(view.window(2)[0], visible);
-    }
-
-    #[test]
-    fn edit_inspection_shows_the_patch_before_large_arguments() {
-        let mut tool = activity(0);
-        tool.activity.kind = ToolActivityKind::Edit;
-        tool.name = "edit".into();
-        tool.arguments = serde_json::json!({"old_text": "long argument\n".repeat(500)});
-        tool.result.as_mut().unwrap().value = serde_json::json!({
-            "diff": {"text": "--- file\n+++ file\n@@ -1 +1 @@\n-old\n+changed\n", "truncated": false},
-            "new_digest": "evidence",
-        });
-        let mut view = DetailView::new(Some((NonZeroUsize::MIN, tool.identity)));
-        let history = tool_history(vec![tool]);
-        view.prepare(history.items.iter(), &[], 0, 80);
-        let first = view.window(9).join("\n");
-        assert!(first.contains("Recorded edit diff") && first.contains("+changed"));
-        assert!(!first.contains("Arguments"));
-        let (_, evidence) = view.copy_evidence().unwrap();
-        assert!(evidence.contains("long argument") && evidence.contains("new_digest"));
-    }
-
-    #[test]
-    fn inspection_json_matches_pretty_values_without_emitting_controls() {
-        let controls: String = ('\0'..='\u{1f}').collect();
-        let mut tool = activity(0);
-        tool.arguments = serde_json::json!({
-            "quote\"key": [null, true, false, 1.25, {}, [], {"0": format!("{controls}😀\"\\/")}],
-        });
-        let expected = json_text(&tool.arguments);
-        let identity = tool.identity;
-        let history = tool_history(vec![tool]);
-        let mut view = DetailView::new(Some((NonZeroUsize::new(1).unwrap(), identity)));
-        view.prepare(history.items.iter(), &[], 0, 1000);
-        let rows = view.rows();
-        let start = rows.iter().position(|row| row == "Arguments").unwrap() + 1;
-        let end = rows
-            .iter()
-            .position(|row| row.starts_with("Call ID:"))
-            .unwrap();
-        assert_eq!(rows[start..end].join("\n"), expected);
-        assert!(
-            rows.iter()
-                .all(|row| !row.contains('\u{1b}') && !row.contains('\t'))
-        );
-    }
-
-    #[test]
-    fn second_live_text_block_retains_its_reading_position_after_commit() {
-        let mut live = LiveTranscript::default();
-        live.observe(&AgentEvent::TurnAccepted {
-            entry: 1,
-            turn: 1,
-            input: Message::user_input("request".into(), []),
-        });
-        let second = (0..40)
-            .map(|line| format!("SECOND_{line:03}\n\n"))
-            .collect::<String>();
-        live.observe(&AgentEvent::TextDelta {
-            block: 0,
-            text: "FIRST".into(),
-        });
-        live.observe(&AgentEvent::TextDelta {
-            block: 1,
-            text: second.clone(),
-        });
-        let mut view = DetailView::default();
-        view.prepare(live.projection().items.iter(), &[], live.revision(), 80);
-        read_marker(&mut view, "SECOND_010");
-        assert_eq!(
-            view.anchor.as_ref().unwrap().point.unwrap().root,
-            ContentRoot::Part(1)
-        );
-        let event = AgentEvent::AssistantCommitted {
-            entry: 2,
-            turn: 1,
-            content: vec![
-                Content::Text(" ".into()),
-                Content::Text("FIRST".into()),
-                Content::Text(second),
-            ],
-            tool_activities: vec![],
-            termination: ResponseTermination::Completed,
-        };
-        view.commit_response(&live, &event);
-        live.observe(&event);
-        view.prepare(live.projection().items.iter(), &[], live.revision(), 20);
-        assert!(view.window(8)[0].contains("SECOND_010"));
-        let anchor = view.anchor.as_ref().unwrap();
-        assert_eq!(
-            anchor.entry,
-            EntryKey::Fact(TranscriptSource { entry: 2, part: 2 })
-        );
-        assert_eq!(anchor.point.unwrap().root, ContentRoot::Part(0));
-    }
-
-    #[test]
-    fn tail_follows_growth_and_explicit_return_releases_reading_position() {
-        let mut live = LiveTranscript::default();
-        live.observe(&AgentEvent::TextDelta {
-            block: 0,
-            text: "old\n".repeat(100),
-        });
-        let mut view = DetailView::default();
-        view.prepare(live.projection().items.iter(), &[], live.revision(), 80);
-        view.window(8);
-        view.scroll_by(-20);
-        assert!(view.anchor.is_some());
-        view.scroll_by(isize::MAX);
-        assert!(view.anchor.is_none());
-        live.observe(&AgentEvent::TextDelta {
-            block: 0,
-            text: "LATEST_MARKER".into(),
-        });
-        view.invalidate();
-        view.prepare(live.projection().items.iter(), &[], live.revision(), 12);
-        assert!(view.window(8).join("").contains("LATEST_MARKER"));
-        view.prepare(live.projection().items.iter(), &[], live.revision(), 80);
-        assert!(view.window(12).join("").contains("LATEST_MARKER"));
-    }
-
-    #[test]
-    fn keyed_history_pages_keep_a_tool_when_its_group_gains_entries() {
-        let mut history = tool_history(vec![activity(0)]);
-        history.items.extend((0..40).map(|index| {
-            TranscriptItem::Assistant(TranscriptMessage {
-                source: Some(TranscriptSource {
-                    entry: index + 3,
-                    part: 0,
-                }),
-                turn: Some(1),
-                steering: false,
-                parts: vec![TranscriptPart::Text(format!("ANSWER_{index}"))],
-            })
-        }));
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 80);
-        view.window(8);
-        view.navigate(KeyAction::Earlier);
-        view.prepare(history.items.iter(), &[], 0, 80);
-        read_marker(&mut view, "Tool 1:");
-        let point = view.anchor.clone();
-        let mut heading = DetailView::default();
-        heading.prepare(history.items.iter(), &[], 0, 80);
-        heading.window(8);
-        heading.navigate(KeyAction::Earlier);
-        heading.prepare(history.items.iter(), &[], 0, 80);
-        heading.scroll_by(isize::MIN);
-        let heading_point = heading.anchor.clone();
-        let TranscriptItem::ActivityGroup(group) = &mut history.items[0] else {
-            panic!()
-        };
-        group.activities.extend((1..70).map(activity));
-        view.invalidate();
-        view.prepare(history.items.iter(), &[], 1, 80);
-        assert!(view.window(8)[0].contains("Tool 1:"));
-        assert_eq!(view.anchor, point);
-        assert!(view.rows()[0].contains("entries 1–32 of 110"));
-        heading.prepare(history.items.iter(), &[], 1, 80);
-        assert!(heading.window(8)[0].contains("entries 1–32 of 110"));
-        assert_eq!(heading.anchor, heading_point);
-        view.scroll_by(isize::MAX);
-        assert!(
-            view.anchor.is_some(),
-            "an older page's end is not the live tail"
-        );
-        view.navigate(KeyAction::Later);
-        view.prepare(history.items.iter(), &[], 1, 80);
-        assert!(view.rows()[0].contains("entries 33–64 of 110"));
-    }
-
-    fn numbered_history() -> TranscriptProjection {
-        TranscriptProjection {
-            items: vec![TranscriptItem::Assistant(TranscriptMessage {
-                source: Some(ion_core::TranscriptSource { entry: 1, part: 0 }),
-                turn: Some(1),
-                steering: false,
-                parts: vec![TranscriptPart::Text(
-                    (0..80)
-                        .map(|index| format!("ROW_{index:03} {}\n", "z".repeat(45)))
-                        .collect(),
-                )],
-            })],
-        }
-    }
-
-    #[test]
-    fn inspector_keeps_source_position_through_width_and_height_changes() {
-        let history = numbered_history();
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 80);
-        view.window(8);
-        view.scroll_by(-24);
-        let marker = view.window(8)[0][..7].to_owned();
-        view.prepare(history.items.iter(), &[], 0, 30);
-        assert!(view.window(8)[0].starts_with(&marker));
-        assert!(view.window(12)[0].starts_with(&marker));
-        view.prepare(history.items.iter(), &[], 0, 80);
-        assert!(view.window(8)[0].starts_with(&marker));
-    }
-
-    #[test]
-    fn inspector_keeps_source_position_when_live_refresh_invalidates_layout() {
-        let history = numbered_history();
-        let mut live = LiveTranscript::default();
-        live.observe(&AgentEvent::TextDelta {
-            block: 0,
-            text: "live\n".repeat(20),
-        });
-        let mut view = DetailView::default();
-        view.prepare(
-            history.items.iter().chain(live.projection().items.iter()),
-            &[],
-            0,
-            80,
-        );
-        view.window(8);
-        view.scroll_by(-48);
-        let first = view.window(8)[0].clone();
-        live.observe(&AgentEvent::TextDelta {
-            block: 0,
-            text: "more live\n".repeat(20),
-        });
-        view.invalidate();
-        view.prepare(
-            history.items.iter().chain(live.projection().items.iter()),
-            &[],
-            1,
-            80,
-        );
-        assert_eq!(view.window(8)[0], first);
-    }
-
-    #[test]
-    fn inspector_bounds_follow_reflow_and_replaced_output() {
-        let mut history = TranscriptProjection {
-            items: vec![TranscriptItem::Assistant(TranscriptMessage {
-                source: Some(ion_core::TranscriptSource { entry: 1, part: 0 }),
-                turn: Some(1),
-                steering: false,
-                parts: vec![TranscriptPart::Text("x".repeat(400))],
-            })],
-        };
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 10);
-        view.window(8);
-        view.scroll_by(isize::MIN);
-        let first_window = view.rows()[..8].to_vec();
-        assert_eq!(view.window(8), first_window);
-
-        // Widening and a shorter replacement must not leave stale scroll debt.
-        view.prepare(history.items.iter(), &[], 0, 200);
-        assert_eq!(view.window(8).len(), view.rows().len());
-        if let TranscriptItem::Assistant(message) = &mut history.items[0] {
-            message.parts = vec![TranscriptPart::Text("short".into())];
-        }
-        view.invalidate();
-        view.prepare(history.items.iter(), &[], 1, 200);
-        view.scroll_by(isize::MIN);
-        assert!(view.window(8).iter().any(|row| row == "short"));
-        assert!(view.window(0).is_empty());
-        view.scroll_by(isize::MAX);
-        assert_eq!(view.window(8).len(), view.rows().len());
-    }
-
-    #[test]
-    fn conversation_tracks_active_facts_and_preserves_full_results() {
-        let history = TranscriptProjection {
-            items: vec![TranscriptItem::UserShell(UserShellActivity {
-                source: ion_core::TranscriptSource { entry: 1, part: 0 },
-                command: "previous-check".into(),
-                outcome: Some(ion_core::UserShellOutcome::Observed {
-                    output: ToolOutput {
-                        is_error: true,
-                        ..ToolOutput::success(serde_json::json!({
-                            "exit_code": 7,
-                            "stdout": "SAVED_SHELL",
-                            "stderr": "FIRST_DIAGNOSTIC",
-                            "stderr_complete": true,
-                        }))
-                    },
-                }),
-                exclude_from_context: true,
-            })],
-        };
-        let mut live = LiveTranscript::default();
-        live.observe(&AgentEvent::TurnAccepted {
-            entry: 3,
-            turn: 2,
-            input: Message::user_input("CURRENT_REQUEST".into(), []),
-        });
-        let activity = ToolActivity {
-            kind: ToolActivityKind::Command,
-            subject: Some("run-check".into()),
-        };
-        live.observe(&AgentEvent::AssistantCommitted {
-            entry: 4,
-            turn: 2,
-            content: vec![Content::ToolCall(ToolCall {
-                id: "call".into(),
-                name: "exec".into(),
-                arguments: serde_json::json!({"command": "run-check"}),
-                raw_arguments: None,
-            })],
-            tool_activities: vec![StoredToolActivity {
-                call_id: "call".into(),
-                activity: activity.clone(),
-            }],
-            termination: ResponseTermination::Completed,
-        });
-        let mut view = DetailView::default();
-        view.prepare(
-            history.items.iter().chain(live.projection().items.iter()),
-            live.notices(),
-            live.revision(),
-            120,
-        );
-        let initial = view.rows().join("\n");
-        assert!(initial.contains("CURRENT_REQUEST"));
-        let diagnostic = initial.find("FIRST_DIAGNOSTIC").unwrap();
-        let stdout = initial.find("SAVED_SHELL").unwrap();
-        let metadata = initial.find("Result metadata").unwrap();
-        assert!(diagnostic < stdout && stdout < metadata);
-        assert!(initial.contains("not shared with model"));
-        assert!(initial.contains("queued"));
-        assert!(initial.contains("no committed result"));
-        live.observe(&AgentEvent::ToolFinished {
-            call_id: "call".into(),
-            name: "exec".into(),
-            activity,
-            outcome: ion_core::ToolOutcome::Observed {
-                projection: ion_core::ToolResultProjection::Observed,
-                output: ToolOutput {
-                    value: serde_json::json!({"stdout": format!("{}\nEND_MARKER", "x".repeat(4_000))}),
-                    images: Vec::new(),
-                    artifacts: vec![crate::tool_output::tests::artifact("stdout", true)],
-                    is_error: false,
-                },
-            },
-        });
-        live.observe(&AgentEvent::TextDelta {
-            block: 0,
-            text: "PROVISIONAL_TEXT".into(),
-        });
-        view.prepare(
-            history.items.iter().chain(live.projection().items.iter()),
-            live.notices(),
-            live.revision(),
-            120,
-        );
-        let running = view.rows().join("\n");
-        assert!(running.contains("completed"));
-        assert!(running.contains("END_MARKER"));
-        assert!(running.contains("Assistant · provisional"));
-        assert!(running.contains("PROVISIONAL_TEXT"));
-        live.observe(&AgentEvent::ResponseRestarted);
-        view.prepare(
-            history.items.iter().chain(live.projection().items.iter()),
-            live.notices(),
-            live.revision(),
-            120,
-        );
-        let restarted = view.rows().join("\n");
-        assert!(!restarted.contains("PROVISIONAL_TEXT"));
-        assert!(restarted.contains("END_MARKER"));
-        assert_eq!(restarted.matches("Tool 1: exec").count(), 1);
-        let mut selected = DetailView::new(Some((
-            NonZeroUsize::new(1).unwrap(),
-            tools(live.projection().items.iter())
-                .next()
-                .unwrap()
-                .identity,
-        )));
-        selected.prepare(
-            history.items.iter().chain(live.projection().items.iter()),
-            live.notices(),
-            live.revision(),
-            120,
-        );
-        let output = selected.rows().join("\n");
-        assert!(output.contains("Arguments"));
-        assert!(output.contains("run-check"));
-        assert!(output.contains("Result"));
-        assert!(output.contains("END_MARKER"));
-        assert!(
-            output
-                .find("Session artifact 0 · stdout · 1234 bytes · complete")
-                .unwrap()
-                < output.find("END_MARKER").unwrap()
-        );
-        assert!(!output.contains(&"a".repeat(64)));
-        let (_, evidence) = selected.copy_evidence().unwrap();
-        assert!(evidence.contains("Session artifact 0 · stdout · 1234 bytes · complete"));
-        assert!(evidence.contains(&"a".repeat(64)));
-    }
-
-    #[test]
-    fn conversation_pages_reach_earlier_history_and_rewrap() {
-        let history = TranscriptProjection {
-            items: (0..40)
-                .map(|index| {
-                    TranscriptItem::Assistant(TranscriptMessage {
-                        source: Some(ion_core::TranscriptSource {
-                            entry: index + 1,
-                            part: 0,
-                        }),
-                        turn: Some(index),
-                        steering: false,
-                        parts: vec![TranscriptPart::Text(format!("ANSWER_{index}"))],
-                    })
-                })
-                .collect(),
-        };
-        let mut view = DetailView::default();
-        view.prepare(history.items.iter(), &[], 0, 80);
-        let tail = view.rows().join("\n");
-        assert!(tail.contains("ANSWER_39"));
-        assert!(!tail.contains("ANSWER_0\n"));
-        view.navigate(KeyAction::Earlier);
-        view.prepare(history.items.iter(), &[], 0, 80);
-        let earlier = view.rows().join("\n");
-        assert!(earlier.contains("ANSWER_0\n"));
-        assert!(!earlier.contains("ANSWER_39"));
-        view.navigate(KeyAction::Later);
-        view.prepare(history.items.iter(), &[], 0, 6);
-        assert!(
-            view.rows()
-                .iter()
-                .all(|row| unicode_width::UnicodeWidthStr::width(row.as_str()) <= 6)
-        );
-        assert!(view.rows().join("").contains("ANSWER_39"));
-    }
-}
+mod tests;

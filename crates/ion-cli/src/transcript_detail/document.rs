@@ -3,9 +3,10 @@
 //! flattened JSON dumps and fitted rows never define reading positions.
 use super::{Entry, EntryKey};
 use crate::display_text::{Component, MappedLine, Mapping, Origin};
+use crate::edit_diff::{RecordedDiff, line_role};
 use crate::presentation_style::{Role, Theme};
 use crate::transcript_render::{
-    BlockLayout, ReadingPoint,
+    BlockLayout, ReadingPoint, TextPoint,
     activity::{kind_label, state_label},
     source_message_layout, source_thinking_layout,
 };
@@ -80,6 +81,7 @@ struct Section {
 #[derive(Default)]
 pub(super) struct Document {
     sections: Vec<Section>,
+    pub(super) hunks: Vec<usize>,
     captures: Vec<(std::ops::Range<usize>, Vec<ion_core::ArtifactRef>)>,
     pub len: usize,
     previous: Option<EntryKey>,
@@ -315,23 +317,7 @@ impl Document {
                 self.generated(key, Field::ResultNotice, notice, width);
             }
             if let Some(diff) = patch {
-                self.generated(key, Field::DiffLabel, &diff.heading(), width);
-                if diff.text.is_empty() {
-                    self.generated(key, Field::Diff, "No text changes", width);
-                } else {
-                    let spans = diff
-                        .text
-                        .split_inclusive('\n')
-                        .map(|line| {
-                            Span::styled(
-                                line.to_owned(),
-                                self.theme.style(crate::edit_diff::line_role(line)),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let source = MappedLine::raw(Line::from(spans), 0..diff.text.len());
-                    self.push(key, Field::Diff, BlockLayout::mapped(source, width));
-                }
+                self.diff(key, &diff, width);
                 self.metadata(
                     key,
                     diff.fields.iter().filter(|(name, _)| *name != "diff"),
@@ -363,6 +349,30 @@ impl Document {
             );
             self.activity(child, &format!("{number}.{}", index + 1), width);
         }
+    }
+
+    fn diff(&mut self, key: EntryKey, diff: &RecordedDiff<'_>, width: usize) {
+        self.generated(key, Field::DiffLabel, &diff.heading(), width);
+        if diff.text.is_empty() {
+            self.generated(key, Field::Diff, "No text changes", width);
+            return;
+        }
+        let spans = diff
+            .text
+            .split_inclusive('\n')
+            .map(|line| Span::styled(line.to_owned(), self.theme.style(line_role(line))))
+            .collect::<Vec<_>>();
+        let source = MappedLine::raw(Line::from(spans), 0..diff.text.len());
+        let layout = BlockLayout::mapped(source, width);
+        let mut offsets = diff.hunk_offsets().peekable();
+        for row in 0..layout.rows.len() {
+            let Some(&byte) = offsets.peek() else { break };
+            if layout.reading_point(row).point == TextPoint::Raw(byte) {
+                self.hunks.push(self.len + row);
+                offsets.next();
+            }
+        }
+        self.push(key, Field::Diff, layout);
     }
 
     fn request(&mut self, activity: &TranscriptActivity, key: EntryKey, width: usize) {
@@ -604,10 +614,20 @@ impl Document {
         }
     }
 
-    pub fn anchor(&self, row: usize) -> Anchor {
-        let section = &self.sections[self
+    fn section(&self, row: usize) -> &Section {
+        &self.sections[self
             .sections
-            .partition_point(|section| section.rows.end <= row)];
+            .partition_point(|section| section.rows.end <= row)]
+    }
+
+    pub fn hunk_position(&self, row: usize) -> Option<usize> {
+        let position = self.hunks.partition_point(|start| *start <= row);
+        let start = *self.hunks.get(position.checked_sub(1)?)?;
+        self.section(row).rows.contains(&start).then_some(position)
+    }
+
+    pub fn anchor(&self, row: usize) -> Anchor {
+        let section = self.section(row);
         Anchor {
             entry: section.entry,
             field: section.field.clone(),

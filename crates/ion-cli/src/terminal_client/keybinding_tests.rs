@@ -2,6 +2,87 @@
 use super::*;
 
 #[test]
+fn remapped_hunk_keys_keep_the_detail_position_through_output_disclosure() {
+    use ion_core::{
+        ActivityGroup, ActivityResult, ActivityState, ToolActivity, ToolActivityKind,
+        ToolOccurrence, TranscriptActivity, TranscriptActivityIdentity, TranscriptProjection,
+        TranscriptSource,
+    };
+
+    let patch = "--- file\n+++ file\n@@ -1 +1 @@\n-old\n+first\n@@ -9 +9 @@\n-old\n+second\n";
+    let source = TranscriptSource { entry: 2, part: 0 };
+    let projection = TranscriptProjection {
+        items: vec![TranscriptItem::ActivityGroup(ActivityGroup {
+            source,
+            thinking: vec![],
+            turn: 1,
+            open: false,
+            activities: vec![TranscriptActivity {
+                identity: TranscriptActivityIdentity::Tool(ToolOccurrence {
+                    assistant_entry: source.entry,
+                    ordinal: 0,
+                }),
+                call_id: "edit-1".into(),
+                name: "edit".into(),
+                activity: ToolActivity {
+                    kind: ToolActivityKind::Edit,
+                    subject: Some("file".into()),
+                },
+                arguments: serde_json::json!({}),
+                state: ActivityState::Completed,
+                result: Some(ActivityResult {
+                    value: serde_json::json!({"diff": {"text": patch, "truncated": false}}),
+                    projection: None,
+                    image_mime_types: vec![],
+                    artifacts: vec![],
+                    is_error: false,
+                }),
+                children: vec![],
+            }],
+        })],
+    };
+    let mut ui = Frontend {
+        keys: KeyBindings::parse(br#"{"app.details.nextHunk":"n","app.details.previousHunk":[]}"#)
+            .unwrap(),
+        conversation: conversation::Conversation::history_page(projection),
+        ..Frontend::default()
+    };
+    ui.insert("draft");
+    ui.editor.cursor = 2;
+    ui.open_live_details(evidence::Select::Number(1));
+    let initial = modal_rows(&mut ui, None, 96, 24).0;
+    let press = |ui: &mut Frontend, code| {
+        assert!(matches!(
+            ui.key(KeyEvent::new(code, Modifiers::NONE), None, None),
+            Action::None
+        ));
+    };
+    press(&mut ui, KeyCode::Char(']'));
+    assert_eq!(modal_rows(&mut ui, None, 96, 24).0, initial);
+    for _ in 0..2 {
+        press(&mut ui, KeyCode::Char('n'));
+    }
+    for width in [96, 40, 96] {
+        ui.toggle_tool_output();
+        press(&mut ui, KeyCode::Enter);
+        let rows = modal_rows(&mut ui, None, width, 24).0;
+        assert_eq!(rows[0].to_string(), "@@ -9 +9 @@");
+        assert!(
+            rows.iter()
+                .any(|row| row.to_string().contains("N next hunk 2/2"))
+        );
+    }
+    press(&mut ui, KeyCode::Char('['));
+    assert_eq!(
+        modal_rows(&mut ui, None, 96, 24).0[0].to_string(),
+        "@@ -9 +9 @@"
+    );
+    press(&mut ui, KeyCode::Esc);
+    assert!(ui.details.is_none());
+    assert_eq!((ui.editor.draft.as_str(), ui.editor.cursor), ("draft", 2));
+}
+
+#[test]
 fn wrapped_editor_navigation_keeps_history_and_sticky_column_at_visual_boundaries() {
     let mut ui = Frontend {
         editor: Editor {

@@ -22,6 +22,14 @@ pub(crate) struct LineChanges {
 }
 
 impl RecordedDiff<'_> {
+    pub(crate) fn hunk_offsets(&self) -> impl Iterator<Item = usize> + '_ {
+        source_lines(self.text).filter_map(|(byte, line)| {
+            // Patch body lines have a context/addition/removal prefix. A
+            // truncated capture can also end in the middle of a header.
+            (line.starts_with("@@ -") && line.contains(" @@")).then_some(byte)
+        })
+    }
+
     pub(crate) fn heading(&self) -> String {
         let mut heading = "Recorded edit diff".to_owned();
         if let Some(changes) = self.changes {

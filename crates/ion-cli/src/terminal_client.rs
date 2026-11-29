@@ -1945,15 +1945,13 @@ fn modal_rows(
     };
     let status_height = (usize::from(show_controls) + usize::from(status.is_some())).min(height);
     let viewport = height.saturating_sub(status_height);
-    let content = ui
-        .details
-        .as_mut()
-        .expect("inspector owns viewport")
-        .view
-        .window_rows(viewport);
+    let inspector = ui.details.as_mut().expect("inspector owns viewport");
+    let content = inspector.view.window_rows(viewport);
     let mut rows = content.cloned().collect::<Vec<_>>();
-    let padding = viewport - rows.len();
-    rows.splice(..0, std::iter::repeat_n(Line::raw(""), padding));
+    if !inspector.view.hunk_aligned() {
+        let padding = viewport - rows.len();
+        rows.splice(..0, std::iter::repeat_n(Line::raw(""), padding));
+    }
     rows.resize_with(height, || Line::raw(""));
 
     let controls = show_controls.then(|| {

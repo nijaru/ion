@@ -96,6 +96,8 @@ actions! {
     DetailDown, "app.details.down", DETAILS | HISTORY, ["down"], "Scroll details or transcript down one row";
     SaveOutput, "app.details.saveOutput", DETAILS, ["s"], "Save the selected capture or the first visible capture summary";
     BrowseOutput, "app.details.browseOutput", DETAILS, ["o"], "Browse retained command output";
+    PreviousHunk, "app.details.previousHunk", DETAILS, ["["], "Jump to the previous recorded diff hunk on this detail page";
+    NextHunk, "app.details.nextHunk", DETAILS, ["]"], "Jump to the next recorded diff hunk on this detail page";
     InspectEntry, "app.details.inspectEntry", DETAILS, ["enter"], "Expand omitted evidence at the top of an archived page";
     DetailStart, "app.details.start", DETAILS, ["home"], "Jump to the start of the current detail page";
     DetailEnd, "app.details.end", DETAILS | HISTORY, ["end"], "Jump to the end of details or follow the transcript tail";
@@ -343,6 +345,23 @@ pub(crate) fn printable(key: KeyEvent) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hunk_bindings_are_detail_only_and_validate_overrides() {
+        let defaults = KeyBindings::default();
+        defaults.validate().unwrap();
+        for (ch, action) in [('[', KeyAction::PreviousHunk), (']', KeyAction::NextHunk)] {
+            let key = KeyEvent::new(KeyCode::Char(ch), Modifiers::NONE);
+            assert_eq!(defaults.action(DETAILS, key), Some(action));
+            assert_eq!(defaults.action(GLOBAL ^ DETAILS, key), None);
+        }
+        for key in ["up", "right", "ctrl+x", "s", "o", "enter", "ctrl+o", "["] {
+            let config = format!(r#"{{"app.details.nextHunk":"{key}"}}"#);
+            let error = KeyBindings::parse(config.as_bytes()).unwrap_err();
+            assert!(error.to_string().contains("conflicting keybindings"));
+        }
+    }
+
     #[test]
     fn replacements_disabling_and_focused_aliases_are_unambiguous() {
         KeyBindings::default().validate().unwrap();
