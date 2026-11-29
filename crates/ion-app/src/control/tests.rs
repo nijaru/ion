@@ -5,10 +5,7 @@ use ion_ai::{
     ProviderError, ResponseTermination, Role, Usage,
 };
 use ion_core::{Agent, AgentLimits, Session, ToolSet};
-use std::{
-    cell::Cell, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::atomic::AtomicUsize,
-    time::Duration,
-};
+use std::{cell::Cell, fs, path::PathBuf, sync::atomic::AtomicUsize, time::Duration};
 use tokio::sync::{Notify, Semaphore};
 
 #[tokio::test]
@@ -1123,22 +1120,22 @@ async fn ordinary_nonzero_shell_does_not_withdraw_explicit_followups() {
 async fn user_command_reuses_shell_admission_share_and_cancellation_custody() {
     let model = Model::new(1);
     let mut fixture = Fixture::new(model, false);
-    let script = fixture.root.join("argv.sh");
-    fs::write(&script, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    // Exercise literal argv without making the settlement watchdog depend on
+    // the host inspecting and launching a newly created executable script.
+    let print_argv = "printf '<%s>\\n' \"$@\"";
     fs::create_dir_all(fixture.host.config_root()).unwrap();
     let commands = serde_json::json!({
         "commands": {
             "check": {
                 "description": "literal argv",
-                "program": script,
-                "args": ["fixed"],
+                "program": "/bin/sh",
+                "args": ["-c", print_argv, "argv-fixture", "fixed"],
                 "share_with_model": true
             },
             "quiet": {
                 "description": "excluded argv",
-                "program": script,
-                "args": ["quiet"],
+                "program": "/bin/sh",
+                "args": ["-c", print_argv, "argv-fixture", "quiet"],
                 "share_with_model": false
             },
             "wait": {
