@@ -208,6 +208,7 @@ mod tests {
                 is_error: false,
             }),
             children: vec![],
+            child_progress: None,
         };
         let mut rows = Vec::new();
         render(
@@ -289,6 +290,7 @@ mod tests {
                 is_error: false,
             }),
             children: vec![],
+            child_progress: None,
         };
         for width in 1..=40 {
             let mut rows = vec![];

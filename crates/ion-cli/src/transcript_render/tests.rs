@@ -1398,6 +1398,7 @@ fn activity(
         },
         arguments: serde_json::Value::Null,
         children: Vec::new(),
+        child_progress: None,
         state,
         result: result.map(|value| ActivityResult {
             projection: Some(ion_core::ToolResultProjection::Observed),

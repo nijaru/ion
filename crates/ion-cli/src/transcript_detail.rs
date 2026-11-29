@@ -3,6 +3,7 @@ mod document;
 
 use crate::keybindings::KeyAction;
 use crate::presentation_style::Theme;
+use crate::tool_output::delegation::{TaskTarget, detail_target};
 use crate::transcript_render::{
     ContentRoot,
     activity::{kind_label, state_label},
@@ -59,6 +60,7 @@ struct Page {
     document: Document,
     evidence: Option<String>,
     adjacent_tools: [Option<ToolSelection>; 2],
+    child_task: Option<TaskTarget>,
 }
 
 enum Entry<'a> {
@@ -155,6 +157,7 @@ impl DetailView {
             document,
             evidence: Some(format_activity(&number, &evidence.activity)),
             adjacent_tools: [None, None],
+            child_task: detail_target(&evidence.activity),
         });
     }
 
@@ -467,6 +470,7 @@ impl DetailView {
         let mut document = Document::new(theme);
         let mut evidence = None;
         let mut adjacent_tools = [None, None];
+        let mut child_task = None;
         if let Some((number, identity)) = &mut self.tool {
             let mut previous = None;
             let mut tool_entries = entries
@@ -502,6 +506,7 @@ impl DetailView {
                 let number = number.to_string();
                 document.activity(activity, &number, width);
                 evidence = Some(format_activity(&number, activity));
+                child_task = detail_target(activity);
             } else {
                 document.generated(
                     EntryKey::Tool(*identity),
@@ -565,6 +570,7 @@ impl DetailView {
             document,
             evidence,
             adjacent_tools,
+            child_task,
         });
     }
 
@@ -584,6 +590,10 @@ impl DetailView {
     pub fn copy_evidence(&self) -> Option<(NonZeroUsize, &str)> {
         let number = self.tool?.0;
         Some((number, self.page.as_ref()?.evidence.as_deref()?))
+    }
+
+    pub(crate) fn child_task(&self) -> Option<TaskTarget> {
+        self.page.as_ref()?.child_task
     }
 
     pub(crate) fn visible_captures(&self) -> Option<&[ion_core::ArtifactRef]> {

@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Result, ensure};
 use ion_ai::{BoxFuture, Message, ModelRef, ToolSpec};
 
+mod progress;
 mod start;
 use ion_core::{
     AuthorityScope, DelegationOutcome, DelegationReceipt, RequestReceipt, ToolActivityKind,
@@ -260,13 +261,15 @@ impl ToolExecutor for Subagent {
                         prepared.task
                     };
                     let join_timeout_ms = prepared.join_timeout_ms;
+                    let progress = task.progress.clone();
                     let task = match join_timeout_ms {
                         Some(ms) => {
                             task.in_background_after(&self.owner, Duration::from_millis(ms))
                         }
                         None => task.in_background(&self.owner),
                     };
-                    match invocation.delegate(task).await {
+                    let preview = join_timeout_ms.and_then(|_| invocation.output_progress());
+                    match progress::delegate(&invocation, task, &progress, preview).await {
                         Ok(receipt) => {
                             let joined = receipt.outcome.is_some();
                             let join_expired = join_timeout_ms.is_some() && receipt.transferred;

@@ -96,6 +96,7 @@ actions! {
     DetailDown, "app.details.down", DETAILS | HISTORY, ["down"], "Scroll details or transcript down one row";
     SaveOutput, "app.details.saveOutput", DETAILS, ["s"], "Save the selected capture or the first visible capture summary";
     BrowseOutput, "app.details.browseOutput", DETAILS, ["o"], "Browse retained command output";
+    ChildTasks, "app.details.childTasks", DETAILS, ["t"], "Open the child run in /tasks";
     PreviousHunk, "app.details.previousHunk", DETAILS, ["["], "Jump to the previous recorded diff hunk on this detail page";
     NextHunk, "app.details.nextHunk", DETAILS, ["]"], "Jump to the next recorded diff hunk on this detail page";
     InspectEntry, "app.details.inspectEntry", DETAILS, ["enter"], "Expand omitted evidence at the top of an archived page";
@@ -121,6 +122,7 @@ impl KeyAction {
                 | Self::InspectLatestTool
                 | Self::SaveOutput
                 | Self::BrowseOutput
+                | Self::ChildTasks
                 | Self::InspectEntry
                 | Self::CycleReasoning
                 | Self::QuestionCollapse
@@ -359,6 +361,24 @@ mod tests {
             let config = format!(r#"{{"app.details.nextHunk":"{key}"}}"#);
             let error = KeyBindings::parse(config.as_bytes()).unwrap_err();
             assert!(error.to_string().contains("conflicting keybindings"));
+        }
+    }
+
+    #[test]
+    fn child_tasks_binding_is_detail_only_and_conflict_checked() {
+        let keys = KeyBindings::default();
+        keys.validate().unwrap();
+        let t = KeyEvent::new(KeyCode::Char('t'), Modifiers::NONE);
+        assert_eq!(keys.action(DETAILS, t), Some(KeyAction::ChildTasks));
+        assert_eq!(keys.action(GLOBAL ^ DETAILS, t), None);
+        for key in ["esc", "o", "[", "enter", "right"] {
+            let config = format!(r#"{{"app.details.childTasks":"{key}"}}"#);
+            assert!(
+                KeyBindings::parse(config.as_bytes())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("conflicting keybindings")
+            );
         }
     }
 

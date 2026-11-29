@@ -127,9 +127,10 @@ impl OrderedBatch {
                     )
                     .await
                     .map(ToolExecution::output),
-                    ToolDispatch::Execution(execution) => {
-                        Ok(observe_execution(clock, execution, preview, occurrence, observe).await)
-                    }
+                    ToolDispatch::Execution(execution) => Ok(observe_execution(
+                        clock, execution, preview, occurrence, None, observe,
+                    )
+                    .await),
                     ToolDispatch::Rejected(reason) => Ok(ToolExecution::NotDispatched { reason }),
                 }
             });
@@ -202,13 +203,14 @@ impl OrderedBatch {
 
 // Deliver the first preview promptly and coalesce subsequent updates. Always
 // continue polling execution while throttled, and prefer the final result.
-async fn observe_execution(
+pub(crate) async fn observe_execution<T>(
     clock: &dyn Clock,
-    execution: impl Future<Output = ToolExecution>,
+    execution: impl Future<Output = T>,
     mut progress: tokio::sync::watch::Receiver<crate::ToolOutputPreview>,
     occurrence: crate::ToolOccurrence,
+    child: Option<usize>,
     observe: &mut (impl FnMut(AgentEvent) + Send),
-) -> ToolExecution {
+) -> T {
     tokio::pin!(execution);
     loop {
         tokio::select! {
@@ -223,6 +225,7 @@ async fn observe_execution(
         let preview = progress.borrow_and_update().clone();
         observe(AgentEvent::ToolOutputProgress {
             occurrence,
+            child,
             preview,
         });
         tokio::select! {
@@ -259,6 +262,7 @@ mod tests {
                 assistant_entry: 1,
                 ordinal: 0,
             },
+            None,
             &mut observe,
         );
         tokio::pin!(execution);

@@ -18,7 +18,9 @@ pub(super) enum InputTarget {
 
 impl Frontend {
     pub(super) fn input_target(&self) -> InputTarget {
-        if self.details.is_some() {
+        if super::tasks::from_details(self) {
+            InputTarget::Picker
+        } else if self.details.is_some() {
             InputTarget::Details
         } else if self.history_view.is_some() {
             InputTarget::History
@@ -292,6 +294,7 @@ pub(super) async fn apply_picker(
         if let Err(error) = result {
             ui.status = format!("{error:#}");
         }
+        super::tasks::restore_if_closed(ui);
         return Ok(());
     }
     if let PickerValue::KeepContext = value {

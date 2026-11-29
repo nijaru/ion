@@ -68,9 +68,36 @@ impl OutputStream {
 pub struct ToolOutputPreview {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    child: Option<ChildRunPreview>,
+}
+
+/// Live presentation from the child observer. Neither this status nor its text
+/// attests to a joined result.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ChildRunPreview {
+    pub run: uuid::Uuid,
+    pub session: uuid::Uuid,
+    pub elapsed_ms: u64,
+    pub phase: ChildRunPhase,
+    pub output: Option<crate::DelegationPartialOutput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildRunPhase {
+    Working,
+    Model,
+    Thinking,
+    Responding,
+    Tool(String),
+    Stopping,
 }
 
 impl ToolOutputPreview {
+    pub fn child(&self) -> Option<&ChildRunPreview> {
+        self.child.as_ref()
+    }
+
     pub fn bytes(&self, stream: OutputStream) -> &[u8] {
         match stream {
             OutputStream::Stdout => &self.stdout,
@@ -96,6 +123,24 @@ impl ToolOutputPreview {
 pub struct ToolOutputProgress(tokio::sync::watch::Sender<ToolOutputPreview>);
 
 impl ToolOutputProgress {
+    pub fn publish_child(&self, mut child: ChildRunPreview) {
+        fn cap(text: &mut String, max: usize) -> bool {
+            if text.len() <= max {
+                return false;
+            }
+            *text = text[..text.floor_char_boundary(max)].to_owned();
+            true
+        }
+
+        if let ChildRunPhase::Tool(name) = &mut child.phase {
+            cap(name, 256);
+        }
+        if let Some(output) = &mut child.output {
+            output.truncated |= cap(&mut output.text, 1024);
+        }
+        self.0.send_modify(|preview| preview.child = Some(child));
+    }
+
     pub fn append(&self, stream: OutputStream, bytes: &[u8]) {
         self.0.send_modify(|preview| preview.append(stream, bytes));
     }

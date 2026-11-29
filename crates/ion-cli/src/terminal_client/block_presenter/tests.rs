@@ -43,6 +43,7 @@ fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
                 },
                 arguments: json!({"command": command}),
                 children: vec![],
+                child_progress: None,
                 state: ActivityState::Completed,
                 result: Some(ActivityResult {
                     value: json!({"exit_code": 0, "stdout": "check passed\n"}),
@@ -523,6 +524,7 @@ fn activity_reading_uses_occurrences_and_children_through_fold_and_reflow() {
             is_error: false,
         }),
         children: vec![],
+        child_progress: None,
     };
     let first = activity(0, "earlier");
     let second = activity(1, "selected");
@@ -1006,6 +1008,7 @@ fn deep_tool_child_shell_and_diff_fields_survive_remeasurement_and_hidden_disclo
             is_error: state == ActivityState::Failed,
         }),
         children: vec![],
+        child_progress: None,
     };
     let read = activity(
         0,
@@ -1232,6 +1235,7 @@ fn folded_notices_keep_their_actual_owner_when_reading_starts_compact() {
             is_error: false,
         }),
         children: vec![],
+        child_progress: None,
     };
     let keys = crate::keybindings::KeyBindings::default();
     let theme = Theme::default();
@@ -1369,6 +1373,7 @@ fn repeated_observation_items_and_value_leaves_keep_distinct_reading_coordinates
             is_error: false,
         }),
         children: vec![],
+        child_progress: None,
     };
     let parent_occurrence = ToolOccurrence {
         assistant_entry: 10,
@@ -1510,6 +1515,7 @@ fn idle_fullscreen_keeps_the_continuous_tail_and_repeated_notice_reading_points(
             state: ActivityState::Unknown,
             result: None,
             children: vec![],
+            child_progress: None,
         }],
     });
     let mut document = fixtures::document(TranscriptProjection {
@@ -1655,5 +1661,128 @@ fn readiness_retains_offsets_in_its_semantic_message_after_remeasurement() {
         if width == 160 {
             assert_eq!(rows, before);
         }
+    }
+}
+
+#[test]
+fn child_preview_reading_tracks_its_occurrence_through_resize_and_settlement() {
+    use crate::display_text::{Component, Field};
+    use crate::transcript_render::{ContentRoot, ReadingPoint, TextPoint};
+    use ion_core::{
+        ActivityGroup, ActivityResult, ActivityState, ChildRunPhase, ChildRunPreview,
+        DelegationPartialOutput, ToolActivity, ToolActivityKind, ToolOccurrence,
+        TranscriptActivity, TranscriptActivityIdentity,
+    };
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let source = TranscriptSource { entry: 2, part: 0 };
+    let identity = TranscriptActivityIdentity::Tool(ToolOccurrence {
+        assistant_entry: source.entry,
+        ordinal: 0,
+    });
+    let running = TranscriptActivity {
+        identity,
+        call_id: "child".into(),
+        name: "subagent".into(),
+        activity: ToolActivity {
+            kind: ToolActivityKind::Subagent,
+            subject: None,
+        },
+        arguments: json!({"action":"start"}),
+        result: None,
+        state: ActivityState::Running,
+        children: vec![],
+        child_progress: Some(ChildRunPreview {
+            run: Uuid::from_u128(1),
+            session: Uuid::from_u128(2),
+            elapsed_ms: 500,
+            phase: ChildRunPhase::Responding,
+            output: Some(DelegationPartialOutput {
+                text: "LIVE_ANCHOR child preview ".repeat(40),
+                ..Default::default()
+            }),
+        }),
+    };
+    let document = |activity: TranscriptActivity| TranscriptProjection {
+        items: vec![
+            item(1),
+            TranscriptItem::ActivityGroup(ActivityGroup {
+                source,
+                turn: 1,
+                open: activity.result.is_none(),
+                thinking: vec![],
+                activities: vec![activity],
+            }),
+        ],
+    };
+    for inline in [true, false] {
+        let mut presenter = BlockPresenter::default();
+        let mut view = ConversationView::default();
+        let keys = crate::keybindings::KeyBindings::default();
+        let theme = Theme::default();
+        let mut options = RenderOptions::new(
+            OutputDetail::Compact,
+            &keys,
+            &theme,
+            ThinkingVisibility::Hidden,
+            std::path::Path::new("/workspace"),
+        );
+        let live = fixtures::document(document(running.clone()));
+        let rows = read_at(
+            &mut presenter,
+            &live,
+            &mut view,
+            (
+                Key::Fact(source),
+                ReadingPoint {
+                    root: ContentRoot::Activity(identity),
+                    point: TextPoint::Component {
+                        component: Component::Field(Field::ChildProgress),
+                        byte: 0,
+                    },
+                },
+            ),
+            96,
+            &options,
+        );
+        assert!(rows[0].to_string().contains("Provisional · LIVE_ANCHOR"));
+        let anchor = view.anchor;
+        options.detail = OutputDetail::Expanded;
+        for width in [40, 96] {
+            let rows = presenter.window(&live, &mut view, (width, 8), inline, true, &options);
+            assert!(rows[0].to_string().contains("Provisional · LIVE_ANCHOR"));
+            assert_eq!(
+                view.anchor.map(|a| (a.key, a.position)),
+                anchor.map(|a| (a.key, a.position))
+            );
+        }
+
+        let done = TranscriptActivity {
+            child_progress: None,
+            state: ActivityState::Completed,
+            result: Some(ActivityResult {
+                projection: None,
+                value: json!({"outcome":{"kind":"joined","answer":"COMMITTED_REPORT"}}),
+                image_mime_types: vec![],
+                artifacts: vec![],
+                is_error: false,
+            }),
+            ..running.clone()
+        };
+        let mut settled = fixtures::document(document(done));
+        fixtures::append(
+            &mut settled,
+            assistant(3, vec![TranscriptPart::Text("Later answer".into())]),
+        );
+        let rows = presenter.window(&settled, &mut view, (40, 8), inline, false, &options);
+        assert!(rows[0].to_string().contains("Subagent · completed"));
+        assert!(rows[1].to_string().contains("Report · COMMITTED_REPORT"));
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.to_string().contains("LIVE_ANCHOR"))
+        );
+        assert_eq!(view.top_source(), Some(source));
     }
 }

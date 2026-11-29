@@ -101,6 +101,7 @@ fn tool(call_id: &str, result: Option<ActivityResult>) -> TranscriptActivity {
         state: ActivityState::Completed,
         result,
         children: Vec::new(),
+        child_progress: None,
     }
 }
 
@@ -277,6 +278,7 @@ fn selected_tool_copy_is_unwrapped_recorded_evidence_and_keeps_inspector_state()
             is_error: false,
         }),
         children: Vec::new(),
+        child_progress: None,
     });
     let history = history_with_tools(vec![activity, tool("other-call", None)]);
     let mut ui = Frontend {
@@ -1799,4 +1801,158 @@ async fn automatic_file_suggestions_keep_edits_in_the_draft() {
     assert_eq!((ui.editor.draft.clone(), ui.editor.cursor), original);
     ui.pickers.shutdown().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn child_rows_are_bounded_in_both_transcript_modes() {
+    use ion_core::{ChildRunPhase, ChildRunPreview, DelegationPartialOutput};
+    use serde_json::json;
+
+    let poisoned = format!(
+        "FIRST\u{1b}[2J\u{202e}界\u{2069}LINE\n{}TAIL_MARKER",
+        "token ".repeat(300)
+    );
+    let mut live = tool("subagent", None);
+    live.activity.kind = ToolActivityKind::Subagent;
+    live.state = ActivityState::Running;
+    live.child_progress = Some(ChildRunPreview {
+        run: uuid::Uuid::from_u128(1),
+        session: uuid::Uuid::from_u128(2),
+        elapsed_ms: 3100,
+        phase: ChildRunPhase::Tool("read\u{202e}".into()),
+        output: Some(DelegationPartialOutput {
+            text: poisoned.clone(),
+            ..Default::default()
+        }),
+    });
+    let settled = |state, value| {
+        let mut call = tool(
+            "subagent",
+            Some(ActivityResult {
+                projection: None,
+                value,
+                image_mime_types: vec![],
+                artifacts: vec![],
+                is_error: state != ActivityState::Completed,
+            }),
+        );
+        call.activity.kind = ToolActivityKind::Subagent;
+        call.state = state;
+        call
+    };
+
+    for (activity, status, preview) in [
+        (live, "running", "Provisional"),
+        (
+            settled(
+                ActivityState::Completed,
+                json!({"outcome":{"kind":"joined","elapsed_ms":1200,"answer":poisoned}}),
+            ),
+            "completed",
+            "Report",
+        ),
+        (
+            settled(
+                ActivityState::Failed,
+                json!({"outcome":{"kind":"joined","error":poisoned}}),
+            ),
+            "failed",
+            "Error",
+        ),
+        (
+            settled(
+                ActivityState::Failed,
+                json!({"outcome":{"kind":"joined","execution_timed_out":true,"error":poisoned}}),
+            ),
+            "timed out",
+            "Error",
+        ),
+        (
+            settled(
+                ActivityState::Failed,
+                json!({"outcome":{"kind":"joined","receipt":{"end":"cancelled"},"error":poisoned}}),
+            ),
+            "cancelled",
+            "Error",
+        ),
+        (
+            settled(
+                ActivityState::Completed,
+                json!({"transferred":true,"join_expired":true,"outcome":null}),
+            ),
+            "backgrounded",
+            "Join budget expired",
+        ),
+    ] {
+        for width in [16, 38, 96] {
+            for (output_detail, max_rows) in [
+                (crate::tool_output::OutputDetail::Compact, 2),
+                (crate::tool_output::OutputDetail::Expanded, 4),
+            ] {
+                let projection = history_with_tools(vec![activity.clone()]);
+                let mut ui = Frontend {
+                    output_detail,
+                    conversation: conversation::fixtures::document(projection),
+                    ..Frontend::default()
+                };
+                let options = crate::tool_output::RenderOptions::new(
+                    output_detail,
+                    &ui.keys,
+                    ui.themes.theme(),
+                    ui.thinking_visibility,
+                    &ui.cwd,
+                );
+                let rows = if activity.result.is_some() {
+                    // The rows emitted into native scrollback must agree with the
+                    // fullscreen viewport's layout of the same committed source.
+                    ui.presenter.publication(
+                        &ui.conversation,
+                        width,
+                        conversation::Rows::Pending,
+                        &options,
+                    )
+                } else {
+                    ui.presenter.window(
+                        &ui.conversation,
+                        &mut ui.view,
+                        (width, 16),
+                        true,
+                        true,
+                        &options,
+                    )
+                };
+                let full = ui.presenter.window(
+                    &ui.conversation,
+                    &mut ui.view,
+                    (width, 16),
+                    false,
+                    activity.result.is_none(),
+                    &options,
+                );
+                let child_rows = |rows: Vec<Line<'static>>| {
+                    rows.iter()
+                        .map(ToString::to_string)
+                        .skip_while(|row| !row.contains("Subagent"))
+                        .collect::<Vec<_>>()
+                };
+                let rows = child_rows(rows);
+                assert_eq!(rows, child_rows(full));
+                assert!(!rows.is_empty() && rows.len() <= max_rows, "{rows:?}");
+                assert!(
+                    rows.iter().all(|row| row.width() <= width
+                        && !row.contains(['\u{1b}', '\u{202e}', '\u{2069}']))
+                );
+                let content = rows.join("\n");
+                assert!(!content.contains("TAIL_MARKER"));
+                assert_eq!(content.contains("Provisional"), preview == "Provisional");
+                if width >= 38 {
+                    assert!(rows[0].contains(status), "{content}");
+                    assert!(rows[1].contains(preview), "{content}");
+                }
+                if width == 96 && preview == "Provisional" {
+                    assert!(rows[0].contains("3.1s · tool read"), "{content}");
+                }
+            }
+        }
+    }
 }

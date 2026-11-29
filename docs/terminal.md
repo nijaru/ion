@@ -76,6 +76,10 @@ In a shared inline pane, Ctrl-O opens the latest tool result without rewriting s
 
 Compact mode shows recent command output, with a longer preview for manual `!` and `!!` commands. It hides successful file contents, directory listings, and search matches while keeping result counts, partial ranges, capture warnings, and errors visible. Use `/tool N` for a specific result or `/tool all` for the conversation, including manual shell output.
 
+Subagent rows show the child’s live phase and elapsed time when available. The **Provisional** preview disappears when the tool result commits. Settled rows show the recorded outcome and a report or error preview. Compact output shows up to one preview row and expanded output up to three. For a background transfer, use `/tasks` to see current progress or the retained result.
+
+In `/tool N`, press `t` to open `/tasks` for the exact child run and Session when the application still retains it. For historical or unavailable runs, Ion explains why there is no matching selection and lets you browse any retained tasks. Esc returns to the same tool detail, then Esc again returns to your draft and caret. Configure the jump key with `app.details.childTasks`.
+
 Mutation rows show recorded line additions/removals for that operation, not repository totals. Counts cover the snapshot diff even when patch capture is truncated; an uncaptured comparison is reported separately from write success. Expansion shows recorded directory entries, file-search results and remote-tool text or structured values. It cannot recover data omitted during capture.
 
 In tool detail or conversation inspection, press `[` for the previous recorded diff hunk and `]` for the next on the current page. Jumps stop at page boundaries and keep the hunk at the top when the terminal is resized. Mutation detail shows the retained patch in full regardless of the chat's tool output setting. The keys are configurable as `app.details.previousHunk` and `app.details.nextHunk`.

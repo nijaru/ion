@@ -28,6 +28,7 @@ fn activity(ordinal: usize) -> TranscriptActivity {
             is_error: false,
         }),
         children: vec![],
+        child_progress: None,
     }
 }
 

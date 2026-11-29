@@ -19,7 +19,7 @@ use ion_ai::ModelRef;
 use ion_app::attachments::AttachmentSource;
 
 use ion_app::{CredentialStore, QuestionResponder, Resources};
-use ion_core::{LiveTranscript, TranscriptItem};
+use ion_core::TranscriptItem;
 #[cfg(test)]
 use ion_core::{Session, SessionEntry, TurnEndReason};
 use ion_terminal::{
@@ -43,6 +43,8 @@ mod editor;
 mod editor_control;
 mod editor_recovery;
 mod evidence;
+#[cfg(test)]
+use evidence::modal_rows;
 mod file_discovery;
 mod gestures;
 mod history_view;
@@ -170,6 +172,7 @@ struct Frontend {
     status: String,
     session_io: session_io::SessionIo,
     pickers: Pickers,
+    task_return: Option<Pickers>,
     details: Option<evidence::Inspection>,
     clipboard_job: Option<ClipboardJob>,
     termination: CancellationToken,
@@ -455,6 +458,9 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                                     ui.status = format!("Shell was not started: {error:#}");
                                 }
                             }
+                        },
+                        Action::ChildTasks(target) => {
+                            tasks::jump(&mut ui, background.as_deref(), target);
                         },
                         Action::InspectAdjacent(later) => {
                             if !ui.session_io.command_slot_occupied()
@@ -912,6 +918,7 @@ enum Action {
     PasteClipboard,
     CopyDetail,
     InspectAdjacent(bool),
+    ChildTasks(crate::tool_output::delegation::TaskTarget),
     ReadCapture(retained_output::Step),
     SaveOutput,
     Command(CommandInput),
@@ -1057,6 +1064,9 @@ impl Frontend {
     ) -> Action {
         if self.begin_key(key) {
             return Action::None;
+        }
+        if tasks::from_details(self) {
+            return tasks::key(self, key);
         }
         if self.input_target() == interaction::InputTarget::Details {
             self.invalidate_interaction_paint();
@@ -1428,7 +1438,8 @@ async fn prepare_draw(
     if matches!(
         ui.input_target(),
         interaction::InputTarget::Details | interaction::InputTarget::History
-    ) || ui.mode == TuiMode::Fullscreen
+    ) || tasks::from_details(ui)
+        || ui.mode == TuiMode::Fullscreen
     {
         terminal.enter_alt_screen(screen).await?;
         let (width, height) = terminal.size()?;
@@ -1475,8 +1486,11 @@ fn draw_prepared(
     queued: &[ion_app::QueuedInput],
     (width, height): (u16, u16),
 ) -> Result<bool> {
+    if tasks::from_details(ui) {
+        return tasks::draw(terminal, screen, ui, operation, width, height);
+    }
     if ui.input_target() == interaction::InputTarget::Details {
-        return draw_modal_fullscreen(terminal, screen, ui, operation, width, height);
+        return evidence::draw(terminal, screen, ui, operation, width, height);
     }
     if ui.history_view.is_some() {
         return draw_history_fullscreen(terminal, screen, ui, (width, height));
@@ -1868,122 +1882,6 @@ fn notice_rows(text: &str, width: usize) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     push_wrapped(&mut rows, text, width);
     rows.into_iter().map(Line::raw).collect()
-}
-
-fn draw_modal_fullscreen(
-    terminal: &mut TerminalSession,
-    screen: &mut Screen,
-    ui: &mut Frontend,
-    operation: Option<ActiveOperation>,
-    width: u16,
-    height: u16,
-) -> Result<bool> {
-    let (rows, cursor) = modal_rows(ui, operation, width, height);
-    Ok(terminal
-        .paint_fullscreen(screen, |screen, out| {
-            screen.draw_fullscreen(out, &rows, cursor)
-        })?
-        .is_some())
-}
-
-fn modal_rows(
-    ui: &mut Frontend,
-    operation: Option<ActiveOperation>,
-    width: u16,
-    height: u16,
-) -> (Vec<Line<'static>>, Option<(usize, u16)>) {
-    ui.invalidate_interaction_paint();
-    let width = width.max(1) as usize;
-    let height = height.max(1) as usize;
-    if ui
-        .details
-        .as_ref()
-        .is_some_and(|inspection| inspection.capture.is_some())
-    {
-        let status = visible_status(ui, operation, width);
-        let inspector = ui.details.as_mut().expect("capture owns viewport");
-        return (
-            inspector.capture_rows(
-                width,
-                height,
-                &ui.keys,
-                ui.themes.theme(),
-                status.as_deref(),
-            ),
-            None,
-        );
-    }
-    let inspector = ui.details.as_mut().expect("inspector owns viewport");
-    match &inspector.source {
-        evidence::Source::HistoryPage => {
-            let history = ui
-                .history_view
-                .as_ref()
-                .expect("history inspection has a page owner");
-            inspector.view.prepare_committed_page(
-                history.inspection_items(),
-                &history.tool_starts,
-                width,
-                ui.themes.theme(),
-            );
-        }
-        evidence::Source::Recorded(tool) => {
-            inspector
-                .view
-                .prepare_recorded(tool, width, ui.themes.theme())
-        }
-        evidence::Source::Live => inspector.view.prepare_themed(
-            ui.conversation.items(),
-            ui.conversation.live().map_or(&[], LiveTranscript::notices),
-            ui.conversation.revision(),
-            width,
-            ui.themes.theme(),
-        ),
-    }
-    let show_controls = ui.gestures.prompt().is_none();
-    let inspection_status = ui
-        .history_view
-        .as_ref()
-        .and_then(HistoryViewport::inspection_status);
-    let status = inspection_status
-        .map(str::to_owned)
-        .or_else(|| visible_status(ui, operation, width));
-    let status = if ui.question.is_some() {
-        Some(status.map_or_else(
-            || "Question waiting · close this view to answer".into(),
-            |status| format!("{status} · Question waiting · close this view to answer"),
-        ))
-    } else {
-        status
-    };
-    let status_height = (usize::from(show_controls) + usize::from(status.is_some())).min(height);
-    let viewport = height.saturating_sub(status_height);
-    let inspector = ui.details.as_mut().expect("inspector owns viewport");
-    let content = inspector.view.window_rows(viewport);
-    let mut rows = content.cloned().collect::<Vec<_>>();
-    if !inspector.view.hunk_aligned() {
-        let padding = viewport - rows.len();
-        rows.splice(..0, std::iter::repeat_n(Line::raw(""), padding));
-    }
-    rows.resize_with(height, || Line::raw(""));
-
-    let controls = show_controls.then(|| {
-        let inspector = ui.details.as_ref().expect("inspector owns viewport");
-        inspector.controls(&ui.keys)
-    });
-    let mut next_row = viewport;
-    for label in controls.iter().chain(status.iter()).take(status_height) {
-        if next_row < height {
-            rows[next_row] = Line::styled(
-                fit_line(label, width),
-                ui.themes
-                    .theme()
-                    .style(crate::presentation_style::Role::Secondary),
-            );
-            next_row += 1;
-        }
-    }
-    (rows, None)
 }
 
 #[cfg(test)]

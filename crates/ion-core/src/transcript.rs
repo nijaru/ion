@@ -77,6 +77,8 @@ pub struct TranscriptActivity {
     pub state: ActivityState,
     pub result: Option<ActivityResult>,
     pub children: Vec<TranscriptActivity>,
+    /// Only present in the live projection of an executing delegation.
+    pub child_progress: Option<crate::ChildRunPreview>,
 }
 
 impl TranscriptActivity {
@@ -99,10 +101,12 @@ impl TranscriptActivity {
             },
             result: None,
             children: Vec::new(),
+            child_progress: None,
         }
     }
 
     pub(crate) fn observe_outcome(&mut self, outcome: &crate::ToolOutcome) {
+        self.child_progress = None;
         let output = outcome.inspection_output();
         self.state = match outcome {
             crate::ToolOutcome::Observed { .. } => result_state(output.is_error, &output.value),
@@ -490,6 +494,24 @@ impl TranscriptBuilder {
         self.activity_mut(turn, call_id).observe_outcome(outcome);
     }
 
+    fn observe_child_progress(
+        &mut self,
+        parent: crate::ToolOccurrence,
+        child: Option<usize>,
+        preview: &crate::ChildRunPreview,
+    ) {
+        let parent = self.parent_mut(parent);
+        let activity = match child {
+            Some(index) => &mut parent.children[index],
+            None => parent,
+        };
+        if activity.state == ActivityState::Running
+            && activity.activity.kind == crate::ToolActivityKind::Subagent
+        {
+            activity.child_progress = Some(preview.clone());
+        }
+    }
+
     fn parent_mut(&mut self, parent: crate::ToolOccurrence) -> &mut TranscriptActivity {
         let &(group, activity) = self
             .occurrences
@@ -516,6 +538,7 @@ impl TranscriptBuilder {
             state: ActivityState::Queued,
             result: None,
             children: Vec::new(),
+            child_progress: None,
         });
     }
 
@@ -526,6 +549,7 @@ impl TranscriptBuilder {
         outcome: &crate::ChildOutcome,
     ) {
         let activity = &mut self.parent_mut(parent).children[child];
+        activity.child_progress = None;
         let output = outcome.clone().inspection_output();
         activity.state = match outcome {
             crate::ChildOutcome::Observed { .. } => result_state(output.is_error, &output.value),
@@ -809,7 +833,16 @@ impl LiveTranscript {
                 assert_eq!(activity.state, ActivityState::Queued);
                 activity.state = ActivityState::Running;
             }
-            AgentEvent::ToolOutputProgress { .. } => {}
+            AgentEvent::ToolOutputProgress {
+                occurrence,
+                child,
+                preview,
+            } => {
+                if let Some(preview) = preview.child() {
+                    self.builder
+                        .observe_child_progress(*occurrence, *child, preview);
+                }
+            }
             AgentEvent::ToolFinished {
                 call_id, outcome, ..
             } => {

@@ -157,7 +157,7 @@ impl DockPaint {
     fn new(ui: &Frontend, width: usize, height: usize, candidate: DockCandidate) -> Self {
         Self {
             geometry: (width as u16, height as u16),
-            fullscreen: ui.mode == super::TuiMode::Fullscreen,
+            fullscreen: ui.mode == super::TuiMode::Fullscreen || super::tasks::from_details(ui),
             candidate,
         }
     }

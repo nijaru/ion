@@ -253,7 +253,7 @@ pub(super) fn apply(
         }
         ControlUpdate::Activity(Observation::Event { operation, event }) => {
             match event.as_ref() {
-                AgentEvent::ToolOutputProgress { preview, .. } => {
+                AgentEvent::ToolOutputProgress { preview, .. } if preview.child().is_none() => {
                     if control.current_operation() == Some(operation) {
                         ui.command_preview = preview.clone();
                     }

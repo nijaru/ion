@@ -46,13 +46,22 @@ pub(super) fn event_record(event: &AgentEvent) -> Value {
         }
         AgentEvent::ToolOutputProgress {
             occurrence,
+            child,
             preview,
-        } => json!({
-            "type": "tool_output_progress",
-            "occurrence": occurrence,
-            "stdout": String::from_utf8_lossy(preview.bytes(ion_core::OutputStream::Stdout)),
-            "stderr": String::from_utf8_lossy(preview.bytes(ion_core::OutputStream::Stderr)),
-        }),
+        } => match preview.child() {
+            Some(run) => json!({
+                "type": "child_run_progress",
+                "occurrence": occurrence,
+                "child": child,
+                "provisional": run,
+            }),
+            None => json!({
+                "type": "tool_output_progress",
+                "occurrence": occurrence,
+                "stdout": String::from_utf8_lossy(preview.bytes(ion_core::OutputStream::Stdout)),
+                "stderr": String::from_utf8_lossy(preview.bytes(ion_core::OutputStream::Stderr)),
+            }),
+        },
         AgentEvent::ToolStarted {
             call_id,
             name,

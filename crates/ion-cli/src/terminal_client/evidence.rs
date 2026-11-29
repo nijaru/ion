@@ -22,6 +22,12 @@ use crate::{
     transcript_render::activity::{activity_subject, state_label},
 };
 
+mod viewport;
+
+pub(super) use viewport::draw;
+#[cfg(test)]
+pub(super) use viewport::modal_rows;
+
 pub(super) struct Inspection {
     pub(super) view: DetailView,
     pub(super) source: Source,
@@ -83,7 +89,11 @@ impl Inspection {
 
     pub(super) fn controls(&self, keys: &KeyBindings) -> String {
         let detail = self.view.controls(keys);
-        if self.captures().is_empty() {
+        if self.view.child_task().is_some()
+            && let Some(key) = keys.bound_hint(KeyAction::ChildTasks)
+        {
+            format!("{key} /tasks · {detail}")
+        } else if self.captures().is_empty() {
             detail
         } else {
             format!(
@@ -363,6 +373,12 @@ impl Frontend {
                     return Action::None;
                 }
                 return capture.key(action, count);
+            }
+            if action == KeyAction::ChildTasks {
+                return inspection
+                    .view
+                    .child_task()
+                    .map_or(Action::None, Action::ChildTasks);
             }
             if action == KeyAction::BrowseOutput {
                 if count == 0 {

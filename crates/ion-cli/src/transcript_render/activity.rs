@@ -610,6 +610,18 @@ fn display_activity(
 ) -> DisplayActivity {
     let cwd = options.cwd;
     let kind = activity.activity.kind;
+    if kind == ToolActivityKind::Subagent {
+        return DisplayActivity {
+            kind,
+            summary: crate::tool_output::delegation::summary(activity),
+            changes: None,
+            detail: None,
+            source: index..index + 1,
+            observation: false,
+            state: activity.state,
+            model_notice: model_result_notice(activity),
+        };
+    }
     let mut summary = action_label(activity);
     if !activity.children.is_empty() {
         let running = activity
@@ -874,21 +886,22 @@ fn push_activity(
         }
         source.append(&summary_source(suffix, item.summary.len()));
     }
-    let continuation =
-        if detail.detail == OutputDetail::Compact && item.kind == ToolActivityKind::Command {
-            // A command header should leave room for the result and the next action.
-            // Match wrap_mapped's prefix policy at widths too small for the branch.
-            let prefix_width = prefix.width();
-            let available = if prefix_width < width {
-                width - prefix_width
-            } else {
-                width
-            };
-            source = fit_mapped(source, available).0;
-            prefix
+    let continuation = if item.kind == ToolActivityKind::Subagent
+        || (detail.detail == OutputDetail::Compact && item.kind == ToolActivityKind::Command)
+    {
+        // A command header should leave room for the result and the next action.
+        // Match wrap_mapped's prefix policy at widths too small for the branch.
+        let prefix_width = prefix.width();
+        let available = if prefix_width < width {
+            width - prefix_width
         } else {
-            continuation
+            width
         };
+        source = fit_mapped(source, available).0;
+        prefix
+    } else {
+        continuation
+    };
     rows.extend(wrap_mapped(
         prefix,
         continuation,

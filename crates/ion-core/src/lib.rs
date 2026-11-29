@@ -99,7 +99,8 @@ pub use input::{
     PreparedInput,
 };
 pub use invocation::{
-    OutputStream, ToolInvocation, ToolOccurrence, ToolOrigin, ToolOutputPreview, ToolOutputProgress,
+    ChildRunPhase, ChildRunPreview, OutputStream, ToolInvocation, ToolOccurrence, ToolOrigin,
+    ToolOutputPreview, ToolOutputProgress,
 };
 pub use request::{ContextCapacity, ContextEstimateBasis, ContextReport};
 pub use session::{

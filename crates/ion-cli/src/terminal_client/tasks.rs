@@ -1,8 +1,14 @@
 //! Human controls over Host custody. No client-owned task lifecycle or cache.
 use anyhow::{Context, Result};
 use ion_app::{BackgroundJobStatus, BackgroundOwner, BackgroundRunSnapshot};
+use ion_terminal::{KeyEvent, Screen, TerminalSession};
+use ratatui::text::Line;
 
-use super::{Frontend, Picker, PickerValue, picker::PickerItem};
+use crate::tool_output::delegation::TaskTarget;
+
+use super::{
+    Action, ActiveOperation, Frontend, Picker, PickerValue, dock::Dock, picker::PickerItem,
+};
 
 mod render;
 use render::{activity, end_label, result, state, status};
@@ -17,17 +23,99 @@ pub(super) enum TaskChoice {
     List,
 }
 
+pub(super) fn from_details(ui: &Frontend) -> bool {
+    ui.task_return.is_some()
+}
+
+pub(super) fn jump(ui: &mut Frontend, owner: Option<&BackgroundOwner>, target: TaskTarget) {
+    debug_assert!(ui.details.is_some() && !from_details(ui));
+    ui.task_return = Some(std::mem::take(&mut ui.pickers));
+    let jobs = owner.map(BackgroundOwner::jobs).unwrap_or_default();
+    ui.pickers.open(focused(&jobs, target));
+}
+
+fn focused(jobs: &[BackgroundJobStatus], target: TaskTarget) -> Picker {
+    if let TaskTarget::Run(child) = target
+        && let Some(selected) = jobs
+            .iter()
+            .position(|job| job.id == child.run && job.child == child.session)
+    {
+        return task_list(jobs, selected);
+    }
+    let title = match target {
+        TaskTarget::Run(_) => "Child run not retained",
+        TaskTarget::Unidentified => "No child run ID available",
+    };
+    unavailable(title, !jobs.is_empty())
+}
+
+fn unavailable(title: &'static str, has_tasks: bool) -> Picker {
+    Picker {
+        title,
+        query: String::new(),
+        selected: 0,
+        items: has_tasks
+            .then(|| PickerItem {
+                label: "Browse retained tasks".into(),
+                detail: None,
+                value: PickerValue::Task(TaskChoice::List),
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+pub(super) fn key(ui: &mut Frontend, key: KeyEvent) -> Action {
+    let choice = ui.pickers.key(key, &ui.keys);
+    if choice.is_none() {
+        restore_if_closed(ui);
+    }
+    choice.map_or(Action::None, Action::Pick)
+}
+
+pub(super) fn restore_if_closed(ui: &mut Frontend) {
+    if ui.pickers.active().is_none()
+        && let Some(previous) = ui.task_return.take()
+    {
+        ui.pickers = previous;
+    }
+}
+
+pub(super) fn draw(
+    terminal: &mut TerminalSession,
+    screen: &mut Screen,
+    ui: &mut Frontend,
+    operation: Option<ActiveOperation>,
+    width: u16,
+    height: u16,
+) -> Result<bool> {
+    let dock = Dock::prepare(ui, operation, None, &[], width as usize, height as usize);
+    let cursor = dock.cursor.map(|(row, col)| (row + dock.body_rows, col));
+    let mut rows = vec![Line::default(); dock.body_rows];
+    rows.extend(dock.rows);
+    let Some(receipt) = terminal.paint_fullscreen(screen, |screen, out| {
+        screen.draw_fullscreen(out, &rows, cursor)
+    })?
+    else {
+        return Ok(false);
+    };
+    dock.paint.observe(ui, receipt);
+    Ok(true)
+}
+
 pub(super) fn apply(ui: &mut Frontend, owner: &BackgroundOwner, choice: TaskChoice) -> Result<()> {
     match choice {
         TaskChoice::List => open(ui, owner),
         TaskChoice::Open(id) => ui.pickers.open(action_picker(owner, id)?),
-        TaskChoice::Progress(id) => ui.print(status(&owned(owner, id)?)),
-        TaskChoice::Result(id) => ui.print(result(&owned(owner, id)?)?),
+        TaskChoice::Progress(id) => show_report(ui, status(&owned(owner, id)?)),
+        TaskChoice::Result(id) => show_report(ui, result(&owned(owner, id)?)?),
         TaskChoice::Stop(id) => {
             owner.request_stop(id)?;
             ui.status =
                 "Stop requested; cleanup must still finish. Effects are not rolled back.".into();
-            ui.print(ui.status.clone());
+            if !from_details(ui) {
+                ui.print(ui.status.clone());
+            }
             ui.pickers.open(action_picker(owner, id)?);
         }
         TaskChoice::Remove(id) => {
@@ -37,15 +125,32 @@ pub(super) fn apply(ui: &mut Frontend, owner: &BackgroundOwner, choice: TaskChoi
             let run = match report {
                 Ok(run) => run,
                 Err(failure) => {
-                    ui.print(result(&failure.run)?);
+                    show_report(ui, result(&failure.run)?);
                     return Err(failure.error.into());
                 }
             };
             ui.status = "Removed from task list; saved Session facts remain".into();
-            ui.print(format!("{}\n\n{}", result(&run)?, ui.status));
+            show_report(ui, format!("{}\n\n{}", result(&run)?, ui.status));
         }
     }
     Ok(())
+}
+
+fn show_report(ui: &mut Frontend, text: String) {
+    if from_details(ui) {
+        ui.pickers.open(Picker {
+            title: "Task report",
+            query: String::new(),
+            selected: 0,
+            items: vec![PickerItem {
+                label: "Back to task list".into(),
+                detail: Some(text),
+                value: PickerValue::Task(TaskChoice::List),
+            }],
+        });
+    } else {
+        ui.print(text);
+    }
 }
 
 fn owned(owner: &BackgroundOwner, id: uuid::Uuid) -> Result<BackgroundRunSnapshot> {
@@ -81,8 +186,9 @@ fn item(job: &BackgroundJobStatus) -> PickerItem {
                 text.push_str(&format!("Error: {error}\n"));
             }
             text.push_str(&format!(
-                "Task {}\nParent Session {}\nChild Session file: {}\n",
+                "Task {}\nChild Session {}\nParent Session {}\nChild Session file: {}\n",
                 job.id,
+                job.child,
                 job.parent,
                 job.path.display(),
             ));
@@ -97,18 +203,27 @@ fn item(job: &BackgroundJobStatus) -> PickerItem {
     }
 }
 
+fn task_list(jobs: &[BackgroundJobStatus], selected: usize) -> Picker {
+    Picker {
+        title: "Background tasks",
+        query: String::new(),
+        selected,
+        items: jobs.iter().map(item).collect(),
+    }
+}
+
 fn open(ui: &mut Frontend, owner: &BackgroundOwner) {
-    let items: Vec<_> = owner.jobs().iter().map(item).collect();
-    if items.is_empty() {
-        ui.pickers.close();
-        ui.status = "No retained background tasks".into();
+    let jobs = owner.jobs();
+    if jobs.is_empty() {
+        if from_details(ui) {
+            ui.pickers
+                .open(unavailable("No retained background tasks", false));
+        } else {
+            ui.pickers.close();
+            ui.status = "No retained background tasks".into();
+        }
     } else {
-        ui.pickers.open(Picker {
-            title: "Background tasks",
-            query: String::new(),
-            selected: 0,
-            items,
-        });
+        ui.pickers.open(task_list(&jobs, 0));
     }
 }
 
@@ -174,23 +289,33 @@ pub(super) fn refresh(ui: &mut Frontend, owner: &BackgroundOwner) {
 
     let next = match first {
         TaskChoice::Open(_) => {
-            let items: Vec<_> = owner.jobs().iter().map(item).collect();
-            if items.is_empty() {
+            let jobs = owner.jobs();
+            if from_details(ui)
+                && let Some(PickerValue::Task(TaskChoice::Open(id))) = ui.pickers.selected_value()
+                && !jobs.iter().any(|job| job.id == *id)
+            {
+                ui.pickers
+                    .open(unavailable("Child run not retained", !jobs.is_empty()));
+                return;
+            }
+            if jobs.is_empty() {
                 open(ui, owner);
                 return;
             }
-            Picker {
-                title: "Background tasks",
-                query: String::new(),
-                selected: 0,
-                items,
-            }
+            task_list(&jobs, 0)
         }
         TaskChoice::Progress(id) => match action_picker(owner, *id) {
             Ok(picker) => picker,
             Err(_) => {
-                open(ui, owner);
-                ui.status = "Task is no longer retained".into();
+                if from_details(ui) {
+                    ui.pickers.open(unavailable(
+                        "Task is no longer retained",
+                        !owner.jobs().is_empty(),
+                    ));
+                } else {
+                    open(ui, owner);
+                    ui.status = "Task is no longer retained".into();
+                }
                 return;
             }
         },
@@ -273,3 +398,6 @@ pub(super) fn command(ui: &mut Frontend, owner: &BackgroundOwner, args: &str) ->
     };
     apply(ui, owner, choice)
 }
+
+#[cfg(test)]
+mod tests;

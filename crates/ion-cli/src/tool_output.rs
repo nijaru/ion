@@ -74,6 +74,7 @@ impl<'a> RenderOptions<'a> {
     }
 }
 
+pub(crate) mod delegation;
 mod observations;
 pub(crate) use observations::compact_count as compact_discovery_count;
 
@@ -108,6 +109,10 @@ pub(crate) fn render_activity(
     width: usize,
     detail: &RenderOptions<'_>,
 ) {
+    if activity.activity.kind == ToolActivityKind::Subagent {
+        delegation::render(rows, activity, prefix, width, detail);
+        return;
+    }
     if !matches!(
         activity.state,
         ActivityState::Completed
@@ -711,6 +716,7 @@ pub(crate) mod tests {
                     is_error: false,
                 }),
                 children: vec![],
+                child_progress: None,
             };
             for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
                 let detail = RenderOptions::new(
@@ -778,6 +784,7 @@ pub(crate) mod tests {
                 is_error: false,
             }),
             children: vec![],
+            child_progress: None,
         };
         let keys = crate::keybindings::KeyBindings::default();
         let theme = Theme::default();
@@ -915,6 +922,7 @@ pub(crate) mod tests {
                     is_error: true,
                 }),
                 children: vec![],
+                child_progress: None,
             };
             for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
                 let mut rows = Vec::new();
@@ -987,6 +995,7 @@ pub(crate) mod tests {
                     is_error: output.is_error,
                 }),
                 children: Vec::new(),
+                child_progress: None,
             };
             for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
                 let mut rows = Vec::new();

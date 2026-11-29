@@ -632,6 +632,7 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
     };
     let mut started =
         FuturesUnordered::<BoxFuture<'_, (Admitted, Result<ChildOutcome, SessionError>)>>::new();
+    let (preview_updates, mut previews) = tokio::sync::mpsc::channel(16);
     let mut root = None;
     let mut requests_closed = false;
     loop {
@@ -654,6 +655,7 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
             });
             let child_stop = gate.stop.clone();
             let session_id = session.id();
+            let preview_updates = preview_updates.clone();
             started.push(Box::pin(async move {
                 let outcome = if child_stop.is_cancelled() {
                     Ok(ChildOutcome::NotDispatched {
@@ -669,6 +671,14 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
                         Some(admitted.intent.child),
                         reasoning,
                     );
+                    let (invocation, preview) = if admitted.intent.activity.kind
+                        == crate::ToolActivityKind::Subagent
+                    {
+                        let (progress, preview) = tokio::sync::watch::channel(Default::default());
+                        (invocation.with_output_progress(progress), Some(preview))
+                    } else {
+                        (invocation, None)
+                    };
                     let invocation = invocation
                         .with_model_messages(model_messages)
                         .with_artifact_sink(session.artifact_sink());
@@ -692,17 +702,29 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
                             },
                         }
                     };
-                    gateway
-                        .run(clock, session, &child_stop, execution)
-                        .await
-                        .map(|execution| match execution {
-                            ToolExecution::Observed { output, .. } => {
-                                ChildOutcome::Observed { output }
-                            }
-                            ToolExecution::NotDispatched { reason } => {
-                                ChildOutcome::NotDispatched { reason }
-                            }
-                        })
+                    let execution = gateway.run(clock, session, &child_stop, execution);
+                    let joined = match preview {
+                        Some(preview) => {
+                            crate::agent::effects::observe_execution(
+                                clock,
+                                execution,
+                                preview,
+                                parent,
+                                Some(admitted.intent.child),
+                                &mut |event| {
+                                    let _ = preview_updates.try_send(event);
+                                },
+                            )
+                            .await
+                        }
+                        None => execution.await,
+                    };
+                    joined.map(|execution| match execution {
+                        ToolExecution::Observed { output, .. } => ChildOutcome::Observed { output },
+                        ToolExecution::NotDispatched { reason } => {
+                            ChildOutcome::NotDispatched { reason }
+                        }
+                    })
                 };
                 (admitted, outcome)
             }));
@@ -736,6 +758,9 @@ pub(crate) async fn run<F: FnMut(AgentEvent) + Send>(
             }
             request = requests.recv(), if !requests_closed && gate.inspection.is_none() => {
                 if let Some(request) = request { gate.accept(request).await; } else { requests_closed = true; }
+            }
+            preview = previews.recv(), if !started.is_empty() => {
+                (gate.observe)(preview.expect("preview sender is retained by the gate"));
             }
             completed = started.next(), if !started.is_empty() => {
                 let (admitted, outcome) = completed.expect("nonempty started set");

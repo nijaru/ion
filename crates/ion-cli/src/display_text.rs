@@ -93,6 +93,8 @@ pub(super) enum Field {
     Diff,
     Summary,
     Detail,
+    ChildProgress,
+    ChildReport,
     Path,
     Structured,
     Diagnostics,
@@ -113,6 +115,8 @@ impl Field {
             Self::Diff => "diff",
             Self::Summary => "summary",
             Self::Detail => "detail",
+            Self::ChildProgress => "provisional child output",
+            Self::ChildReport => "child report",
             Self::Path => "path",
             Self::Structured => "structured content",
             Self::Diagnostics => "diagnostics",
@@ -427,10 +431,28 @@ pub(super) fn layout(text: &str, width: usize, policy: Wrapping) -> Vec<TextRow<
     rows
 }
 
+fn bidi_control(ch: char) -> bool {
+    matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+pub(super) fn inert(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\n' | '\r' | '\t' => ' ',
+            ch if ch.is_control() || bidi_control(ch) => '�',
+            ch => ch,
+        })
+        .collect()
+}
+
 fn visible(grapheme: &str) -> &str {
     if grapheme == "\t" {
         "    "
-    } else if grapheme.chars().any(char::is_control) || UnicodeWidthStr::width(grapheme) == 0 {
+    } else if grapheme
+        .chars()
+        .any(|ch| ch.is_control() || bidi_control(ch))
+        || UnicodeWidthStr::width(grapheme) == 0
+    {
         // Wrapping budgets every standalone grapheme at least one column.
         // Make otherwise invisible units occupy that column on screen too.
         "�"

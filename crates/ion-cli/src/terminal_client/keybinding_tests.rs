@@ -38,6 +38,7 @@ fn remapped_hunk_keys_keep_the_detail_position_through_output_disclosure() {
                     is_error: false,
                 }),
                 children: vec![],
+                child_progress: None,
             }],
         })],
     };

@@ -108,7 +108,7 @@ mod recovery_tests;
 #[cfg(test)]
 mod summary_recovery_tests;
 use recovery::{TurnOrigin, TurnStart};
-mod effects;
+pub(crate) mod effects;
 mod request_cycle;
 mod turn;
 
@@ -748,6 +748,7 @@ pub enum AgentEvent {
     /// Bounded live output; never part of Session or model context.
     ToolOutputProgress {
         occurrence: crate::ToolOccurrence,
+        child: Option<usize>,
         preview: crate::ToolOutputPreview,
     },
     /// Published after the typed settlement is durable, including operation closure.

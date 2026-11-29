@@ -58,6 +58,8 @@ pub(super) enum Field {
     Artifact(usize),
     Image(usize),
     ChildLabel,
+    ChildProgress,
+    ChildReport,
     Readiness,
     TurnTermination,
 }
@@ -109,7 +111,9 @@ impl Document {
             | Field::Subject
             | Field::Artifact(_)
             | Field::Image(_)
-            | Field::ChildLabel => Some(Role::Secondary),
+            | Field::ChildLabel
+            | Field::ChildProgress
+            | Field::ChildReport => Some(Role::Secondary),
             _ => None,
         };
         if let Some(role) = role {
@@ -285,17 +289,35 @@ impl Document {
 
     pub fn activity(&mut self, activity: &TranscriptActivity, number: &str, width: usize) {
         let key = EntryKey::Tool(activity.identity);
-        self.generated(
-            key,
-            Field::Heading,
-            &format!(
-                "Tool {number}: {} · {} · {}",
-                activity.name,
-                kind_label(activity.activity.kind),
-                state_label(activity.state)
-            ),
-            width,
-        );
+        if activity.activity.kind == ToolActivityKind::Subagent {
+            use crate::tool_output::delegation;
+            self.generated(
+                key,
+                Field::Heading,
+                &format!("Tool {number}: {}", delegation::summary(activity)),
+                width,
+            );
+            if let Some(preview) = delegation::preview(activity) {
+                let field = if activity.child_progress.is_some() {
+                    Field::ChildProgress
+                } else {
+                    Field::ChildReport
+                };
+                self.generated(key, field, &preview, width);
+            }
+        } else {
+            self.generated(
+                key,
+                Field::Heading,
+                &format!(
+                    "Tool {number}: {} · {} · {}",
+                    activity.name,
+                    kind_label(activity.activity.kind),
+                    state_label(activity.state)
+                ),
+                width,
+            );
+        }
         if let Some(subject) = &activity.activity.subject {
             self.raw(key, Field::Subject, "Subject: ", subject, width);
         }
