@@ -465,9 +465,14 @@ impl BindingSource {
     ) -> Result<PreparedBinding> {
         let resources = self.application.resources(cwd)?;
         let commands = self.application.commands(cwd)?;
-        let runtime = self
-            .application
-            .runtime(cwd, model, self.questions.clone())?;
+        let runtime = match model {
+            Some(model) => self
+                .application
+                .restore_runtime(cwd, model, self.questions.clone())?,
+            None => self
+                .application
+                .runtime(cwd, None, self.questions.clone())?,
+        };
         validate_model(&runtime, model)?;
         runtime.agent.validate_reasoning(reasoning)?;
         Ok(PreparedBinding {

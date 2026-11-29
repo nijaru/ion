@@ -13,6 +13,7 @@ use crate::{
 
 mod owner;
 mod subagent;
+mod unavailable_model;
 
 pub use owner::ApplicationOwner;
 
@@ -42,6 +43,17 @@ pub trait Application: Send + Sync {
         model: Option<&ModelRef>,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime>;
+    /// Bind an existing Session's saved identity without requiring model access.
+    /// A recipe may return an inert route for history browsing, but must
+    /// preserve the identity and refuse generation if that route is unavailable.
+    fn restore_runtime(
+        &self,
+        cwd: Option<&Path>,
+        model: &ModelRef,
+        questions: Option<Arc<QuestionCustody>>,
+    ) -> Result<ApplicationRuntime> {
+        self.runtime(cwd, Some(model), questions)
+    }
     /// Stable application-lifetime custody, independent of any Session's
     /// shutdown or binding. Return the same retained owner on every call;
     /// the outer application explicitly closes/joins it before its environment.
@@ -103,6 +115,7 @@ pub enum ModelBilling {
     ApiKey,
     CustomApiKey,
     CustomEndpoint,
+    Unavailable,
     ChatGptPlan(Option<crate::auth::chatgpt::ProfileId>),
 }
 
@@ -118,12 +131,14 @@ enum CodingRole {
     Subagent,
 }
 
-/// A resolved coding model; plan authority is never representable as a
+/// A coding model binding; plan authority is never representable as a
 /// configured HTTP endpoint or API-key credential.
 #[derive(Clone)]
 pub enum CodingModel {
     Configured(Selection),
     ChatGpt(ChatGptModel),
+    /// A saved identity with no current configured route. It cannot generate.
+    Unavailable(ModelRef),
 }
 
 impl From<Selection> for CodingModel {
@@ -137,6 +152,7 @@ impl CodingModel {
         match self {
             Self::Configured(model) => model.identity(),
             Self::ChatGpt(model) => model.identity().clone(),
+            Self::Unavailable(model) => model.clone(),
         }
     }
 
@@ -282,6 +298,18 @@ impl CodingApplication {
         })
     }
 
+    /// Restore a configured identity without credentials, never a default or
+    /// a pattern match. Missing definitions leave an inert route for browsing.
+    pub fn restore_configured_model(&self, model: &ModelRef) -> Result<CodingModel> {
+        match self.host.models().resolve_identity(model) {
+            Ok(selection) => Ok(selection.into()),
+            Err(error) if error.is::<crate::model_setup::RouteNotConfigured>() => {
+                Ok(CodingModel::Unavailable(model.clone()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Explicit blocking construction for offline factories and blocking workers.
     /// Preserve the executable's already-resolved initial route (including
     /// explicit overrides); subsequent selections use this application's store.
@@ -304,7 +332,7 @@ impl CodingApplication {
         let mut recipe = self.clone();
         recipe.chatgpt = match &selected {
             CodingModel::ChatGpt(model) => Some(model.clone()),
-            CodingModel::Configured(_) => None,
+            CodingModel::Configured(_) | CodingModel::Unavailable(_) => None,
         };
         let runtime = recipe.runtime_with_selection(cwd, &selected, questions.clone())?;
         SessionSetup::from_prepared(
@@ -431,6 +459,16 @@ impl CodingApplication {
                 None,
                 ModelBilling::ChatGptPlan(model.profile().cloned()),
             ),
+            CodingModel::Unavailable(model) => (
+                Arc::new(Agent::with_tool_set_and_clock(
+                    Arc::new(unavailable_model::UnavailableModel::new(model)),
+                    tools,
+                    model.clone(),
+                    self.host.clock.clone(),
+                )),
+                None,
+                ModelBilling::Unavailable,
+            ),
         };
         Ok(ApplicationRuntime {
             agent,
@@ -476,6 +514,23 @@ impl Application for CodingApplication {
         CommandCatalog::load(
             cwd.context("coding requires a working directory")?,
             self.host.config_root(),
+        )
+    }
+
+    fn restore_runtime(
+        &self,
+        cwd: Option<&Path>,
+        model: &ModelRef,
+        questions: Option<Arc<QuestionCustody>>,
+    ) -> Result<ApplicationRuntime> {
+        if self.chatgpt.is_some() || crate::ChatGptPlan::is_saved_identity(model) {
+            return self.runtime(cwd, Some(model), questions);
+        }
+        let selected = self.restore_configured_model(model)?;
+        self.runtime_with_selection(
+            cwd.context("coding requires a working directory")?,
+            &selected,
+            questions,
         )
     }
 

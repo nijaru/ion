@@ -505,6 +505,60 @@ def exercise_saved_model_access(work, base_env, endpoint):
         print(f"Saved model {mode}: keyless passive reopen, exact refusal, explicit repair and headless preflight: OK", flush=True)
 
 
+def exercise_removed_model(work, env, endpoint):
+    cwd = work / "removed-model"
+    cwd.mkdir()
+    home = cwd / "ion"
+    env = dict(env, ION_HOME=str(home))
+
+    def run(*args, check=True):
+        return subprocess.run([binary, *map(str, args)], env=env, cwd=cwd,
+                              capture_output=True, check=check, timeout=12)
+
+    for provider in ("removed", "replacement"):
+        run("use", provider, "fixture", "--endpoint", endpoint, "--wire", "chat-completions")
+        run("run", "SEED_" + provider)
+    sessions = {json.loads(run("--session", path, "inspect").stdout)["last_model"]["provider"]: path
+                for path in home.rglob("*.sqlite")}
+    missing = sessions["removed"]
+    saved = run("--session", missing, "inspect").stdout
+    settings = home / "models.json"
+    config = json.loads(settings.read_bytes())
+    config["custom"] = [route for route in config["custom"] if route["provider"] != "removed"]
+    settings.write_text(json.dumps(config))
+    before = len(requests)
+    refused = run("--session", missing, "run", "NEVER_ADMIT", check=False)
+    assert refused.returncode == 1 and b"is unavailable" in refused.stderr, refused
+    for mode, path in (("inline", missing), ("fullscreen", sessions["replacement"])):
+        terminal = Terminal(cwd, env, mode, ["--session", path, "--tui-mode", mode])
+        try:
+            if path != missing:
+                terminal.wait_ready(lambda: "replacement/fixture" in terminal.text())
+                terminal.send("/resume " + json.loads(saved)["id"] + "\r")
+            terminal.wait_ready(lambda: "unavailable · removed/fixture" in terminal.text()
+                                and "SEED_removed" in terminal.text())
+            terminal.send("NEVER_ADMIT\r")
+            terminal.wait(lambda: "Prompt returned: not durably accepted" in terminal.text()
+                          and "not configured" in terminal.text())
+            terminal.wait(lambda: "› NEVER_ADMIT" in painted_text(terminal.lifecycle_output))
+            assert run("--session", missing, "inspect").stdout == saved
+            assert len(requests) == before
+            terminal.send(b"\x15")  # Clear the returned draft, not a committed prompt.
+            if path != missing:
+                terminal.output.clear()
+                terminal.send("/model replacement/fixture\r")
+                terminal.wait(lambda: "Selected replacement/fixture" in terminal.text()
+                              and "context ~" in terminal.text())
+                terminal.send("AFTER_ROUTE_REPAIR\r")
+                terminal.wait_ready(lambda: "DONE_AFTER_ROUTE_REPAIR" in terminal.text())
+                assert len(requests) == before + 1 and user_text(requests[-1]) == "AFTER_ROUTE_REPAIR"
+            terminal.finish()
+        finally:
+            terminal.close()
+    requests.clear()
+    print("Removed saved model: passive startup/switch, non-admission and explicit repair: OK", flush=True)
+
+
 def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
     for mode in ("inline", "fullscreen"):
         cwd = work / (mode + "-saved-plan-access")
@@ -2216,6 +2270,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
             exercise_attachment_repair(binary, work, env, mode, requests)
         exercise_recovery_sources(work, env)
         exercise_resume(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_removed_model(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_scoped_models(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_configuration(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

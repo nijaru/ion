@@ -114,6 +114,10 @@ impl std::fmt::Display for ModelSelectionRequired {
 
 impl std::error::Error for ModelSelectionRequired {}
 
+#[derive(Debug, thiserror::Error)]
+#[error("no configured route for {}/{}", .0.provider, .0.model)]
+pub(crate) struct RouteNotConfigured(pub(crate) ModelRef);
+
 impl Selection {
     pub fn is_custom(&self) -> bool {
         catalog::find(&self.provider, &self.model).is_none()
@@ -415,7 +419,7 @@ impl ModelStore {
         {
             return self.resolve_saved(route);
         }
-        bail!("no configured route for {}/{}", model.provider, model.model)
+        Err(RouteNotConfigured(model.clone()).into())
     }
 
     pub fn options(&self) -> Result<Vec<Selection>> {

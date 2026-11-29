@@ -151,6 +151,9 @@ pub(super) fn rows(
             Some(ModelBilling::CustomEndpoint) => {
                 format!("custom · {}/{}", model.provider, model.model)
             }
+            Some(ModelBilling::Unavailable) => {
+                format!("unavailable · {}/{}", model.provider, model.model)
+            }
             None => format!("{}/{}", model.provider, model.model),
         }),
         Field::Session => (!ui.session_label.is_empty()).then(|| ui.session_label.clone()),

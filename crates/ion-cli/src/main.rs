@@ -591,6 +591,9 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     }
                     (CodingModel::ChatGpt(chatgpt::resolve(&host, cli.chatgpt, previous.as_ref(), &stop).await?), false)
                 }
+            } else if automatic_model && passive_candidate && let Some(model) = &previous {
+                let application = application.as_ref().expect("coding application");
+                (application.restore_configured_model(model)?, true)
             } else {
                 let selection = match cli.model {
                     Some(pattern) => {
