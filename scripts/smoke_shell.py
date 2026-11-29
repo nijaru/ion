@@ -4,7 +4,9 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
+import shlex
 import signal
 import sqlite3
 import struct
@@ -223,7 +225,7 @@ for mode in ("inline", "fullscreen"):
             os.setsid()
             fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
-        child = subprocess.Popen([binary, "--cwd", workspace, "--tui-mode", mode, "chat"], env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach_terminal)
+        child = subprocess.Popen([binary, "--cwd", workspace, "--tui-mode", mode, "chat", "--read-only"], env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach_terminal)
         os.close(slave)
         output = bytearray()
         step = 0
@@ -299,6 +301,11 @@ for mode in ("inline", "fullscreen"):
             assert b"\x1b[?1049l" in output
             listing = subprocess.run([binary, "--cwd", workspace, "sessions"], env=env, capture_output=True, text=True, check=True).stdout
             session_id = listing.split("\t")[0]
+            hint, = re.findall(rb"To resume: ([^\r\n]+)", output)
+            expected = ["ion", "--session", session_id, "chat", "--read-only"]
+            if mode == "fullscreen":
+                expected.append("--tui-mode=fullscreen")
+            assert shlex.split(hint.decode()) == expected, hint
             inspect = subprocess.run([binary, "--cwd", workspace, "--session", session_id, "inspect"], env=env, capture_output=True, text=True, check=True).stdout
             view = json.loads(inspect)
             entries = observed_shells(view)

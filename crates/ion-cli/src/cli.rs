@@ -16,6 +16,7 @@ use ion_core::ToolSelection;
 use crate::terminal_client::TuiMode;
 
 mod launch;
+pub(crate) mod resume;
 use launch::LaunchInput;
 
 pub(crate) struct Invocation {

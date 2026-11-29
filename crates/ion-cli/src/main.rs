@@ -73,6 +73,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
     if matches!(cli.action, Action::ClipboardRead) {
         return clipboard_reader::write_native();
     }
+    let mut resume = cli::resume::Options::capture(&cli);
     let tool_selection = cli.tool_selection;
     if matches!(cli.action, Action::SyntaxLicenses) {
         let mut notices = String::from("# Bundled syntax definitions\n\n");
@@ -95,14 +96,16 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         || !cli.prompt_templates.is_empty()
     {
         let cwd = configured_cwd(cli.cwd.clone())?;
-        host = host.with_resource_selection(ion_app::ResourceSelection {
+        let selection = ion_app::ResourceSelection {
             skills: ion_app::ResourcePaths::new(&cwd, !cli.no_skills, cli.skills)?,
             prompt_templates: ion_app::ResourcePaths::new(
                 &cwd,
                 !cli.no_prompt_templates,
                 cli.prompt_templates,
             )?,
-        });
+        };
+        resume.add_resources(&selection);
+        host = host.with_resource_selection(selection);
     }
     let host = Arc::new(host);
     let credentials = host.credentials();
@@ -867,6 +870,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                             startup_diagnostics,
                             initial_prompts: prompts,
                             passive_reopen,
+                            resume,
                             tui_mode: cli.tui_mode,
                             dedicated_pane: cli.dedicated_pane,
                             keys,

@@ -28,6 +28,15 @@ impl ToolSelection {
         self
     }
 
+    /// The explicit inclusion patterns, or no inclusion filter.
+    pub fn included_patterns(&self) -> Option<&[String]> {
+        self.include.as_deref()
+    }
+
+    pub fn excluded_patterns(&self) -> &[String] {
+        &self.exclude
+    }
+
     pub fn is_filtered(&self) -> bool {
         self.include.is_some() || !self.exclude.is_empty()
     }
