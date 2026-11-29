@@ -6,6 +6,23 @@ use crate::{
 };
 use ion_core::{TranscriptMessage, TranscriptProjection};
 
+fn blocks<'a>(
+    document: &'a Conversation,
+    rows: Rows,
+    options: &RenderOptions<'_>,
+) -> Vec<Block<'a>> {
+    let mut blocks = Vec::new();
+    visit_blocks(
+        document,
+        rows,
+        options.thinking != ThinkingVisibility::Hidden,
+        |_, block| {
+            blocks.push(block);
+        },
+    );
+    blocks
+}
+
 fn item(entry: u64) -> TranscriptItem {
     TranscriptItem::User(TranscriptMessage {
         source: Some(TranscriptSource { entry, part: 0 }),
@@ -131,13 +148,13 @@ fn inline_tail_keeps_spacing_without_retaining_archive_layouts() {
             .any(|line| line.to_string().contains("reasoning 512"))
     );
     assert!(
-        presenter.layouts.is_empty(),
+        presenter.layouts.entries.is_empty(),
         "native replay must not cache the archive"
     );
     presenter.window(&document, &mut view, (80, 4096), false, false, &shown);
-    assert!(presenter.layouts.len() > 512);
+    assert!(presenter.layouts.entries.len() > 512);
     for (options, has_gap) in [(&shown, true), (&hidden, false)] {
-        let blocks = BlockPresenter::blocks(&document, Rows::Mutable, options);
+        let blocks = blocks(&document, Rows::Mutable, options);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].gap, has_gap);
         let rows = presenter.window(&document, &mut view, (80, 8), true, false, options);
@@ -146,11 +163,39 @@ fn inline_tail_keeps_spacing_without_retaining_archive_layouts() {
             rows.iter()
                 .any(|line| line.to_string().contains("pending-shell"))
         );
-        assert_eq!(presenter.layouts.len(), 1);
-        assert!(presenter.layouts.capacity() < 32);
+        assert_eq!(presenter.layouts.entries.len(), 1);
+        assert!(presenter.layouts.entries.capacity() < 32);
+        assert_eq!(presenter.plan.as_ref().unwrap().slots.len(), 1);
     }
     document.note("local command output".into(), false);
-    assert!(BlockPresenter::blocks(&document, Rows::Mutable, &hidden)[0].gap);
+    assert!(blocks(&document, Rows::Mutable, &hidden)[0].gap);
+}
+
+#[test]
+fn replacing_a_document_rebinds_layouts_even_at_the_same_revision_and_source() {
+    let document = |text: &str| {
+        fixtures::document(TranscriptProjection {
+            items: vec![assistant(1, vec![TranscriptPart::Text(text.into())])],
+        })
+    };
+    let first = document("first page");
+    let second = document("second page");
+    assert_eq!(first.revision(), second.revision());
+    assert_eq!(first.scope(), second.scope());
+    let mut presenter = BlockPresenter::default();
+    let mut view = ConversationView::default();
+    let theme = Theme::default();
+    let options = RenderOptions::new(
+        OutputDetail::Compact,
+        &theme,
+        ThinkingVisibility::Hidden,
+        std::path::Path::new("/workspace"),
+    );
+    for (document, expected) in [(&first, "first page"), (&second, "second page")] {
+        let rows = presenter.window(document, &mut view, (80, 8), false, false, &options);
+        assert!(rows.iter().any(|row| row.to_string().contains(expected)));
+        assert!(presenter.plan.as_ref().unwrap().key.document == document.id());
+    }
 }
 
 #[test]
@@ -244,8 +289,10 @@ fn read_at(
     view.scroll(isize::MIN);
     presenter.window(document, view, (width, 8), false, false, options);
     let mut offset = 0;
-    for block in BlockPresenter::blocks(document, Rows::All, options) {
-        let layout = presenter.layout(&block, document.revision(), width, options);
+    for block in blocks(document, Rows::All, options) {
+        let layout = presenter
+            .layouts
+            .layout(&block, document.revision(), width, options);
         let gap = usize::from(block.gap && !layout.content.rows.is_empty());
         if block.key == target.0 {
             let row = layout
@@ -579,7 +626,7 @@ fn activity_reading_uses_occurrences_and_children_through_fold_and_reflow() {
         // A measured layout must be disposable even between two redraws.
         view.scroll(1);
         let moved = presenter.window(&document, &mut view, (100, 8), false, false, &expanded);
-        presenter.layouts.clear();
+        presenter.layouts.entries.clear();
         assert_eq!(
             presenter.window(&document, &mut view, (100, 8), false, false, &expanded),
             moved
@@ -726,7 +773,7 @@ async fn growing_uncommitted_text_keeps_its_original_byte_location() {
     view.commit_response(document.live().unwrap(), &event);
     assert!(!document.observe(operation, &event));
     document.clear_live();
-    presenter.layouts.clear();
+    presenter.layouts.entries.clear();
     let committed = presenter.window(&document, &mut view, (22, 8), true, false, &options);
     assert!(committed[0].to_string().contains("MARK090"));
     assert_eq!(
@@ -930,7 +977,7 @@ fn normalized_html_code_and_link_destinations_reflow_within_the_parser_component
             matches!(anchor.position, Some(ReadingPoint { point: TextPoint::Component { component: actual, byte: retained }, .. }) if actual == component && retained <= byte && byte - retained < 15)
         );
         for (width, options) in [(18, &themed), (16, &options), (15, &options)] {
-            presenter.layouts.clear();
+            presenter.layouts.entries.clear();
             let rows = presenter.window(&document, &mut view, (width, 8), false, false, options);
             assert_eq!(view.anchor.unwrap().position, anchor.position);
             let joined = rows
@@ -1144,7 +1191,7 @@ fn deep_tool_child_shell_and_diff_fields_survive_remeasurement_and_hidden_disclo
         );
         assert_eq!(view.anchor.unwrap().position, Some(point));
         fixtures::append(&mut document, item(1000 + index as u64));
-        presenter.layouts.clear();
+        presenter.layouts.entries.clear();
         presenter.window(&document, &mut view, (20, 8), false, false, &compact);
         assert_eq!(
             view.anchor.unwrap().position,
@@ -1152,7 +1199,7 @@ fn deep_tool_child_shell_and_diff_fields_survive_remeasurement_and_hidden_disclo
             "hidden {field:?} must not discard its byte"
         );
         for width in [100, 20, 60] {
-            presenter.layouts.clear();
+            presenter.layouts.entries.clear();
             let rows = presenter.window(&document, &mut view, (width, 8), false, false, &expanded);
             assert!(
                 rows[0].to_string().contains("MARK090"),
@@ -1167,7 +1214,7 @@ fn deep_tool_child_shell_and_diff_fields_survive_remeasurement_and_hidden_disclo
         }
         view.scroll(1);
         let moved = presenter.window(&document, &mut view, (20, 8), false, false, &expanded);
-        presenter.layouts.clear();
+        presenter.layouts.entries.clear();
         assert_eq!(
             presenter.window(&document, &mut view, (20, 8), false, false, &expanded),
             moved
@@ -1529,7 +1576,7 @@ fn idle_fullscreen_keeps_the_continuous_tail_and_repeated_notice_reading_points(
     );
     assert_eq!(before[0].to_string(), "HELP2");
     for width in [3, 80, 40] {
-        presenter.layouts.clear();
+        presenter.layouts.entries.clear();
         let rows = presenter.window(&document, &mut view, (width, 8), false, false, &options);
         assert_eq!(view.anchor.unwrap().key, Key::Local(1));
         assert_eq!(view.anchor.unwrap().position, Some(point));
@@ -1542,7 +1589,7 @@ fn idle_fullscreen_keeps_the_continuous_tail_and_repeated_notice_reading_points(
         }
     }
     document.note(response.into(), false);
-    presenter.layouts.clear();
+    presenter.layouts.entries.clear();
     let grown = presenter.window(&document, &mut view, (40, 8), false, false, &options);
     assert_eq!(&grown[..4], &before[..4]);
     assert_eq!(view.anchor.unwrap().key, Key::Local(1));
@@ -1607,7 +1654,7 @@ fn readiness_retains_offsets_in_its_semantic_message_after_remeasurement() {
     assert!(before[0].to_string().contains(&marker));
     assert_eq!(view.anchor.unwrap().position, Some(point));
     for (width, options) in [(40, &themed), (180, &options), (160, &options)] {
-        presenter.layouts.clear();
+        presenter.layouts.entries.clear();
         let rows = presenter.window(&document, &mut view, (width, 8), false, false, options);
         assert!(
             rows.iter()

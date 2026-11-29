@@ -1,5 +1,9 @@
 //! Canonical facts, strict live overlay and native-publication custody.
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use ion_app::OperationId;
 use ion_core::{
@@ -180,6 +184,14 @@ pub(super) enum Rows {
     Mutable,
 }
 
+/// Indices belong to one revision of one document. They never own history.
+#[derive(Clone, Copy)]
+pub(super) enum SegmentIndex {
+    Canonical(usize),
+    Live(usize),
+    Notice(usize),
+}
+
 pub(super) enum Segment<'a> {
     Item(&'a TranscriptItem),
     Notice { ordinal: usize, text: &'a str },
@@ -205,8 +217,20 @@ pub(super) struct Publication {
     generation: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DocumentId(u64);
+
+impl Default for DocumentId {
+    fn default() -> Self {
+        // Revision counters are local, including for read pages with no Scope.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Conversation {
+    id: DocumentId,
     scope: Option<Scope>,
     canonical: TranscriptProjection,
     positions: HashMap<TranscriptSource, usize>,
@@ -239,6 +263,10 @@ impl Conversation {
 
     pub(super) fn scope(&self) -> Option<&Scope> {
         self.scope.as_ref()
+    }
+
+    pub(super) fn id(&self) -> DocumentId {
+        self.id
     }
 
     pub(super) fn revision(&self) -> u64 {
@@ -590,11 +618,31 @@ impl Conversation {
         true
     }
 
-    /// Presentation consumes the same ordered document in both viewports. Local
-    /// output is anchored to a committed source boundary, never provisional rows.
-    pub(super) fn segments(&self, rows: Rows) -> Vec<Segment<'_>> {
+    pub(super) fn segment(&self, index: SegmentIndex) -> Segment<'_> {
+        match index {
+            SegmentIndex::Canonical(index) => Segment::Item(&self.canonical.items[index]),
+            SegmentIndex::Live(index) => Segment::Item(&self.live_suffix()[index]),
+            SegmentIndex::Notice(ordinal) => Segment::Notice {
+                ordinal,
+                text: &self.notices[ordinal].text,
+            },
+        }
+    }
+
+    /// Publication and viewport measurement share order. A notice follows a
+    /// committed source boundary, never a fitted row or a provisional item.
+    pub(super) fn visit_segments(&self, rows: Rows, mut visit: impl FnMut(SegmentIndex)) {
         if rows == Rows::Mutable {
-            return self.mutable_items().iter().map(Segment::Item).collect();
+            if self.live.is_some() {
+                (0..self.live_suffix().len())
+                    .map(SegmentIndex::Live)
+                    .for_each(visit);
+            } else {
+                (self.sealed.len..self.canonical.items.len())
+                    .map(SegmentIndex::Canonical)
+                    .for_each(visit);
+            }
+            return;
         }
         let pending = rows == Rows::Pending;
         let begin = if pending { self.boundary() } else { 0 };
@@ -604,7 +652,6 @@ impl Conversation {
             self.canonical.items.len()
         };
         let mut cursor = begin;
-        let mut segments = Vec::new();
         let first_notice = if pending { self.notices_published } else { 0 };
         for (ordinal, notice) in self.notices.iter().enumerate().skip(first_notice) {
             let after = notice.after.map_or(0, |source| self.positions[&source] + 1);
@@ -612,21 +659,26 @@ impl Conversation {
                 after >= cursor && after <= end,
                 "local output follows a stable source prefix"
             );
-            segments.extend(
-                self.canonical.items[cursor..after]
-                    .iter()
-                    .map(Segment::Item),
-            );
-            segments.push(Segment::Notice {
-                ordinal,
-                text: &notice.text,
-            });
+            (cursor..after)
+                .map(SegmentIndex::Canonical)
+                .for_each(&mut visit);
+            visit(SegmentIndex::Notice(ordinal));
             cursor = after;
         }
-        segments.extend(self.canonical.items[cursor..end].iter().map(Segment::Item));
+        (cursor..end)
+            .map(SegmentIndex::Canonical)
+            .for_each(&mut visit);
         if rows == Rows::All {
-            segments.extend(self.live_suffix().iter().map(Segment::Item));
+            (0..self.live_suffix().len())
+                .map(SegmentIndex::Live)
+                .for_each(visit);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn segments(&self, rows: Rows) -> Vec<Segment<'_>> {
+        let mut segments = Vec::new();
+        self.visit_segments(rows, |index| segments.push(self.segment(index)));
         segments
     }
 }

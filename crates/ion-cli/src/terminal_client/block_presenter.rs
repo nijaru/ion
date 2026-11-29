@@ -1,12 +1,12 @@
 //! Disposable block layouts and source-relative reading over one conversation.
 #[cfg(test)]
 mod tests;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ion_core::{TranscriptItem, TranscriptPart, TranscriptSource};
 use ratatui::text::Line;
 
-use super::conversation::{Conversation, Rows, Scope, Segment};
+use super::conversation::{Conversation, DocumentId, Rows, Scope, Segment, SegmentIndex};
 use crate::{
     presentation_style::Theme,
     tool_output::{OutputDetail, RenderOptions},
@@ -187,66 +187,199 @@ struct Point {
     row: usize,
 }
 
-#[derive(Default)]
-pub(super) struct BlockPresenter {
-    scope: Option<Scope>,
-    format: Option<Format>,
-    layouts: HashMap<(Key, usize), Layout>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlanKey {
+    document: DocumentId,
+    revision: u64,
+    rows: Rows,
+    thinking: bool,
 }
 
-impl BlockPresenter {
+struct Slot {
+    key: Key,
+    segment: SegmentIndex,
+    gap: bool,
+}
+
+/// Ordered, width-independent coordinates for one document revision. The
+/// conversation still owns every fact and notice; scroll never copies them.
+struct WindowPlan {
+    key: PlanKey,
+    slots: Vec<Slot>,
+    anchors: HashMap<Key, usize>,
+    live_start: LiveStart,
+    running: Option<usize>,
+}
+
+enum LiveStart {
+    Unknown,
+    Known(Option<usize>),
+}
+
+impl WindowPlan {
+    fn build(conversation: &Conversation, key: PlanKey) -> Self {
+        let turn = conversation.live().and_then(|live| {
+            live.projection()
+                .items
+                .iter()
+                .find_map(super::transcript_item_turn)
+        });
+        let mut slots = Vec::new();
+        let mut anchors = HashMap::new();
+        let mut first_live = None;
+        let mut running = None;
+        visit_blocks(conversation, key.rows, key.thinking, |segment, block| {
+            let index = slots.len();
+            anchors.entry(block.key).or_insert(index);
+            if let Segment::Item(item) = block.segment {
+                if first_live.is_none()
+                    && turn.is_some()
+                    && super::transcript_item_turn(item) == turn
+                {
+                    first_live = Some(index);
+                }
+                if let TranscriptItem::ActivityGroup(group) = item {
+                    for note in &group.thinking {
+                        anchors.entry(Key::Fact(note.source)).or_insert(index);
+                    }
+                    if group
+                        .activities
+                        .iter()
+                        .any(|activity| activity.state == ion_core::ActivityState::Running)
+                    {
+                        running = Some(index);
+                    }
+                }
+            }
+            slots.push(Slot {
+                key: block.key,
+                segment,
+                gap: block.gap,
+            });
+        });
+        Self {
+            key,
+            slots,
+            anchors,
+            live_start: turn.map_or(LiveStart::Unknown, |_| LiveStart::Known(first_live)),
+            running,
+        }
+    }
+
+    fn block<'a>(&self, conversation: &'a Conversation, index: usize) -> Block<'a> {
+        let slot = &self.slots[index];
+        Block {
+            key: slot.key,
+            segment: conversation.segment(slot.segment),
+            gap: slot.gap,
+        }
+    }
+
+    fn has_layout_key(&self, key: Key) -> bool {
+        // A reasoning source folded into an activity can still anchor reading,
+        // but only the enclosing block owns a layout.
+        self.anchors
+            .get(&key)
+            .is_some_and(|index| self.slots[*index].key == key)
+    }
+
+    fn clips_active_turn(&self, start: Point) -> bool {
+        match self.live_start {
+            LiveStart::Unknown => true,
+            LiveStart::Known(first) => first.is_some_and(|index| {
+                index < start.block
+                    || (index == start.block && start.row > usize::from(self.slots[index].gap))
+            }),
+        }
+    }
+}
+
+fn visit_blocks<'a>(
+    conversation: &'a Conversation,
+    rows: Rows,
+    thinking: bool,
+    mut visit: impl FnMut(SegmentIndex, Block<'a>),
+) {
+    let (mut previous, mut visible_before) = match rows {
+        Rows::Mutable => conversation.before_mutable(thinking),
+        Rows::Pending => (None, conversation.has_published_prefix()),
+        Rows::All | Rows::Sealed => (None, false),
+    };
+    conversation.visit_segments(rows, |index| {
+        let segment = conversation.segment(index);
+        let key = match &segment {
+            Segment::Item(item) => match item.source() {
+                Some(source) => {
+                    previous = Some(source);
+                    Key::Fact(source)
+                }
+                None => Key::Provisional(previous),
+            },
+            Segment::Notice { ordinal, .. } => Key::Local(*ordinal),
+        };
+        let gap = visible_before;
+        visible_before = gap || segment.visible(thinking);
+        visit(index, Block { key, segment, gap });
+    });
+}
+
+#[derive(Default)]
+pub(super) struct BlockPresenter {
+    plan: Option<WindowPlan>,
+    layouts: LayoutCache,
+}
+
+#[derive(Default)]
+struct LayoutCache {
+    document: Option<DocumentId>,
+    scope: Option<Scope>,
+    format: Option<Format>,
+    width: Option<usize>,
+    entries: HashMap<(Key, usize), Layout>,
+}
+
+impl LayoutCache {
     fn configure(
         &mut self,
         conversation: &Conversation,
         width: usize,
         options: &RenderOptions<'_>,
     ) {
-        let selection_changed = self.scope.as_ref() != conversation.scope();
-        let format = Format {
-            cwd: options.cwd.to_owned(),
-            theme: options.theme.clone(),
-            detail: options.detail,
-            thinking: options.thinking,
-        };
-        if selection_changed || self.format.as_ref() != Some(&format) {
-            self.layouts.clear();
+        if self.document != Some(conversation.id())
+            || self.scope.as_ref() != conversation.scope()
+            || self.format.as_ref().is_none_or(|format| {
+                format.cwd != options.cwd
+                    || format.theme != *options.theme
+                    || format.detail != options.detail
+                    || format.thinking != options.thinking
+            })
+        {
+            self.entries.clear();
+            self.document = Some(conversation.id());
             self.scope = conversation.scope().cloned();
-            self.format = Some(format);
+            self.format = Some(Format {
+                cwd: options.cwd.to_owned(),
+                theme: options.theme.clone(),
+                detail: options.detail,
+                thinking: options.thinking,
+            });
         }
-        self.layouts
-            .retain(|(_, measured_width), _| measured_width.abs_diff(width) <= 1);
+        if self.width != Some(width) {
+            self.entries
+                .retain(|(_, measured_width), _| measured_width.abs_diff(width) <= 1);
+            self.width = Some(width);
+        }
     }
 
-    fn blocks<'a>(
-        conversation: &'a Conversation,
-        rows: Rows,
-        options: &RenderOptions<'_>,
-    ) -> Vec<Block<'a>> {
-        let thinking = options.thinking != ThinkingVisibility::Hidden;
-        let (mut previous, mut visible_before) = match rows {
-            Rows::Mutable => conversation.before_mutable(thinking),
-            Rows::Pending => (None, conversation.has_published_prefix()),
-            Rows::All | Rows::Sealed => (None, false),
-        };
-        conversation
-            .segments(rows)
-            .into_iter()
-            .map(|segment| {
-                let key = match &segment {
-                    Segment::Item(item) => match item.source() {
-                        Some(source) => {
-                            previous = Some(source);
-                            Key::Fact(source)
-                        }
-                        None => Key::Provisional(previous),
-                    },
-                    Segment::Notice { ordinal, .. } => Key::Local(*ordinal),
-                };
-                let gap = visible_before;
-                visible_before |= segment.visible(thinking);
-                Block { key, segment, gap }
-            })
-            .collect()
+    fn retain_plan(&mut self, plan: &WindowPlan) {
+        self.entries.retain(|(key, _), _| plan.has_layout_key(*key));
+        if plan.key.rows == Rows::Mutable
+            && self.entries.capacity() > self.entries.len().saturating_add(16).saturating_mul(4)
+        {
+            // Inline follow transfers the settled prefix to the terminal.
+            // Release the old browsing table as well as its archived layouts.
+            self.entries.shrink_to_fit();
+        }
     }
 
     fn layout_segment(
@@ -274,12 +407,12 @@ impl BlockPresenter {
             _ => None,
         };
         if self
-            .layouts
+            .entries
             .get(&(block.key, width))
             .is_none_or(|layout| layout.revision != version)
         {
             let content = Self::layout_segment(&block.segment, width, options);
-            self.layouts.insert(
+            self.entries.insert(
                 (block.key, width),
                 Layout {
                     revision: version,
@@ -287,7 +420,7 @@ impl BlockPresenter {
                 },
             );
         }
-        &self.layouts[&(block.key, width)]
+        &self.entries[&(block.key, width)]
     }
 
     fn height(
@@ -305,53 +438,32 @@ impl BlockPresenter {
         rows + usize::from(rows > 0 && block.gap)
     }
 
-    pub(super) fn publication(
-        &mut self,
-        conversation: &Conversation,
-        width: usize,
-        selection: Rows,
-        options: &RenderOptions<'_>,
-    ) -> Vec<Line<'static>> {
-        self.configure(conversation, width, options);
-        let mut rows = Vec::new();
-        for block in Self::blocks(conversation, selection, options) {
-            // Sealed native output is transferred to the terminal, not kept
-            // as a second full scrollback in the viewport's layout cache.
-            let body = Self::layout_segment(&block.segment, width, options).rows;
-            if body.is_empty() {
-                continue;
-            }
-            if block.gap {
-                rows.push(Line::default());
-            }
-            rows.extend(body);
-        }
-        rows
-    }
-
     fn shift(
         &mut self,
-        blocks: &[Block<'_>],
+        plan: &WindowPlan,
+        conversation: &Conversation,
         mut point: Point,
         mut delta: isize,
-        revision: u64,
         width: usize,
         options: &RenderOptions<'_>,
     ) -> Point {
+        let revision = plan.key.revision;
         while delta < 0 {
             if point.row == 0 {
                 if point.block == 0 {
                     break;
                 }
                 point.block -= 1;
-                point.row = self.height(&blocks[point.block], revision, width, options);
+                let block = plan.block(conversation, point.block);
+                point.row = self.height(&block, revision, width, options);
             }
             let take = point.row.min(delta.unsigned_abs());
             point.row -= take;
             delta += take as isize;
         }
-        while delta > 0 && point.block < blocks.len() {
-            let remaining = self.height(&blocks[point.block], revision, width, options) - point.row;
+        while delta > 0 && point.block < plan.slots.len() {
+            let block = plan.block(conversation, point.block);
+            let remaining = self.height(&block, revision, width, options) - point.row;
             let take = remaining.min(delta as usize);
             point.row += take;
             delta -= take as isize;
@@ -365,16 +477,17 @@ impl BlockPresenter {
 
     fn focused(
         &mut self,
-        blocks: &[Block<'_>],
-        items: &[TranscriptItem],
+        plan: &WindowPlan,
+        conversation: &Conversation,
         budget: usize,
         width: usize,
-        revision: u64,
         options: &RenderOptions<'_>,
     ) -> Vec<Line<'static>> {
         if budget == 0 {
             return vec![];
         }
+        let revision = plan.key.revision;
+        let items = conversation.mutable_items();
         let mut rows =
             crate::transcript_render::activity::context_summary(items, width, options.theme);
         if rows.is_empty() {
@@ -393,10 +506,23 @@ impl BlockPresenter {
             rows.push(attention.row.clone());
         }
         let remaining = budget.saturating_sub(rows.len());
-        let focus = blocks.iter().rfind(|block| matches!(&block.segment, Segment::Item(TranscriptItem::ActivityGroup(group)) if group.activities.iter().any(|activity| activity.state == ion_core::ActivityState::Running)))
-            .or_else(|| blocks.iter().rfind(|block| !self.layout(block, revision, width, options).content.rows.is_empty()));
-        let Some(block) = focus else { return rows };
-        let layout = self.layout(block, revision, width, options);
+        let block = plan
+            .running
+            .map(|index| plan.block(conversation, index))
+            .or_else(|| {
+                (0..plan.slots.len())
+                    .rev()
+                    .map(|index| plan.block(conversation, index))
+                    .find(|block| {
+                        !self
+                            .layout(block, revision, width, options)
+                            .content
+                            .rows
+                            .is_empty()
+                    })
+            });
+        let Some(block) = block else { return rows };
+        let layout = self.layout(&block, revision, width, options);
         if let Segment::Item(TranscriptItem::ActivityGroup(group)) = block.segment {
             let mut selected: Vec<_> = layout
                 .content
@@ -501,6 +627,35 @@ impl BlockPresenter {
         }
         rows
     }
+}
+
+impl BlockPresenter {
+    pub(super) fn publication(
+        &mut self,
+        conversation: &Conversation,
+        width: usize,
+        selection: Rows,
+        options: &RenderOptions<'_>,
+    ) -> Vec<Line<'static>> {
+        self.layouts.configure(conversation, width, options);
+        let mut rows = Vec::new();
+        visit_blocks(
+            conversation,
+            selection,
+            options.thinking != ThinkingVisibility::Hidden,
+            |_, block| {
+                // Transferring native scrollback does not prime the viewport cache.
+                let body = LayoutCache::layout_segment(&block.segment, width, options).rows;
+                if !body.is_empty() {
+                    if block.gap {
+                        rows.push(Line::default());
+                    }
+                    rows.extend(body);
+                }
+            },
+        );
+        rows
+    }
 
     pub(super) fn window(
         &mut self,
@@ -511,7 +666,7 @@ impl BlockPresenter {
         active: bool,
         options: &RenderOptions<'_>,
     ) -> Vec<Line<'static>> {
-        self.configure(conversation, width, options);
+        self.layouts.configure(conversation, width, options);
         if view.scope.as_ref() != conversation.scope() {
             view.follow_end();
             view.scope = conversation.scope().cloned();
@@ -521,54 +676,58 @@ impl BlockPresenter {
         } else {
             Rows::All
         };
-        let blocks = Self::blocks(conversation, rows, options);
-        let keys: HashSet<_> = blocks.iter().map(|block| block.key).collect();
-        self.layouts.retain(|(key, _), _| keys.contains(key));
-        if rows == Rows::Mutable
-            && self.layouts.capacity() > self.layouts.len().saturating_add(16).saturating_mul(4)
-        {
-            // Returning from a long fullscreen browse must release the old
-            // table too; HashMap retention itself scans table capacity.
-            self.layouts.shrink_to_fit();
+        let key = PlanKey {
+            document: conversation.id(),
+            revision: conversation.revision(),
+            rows,
+            thinking: options.thinking != ThinkingVisibility::Hidden,
+        };
+        if self.plan.as_ref().is_none_or(|plan| plan.key != key) {
+            let plan = WindowPlan::build(conversation, key);
+            self.layouts.retain_plan(&plan);
+            self.plan = Some(plan);
         }
-        let revision = conversation.revision();
+        let plan = self
+            .plan
+            .as_ref()
+            .expect("the viewport planned this document revision");
+        let revision = key.revision;
         let tail = Point {
-            block: blocks.len(),
+            block: plan.slots.len(),
             row: 0,
         };
         let back = isize::try_from(budget).expect("terminal row budget fits isize");
-        let mut start = if view.reading {
-            view.anchor
-                .as_ref()
-                .and_then(|anchor| {
-                    blocks
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, block)| {
-                            block.project_anchor(anchor).map(|point| (index, point))
-                        })
-                        .map(|(block, point)| {
-                            let layout = self.layout(&blocks[block], revision, width, options);
-                            let row = point.row(layout, blocks[block].gap);
-                            Point { block, row }
-                        })
+        let mut start = view
+            .anchor
+            .filter(|_| view.reading)
+            .and_then(|anchor| {
+                let &index = plan.anchors.get(&anchor.key)?;
+                let block = plan.block(conversation, index);
+                let point = block.project_anchor(&anchor)?;
+                let layout = self.layouts.layout(&block, revision, width, options);
+                Some(Point {
+                    block: index,
+                    row: point.row(layout, block.gap),
                 })
-                .unwrap_or_else(|| self.shift(&blocks, tail, -back, revision, width, options))
-        } else {
-            self.shift(&blocks, tail, -back, revision, width, options)
-        };
+            })
+            .unwrap_or_else(|| {
+                self.layouts
+                    .shift(plan, conversation, tail, -back, width, options)
+            });
         let movement = std::mem::take(&mut view.movement);
-        start = self.shift(&blocks, start, movement, revision, width, options);
-        if view.reading && movement > 0 && start.block == blocks.len() {
+        start = self
+            .layouts
+            .shift(plan, conversation, start, movement, width, options);
+        if view.reading && movement > 0 && start.block == plan.slots.len() {
             view.follow_end();
             return self.window(conversation, view, (width, budget), inline, active, options);
         }
         let mut rows = Vec::new();
         let mut first = None;
         let mut point = start;
-        while point.block < blocks.len() && rows.len() < budget {
-            let block = &blocks[point.block];
-            let layout = self.layout(block, revision, width, options);
+        while point.block < plan.slots.len() && rows.len() < budget {
+            let block = plan.block(conversation, point.block);
+            let layout = self.layouts.layout(&block, revision, width, options);
             let body = &layout.content.rows;
             let gap = usize::from(!body.is_empty() && block.gap);
             if point.row >= body.len() + gap {
@@ -594,43 +753,33 @@ impl BlockPresenter {
         view.at_start = start.block == 0 && start.row == 0;
         // If the last fitted row ends a block, trailing hidden reasoning
         // is not another scroll step. Use the visible end for page crossing.
-        while point.block < blocks.len()
-            && point.row == self.height(&blocks[point.block], revision, width, options)
+        while point.block < plan.slots.len()
+            && point.row
+                == self.layouts.height(
+                    &plan.block(conversation, point.block),
+                    revision,
+                    width,
+                    options,
+                )
         {
             point.block += 1;
             point.row = 0;
         }
-        view.at_end = point.block == blocks.len();
+        view.at_end = point.block == plan.slots.len();
         view.last_top = first;
         if view.reading && (movement != 0 || view.anchor.is_none()) {
             view.anchor = first;
         }
-        if active && !view.reading && (start.block > 0 || start.row > 0) {
-            let active_turn = conversation.live().and_then(|live| {
-                live.projection()
-                    .items
-                    .iter()
-                    .find_map(super::transcript_item_turn)
-            });
-            // In fullscreen the tail can clip settled history while the entire
-            // active turn still fits. Only collapse that view if we are losing
-            // current-turn content, not merely because the Session has grown.
-            let current_content_clipped = inline || active_turn.is_none_or(|turn| {
-                blocks.iter().enumerate().take(start.block + 1).any(|(index, block)| {
-                    matches!(&block.segment, Segment::Item(item) if super::transcript_item_turn(item) == Some(turn))
-                        && (index < start.block || start.row > usize::from(block.gap))
-                })
-            });
-            if current_content_clipped {
-                return self.focused(
-                    &blocks,
-                    conversation.mutable_items(),
-                    budget,
-                    width,
-                    revision,
-                    options,
-                );
-            }
+        // Old fullscreen history can be clipped without losing the live turn.
+        // Do not walk the settled prefix to decide whether to focus activity.
+        if active
+            && !view.reading
+            && (start.block > 0 || start.row > 0)
+            && (inline || plan.clips_active_turn(start))
+        {
+            return self
+                .layouts
+                .focused(plan, conversation, budget, width, options);
         }
         rows
     }
