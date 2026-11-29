@@ -165,6 +165,7 @@ pub(super) struct Binding {
     operation: BindingOperationId,
     origin: super::recovery::Origin,
     pub(super) source: Option<EditorDraft>,
+    return_source_on_failure: bool,
     restore: Option<ion_ai::Message>,
     presentation: Option<Box<Presentation>>,
 }
@@ -412,6 +413,8 @@ impl SessionIo {
     }
 }
 
+pub(super) const PLAN_DRAFT_PREFIX: &str = "Implement this plan:\n\n";
+
 pub(super) fn start_binding(
     runtime: &mut SessionControl<EditorDraft>,
     ui: &mut Frontend,
@@ -423,6 +426,13 @@ pub(super) fn start_binding(
         "Wait for the binding operation"
     );
     let origin = super::recovery::Origin::capture(runtime.session());
+    // A failed plan transition cannot have changed the source Session.
+    let return_source_on_failure = matches!(
+        change,
+        BindingChange::StartPlanning
+            | BindingChange::AcceptPlan { .. }
+            | BindingChange::CancelPlanning
+    );
     let operation = runtime.start_binding(change)?;
     // Invalidate in-flight reads even for same-Session context/model changes.
     ui.session_io.generation += 1;
@@ -431,6 +441,7 @@ pub(super) fn start_binding(
         operation,
         origin,
         source: None,
+        return_source_on_failure,
         restore,
         presentation: None,
     });
@@ -458,6 +469,7 @@ pub(super) fn binding_finished(
         .context("terminal coding requires a working directory")?
         .to_owned();
     ui.model_billing = control.model_billing().cloned();
+    ui.planning = control.is_planning();
     ui.session_io.generation += 1;
     ui.session_io.request_refresh();
     match finished.result {
@@ -495,20 +507,38 @@ pub(super) fn binding_finished(
                     "Context selected; alternatives retained; workspace files unchanged".into()
                 }
                 BindingResult::SessionSwitched => "Session resumed".into(),
+                BindingResult::PlanningStarted => {
+                    if !ui.dedicated_pane {
+                        ui.conversation.park_publication();
+                    }
+                    "Describe the task · /plan accept or /plan cancel".into()
+                }
+                BindingResult::PlanAccepted { plan } => {
+                    ui.session_io.restore = Some(ion_ai::Message::user_input(
+                        format!("{PLAN_DRAFT_PREFIX}{plan}"),
+                        [],
+                    ));
+                    "Plan is an unsent draft; edit it or press Enter to send".into()
+                }
+                BindingResult::PlanningCancelled => "Returned without the plan".into(),
             };
         }
         Err(error) => {
             if let Some(pending) = pending
                 && let Some(source) = pending.source
             {
-                let id = ui.recovery.command(
-                    source,
-                    pending.origin,
-                    format!("Session change failed: {error:#}"),
-                );
-                ui.note(format!(
-                    "Session change outcome requires inspection · /recovery {id} · not replayed"
-                ));
+                if pending.return_source_on_failure {
+                    ui.return_command_source(source);
+                } else {
+                    let id = ui.recovery.command(
+                        source,
+                        pending.origin,
+                        format!("Session change failed: {error:#}"),
+                    );
+                    ui.note(format!(
+                        "Session change outcome requires inspection · /recovery {id} · not replayed"
+                    ));
+                }
             }
             ui.status =
                 format!("Session change failed: {error:#}; refreshing before further input");

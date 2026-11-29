@@ -16,6 +16,8 @@ use crate::{
     SessionControl, preparation::Preparation,
 };
 
+mod planning;
+
 /// Writer acquisition for a new binding, or an existing writer transferred
 /// from an earlier retained acquisition. Creating a Session requires preflight.
 pub enum SessionTarget {
@@ -103,6 +105,12 @@ pub struct SessionSetup {
     pub(crate) questions: Option<Arc<QuestionCustody>>,
     retirements: crate::SessionRetirements,
     shared_retirements: bool,
+    suspended_coding: Option<BoundSession>,
+}
+
+struct BoundSession {
+    session: Arc<Session>,
+    binding: PreparedBinding,
 }
 
 struct PreparedBinding {
@@ -129,6 +137,12 @@ pub enum BindingChange {
         path: PathBuf,
         expected_id: Option<uuid::Uuid>,
     },
+    StartPlanning,
+    /// Return committed plan text to the caller. Does not admit a coding Turn.
+    AcceptPlan {
+        max_bytes: usize,
+    },
+    CancelPlanning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -145,6 +159,9 @@ pub enum BindingResult {
     SessionForked { session_id: String },
     ContextNavigated(ContextPosition),
     SessionSwitched,
+    PlanningStarted,
+    PlanAccepted { plan: String },
+    PlanningCancelled,
 }
 
 /// The sole bounded result slot, consumed by SDK join or ControlUpdate delivery.
@@ -159,7 +176,7 @@ pub(crate) enum BindingWork {
     Running {
         operation: BindingOperationId,
         work: Preparation<BindingDelta>,
-        launch: Option<BindingLaunch>,
+        launch: Option<Box<BindingLaunch>>,
     },
     Finished(BindingFinished),
 }
@@ -196,8 +213,8 @@ impl BindingWork {
                         let _ = retirement.join().await;
                     }
                 }
-                if let Some(BindingLaunch { source, change, .. }) = launch.take() {
-                    source.launch(change, work);
+                if let Some(launch) = launch.take() {
+                    launch.source.launch(launch.change, work);
                 }
                 work.join().await
             }
@@ -218,6 +235,8 @@ enum PreparedChange {
     Runtime(ApplicationRuntime, CommandCatalog),
     Preference,
     Replacement(Arc<Session>, PreparedBinding),
+    EnterPlanning(Arc<Session>, PreparedBinding),
+    LeavePlanning,
 }
 
 pub(crate) struct BindingLaunch {
@@ -361,10 +380,14 @@ impl SessionSetup {
             resources,
             commands,
             questions,
+            suspended_coding: None,
         })
     }
 
     pub(crate) fn mcp_tools(&self) -> Option<Arc<crate::McpTools>> {
+        if self.suspended_coding.is_some() {
+            return None;
+        }
         self.application.mcp_tools()
     }
 
@@ -514,6 +537,9 @@ impl BindingSource {
     fn run(self, change: BindingChange, stop: CancellationToken) -> Result<BindingDelta> {
         check_stop(&stop)?;
         let delta: Result<_> = match change {
+            BindingChange::StartPlanning => self.start_planning(&stop),
+            BindingChange::AcceptPlan { max_bytes } => self.leave_planning(Some(max_bytes), &stop),
+            BindingChange::CancelPlanning => self.leave_planning(None, &stop),
             BindingChange::ReloadResources => self.reload(&stop, BindingResult::ResourcesReloaded),
             BindingChange::SelectModel(_) => unreachable!("model selection has an async preflight"),
             BindingChange::SelectReasoning(reasoning) => {
@@ -648,7 +674,9 @@ impl BindingSource {
             }
         };
         let delta = delta?;
-        if let PreparedChange::Replacement(session, _) = &delta.prepared {
+        if let PreparedChange::Replacement(session, _) | PreparedChange::EnterPlanning(session, _) =
+            &delta.prepared
+        {
             self.retirements.register(session)?;
         }
         Ok(delta)
@@ -695,6 +723,10 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         self.setup.session_id()
     }
 
+    pub fn is_planning(&self) -> bool {
+        self.setup.suspended_coding.is_some()
+    }
+
     /// Reserve the one binding/result slot before any worker or write starts.
     /// No metadata is retained here; RPC keeps its one bounded command credit
     /// until BindingFinished is transferred. Reload alone may overlap live work.
@@ -703,6 +735,29 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
             self.binding.is_none(),
             "join or take the previous binding result first"
         );
+        match (&change, self.is_planning()) {
+            (BindingChange::StartPlanning, false) => {
+                self.setup
+                    .runtime
+                    .planning_tools
+                    .as_ref()
+                    .map_err(|&reason| anyhow::Error::msg(reason))?;
+            }
+            (BindingChange::AcceptPlan { .. } | BindingChange::CancelPlanning, false) => {
+                anyhow::bail!("no planning Session is active; use /plan first");
+            }
+            (
+                BindingChange::AcceptPlan { .. }
+                | BindingChange::CancelPlanning
+                | BindingChange::SetName(_)
+                | BindingChange::SelectReasoning(_),
+                true,
+            ) => {}
+            (_, true) => anyhow::bail!(
+                "use /plan accept or /plan cancel before changing Sessions, resources or model"
+            ),
+            (_, false) => {}
+        }
         self.ensure_binding_start(matches!(&change, BindingChange::ReloadResources))?;
         tokio::runtime::Handle::try_current()
             .context("binding preparation requires a Tokio runtime")?;
@@ -730,23 +785,22 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         } else {
             Vec::new()
         };
-        self.binding = Some(BindingWork::Running {
-            operation,
-            work: Preparation::pending(stop),
-            launch: Some(BindingLaunch {
+        let mut work = Preparation::pending(stop);
+        let launch = if retirements.is_empty() {
+            source.launch(change, &mut work);
+            None
+        } else {
+            Some(Box::new(BindingLaunch {
                 source,
                 change,
                 retirements,
-            }),
+            }))
+        };
+        self.binding = Some(BindingWork::Running {
+            operation,
+            work,
+            launch,
         });
-        if let Some(BindingWork::Running { work, launch, .. }) = self.binding.as_mut()
-            && launch
-                .as_ref()
-                .is_some_and(|pending| pending.retirements.is_empty())
-        {
-            let BindingLaunch { source, change, .. } = launch.take().expect("pending launch");
-            source.launch(change, work);
-        }
         Ok(operation)
     }
 
@@ -807,7 +861,20 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                         self.completions.invalidate_binding();
                     }
                 }
-                PreparedChange::Replacement(session, prepared) => self.publish(session, prepared),
+                PreparedChange::Replacement(session, prepared) => {
+                    self.replace_binding(session, prepared);
+                }
+                PreparedChange::EnterPlanning(session, prepared) => {
+                    self.setup.suspended_coding = Some(self.replace_binding(session, prepared));
+                }
+                PreparedChange::LeavePlanning => {
+                    let coding = self
+                        .setup
+                        .suspended_coding
+                        .take()
+                        .expect("leaving the active plan");
+                    self.replace_binding(coding.session, coding.binding);
+                }
             }
             delta.result
         });
@@ -886,15 +953,23 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         Ok(())
     }
 
-    fn publish(&mut self, session: Arc<Session>, prepared: PreparedBinding) {
+    fn replace_binding(
+        &mut self,
+        session: Arc<Session>,
+        prepared: PreparedBinding,
+    ) -> BoundSession {
         if let Some(questions) = &self.setup.questions {
             questions.rebind_session(self.owner, session.id());
         }
         self.completions.rebind(session.id());
-        self.setup.session = session;
-        self.setup.runtime = prepared.runtime;
-        self.setup.resources = prepared.resources;
-        self.setup.commands = prepared.commands;
+        BoundSession {
+            session: std::mem::replace(&mut self.setup.session, session),
+            binding: PreparedBinding {
+                runtime: std::mem::replace(&mut self.setup.runtime, prepared.runtime),
+                resources: std::mem::replace(&mut self.setup.resources, prepared.resources),
+                commands: std::mem::replace(&mut self.setup.commands, prepared.commands),
+            },
+        }
     }
 }
 

@@ -24,6 +24,92 @@ fn control(host: Arc<Host>, session: Arc<Session>, selected: Selection) -> Sessi
 }
 
 #[tokio::test]
+async fn planning_preserves_the_exact_coding_binding_and_narrows_composition() {
+    let root = std::env::temp_dir().join(format!("ion-planning-{}", uuid::Uuid::now_v7()));
+    let cwd = root.join("work");
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let host = Arc::new(Host::new(root.join("config"), root.join("state")));
+    let selected = host.models().save_default(&route("planning")).unwrap();
+    let catalog = host.sessions(Some(cwd.clone()));
+    let session = Arc::new(Session::create(catalog.new_path().unwrap(), Some(&cwd)).unwrap());
+    let app = crate::CodingApplication::new(host.clone(), None)
+        .with_code_mode(true)
+        .with_tool_selection(ion_core::ToolSelection::include([
+            "read".into(),
+            "write".into(),
+            "code_mode".into(),
+        ]));
+    let mut control = app
+        .setup(
+            session.clone(),
+            selected.clone(),
+            None,
+            None,
+            host.resources(&cwd).unwrap(),
+        )
+        .unwrap()
+        .into_control::<()>();
+    let retirements = control.retirements();
+    let coding = control.agent().clone();
+    assert!(coding.tool_catalog().is_declared("code_mode"));
+    let start = control.start_binding(BindingChange::StartPlanning).unwrap();
+    assert!(matches!(
+        control.join_binding(start).await.unwrap().result.unwrap(),
+        BindingResult::PlanningStarted
+    ));
+    assert_ne!(control.session().id(), session.id());
+    assert!(!catalog.is_managed_path(control.session().file_path().unwrap()));
+    assert!(catalog.is_managed_path(session.file_path().unwrap()));
+    assert_eq!(control.agent().model(), coding.model());
+    assert_eq!(
+        control
+            .agent()
+            .tool_catalog()
+            .specs()
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["read"]
+    );
+    assert!(control.reload_resources().await.is_err());
+    assert!(control.select_model(coding.model().clone()).await.is_err());
+    let accept = control
+        .start_binding(BindingChange::AcceptPlan { max_bytes: 100 })
+        .unwrap();
+    assert!(control.join_binding(accept).await.unwrap().result.is_err());
+    assert!(control.is_planning());
+    let cancel = control
+        .start_binding(BindingChange::CancelPlanning)
+        .unwrap();
+    assert!(matches!(
+        control.join_binding(cancel).await.unwrap().result.unwrap(),
+        BindingResult::PlanningCancelled
+    ));
+    assert!(Arc::ptr_eq(control.session(), &session));
+    assert!(Arc::ptr_eq(control.agent(), &coding));
+    assert!(!control.is_planning());
+    drop(control);
+
+    let mut control = app
+        .with_tool_veto(Arc::new(crate::ToolVetoSettings {
+            program: "false".into(),
+            args: Vec::new(),
+            timeout_ms: 1000,
+        }))
+        .setup(session, selected, None, None, host.resources(&cwd).unwrap())
+        .unwrap()
+        .into_control::<()>();
+    let error = control
+        .start_binding(BindingChange::StartPlanning)
+        .unwrap_err();
+    assert!(error.to_string().contains("operator tool veto"));
+    drop(control);
+    retirements.join().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn explicit_service_environment_skips_user_settings_and_serves_named_commands() {
     let root = std::env::temp_dir().join(format!("ion-service-env-{}", uuid::Uuid::now_v7()));
     let cwd = root.join("work");

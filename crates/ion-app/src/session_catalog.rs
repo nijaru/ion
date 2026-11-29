@@ -52,7 +52,14 @@ impl SessionCatalog {
     }
 
     pub fn new_path(&self) -> Result<PathBuf> {
-        let directory = self.directory();
+        Self::allocate_path(self.directory())
+    }
+
+    pub(crate) fn new_plan_path(&self) -> Result<PathBuf> {
+        Self::allocate_path(self.directory().join("plans"))
+    }
+
+    fn allocate_path(directory: PathBuf) -> Result<PathBuf> {
         if !directory.exists() {
             DirBuilder::new()
                 .recursive(true)

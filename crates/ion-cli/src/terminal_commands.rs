@@ -52,6 +52,7 @@ commands! {
     Reasoning => (Models, "reasoning", "[default|off|low|medium|high|xhigh|max|budget:TOKENS]", "Select generation effort (route support varies)"),
     Mcp => (Work, "mcp", "[reconnect [SERVER]]", "Inspect admitted MCP servers or explicitly reconnect a shared connection"),
     Compact => (Work, "compact", "[instructions]", "Summarize settled context"),
+    Plan => (Work, "plan", "[accept|cancel]", "Start read-only planning, bring the completed plan back as an unsent draft, or return without it"),
     Tasks => (Work, "tasks", "[status|result|cancel|acknowledge UUID] | steer UUID TEXT", "Inspect, steer, stop or remove a background task"),
     Attach => (Work, "attach", "[ID]", "Attach to a running PTY program; Ctrl-] detaches"),
     Tools => (Work, "tools", "[output TEXT|unavailable]", "Find recorded tool evidence or list unavailable registrations"),

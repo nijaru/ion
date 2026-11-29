@@ -177,9 +177,13 @@ pub(super) fn rows(
                 Err(_) => Some("context unavailable".into()),
             }),
     };
-    let row = |fields: &[Field]| {
-        let mut text = String::new();
-        let mut remaining = width;
+    let row = |fields: &[Field], planning| {
+        let mut text = if planning {
+            crate::display_text::fit_line_with_status("Plan · read-only", width).0
+        } else {
+            String::new()
+        };
+        let mut remaining = width.saturating_sub(UnicodeWidthStr::width(text.as_str()));
         for &field in fields {
             let Some(raw) = value(field) else { continue };
             let separator = if text.is_empty() { "" } else { " · " };
@@ -208,9 +212,9 @@ pub(super) fn rows(
             )
         })
     };
-    let primary = row(&ui.footer.primary);
+    let primary = row(&ui.footer.primary, ui.planning);
     let secondary = if budget > usize::from(primary.is_some()) {
-        row(&ui.footer.secondary)
+        row(&ui.footer.secondary, false)
     } else {
         None
     };

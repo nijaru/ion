@@ -133,6 +133,10 @@ async fn copy_reads_only_the_latest_selected_answer_from_a_globally_completed_tu
         .record_assistant(first, message, Usage::unknown(), false)
         .unwrap();
     let original = "  first\n\nlast  ";
+    assert_eq!(
+        session.latest_turn_answer().unwrap().as_deref(),
+        Some(original)
+    );
     let (pending, _) = session.begin_turn("pending".into(), model("one")).unwrap();
     session
         .record_assistant(pending, answer("not finished"), Usage::unknown(), true)
@@ -148,7 +152,9 @@ async fn copy_reads_only_the_latest_selected_answer_from_a_globally_completed_tu
         reader.last_completed_answer().await.unwrap().as_deref(),
         Some(original)
     );
+    assert_eq!(session.latest_turn_answer().unwrap(), None);
     finish(&session, "blank", " \n\t");
+    assert_eq!(session.latest_turn_answer().unwrap(), None);
     assert_eq!(
         reader.last_completed_answer().await.unwrap().as_deref(),
         Some(original)
@@ -158,6 +164,7 @@ async fn copy_reads_only_the_latest_selected_answer_from_a_globally_completed_tu
     assert_eq!(reader.last_completed_answer().await.unwrap(), None);
     finish(&session, "inactive input", "inactive answer");
     select(&session, 2); // The selected response precedes its closure at entry 3.
+    assert_eq!(session.latest_turn_answer().unwrap(), None);
     assert_eq!(
         reader.last_completed_answer().await.unwrap().as_deref(),
         Some(original)

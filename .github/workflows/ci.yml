@@ -76,6 +76,8 @@ jobs:
         run: python3 scripts/smoke_images.py
       - name: Terminal PTY smoke
         run: python3 scripts/test_terminal_style.py && python3 scripts/smoke_terminal.py
+      - name: Read-only planning handoff smoke
+        run: python3 scripts/smoke_planning.py
       - name: Keyboard surface custody smoke
         run: python3 scripts/smoke_keyboard.py
       - name: Unix shell job-control smoke
