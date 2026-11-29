@@ -3,7 +3,7 @@
 use super::gemini::{GEMINI_REPLAY, project_parts};
 use super::transcript::{Part, Transcript, incompatible_replay, provider_replay};
 use super::*;
-use ion_ai::ModelRef;
+use ion_ai::{ModelRef, ToolResult};
 use std::borrow::Cow;
 
 use crate::catalog::GeminiProfile;
@@ -96,14 +96,33 @@ fn image(image: &ion_ai::ImageContent) -> Value {
     json!({"inlineData":{"mimeType":image.mime_type().as_str(),"data":image.data()}})
 }
 
-fn tool_response(result: &ion_ai::ToolResult, native_id: &str) -> Value {
+fn uses_separate_tool_images(model: &str) -> bool {
+    // Pi recognizes versioned Gemini IDs inside custom names too. Unversioned
+    // routes retain the native FunctionResponse encoding.
+    model
+        .to_ascii_lowercase()
+        .split("gemini-")
+        .skip(1)
+        .find_map(|suffix| {
+            suffix
+                .strip_prefix("live-")
+                .unwrap_or(suffix)
+                .split(|ch: char| !ch.is_ascii_digit())
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .is_some_and(|major| major < 3)
+}
+
+fn tool_response(result: &ToolResult, native_id: &str, inline_images: bool) -> Value {
     let mut envelope = if result.is_error {
         json!({"error":result.result})
     } else {
         json!({"output":result.result})
     };
     let mut parts = Vec::new();
-    if !result.images.is_empty() {
+    if inline_images && !result.images.is_empty() {
         let mut refs = Vec::new();
         for (index, value) in result.images.iter().enumerate() {
             let mut part = image(value);
@@ -122,6 +141,76 @@ fn tool_response(result: &ion_ai::ToolResult, native_id: &str) -> Value {
         response["parts"] = json!(parts);
     }
     json!({"functionResponse":response})
+}
+
+fn parameters_json_schema(schema: &Value) -> Result<Value, ProviderError> {
+    // Check literal values too, before the recursive Value clone and encoding.
+    // Match the depth limit of Core's input-schema compiler.
+    fn check_depth(value: &Value, depth: usize) -> Result<(), ProviderError> {
+        if depth > 64 {
+            return Err(invalid("Gemini tool schema exceeds JSON depth 64"));
+        }
+        match value {
+            Value::Object(fields) => fields
+                .values()
+                .try_for_each(|child| check_depth(child, depth + 1)),
+            Value::Array(values) => values
+                .iter()
+                .try_for_each(|child| check_depth(child, depth + 1)),
+            _ => Ok(()),
+        }
+    }
+
+    fn rewrite_const(schema: &mut Value) {
+        match schema {
+            Value::Object(fields) => {
+                // GenerateContent honors string and numeric enums. Preserve
+                // other literals and any existing enum, as in Pi.
+                if !fields.contains_key("enum")
+                    && fields
+                        .get("const")
+                        .is_some_and(|value| value.is_string() || value.is_number())
+                    && let Some(value) = fields.remove("const")
+                {
+                    fields.insert("enum".into(), Value::Array(vec![value]));
+                }
+                for (key, child) in fields.iter_mut() {
+                    match key.as_str() {
+                        "properties" | "patternProperties" | "$defs" | "definitions"
+                        | "dependentSchemas" | "dependencies" => {
+                            if let Some(schemas) = child.as_object_mut() {
+                                schemas.values_mut().for_each(rewrite_const);
+                            }
+                        }
+                        "additionalProperties"
+                        | "unevaluatedProperties"
+                        | "propertyNames"
+                        | "items"
+                        | "prefixItems"
+                        | "additionalItems"
+                        | "unevaluatedItems"
+                        | "contains"
+                        | "allOf"
+                        | "anyOf"
+                        | "oneOf"
+                        | "not"
+                        | "if"
+                        | "then"
+                        | "else"
+                        | "contentSchema" => rewrite_const(child),
+                        _ => {}
+                    }
+                }
+            }
+            Value::Array(schemas) => schemas.iter_mut().for_each(rewrite_const),
+            _ => {}
+        }
+    }
+
+    check_depth(schema, 0)?;
+    let mut wire_schema = schema.clone();
+    rewrite_const(&mut wire_schema);
+    Ok(wire_schema)
 }
 
 fn replay_parts<'a>(
@@ -152,21 +241,34 @@ fn replay_parts<'a>(
     Ok(Some(parts))
 }
 
+struct PendingResponse<'a> {
+    result: &'a ToolResult,
+    native_id: Cow<'a, str>,
+}
+
 fn flush_tools<'a>(
     contents: &mut Vec<Value>,
     ordered: &mut Vec<&'a str>,
-    responses: &mut BTreeMap<&'a str, Value>,
+    responses: &mut BTreeMap<&'a str, PendingResponse<'a>>,
+    separate_images: bool,
 ) -> Result<(), ProviderError> {
     if !ordered.is_empty() {
-        let parts = ordered
-            .drain(..)
-            .map(|id| {
-                responses
-                    .remove(id)
-                    .ok_or_else(|| invalid("missing Gemini function response"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut parts = Vec::with_capacity(ordered.len());
+        let mut image_turns = Vec::new();
+        for id in ordered.drain(..) {
+            let PendingResponse { result, native_id } = responses
+                .remove(id)
+                .ok_or_else(|| invalid("missing Gemini function response"))?;
+            parts.push(tool_response(result, &native_id, !separate_images));
+            if separate_images && !result.images.is_empty() {
+                let mut images = vec![json!({"text":"Tool result image:"})];
+                images.extend(result.images.iter().map(image));
+                image_turns.push(json!({"role":"user","parts":images}));
+            }
+        }
         contents.push(json!({"role":"user","parts":parts}));
+        // Legacy images follow the complete parallel response batch.
+        contents.extend(image_turns);
     }
     Ok(())
 }
@@ -174,6 +276,7 @@ fn flush_tools<'a>(
 pub(super) fn gemini_body(request: &ModelRequest) -> Result<Value, ProviderError> {
     validate_request(request)?;
     let model = &request.route.effective;
+    let separate_images = uses_separate_tool_images(&model.model);
     let mut transcript = Transcript::default();
     let mut contents = Vec::new();
     let mut order = Vec::new();
@@ -181,7 +284,7 @@ pub(super) fn gemini_body(request: &ModelRequest) -> Result<Value, ProviderError
     for message in &request.messages {
         transcript.begin(message)?;
         if message.role != Role::Tool {
-            flush_tools(&mut contents, &mut order, &mut responses)?;
+            flush_tools(&mut contents, &mut order, &mut responses, separate_images)?;
         }
         let replay = replay_parts(message, model)?;
         let mut native_calls = replay
@@ -205,7 +308,13 @@ pub(super) fn gemini_body(request: &ModelRequest) -> Result<Value, ProviderError
                     order.push(call.id.as_str());
                 }
                 Part::ToolResult { result, id } => {
-                    responses.insert(result.call_id.as_str(), tool_response(result, &id));
+                    responses.insert(
+                        result.call_id.as_str(),
+                        PendingResponse {
+                            result,
+                            native_id: id,
+                        },
+                    );
                 }
             }
         }
@@ -225,7 +334,7 @@ pub(super) fn gemini_body(request: &ModelRequest) -> Result<Value, ProviderError
         }
     }
     transcript.finish()?;
-    flush_tools(&mut contents, &mut order, &mut responses)?;
+    flush_tools(&mut contents, &mut order, &mut responses, separate_images)?;
     let mut body = json!({"contents":contents,"store":false,
         "generationConfig":control_fields(model, &request.controls, HttpWire::GeminiGenerateContent, false)?});
     if let Some(instructions) = &request.instructions {
@@ -236,11 +345,13 @@ pub(super) fn gemini_body(request: &ModelRequest) -> Result<Value, ProviderError
             .tools
             .iter()
             .map(|tool| {
-                json!({"name":tool.name,
-            "description":tool.description,"parametersJsonSchema":tool.input_schema})
+                Ok(json!({"name":tool.name,"description":tool.description,
+                    "parametersJsonSchema":parameters_json_schema(&tool.input_schema)?}))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, ProviderError>>()?;
         body["tools"] = json!([{"functionDeclarations":declarations}]);
+        // VALIDATED allows text and constrains all offered tools. ToolSpec
+        // carries no strict-sampling opt-in. Required and Named need ANY.
         let call = match &request.controls.tool_choice {
             ToolChoice::Auto => json!({"mode":"AUTO"}),
             ToolChoice::Required => json!({"mode":"ANY"}),

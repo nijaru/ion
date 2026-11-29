@@ -387,6 +387,114 @@ async fn gemini_unsupported_controls_refuse_before_transport() {
 }
 
 #[test]
+fn gemini_tool_schema_normalizes_only_supported_constants_at_schema_positions() {
+    let mut r = request_for_gemini("gemini-4-neon");
+    let original = json!({
+        "type":"object",
+        "$defs":{"mode":{"const":"test"}},
+        "definitions":{"level":{"const":1.5}},
+        "properties":{
+            "const":{"const":"named property"},
+            "mode":{"$ref":"#/$defs/mode"},
+            "list":{"items":{"properties":{"number":{"const":-2}}}},
+            "tuple":{"items":[{"const":"first"}, {"const":2}]},
+            "alternatives":{"anyOf":[{"const":"a"},{"oneOf":[{"const":1},{"allOf":[{"const":2}]}]}]},
+            "existing":{"enum":["a","b"],"const":"a"},
+            "flag":{"type":"boolean","const":true},
+            "null":{"const":null},
+            "object":{"const":{"const":"literal"}},
+            "array":{"const":[1,2]},
+            "literal":{"default":{"const":1},"examples":[{"const":2}],"x-data":{"const":3}}
+        }
+    });
+    r.tools[0].input_schema = original.clone();
+    let body = gemini_body(&r).unwrap();
+    assert_eq!(
+        body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
+        json!({
+            "type":"object",
+            "$defs":{"mode":{"enum":["test"]}},
+            "definitions":{"level":{"enum":[1.5]}},
+            "properties":{
+                "const":{"enum":["named property"]},
+                "mode":{"$ref":"#/$defs/mode"},
+                "list":{"items":{"properties":{"number":{"enum":[-2]}}}},
+                "tuple":{"items":[{"enum":["first"]},{"enum":[2]}]},
+                "alternatives":{"anyOf":[{"enum":["a"]},{"oneOf":[{"enum":[1]},{"allOf":[{"enum":[2]}]}]}]},
+                "existing":{"enum":["a","b"],"const":"a"},
+                "flag":{"type":"boolean","const":true},
+                "null":{"const":null},
+                "object":{"const":{"const":"literal"}},
+                "array":{"const":[1,2]},
+                "literal":{"default":{"const":1},"examples":[{"const":2}],"x-data":{"const":3}}
+            }
+        })
+    );
+    assert_eq!(r.tools[0].input_schema, original);
+}
+
+#[test]
+fn gemini_tool_schema_bounds_depth_before_copying_schemas_or_literals() {
+    let mut r = request_for_gemini("gemini-4-neon");
+    for keyword in ["items", "default"] {
+        let mut nested = json!({"const":1});
+        for _ in 0..61 {
+            nested = json!({keyword:nested});
+        }
+        r.tools[0].input_schema = json!({"type":"object","properties":{"deep":nested}});
+        assert!(gemini_body(&r).is_ok(), "{keyword}");
+        let nested = r.tools[0].input_schema["properties"]["deep"].take();
+        r.tools[0].input_schema["properties"]["deep"] = json!({keyword:nested});
+        let error = gemini_body(&r).unwrap_err();
+        assert_eq!(error.kind, ProviderErrorKind::InvalidRequest, "{keyword}");
+        assert_eq!(error.message, "Gemini tool schema exceeds JSON depth 64");
+    }
+}
+
+#[test]
+fn gemini_calling_modes_preserve_tool_choice_for_verified_and_custom_models() {
+    for model in [
+        "gemini-4-neon",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash",
+        "custom",
+    ] {
+        let mut r = request_for_gemini(model);
+        for schema in [
+            json!({"type":"object","properties":{"path":{"type":"string"}}}),
+            json!({"type":"object","properties":{"path":{"type":"string"}},
+                "required":["path"],"additionalProperties":false}),
+            json!({"type":"object","$defs":{"path":{"type":"string"}},
+                "properties":{"path":{"$ref":"#/$defs/path"}}}),
+        ] {
+            r.tools[0].input_schema = schema;
+            for (choice, config) in [
+                (ToolChoice::Auto, json!({"mode":"AUTO"})),
+                (ToolChoice::Required, json!({"mode":"ANY"})),
+                (
+                    ToolChoice::Named("read".into()),
+                    json!({"mode":"ANY","allowedFunctionNames":["read"]}),
+                ),
+            ] {
+                r.controls.tool_choice = choice;
+                assert_eq!(
+                    gemini_body(&r).unwrap()["toolConfig"],
+                    json!({"functionCallingConfig":config}),
+                    "{model}"
+                );
+            }
+        }
+        r.controls.tool_choice = ToolChoice::None;
+        let body = gemini_body(&r).unwrap();
+        assert!(body.get("tools").is_none() && body.get("toolConfig").is_none());
+        r.tools.clear();
+        r.controls.tool_choice = ToolChoice::Auto;
+        let body = gemini_body(&r).unwrap();
+        assert!(body.get("tools").is_none() && body.get("toolConfig").is_none());
+    }
+}
+
+#[test]
 fn gemini_api_base_cannot_override_the_selected_model_or_carry_a_query() {
     let wire = HttpWire::GeminiGenerateContent;
     let base = HttpModelService::resolve_endpoint("https://example.invalid/proxy/", wire).unwrap();
@@ -488,6 +596,120 @@ fn gemini_native_replay_keeps_signed_part_boundaries_and_checks_projection() {
         gemini_body(&r).unwrap_err().kind,
         ProviderErrorKind::Unsupported
     );
+}
+
+#[test]
+fn gemini_tool_images_follow_model_family_without_splitting_parallel_responses() {
+    let red = ion_ai::normalize_rgba(1, 1, vec![255, 0, 0, 255])
+        .unwrap()
+        .content;
+    let blue = ion_ai::normalize_rgba(1, 1, vec![0, 0, 255, 255])
+        .unwrap()
+        .content;
+    let native = [
+        json!({"functionCall":{"name":"read","id":"first","args":{}},"thoughtSignature":"YQ=="}),
+        json!({"functionCall":{"name":"read","args":{}}}),
+    ];
+    for (model, separate_images) in [
+        ("gemini-4-neon", false),
+        ("gemini-4-hydrogen", false),
+        ("gemini-4-carbon", false),
+        ("gemini-4-argon", false),
+        ("gemini-3.8-flash", false),
+        ("gemini-3.7-flash", false),
+        ("gemini-3.6-flash", false),
+        ("gemini-3.5-flash", false),
+        ("gemini-3.5-flash-lite", false),
+        ("vendor-gemini-4-argon", false),
+        ("unversioned-custom", false),
+        ("gemini-2.5-flash", true),
+        ("vendor-GEMINI-2.5-pro", true),
+        ("gemini-live-2.5-flash", true),
+    ] {
+        let mut r = request_for_gemini(model);
+        r.messages.push(Message {
+            role: Role::Assistant,
+            content: project_parts(&native).unwrap(),
+            provider_replay: Some(ProviderReplay::new(
+                "google",
+                GEMINI_REPLAY,
+                json!({"model":model,"parts":native}),
+            )),
+        });
+        // Results can arrive in reverse order. Wire parts follow the signed calls.
+        for (id, result, is_error, images) in [
+            (
+                "gemini-1",
+                json!({"message":"partial"}),
+                true,
+                vec![blue.clone(), red.clone()],
+            ),
+            (
+                "gemini-0",
+                json!({"path":"red.png"}),
+                false,
+                vec![red.clone()],
+            ),
+        ] {
+            r.messages.push(Message {
+                role: Role::Tool,
+                provider_replay: None,
+                content: vec![Content::ToolResult(ToolResult {
+                    call_id: id.into(),
+                    name: "read".into(),
+                    result,
+                    is_error,
+                    images,
+                })],
+            });
+        }
+        r.messages.push(Message {
+            role: Role::User,
+            provider_replay: None,
+            content: vec![Content::Text("next".into())],
+        });
+        let body = gemini_body(&r).unwrap();
+        assert_eq!(
+            body["contents"][1],
+            json!({"role":"model","parts":native}),
+            "{model}"
+        );
+        let mut expected = if separate_images {
+            vec![
+                json!({"role":"user","parts":[
+                    {"functionResponse":{"name":"read","id":"first","response":{"output":{"path":"red.png"}}}},
+                    {"functionResponse":{"name":"read","response":{"error":{"message":"partial"}}}}
+                ]}),
+                json!({"role":"user","parts":[{"text":"Tool result image:"},
+                    {"inlineData":{"mimeType":"image/png","data":red.data()}}
+                ]}),
+                json!({"role":"user","parts":[{"text":"Tool result image:"},
+                    {"inlineData":{"mimeType":"image/png","data":blue.data()}},
+                    {"inlineData":{"mimeType":"image/png","data":red.data()}}
+                ]}),
+            ]
+        } else {
+            vec![json!({"role":"user","parts":[
+                {"functionResponse":{"name":"read","id":"first",
+                    "response":{"output":{"path":"red.png"},"images":[{"$ref":"ion-image-0"}]},
+                    "parts":[{"inlineData":{"mimeType":"image/png","data":red.data(),"displayName":"ion-image-0"}}]
+                }},
+                {"functionResponse":{"name":"read",
+                    "response":{"error":{"message":"partial"},"images":[{"$ref":"ion-image-0"},{"$ref":"ion-image-1"}]},
+                    "parts":[
+                        {"inlineData":{"mimeType":"image/png","data":blue.data(),"displayName":"ion-image-0"}},
+                        {"inlineData":{"mimeType":"image/png","data":red.data(),"displayName":"ion-image-1"}}
+                    ]
+                }}
+            ]})]
+        };
+        expected.push(json!({"role":"user","parts":[{"text":"next"}]}));
+        assert_eq!(
+            body["contents"].as_array().unwrap()[2..],
+            expected,
+            "{model}"
+        );
+    }
 }
 
 #[test]
