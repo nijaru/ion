@@ -93,16 +93,6 @@ impl ContextIndex {
         None
     }
 
-    pub(super) fn latest_turn_answer(&self) -> Option<(u64, u64)> {
-        let turn = self.turns.last().filter(|turn| turn.completed)?;
-        // The final assistant and completed closure are committed together.
-        // Do not fall back to a prior turn or to interim text before a tool call.
-        let entry = turn.end?.checked_sub(1)?;
-        let selected = self.context_refs(self.context_key(self.head)).assistant;
-        (entry == selected && self.text_assistants.get(&entry) == Some(&turn.turn))
-            .then_some((entry, turn.turn))
-    }
-
     pub(super) fn turn_location(&self, turn: u64) -> Option<TurnLocation> {
         let offset = usize::try_from(turn.checked_sub(1)?).ok()?;
         self.turns.get(offset).copied()

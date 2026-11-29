@@ -42,14 +42,6 @@ Pending steering and follow-ups appear above the composer. This is a view of the
 
 Each confirmed withdrawal returns its original draft, caret and attachments separately. Unlike Pi's text-only concatenation, Ion does not merge attachment associations: one returned draft opens in the composer and the others, including any displaced composer draft, remain available through Alt-Up. With no queued input, Alt-Up cycles these drafts without submitting them.
 
-## Plan before making changes
-
-Enter `/plan` while idle, then describe the task. Ion opens a separate planning Session using the current model route. Refine the plan there as needed. The model can use only the built-in `read`, `ls`, `find`, and `grep` tools, subject to your tool selection. Shell, writes, MCP, Code Mode, and subagents aren't available to the planner. This isn't a filesystem sandbox: the inspection tools can read files that Ion can access, and starting a plan doesn't stop existing background jobs. If you've configured an operator veto program, Ion refuses to start planning rather than bypassing it or running it in planning mode.
-
-When the latest Turn has a completed plan, enter `/plan accept`. Ion returns to the original coding Session and puts the plan in the composer. Review or edit it, then press Enter when you want to submit it. Accepting the plan alone doesn't call the model or start any work. `/plan cancel` returns without copying a plan.
-
-Planning history stays separate from coding history. Quit doesn't accept a plan, and `/resume` and `--continue` don't select planning Sessions. To preserve a plan for later, use `/copy` or `/export` before leaving planning.
-
 ## Cancellation and local controls
 
 Press Esc once to stop foreground work from the composer. If a picker or completion menu is open, Esc dismisses it first. Ctrl-C also requests a stop, including when a question is unanswered. A stop request does not promise immediate termination: Ion still joins started work and cleanup, and effects are not undone. Transferred background work has a [separate lifetime](delegation.md#lifetime-and-recovery). While [attached to a program](processes.md#attach-and-detach), Ctrl-C is forwarded to that program instead. External editors handle their own Ctrl-C.

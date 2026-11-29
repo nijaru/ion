@@ -170,22 +170,12 @@ impl Session {
     /// Turn completed anywhere in this journal cut. The closure need not be
     /// on the selected path. Read only the chosen assistant record.
     pub fn last_completed_answer(&self) -> Result<Option<String>, SessionError> {
-        self.completed_answer_at(super::context_index::ContextIndex::last_completed_answer)
-    }
-
-    /// Return the selected closing response of the newest Turn if it completed
-    /// with nonblank text. Never substitute an older or intermediate response.
-    pub fn latest_turn_answer(&self) -> Result<Option<String>, SessionError> {
-        self.completed_answer_at(super::context_index::ContextIndex::latest_turn_answer)
-    }
-
-    fn completed_answer_at(
-        &self,
-        target: impl FnOnce(&super::context_index::ContextIndex) -> Option<(u64, u64)>,
-    ) -> Result<Option<String>, SessionError> {
         if self.journal().file.is_none() {
             let store = self.lock_store()?;
-            return read_completed_answer(&store.connection, target(&store.working.context_index));
+            return read_completed_answer(
+                &store.connection,
+                store.working.context_index.last_completed_answer(),
+            );
         }
 
         let connection = self.open_file_reader()?;
@@ -193,7 +183,10 @@ impl Session {
             let store = self.lock_store()?;
             let snapshot = connection.unchecked_transaction()?;
             self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
-            (snapshot, target(&store.working.context_index))
+            (
+                snapshot,
+                store.working.context_index.last_completed_answer(),
+            )
         };
         read_completed_answer(&snapshot, target)
     }

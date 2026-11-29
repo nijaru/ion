@@ -164,19 +164,6 @@ impl Agent {
         }
     }
 
-    /// Bind a new tool set to the same resolved route, clock and limits.
-    /// An attestation for the original tool authority does not transfer.
-    pub fn retool(&self, tools: Arc<ToolSet>) -> Self {
-        Self {
-            service: self.service.clone(),
-            model: self.model.clone(),
-            tools,
-            clock: self.clock.clone(),
-            limits: self.limits,
-            recovery_scope: None,
-        }
-    }
-
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self

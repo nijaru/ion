@@ -131,8 +131,7 @@ impl Control {
             BindingResult::ReasoningSelected => reply.data.expect("reasoning reply captured its literal effort"),
             BindingResult::SessionNamed { name } => json!({"name":name}),
             BindingResult::ContextNavigated(position) => json!({"position":position,"files_unchanged":true}),
-            BindingResult::SessionCreated | BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } | BindingResult::SessionSwitched | BindingResult::PlanningStarted | BindingResult::PlanningCancelled => json!({"session":self.session_id(),"model":self.host.agent().model()}),
-            BindingResult::PlanAccepted { plan } => json!({"session":self.session_id(),"plan":plan}),
+            BindingResult::SessionCreated | BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } | BindingResult::SessionSwitched => json!({"session":self.session_id(),"model":self.host.agent().model()}),
         });
         if output.is_healthy() {
             output.enqueue_reliable(

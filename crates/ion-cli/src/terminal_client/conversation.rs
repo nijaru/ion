@@ -218,9 +218,6 @@ pub(super) struct Conversation {
     notices: Vec<Notice>,
     visible_notice: bool,
     through: Option<TranscriptSource>,
-    // A temporary planning Session does not erase the coding prefix already
-    // printed into shared native scrollback.
-    parked_frontier: Option<(Scope, TranscriptSource)>,
     notices_published: usize,
     publication_generation: u64,
     banner: Option<String>,
@@ -246,10 +243,6 @@ impl Conversation {
 
     pub(super) fn revision(&self) -> u64 {
         self.revision
-    }
-
-    pub(super) fn park_publication(&mut self) {
-        self.parked_frontier = self.scope.clone().zip(self.through);
     }
 
     pub(super) fn checkpoint(&self, session: &Session) -> Option<PresentationCursor> {
@@ -452,18 +445,9 @@ impl Conversation {
             self.notices.clear();
             self.visible_notice = false;
             self.notices_published = 0;
-            // Ordinary navigation publishes the selection from the beginning.
-            // Returning from planning can keep the exact printed coding prefix.
-            self.through = self
-                .parked_frontier
-                .take_if(|(parked, _)| parked.session == session)
-                .filter(|(parked, source)| {
-                    parked == &scope
-                        && positions
-                            .get(source)
-                            .is_some_and(|&index| index < sealed.len)
-                })
-                .map(|(_, source)| source);
+            // Rebuild publishes the selected conversation from the beginning.
+            // Already-printed native scrollback belongs to the previous scope.
+            self.through = None;
             let label = session;
             self.banner = if same_session {
                 Some(format!(

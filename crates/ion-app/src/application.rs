@@ -81,8 +81,6 @@ pub struct ApplicationRuntime {
     pub processes: Option<Arc<crate::ProcessOwner>>,
     pub provider_usage: Option<Arc<crate::ProviderUsage>>,
     pub billing: Option<Arc<ModelBilling>>,
-    /// Independently assembled inspection tools, or a definite refusal reason.
-    pub(crate) planning_tools: Result<Arc<ion_core::ToolSet>, &'static str>,
 }
 
 impl ApplicationRuntime {
@@ -95,7 +93,6 @@ impl ApplicationRuntime {
             processes: None,
             provider_usage: None,
             billing: None,
-            planning_tools: Err("planning is not enabled by this application"),
         }
     }
 }
@@ -402,24 +399,6 @@ impl CodingApplication {
                 ToolSelection::include(names)
             }
         };
-        // Build the planner from trusted native registrations only. Filtering the
-        // combined catalog by name could grant an external executor or refresh.
-        let planning_tools = if !matches!(self.role, CodingRole::Main(_)) {
-            Err("planning is not enabled by this application")
-        } else if policy.is_some() {
-            // A program veto is allowed to gate reads. Neither bypass it nor
-            // invoke an arbitrary operator program from the planning loadout.
-            Err("planning is unavailable while an operator tool veto program is configured")
-        } else {
-            let inspection = ["read", "ls", "find", "grep"]
-                .into_iter()
-                .filter(|name| selection.allows(name))
-                .map(str::to_owned);
-            let native: Arc<dyn ToolSource> = native.clone();
-            Ok(Arc::new(
-                ion_core::ToolSet::new([native]).with_selection(ToolSelection::include(inspection)),
-            ))
-        };
         let tools = ion_core::ToolSet::new(sources)
             .with_selection(selection)
             .with_history();
@@ -456,7 +435,6 @@ impl CodingApplication {
             processes: Some(self.processes.clone()),
             provider_usage,
             billing: Some(Arc::new(billing)),
-            planning_tools,
         })
     }
 }

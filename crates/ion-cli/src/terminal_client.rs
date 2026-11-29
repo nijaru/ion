@@ -185,7 +185,6 @@ struct Frontend {
     usage_totals: ion_core::UsageTotals,
     provider_usage: provider_usage::UsageStatus,
     model_billing: Option<ion_app::ModelBilling>,
-    planning: bool,
 }
 
 pub struct ChatInit {

@@ -7,16 +7,14 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use ion_app::{BindingChange, ModelCycleDirection, SessionControl};
+use ion_app::{ModelCycleDirection, SessionControl};
 use ion_terminal::{Screen, TerminalSession};
 
 use super::{
     Builtin, EditorDraft, Frontend, Picker, ProgramStatusState, TuiMode, context_report,
     edit_text_in_terminal, evidence,
     interaction::{editor_delivery, submit_editor},
-    login_in_terminal, navigation,
-    session_io::start_binding,
-    tasks,
+    login_in_terminal, navigation, tasks,
 };
 use ion_app::attachments::AttachmentSource;
 
@@ -159,7 +157,7 @@ pub(super) async fn dispatch_command(
     if ui.session_io.blocks_input()
         && matches!(
             kind,
-            CommandKind::UserCommand(_) | CommandKind::Builtin(Builtin::Compact | Builtin::Plan)
+            CommandKind::UserCommand(_) | CommandKind::Builtin(Builtin::Compact)
         )
     {
         if let Some(source) = input.into_editor() {
@@ -180,18 +178,6 @@ pub(super) async fn dispatch_command(
             ui.restore_editor(source);
         }
         ui.status = "This action is available after the operation".into();
-        return Ok(());
-    }
-    if runtime.is_planning()
-        && matches!(
-            kind,
-            CommandKind::Builtin(Builtin::Model) | CommandKind::CycleModel(_)
-        )
-    {
-        if let Some(source) = input.into_editor() {
-            ui.restore_editor(source);
-        }
-        ui.status = "Use /plan accept or /plan cancel before changing model".into();
         return Ok(());
     }
     match kind {
@@ -341,7 +327,6 @@ pub(super) async fn dispatch_command(
                     if matches!(
                         builtin,
                         Builtin::Reasoning
-                            | Builtin::Plan
                             | Builtin::Reload
                             | Builtin::Session
                             | Builtin::Export
@@ -619,17 +604,6 @@ pub(super) fn handle_builtin(
                 })?;
         }
         Builtin::Mcp => anyhow::bail!("use /mcp [reconnect [SERVER]]"),
-        Builtin::Plan => {
-            let change = match args {
-                "" => BindingChange::StartPlanning,
-                "accept" => BindingChange::AcceptPlan {
-                    max_bytes: super::MAX_DRAFT - super::session_io::PLAN_DRAFT_PREFIX.len(),
-                },
-                "cancel" => BindingChange::CancelPlanning,
-                _ => anyhow::bail!("use {}", Builtin::Plan.usage()),
-            };
-            start_binding(runtime, ui, change, None)?;
-        }
         Builtin::Tasks => {
             let owner = runtime
                 .background()
