@@ -805,6 +805,8 @@ pub enum AgentError {
     InvalidSummary(&'static str),
     #[error("model did not return a complete, nonempty assistant response")]
     IncompleteModelResponse,
+    #[error("model output limit reached")]
+    OutputLimitReached,
     #[error("model returned continuation material for another provider")]
     InvalidProviderReplay,
     #[error("provider reasoning prefix changed after replay reset or during tool continuation")]
@@ -843,6 +845,7 @@ impl AgentError {
             Self::IncompleteModelResponse => {
                 TurnEndReason::Failed("incomplete_model_response".into())
             }
+            Self::OutputLimitReached => TurnEndReason::Failed("output_limit_reached".into()),
             Self::InvalidProviderReplay => TurnEndReason::Failed("invalid_provider_replay".into()),
             Self::ReplayContextChanged => TurnEndReason::Failed("replay_context_changed".into()),
             Self::InvalidToolCall => TurnEndReason::Failed("invalid_tool_call".into()),

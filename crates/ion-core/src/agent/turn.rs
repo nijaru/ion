@@ -32,10 +32,16 @@ fn validated_calls(
     execution: &ModelExecution,
     truncated_calls: bool,
 ) -> Result<Vec<ToolCall>, AgentError> {
-    if response.message.role != Role::Assistant
-        || (!matches!(response.termination, ResponseTermination::Completed) && !truncated_calls)
-    {
+    if response.message.role != Role::Assistant {
         return Err(AgentError::IncompleteModelResponse);
+    }
+    if let ResponseTermination::Incomplete(reason) = &response.termination
+        && !truncated_calls
+    {
+        return Err(match reason {
+            IncompleteReason::MaxOutputTokens => AgentError::OutputLimitReached,
+            _ => AgentError::IncompleteModelResponse,
+        });
     }
     if response
         .message

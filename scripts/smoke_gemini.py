@@ -26,16 +26,30 @@ requests = {}
 errors = []
 
 
-def event(*parts, finish=None, usage=None, model=NEON):
+def sse(payload):
+    return f"data: {json.dumps(payload)}\n\n".encode()
+
+
+def event(*parts, finish=None, finish_message=None, usage=None, model=NEON):
     candidate = {"index": 0}
     if parts:
         candidate["content"] = {"role": "model", "parts": parts}
     if finish:
         candidate["finishReason"] = finish
+    if finish_message:
+        candidate["finishMessage"] = finish_message
     payload = {"candidates": [candidate], "modelVersion": model}
     if usage is not None:
         payload["usageMetadata"] = usage
-    return f"data: {json.dumps(payload)}\n\n".encode()
+    return sse(payload)
+
+
+def google_error(code, status, message, delay, *, quota_id=None):
+    details = [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]
+    if quota_id:
+        details.append({"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{"quotaId": quota_id}]})
+    return {"error": {"code": code, "status": status, "message": message, "details": details}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -54,6 +68,21 @@ class Handler(BaseHTTPRequestHandler):
             assert [tool["name"] for tool in body["tools"][0]["functionDeclarations"]] == ["write"]
             history = requests.setdefault(route, [])
             history.append(body)
+            if route == "/quota":
+                self.send_error_envelope(google_error(
+                    429, "RESOURCE_EXHAUSTED", "Daily request quota exhausted.", "0s",
+                    quota_id="GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                ), retry_after="0")
+                return
+            if route == "/rate-http" and len(history) == 1:
+                self.send_error_envelope(google_error(
+                    429, "RESOURCE_EXHAUSTED", "Minute request limit reached.", "0s",
+                    quota_id="GenerateRequestsPerMinutePerProjectPerModel",
+                ), retry_after="1")
+                return
+            if route == "/rate-http" and len(history) == 2:
+                self.send_error_envelope(google_error(503, "UNAVAILABLE", "Service busy.", "0.012s"))
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -82,19 +111,56 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/high":
                 assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "HIGH", "includeThoughts": True}
                 self.wfile.write(event({"text": "ARGON_HIGH"}, finish="STOP", model=ARGON))
-            elif route in ("/unsigned", "/duplicate", "/truncated"):
+            elif route == "/rate-http":
+                self.wfile.write(event({"text": "HTTP_RETRIED"}, finish="STOP"))
+            elif route == "/rate-sse":
+                if len(history) == 1:
+                    self.wfile.write(sse(google_error(429, "RESOURCE_EXHAUSTED", "Try again.", "0.005s")))
+                else:
+                    self.wfile.write(event({"text": "SSE_RETRIED"}, finish="STOP"))
+            elif route == "/blocked":
+                self.wfile.write(sse({"promptFeedback": {
+                    "blockReason": "BLOCKLIST", "blockReasonMessage": "Revise the prompt."
+                }}))
+            elif route == "/text-limit":
+                self.wfile.write(event({"text": "Partial text"}, finish="MAX_TOKENS"))
+            elif route in ("/unsigned", "/duplicate", "/truncated", "/max-tokens", "/safety",
+                           "/malformed", "/rate-after-call"):
                 call = {"functionCall": {"name": "write", "args": {"path": "forbidden.txt", "content": "never"}}}
                 if route != "/unsigned":
                     call["thoughtSignature"] = SIGNATURE
                 if route == "/duplicate":
                     call["functionCall"]["id"] = "duplicate"
                     self.wfile.write(event(call, call, finish="STOP"))
+                elif route in ("/max-tokens", "/safety", "/malformed", "/rate-after-call"):
+                    self.wfile.write(event(call))
+                    if route == "/max-tokens":
+                        self.wfile.write(event(finish="MAX_TOKENS"))
+                    elif route == "/safety":
+                        self.wfile.write(event(finish="SAFETY",
+                                               finish_message="Candidate filtered. https://example.invalid/?key=HIDDEN"))
+                    elif route == "/malformed":
+                        call["functionCall"]["args"] = "partial JSON"
+                        self.wfile.write(event(call, finish="MALFORMED_FUNCTION_CALL",
+                                               finish_message="Invalid tool arguments."))
+                    else:
+                        self.wfile.write(sse(google_error(429, "RESOURCE_EXHAUSTED", "Try again.", "0s")))
                 else:
                     self.wfile.write(event(call, finish="STOP" if route == "/unsigned" else None))
             else:
                 raise AssertionError(route)
         except Exception as error:
             errors.append(repr(error))
+
+    def send_error_envelope(self, payload, *, retry_after=None):
+        body = json.dumps(payload).encode()
+        self.send_response(payload["error"]["code"])
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        if retry_after is not None:
+            self.send_header("Retry-After", retry_after)
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -187,6 +253,41 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
                                     env=env, text=True, capture_output=True, timeout=20)
             assert result.returncode != 0, (route, result.stdout, result.stderr)
             assert len(requests.get(route, [])) == 1 and not (workspace / "forbidden.txt").exists()
+
+        for route, expected_delays, final_text in [
+            ("/rate-http", [1000, 12], "HTTP_RETRIED"),
+            ("/rate-sse", [5], "SSE_RETRIED"),
+        ]:
+            use(route)
+            result = subprocess.run(command(route[1:], "run", "Retry the transient failure"),
+                                    env=env, text=True, capture_output=True, check=True, timeout=20)
+            records = [json.loads(line) for line in result.stdout.splitlines()]
+            assert [r["delay_ms"] for r in records if r["type"] == "provider_retry"] == expected_delays, records
+            assert len(requests[route]) == len(expected_delays) + 1
+            assert final_text in result.stdout
+
+        for route, diagnostic in [
+            ("/blocked", "BLOCKLIST: Revise the prompt."),
+            ("/quota", "quota or billing limit reached"),
+            ("/max-tokens", "output limit reached before the response could settle: MAX_TOKENS"),
+            ("/safety", "SAFETY: Candidate filtered. [redacted]"),
+            ("/malformed", "MALFORMED_FUNCTION_CALL: Invalid tool arguments."),
+            ("/rate-after-call", "RESOURCE_EXHAUSTED: Try again."),
+            ("/text-limit", "model output limit reached"),
+        ]:
+            use(route)
+            result = subprocess.run(command(route[1:], "run", "Report the provider failure"),
+                                    env=env, text=True, capture_output=True, timeout=20)
+            assert result.returncode != 0 and diagnostic in result.stderr, (route, result)
+            records = [json.loads(line) for line in result.stdout.splitlines()]
+            assert not any(r["type"] in ("provider_retry", "tool_started", "tool_finished")
+                           for r in records), records
+            if route in ("/max-tokens", "/safety", "/malformed", "/rate-after-call"):
+                assert any(r["type"] == "model_output_observed" for r in records), records
+            assert "HIDDEN" not in result.stdout + result.stderr, result
+            assert len(requests.get(route, [])) == 1, (route, requests.keys())
+            assert not (workspace / "forbidden.txt").exists(), route
+
         use("/off")
         refused = subprocess.run(command("off", "--reasoning", "off", "run", "Do not send"),
                                  env=env, text=True, capture_output=True, timeout=20)
@@ -200,3 +301,4 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
         thread.join(timeout=5)
 
 print("Gemini: Neon default and xhigh replay, Argon high and local xhigh refusal, signed/ID-less parallel tools, credentials, and invalid call refusal: OK", flush=True)
+print("Gemini diagnostics: 9 loopback cases covering prompt blocks, HTTP/SSE retries, quota, finish failures, and zero rejected tool effects: OK", flush=True)

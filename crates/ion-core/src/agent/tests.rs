@@ -5077,7 +5077,7 @@ async fn full_dispatched_output_budget_does_not_trigger_context_recovery() {
             )
             .await;
         assert!(
-            matches!(result, Err(AgentError::IncompleteModelResponse)),
+            matches!(result, Err(AgentError::OutputLimitReached)),
             "{result:?}"
         );
         let requests = model_service.requests.lock().unwrap();

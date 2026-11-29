@@ -16,6 +16,275 @@ fn request_for_gemini(id: &str) -> ModelRequest {
     request
 }
 
+async fn gemini_wire_failure(
+    status: u16,
+    mime: &str,
+    body: &str,
+    retry_after: Option<&str>,
+) -> ProviderError {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let delay = retry_after.map_or(String::new(), |value| format!("Retry-After: {value}\r\n"));
+    let response = format!(
+        "HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{delay}Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request_body(&mut socket).await;
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let service = HttpModelService::new(
+        &endpoint,
+        HttpWire::GeminiGenerateContent,
+        Arc::new(|| Some("private-fixture-key".into())),
+    )
+    .unwrap();
+    let failure = match service.stream(&request_for_gemini("gemini-4-neon")).await {
+        Err(failure) => failure,
+        Ok(mut stream) => stream.next().await.unwrap().unwrap_err(),
+    };
+    server.await.unwrap();
+    failure
+}
+
+#[tokio::test]
+async fn gemini_http_rate_limits_honor_both_retry_hints() {
+    for (status, bucket, header, body_delay, kind, expected) in [
+        (
+            429,
+            "GenerateRequestsPerMinutePerProjectPerModel",
+            Some("2"),
+            "0.25s",
+            ProviderErrorKind::RateLimited,
+            2000,
+        ),
+        (
+            429,
+            "GenerateRequestsPerMinutePerProjectPerModel",
+            Some("1"),
+            "2.000000001s",
+            ProviderErrorKind::RateLimited,
+            2001,
+        ),
+        (
+            429,
+            "GenerateRequestsPerMinutePerProjectPerModel",
+            None,
+            "0.075s",
+            ProviderErrorKind::RateLimited,
+            75,
+        ),
+        (
+            503,
+            "",
+            None,
+            "184467440737095516160s",
+            ProviderErrorKind::Overloaded,
+            u64::MAX,
+        ),
+    ] {
+        let body = json!({"error":{
+            "code":status,
+            "status":if status == 429 { "RESOURCE_EXHAUSTED" } else { "UNAVAILABLE" },
+            "message":"Try again later.",
+            "details":[
+                {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":bucket}]},
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"-9s"},
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2.1234567890s"},
+                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":body_delay}
+            ]
+        }});
+        let failure =
+            gemini_wire_failure(status, "application/json", &body.to_string(), header).await;
+        assert_eq!(failure.kind, kind, "{failure:?}");
+        assert_eq!(failure.retry_after_ms, Some(expected));
+        assert!(failure.message.contains("Try again later."), "{failure:?}");
+    }
+}
+
+#[tokio::test]
+async fn gemini_http_daily_disabled_and_billing_quotas_override_retry_hints() {
+    for detail in [
+        json!({"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{
+            "quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+        }]}),
+        json!({"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{
+            "description":"Quota exceeded for Generate Content API requests per day"
+        }]}),
+        json!({"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{
+            "quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","quotaValue":"0"
+        }]}),
+        json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXCEEDED","metadata":{
+            "quota_limit":"GenerateRequestsPerDayPerProjectPerModel"
+        }}),
+        json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"BILLING_DISABLED"}),
+    ] {
+        let body = json!({"error":{
+            "code":429, "status":"RESOURCE_EXHAUSTED",
+            "message":"Limit reached. https://private.example/?key=URL_SECRET",
+            "details":[detail, {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0s"}]
+        }});
+        let failure =
+            gemini_wire_failure(429, "application/json", &body.to_string(), Some("0")).await;
+        assert_eq!(failure.kind, ProviderErrorKind::Quota, "{failure:?}");
+        assert_eq!(failure.retry_after_ms, None);
+        assert!(failure.message.contains("quota or billing limit reached"));
+        assert!(
+            failure
+                .message
+                .contains("RESOURCE_EXHAUSTED: Limit reached.")
+        );
+        assert!(!failure.message.contains("URL_SECRET"));
+        assert!(!failure.message.contains("private.example"));
+    }
+}
+
+#[tokio::test]
+async fn gemini_sse_errors_classify_and_sanitize_bounded_diagnostics() {
+    for (payload, header, kind, delay, text) in [
+        (
+            json!({"error":{
+                "status":"RESOURCE_EXHAUSTED",
+                "message":format!("Busy\nnow\u{1b}\u{202e} {}", "é".repeat(1000)),
+                "details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.01s"}]
+            }}),
+            Some("1"),
+            ProviderErrorKind::RateLimited,
+            Some(1000),
+            "Busy now",
+        ),
+        (
+            json!({"error":{
+                "code":429,"status":"RESOURCE_EXHAUSTED","message":"Daily limit reached.",
+                "details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{
+                    "quotaMetric":"generativelanguage.googleapis.com/generate_requests_per_day",
+                    "quotaDimensions":{"project":"HIDDEN_METADATA"}
+                }]}]
+            }}),
+            None,
+            ProviderErrorKind::Quota,
+            None,
+            "Daily limit reached.",
+        ),
+        (
+            json!({"error":{
+                "code":400,"status":"INVALID_ARGUMENT",
+                "message":"Check the request. private-fixture-key is an echoed credential."
+            }}),
+            None,
+            ProviderErrorKind::InvalidRequest,
+            None,
+            "Check the request. [redacted]",
+        ),
+        (
+            json!({"error":{"code":403,"status":"PERMISSION_DENIED","message":"Denied. Authorization: Bearer HIDDEN_HEADER"}}),
+            Some("1"),
+            ProviderErrorKind::Permission,
+            None,
+            "Denied. [redacted]",
+        ),
+    ] {
+        let body = format!("event: error\ndata: {payload}\n\n");
+        let failure = gemini_wire_failure(200, "text/event-stream", &body, header).await;
+        assert_eq!(failure.kind, kind, "{failure:?}");
+        assert_eq!(failure.retry_after_ms, delay);
+        assert!(failure.message.contains(text), "{failure:?}");
+        assert!(failure.message.chars().count() <= 600);
+        assert!(!failure.message.chars().any(char::is_control));
+        assert!(!failure.message.contains(['\u{202e}', '\u{1b}']));
+        assert!(!failure.message.contains("HIDDEN"));
+        assert!(!failure.message.contains("private-fixture-key"));
+    }
+}
+
+#[tokio::test]
+async fn gemini_http_status_owns_classification_with_conflicting_error_body() {
+    let body = json!({"error":{
+        "code":429,"status":"RESOURCE_EXHAUSTED","message":"Authentication failed.",
+        "details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0s"}]
+    }});
+    let failure = gemini_wire_failure(401, "application/json", &body.to_string(), Some("0")).await;
+    assert_eq!(failure.kind, ProviderErrorKind::Authentication);
+    assert_eq!(failure.retry_after_ms, None);
+    assert!(failure.message.contains("HTTP 401"));
+}
+
+#[test]
+fn gemini_prompt_feedback_reports_block_reason_without_candidate() {
+    let request = request_for_gemini("gemini-4-neon");
+    let output = OutputContract::from(&request);
+    for (feedback, detail) in [
+        (
+            json!({"blockReason":"BLOCKLIST"}),
+            "Gemini blocked the prompt: BLOCKLIST",
+        ),
+        (
+            json!({"blockReason":"SAFETY","blockReasonMessage":"Revise\nthe prompt. x-goog-api-key: HIDDEN"}),
+            "Gemini blocked the prompt: SAFETY: Revise the prompt. [redacted]",
+        ),
+    ] {
+        let failure = GeminiState::default()
+            .accept(&json!({"promptFeedback":feedback}), &output)
+            .unwrap_err();
+        assert_eq!(failure.kind, ProviderErrorKind::Safety);
+        assert_eq!(failure.message, detail);
+        assert_eq!(failure.retry_after_ms, None);
+    }
+}
+
+#[test]
+fn gemini_failed_finish_takes_precedence_over_unusable_terminal_parts() {
+    let request = request_for_gemini("gemini-4-neon");
+    let output = OutputContract::from(&request);
+    for (reason, kind) in [
+        ("SAFETY", ProviderErrorKind::Safety),
+        ("RECITATION", ProviderErrorKind::Safety),
+        ("PROHIBITED_CONTENT", ProviderErrorKind::Safety),
+        ("BLOCKLIST", ProviderErrorKind::Safety),
+        ("SPII", ProviderErrorKind::Safety),
+        ("MALFORMED_FUNCTION_CALL", ProviderErrorKind::InvalidRequest),
+        ("UNEXPECTED_TOOL_CALL", ProviderErrorKind::InvalidRequest),
+        ("OTHER", ProviderErrorKind::InvalidRequest),
+        ("CONTINUATION", ProviderErrorKind::Unsupported),
+        ("MAX_TOKENS", ProviderErrorKind::InvalidRequest),
+    ] {
+        let mut state = GeminiState::default();
+        let provisional = json!({"candidates":[{"content":{"parts":[
+            {"functionCall":{"name":"read"},"thoughtSignature":"YQ=="}
+        ]}}]});
+        assert_eq!(
+            state.accept(&provisional, &output).unwrap(),
+            vec![ModelStreamEvent::OutputObserved]
+        );
+        let terminal = json!({
+            "usageMetadata":{"candidatesTokenCount":7},
+            "candidates":[{
+                "finishReason":reason, "finishMessage":format!("Stopped\nby provider. {}", "é".repeat(1000)),
+                "content":{"parts":[{"functionCall":{"name":"read","args":"partial JSON"}}]}
+            }]
+        });
+        assert!(matches!(
+            state.accept(&terminal, &output).unwrap().as_slice(),
+            [ModelStreamEvent::Usage(Usage {
+                output_tokens: Some(7),
+                ..
+            })]
+        ));
+        let failure = state.pending_error.take().unwrap();
+        assert_eq!(failure.kind, kind, "{failure:?}");
+        assert!(
+            failure
+                .message
+                .contains(&format!("{reason}: Stopped by provider.")),
+            "{failure:?}"
+        );
+        assert!(failure.message.chars().count() <= 600);
+        assert!(!failure.message.chars().any(char::is_control));
+        assert_eq!(failure.retry_after_ms, None);
+    }
+}
+
 #[test]
 fn gemini_effort_preflight_and_encoding_share_exact_profiles() {
     let service = HttpModelService::new(
@@ -233,13 +502,20 @@ fn gemini_finish_and_accounting_do_not_promote_partial_calls() {
         state.accept(&offered, &output).unwrap(),
         vec![ModelStreamEvent::OutputObserved]
     );
+    let events = state
+        .accept(
+            &json!({"candidates":[{"finishReason":"MAX_TOKENS"}]}),
+            &output,
+        )
+        .unwrap();
+    assert!(events.is_empty());
     assert!(
         state
-            .accept(
-                &json!({"candidates":[{"finishReason":"MAX_TOKENS"}]}),
-                &output
-            )
-            .is_err()
+            .pending_error
+            .take()
+            .unwrap()
+            .message
+            .contains("MAX_TOKENS")
     );
     for bad in [
         json!({"candidates":[{},{}]}),

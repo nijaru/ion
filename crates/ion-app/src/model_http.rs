@@ -31,6 +31,7 @@ mod chat_request;
 mod controls;
 mod errors;
 mod gemini;
+mod gemini_errors;
 mod gemini_request;
 mod limits;
 mod plan;
@@ -55,6 +56,7 @@ use errors::{
     provider_error_detail_value,
 };
 use gemini::GeminiState;
+use gemini_errors::GeminiDiagnostics;
 use gemini_request::{gemini_body, stream_url as gemini_stream_url};
 use limits::{ResponseBudget, StreamBudget};
 pub use plan::{ChatGptModel, ChatGptModels, ChatGptPlan, PlanModel};
@@ -390,6 +392,9 @@ impl ModelService for HttpModelService {
                 body["cache_control"] = json!({"type":"ephemeral"});
             }
             let credential = self.credential_header().await?;
+            let gemini_credential = (self.wire == HttpWire::GeminiGenerateContent)
+                .then(|| credential.clone())
+                .flatten();
             let mut post = self
                 .client
                 .post(endpoint)
@@ -432,11 +437,24 @@ impl ModelService for HttpModelService {
             let is_json = mime.is_some_and(is_json_media_type);
             let is_problem =
                 mime.is_some_and(|mime| mime.eq_ignore_ascii_case("application/problem+json"));
+            let retry_after_ms = parse_retry_after(response.headers());
+            let gemini_diagnostics = GeminiDiagnostics::new(gemini_credential, retry_after_ms);
             let success = response.status().is_success();
             if !success || is_json {
                 let status = response.status().as_u16();
-                let retry_after_ms = parse_retry_after(response.headers());
                 let (value, body_failure) = read_http_diagnostic(&mut response).await;
+                if self.wire == HttpWire::GeminiGenerateContent {
+                    let mut failure = gemini_diagnostics.error(Some(status), value.as_ref());
+                    if let Some(body_failure) = body_failure {
+                        if success {
+                            return Err(body_failure);
+                        }
+                        failure
+                            .message
+                            .push_str(&format!("; {}", body_failure.message));
+                    }
+                    return Err(failure);
+                }
                 let problem = value
                     .as_ref()
                     .filter(|_| is_problem)
@@ -508,7 +526,9 @@ impl ModelService for HttpModelService {
                 HttpWire::OpenAiResponses => {
                     Decoder::Responses(ResponsesState::new(mode, plan_request_id))
                 }
-                HttpWire::GeminiGenerateContent => Decoder::Gemini(GeminiState::default()),
+                HttpWire::GeminiGenerateContent => {
+                    Decoder::Gemini(GeminiState::new(gemini_diagnostics))
+                }
                 HttpWire::AnthropicMessages => Decoder::Anthropic(AnthropicState::new(
                     anthropic_prefix.expect("Anthropic request supplies prefix digest"),
                 )),
@@ -910,6 +930,7 @@ impl Decoder {
     fn take_error(&mut self) -> Option<ProviderError> {
         match self {
             Self::Responses(state) => state.pending_error.take(),
+            Self::Gemini(state) => state.pending_error.take(),
             _ => None,
         }
     }

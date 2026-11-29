@@ -195,22 +195,50 @@ impl GeminiUsage {
 
 #[derive(Default)]
 pub(super) struct GeminiState {
+    diagnostics: GeminiDiagnostics,
     parts: Vec<Value>,
     model: Option<String>,
     usage: GeminiUsage,
     last_thought: Option<bool>,
     blocks: [usize; 2],
     pub(super) budget: ResponseBudget,
+    pub(super) pending_error: Option<ProviderError>,
 }
 
 impl GeminiState {
+    pub(super) fn new(diagnostics: GeminiDiagnostics) -> Self {
+        Self {
+            diagnostics,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn accept(
         &mut self,
         value: &Value,
         output: &OutputContract,
     ) -> Result<Vec<ModelStreamEvent>, ProviderError> {
-        if !value.is_object() || value.get("error").is_some() {
+        if !value.is_object() {
             return Err(invalid("Gemini returned an invalid streaming response"));
+        }
+        if value.get("error").is_some() {
+            return Err(self.diagnostics.error(None, Some(value)));
+        }
+        if let Some(reason) = value.pointer("/promptFeedback/blockReason") {
+            let reason = reason
+                .as_str()
+                .ok_or_else(|| invalid("invalid Gemini prompt feedback"))?;
+            if !matches!(reason, "" | "BLOCK_REASON_UNSPECIFIED") {
+                let mut message = "Gemini blocked the prompt".into();
+                self.diagnostics.append_detail(
+                    &mut message,
+                    Some(reason),
+                    value
+                        .pointer("/promptFeedback/blockReasonMessage")
+                        .and_then(Value::as_str),
+                );
+                return Err(error(ProviderErrorKind::Safety, &message));
+            }
         }
         let mut events = Vec::new();
         if let Some(usage) = value.get("usageMetadata") {
@@ -230,14 +258,6 @@ impl GeminiState {
                     self.model = Some(version.into());
                 }
                 _ => {}
-            }
-        }
-        if let Some(reason) = value.pointer("/promptFeedback/blockReason") {
-            let reason = reason
-                .as_str()
-                .ok_or_else(|| invalid("invalid Gemini prompt feedback"))?;
-            if !matches!(reason, "" | "BLOCK_REASON_UNSPECIFIED") {
-                return Err(invalid("Gemini blocked the prompt"));
             }
         }
         let Some(candidates) = value.get("candidates") else {
@@ -262,53 +282,67 @@ impl GeminiState {
                 ));
             }
         };
-        if let Some(content) = candidate.get("content") {
-            if !content.is_object()
-                || content
-                    .get("role")
-                    .is_some_and(|role| role.as_str() != Some("model"))
-            {
-                return Err(invalid("invalid Gemini candidate content"));
+        let reason = candidate
+            .get("finishReason")
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| invalid("invalid Gemini finish reason"))
+            })
+            .transpose()?;
+        let termination = match reason {
+            None | Some("" | "FINISH_REASON_UNSPECIFIED") => None,
+            Some("STOP") => Some(ResponseTermination::Completed),
+            Some("MAX_TOKENS") => Some(ResponseTermination::Incomplete(
+                IncompleteReason::MaxOutputTokens,
+            )),
+            Some(reason) => {
+                let kind = match reason {
+                    "SAFETY"
+                    | "RECITATION"
+                    | "BLOCKLIST"
+                    | "PROHIBITED_CONTENT"
+                    | "SPII"
+                    | "IMAGE_SAFETY"
+                    | "IMAGE_RECITATION"
+                    | "IMAGE_PROHIBITED_CONTENT"
+                    | "MODEL_ARMOR" => ProviderErrorKind::Safety,
+                    "CONTINUATION" => ProviderErrorKind::Unsupported,
+                    _ => ProviderErrorKind::InvalidRequest,
+                };
+                self.pending_error =
+                    Some(self.finish_error(kind, "Gemini generation stopped", reason, candidate));
+                return Ok(events);
             }
-            if let Some(parts) = content.get("parts") {
-                let parts = parts
-                    .as_array()
-                    .ok_or_else(|| invalid("invalid Gemini candidate parts"))?;
-                for part in parts {
-                    self.accept_part(part, &mut events)?;
-                }
-            }
-        }
-        let Some(reason) = candidate.get("finishReason") else {
+        };
+        let metadata_events = events.len();
+        let accepted = self.accept_candidate_parts(candidate, &mut events);
+        let Some(termination) = termination else {
+            accepted?;
             return Ok(events);
         };
-        let termination = match reason.as_str() {
-            Some("" | "FINISH_REASON_UNSPECIFIED") => return Ok(events),
-            Some("STOP") => ResponseTermination::Completed,
-            Some("MAX_TOKENS") => {
-                ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens)
-            }
-            Some("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII") => {
-                ResponseTermination::Incomplete(IncompleteReason::ContentFilter)
-            }
-            Some("CONTINUATION") => {
-                return Err(unsupported(
-                    "Gemini long-decode continuation is not supported",
-                ));
-            }
-            _ => return Err(invalid("Gemini returned a failed or unknown finish reason")),
-        };
+        if termination == ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens)
+            && (accepted.is_err()
+                || self
+                    .parts
+                    .iter()
+                    .any(|part| part.get("functionCall").is_some()))
+        {
+            // Truncated native calls cannot be replayed as an accepted signed batch.
+            self.pending_error = Some(self.finish_error(
+                ProviderErrorKind::InvalidRequest,
+                "Gemini output limit reached before the response could settle",
+                "MAX_TOKENS",
+                candidate,
+            ));
+            events.truncate(metadata_events);
+            return Ok(events);
+        }
+        accepted?;
         if termination == ResponseTermination::Completed && self.parts.is_empty() {
             return Err(invalid("Gemini completed without any parts"));
         }
         let content = project_parts(&self.parts)?;
-        if termination != ResponseTermination::Completed
-            && content
-                .iter()
-                .any(|part| matches!(part, Content::ToolCall(_)))
-        {
-            return Err(invalid("Gemini stopped before its tool calls could settle"));
-        }
         let parts = std::mem::take(&mut self.parts);
         let replay = (!parts.is_empty()).then(|| {
             ProviderReplay::new(
@@ -332,6 +366,47 @@ impl GeminiState {
         }
         events.push(ModelStreamEvent::Completed(response));
         Ok(events)
+    }
+
+    fn finish_error(
+        &self,
+        kind: ProviderErrorKind,
+        summary: &str,
+        reason: &str,
+        candidate: &Value,
+    ) -> ProviderError {
+        let mut message = summary.to_owned();
+        self.diagnostics.append_detail(
+            &mut message,
+            Some(reason),
+            candidate["finishMessage"].as_str(),
+        );
+        error(kind, &message)
+    }
+
+    fn accept_candidate_parts(
+        &mut self,
+        candidate: &Value,
+        events: &mut Vec<ModelStreamEvent>,
+    ) -> Result<(), ProviderError> {
+        if let Some(content) = candidate.get("content") {
+            if !content.is_object()
+                || content
+                    .get("role")
+                    .is_some_and(|role| role.as_str() != Some("model"))
+            {
+                return Err(invalid("invalid Gemini candidate content"));
+            }
+            if let Some(parts) = content.get("parts") {
+                let parts = parts
+                    .as_array()
+                    .ok_or_else(|| invalid("invalid Gemini candidate parts"))?;
+                for part in parts {
+                    self.accept_part(part, events)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn accept_part(
