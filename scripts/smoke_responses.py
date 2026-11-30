@@ -72,7 +72,9 @@ class Handler(BaseHTTPRequestHandler):
             history = requests.setdefault(self.path, [])
             history.append(body)
             step = len(history)
-            if (self.path == "/coding/v1/responses" and coding["phase"] == "summary") or (self.path in overflow and step == 4):
+            overflow_summary = self.path in overflow and (
+                step == 4 or (overflow[self.path]["mode"] == "exhausted" and step == 6))
+            if (self.path == "/coding/v1/responses" and coding["phase"] == "summary") or overflow_summary:
                 assert "tools" not in body
             else:
                 assert all(tool["type"] == "function" and tool["strict"] is False for tool in body["tools"])
@@ -353,14 +355,23 @@ class Handler(BaseHTTPRequestHandler):
             observed = observed.get("output", observed)
             assert observed["exit_code"] == 0 and observed["stdout"] == "PRESSURE_EFFECT_OBSERVED\n"
             return finish([message("msg_overflow_summary", "PRESSURE_RECOVERY_SUMMARY: the counter already ran once.")])
-        assert step == 5 and fixture["mode"] != "observed", (self.path, step)
-        assert "PRESSURE_RECOVERY_SUMMARY" in json.dumps(body["input"])
-        assert "OVERFLOW_CIPHER" not in json.dumps(body["input"])
+        recovered_input = json.dumps(body["input"])
+        assert "OVERFLOW_CIPHER" not in recovered_input
         assert not any(item["type"] in ("function_call", "function_call_output") for item in body["input"]), "old effect stayed in recovered working context"
         assert fixture["counter"].read_text() == "once\n"
-        if fixture["mode"] == "twice":
-            return failed([], dict(input_tokens=19, output_tokens=0), code="context_length_exceeded")
-        return finish([message("msg_overflow_recovered", "PRESSURE_RECOVERED")])
+        if step == 5:
+            assert "PRESSURE_RECOVERY_SUMMARY" in recovered_input
+            if fixture["mode"] == "exhausted":
+                return failed([], dict(input_tokens=19, output_tokens=0), code="context_length_exceeded")
+            assert fixture["mode"] == "recover"
+            return finish([message("msg_overflow_recovered", "PRESSURE_RECOVERED")])
+        assert fixture["mode"] == "exhausted", (self.path, step)
+        if step == 6:
+            assert "tools" not in body
+            assert "PRESSURE_RECOVERY_SUMMARY" in recovered_input and "SEED_COMPLETE" in recovered_input
+            return finish([message("msg_overflow_tail_summary", "PRESSURE_TAIL_SUMMARY: the completed seed effect must not run again.")])
+        assert step == 7 and "PRESSURE_TAIL_SUMMARY" in recovered_input and "SEED_COMPLETE" not in recovered_input
+        return failed([], dict(input_tokens=11, output_tokens=0), code="context_length_exceeded")
 
     def log_message(self, format, *args):
         pass
@@ -545,7 +556,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         assert hashlib.sha256(check.read_bytes()).hexdigest() == check_digest, "check source changed"
         assert len(requests["/coding/v1/responses"]) == 10
 
-        for mode in ("recover", "observed", "twice"):
+        for mode in ("recover", "observed", "exhausted"):
             name = f"overflow-{mode}"
             prefix = f"/{name}"
             counter = workspace / f"{name}-effects"
@@ -566,11 +577,11 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
             added = after[len(before):]
             cuts = [entry["data"]["through_entry"] for entry in added if entry["kind"] == "compacted"]
             discarded = [entry["data"] for entry in added if entry["kind"] == "uncommitted_usage"]
-            assert len(discarded) == (2 if mode == "twice" else 1), discarded
+            assert len(discarded) == (3 if mode == "exhausted" else 1), discarded
             assert all(entry["purpose"] == "assistant" for entry in discarded)
             expected_usage = [(31, 5 if mode == "observed" else 0)]
-            if mode == "twice":
-                expected_usage.append((19, 0))
+            if mode == "exhausted":
+                expected_usage.extend([(19, 0), (11, 0)])
             assert [(entry["usage"]["input_tokens"], entry["usage"]["output_tokens"]) for entry in discarded] == expected_usage
             starts = [entry["data"]["turn"] for entry in added if entry["kind"] == "turn_started"]
             ends = [entry["data"] for entry in added if entry["kind"] == "turn_ended"]
@@ -580,7 +591,9 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
                 assert not cuts and len(requests[prefix + "/v1/responses"]) == 3
                 assert not any(entry["kind"] in ("assistant", "tool_result") for entry in added), "failed native output entered model history"
             else:
-                assert len(cuts) == 1 and len(requests[prefix + "/v1/responses"]) == 5
+                assert len(cuts) == (2 if mode == "exhausted" else 1)
+                assert len(requests[prefix + "/v1/responses"]) == (7 if mode == "exhausted" else 5)
+                assert cuts == sorted(set(cuts)), cuts
                 result_entry = next(index + 1 for index, entry in enumerate(before) if entry["kind"] == "tool_result")
                 assert cuts[0] >= result_entry, "cut retained the old native effect"
                 assert len([entry for entry in added if entry["kind"] == "assistant"]) == (1 if mode == "recover" else 0)
