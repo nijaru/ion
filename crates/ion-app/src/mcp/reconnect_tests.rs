@@ -13,6 +13,12 @@ def record(event):
         out.write(json.dumps({'event': event, 'value': value, 'pid': os.getpid()}) + '\n')
 def stop(*_):
     sys.exit(0)
+def wait_for_release(name):
+    deadline = time.monotonic() + 8
+    while not (root / name).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(name)
+        time.sleep(0.005)
 signal.signal(signal.SIGTERM, stop)
 record('start')
 try:
@@ -31,6 +37,7 @@ try:
                       'serverInfo': {'name': 'reconnect', 'version': value}}
         elif method == 'tools/list':
             if value == 'collision':
+                wait_for_release('allow-collision')
                 result = {'tools': [{'name': 'probe', 'inputSchema': {}}] * 2}
                 print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
                 continue
@@ -57,7 +64,7 @@ try:
 finally:
     if value == 'collision':
         record('closing')
-        time.sleep(0.3)
+        wait_for_release('finish-collision-close')
     record('exit')
 "#;
 
@@ -448,14 +455,37 @@ async fn startup_cancellation_joins_successes_accumulated_before_a_failed_peer()
     }
     fixture.config.add("z_collision", collision).unwrap();
     let stop = CancellationToken::new();
-    let (startup, ()) = tokio::join!(
-        McpTools::start(&fixture.config, &fixture.root, stop.clone()).wait_for_all(),
-        async {
-            fixture.wait("closing").await;
-            stop.cancel();
-        },
-    );
+    let startup = McpTools::start(&fixture.config, &fixture.root, stop.clone());
+    let source = startup.tools.as_ref().unwrap().clone();
+    let mut changes = source.changes();
+    let (startup, ()) = tokio::join!(startup.wait_for_all(), async {
+        // Peers start concurrently. A failed peer closing does not establish
+        // that the healthy peer has published (or even started) yet.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            changes.wait_for(|_| {
+                source.snapshot().iter().any(|server| {
+                    server.name == "peer"
+                        && server.status == McpServerStatus::Available
+                        && server.tools.direct == 1
+                })
+            }),
+        )
+        .await
+        .expect("healthy peer did not publish before the collision")
+        .unwrap();
+        fs::write(fixture.root.join("allow-collision"), b"").unwrap();
+        fixture.wait("closing").await;
+        stop.cancel();
+        fs::write(fixture.root.join("finish-collision-close"), b"").unwrap();
+    });
     assert!(startup.tools.is_none());
+    assert!(
+        startup.diagnostics.iter().any(|diagnostic| diagnostic
+            .contains("MCP server z_collision has colliding tool name")),
+        "{:?}",
+        startup.diagnostics
+    );
     let events = fixture.events();
     for value in ["one", "collision"] {
         assert!(
