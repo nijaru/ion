@@ -448,7 +448,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
             env=env, capture_output=True, text=True, timeout=20,
         )
         assert refused.returncode != 0 and "cannot disable reasoning" in refused.stderr, refused
-        assert effort_endpoint not in requests and inspect("invalid-effort") == []
+        assert effort_endpoint not in requests and not (work / "invalid-effort.sqlite").exists()
         for args in (("--reasoning", "xhigh"), ("--reasoning", "max"), ()):
             records = submit("effort", "Use the selected effort", *args)
             assert records[-1] == dict(type="run_end", status="completed"), records
