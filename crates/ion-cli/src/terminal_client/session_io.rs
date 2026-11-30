@@ -392,6 +392,14 @@ impl SessionIo {
         }
     }
 
+    /// Drive the initial read during terminal acquisition without applying it.
+    /// If acquisition wins the race, `complete` continues the same future.
+    pub(super) async fn prefetch_refresh(&mut self) {
+        let read = self.read.as_mut().expect("scheduled startup refresh");
+        let result = read.future.as_mut().await;
+        read.future = Box::pin(std::future::ready(result));
+    }
+
     pub(super) async fn complete(&mut self) -> ReadFinished {
         let retired = self.read.is_none();
         let slot = if retired {
@@ -803,6 +811,19 @@ pub(super) async fn final_history(
 }
 
 impl Frontend {
+    pub(super) fn start_history_refresh(&mut self, runtime: &SessionControl<EditorDraft>) {
+        if self.conversation.live().is_none()
+            && let Err(error) = self.session_io.start_refresh(
+                runtime,
+                &self.conversation,
+                self.footer.shows_context_estimate(),
+            )
+        {
+            self.session_io.blocked = true;
+            self.session_io.refresh_error = Some(format!("{error:#}"));
+        }
+    }
+
     pub(super) fn apply_history(&mut self, path: &std::path::Path, history: History) {
         let History {
             projection,

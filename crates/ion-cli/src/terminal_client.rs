@@ -236,9 +236,19 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         let questions = runtime
             .attach_question_responder()
             .context("attach the terminal question consumer")?;
-        terminal_owner = Some(TerminalSession::enter_with_job_control()
-            .await
-            .context("interactive chat requires a terminal")?);
+        ui.session_io.request_refresh();
+        if init.passive_reopen {
+            ui.start_history_refresh(&runtime);
+        }
+        let enter = TerminalSession::enter_with_job_control();
+        tokio::pin!(enter);
+        // While the terminal negotiates modes, prepare the same read-only
+        // snapshot the loop will apply. Neither path takes the other's lease.
+        let entered = tokio::select! {
+            terminal = &mut enter => terminal,
+            () = ui.session_io.prefetch_refresh(), if ui.session_io.has_read() => enter.await,
+        };
+        terminal_owner = Some(entered.context("interactive chat requires a terminal")?);
         let terminal = terminal_owner.as_mut().expect("entered terminal");
         screen_owner = Some(if ui.dedicated_pane {
             let (width, height) = terminal.size()?;
@@ -249,7 +259,6 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         let screen = screen_owner.as_mut().expect("initialized screen");
         ui.cwd = runtime.session().cwd().context("terminal coding requires a working directory")?.to_owned();
         ui.session_label = format!("Session {}", &runtime.session().id().to_string()[..8]);
-        ui.session_io.request_refresh();
         for diagnostic in init.startup_diagnostics {
             ui.note(diagnostic);
         }
@@ -262,15 +271,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
             terminal.check_active().context("terminal lifecycle failed")?;
             ui.provider_usage.bind(runtime.provider_usage().filter(|source| ui.footer.shows_provider_usage(source.kind())));
             ui.reconcile_recovery(runtime.session().id())?;
-            if ui.conversation.live().is_none()
-                && let Err(error) = ui.session_io.start_refresh(
-                    &runtime,
-                    &ui.conversation,
-                    ui.footer.shows_context_estimate(),
-                ) {
-                ui.session_io.blocked = true;
-                ui.session_io.refresh_error = Some(format!("{error:#}"));
-            }
+            ui.start_history_refresh(&runtime);
             if let Some(history) = &mut ui.history_view {
                 history.start(runtime.session(), ui.conversation.revision(), runtime.is_busy());
             }

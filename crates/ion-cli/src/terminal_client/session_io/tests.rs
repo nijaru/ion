@@ -740,6 +740,28 @@ async fn context_footer_tracks_planning_without_admitting_input() {
 }
 
 #[tokio::test]
+async fn prefetched_history_stays_blocked_until_applied() {
+    let mut fixture = Fixture::new();
+    let mut ui = Frontend::default();
+    ui.session_io.request_refresh();
+    ui.start_history_refresh(&fixture.control);
+    ui.session_io.prefetch_refresh().await;
+    assert!(ui.session_io.has_read());
+    assert!(ui.session_io.blocks_input());
+    assert!(ui.reasoning_preference.is_none());
+
+    let finished = ui.session_io.complete().await;
+    assert!(ui.session_io.blocks_input());
+    apply(&mut fixture.control, &mut ui, finished).unwrap();
+    assert!(!ui.session_io.blocks_input());
+    assert_eq!(
+        ui.reasoning_preference,
+        Some(ion_ai::Reasoning::ProviderDefault)
+    );
+    fixture.control.shutdown().await;
+}
+
+#[tokio::test]
 async fn binding_metadata_waits_for_current_history() {
     let mut fixture = Fixture::new();
     let mut ui = Frontend::default();
