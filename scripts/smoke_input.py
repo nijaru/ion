@@ -765,7 +765,7 @@ def exercise_slash_input(work, base_env, endpoint):
             terminal.send("\x15\x0b")
             terminal.output.clear()
             terminal.send("/slash-capture payload")
-            terminal.send(b"\x0f")
+            terminal.send(b"\x1bo")
             terminal.wait(lambda: "No tool or shell output yet" in terminal.text())
             assert "Conversation ·" not in terminal.text(), "inspection opened without any output"
             terminal.send("_expanded\r")
@@ -1097,6 +1097,7 @@ def exercise_keybindings(work, base_env, endpoint):
         keys = {
             "app.model.select": "alt+m", "app.interrupt": "ctrl+q", "app.suspend": "f6",
             "tui.input.submit": "ctrl+s", "tui.input.tab": "ctrl+t",
+            "app.thinking.toggle": [],
             "tui.select.confirm": "alt+enter", "tui.select.cancel": "alt+x",
             "tui.select.down": "ctrl+n", "tui.select.up": "ctrl+p",
             "app.tools.inspect": "alt+o", "app.message.copy": [],
@@ -1677,7 +1678,7 @@ def exercise_configuration(work, base_env, endpoint):
             terminal.send("Thinking")
             terminal.paint()
             terminal.send("\r")
-            terminal.wait(lambda: "presentation only; native history unchanged" in terminal.text())
+            terminal.wait(lambda: "Thinking: Shown" in terminal.text())
             terminal.send("\x1b")
             terminal.paint()
             terminal.output.clear()

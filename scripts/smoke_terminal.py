@@ -436,7 +436,7 @@ with tempfile.TemporaryDirectory(prefix="ion-terminal-") as temporary:
                     opened_active = True
                 if opened_active and not closed_active and b"Conversation" in output[active_start:]:
                     assert b"Read @data.txt" in output[active_start:], "active first-Turn input missing from conversation detail"
-                    os.write(master, b"\x0f")
+                    os.write(master, b"\x1bo")
                     closed_active = True
                 if closed_active and b"Details closed" in output[active_start:] and not sent_steering:
                     rows = painted_text(output[active_start:]).splitlines()
@@ -465,7 +465,7 @@ with tempfile.TemporaryDirectory(prefix="ion-terminal-") as temporary:
                     os.write(master, b"/tool all\r")
                     sent_tool = True
                 if sent_tool and b"Conversation" in output[tool_start:] and b"RESUMED" in output[tool_start:] and not closed_tool:
-                    os.write(master, b"\x0f")
+                    os.write(master, b"\x1bo")
                     closed_tool = True
                 if closed_tool and b"Details closed" in output[tool_start:] and not sent_selected:
                     selected_start = len(output)
@@ -474,7 +474,7 @@ with tempfile.TemporaryDirectory(prefix="ion-terminal-") as temporary:
                 # The command outcome and stdout must be reachable on the
                 # first screen without paging through capture metadata.
                 if sent_selected and b"Tool 4: exec" in output[selected_start:] and b"sample data updated" in output[selected_start:] and not closed_selected:
-                    os.write(master, b"\x0f")
+                    os.write(master, b"\x1bo")
                     closed_selected = True
                 if closed_selected and b"Details closed" in output[selected_start:] and not sent_compact:
                     time.sleep(0.2)

@@ -64,13 +64,15 @@ Unsaved recovery sources and receipt fences are lost when the process exits. Sav
 
 ## Browse the transcript
 
-Press Alt-T in the composer to browse committed transcript pages. Use Up and Down, Page Up and Page Down, or the mouse wheel; keep scrolling at a page edge to load more. End returns to the latest committed page. Streaming output stays in the chat. Ctrl-O inspects the current page, starting at the top of the viewport. To expand a record that exceeds the page limit, scroll its notice to the top and press Ctrl-O. If the record also exceeds the inspection limit, use `/export`. Esc returns to the same transcript page. Press Esc or Alt-T from the transcript to return to your draft without changing terminal mode or rewriting scrollback.
+Press Alt-T in the composer to browse committed transcript pages. Use Up and Down, Page Up and Page Down, or the mouse wheel; keep scrolling at a page edge to load more. End returns to the latest committed page. Streaming output stays in the chat. Alt-O inspects the current page, starting at the top of the viewport. To expand a record that exceeds the page limit, scroll its notice to the top and press Alt-O. If the record also exceeds the inspection limit, use `/export`. Esc returns to the same transcript page. Press Esc or Alt-T from the transcript to return to your draft without changing terminal mode or rewriting scrollback.
 
 ## Inspect tool output
 
 Manual `!` and `!!` commands and direct agent-run commands show recent output while they run. When the command finishes, the saved result replaces the live preview.
 
-Press Ctrl-O in chat to inspect the latest tool or finished manual shell run in any terminal mode. The inspector shows just that result. A running manual shell’s live preview stays in chat. Press Esc or Ctrl-O to return to your draft and caret. This does not rewrite scrollback or change how much output appears in chat. Use `/settings expanded` or `/settings compact` to change that. The inspection key is configurable as `app.tools.inspect`.
+Press Ctrl-O to expand or collapse tool output in chat, and Ctrl-T to show or hide thinking. Neither shortcut changes your draft or the model's reasoning effort. Fullscreen and dedicated panes redraw the transcript; shared inline chat applies the change to live and future rows without rewriting existing scrollback.
+
+Press Alt-O to inspect the latest tool or finished manual shell run in any terminal mode. The inspector shows just that result. A running manual shell’s live preview stays in chat. Press Esc or Alt-O to return to your draft and caret. Configure the shortcuts as `app.tools.expand`, `app.thinking.toggle`, and `app.tools.inspect`. If a custom key already uses one of these chords, rebind the conflicting action or disable it with `[]` in `keybindings.json`.
 
 Compact mode shows recent command output, with a longer preview for manual `!` and `!!` commands. It hides successful file contents, directory listings, and search matches while keeping result counts, partial ranges, capture warnings, and errors visible. Use `/tool N` for a specific result or `/tool all` for the conversation, including manual shell output.
 

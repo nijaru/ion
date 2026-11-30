@@ -269,7 +269,7 @@ def qualify(mode):
             os.write(master, b"\r")
             wait(lambda: b"Tool 3: write" in output and DIRECT.encode() in output)
             output.clear()
-            os.write(master, b"\x0f")
+            os.write(master, b"\x1bo")
             wait(lambda: "Recorded tools" in painted_text(output)
                  and "› direct" in painted_text(output)
                  and "3 · write" in painted_text(output)

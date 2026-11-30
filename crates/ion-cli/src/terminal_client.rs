@@ -160,7 +160,10 @@ struct Frontend {
     mode: TuiMode,
     dedicated_pane: bool,
     output_detail: crate::tool_output::OutputDetail,
-    inline_output_detail: Option<crate::tool_output::OutputDetail>,
+    inline_disclosure: Option<(
+        crate::tool_output::OutputDetail,
+        crate::transcript_render::ThinkingVisibility,
+    )>,
     thinking_visibility: crate::transcript_render::ThinkingVisibility,
     conversation: conversation::Conversation,
     presenter: block_presenter::BlockPresenter,
@@ -1251,6 +1254,14 @@ impl Frontend {
                 }
                 Action::None
             }
+            Some(KeyAction::ExpandTools) => {
+                self.toggle_tool_output();
+                Action::None
+            }
+            Some(KeyAction::ToggleThinking) => {
+                self.toggle_thinking();
+                Action::None
+            }
             Some(KeyAction::InspectOutput) => Action::InspectOutput,
             Some(KeyAction::Transcript) => {
                 self.editor.completion.clear();
@@ -1512,9 +1523,10 @@ fn draw_prepared(
         );
     }
 
+    let disclosure = (ui.output_detail, ui.thinking_visibility);
     if ui
-        .inline_output_detail
-        .is_some_and(|detail| detail != ui.output_detail)
+        .inline_disclosure
+        .is_some_and(|painted| painted != disclosure)
     {
         screen.request_replay();
     }
@@ -1563,7 +1575,7 @@ fn draw_prepared(
         return Ok(false);
     };
     dock.paint.observe(ui, receipt);
-    ui.inline_output_detail = Some(ui.output_detail);
+    ui.inline_disclosure = Some(disclosure);
     assert!(
         ui.conversation.acknowledge(publication),
         "paint acknowledges its prepared source prefix"

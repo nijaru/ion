@@ -262,23 +262,24 @@ for mode in ("inline", "fullscreen"):
                     (workspace / "release").touch()
                     segment_start = len(output)
                     step = 2
-                if step == 2 and b"exit 0" in segment:
+                if step == 2 and b"exit 0" in segment and program_ready(output):
                     assert b"VISIBLE_OUTPUT" in segment, "compact settlement hid short stdout"
                     segment_start = len(output)
-                    # Both adjacent commands retain raw bytes. Ctrl-O must
+                    # Both adjacent commands retain raw bytes. Alt-O must
                     # select the second command, not the first visible capture.
                     os.write(master, b"!printf '%s%s\\n\\376' FAILED_ STDERR >&2; exit 7\r")
                     step = 3
-                if step == 3 and b"FAILED_STDERR" in segment and b"exit 7" in segment:
+                # A settled row can paint while Session refresh still fences input.
+                if step == 3 and b"FAILED_STDERR" in segment and b"exit 7" in segment and b"\x1b]7501;state=error:app=ion\x1b\\" in segment:
                     segment_start = len(output)
                     os.write(master, b"!!printf '%s%s\\n\\377' PRIVATE_ OUTPUT\r")
                     step = 4
-                if step == 4 and b"PRIVATE_OUTPUT" in segment and b"not shared with model" in segment and b"Full output (stdout):" in segment:
+                if step == 4 and b"PRIVATE_OUTPUT" in segment and b"not shared with model" in segment and b"Full output (stdout):" in segment and program_ready(output):
                     segment_start = len(output)
-                    os.write(master, b"\x0f")
+                    os.write(master, b"\x1bo")
                     step = 5
                 if step == 5 and b"PRIVATE_OUTPUT" in segment and b"save output" in segment:
-                    assert b"FAILED_STDERR" not in segment, "Ctrl-O showed an older shell result"
+                    assert b"FAILED_STDERR" not in segment, "Alt-O showed an older shell result"
                     spills = [path for path in work.glob("ion-*") if path.is_file() and path.read_bytes() == b"PRIVATE_OUTPUT\n\xff"]
                     assert len(spills) == 1, spills
                     assert spills[0].stat().st_mode & 0o777 == 0o600
@@ -286,7 +287,7 @@ for mode in ("inline", "fullscreen"):
                     os.write(master, b"s")
                     step = "save_output"
                 if step == "save_output" and b"Output saved to ion-output-" in segment:
-                    os.write(master, b"\x0f")
+                    os.write(master, b"\x1bo")
                     step = 6
                 if step == 6 and b"Details closed" in segment:
                     os.write(master, b"/export session.txt\r")

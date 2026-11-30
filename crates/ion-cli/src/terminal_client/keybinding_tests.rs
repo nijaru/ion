@@ -557,6 +557,7 @@ async fn custom_file_confirmation_is_a_visible_atomic_edit_not_follow_up_or_subm
         keys: KeyBindings::parse(
             br#"{
             "tui.input.tab":"ctrl+t",
+            "app.thinking.toggle":[],
             "tui.input.submit":"ctrl+s",
             "tui.select.confirm":"alt+enter",
             "tui.select.cancel":"alt+x"

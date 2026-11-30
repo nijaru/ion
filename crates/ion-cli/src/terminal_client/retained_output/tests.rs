@@ -133,7 +133,7 @@ async fn capture_inspector_pages_selects_exports_and_returns_to_exact_draft() {
     ui.editor.draft = "  unsent 🦀\n  draft  ".into();
     ui.editor.cursor = 2;
     let action = ui.key(
-        KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('o'), Modifiers::ALT),
         None,
         None,
     );

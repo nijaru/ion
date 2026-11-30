@@ -53,7 +53,9 @@ actions! {
     Attachments, "app.attachments.manage", COMPOSER, ["alt+i"], "Inspect or remove a draft attachment";
     Copy, "app.message.copy", COMPOSER | DETAILS, ["ctrl+x"], "Copy answer or selected tool evidence";
     Transcript, "app.transcript.open", COMPOSER | HISTORY, ["alt+t"], "Open or close the read-only transcript";
-    InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY, ["ctrl+o"], "Inspect the latest tool or shell output, inspect the current transcript page, or close inspection";
+    ExpandTools, "app.tools.expand", COMPOSER, ["ctrl+o"], "Toggle tool output expansion in chat";
+    ToggleThinking, "app.thinking.toggle", COMPOSER, ["ctrl+t"], "Show or hide thinking in chat";
+    InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY, ["alt+o"], "Inspect the latest tool or shell output, inspect the current transcript page, or close inspection";
     FollowUp, "app.message.followUp", COMPOSER, ["alt+enter"], "Queue a follow-up while busy; submit normally when idle";
     Dequeue, "app.message.dequeue", COMPOSER, ["alt+up"], "Withdraw queued steering and follow-ups; cycle returned drafts";
     Scope, "tui.select.toggleScope", PICKER, ["tab"], "Toggle model shortlist/all routes or launch Session folder scope";
@@ -117,6 +119,8 @@ impl KeyAction {
                 | Self::External
                 | Self::Transcript
                 | Self::Attachments
+                | Self::ExpandTools
+                | Self::ToggleThinking
                 | Self::InspectOutput
                 | Self::SaveOutput
                 | Self::BrowseOutput
@@ -355,7 +359,7 @@ mod tests {
             assert_eq!(defaults.action(DETAILS, key), Some(action));
             assert_eq!(defaults.action(GLOBAL ^ DETAILS, key), None);
         }
-        for key in ["up", "right", "ctrl+x", "s", "o", "enter", "ctrl+o", "["] {
+        for key in ["up", "right", "ctrl+x", "s", "o", "enter", "alt+o", "["] {
             let config = format!(r#"{{"app.details.nextHunk":"{key}"}}"#);
             let error = KeyBindings::parse(config.as_bytes()).unwrap_err();
             assert!(error.to_string().contains("conflicting keybindings"));

@@ -149,14 +149,6 @@ impl Frontend {
             || (String::new(), 0),
             |picker| (picker.query.clone(), picker.selected),
         );
-        let next_output = match self.output_detail {
-            OutputDetail::Compact => OutputDetail::Expanded,
-            OutputDetail::Expanded => OutputDetail::Compact,
-        };
-        let next_thinking = match self.thinking_visibility {
-            ThinkingVisibility::Visible => ThinkingVisibility::Hidden,
-            ThinkingVisibility::Hidden => ThinkingVisibility::Visible,
-        };
         let next_completion = match completion {
             ion_core::CompletionDelivery::Inbox => ion_core::CompletionDelivery::Continue,
             ion_core::CompletionDelivery::Continue => ion_core::CompletionDelivery::Wake,
@@ -170,12 +162,12 @@ impl Frontend {
                 PickerItem {
                     label: format!("Tool output: {}", self.output_detail.label()),
                     detail: Some("Set how much tool output appears in chat".into()),
-                    value: PickerValue::Setting(Setting::Output(next_output)),
+                    value: PickerValue::Setting(self.next_tool_output()),
                 },
                 PickerItem {
                     label: format!("Thinking: {}", self.thinking_visibility.label()),
                     detail: Some("Presentation only, independent of generation effort. Recorded source remains available.".into()),
-                    value: PickerValue::Setting(Setting::Thinking(next_thinking)),
+                    value: PickerValue::Setting(self.next_thinking()),
                 },
                 PickerItem {
                     label: format!("Managed-work completion: {completion}"),
@@ -196,18 +188,44 @@ impl Frontend {
         self.view.follow_end();
     }
 
+    fn next_tool_output(&self) -> Setting {
+        Setting::Output(match self.output_detail {
+            OutputDetail::Compact => OutputDetail::Expanded,
+            OutputDetail::Expanded => OutputDetail::Compact,
+        })
+    }
+
+    fn next_thinking(&self) -> Setting {
+        Setting::Thinking(match self.thinking_visibility {
+            ThinkingVisibility::Visible => ThinkingVisibility::Hidden,
+            ThinkingVisibility::Hidden => ThinkingVisibility::Visible,
+        })
+    }
+
+    pub(super) fn toggle_tool_output(&mut self) {
+        self.apply_setting(self.next_tool_output());
+    }
+
+    pub(super) fn toggle_thinking(&mut self) {
+        self.apply_setting(self.next_thinking());
+    }
+
     pub(super) fn apply_setting(&mut self, setting: Setting) {
+        let shared_inline = self.mode == super::TuiMode::Inline && !self.dedicated_pane;
         match setting {
             Setting::Output(value) => {
                 self.output_detail = value;
                 self.status = format!("Tool output: {}", value.label());
+                if shared_inline {
+                    self.status.push_str(" · native history unchanged");
+                }
             }
             Setting::Thinking(value) => {
                 self.thinking_visibility = value;
-                self.status = format!(
-                    "Thinking: {} · presentation only; native history unchanged",
-                    value.label()
-                );
+                self.status = format!("Thinking: {} · presentation only", value.label());
+                if shared_inline {
+                    self.status.push_str("; native history unchanged");
+                }
             }
         }
     }

@@ -289,7 +289,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         wait_transcript("NARRATIVE_ONCE")
         tmux("resize-window", "-t", "ion", "-x", "68", "-y", "7")
         wait_transcript("NARRATIVE_ONCE", rows=7)
-        tmux("send-keys", "-t", "ion", "C-o")
+        tmux("send-keys", "-t", "ion", "M-o")
         while "Conversation ·" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
             assert time.monotonic() < history_deadline, f"transcript inspector did not open:\n{pane}"
             time.sleep(0.02)
@@ -307,12 +307,12 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         assert len(requests) == 2, "transcript submitted the draft"
         check_history()
 
-        tmux("send-keys", "-t", "ion", "C-o")
+        tmux("send-keys", "-t", "ion", "M-o")
         while True:
             pane = tmux("capture-pane", "-p", "-t", "ion")
             if "Tool 3: exec" in pane and "FIRST_HIDDEN" in pane:
                 break
-            assert time.monotonic() < deadline, f"Ctrl-O did not show recorded output:\n{pane}"
+            assert time.monotonic() < deadline, f"Alt-O did not show recorded output:\n{pane}"
             time.sleep(0.02)
         assert tmux("display-message", "-p", "-t", "ion", "#{alternate_on}").strip() == "1"
         tmux("send-keys", "-t", "ion", "End")
@@ -325,7 +325,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             assert time.monotonic() < deadline, f"Home did not return to the start of recorded output:\n{pane}"
             time.sleep(0.02)
         assert "Tool 3: exec" in pane, pane
-        tmux("send-keys", "-t", "ion", "C-o")
+        tmux("send-keys", "-t", "ion", "M-o")
         while True:
             pane = tmux("capture-pane", "-p", "-t", "ion")
             alternate = tmux("display-message", "-p", "-t", "ion", "#{alternate_on}").strip()
@@ -349,11 +349,11 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
                 assert time.monotonic() < deadline, f"command did not complete: {text}"
                 time.sleep(0.02)
 
-        # Fullscreen opens the same committed inspector rather than changing
-        # the transcript's disclosure setting. Return to the exact draft/caret.
+        # Alt-O opens the same committed inspector in fullscreen.
+        # Return to the exact draft/caret.
         command("/tui fullscreen", "Fullscreen TUI")
         tmux("send-keys", "-t", "ion", "-l", "OUTPUT_DRAFT")
-        tmux("send-keys", "-t", "ion", "Left", "C-o")
+        tmux("send-keys", "-t", "ion", "Left", "M-o")
         while True:
             pane = tmux("capture-pane", "-p", "-t", "ion")
             if "Tool 3: exec" in pane and "FIRST_HIDDEN" in pane:
@@ -461,27 +461,36 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         time.sleep(0.05)
         assert len(requests) == 2, "resize admitted unsent input"
 
+        def toggle(key, receipt):
+            tmux("send-keys", "-t", "ion", key)
+            while receipt not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
+                assert time.monotonic() < deadline, f"{key} did not toggle disclosure:\n{pane}"
+                time.sleep(0.02)
+
         assert "FIRST_HIDDEN" not in tmux("capture-pane", "-p", "-t", "ion", "-S", "-")
-        command("/settings expanded", "Tool output: expanded")
+        toggle("C-o", "Tool output: expanded")
+        assert not alternate_screen(), "Ctrl-O took the composer out of native chat"
         check_history()
         tmux("resize-window", "-t", "ion", "-x", "100", "-y", "60")
         command("/tui fullscreen", "FIRST_HIDDEN")
         assert tmux("capture-pane", "-p", "-t", "ion").count("COMMAND_OUTPUT_ONCE") == 1, "expanded source output lost or duplicated"
         assert '--- "data.txt"' in tmux("capture-pane", "-p", "-t", "ion"), "expanded diff header missing"
-        command("/settings thinking show", "Thinking: Shown")
+        toggle("C-t", "Thinking: Shown")
         view = tmux("capture-pane", "-p", "-t", "ion")
         assert "THINK_2" in view and "SAFE_SUMMARY_2" in view, "thinking visibility did not show recorded human blocks"
         assert "SIGNATURE_PRIVATE" not in view and "ENCRYPTED_PRIVATE" not in view, "opaque reasoning leaked"
-        command("/settings thinking hide", "Thinking: Hidden")
+        toggle("C-t", "Thinking: Hidden")
         assert "THINK_2" not in tmux("capture-pane", "-p", "-t", "ion"), "thinking did not hide"
-        command("/settings compact", "Tool output: compact")
-        time.sleep(0.1)
+        toggle("C-o", "Tool output: compact")
         assert "FIRST_HIDDEN" not in tmux("capture-pane", "-p", "-t", "ion"), "compact view exposed omitted output"
+        toggle("C-o", "Tool output: expanded")
+        assert "FIRST_HIDDEN" in tmux("capture-pane", "-p", "-t", "ion"), "Ctrl-O did not expand the settled transcript"
+        toggle("C-o", "Tool output: compact")
         command("/tui inline", "native terminal scrollback")
         check_history()
         assert "FIRST_HIDDEN" not in tmux("capture-pane", "-p", "-t", "ion", "-S", "-"), "settings republished old native output"
-        command("/settings expanded", "Tool output: expanded")
-        command("/settings thinking show", "Thinking: Shown")
+        toggle("C-o", "Tool output: expanded")
+        toggle("C-t", "Thinking: Shown")
         command("NEXT_INPUT: run a follow-up command", "FUTURE_DONE")
         wait_completed_turns(2)
         history = tmux("capture-pane", "-p", "-t", "ion", "-S", "-")
@@ -646,7 +655,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             wait_for(lambda pane: "Transcript" in pane and "PAGED_SHELL_009" in pane and "older history" not in pane)
             tmux("resize-window", "-t", target, "-x", "72", "-y", "20")
             wait_for(lambda pane: "Transcript" in pane and "PAGED_SHELL_009" in pane)
-            tmux("send-keys", "-t", target, "C-o")
+            tmux("send-keys", "-t", target, "M-o")
             wait_for(lambda pane: "Conversation ·" in pane and "PAGED_SHELL_00" in pane)
             tmux("resize-window", "-t", target, "-x", "72", "-y", "46")
             tmux("send-keys", "-t", target, "Right", "End")
@@ -667,7 +676,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             # cannot pass on tmux's cropped copy of the old viewport.
             tmux("resize-window", "-t", target, "-x", "40", "-y", "2")
             wait_for(lambda pane: "Transcript" in pane and "/export" in pane and "exceeds the page limit" not in pane)
-            tmux("send-keys", "-t", target, "C-o")
+            tmux("send-keys", "-t", target, "M-o")
             wait_for(lambda pane: "Conversation ·" in pane)
             tmux("resize-window", "-t", target, "-x", "100", "-y", "22")
             wait_for(lambda pane: "Conversation ·" in pane and "PAGED_SHELL_057" in pane and "PAGED_SHELL_056" not in pane)

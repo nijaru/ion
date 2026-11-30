@@ -1684,7 +1684,8 @@ fn operation_status_keeps_controls_and_stop_intent_visible() {
 }
 
 #[test]
-fn output_inspection_shortcut_has_the_same_intent_in_every_terminal_mode() {
+fn disclosure_and_inspection_keys_keep_their_intent_in_every_terminal_mode() {
+    use crate::{tool_output::OutputDetail, transcript_render::ThinkingVisibility};
     for (mode, dedicated_pane) in [
         (TuiMode::Inline, false),
         (TuiMode::Inline, true),
@@ -1702,7 +1703,16 @@ fn output_inspection_shortcut_has_the_same_intent_in_every_terminal_mode() {
             ..Frontend::default()
         };
         ui.view.scroll(-1);
-        let inspect = KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL);
+        for ch in ['o', 't'] {
+            let key = KeyEvent::new(KeyCode::Char(ch), Modifiers::CONTROL);
+            assert!(matches!(ui.key(key, None, None), Action::None));
+            let mut repeat = key;
+            repeat.repeat = true;
+            assert!(matches!(ui.key(repeat, None, None), Action::None));
+        }
+        assert_eq!(ui.output_detail, OutputDetail::Expanded);
+        assert_eq!(ui.thinking_visibility, ThinkingVisibility::Visible);
+        let inspect = KeyEvent::new(KeyCode::Char('o'), Modifiers::ALT);
         assert!(matches!(ui.key(inspect, None, None), Action::InspectOutput));
         assert!(ui.view.is_reading());
         assert_eq!(ui.input_target(), interaction::InputTarget::Composer);
@@ -1721,7 +1731,8 @@ fn output_inspection_shortcut_has_the_same_intent_in_every_terminal_mode() {
         assert_eq!(ui.editor.cursor, 7);
         assert_eq!(ui.mode, mode);
         assert!(ui.view.is_reading());
-        assert_eq!(ui.output_detail, crate::tool_output::OutputDetail::Compact);
+        assert_eq!(ui.output_detail, OutputDetail::Expanded);
+        assert_eq!(ui.thinking_visibility, ThinkingVisibility::Visible);
         assert_eq!(ui.editor.draft, "draft X🦀\nnext");
         assert_eq!(ui.editor.cursor, 7);
         assert!(
