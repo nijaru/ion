@@ -2,12 +2,13 @@
 #[cfg(test)]
 use crate::generation::generate_with_retry;
 use ion_ai::{
-    Content, Message, ModelRef, ModelService, ProviderError, Reasoning, ResponseTermination, Role,
+    Content, Message, ModelRef, ModelService, ProviderError, ProviderErrorKind, Reasoning,
+    ResponseTermination, Role,
 };
 #[cfg(test)]
 use ion_ai::{
     GenerationControls, IncompleteReason, ModelExecution, ModelRequest, ModelResponse, ModelRoute,
-    ModelRouteReason, ProviderErrorKind, ToolChoice,
+    ModelRouteReason, ToolChoice,
 };
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -265,6 +266,50 @@ impl Agent {
         self.validate_reasoning(session.reasoning()?)?;
         session.record_selection(&guard, self.model.clone(), None)?;
         Ok(())
+    }
+
+    /// Apply an explicit model switch, reporting any adjusted generation effort.
+    /// Startup overrides and passive reopen do not adjust saved preferences.
+    pub fn switch_model(&self, session: &Session) -> Result<Option<Reasoning>, AgentError> {
+        let guard = session.operations.try_lock().map_err(SessionError::from)?;
+        let current = session.reasoning()?;
+        let effective = self.reasoning_for_model_switch(current)?;
+        let adjusted = (current != effective).then_some(effective);
+        session.record_selection(&guard, self.model.clone(), adjusted)?;
+        Ok(adjusted)
+    }
+
+    fn reasoning_for_model_switch(&self, current: Reasoning) -> Result<Reasoning, AgentError> {
+        let levels = &Reasoning::NAMED_LEVELS;
+        let unsupported = match self.validate_reasoning(current) {
+            Ok(()) => return Ok(current),
+            Err(AgentError::Provider(error)) if error.kind == ProviderErrorKind::Unsupported => {
+                error
+            }
+            Err(error) => return Err(error),
+        };
+        // Pi prefers the next higher available named level, then the next lower.
+        // A numeric budget has no position on this scale. ProviderDefault is an
+        // omitted control, not an effort level or a promise to disable thinking.
+        let (lower, higher) = levels
+            .iter()
+            .position(|level| *level == current)
+            .map_or((&[][..], &[][..]), |index| {
+                (&levels[..index], &levels[index + 1..])
+            });
+        for candidate in
+            higher.iter().chain(lower.iter().rev()).copied().chain(
+                (current != Reasoning::ProviderDefault).then_some(Reasoning::ProviderDefault),
+            )
+        {
+            match self.validate_reasoning(candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(AgentError::Provider(error))
+                    if error.kind == ProviderErrorKind::Unsupported => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(unsupported.into())
     }
 
     pub fn tool_catalog(&self) -> crate::tool_set::ToolCatalog {

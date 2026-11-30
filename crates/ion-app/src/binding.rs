@@ -152,12 +152,20 @@ pub struct BindingOperationId(pub uuid::Uuid);
 #[derive(Debug, Clone, Serialize)]
 pub enum BindingResult {
     ResourcesReloaded,
-    ModelSelected,
+    ModelSelected {
+        adjusted_reasoning: Option<Reasoning>,
+    },
     ReasoningSelected,
-    SessionNamed { name: Option<String> },
+    SessionNamed {
+        name: Option<String>,
+    },
     SessionCreated,
-    SessionCloned { session_id: String },
-    SessionForked { session_id: String },
+    SessionCloned {
+        session_id: String,
+    },
+    SessionForked {
+        session_id: String,
+    },
     ContextNavigated(ContextPosition),
     SessionSwitched,
 }
@@ -534,11 +542,11 @@ impl BindingSource {
         runtime.agent.preflight_access(&stop).await?;
         Preparation::start_blocking(stop.child_token(), move |stop| {
             check_stop(&stop)?;
-            // Agent rechecks idle, validates saved reasoning and commits under Core's gate.
-            runtime.agent.select_model(&session)?;
+            // Core rechecks idle and commits the model and effective effort together.
+            let adjusted_reasoning = runtime.agent.switch_model(&session)?;
             Ok(BindingDelta {
                 prepared: PreparedChange::Runtime(runtime, commands),
-                result: BindingResult::ModelSelected,
+                result: BindingResult::ModelSelected { adjusted_reasoning },
             })
         })
         .join()

@@ -593,12 +593,19 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
             with sqlite3.connect(path) as connection:
                 return json.loads(connection.execute("SELECT header FROM session WHERE id=1").fetchone()[0])["id"]
         database = next(path for path in (work / "ion").rglob("*.sqlite") if logical_id(path) == session)
+        # Adding a route normally changes the global default. Restore it before
+        # other tests create Sessions; the active route is unchanged throughout.
+        subprocess.run([binary, "use", "rpc-plain", "plain", "--endpoint", endpoint,
+                        "--wire", "llama-cpp-no-thinking"], env=env, check=True, capture_output=True)
+        subprocess.run([binary, "use", "rpc-smoke", "rpc-model"], env=env, check=True, capture_output=True)
         with sqlite3.connect(database) as connection:
-            connection.execute("CREATE TRIGGER refuse_model BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'injected model publication failure'); END")
+            connection.execute("CREATE TRIGGER refuse_model BEFORE INSERT ON entries "
+                               "WHEN json_extract(CAST(NEW.body AS TEXT), '$.kind') = 'reasoning_selected' "
+                               "BEGIN SELECT RAISE(ABORT, 'injected effort publication failure'); END")
         try:
-            send(child, {"id": "model-write-failed", "type": "set_model", "provider": "rpc-smoke", "model": "rpc-model"})
+            send(child, {"id": "model-write-failed", "type": "set_model", "provider": "rpc-plain", "model": "plain"})
             refused = read_response(child)
-            assert not refused["success"], refused
+            assert not refused["success"] and "injected effort publication failure" in refused["error"], refused
             send(child, {"id": "model-after-write-fault", "type": "get_state"})
             retained = read_response(child)["data"]
             assert retained["model"]["provider"] == "rpc-alt" and retained["reasoning"] == "high", retained
@@ -619,6 +626,14 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         assert clone_view["data"]["cwd"] == source_before_clone["cwd"], clone_view
         assert clone_view["data"]["last_model"]["provider"] == "rpc-alt", clone_view
         assert clone_view["data"]["reasoning"] == "High", clone_view
+        before_switch = len(requests)
+        send(child, {"id": "model-adjusted", "type": "set_model", "provider": "rpc-plain", "model": "plain"})
+        adjusted = read_response(child)
+        assert adjusted["success"] and adjusted["data"] == {
+            "model": {"provider": "rpc-plain", "model": "plain"}, "adjusted_reasoning": "off",
+        }, adjusted
+        send(child, {"id": "adjusted-state", "type": "get_state"})
+        assert read_response(child)["data"]["reasoning"] == "off" and len(requests) == before_switch
         send(child, {"id": "clone-source", "type": "switch_session", "session": session})
         source_again = read_response(child)
         assert source_again["success"] and source_again["data"]["session"] == session, source_again

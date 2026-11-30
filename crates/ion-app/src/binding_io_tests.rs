@@ -407,7 +407,9 @@ async fn abandoned_selection_wait_adopts_native_commit_even_after_shutdown() {
     assert!(finished.stop_requested);
     assert!(matches!(
         finished.result.unwrap(),
-        BindingResult::ModelSelected
+        BindingResult::ModelSelected {
+            adjusted_reasoning: None
+        }
     ));
     assert!(control.take_binding_result().is_none());
 }

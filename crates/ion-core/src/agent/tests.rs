@@ -3701,10 +3701,15 @@ impl ModelService for ReasoningScripts {
         controls: &GenerationControls,
     ) -> Result<(), ProviderError> {
         controls.validate()?;
-        if controls.reasoning == Reasoning::Medium && controls.tool_choice == ToolChoice::None {
+        if matches!(
+            controls.reasoning,
+            Reasoning::XHigh | Reasoning::Max | Reasoning::BudgetTokens(_)
+        ) || (controls.reasoning == Reasoning::Medium
+            && controls.tool_choice == ToolChoice::None)
+        {
             return Err(ProviderError {
                 kind: ProviderErrorKind::Unsupported,
-                message: "fixture summary cannot use medium effort".into(),
+                message: "fixture cannot use this effort for this request".into(),
                 retry_after_ms: None,
             });
         }
@@ -3716,6 +3721,33 @@ impl ModelService for ReasoningScripts {
     ) -> BoxFuture<'a, Result<ion_ai::ModelStream, ProviderError>> {
         self.0.stream(request)
     }
+}
+
+#[test]
+fn explicit_model_switch_clamps_only_unsupported_efforts() {
+    let agent = Agent::new(
+        Arc::new(ReasoningScripts(Arc::new(ScriptedModelService::new([])))),
+        Arc::new(TestTools::new(".")),
+        model(),
+    );
+    for (requested, effective) in [
+        (Reasoning::High, Reasoning::High),
+        (Reasoning::Medium, Reasoning::High), // The summary must support it too.
+        (Reasoning::XHigh, Reasoning::High),
+        (Reasoning::BudgetTokens(512), Reasoning::ProviderDefault),
+    ] {
+        assert_eq!(
+            agent.reasoning_for_model_switch(requested).unwrap(),
+            effective
+        );
+    }
+    assert!(matches!(
+        agent.reasoning_for_model_switch(Reasoning::BudgetTokens(0)),
+        Err(AgentError::Provider(ProviderError {
+            kind: ProviderErrorKind::InvalidRequest,
+            ..
+        }))
+    ));
 }
 
 #[tokio::test]

@@ -18,15 +18,7 @@ pub(super) enum Setting {
 
 fn reasoning_levels(agent: &ion_core::Agent) -> Result<Vec<Reasoning>> {
     let mut levels = Vec::new();
-    for reasoning in [
-        Reasoning::ProviderDefault,
-        Reasoning::Off,
-        Reasoning::Low,
-        Reasoning::Medium,
-        Reasoning::High,
-        Reasoning::XHigh,
-        Reasoning::Max,
-    ] {
+    for reasoning in std::iter::once(Reasoning::ProviderDefault).chain(Reasoning::NAMED_LEVELS) {
         match agent.validate_reasoning(reasoning) {
             Ok(()) => levels.push(reasoning),
             Err(AgentError::Provider(error)) if error.kind == ProviderErrorKind::Unsupported => {}

@@ -731,6 +731,62 @@ def exercise_plan_default_unavailable(work, base_env, endpoint):
     print("Plan default: refuse unattended fallback, cancel repair without writes, honor an explicit API override: OK", flush=True)
 
 
+def exercise_switch_effort(work, base_env, endpoint):
+    for mode in ("inline", "fullscreen"):
+        cwd = work / f"switch-effort-{mode}"
+        cwd.mkdir()
+        home = cwd / "ion"
+        env = dict(base_env, ION_HOME=str(home))
+
+        def run(*args, check=True):
+            return subprocess.run([binary, *map(str, args)], cwd=cwd, env=env,
+                                  capture_output=True, check=check, timeout=12)
+
+        run("use", "simple", "plain", "--endpoint", endpoint, "--wire", "llama-cpp-no-thinking")
+        run("use", "effort", "thinking", "--endpoint", endpoint, "--wire", "chat-completions")
+        before = len(requests)
+        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "--reasoning", "high", "chat"])
+        try:
+            painted = lambda: painted_text(terminal.lifecycle_output)
+            terminal.wait_ready(lambda: "custom · effort/thinking · reasoning high" in painted())
+            database, = home.rglob("*.sqlite")
+            original = json.loads(run("--session", database, "inspect").stdout)
+            terminal.send(b"leftright\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x0c")
+            terminal.wait(lambda: "Choose model" in painted())
+            terminal.send("simple/plain")
+            terminal.wait(lambda: "1 match(es)" in painted() and "simple/plain" in painted())
+            terminal.send(b"\r")
+            terminal.wait_ready(lambda: ("custom · simple/plain · reasoning off" in painted()
+                                        and "Generation effort adjusted to off for this model" in terminal.text()
+                                        and "leftright" in painted()))
+            selected = json.loads(run("--session", database, "inspect").stdout)
+            assert selected["last_model"] == {"provider": "simple", "model": "plain"}, selected
+            assert selected["reasoning"] == "Off", selected
+            assert selected["entries"][:-2] == original["entries"], selected
+            assert [e["kind"] for e in selected["entries"][-2:]] == ["model_selected", "reasoning_selected"], selected
+            assert len(requests) == before, "switching models must not send the draft"
+            terminal.send("_KEPT_\r")
+            terminal.wait_ready(lambda: "DONE_left_KEPT_right" in terminal.text())
+            terminal.finish()
+        finally:
+            terminal.close()
+        assert len(requests) == before + 1 and user_text(requests[-1]) == "left_KEPT_right"
+        assert requests[-1]["model"] == "plain" and requests[-1]["chat_template_kwargs"] == {"enable_thinking": False}
+        settled = run("--session", database, "inspect").stdout
+        refused = run("--session", database, "--reasoning", "high", "run", "NO_ADMISSION", check=False)
+        assert refused.returncode == 1 and b"needs reasoning replay" in refused.stderr, refused
+        assert run("--session", database, "inspect").stdout == settled and len(requests) == before + 1
+        terminal = Terminal(cwd, env, mode, ["--session", database, "--tui-mode", mode, "chat"])
+        try:
+            terminal.wait_ready(lambda: "custom · simple/plain · reasoning off" in painted_text(terminal.lifecycle_output))
+            terminal.finish()
+        finally:
+            terminal.close()
+        assert run("--session", database, "inspect").stdout == settled and len(requests) == before + 1
+    requests.clear()
+    print("Explicit model switch: adjust unsupported effort before sending, retain draft/caret, reopen passively: OK", flush=True)
+
+
 def exercise_stale_reasoning(work, env, endpoint):
     cwd = work / "stale-reasoning"
     cwd.mkdir()
@@ -2004,8 +2060,8 @@ def exercise_configuration(work, base_env, endpoint):
                 terminal.send(b"\x1b[Z")  # Shift-Tab cycles the supported effort and wraps.
                 terminal.wait_ready(lambda: f"custom · smoke/smoke-model · reasoning {effort} · /help" in terminal.text())
             assert len(requests) == before, "reasoning cycling issued a provider request"
-            # The next ready route cannot carry the current reasoning policy.
-            # A failed preflight must not skip ahead or replace the old binding.
+            # Cycling to a ready route adjusts the unsupported effort without
+            # skipping that route or sending a prompt.
             models = home / "models.json"
             configured = models.read_bytes()
             changed = json.loads(configured)
@@ -2014,17 +2070,24 @@ def exercise_configuration(work, base_env, endpoint):
             try:
                 terminal.output.clear()
                 terminal.send("\x10")
-                terminal.wait(lambda: "llama.cpp thinking needs reasoning replay" in terminal.text())
-                assert len(requests) == before, "failed model cycling issued a provider request"
+                terminal.wait_ready(lambda: "Selected cycle-first/first-model" in terminal.text()
+                                    and "Generation effort adjusted to off" in terminal.text())
+                assert len(requests) == before, "model cycling issued a provider request"
                 terminal.output.clear()
-                terminal.send("PREFLIGHT_RETAINED\r")
+                terminal.send("CYCLE_ADJUSTED\r")
                 terminal.wait(lambda: len(requests) == before + 1)
-                assert user_text(requests[-1]) == "PREFLIGHT_RETAINED", requests[-1]
-                assert requests[-1]["model"] == "smoke-model" and requests[-1]["reasoning_effort"] == "high"
-                terminal.wait(lambda: b"state=done" in terminal.output)
+                request = requests[-1]
+                assert user_text(request) == "CYCLE_ADJUSTED" and request["model"] == "first-model", request
+                assert request["chat_template_kwargs"] == {"enable_thinking": False}, request
+                terminal.wait_ready(lambda: "DONE_CYCLE_ADJUSTED" in terminal.text())
                 before = len(requests)
             finally:
                 models.write_bytes(configured)
+            terminal.output.clear()
+            terminal.send(b"\x1b[112;6u")
+            terminal.wait_ready(lambda: "Selected smoke/smoke-model" in terminal.text())
+            terminal.send("/reasoning high\r")
+            terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning high · /help" in terminal.text())
             # Saved ordered preferences change the rotation, not the active
             # binding, reasoning, default or unsent editor. Missing-key and bad
             # scopes must never broaden back to all locally ready routes.
@@ -2651,6 +2714,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_removed_model(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_reasoning(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_switch_effort(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_model_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_plan_default_unavailable(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

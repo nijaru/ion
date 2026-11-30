@@ -289,16 +289,13 @@ async fn replacement_restores_model_and_keeps_old_binding_on_preflight_failure()
     assert_eq!(binding.session().view().unwrap().entries, entries);
     let mut limited = route("limited");
     limited.wire = Some(Wire::LlamaCppNoThinking);
-    host.models().save_default(&limited).unwrap();
-    assert!(
-        binding
-            .select_model(ion_ai::ModelRef {
-                provider: "desktop".into(),
-                model: "limited".into()
-            })
-            .await
-            .is_err()
-    );
+    limited.api_key_env = Some("ION_TEST_ABSENT_SWITCH_ACCESS_KEY".into());
+    let limited = host.models().save_default(&limited).unwrap();
+    let error = binding.select_model(limited.identity()).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<ion_core::AgentError>(),
+        Some(ion_core::AgentError::Provider(error)) if error.kind == ion_ai::ProviderErrorKind::Authentication
+    ));
     assert_eq!(binding.agent().model().model, "one");
     assert_eq!(binding.session().view().unwrap().entries, entries);
     host.models().save_default(&route("two")).unwrap();

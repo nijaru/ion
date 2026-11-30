@@ -7,7 +7,7 @@ Both clients use the same coding application. Generation requires a configured m
 
 For CLI grammar, use `ion run --help` and `ion rpc --help`. The current RPC command dispatcher is in [`rpc.rs`](../crates/ion-cli/src/rpc.rs), with read-only access and binding changes in [`rpc/access.rs`](../crates/ion-cli/src/rpc/access.rs) and [`rpc/bindings.rs`](../crates/ion-cli/src/rpc/bindings.rs). These unreleased interfaces may change.
 
-Reopen an existing Session with `ion --session ID rpc` to read its saved history and model without contacting the provider. If the saved route is unavailable, `prompt` returns unaccepted input; it does not try another model. Use `list_models` and `set_model` to choose a configured route explicitly, then submit any returned input again yourself. Selecting another ChatGPT plan account in a new process still uses `--chatgpt PROFILE/MODEL`.
+Reopen an existing Session with `ion --session ID rpc` to read its saved history and model without contacting the provider. If the saved route is unavailable, `prompt` returns unaccepted input; it does not try another model. Use `list_models` and `set_model` to choose a configured route explicitly, then submit any returned input again yourself. A successful `set_model` reply includes `adjusted_reasoning` if Ion had to change the effort to suit the new route. Selecting another ChatGPT plan account in a new process still uses `--chatgpt PROFILE/MODEL`.
 
 ## RPC input and attachments
 

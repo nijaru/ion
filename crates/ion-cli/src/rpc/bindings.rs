@@ -127,7 +127,13 @@ impl Control {
         );
         let result = finished.result.map(|result| match result {
             BindingResult::ResourcesReloaded => json!({"skills":self.host.resources().skills().count(),"prompts":self.host.resources().templates().count()}),
-            BindingResult::ModelSelected => json!({"model":self.host.agent().model()}),
+            BindingResult::ModelSelected { adjusted_reasoning } => {
+                let mut data = json!({"model":self.host.agent().model()});
+                if let Some(reasoning) = adjusted_reasoning {
+                    data["adjusted_reasoning"] = json!(reasoning.to_string());
+                }
+                data
+            }
             BindingResult::ReasoningSelected => reply.data.expect("reasoning reply captured its literal effort"),
             BindingResult::SessionNamed { name } => json!({"name":name}),
             BindingResult::ContextNavigated(position) => json!({"position":position,"files_unchanged":true}),

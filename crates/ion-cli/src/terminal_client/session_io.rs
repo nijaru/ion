@@ -520,7 +520,12 @@ pub(super) fn binding_finished(
             }
             ui.status = match result {
                 BindingResult::ResourcesReloaded => String::new(),
-                BindingResult::ModelSelected => {
+                BindingResult::ModelSelected { adjusted_reasoning } => {
+                    if let Some(reasoning) = adjusted_reasoning {
+                        ui.note(format!(
+                            "Generation effort adjusted to {reasoning} for this model"
+                        ));
+                    }
                     let model = control.agent().model();
                     if let Some(store) = default_store {
                         let identity = model.clone();

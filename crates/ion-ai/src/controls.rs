@@ -90,6 +90,16 @@ pub enum Reasoning {
 }
 
 impl Reasoning {
+    /// Named levels in ascending order, excluding provider default and numeric budgets.
+    pub const NAMED_LEVELS: [Self; 6] = [
+        Self::Off,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+
     pub fn validate(self) -> Result<(), ProviderError> {
         if self == Self::BudgetTokens(0) {
             return Err(invalid("a reasoning token budget must be positive"));
