@@ -86,6 +86,8 @@ Use `/compact [instructions]` in chat or `ion --continue compact 'summary focus'
 
 Automatic compaction for extra output room is best-effort: a provider failure or unusable summary produces a warning and leaves context intact, so a request that still fits can continue with a smaller output budget. Manual compaction and compaction required to fit a request remain strict. Cancellation and storage/accounting failures still stop work.
 
+If the provider rejects the compacted request as too long before producing output, Ion can make one further recovery pass. It summarizes more settled history without folding the latest active tool call and results. If there is no earlier cut to make, or the provider still rejects the request, the Turn fails without rerunning tools.
+
 ## Retained evidence and captures
 
 Original result envelopes and retained captures remain in the Session's SQLite database after compaction. Native command overflow/raw bytes, omitted web snapshots (converted text, not raw HTML), and retained MCP responses/resources use typed artifact receipts. Capture completeness is separate from command or server success. Partial, unfinished and unclaimed captures are retained conservatively, not automatically deleted or replayed.

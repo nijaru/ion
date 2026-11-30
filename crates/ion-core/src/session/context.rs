@@ -1,7 +1,7 @@
 //! Model context uses the resident, committed message projection, not raw audits.
 use super::{
-    CompactionPlan, CompactionPlanning, Session, SessionError, journal::WorkingJournal,
-    summary_message,
+    CompactionPlan, CompactionPlanning, CompactionRetention, Session, SessionError,
+    journal::WorkingJournal, summary_message,
 };
 use crate::prompt_size::MessageBytes;
 use ion_ai::{Content, Message, ModelRef, Role};
@@ -170,7 +170,7 @@ impl Session {
     pub(crate) fn compaction_plan(
         &self,
         instructions: Option<&str>,
-        keep_bytes: usize,
+        retention: CompactionRetention,
         max_summary_bytes: usize,
         summary_images: bool,
         max_through_entry: u64,
@@ -191,17 +191,109 @@ impl Session {
             .messages
             .partition_point(|record| record.entry <= previous);
         let projected = &store.working.messages[first..];
-        let summary_bytes = store
-            .working
-            .state
-            .compaction
-            .as_ref()
-            .map(|(through, summary)| {
-                crate::json_size::encoded_len(&summary_message(*through, summary))
+        let before_active_batch = projected
+            .iter()
+            .rev()
+            .find(|record| record.message.role == Role::Assistant)
+            .filter(|record| {
+                store
+                    .working
+                    .state
+                    .active_inputs
+                    .first()
+                    .is_some_and(|&input| record.entry > input)
+                    && record
+                        .message
+                        .content
+                        .iter()
+                        .any(|part| matches!(part, Content::ToolCall(_)))
             })
-            .transpose()?
-            .map_or(0, |bytes| bytes + 1);
-        let suffix_budget = keep_bytes.saturating_sub(summary_bytes);
+            .map(|call| {
+                store
+                    .working
+                    .settled
+                    .range((previous + 1)..call.entry)
+                    .next_back()
+                    .copied()
+            });
+        let suffix_target = match retention {
+            CompactionRetention::LatestActiveBatch => match before_active_batch {
+                // There is no new cut before the latest active tool batch.
+                Some(None) => return Ok(CompactionPlanning::NothingToCompact),
+                Some(Some(cut)) => cut,
+                None => latest,
+            },
+            CompactionRetention::RecentBytes(keep_bytes) => {
+                let summary_bytes = store
+                    .working
+                    .state
+                    .compaction
+                    .as_ref()
+                    .map(|(through, summary)| {
+                        crate::json_size::encoded_len(&summary_message(*through, summary))
+                    })
+                    .transpose()?
+                    .map_or(0, |bytes| bytes + 1);
+                let suffix_budget = keep_bytes.saturating_sub(summary_bytes);
+                let mut suffix_bytes = 2usize;
+                for record in inputs_at(&store.working, &store.working.state.active_inputs) {
+                    suffix_bytes = suffix_bytes
+                        .saturating_add(record.size(false)?.neutral)
+                        .saturating_add(1);
+                }
+                let mut through = None;
+                let mut suffix = projected.iter().rev().peekable();
+                for &boundary in store.working.settled.range((previous + 1)..).rev() {
+                    while let Some(record) = suffix.next_if(|record| record.entry > boundary) {
+                        if store
+                            .working
+                            .state
+                            .active_inputs
+                            .binary_search(&record.entry)
+                            .is_ok()
+                        {
+                            continue;
+                        }
+                        suffix_bytes = suffix_bytes
+                            .saturating_add(record.size(false)?.neutral)
+                            .saturating_add(1);
+                    }
+                    if suffix_bytes <= suffix_budget {
+                        through = Some(boundary);
+                    }
+                }
+                let through = through.unwrap_or(latest);
+                // Prefer retaining the latest active call and results when
+                // earlier history can be compacted instead.
+                match before_active_batch.flatten() {
+                    Some(cut) if keep_bytes > 0 => through.min(cut),
+                    _ => through,
+                }
+            }
+        };
+        let first_removable = match retention {
+            CompactionRetention::RecentBytes(_) => 0,
+            CompactionRetention::LatestActiveBatch => {
+                // A settled coordinate (for example TurnEnded) can advance
+                // without removing a message. The retry needs an actual cut
+                // in model context, not another summary of the same prefix.
+                let Some(record) = projected
+                    .iter()
+                    .take_while(|record| record.entry <= suffix_target)
+                    .find(|record| {
+                        store
+                            .working
+                            .state
+                            .active_inputs
+                            .binary_search(&record.entry)
+                            .is_err()
+                    })
+                else {
+                    return Ok(CompactionPlanning::NothingToCompact);
+                };
+                record.entry
+            }
+        };
         let mut prefix_bytes = crate::summary::framing_bytes(instructions)?;
         if let Some((through, summary)) = &store.working.state.compaction {
             prefix_bytes = prefix_bytes.saturating_add(crate::summary::content_bytes(
@@ -218,7 +310,7 @@ impl Session {
         let mut prefix_fits = Vec::new();
         let mut prefix = projected.iter().peekable();
         for &boundary in boundaries {
-            if boundary > max_through_entry || prefix_bytes > max_summary_bytes {
+            if boundary > max_through_entry.min(suffix_target) || prefix_bytes > max_summary_bytes {
                 break;
             }
             while let Some(record) = prefix.next_if(|record| record.entry <= boundary) {
@@ -235,77 +327,13 @@ impl Session {
             if prefix_bytes > max_summary_bytes {
                 break;
             }
-            prefix_fits.push(boundary);
+            if boundary >= first_removable {
+                prefix_fits.push(boundary);
+            }
         }
-        let Some(&prefix_fit) = prefix_fits.last() else {
+        let Some(&through_entry) = prefix_fits.last() else {
             return Ok(CompactionPlanning::CannotFitBounds);
         };
-        // The suffix target still uses all settled cuts, not just bounded ones:
-        // choosing a smaller prefix must retain the original chunking policy.
-        let mut suffix_bytes = 2usize;
-        for record in inputs_at(&store.working, &store.working.state.active_inputs) {
-            suffix_bytes = suffix_bytes
-                .saturating_add(record.size(false)?.neutral)
-                .saturating_add(1);
-        }
-        let mut through = None;
-        let mut suffix = projected.iter().rev().peekable();
-        for &boundary in store.working.settled.range((previous + 1)..).rev() {
-            while let Some(record) = suffix.next_if(|record| record.entry > boundary) {
-                if store
-                    .working
-                    .state
-                    .active_inputs
-                    .binary_search(&record.entry)
-                    .is_ok()
-                {
-                    continue;
-                }
-                suffix_bytes = suffix_bytes
-                    .saturating_add(record.size(false)?.neutral)
-                    .saturating_add(1);
-            }
-            if suffix_bytes <= suffix_budget {
-                through = Some(boundary);
-            }
-        }
-        let through = through.unwrap_or(latest);
-        // New input does not consume the active assistant's call/result batch.
-        // Keep it even when only an empty recent suffix would fit, but never
-        // pin an ended Turn's batch merely because the next Turn has started.
-        let through = if keep_bytes > 0 && store.working.state.active.is_some() {
-            projected
-                .iter()
-                .rev()
-                .find(|record| record.message.role == Role::Assistant)
-                .filter(|record| {
-                    store
-                        .working
-                        .state
-                        .active_inputs
-                        .first()
-                        .is_some_and(|&input| record.entry > input)
-                        && record
-                            .message
-                            .content
-                            .iter()
-                            .any(|part| matches!(part, Content::ToolCall(_)))
-                })
-                .and_then(|call| {
-                    store
-                        .working
-                        .settled
-                        .range((previous + 1)..call.entry)
-                        .next_back()
-                        .copied()
-                })
-                .filter(|&cut| through > cut)
-                .unwrap_or(through)
-        } else {
-            through
-        };
-        let suffix_target = through;
-        let through_entry = suffix_target.min(prefix_fit);
         let smaller_count = prefix_fits.partition_point(|&cut| cut < through_entry);
         let smaller_through_entry = smaller_count
             .checked_sub(1)

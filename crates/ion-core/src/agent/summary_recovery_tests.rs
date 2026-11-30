@@ -167,7 +167,7 @@ async fn optional_compaction_continues_after_a_partial_cut_if_output_room_is_sti
 }
 
 #[tokio::test]
-async fn provider_overflow_finishes_partial_cuts_before_the_only_retry() {
+async fn provider_overflow_finishes_partial_cuts_before_each_retry() {
     for max_answer_messages in [9, 0] {
         let (root, session) = history();
         let before = session.view().unwrap().entries;
@@ -204,17 +204,21 @@ async fn provider_overflow_finishes_partial_cuts_before_the_only_retry() {
                 > 1
         );
         let requests = service.requests.lock().unwrap();
-        let [first, summaries @ .., last] = requests.as_slice() else {
-            panic!("expected two answer requests with summaries in between");
-        };
-        assert_ne!(first.route.reason, ModelRouteReason::Auxiliary);
-        assert_ne!(last.route.reason, ModelRouteReason::Auxiliary);
-        assert!(!summaries.is_empty());
-        assert!(
-            summaries
-                .iter()
-                .all(|request| request.route.reason == ModelRouteReason::Auxiliary)
-        );
+        let answers: Vec<_> = requests
+            .iter()
+            .enumerate()
+            .filter_map(|(index, request)| {
+                (request.route.reason != ModelRouteReason::Auxiliary).then_some(index)
+            })
+            .collect();
+        assert_eq!(answers.len(), if max_answer_messages == 0 { 3 } else { 2 });
+        assert_eq!(answers.first(), Some(&0));
+        assert_eq!(answers.last(), Some(&(requests.len() - 1)));
+        for pair in answers.windows(2) {
+            let [start, end] = [pair[0], pair[1]];
+            assert!(end > start + 1, "every retry needs a summary pass");
+            assert!(requests[end].messages.len() < requests[start].messages.len());
+        }
         if max_answer_messages == 0 {
             assert!(matches!(
                 result,
@@ -225,7 +229,7 @@ async fn provider_overflow_finishes_partial_cuts_before_the_only_retry() {
             ));
         } else {
             assert_eq!(result.unwrap(), "continued");
-            assert!(last.messages.len() <= max_answer_messages);
+            assert!(requests.last().unwrap().messages.len() <= max_answer_messages);
         }
     }
 }

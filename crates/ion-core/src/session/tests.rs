@@ -488,7 +488,13 @@ fn interrupted_shell_recovery_is_atomic_private_and_never_replayed() {
         assert_eq!(context.contains("external effect unknown"), !excluded);
         // Settled prefix cuts cannot bisect shell intent and outcome.
         let CompactionPlanning::Plan(plan) = session
-            .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+            .compaction_plan(
+                None,
+                CompactionRetention::RecentBytes(0),
+                usize::MAX,
+                true,
+                u64::MAX,
+            )
             .unwrap()
         else {
             panic!("expected a settled compaction plan");
@@ -1016,7 +1022,13 @@ fn user_shell_context_choice_survives_reopen_and_compaction() {
     assert!(!context.contains("external effect unknown"));
     assert!(!context.contains("private"));
     let CompactionPlanning::Plan(plan) = reopened
-        .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -1813,7 +1825,13 @@ fn compaction_preserves_active_inputs_without_changing_the_prefix_at_turn_end() 
         .record_assistant(next, checkpoint(), Usage::unknown(), true)
         .unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -1918,7 +1936,13 @@ fn historical_compaction_does_not_reconstruct_new_prefix_pins() {
     assert!(archive.contains(&readiness));
     let prefix = reopened.context_messages().unwrap();
     let CompactionPlanning::Plan(plan) = reopened
-        .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -1942,7 +1966,13 @@ fn compaction_changes_only_the_model_projection_and_survives_reopen() {
             Some("Keep \"雪\" and paths\\literal\nwithout guessing"),
         ] {
             let CompactionPlanning::Plan(plan) = session
-                .compaction_plan(instructions, 0, usize::MAX, true, u64::MAX)
+                .compaction_plan(
+                    instructions,
+                    CompactionRetention::RecentBytes(0),
+                    usize::MAX,
+                    true,
+                    u64::MAX,
+                )
                 .unwrap()
             else {
                 panic!("expected a settled compaction plan");
@@ -1950,7 +1980,13 @@ fn compaction_changes_only_the_model_projection_and_survives_reopen() {
             let input = crate::summary::input(instructions, plan.messages, true).unwrap();
             let bytes = serde_json::to_vec(&input.content).unwrap().len();
             let CompactionPlanning::Plan(bounded) = session
-                .compaction_plan(instructions, 0, bytes, true, u64::MAX)
+                .compaction_plan(
+                    instructions,
+                    CompactionRetention::RecentBytes(0),
+                    bytes,
+                    true,
+                    u64::MAX,
+                )
                 .unwrap()
             else {
                 panic!("expected the exact source bound to fit");
@@ -1959,7 +1995,13 @@ fn compaction_changes_only_the_model_projection_and_survives_reopen() {
             assert!(
                 matches!(
                     session
-                        .compaction_plan(instructions, 0, bytes - 1, true, u64::MAX)
+                        .compaction_plan(
+                            instructions,
+                            CompactionRetention::RecentBytes(0),
+                            bytes - 1,
+                            true,
+                            u64::MAX
+                        )
                         .unwrap(),
                     CompactionPlanning::CannotFitBounds
                 ),
@@ -1987,7 +2029,13 @@ fn compaction_changes_only_the_model_projection_and_survives_reopen() {
         )
         .unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -2877,7 +2925,9 @@ fn compaction_planning_distinguishes_history_from_bounds_and_preserves_suffix_ta
     let (root, path) = fixture();
     let session = Session::create(&path, Some(&root)).unwrap();
     assert!(matches!(
-        session.compaction_plan(None, 0, 0, false, 0).unwrap(),
+        session
+            .compaction_plan(None, CompactionRetention::RecentBytes(0), 0, false, 0)
+            .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
     let input = Message::user_input("task".into(), []);
@@ -2885,7 +2935,9 @@ fn compaction_planning_distinguishes_history_from_bounds_and_preserves_suffix_ta
         .begin_turn_message(input.clone(), test_execution().route.logical)
         .unwrap();
     assert!(matches!(
-        session.compaction_plan(None, 0, 0, false, 0).unwrap(),
+        session
+            .compaction_plan(None, CompactionRetention::RecentBytes(0), 0, false, 0)
+            .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
     let mut messages = vec![input];
@@ -2910,7 +2962,13 @@ fn compaction_planning_distinguishes_history_from_bounds_and_preserves_suffix_ta
         (third_bytes, cuts[2]),
     ] {
         let CompactionPlanning::Plan(plan) = session
-            .compaction_plan(None, 0, bytes, false, through)
+            .compaction_plan(
+                None,
+                CompactionRetention::RecentBytes(0),
+                bytes,
+                false,
+                through,
+            )
             .unwrap()
         else {
             panic!("expected the bounded prefix to fit");
@@ -2922,7 +2980,13 @@ fn compaction_planning_distinguishes_history_from_bounds_and_preserves_suffix_ta
         assert!(plan.retained_input_bytes > 0);
     }
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, usize::MAX, third_bytes, false, cuts[2])
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(usize::MAX),
+            third_bytes,
+            false,
+            cuts[2],
+        )
         .unwrap()
     else {
         panic!("expected a recent suffix to fit");
@@ -2940,13 +3004,25 @@ fn compaction_planning_distinguishes_history_from_bounds_and_preserves_suffix_ta
     ] {
         assert!(matches!(
             session
-                .compaction_plan(None, 0, bytes, false, through)
+                .compaction_plan(
+                    None,
+                    CompactionRetention::RecentBytes(0),
+                    bytes,
+                    false,
+                    through
+                )
                 .unwrap(),
             CompactionPlanning::CannotFitBounds
         ));
     }
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 0, first_bytes, false, cuts[0])
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            first_bytes,
+            false,
+            cuts[0],
+        )
         .unwrap()
     else {
         panic!("expected both inclusive bounds to fit exactly");
@@ -2963,13 +3039,17 @@ fn compaction_planning_distinguishes_history_from_bounds_and_preserves_suffix_ta
         )
         .unwrap();
     assert!(matches!(
-        session.compaction_plan(None, 0, 0, false, 0).unwrap(),
+        session
+            .compaction_plan(None, CompactionRetention::RecentBytes(0), 0, false, 0)
+            .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
     drop(session);
     let reopened = Session::open(&path).unwrap();
     assert!(matches!(
-        reopened.compaction_plan(None, 0, 0, false, 0).unwrap(),
+        reopened
+            .compaction_plan(None, CompactionRetention::RecentBytes(0), 0, false, 0)
+            .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
     drop(reopened);
@@ -3004,7 +3084,13 @@ fn compaction_suffix_budget_does_not_charge_opaque_replay() {
             .unwrap();
     }
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 1_000, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(1_000),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3079,7 +3165,13 @@ fn compaction_never_cuts_between_parallel_tool_results() {
         .unwrap();
     assert!(matches!(
         session
-            .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+            .compaction_plan(
+                None,
+                CompactionRetention::RecentBytes(0),
+                usize::MAX,
+                true,
+                u64::MAX
+            )
             .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
@@ -3097,7 +3189,13 @@ fn compaction_never_cuts_between_parallel_tool_results() {
         .unwrap();
     for keep_bytes in [0, 1000] {
         let CompactionPlanning::Plan(plan) = session
-            .compaction_plan(None, keep_bytes, usize::MAX, true, u64::MAX)
+            .compaction_plan(
+                None,
+                CompactionRetention::RecentBytes(keep_bytes),
+                usize::MAX,
+                true,
+                u64::MAX,
+            )
             .unwrap()
         else {
             panic!("expected a settled compaction plan");
@@ -3165,7 +3263,13 @@ fn idle_compaction_folds_settled_tool_batches_without_repeating_prefixes() {
         .end_turn(turn, TurnEndReason::Cancelled, &BTreeSet::new())
         .unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 1, usize::MAX, false, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(1),
+            usize::MAX,
+            false,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3175,7 +3279,13 @@ fn idle_compaction_folds_settled_tool_batches_without_repeating_prefixes() {
     next.begin_turn("new task".into(), test_execution().route.logical)
         .unwrap();
     let CompactionPlanning::Plan(next_plan) = next
-        .compaction_plan(None, 1, usize::MAX, false, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(1),
+            usize::MAX,
+            false,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3202,7 +3312,13 @@ fn idle_compaction_folds_settled_tool_batches_without_repeating_prefixes() {
         .unwrap();
     assert!(matches!(
         session
-            .compaction_plan(None, 1, usize::MAX, false, u64::MAX)
+            .compaction_plan(
+                None,
+                CompactionRetention::RecentBytes(1),
+                usize::MAX,
+                false,
+                u64::MAX
+            )
             .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
@@ -3213,7 +3329,13 @@ fn idle_compaction_folds_settled_tool_batches_without_repeating_prefixes() {
     assert_eq!(reopened.context_messages().unwrap(), context);
     assert!(matches!(
         reopened
-            .compaction_plan(None, 1, usize::MAX, false, u64::MAX)
+            .compaction_plan(
+                None,
+                CompactionRetention::RecentBytes(1),
+                usize::MAX,
+                false,
+                u64::MAX
+            )
             .unwrap(),
         CompactionPlanning::NothingToCompact
     ));
@@ -3275,7 +3397,13 @@ fn compaction_keeps_oversized_recent_tool_batch_when_older_cut_exists() {
         )
         .unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 1000, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(1000),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3287,7 +3415,13 @@ fn compaction_keeps_oversized_recent_tool_batch_when_older_cut_exists() {
         .record_steerings(current_turn, vec![steering.clone()])
         .unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 1000, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(1000),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3306,7 +3440,13 @@ fn compaction_keeps_oversized_recent_tool_batch_when_older_cut_exists() {
         .unwrap();
     let readiness = session.context_messages().unwrap().pop().unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 1000, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(1000),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3367,7 +3507,13 @@ fn completed_text_response_is_a_compaction_boundary_during_steering() {
         )
         .unwrap();
     let CompactionPlanning::Plan(plan) = session
-        .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");
@@ -3376,7 +3522,13 @@ fn completed_text_response_is_a_compaction_boundary_during_steering() {
     drop(session);
     let reopened = Session::open(&path).unwrap();
     let CompactionPlanning::Plan(plan) = reopened
-        .compaction_plan(None, 0, usize::MAX, true, u64::MAX)
+        .compaction_plan(
+            None,
+            CompactionRetention::RecentBytes(0),
+            usize::MAX,
+            true,
+            u64::MAX,
+        )
         .unwrap()
     else {
         panic!("expected a settled compaction plan");

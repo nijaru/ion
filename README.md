@@ -2,7 +2,7 @@
 
 Ion is an experimental Rust agent engine and coding application. One agent/Session engine serves headless CLI, terminal chat, stdio RPC and Rust hosts, including non-coding applications. The coding application provides filesystem, search, guarded editing, shell and web tools, with optional MCP and Code Mode. Conversations are saved in SQLite.
 
-**Status:** unreleased v0. Everyday coding reliability and native terminal usability are not yet qualified; the TUI is not a recommended daily driver. Ion targets Pi-like capabilities and interaction with compact fx-like terminal styling. Source defines implemented behavior, not planned features.
+**Status:** unreleased v0. Native chat on macOS has passed live edit, test, Stop, compaction, and resume workflows with a local Inkling 2 Mini Chat Completions endpoint. These checks used disposable workspaces; they do not qualify other providers or hosts. Ion follows Pi’s interactions where they fit, with compact terminal styling inspired by fx.
 
 ## Build or install
 
@@ -41,6 +41,16 @@ ion doctor
 `login` takes an API key at a masked terminal prompt. Skip it if the route already has credentials through its supported environment variable or needs no key. `auth` shows sources without displaying secrets; `doctor` checks configuration offline. These setup commands do not send model requests. For a custom compatible endpoint, see `ion use --help`; supply the endpoint and wire format for your actual service rather than a catalog route.
 
 For example, `ion use openai gpt-6.2-sol` selects the OpenAI Responses API with `OPENAI_API_KEY` or an API key saved with `ion login openai`. It does not use your ChatGPT plan.
+
+If you already serve Inkling 2 Mini with a local Chat Completions endpoint, register it without a login:
+
+```sh
+ion use local inkling-2-mini --wire chat-completions \
+  --endpoint http://127.0.0.1:8080/v1/chat/completions \
+  --context-window 16384 --max-output-tokens 2048
+```
+
+Use the model ID, URL, and token limits of your running server. `ion use` saves the route; it does not start the server.
 
 To use a ChatGPT plan, sign in through the system browser and select an account and model explicitly:
 
@@ -104,7 +114,7 @@ The smoke script exercises an offline built headless/reopen path. See `AGENTS.md
 
 ## Limitations
 
-Durable storage and conservative effect recovery are implemented, but fully automatic service restart/wake, arbitrary dynamic extensions, provider coverage, and model-backed daily-driver qualification are incomplete. [ACP interoperability](docs/embedding.md#host-and-protocol-boundaries) is planned, not implemented. Code Mode is optional; restart-safe guest reconstruction and full Pi Durable-level nested-call semantics are not yet established. Incompatible Session databases are rejected rather than migrated during unstable development. Rust APIs may change before release.
+Durable storage and conservative effect recovery are implemented, but fully automatic service restart/wake, arbitrary dynamic extensions, and broader provider coverage are incomplete. [ACP interoperability](docs/embedding.md#host-and-protocol-boundaries) is planned, not implemented. Code Mode is optional; restart-safe guest reconstruction and full Pi Durable-level nested-call semantics are not yet established. Incompatible Session databases are rejected rather than migrated during unstable development. Rust APIs may change before release.
 
 ## License
 

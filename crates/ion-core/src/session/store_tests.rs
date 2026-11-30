@@ -376,7 +376,13 @@ fn assert_fenced(session: &Arc<Session>, reference: &ArtifactRef) {
     assert_faulted(session.reasoning());
     assert_faulted(session.context_position());
     assert_faulted(session.recovery_state());
-    assert_faulted(session.compaction_plan(None, 0, 1024, false, u64::MAX));
+    assert_faulted(session.compaction_plan(
+        None,
+        CompactionRetention::RecentBytes(0),
+        1024,
+        false,
+        u64::MAX,
+    ));
     assert_faulted(session.request_basis(&model("before")));
     assert_faulted(session.read_artifact(reference, 0, 1));
     assert_faulted(session.set_name(Some("must not write")));

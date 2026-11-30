@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Agent, AgentError, AgentEvent, contained_observer, observation_result};
 use crate::{
     generation::{GeneratedResponse, OutputObservation, generate_with_retry},
-    session::{CompactionPlanning, Session},
+    session::{CompactionPlanning, CompactionRetention, Session},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,14 @@ impl Agent {
                 CompactionMode::FirstExplicitChunk
             };
             match self
-                .compact_inner(instructions, &io, &stop, keep_bytes, mode, observe)
+                .compact_inner(
+                    instructions,
+                    &io,
+                    &stop,
+                    CompactionRetention::RecentBytes(keep_bytes),
+                    mode,
+                    observe,
+                )
                 .await?
             {
                 Some(chunked) => {
@@ -101,7 +108,7 @@ impl Agent {
         instructions: Option<&str>,
         io: &crate::SessionIo,
         stop: &CancellationToken,
-        keep_bytes: usize,
+        retention: CompactionRetention,
         mode: CompactionMode,
         observe: &mut F,
     ) -> Result<Option<bool>, AgentError>
@@ -122,7 +129,7 @@ impl Agent {
                 .run_with(move |session| {
                     let plan = match session.compaction_plan(
                         focus.as_deref(),
-                        keep_bytes,
+                        retention,
                         limits.max_request_bytes,
                         limits.image_input,
                         max_through_entry,

@@ -4121,6 +4121,127 @@ async fn provider_overflow_rebuild_includes_steering_queued_during_compaction() 
 }
 
 #[tokio::test]
+async fn repeated_provider_overflow_can_compact_more_without_folding_the_active_tool_batch() {
+    for (history_turns, fits_after_second_cut) in [(2, true), (2, false), (1, false)] {
+        let root = std::env::temp_dir().join(format!("ion-overflow-tail-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&root).unwrap();
+        let session = Arc::new(Session::create(root.join("session.sqlite"), Some(&root)).unwrap());
+        let overflow = || {
+            Script::OpenError(ProviderError {
+                kind: ProviderErrorKind::ContextLength,
+                message: "prompt exceeds the available context size".into(),
+                retry_after_ms: None,
+            })
+        };
+        let text = |value: &str| response(vec![Content::Text(value.into())]);
+        let mut scripted = (0..history_turns)
+            .map(|_| text("archived"))
+            .collect::<Vec<_>>();
+        scripted.extend([
+            response(vec![Content::ToolCall(ToolCall {
+                id: "write-once".into(),
+                name: "write".into(),
+                arguments: serde_json::json!({"path":"effect.txt","content":"observed"}),
+                raw_arguments: None,
+            })]),
+            overflow(),
+            text("first prefix summary"),
+            overflow(),
+        ]);
+        if history_turns == 2 {
+            scripted.extend([
+                text("summary of both earlier turns"),
+                if fits_after_second_cut {
+                    text("continued with the active result")
+                } else {
+                    overflow()
+                },
+            ]);
+        }
+        let service = Arc::new(ScriptedModelService::new(scripted));
+        let agent = Agent::new(service.clone(), Arc::new(TestTools::new(&root)), model());
+        for index in 0..history_turns {
+            agent
+                .submit(
+                    session.clone(),
+                    format!("prior raw turn {index}"),
+                    "test".into(),
+                    CancellationToken::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+        }
+        let result = agent
+            .submit(
+                session.clone(),
+                "perform the effect once".into(),
+                "test".into(),
+                CancellationToken::new(),
+                |_| {},
+            )
+            .await;
+        if fits_after_second_cut {
+            assert_eq!(result.unwrap(), "continued with the active result");
+        } else {
+            assert!(
+                matches!(result, Err(AgentError::Provider(error)) if error.kind == ProviderErrorKind::ContextLength)
+            );
+        }
+
+        let requests = service.requests();
+        let after_tool = &requests[history_turns + 1];
+        let first_retry = &requests[history_turns + 3];
+        let active_tail = &after_tool.messages[after_tool.messages.len() - 3..];
+        assert_eq!(active_tail[0], user_text("perform the effect once".into()));
+        assert_eq!(active_tail[2].role, Role::Tool);
+        assert!(first_retry.messages.ends_with(active_tail));
+        assert!(requests[history_turns + 2].tools.is_empty());
+        if history_turns == 2 {
+            let second_summary = &requests[history_turns + 4];
+            let second_retry = &requests[history_turns + 5];
+            assert!(second_summary.tools.is_empty());
+            assert!(second_retry.messages.ends_with(active_tail));
+            assert!(
+                first_retry
+                    .messages
+                    .contains(&user_text("prior raw turn 1".into()))
+            );
+            assert!(
+                !second_retry
+                    .messages
+                    .contains(&user_text("prior raw turn 1".into()))
+            );
+            assert_eq!(requests.len(), history_turns + 6);
+        } else {
+            assert_eq!(requests.len(), history_turns + 4, "no earlier cut remains");
+        }
+        let view = session.view().unwrap();
+        assert_eq!(view.unfinished_turn, None);
+        assert_eq!(
+            view.entries
+                .iter()
+                .filter(|e| matches!(e, SessionEntry::ToolResult { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            view.entries
+                .iter()
+                .filter(|e| matches!(e, SessionEntry::Compacted { .. }))
+                .count(),
+            history_turns
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("effect.txt")).unwrap(),
+            "observed"
+        );
+        drop(session);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn completed_context_capacity_outcome_compacts_before_retry() {
     let root =
         std::env::temp_dir().join(format!("ion-completed-overflow-{}", uuid::Uuid::now_v7()));

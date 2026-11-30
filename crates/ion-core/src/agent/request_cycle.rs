@@ -4,7 +4,7 @@ use super::{Agent, AgentError, AgentEvent, SteeringInbox, compaction::Compaction
 use crate::{
     generation::OutputObservation,
     request::{RequestPlan, RequestStep},
-    session::SessionError,
+    session::{CompactionRetention, SessionError},
     tool_set::ToolCatalog,
 };
 use ion_ai::{IncompleteReason, ModelResponse, ModelRouteReason, ResponseTermination};
@@ -66,7 +66,7 @@ impl<'a> RequestCycle<'a> {
     where
         F: FnMut(AgentEvent) + Send,
     {
-        let mut recovered_overflow = false;
+        let mut recovery_cut = None;
         let mut reserve_handled = false;
         loop {
             // Yield even for an entirely buffered service/tool sequence.
@@ -139,7 +139,7 @@ impl<'a> RequestCycle<'a> {
                         None,
                         self.io,
                         self.stop,
-                        keep_bytes,
+                        CompactionRetention::RecentBytes(keep_bytes),
                         if required {
                             CompactionMode::Required
                         } else {
@@ -195,7 +195,8 @@ impl<'a> RequestCycle<'a> {
                 self.replay_rebased = true;
                 continue;
             }
-            let overflow = attempt.context_length_exceeded();
+            let unobserved_overflow = attempt.context_length_exceeded()
+                && attempt.output == OutputObservation::Unobserved;
             let recoverable_length = !self.length_recovery_attempted
                 && matches!(
                     &attempt.outcome,
@@ -205,17 +206,26 @@ impl<'a> RequestCycle<'a> {
                         ..
                     }) if *output < u64::from(output_budget)
                 );
-            if ((overflow && attempt.output == OutputObservation::Unobserved) || recoverable_length)
-                && !prefix_bound
-                && !recovered_overflow
-            {
+            let recovery_retention = match recovery_cut {
+                None if unobserved_overflow || recoverable_length => {
+                    Some(CompactionRetention::RecentBytes(keep_bytes))
+                }
+                // The configured estimate left too much raw history. One
+                // stronger cut can still help; never repeat observed output
+                // or discard the latest active tool batch to get it to fit.
+                Some(CompactionRetention::RecentBytes(_)) if unobserved_overflow => {
+                    Some(CompactionRetention::LatestActiveBatch)
+                }
+                _ => None,
+            };
+            if !prefix_bound && let Some(retention) = recovery_retention {
                 match self
                     .agent
                     .compact_inner(
                         None,
                         self.io,
                         self.stop,
-                        keep_bytes,
+                        retention,
                         CompactionMode::Required,
                         observe,
                     )
@@ -241,7 +251,7 @@ impl<'a> RequestCycle<'a> {
                                 .await?;
                         }
                         let mut chunked = recovery?.unwrap_or(false);
-                        // Finish the bounded cuts before issuing the one recovery
+                        // Finish the bounded cuts before issuing a recovery
                         // request. Every successful cut advances the committed
                         // boundary through settled history; no model/tool step
                         // can add new settled history inside this loop.
@@ -252,14 +262,14 @@ impl<'a> RequestCycle<'a> {
                                     None,
                                     self.io,
                                     self.stop,
-                                    keep_bytes,
+                                    retention,
                                     CompactionMode::Required,
                                     observe,
                                 )
                                 .await?
                                 .unwrap_or(false);
                         }
-                        recovered_overflow = true;
+                        recovery_cut = Some(retention);
                         if recoverable_length {
                             self.length_recovery_attempted = true;
                             observe(AgentEvent::ResponseRestarted);
