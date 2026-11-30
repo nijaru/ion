@@ -63,7 +63,10 @@ fn account_request() -> (PickerRequest, &'static str) {
     use crate::terminal_client::plan::PlanRequest;
     use std::sync::Arc;
 
-    let request = PlanRequest::SignIn(AccountAction::SignIn(None));
+    let request = PlanRequest::SignIn {
+        action: AccountAction::SignIn(None),
+        setup: false,
+    };
     let title = request.title();
     (
         PickerRequest::Account(

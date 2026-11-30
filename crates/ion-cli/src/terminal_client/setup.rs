@@ -1,7 +1,7 @@
 //! Startup selection before Session, tool or MCP admission.
 use crate::keybindings::{KeyAction, KeyBindings};
 use anyhow::{Context, Result};
-use ion_app::{Host, SavedSelection, Selection, SessionCatalog};
+use ion_app::{CodingModel, Host, SavedSelection, Selection, SessionCatalog};
 use ion_terminal::{InputEvent, Screen, TerminalSession};
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Frontend, PickerValue, ProgramStatusState, draw, invalidate_resized_input, login_in_terminal,
-    new_inline_screen, release_surface, suspend_terminal,
+    new_inline_screen, picker::PickerItem, plan::PlanRequest, release_surface, suspend_terminal,
 };
 
 /// Returns None on cancellation. Ready launches never acquire a terminal here.
@@ -17,10 +17,11 @@ pub async fn setup_model(
     host: &std::sync::Arc<Host>,
     selected: Option<Selection>,
     choose_default: bool,
+    allow_plan: bool,
     keys: &KeyBindings,
     themes: &crate::themes::Themes,
     termination: &CancellationToken,
-) -> Result<Option<Selection>> {
+) -> Result<Option<CodingModel>> {
     anyhow::ensure!(
         !termination.is_cancelled(),
         "application startup interrupted"
@@ -28,7 +29,7 @@ pub async fn setup_model(
     let selected = if let Some(selection) = selected {
         let (selection, missing) = credential_missing(host, selection).await?;
         if !missing {
-            return Ok(Some(selection));
+            return Ok(Some(selection.into()));
         }
         Some(selection)
     } else {
@@ -52,6 +53,7 @@ pub async fn setup_model(
             host,
             selected,
             choose_default,
+            allow_plan,
             &mut ui,
             &mut terminal,
             &mut screen,
@@ -193,11 +195,13 @@ async fn run(
     host: &std::sync::Arc<Host>,
     mut selected: Option<Selection>,
     choose_default: bool,
+    allow_plan: bool,
     ui: &mut Frontend,
     terminal: &mut TerminalSession,
     screen: &mut Screen,
-) -> Result<Option<Selection>> {
+) -> Result<Option<CodingModel>> {
     let mut program = ProgramStatusState::default();
+    let mut inside_plan = false;
     loop {
         anyhow::ensure!(
             !ui.termination.is_cancelled(),
@@ -247,7 +251,7 @@ async fn run(
                     })
                     .await
                     .context("join startup model access")??;
-                    return Ok(Some(selection));
+                    return Ok(Some(selection.into()));
                 }
                 Err(error) => {
                     ui.status = format!("{error:#} · choose a model to retry");
@@ -255,6 +259,7 @@ async fn run(
             }
         }
         if ui.pickers.active().is_none() {
+            inside_plan = false;
             let host = host.clone();
             let choices = tokio::task::spawn_blocking(move || {
                 host.models().selection_choices(host.credentials())
@@ -270,12 +275,24 @@ async fn run(
                     "Choose Session model"
                 },
             );
+            if allow_plan {
+                ui.pickers.append_item(PickerItem {
+                    label: "ChatGPT plan".into(),
+                    detail: Some("Sign in or choose a ChatGPT plan model for this Session".into()),
+                    value: PickerValue::Plan(PlanRequest::SetupAccounts),
+                });
+            }
         }
+        program.blocked_auth = ui.pickers.account_busy();
         program.publish(terminal, false)?;
         let painted = draw(terminal, screen, ui, None, None, &[]).await?;
         let event = tokio::select! {
             biased;
             _ = ui.termination.cancelled() => anyhow::bail!("application startup interrupted"),
+            notice = ui.pickers.complete(), if ui.pickers.has_job() => {
+                if let Some(notice) = notice { ui.status = notice; }
+                continue;
+            },
             _ = tokio::time::sleep(std::time::Duration::from_millis(50)), if !painted => continue,
             event = terminal.next_input_with_job_control() => event.context("model setup input ended")??,
         };
@@ -283,6 +300,9 @@ async fn run(
             .check_active()
             .context("model setup terminal failed")?;
         invalidate_resized_input(terminal, screen, ui)?;
+        if ui.account_input(&event) {
+            continue;
+        }
         match event {
             InputEvent::SuspendRequested => {
                 suspend_terminal(terminal, screen, ui, &mut program).await?;
@@ -290,18 +310,26 @@ async fn run(
             InputEvent::Key(key) if ui.keys.matches(KeyAction::Suspend, key) => {
                 suspend_terminal(terminal, screen, ui, &mut program).await?;
             }
-            InputEvent::Key(key) => {
-                if let Some(PickerValue::Model(model)) = ui.pickers.key(key, &ui.keys) {
+            InputEvent::Key(key) => match ui.pickers.key(key, &ui.keys) {
+                Some(PickerValue::Model(model)) => {
                     let host = host.clone();
                     selected = Some(
                         tokio::task::spawn_blocking(move || host.models().resolve_identity(&model))
                             .await
                             .context("join startup model resolution")??,
                     );
-                } else if ui.pickers.active().is_none() {
-                    return Ok(None);
                 }
-            }
+                Some(PickerValue::Plan(request)) => {
+                    inside_plan = true;
+                    ui.status.clear();
+                    ui.pickers.account(host.clone(), request);
+                }
+                Some(PickerValue::PlanModel(models, slug)) => {
+                    return Ok(Some(CodingModel::ChatGpt(models.bind(&slug)?)));
+                }
+                _ if ui.pickers.active().is_none() && !inside_plan => return Ok(None),
+                _ => {}
+            },
             InputEvent::Paste(text) => {
                 ui.pickers.insert(&text);
             }

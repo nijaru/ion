@@ -414,19 +414,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
             terminal.check_active().context("terminal lifecycle failed while awaiting input")?;
             let event = event.context("terminal input ended unexpectedly")??;
             invalidate_resized_input(terminal, screen, &mut ui)?;
-            if ui.pickers.account_busy() {
-                match event {
-                    InputEvent::Key(key) if !key.repeat
-                        && (ui.keys.matches(KeyAction::Cancel, key)
-                            || ui.keys.matches(KeyAction::Interrupt, key)) => {
-                        ui.pickers.cancel_account();
-                        continue;
-                    },
-                    InputEvent::Key(key) if ui.keys.matches(KeyAction::Suspend, key) => {},
-                    InputEvent::Key(_) | InputEvent::Paste(_) | InputEvent::Mouse(_) | InputEvent::Rejected(_) => continue,
-                    _ => {},
-                }
-            }
+            if ui.account_input(&event) { continue; }
             match event {
                 InputEvent::SuspendRequested => {
                     suspend_terminal(terminal, screen, &mut ui, &mut program).await?;
@@ -769,6 +757,32 @@ async fn new_inline_screen(
             return Ok(Screen::with_live_height(width, cursor_row, height, 1));
         }
         tokio::task::yield_now().await;
+    }
+}
+
+impl Frontend {
+    // While account work owns input, stop takes effect only after the join.
+    // Keep terminal lifecycle input independent of the account operation.
+    fn account_input(&mut self, event: &InputEvent) -> bool {
+        if !self.pickers.account_busy() {
+            return false;
+        }
+        match event {
+            InputEvent::Key(key)
+                if !key.repeat
+                    && (self.keys.matches(KeyAction::Cancel, *key)
+                        || self.keys.matches(KeyAction::Interrupt, *key)) =>
+            {
+                self.pickers.cancel_account();
+                true
+            }
+            InputEvent::Key(key) if self.keys.matches(KeyAction::Suspend, *key) => false,
+            InputEvent::Key(_)
+            | InputEvent::Paste(_)
+            | InputEvent::Mouse(_)
+            | InputEvent::Rejected(_) => true,
+            _ => false,
+        }
     }
 }
 

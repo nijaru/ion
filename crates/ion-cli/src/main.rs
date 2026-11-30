@@ -611,19 +611,19 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     };
                     let choose_default = !saved && selected.is_none();
                     let Some(selected) =
-                        terminal_client::setup_model(&host, selected, choose_default, &keys, &themes, &terminated)
+                        terminal_client::setup_model(&host, selected, choose_default, !explicit_scope, &keys, &themes, &terminated)
                             .await?
                     else {
                         return Ok(());
                     };
                     selected
                 } else {
-                    selection?
+                    CodingModel::Configured(selection?)
                 };
-                if !passive_reopen {
-                    selected.require_access(credentials)?;
+                if !passive_reopen && let CodingModel::Configured(selection) = &selected {
+                    selection.require_access(credentials)?;
                 }
-                (CodingModel::Configured(selected), passive_reopen)
+                (selected, passive_reopen)
             };
             ensure!(!stop.is_cancelled(), "application startup interrupted");
             let home = std::env::var_os("HOME").map(PathBuf::from);

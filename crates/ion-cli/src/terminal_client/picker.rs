@@ -176,7 +176,7 @@ pub(super) enum PickerOutput {
     Cancelled,
     Files { paths: Vec<String>, limited: bool },
     Sessions(Vec<SessionSummary>),
-    AccountPicker(Box<Picker>),
+    AccountPicker(Box<Picker>, Option<String>),
     AccountNotice(String),
 }
 
@@ -561,6 +561,13 @@ impl Pickers {
         self.query_cursor = None;
     }
 
+    pub fn append_item(&mut self, item: PickerItem) {
+        if let Some(picker) = &mut self.active {
+            picker.items.push(item);
+            self.invalidate_visibility();
+        }
+    }
+
     pub fn files(&self, scope: &FileScope) -> Option<&[String]> {
         self.files
             .as_ref()
@@ -708,11 +715,11 @@ impl Pickers {
             }
             Ok(PickerOutput::Cancelled) => None,
             Ok(PickerOutput::AccountNotice(notice)) => Some(notice),
-            Ok(PickerOutput::AccountPicker(picker)) => {
+            Ok(PickerOutput::AccountPicker(picker, notice)) => {
                 if publish {
                     self.open(*picker);
                 }
-                None
+                notice
             }
             Ok(PickerOutput::Files { paths, limited }) if publish => {
                 let PickerRequest::Files(request) = job.request else {

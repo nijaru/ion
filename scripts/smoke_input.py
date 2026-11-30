@@ -697,6 +697,33 @@ def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
 def exercise_chatgpt_login(work, base_env, endpoint):
     import socket
 
+    def enter_plan(terminal, title):
+        terminal.wait_ready(lambda: title in painted_text(terminal.lifecycle_output))
+        terminal.send("ChatGPT plan")
+        terminal.wait(lambda: "1 match(es)" in painted_text(terminal.lifecycle_output))
+        terminal.send("\r")
+
+    def cancel_browser(terminal, launched, env):
+        if sys.platform != "linux":
+            terminal.send(b"\x1b")
+            return
+        launched.unlink(missing_ok=True)
+        terminal.send("\r")
+        terminal.wait(lambda: launched.exists() and launched.read_text().endswith("\n")
+                      and "waiting for authorization" in terminal.text())
+        port = int(launched.read_text())
+        with socket.socket() as conn:
+            assert conn.connect_ex(("127.0.0.1", port)) == 0
+        terminal.send("DISCARD_WHILE_WAITING")
+        terminal.send(b"\x03")
+        terminal.wait_ready(lambda: "ChatGPT sign-in interrupted" in terminal.text())
+        with socket.socket() as conn:
+            assert conn.connect_ex(("127.0.0.1", port)) != 0, "callback listener survived cancellation"
+        accounts = subprocess.run([binary, "chatgpt", "accounts"], env=env,
+                                  check=True, capture_output=True)
+        assert not accounts.stdout
+        assert "DISCARD_WHILE_WAITING" not in terminal.text()
+
     for mode in ("inline", "fullscreen"):
         cwd = work / f"{mode}-chatgpt-login"
         cwd.mkdir()
@@ -723,39 +750,16 @@ Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
         try:
             terminal.wait_ready(lambda: "login-fixture/seed" in terminal.text())
             terminal.send("/login\r")
-            terminal.wait_ready(lambda: "Log in ·" in terminal.text())
-            terminal.send("ChatGPT plan")
-            terminal.wait(lambda: "1 match(es)" in painted_text(terminal.lifecycle_output))
-            terminal.send("\r")
+            enter_plan(terminal, "Log in ·")
             terminal.wait_ready(lambda: "Sign in to ChatGPT" in painted_text(terminal.lifecycle_output))
             assert not (home / "chatgpt").exists(), "browsing login must not create the vault"
             before = len(requests)
-            if sys.platform == "linux":
-                terminal.send("\r")
-                terminal.wait(lambda: launched.exists() and launched.read_text().endswith("\n")
-                              and "waiting for authorization" in terminal.text())
-                port = int(launched.read_text())
-                with socket.socket() as conn:
-                    assert conn.connect_ex(("127.0.0.1", port)) == 0
-                terminal.send("DISCARD_WHILE_WAITING")
-                terminal.send(b"\x03")
-                terminal.wait_ready(lambda: "ChatGPT sign-in interrupted" in terminal.text())
-                with socket.socket() as conn:
-                    assert conn.connect_ex(("127.0.0.1", port)) != 0, "callback listener survived cancellation"
-                accounts = subprocess.run([binary, "chatgpt", "accounts"], env=env,
-                                          check=True, capture_output=True)
-                assert not accounts.stdout
-                assert "DISCARD_WHILE_WAITING" not in terminal.text()
-            else:
-                terminal.send(b"\x1b")
+            cancel_browser(terminal, launched, env)
             terminal.wait_ready(lambda: "› " in painted_text(terminal.lifecycle_output)
                                 and "ChatGPT login" not in painted_text(terminal.lifecycle_output))
             terminal.send("EXACT DRAFT")
             terminal.send(b"\x1b[D\x0c")  # Move left, open /model without replacing the draft.
-            terminal.wait_ready(lambda: "Choose model" in painted_text(terminal.lifecycle_output))
-            terminal.send("ChatGPT plan")
-            terminal.wait(lambda: "1 match(es)" in painted_text(terminal.lifecycle_output))
-            terminal.send("\r")
+            enter_plan(terminal, "Choose model")
             terminal.wait_ready(lambda: "No enabled ChatGPT plan accounts" in terminal.text())
             terminal.send("!")
             terminal.wait(lambda: "› EXACT DRAF!T" in painted_text(terminal.lifecycle_output))
@@ -768,7 +772,24 @@ Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
                 assert not (home / "chatgpt").exists()
         finally:
             terminal.close()
-        print(f"ChatGPT setup {mode}: login and model picker, passive accounts, exact draft and route; browser cancellation on Linux: OK", flush=True)
+        first_home = cwd / "first-ion"
+        first_env = dict(env, ION_HOME=str(first_home))
+        terminal = Terminal(cwd, first_env, mode, ["--tui-mode", mode])
+        try:
+            enter_plan(terminal, "Choose default model")
+            terminal.wait_ready(lambda: "Sign in to ChatGPT" in painted_text(terminal.lifecycle_output))
+            assert not (first_home / "chatgpt").exists()
+            cancel_browser(terminal, launched, first_env)
+            terminal.wait_ready(lambda: "Choose default model" in painted_text(terminal.lifecycle_output))
+            terminal.send(b"\x1b")
+            terminal.wait_exit()
+            assert termios.tcgetattr(terminal.master) == terminal.original_modes
+            assert not (first_home / "models.json").exists()
+            assert not list(first_home.rglob("*.sqlite"))
+            assert len(requests) == before
+        finally:
+            terminal.close()
+        print(f"ChatGPT setup {mode}: first launch, login and model picker, exact draft and route; browser cancellation on Linux: OK", flush=True)
 
 
 def exercise_editor_tty(work, base_env, endpoint):
