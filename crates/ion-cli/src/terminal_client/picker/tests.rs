@@ -58,6 +58,43 @@ fn held_session_job(result: Result<PickerOutput>) -> (Pickers, oneshot::Sender<(
     )
 }
 
+fn account_request() -> (PickerRequest, &'static str) {
+    use crate::chatgpt::AccountAction;
+    use crate::terminal_client::plan::PlanRequest;
+    use std::sync::Arc;
+
+    let request = PlanRequest::SignIn(AccountAction::SignIn(None));
+    let title = request.title();
+    (
+        PickerRequest::Account(
+            Arc::new(ion_app::Host::new(PathBuf::new(), PathBuf::new())),
+            request,
+        ),
+        title,
+    )
+}
+
+#[tokio::test]
+async fn account_cancellation_waits_for_the_join_and_reports_a_late_saved_sign_in() {
+    let (request, title) = account_request();
+    let (mut pickers, release) = held_job(
+        request,
+        title,
+        Ok(PickerOutput::AccountNotice("ChatGPT sign-in saved".into())),
+    );
+    pickers.cancel_account();
+    assert!(pickers.account_busy());
+    assert_eq!(pickers.loading_label(), "cancelling…");
+    assert!(pickers.job.as_ref().unwrap().stop.is_cancelled());
+    release.send(()).unwrap();
+    assert_eq!(
+        pickers.complete().await.as_deref(),
+        Some("ChatGPT sign-in saved")
+    );
+    assert!(!pickers.account_busy());
+    assert!(pickers.active().is_none());
+}
+
 fn files(path: &str) -> Result<PickerOutput> {
     Ok(PickerOutput::Files {
         paths: vec![path.into()],
@@ -527,14 +564,18 @@ async fn shutdown_waits_for_owned_work_and_reports_errors_even_after_dismissal()
             session_request("019abcde-f012-3456-789a-bcdef0123456"),
             "Resume session",
         ),
+        account_request(),
     ] {
         for failing in [false, true] {
             let result = if failing {
-                Err(anyhow::anyhow!("filesystem failure"))
+                Err(anyhow::anyhow!("picker worker failure"))
             } else {
                 match request {
                     PickerRequest::Files(_) => files("late.rs"),
                     PickerRequest::Sessions(_) => sessions("/late.sqlite"),
+                    PickerRequest::Account(..) => {
+                        Ok(PickerOutput::AccountNotice("ChatGPT sign-in saved".into()))
+                    }
                 }
             };
             let (mut pickers, release) = held_job(request.clone(), title, result);
@@ -549,7 +590,7 @@ async fn shutdown_waits_for_owned_work_and_reports_errors_even_after_dismissal()
             let result = pickers.shutdown().await;
             assert_eq!(result.is_err(), failing);
             if let Err(error) = result {
-                assert!(format!("{error:#}").contains("filesystem failure"));
+                assert!(format!("{error:#}").contains("picker worker failure"));
             }
             assert!(!pickers.has_job());
             assert!(pickers.active().is_none());

@@ -6,6 +6,19 @@ use super::{ModelScope, Picker, PickerItem, PickerValue, Pickers};
 use crate::display_text::{fit_line, fit_line_with_status};
 
 impl Pickers {
+    pub(in crate::terminal_client) fn offer_plan_models(&mut self, current: ModelRef) {
+        if let Some(picker) = &mut self.active {
+            picker.items.push(PickerItem {
+                label: "ChatGPT plan".into(),
+                detail: Some(
+                    "Choose an account, then a model billed through its ChatGPT plan".into(),
+                ),
+                value: PickerValue::Plan(super::super::plan::PlanRequest::ModelAccounts(current)),
+            });
+            self.invalidate_visibility();
+        }
+    }
+
     #[cfg(test)]
     pub fn open_models(
         &mut self,

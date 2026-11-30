@@ -54,6 +54,15 @@ pub trait Application: Send + Sync {
     ) -> Result<ApplicationRuntime> {
         self.runtime(cwd, Some(model), questions)
     }
+    /// Assemble a route explicitly selected from a ChatGPT account's model list.
+    fn plan_runtime(
+        &self,
+        _cwd: Option<&Path>,
+        _model: ChatGptModel,
+        _questions: Option<Arc<QuestionCustody>>,
+    ) -> Result<ApplicationRuntime> {
+        anyhow::bail!("this application does not support selecting ChatGPT plan models")
+    }
     /// Stable application-lifetime custody, independent of any Session's
     /// shutdown or binding. Return the same retained owner on every call;
     /// the outer application explicitly closes/joins it before its environment.
@@ -514,6 +523,19 @@ impl Application for CodingApplication {
         CommandCatalog::load(
             cwd.context("coding requires a working directory")?,
             self.host.config_root(),
+        )
+    }
+
+    fn plan_runtime(
+        &self,
+        cwd: Option<&Path>,
+        model: ChatGptModel,
+        questions: Option<Arc<QuestionCustody>>,
+    ) -> Result<ApplicationRuntime> {
+        self.runtime_with_selection(
+            cwd.context("coding requires a working directory")?,
+            &CodingModel::ChatGpt(model),
+            questions,
         )
     }
 

@@ -130,6 +130,7 @@ struct PreparedBinding {
 pub enum BindingChange {
     ReloadResources,
     SelectModel(ModelRef),
+    SelectPlanModel(crate::ChatGptModel),
     SelectReasoning(Reasoning),
     SetName(Option<String>),
     NewSession,
@@ -496,22 +497,34 @@ impl BindingSource {
     }
 
     fn launch(self, change: BindingChange, work: &mut Preparation<BindingDelta>) {
-        if let BindingChange::SelectModel(model) = change {
-            work.launch(move |stop| self.select_model(model, stop));
-        } else {
-            work.launch_blocking(move |stop| self.run(change, stop));
+        match change {
+            BindingChange::SelectModel(model) => {
+                work.launch(move |stop| self.select_model(model, None, stop))
+            }
+            BindingChange::SelectPlanModel(plan) => work
+                .launch(move |stop| self.select_model(plan.identity().clone(), Some(plan), stop)),
+            _ => work.launch_blocking(move |stop| self.run(change, stop)),
         }
     }
 
-    async fn select_model(self, model: ModelRef, stop: CancellationToken) -> Result<BindingDelta> {
+    async fn select_model(
+        self,
+        model: ModelRef,
+        plan: Option<crate::ChatGptModel>,
+        stop: CancellationToken,
+    ) -> Result<BindingDelta> {
         let (session, runtime, commands) =
             Preparation::start_blocking(stop.child_token(), move |stop| {
                 check_stop(&stop)?;
                 self.session.ensure_idle()?;
                 let commands = self.application.commands(self.session.cwd())?;
-                let runtime =
-                    self.application
-                        .runtime(self.session.cwd(), Some(&model), self.questions)?;
+                let cwd = self.session.cwd();
+                let runtime = match plan {
+                    Some(plan) => self.application.plan_runtime(cwd, plan, self.questions)?,
+                    None => self
+                        .application
+                        .runtime(cwd, Some(&model), self.questions)?,
+                };
                 validate_model(&runtime, Some(&model))?;
                 Ok((self.session, runtime, commands))
             })
@@ -537,7 +550,9 @@ impl BindingSource {
         check_stop(&stop)?;
         let delta: Result<_> = match change {
             BindingChange::ReloadResources => self.reload(&stop, BindingResult::ResourcesReloaded),
-            BindingChange::SelectModel(_) => unreachable!("model selection has an async preflight"),
+            BindingChange::SelectModel(_) | BindingChange::SelectPlanModel(_) => {
+                unreachable!("model selection has an async preflight")
+            }
             BindingChange::SelectReasoning(reasoning) => {
                 check_stop(&stop)?;
                 self.runtime

@@ -36,6 +36,8 @@ pub(super) enum PickerValue {
     SaveModelScope(ScopeSave),
     Reasoning(ion_ai::Reasoning),
     Login(String),
+    Plan(super::plan::PlanRequest),
+    PlanModel(std::sync::Arc<ion_app::ChatGptModels>, String),
     RemoveAttachment {
         index: usize,
         baseline: u64,
@@ -151,6 +153,7 @@ struct SessionRequest {
 enum PickerRequest {
     Files(FileScope),
     Sessions(SessionRequest),
+    Account(std::sync::Arc<ion_app::Host>, super::plan::PlanRequest),
 }
 
 impl PickerRequest {
@@ -158,6 +161,7 @@ impl PickerRequest {
         match self {
             Self::Files(_) => "File discovery failed",
             Self::Sessions(_) => "Session discovery failed",
+            Self::Account(..) => "ChatGPT account operation failed",
         }
     }
 }
@@ -172,6 +176,8 @@ pub(super) enum PickerOutput {
     Cancelled,
     Files { paths: Vec<String>, limited: bool },
     Sessions(Vec<SessionSummary>),
+    AccountPicker(Box<Picker>),
+    AccountNotice(String),
 }
 
 pub(super) struct ModelScope {
@@ -247,6 +253,12 @@ impl Pickers {
         };
         if let Some(editor) = &self.scope_editor {
             return editor.controls(keys, width);
+        }
+        if self.account_busy() {
+            return crate::display_text::pack_controls(
+                &format!("{} cancel", keys.hint(KeyAction::Cancel)),
+                width,
+            );
         }
         let mut controls = format!(
             "{} {} · {} closes · {}/{} page",
@@ -464,6 +476,11 @@ impl Pickers {
     }
 
     fn loading_label(&self) -> &'static str {
+        if self.job.as_ref().is_some_and(|job| {
+            matches!(job.request, PickerRequest::Account(..)) && job.stop.is_cancelled()
+        }) {
+            return "cancelling…";
+        }
         match self.waiting.as_ref().or_else(|| {
             self.job
                 .as_ref()
@@ -471,12 +488,14 @@ impl Pickers {
                 .map(|job| &job.request)
         }) {
             Some(PickerRequest::Sessions(_)) => "discovering saved Sessions…",
+            Some(PickerRequest::Account(_, request)) => request.progress(),
             Some(PickerRequest::Files(_)) | None => "discovering files…",
         }
     }
 
     pub fn loading(&self) -> bool {
-        self.waiting.is_some()
+        self.account_busy()
+            || self.waiting.is_some()
             || self
                 .job
                 .as_ref()
@@ -485,6 +504,39 @@ impl Pickers {
 
     pub fn has_job(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub fn account_busy(&self) -> bool {
+        matches!(self.waiting, Some(PickerRequest::Account(..)))
+            || self
+                .job
+                .as_ref()
+                .is_some_and(|job| matches!(job.request, PickerRequest::Account(..)))
+    }
+
+    pub fn cancel_account(&mut self) {
+        if matches!(self.waiting, Some(PickerRequest::Account(..))) {
+            self.close();
+        } else if let Some(job) = &self.job
+            && matches!(job.request, PickerRequest::Account(..))
+        {
+            job.stop.cancel();
+        }
+    }
+
+    pub fn account(
+        &mut self,
+        host: std::sync::Arc<ion_app::Host>,
+        request: super::plan::PlanRequest,
+    ) {
+        self.open(Picker {
+            title: request.title(),
+            query: String::new(),
+            selected: 0,
+            items: Vec::new(),
+        });
+        self.waiting = Some(PickerRequest::Account(host, request));
+        self.admit();
     }
 
     pub fn close(&mut self) {
@@ -602,6 +654,10 @@ impl Pickers {
                 let scope = files.clone();
                 tokio::task::spawn_blocking(move || discover(&scope, &worker_stop))
             }
+            PickerRequest::Account(host, request) => {
+                let (host, request) = (host.clone(), request.clone());
+                tokio::spawn(request.run(host, worker_stop))
+            }
             PickerRequest::Sessions(sessions) => {
                 let catalog = sessions.catalog.clone();
                 let all_workspaces = sessions.all_workspaces;
@@ -630,6 +686,14 @@ impl Pickers {
         let result = (&mut self.job.as_mut()?.task).await;
         let job = self.job.take().expect("joined picker work is still owned");
         let publish = !job.stop.is_cancelled();
+        if let PickerRequest::Account(_, request) = &job.request
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|picker| picker.title == request.title())
+        {
+            self.close();
+        }
         let notice = match result
             .context("picker worker stopped")
             .and_then(|result| result)
@@ -643,6 +707,13 @@ impl Pickers {
                 Some(format!("{}: {error:#}", job.request.failure_label()))
             }
             Ok(PickerOutput::Cancelled) => None,
+            Ok(PickerOutput::AccountNotice(notice)) => Some(notice),
+            Ok(PickerOutput::AccountPicker(picker)) => {
+                if publish {
+                    self.open(*picker);
+                }
+                None
+            }
             Ok(PickerOutput::Files { paths, limited }) if publish => {
                 let PickerRequest::Files(request) = job.request else {
                     unreachable!("file output has a file request")

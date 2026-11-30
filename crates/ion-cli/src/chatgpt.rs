@@ -4,7 +4,9 @@ use std::process::Stdio;
 use anyhow::{Context, Result, ensure};
 use ion_app::{
     ChatGptModel, ChatGptPlan, Host,
-    auth::chatgpt::{ConnectionStatus, Disconnect, Profile, ProfileStore, SignIn, StoreError},
+    auth::chatgpt::{
+        ConnectionStatus, Disconnect, Profile, ProfileId, ProfileStore, SignIn, StoreError,
+    },
 };
 use tokio::{
     process::Command,
@@ -19,6 +21,48 @@ use crate::{
 
 async fn store(host: &Host, stop: &CancellationToken) -> Result<ProfileStore> {
     Ok(ProfileStore::open(host.config_root().join("chatgpt"), stop).await?)
+}
+
+#[derive(Clone)]
+pub(crate) enum AccountAction {
+    SignIn(Option<ProfileId>),
+    EnablePlan(ProfileId),
+}
+
+pub(crate) async fn profiles(host: &Host, stop: &CancellationToken) -> Result<Vec<Profile>> {
+    if !host.config_root().join("chatgpt").try_exists()? {
+        return Ok(Vec::new());
+    }
+    Ok(store(host, stop).await?.profiles(stop).await?)
+}
+
+async fn begin_account(
+    host: &Host,
+    action: &AccountAction,
+    stop: &CancellationToken,
+) -> Result<(ProfileStore, SignIn)> {
+    if !host.config_root().join("chatgpt").try_exists()? {
+        ensure!(
+            matches!(action, AccountAction::SignIn(None)),
+            "no ChatGPT account is saved; sign in first"
+        );
+        std::fs::create_dir_all(host.config_root())?;
+    }
+    let store = store(host, stop).await?;
+    let attempt = match action {
+        AccountAction::SignIn(profile) => store.begin_sign_in(profile.as_ref(), stop).await?,
+        AccountAction::EnablePlan(profile) => store.begin_plan_consent(profile, stop).await?,
+    };
+    Ok((store, attempt))
+}
+
+pub(crate) async fn sign_in(
+    host: &Host,
+    action: &AccountAction,
+    stop: &CancellationToken,
+) -> Result<ProfileId> {
+    let (_, attempt) = begin_account(host, action, stop).await?;
+    authenticate(attempt, action, stop).await
 }
 
 pub(crate) async fn resolve(
@@ -85,41 +129,20 @@ pub(crate) async fn run(host: &Host, action: ChatGptAction) -> Result<()> {
 }
 
 async fn manage(host: &Host, action: ChatGptAction, stop: &CancellationToken) -> Result<()> {
-    // The SDK requires an existing parent and owns vault permissions itself.
-    // A read or invalid account does not initialize a new installation.
-    if !host.config_root().join("chatgpt").try_exists()? {
-        match &action {
-            ChatGptAction::Accounts => return Ok(()),
-            ChatGptAction::Login { profile: None } => std::fs::create_dir_all(host.config_root())?,
-            _ => anyhow::bail!("no ChatGPT account is saved; use `ion chatgpt login`"),
-        }
-    }
-    let store = store(host, stop).await?;
     match action {
         ChatGptAction::Accounts => {
-            for profile in store.profiles(stop).await? {
+            for profile in profiles(host, stop).await? {
                 show(&profile)?;
             }
         }
         ChatGptAction::Login { profile } => {
-            let attempt = match store.begin_sign_in(profile.as_ref(), stop).await {
-                Err(StoreError::PlanDisabled) if let Some(profile) = &profile => {
-                    anyhow::bail!(
-                        "plan usage is disabled for ChatGPT profile {profile}. Run `ion chatgpt enable-plan {profile}`."
-                    )
-                }
-                result => result?,
-            };
-            authenticate(&store, attempt, "login", stop).await?;
+            authenticate_cli(host, AccountAction::SignIn(profile), stop).await?;
         }
         ChatGptAction::EnablePlan { profile } => {
-            let attempt = store.begin_plan_consent(&profile, stop).await?;
-            authenticate(&store, attempt, "enable-plan", stop).await?;
+            authenticate_cli(host, AccountAction::EnablePlan(profile), stop).await?;
         }
         ChatGptAction::Models { profile } => {
-            let choices = ChatGptPlan::new(store, profile.clone())?
-                .models(stop)
-                .await?;
+            let choices = plan_models(host, profile.clone(), stop).await?;
             for model in choices.entries() {
                 print_stdout(format_args!(
                     "{profile}/{}\t{}\tChatGPT plan ({profile})",
@@ -128,7 +151,11 @@ async fn manage(host: &Host, action: ChatGptAction, stop: &CancellationToken) ->
                 ))?;
             }
         }
-        ChatGptAction::Logout { profile } => match store.disconnect(&profile, stop).await? {
+        ChatGptAction::Logout { profile } => match existing_store(host, stop)
+            .await?
+            .disconnect(&profile, stop)
+            .await?
+        {
             Disconnect::AlreadySignedOut => {
                 print_stdout(format_args!("Already signed out: {profile}"))?
             }
@@ -143,8 +170,28 @@ async fn manage(host: &Host, action: ChatGptAction, stop: &CancellationToken) ->
     Ok(())
 }
 
-fn show(profile: &Profile) -> Result<()> {
-    let status = match profile.status() {
+async fn existing_store(host: &Host, stop: &CancellationToken) -> Result<ProfileStore> {
+    ensure!(
+        host.config_root().join("chatgpt").try_exists()?,
+        "no ChatGPT account is saved; use `ion chatgpt login`"
+    );
+    store(host, stop).await
+}
+
+pub(crate) async fn plan_models(
+    host: &Host,
+    profile: ProfileId,
+    stop: &CancellationToken,
+) -> Result<ion_app::ChatGptModels> {
+    Ok(
+        ChatGptPlan::new(existing_store(host, stop).await?, profile)?
+            .models(stop)
+            .await?,
+    )
+}
+
+pub(crate) fn connection_label(status: ConnectionStatus) -> &'static str {
+    match status {
         ConnectionStatus::SignedOut => "signed out",
         ConnectionStatus::Connected => "plan enabled",
         ConnectionStatus::PlanDisabled => "plan disabled",
@@ -152,23 +199,26 @@ fn show(profile: &Profile) -> Result<()> {
         ConnectionStatus::VerificationPending => "identity verification pending",
         ConnectionStatus::RevocationPending => "sign-out pending",
         ConnectionStatus::RemoteUnconfirmed => "signed out locally (remote unconfirmed)",
-    };
+    }
+}
+
+fn show(profile: &Profile) -> Result<()> {
     print_stdout(format_args!(
-        "{}\t{}\t{status}",
+        "{}\t{}\t{}",
         profile.id(),
-        metadata_field(profile.email().unwrap_or(""))
+        metadata_field(profile.email().unwrap_or("")),
+        connection_label(profile.status()),
     ))
 }
 
 async fn authenticate(
-    store: &ProfileStore,
     attempt: SignIn,
-    command: &str,
+    action: &AccountAction,
     stop: &CancellationToken,
-) -> Result<()> {
-    print_stderr(format_args!(
-        "Continue with ChatGPT in your system browser. Press Ctrl+C to cancel."
-    ))?;
+) -> Result<ProfileId> {
+    if stop.is_cancelled() {
+        return Err(StoreError::Cancelled.into());
+    }
     // The URL may contain an identity hint. Suppress child diagnostics and
     // never print its command, arguments or the callback. A browser is a user
     // process: closing the attempt must not kill an existing browser session.
@@ -195,9 +245,32 @@ async fn authenticate(
         }
     };
     let profile = pending.profile_id().clone();
+    let command = match action {
+        AccountAction::SignIn(_) => "login",
+        AccountAction::EnablePlan(_) => "enable-plan",
+    };
     pending.finish(stop).await.with_context(|| {
-        format!("ChatGPT sign-in did not finish; to retry, run `ion chatgpt {command} {profile}`")
+        format!("ChatGPT sign-in did not finish for {profile}; check the account before retrying (`ion chatgpt {command} {profile}`)")
+    })
+}
+
+async fn authenticate_cli(
+    host: &Host,
+    action: AccountAction,
+    stop: &CancellationToken,
+) -> Result<()> {
+    let (store, attempt) = begin_account(host, &action, stop).await.map_err(|error| {
+        if let AccountAction::SignIn(Some(profile)) = &action
+            && error.downcast_ref() == Some(&StoreError::PlanDisabled)
+        {
+            return error.context(format!("Use `ion chatgpt enable-plan {profile}`"));
+        }
+        error
     })?;
+    print_stderr(format_args!(
+        "Continue with ChatGPT in your system browser. Press Ctrl+C to cancel."
+    ))?;
+    let profile = authenticate(attempt, &action, stop).await?;
     let profile = store.profile(&profile, stop).await?;
     show(&profile)?;
     if profile.status() == ConnectionStatus::PlanDisabled {

@@ -630,7 +630,8 @@ pub(super) fn apply(
         Ok(ReadOutput::Picker(picker)) => ui.pickers.open(*picker),
         Ok(ReadOutput::Models { choices, current }) => {
             ui.pickers
-                .apply_models(choices, Some(&current), "Choose model")
+                .apply_models(choices, Some(&current), "Choose model");
+            ui.pickers.offer_plan_models(current);
         }
         Ok(ReadOutput::ModelScope(choices)) => ui.pickers.open_model_scope(choices),
         Ok(ReadOutput::ModelScopeSave { submitted, result }) => {

@@ -694,6 +694,83 @@ def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
         print(f"Saved ChatGPT {mode}: offline /resume both ways, exact /new billing, refused Send and /model repair: OK", flush=True)
 
 
+def exercise_chatgpt_login(work, base_env, endpoint):
+    import socket
+
+    for mode in ("inline", "fullscreen"):
+        cwd = work / f"{mode}-chatgpt-login"
+        cwd.mkdir()
+        home = cwd / "ion"
+        # Linux uses xdg-open. Intercept it without loading the URL or
+        # recording any OAuth material. On macOS do not invoke the browser.
+        launched = cwd / "callback-port"
+        launcher = cwd / "xdg-open"
+        launcher.write_text(f"#!{sys.executable}\n" + """\
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+url = urlsplit(sys.argv[1])
+redirect = urlsplit(parse_qs(url.query)['redirect_uri'][0])
+assert url.scheme == 'https' and url.netloc == 'auth.openai.com'
+assert redirect.hostname == '127.0.0.1'
+Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
+""")
+        launcher.chmod(0o700)
+        env = dict(base_env, ION_HOME=str(home), PATH=f"{cwd}:{base_env['PATH']}")
+        subprocess.run([binary, "use", "login-fixture", "seed", "--endpoint", endpoint,
+                        "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode])
+        try:
+            terminal.wait_ready(lambda: "login-fixture/seed" in terminal.text())
+            terminal.send("/login\r")
+            terminal.wait_ready(lambda: "Log in ·" in terminal.text())
+            terminal.send("ChatGPT plan")
+            terminal.wait(lambda: "1 match(es)" in painted_text(terminal.lifecycle_output))
+            terminal.send("\r")
+            terminal.wait_ready(lambda: "Sign in to ChatGPT" in painted_text(terminal.lifecycle_output))
+            assert not (home / "chatgpt").exists(), "browsing login must not create the vault"
+            before = len(requests)
+            if sys.platform == "linux":
+                terminal.send("\r")
+                terminal.wait(lambda: launched.exists() and launched.read_text().endswith("\n")
+                              and "waiting for authorization" in terminal.text())
+                port = int(launched.read_text())
+                with socket.socket() as conn:
+                    assert conn.connect_ex(("127.0.0.1", port)) == 0
+                terminal.send("DISCARD_WHILE_WAITING")
+                terminal.send(b"\x03")
+                terminal.wait_ready(lambda: "ChatGPT sign-in interrupted" in terminal.text())
+                with socket.socket() as conn:
+                    assert conn.connect_ex(("127.0.0.1", port)) != 0, "callback listener survived cancellation"
+                accounts = subprocess.run([binary, "chatgpt", "accounts"], env=env,
+                                          check=True, capture_output=True)
+                assert not accounts.stdout
+                assert "DISCARD_WHILE_WAITING" not in terminal.text()
+            else:
+                terminal.send(b"\x1b")
+            terminal.wait_ready(lambda: "› " in painted_text(terminal.lifecycle_output)
+                                and "ChatGPT login" not in painted_text(terminal.lifecycle_output))
+            terminal.send("EXACT DRAFT")
+            terminal.send(b"\x1b[D\x0c")  # Move left, open /model without replacing the draft.
+            terminal.wait_ready(lambda: "Choose model" in painted_text(terminal.lifecycle_output))
+            terminal.send("ChatGPT plan")
+            terminal.wait(lambda: "1 match(es)" in painted_text(terminal.lifecycle_output))
+            terminal.send("\r")
+            terminal.wait_ready(lambda: "No enabled ChatGPT plan accounts" in terminal.text())
+            terminal.send("!")
+            terminal.wait(lambda: "› EXACT DRAF!T" in painted_text(terminal.lifecycle_output))
+            assert "login-fixture/seed" in painted_text(terminal.lifecycle_output)
+            assert len(requests) == before
+            terminal.send(b"\x03")
+            terminal.wait(lambda: "EXACT DRAF!T" not in painted_text(terminal.lifecycle_output))
+            terminal.finish()
+            if sys.platform != "linux":
+                assert not (home / "chatgpt").exists()
+        finally:
+            terminal.close()
+        print(f"ChatGPT setup {mode}: login and model picker, passive accounts, exact draft and route; browser cancellation on Linux: OK", flush=True)
+
+
 def exercise_editor_tty(work, base_env, endpoint):
     for mode in ("inline", "fullscreen"):
         sandbox = work / f"editor-tty-{mode}"
@@ -1168,11 +1245,11 @@ def exercise_keybindings(work, base_env, endpoint):
                 text = painted_text(terminal.lifecycle_output, height=picker_height)
                 if "Choose model" not in text:
                     return []
-                return re.findall(r"^(› |  )(\S+/\S+)", text.rsplit("Choose model", 1)[1], re.MULTILINE)
+                return re.findall(r"^(› |  )(\S+/\S+|ChatGPT plan$)", text.rsplit("Choose model", 1)[1], re.MULTILINE)
 
             # Even the wide picker can start partway through the catalog.
             inventory = subprocess.check_output([binary, "models"], env=env, text=True)
-            catalog = [line.split("\t", 1)[0] for line in inventory.splitlines()]
+            catalog = [line.split("\t", 1)[0] for line in inventory.splitlines()] + ["ChatGPT plan"]
             assert len(model_choices()) > 1, catalog
             primary = "Alt-Enter select · Alt-X closes"
             hint = "Ctrl-B/Ctrl-G page" if mode == "fullscreen" else "PageUp/PageDown page"
@@ -1791,7 +1868,7 @@ def exercise_configuration(work, base_env, endpoint):
             finally:
                 models.write_bytes(configured)
             terminal.send("/login\r")
-            terminal.wait_ready(lambda: "API-key provider ·" in terminal.text())
+            terminal.wait_ready(lambda: "Log in ·" in terminal.text())
             terminal.send("login-only")
             terminal.paint()
             terminal.send("\r")
@@ -2356,6 +2433,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_onboarding(work, env, f"http://127.0.0.1:{server.server_port}/v1")
         exercise_saved_model_access(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_saved_chatgpt_without_profile(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_chatgpt_login(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_slash_input(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_editor_tty(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         subprocess.run([binary, "use", "smoke", "smoke-model", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1/chat/completions", "--wire", "chat-completions"], env=env, check=True, capture_output=True)

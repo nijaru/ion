@@ -381,6 +381,25 @@ pub(super) async fn apply_picker(
             }
             return Ok(());
         }
+        PickerValue::Plan(request) => {
+            if runtime.is_busy() || ui.session_io.command_slot_occupied() {
+                ui.status = "This action is available after the operation".into();
+            } else {
+                ui.pickers.account(services.clone(), request);
+            }
+            return Ok(());
+        }
+        PickerValue::PlanModel(models, slug) => models
+            .bind(&slug)
+            .map_err(anyhow::Error::from)
+            .and_then(|model| {
+                super::session_io::start_binding(
+                    runtime,
+                    ui,
+                    ion_app::BindingChange::SelectPlanModel(model),
+                    None,
+                )
+            }),
         PickerValue::Login(provider) => {
             if runtime.is_busy() {
                 ui.status = "This action is available after the operation".into();

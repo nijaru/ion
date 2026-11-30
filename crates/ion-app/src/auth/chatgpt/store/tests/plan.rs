@@ -233,7 +233,7 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
         .is_err()
     );
 
-    use crate::{Application, CodingApplication, CodingModel};
+    use crate::{Application, BindingChange, CodingApplication, CodingModel};
     let host = Arc::new(host);
     let application = CodingApplication::new(host.clone(), Some(Arc::new(Echo)))
         .with_tool_selection(ion_core::ToolSelection::include(["echo".to_owned()]));
@@ -242,14 +242,21 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     let setup = application
         .setup(
             session.clone(),
-            CodingModel::ChatGpt(bound.clone()),
+            CodingModel::ChatGpt(b.bind(MODEL).unwrap()),
             None,
             None,
             host.resources(&fixture.dir).unwrap(),
         )
         .unwrap();
-    let agent = setup.agent().clone();
+    assert_ne!(setup.agent().model(), identity);
+    let mut control = setup.into_control::<()>();
+    let switch = control
+        .start_binding(BindingChange::SelectPlanModel(bound.clone()))
+        .unwrap();
+    control.join_binding(switch).await.unwrap().result.unwrap();
+    let agent = control.agent().clone();
     assert_eq!(agent.model(), identity);
+    assert_eq!(session.model_preference().unwrap().as_ref(), Some(identity));
     let (answer, ()) = tokio::join!(
         agent.submit(
             session.clone(),
@@ -336,8 +343,21 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
             .is_err()
     );
     assert_eq!(session.view().unwrap().entries, before);
+    let switch = control
+        .start_binding(BindingChange::SelectPlanModel(b.bind(MODEL).unwrap()))
+        .unwrap();
+    control.join_binding(switch).await.unwrap().result.unwrap();
+    let selected = control.agent().model().clone();
+    assert_ne!(&selected, identity);
+    let before = session.view().unwrap().entries;
+    let failed = control
+        .start_binding(BindingChange::SelectPlanModel(bound))
+        .unwrap();
+    assert!(control.join_binding(failed).await.unwrap().result.is_err());
+    assert_eq!(control.agent().model(), &selected);
+    assert_eq!(session.view().unwrap().entries, before);
     peer.none().await;
-    drop(setup);
+    assert!(control.shutdown().await.cleanup_errors.is_empty());
     session.shutdown().await.unwrap();
     application.owner().unwrap().join_shutdown().await.unwrap();
 }

@@ -56,6 +56,7 @@ mod orientation;
 mod output;
 pub(crate) mod paint;
 mod picker;
+mod plan;
 mod provider_usage;
 mod question;
 mod recovery;
@@ -285,6 +286,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
             ui.refresh_completion(Some(runtime.resources()), Some(runtime.commands()), false);
             program.blocked_refresh = ui.session_io.refresh_error.is_some();
             program.blocked_question = ui.question_owns_input();
+            program.blocked_auth = ui.pickers.account_busy();
             program.publish(terminal, runtime.is_busy() || ui.session_io.reports_work())?;
             let queued = runtime.queued_inputs(terminal.size()?.0 as usize);
             let operation = ActiveOperation::from_state(runtime.state());
@@ -410,9 +412,22 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                 }
             };
             terminal.check_active().context("terminal lifecycle failed while awaiting input")?;
-            let event = event.context("terminal input ended unexpectedly")?;
+            let event = event.context("terminal input ended unexpectedly")??;
             invalidate_resized_input(terminal, screen, &mut ui)?;
-            match event? {
+            if ui.pickers.account_busy() {
+                match event {
+                    InputEvent::Key(key) if !key.repeat
+                        && (ui.keys.matches(KeyAction::Cancel, key)
+                            || ui.keys.matches(KeyAction::Interrupt, key)) => {
+                        ui.pickers.cancel_account();
+                        continue;
+                    },
+                    InputEvent::Key(key) if ui.keys.matches(KeyAction::Suspend, key) => {},
+                    InputEvent::Key(_) | InputEvent::Paste(_) | InputEvent::Mouse(_) | InputEvent::Rejected(_) => continue,
+                    _ => {},
+                }
+            }
+            match event {
                 InputEvent::SuspendRequested => {
                     suspend_terminal(terminal, screen, &mut ui, &mut program).await?;
                     poll_control = true;

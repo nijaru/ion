@@ -52,7 +52,7 @@ ion use local inkling-2-mini --wire chat-completions \
 
 Use the model ID, URL, and token limits of your running server. `ion use` saves the route; it does not start the server.
 
-To use a ChatGPT plan, sign in through the system browser and select an account and model explicitly:
+In chat, use `/login` → **ChatGPT plan** to sign in through the system browser, and `/model` → **ChatGPT plan** to choose an account and model. Signing in does not change your current model. To set up a plan before your first chat, use:
 
 ```sh
 ion chatgpt login
@@ -61,7 +61,7 @@ ion chatgpt models PROFILE
 ion chat --chatgpt PROFILE/MODEL
 ```
 
-Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, use `ion chatgpt enable-plan PROFILE` to grant permission. Reopen the Session without a prompt, or use `/resume` in chat, to read it offline. Sending a prompt checks the exact saved account and model. If Ion asks you to sign in again, use `ion chatgpt login PROFILE` for the named profile. `ion inspect --session ID` also reads history without opening chat. To switch from a plan to a configured route, use `/model` in chat. To select a plan model, launch with `--chatgpt PROFILE/MODEL`. Stop running clients for that account before `ion chatgpt logout PROFILE`.
+Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, choose **Enable plan** in chat’s `/login` picker or run `ion chatgpt enable-plan PROFILE`. Reopen the Session without a prompt, or use `/resume` in chat, to read it offline. Sending a prompt checks the exact saved account and model. `ion inspect --session ID` also reads history without opening chat. Stop running clients for that account before `ion chatgpt logout PROFILE`.
 
 ChatGPT plan access is an OpenAI preview. Ion's integration has been tested with offline fixtures, not a live account.
 

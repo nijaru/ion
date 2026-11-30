@@ -124,7 +124,7 @@ impl Picker {
             sources.0 |= matches!(choice.credential, CredentialStatus::Environment(_));
             sources.1 |= choice.credential == CredentialStatus::Saved;
         }
-        let items = providers.into_iter().map(|(provider, (environment, saved))| PickerItem {
+        let mut items: Vec<_> = providers.into_iter().map(|(provider, (environment, saved))| PickerItem {
             label: format!("{provider}  {}", match (environment, saved) {
                 (true, true) => "environment / saved key in use",
                 (true, false) => "environment key in use",
@@ -134,8 +134,16 @@ impl Picker {
             detail: Some("Save or replace a local API key. Environment keys take precedence; this does not authenticate an account.".into()),
             value: PickerValue::Login(provider),
         }).collect();
+        items.push(PickerItem {
+            label: "ChatGPT plan".into(),
+            detail: Some(
+                "Sign in with a ChatGPT account in your browser. OpenAI API keys are separate."
+                    .into(),
+            ),
+            value: PickerValue::Plan(super::plan::PlanRequest::LoginAccounts),
+        });
         Ok(Self {
-            title: "API-key provider",
+            title: "Log in",
             query: String::new(),
             selected: 0,
             items,

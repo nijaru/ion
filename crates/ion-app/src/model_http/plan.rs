@@ -236,6 +236,11 @@ impl ChatGptModels {
         &self.entries
     }
 
+    /// The opaque account-specific provider ID used in saved model identities.
+    pub fn provider(&self) -> &str {
+        &self.plan.provider
+    }
+
     /// Bind exactly a listed slug to this account's plan.
     pub fn bind(&self, slug: &str) -> Result<ChatGptModel, ProviderError> {
         self.require_listed(slug)?;
@@ -267,6 +272,15 @@ impl ChatGptModels {
 pub struct ChatGptModel {
     binding: Arc<PlanBinding>,
     service: Arc<HttpModelService>,
+}
+
+impl std::fmt::Debug for ChatGptModel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ChatGptModel")
+            .field("identity", self.identity())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChatGptModel {
