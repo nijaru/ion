@@ -24,7 +24,7 @@ Up and Down at the edges of the composer recall recent submitted prompts from th
 
 ## Sign in and switch models
 
-Choose **ChatGPT plan** in the first-run model picker to sign in and select a plan model for the new Session. The account is available in later Sessions, but this does not change your configured default.
+Choose **ChatGPT plan** in the first-run model picker to sign in and select a plan model for the new Session. The account is available in later Sessions, but this does not change your configured default. If the configured default route was removed, a new interactive launch opens the picker so you can choose a replacement. Headless commands still refuse to switch routes automatically.
 
 Use `/login` to save a provider API key or sign in with a ChatGPT account. For ChatGPT, choose **ChatGPT plan** and continue in your system browser. Esc or Ctrl-C cancels the wait in Ion. If an account is signed in but plan usage is disabled, choose **Enable plan** for that account in `/login` and confirm in the browser. Signing in does not switch the current model. Use `/model` to select a route explicitly. Use `/logout` to remove a saved API key or sign out of a ChatGPT account. Removing a saved key does not unset environment keys. Stop any other clients using a ChatGPT account before signing it out.
 

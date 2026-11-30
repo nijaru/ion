@@ -568,12 +568,14 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let restore_plan = automatic_model
                 && previous.as_ref().is_some_and(ChatGptPlan::is_saved_identity);
             let (selected, passive_reopen) = if cli.chatgpt.is_some() || restore_plan {
-                ensure!(!explicit_scope, "--models does not select ChatGPT plan models; use --chatgpt PROFILE/MODEL");
                 if restore_plan && passive_candidate {
+                    // The scope guides model selection. It does not replace or
+                    // block the exact saved identity when browsing a Session.
                     (CodingModel::ChatGpt(chatgpt::restore_saved(
                         &host, previous.as_ref().context("missing saved ChatGPT model")?,
                     )?), true)
                 } else {
+                    ensure!(!explicit_scope, "--models does not select ChatGPT plan models; use --chatgpt PROFILE/MODEL");
                     // Catalog discovery may await the account and network. Never
                     // carry a Session writer through that boundary.
                     drop(opened.take());
@@ -605,14 +607,20 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     if let Some(receipt) = early_retirement.take() {
                         receipt.join().await?;
                     }
-                    let selected = match selection {
-                        Ok(selected) => Some(selected),
-                        Err(error) if error.is::<ion_app::ModelSelectionRequired>() => None,
+                    use terminal_client::SetupSelection;
+                    let setup = match selection {
+                        Ok(selected) => SetupSelection::Resolved(selected),
+                        Err(error) if error.is::<ion_app::ModelSelectionRequired>() => {
+                            SetupSelection::Choose { save_default: !saved, notice: None }
+                        }
+                        Err(error) if automatic_model && !saved
+                            && error.is::<ion_app::model_setup::RouteNotConfigured>() => {
+                            SetupSelection::Choose { save_default: true, notice: Some(format!("{error} · choose another model")) }
+                        }
                         Err(error) => return Err(error),
                     };
-                    let choose_default = !saved && selected.is_none();
                     let Some(selected) =
-                        terminal_client::setup_model(&host, selected, choose_default, !explicit_scope, &keys, &themes, &terminated)
+                        terminal_client::setup_model(&host, setup, !explicit_scope, &keys, &themes, &terminated)
                             .await?
                     else {
                         return Ok(());
@@ -814,6 +822,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                         setup
                     }
                     Err(error) => {
+                        let error = if interrupted || stop.is_cancelled() {
+                            error.context("application setup interrupted")
+                        } else {
+                            error
+                        };
                         // Failed-server cleanup diagnostics must not disappear
                         // just because independent binding preflight also fails.
                         for diagnostic in &startup_diagnostics {

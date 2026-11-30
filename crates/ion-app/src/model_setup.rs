@@ -116,7 +116,7 @@ impl std::error::Error for ModelSelectionRequired {}
 
 #[derive(Debug, thiserror::Error)]
 #[error("no configured route for {}/{}", .0.provider, .0.model)]
-pub(crate) struct RouteNotConfigured(pub(crate) ModelRef);
+pub struct RouteNotConfigured(pub(crate) ModelRef);
 
 impl Selection {
     pub fn is_custom(&self) -> bool {

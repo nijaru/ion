@@ -12,11 +12,18 @@ use super::{
     new_inline_screen, picker::PickerItem, plan::PlanRequest, release_surface, suspend_terminal,
 };
 
+pub enum SetupSelection {
+    Resolved(Selection),
+    Choose {
+        save_default: bool,
+        notice: Option<String>,
+    },
+}
+
 /// Returns None on cancellation. Ready launches never acquire a terminal here.
 pub async fn setup_model(
     host: &std::sync::Arc<Host>,
-    selected: Option<Selection>,
-    choose_default: bool,
+    selection: SetupSelection,
     allow_plan: bool,
     keys: &KeyBindings,
     themes: &crate::themes::Themes,
@@ -26,14 +33,18 @@ pub async fn setup_model(
         !termination.is_cancelled(),
         "application startup interrupted"
     );
-    let selected = if let Some(selection) = selected {
-        let (selection, missing) = credential_missing(host, selection).await?;
-        if !missing {
-            return Ok(Some(selection.into()));
+    let (selected, choose_default, notice) = match selection {
+        SetupSelection::Resolved(selection) => {
+            let (selection, missing) = credential_missing(host, selection).await?;
+            if !missing {
+                return Ok(Some(selection.into()));
+            }
+            (Some(selection), false, None)
         }
-        Some(selection)
-    } else {
-        None
+        SetupSelection::Choose {
+            save_default,
+            notice,
+        } => (None, save_default, notice),
     };
     anyhow::ensure!(
         !termination.is_cancelled(),
@@ -43,7 +54,7 @@ pub async fn setup_model(
     let mut ui = Frontend {
         keys: keys.clone(),
         themes: themes.clone(),
-        status: "Select a model · type to filter".into(),
+        status: notice.unwrap_or_else(|| "Select a model · type to filter".into()),
         termination: termination.clone(),
         ..Frontend::default()
     };

@@ -75,7 +75,7 @@ use history_view::HistoryViewport;
 use interaction::{apply_picker, submit_editor, submit_initial_prompts};
 use picker::{Picker, PickerItem, PickerValue, Pickers};
 use question::{QuestionAction, QuestionModal};
-pub use setup::{choose_session, setup_model};
+pub use setup::{SetupSelection, choose_session, setup_model};
 
 pub(crate) const MAX_DRAFT: usize = ion_core::MAX_RECALL_PROMPT_BYTES;
 

@@ -477,7 +477,8 @@ def exercise_saved_model_access(work, base_env, endpoint):
                 # Unattended callers retain their startup preflight guarantees.
                 paths = set(home.rglob("*.sqlite"))
                 for args in (["--provider", "openai", "--model", "gpt-5.4-mini", "run", "NEVER_COMMIT"],
-                             ["--session", database, "compact"], ["--session", database, "rpc"]):
+                             ["--session", database, "compact"],
+                             ["--session", database, "--model", "openai/gpt-5.4-mini", "rpc"]):
                     refused = subprocess.run([binary, "--cwd", cwd, *args], env=env, capture_output=True)
                     assert refused.returncode == 1 and b"no openai credential" in refused.stderr
                 assert set(home.rglob("*.sqlite")) == paths
@@ -565,6 +566,52 @@ def exercise_removed_model(work, env, endpoint):
     print("Removed saved model: passive startup/switch, non-admission and explicit repair: OK", flush=True)
 
 
+def exercise_stale_default(work, base_env, endpoint):
+    cwd = work / "stale-default"
+    cwd.mkdir()
+    home = cwd / "ion"
+    env = dict(base_env, ION_HOME=str(home))
+    subprocess.run([binary, "use", "replacement", "fixture", "--endpoint", endpoint,
+                    "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+    settings = home / "models.json"
+    config = json.loads(settings.read_bytes())
+    config["default"] = {"provider": "retired-route", "model": "fixture"}
+    stale = json.dumps(config).encode()
+    settings.write_bytes(stale)
+    before = len(requests)
+    for args in (["run", "NO_FALLBACK"], ["--model", "retired-route/fixture", "run", "NO_FALLBACK"]):
+        refused = subprocess.run([binary, "--cwd", cwd, *args], env=env, capture_output=True, timeout=8)
+        assert refused.returncode == 1, refused
+    for choose in (False, True):
+        terminal = Terminal(cwd, env, "inline", ["--cwd", cwd, "chat"])
+        try:
+            terminal.wait_ready(lambda: "Choose default model" in terminal.text()
+                                and "retired-route/fixture" in terminal.text())
+            assert settings.read_bytes() == stale
+            assert len(requests) == before and not list(home.rglob("*.sqlite"))
+            if not choose:
+                terminal.send(b"\x1b")
+                terminal.wait_exit()
+                assert settings.read_bytes() == stale
+                assert not list(home.rglob("*.sqlite"))
+                continue
+            terminal.send("replacement")
+            terminal.wait(lambda: "replacement/fixture" in painted_text(terminal.lifecycle_output))
+            terminal.send(b"\r")
+            terminal.wait_ready(lambda: "›" in painted_text(terminal.lifecycle_output)
+                                and "custom · replacement/fixture" in painted_text(terminal.lifecycle_output))
+            assert len(requests) == before
+            assert json.loads(settings.read_bytes())["default"] == {"provider": "replacement", "model": "fixture"}
+            terminal.send("EXPLICIT_DEFAULT_REPAIR\r")
+            terminal.wait_ready(lambda: "DONE_EXPLICIT_DEFAULT_REPAIR" in terminal.text())
+            terminal.finish()
+        finally:
+            terminal.close()
+    assert len(requests) == before + 1 and user_text(requests[-1]) == "EXPLICIT_DEFAULT_REPAIR"
+    requests.clear()
+    print("Stale default: startup picker, cancellation and explicit replacement without fallback: OK", flush=True)
+
+
 def exercise_stale_reasoning(work, env, endpoint):
     cwd = work / "stale-reasoning"
     cwd.mkdir()
@@ -596,7 +643,11 @@ def exercise_stale_reasoning(work, env, endpoint):
         terminal.wait(lambda: "› NEVER_ADMIT" in painted_text(terminal.lifecycle_output))
         assert run("--session", database, "inspect").stdout == saved and len(requests) == before
         terminal.output.clear()
-        terminal.send(b"\x15/reasoning default\r")
+        terminal.send(b"\x15/reasoning\r")
+        terminal.wait(lambda: "Generation effort" in painted_text(terminal.lifecycle_output)
+                      and "Use this route's default" in painted_text(terminal.lifecycle_output))
+        assert run("--session", database, "inspect").stdout == saved and len(requests) == before
+        terminal.send(b"\r")
         terminal.wait(lambda: "Generation effort selected" in terminal.text()
                       and "reasoning default" in painted_text(terminal.lifecycle_output)
                       and available_after_refusal(terminal))
@@ -652,7 +703,8 @@ def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
             check_passive()
 
         for initial, target in ((database, ordinary), (ordinary, database)):
-            terminal = Terminal(cwd, env, mode, ["--session", initial, "--tui-mode", mode])
+            scope = ["--models", "plan-fixture/seed"] if initial == database else []
+            terminal = Terminal(cwd, env, mode, ["--session", initial, "--tui-mode", mode, *scope])
             try:
                 wait_history(terminal, initial)
                 terminal.output.clear()
@@ -2478,6 +2530,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_recovery_sources(work, env)
         exercise_resume(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_removed_model(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_stale_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_reasoning(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_scoped_models(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

@@ -79,15 +79,23 @@ pub(super) fn cycle_reasoning(
 
 impl Picker {
     pub fn reasoning_for(agent: &ion_core::Agent, current: Reasoning) -> Result<Self> {
-        agent.validate_reasoning(current)?;
         let mut levels = reasoning_levels(agent)?;
-        if !levels.contains(&current) {
-            levels.push(current);
+        // Preserve valid explicit budgets. A stale preference must not prevent
+        // opening the same picker that can replace it.
+        match agent.validate_reasoning(current) {
+            Ok(()) if !levels.contains(&current) => levels.push(current),
+            Ok(()) => {}
+            Err(AgentError::Provider(error)) if error.kind == ProviderErrorKind::Unsupported => {}
+            Err(error) => return Err(error.into()),
         }
+        anyhow::ensure!(
+            !levels.is_empty(),
+            "This route supports no selectable generation effort"
+        );
         let selected = levels
             .iter()
             .position(|level| *level == current)
-            .expect("validated current reasoning is a candidate");
+            .unwrap_or(0);
         let items = levels
             .into_iter()
             .map(|reasoning| PickerItem {
