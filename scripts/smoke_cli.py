@@ -631,14 +631,20 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             assert b"--cwd does not match the session" in denied.stderr
         assert not denied_export.exists()
 
-        damaged = root / "report-damaged.sqlite"
+        # A full Session ID identifies the file even with damaged history. The
+        # report validates the journal and must refuse before publishing anything.
+        damaged = root / "ion/sessions/lookup-fixture/report-damaged.sqlite"
+        damaged.parent.mkdir(parents=True)
         with closing(sqlite3.connect(f"file:{session}?mode=ro", uri=True)) as source, closing(sqlite3.connect(damaged)) as copy:
             source.backup(copy)
             copy.execute("UPDATE entries SET body=? WHERE seq=(SELECT MAX(seq) FROM entries)", (b"{}",))
             copy.commit()
         for verb in ("usage", "turns"):
             refused = run(verb, "--session", damaged, check=False)
+            discovered = run(verb, "--session", view["id"], check=False)
             assert refused.returncode != 0 and not refused.stdout, refused
+            assert discovered.returncode == refused.returncode and not discovered.stdout, discovered
+            assert discovered.stderr == refused.stderr, (discovered.stderr, refused.stderr)
         latest = run("--cwd", workspace, "--continue", "usage").stdout.decode()
         assert "Total tokens: unknown" in latest and "Cost: unknown" in latest, latest
         assert len(requests) == calls and not marker.exists()

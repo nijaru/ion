@@ -232,7 +232,9 @@ impl SessionCatalog {
     }
 
     /// Startup can bind the saved workspace. Unlike in-session switching, it
-    /// allows a full UUID across workspaces; prefixes remain local.
+    /// allows a full UUID across workspaces; prefixes remain local. An exact
+    /// lookup reads only headers; the opener must validate history and check
+    /// the returned identity before using it.
     pub fn resolve_launch(
         &self,
         value: PathBuf,
@@ -254,14 +256,9 @@ impl SessionCatalog {
             if stop.is_cancelled() {
                 bail!("Session lookup interrupted");
             }
-            if Session::inspect_id(&path).ok() != Some(id) {
-                continue;
-            }
-            let metadata = Session::inspect_metadata_until(&path, stop);
-            if matches!(metadata, Err(ion_core::SessionError::InspectionCancelled)) {
-                bail!("Session lookup interrupted");
-            }
-            if metadata.is_ok_and(|view| view.id == id && view.cwd.is_some()) {
+            if Session::inspect_location(&path)
+                .is_ok_and(|(identity, cwd)| identity == id && cwd.is_some())
+            {
                 ensure!(
                     matched.is_none(),
                     "session ID matches multiple saved databases; use an explicit path"
