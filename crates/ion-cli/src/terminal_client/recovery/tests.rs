@@ -346,6 +346,7 @@ async fn nonacceptance_does_not_steal_a_picker_or_promote_input_to_its_empty_com
         crate::terminal_client::Picker::reasoning_for(
             fixture.control.agent(),
             ion_ai::Reasoning::default(),
+            None,
         )
         .unwrap(),
     );

@@ -268,18 +268,24 @@ impl Agent {
         Ok(())
     }
 
-    /// Apply an explicit model switch, reporting any adjusted generation effort.
-    /// Startup overrides and passive reopen do not adjust saved preferences.
-    pub fn switch_model(&self, session: &Session) -> Result<Option<Reasoning>, AgentError> {
+    /// Apply an explicit model switch, reporting any change to generation effort.
+    /// A configured default takes precedence over the previous model's effort.
+    pub fn switch_model(
+        &self,
+        session: &Session,
+        preferred: Option<Reasoning>,
+    ) -> Result<Option<Reasoning>, AgentError> {
         let guard = session.operations.try_lock().map_err(SessionError::from)?;
         let current = session.reasoning()?;
-        let effective = self.reasoning_for_model_switch(current)?;
+        let effective = self.fit_reasoning(preferred.unwrap_or(current))?;
         let adjusted = (current != effective).then_some(effective);
         session.record_selection(&guard, self.model.clone(), adjusted)?;
         Ok(adjusted)
     }
 
-    fn reasoning_for_model_switch(&self, current: Reasoning) -> Result<Reasoning, AgentError> {
+    /// Fit a preference to this route. Do not use this for explicit effort
+    /// overrides or for restoring a saved Session.
+    pub fn fit_reasoning(&self, current: Reasoning) -> Result<Reasoning, AgentError> {
         let levels = &Reasoning::NAMED_LEVELS;
         let unsupported = match self.validate_reasoning(current) {
             Ok(()) => return Ok(current),

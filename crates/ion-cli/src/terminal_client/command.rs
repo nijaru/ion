@@ -390,9 +390,16 @@ pub(super) fn handle_builtin(
             if args.is_empty() {
                 let reader = runtime.session().reader()?;
                 let agent = runtime.agent().clone();
+                let services = services.clone();
                 ui.session_io.start(runtime.session(), async move {
+                    let current = reader.status().await?.reasoning;
+                    let default = tokio::task::spawn_blocking(move || {
+                        services.models().saved_default_reasoning()
+                    })
+                    .await
+                    .context("read saved generation effort")??;
                     Ok(super::session_io::ReadOutput::Picker(Box::new(
-                        Picker::reasoning_for(&agent, reader.status().await?.reasoning)?,
+                        Picker::reasoning_for(&agent, current, default)?,
                     )))
                 })?;
             } else {

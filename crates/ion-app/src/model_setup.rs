@@ -1,4 +1,4 @@
-//! Host-owned model routes and the default choice. Sessions store only model identity.
+//! Host-owned model routes and defaults. Sessions store their own model and effort.
 
 use std::{
     io,
@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use ion_ai::ModelRef;
+use ion_ai::{ModelRef, Reasoning};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 mod cycling;
@@ -81,6 +81,8 @@ pub struct SavedSelection {
 struct ModelConfiguration {
     custom: Vec<SavedSelection>,
     default: Option<ModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_reasoning: Option<Reasoning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<Vec<ModelScopeEntry>>,
 }
@@ -273,6 +275,26 @@ impl ModelStore {
         }
         configuration.set_default(identity);
         self.write_configuration(&configuration)
+    }
+
+    pub fn saved_default_reasoning(&self) -> Result<Option<Reasoning>> {
+        let preference = self.configuration()?.default_reasoning;
+        if let Some(reasoning) = preference {
+            reasoning
+                .validate()
+                .context("invalid default generation effort")?;
+        }
+        Ok(preference)
+    }
+
+    /// Save only the user's default effort, independent of the default model.
+    pub fn save_default_reasoning(&self, reasoning: Reasoning) -> Result<()> {
+        reasoning.validate()?;
+        let _lock = config_file::lock(&self.root.join("models.lock"), Visibility::Private)?;
+        let mut configuration = self.configuration()?;
+        configuration.default_reasoning = Some(reasoning);
+        self.write_configuration(&configuration)
+            .context("save default generation effort")
     }
 
     /// Replace only the saved rotation, not the default, routes, or invocation override.
@@ -703,6 +725,39 @@ mod tests {
             max_output_tokens: None,
             image_input: false,
         }
+    }
+
+    #[test]
+    fn default_reasoning_is_independent_of_model_and_rotation_writes() {
+        let root =
+            std::env::temp_dir().join(format!("ion-default-reasoning-{}", uuid::Uuid::now_v7()));
+        let store = ModelStore::new(root.clone());
+        assert_eq!(store.saved_default_reasoning().unwrap(), None);
+        let saved = store
+            .save_default(&desktop_route("http://localhost:1234/v1"))
+            .unwrap();
+        let scope = vec![ModelScopeEntry::Identity(saved.identity())];
+        store.save_scope(Some(scope.clone())).unwrap();
+        store.save_default_reasoning(Reasoning::Medium).unwrap();
+        let config = store.configuration().unwrap();
+        assert_eq!(config.default, Some(saved.identity()));
+        assert_eq!(config.scope, Some(scope));
+        store.save_scope(None).unwrap();
+        store.save_default_identity(saved.identity()).unwrap();
+        assert_eq!(
+            store.saved_default_reasoning().unwrap(),
+            Some(Reasoning::Medium)
+        );
+        assert!(
+            store
+                .save_default_reasoning(Reasoning::BudgetTokens(0))
+                .is_err()
+        );
+        assert_eq!(
+            store.saved_default_reasoning().unwrap(),
+            Some(Reasoning::Medium)
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

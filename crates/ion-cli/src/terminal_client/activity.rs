@@ -653,6 +653,7 @@ mod tests {
                 super::super::Picker::reasoning_for(
                     fixture.control.agent(),
                     ion_ai::Reasoning::default(),
+                    None,
                 )
                 .unwrap(),
             );

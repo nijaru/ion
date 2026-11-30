@@ -36,6 +36,7 @@ pub(super) enum PickerValue {
     ScopeRow,
     SaveModelScope(ScopeSave),
     Reasoning(ion_ai::Reasoning),
+    DefaultReasoning(ion_ai::Reasoning),
     Login(String),
     LogoutKey(String),
     Plan(super::plan::PlanRequest),
@@ -78,6 +79,13 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    fn is_reasoning(&self) -> bool {
+        matches!(
+            self.items.first().map(|item| &item.value),
+            Some(PickerValue::Reasoning(_))
+        )
+    }
+
     pub fn is_theme(&self) -> bool {
         // Native theme preparation leaves an empty, but still owned, view.
         matches!(
@@ -287,6 +295,12 @@ impl Pickers {
             controls.push_str(&format!(
                 " · {} set as default",
                 keys.hint(KeyAction::ScopeSave)
+            ));
+        }
+        if picker.is_reasoning() && self.selected_value().is_some() {
+            controls.push_str(&format!(
+                " · {} set as default",
+                keys.hint(KeyAction::ReasoningSave)
             ));
         }
         if picker
@@ -873,9 +887,11 @@ impl Pickers {
         key: KeyEvent,
         keys: &crate::keybindings::KeyBindings,
     ) -> Option<PickerValue> {
-        use crate::keybindings::{self, KeyAction, MODEL_SCOPE, PICKER, TEXT};
+        use crate::keybindings::{self, KeyAction, MODEL_SCOPE, PICKER, REASONING_PICKER, TEXT};
         let context = if self.scope_editor.is_some() {
             MODEL_SCOPE
+        } else if self.active.as_ref().is_some_and(Picker::is_reasoning) {
+            REASONING_PICKER
         } else {
             PICKER
         };
@@ -997,15 +1013,19 @@ impl Pickers {
                     self.move_selection(action == Some(KeyAction::SelectPageDown), steps);
                 }
             }
-            Some(KeyAction::Confirm | KeyAction::Toggle | KeyAction::ScopeSave)
-                if !loading
-                    && (action == Some(KeyAction::Confirm)
-                        || (action == Some(KeyAction::ScopeSave) && self.save_model_default)
-                        || (picker.query.is_empty()
-                            && picker
-                                .items
-                                .iter()
-                                .any(|item| matches!(item.value, PickerValue::Setting(_))))) =>
+            Some(
+                KeyAction::Confirm
+                | KeyAction::Toggle
+                | KeyAction::ScopeSave
+                | KeyAction::ReasoningSave,
+            ) if !loading
+                && (matches!(action, Some(KeyAction::Confirm | KeyAction::ReasoningSave))
+                    || (action == Some(KeyAction::ScopeSave) && self.save_model_default)
+                    || (picker.query.is_empty()
+                        && picker
+                            .items
+                            .iter()
+                            .any(|item| matches!(item.value, PickerValue::Setting(_))))) =>
             {
                 if key.repeat {
                     return None;
@@ -1016,10 +1036,15 @@ impl Pickers {
                         *painted == PickerCandidate::of(&picker.items[*index])
                     })
                 });
-                if action == Some(KeyAction::ScopeSave) {
-                    let value = match &picker.items[index?].value {
-                        PickerValue::Model(model) => PickerValue::DefaultModel(model.clone()),
-                        PickerValue::PlanModel(models, slug, _) => {
+                if let Some(save @ (KeyAction::ScopeSave | KeyAction::ReasoningSave)) = action {
+                    let value = match (save, &picker.items[index?].value) {
+                        (KeyAction::ReasoningSave, PickerValue::Reasoning(reasoning)) => {
+                            PickerValue::DefaultReasoning(*reasoning)
+                        }
+                        (KeyAction::ScopeSave, PickerValue::Model(model)) => {
+                            PickerValue::DefaultModel(model.clone())
+                        }
+                        (KeyAction::ScopeSave, PickerValue::PlanModel(models, slug, _)) => {
                             PickerValue::PlanModel(models.clone(), slug.clone(), true)
                         }
                         _ => return None,

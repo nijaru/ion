@@ -155,7 +155,9 @@ pub enum BindingResult {
     ModelSelected {
         adjusted_reasoning: Option<Reasoning>,
     },
-    ReasoningSelected,
+    ReasoningSelected {
+        reasoning: Reasoning,
+    },
     SessionNamed {
         name: Option<String>,
     },
@@ -521,7 +523,7 @@ impl BindingSource {
         plan: Option<crate::ChatGptModel>,
         stop: CancellationToken,
     ) -> Result<BindingDelta> {
-        let (session, runtime, commands) =
+        let (session, runtime, commands, preferred) =
             Preparation::start_blocking(stop.child_token(), move |stop| {
                 check_stop(&stop)?;
                 self.session.ensure_idle()?;
@@ -534,7 +536,8 @@ impl BindingSource {
                         .runtime(cwd, Some(&model), self.questions)?,
                 };
                 validate_model(&runtime, Some(&model))?;
-                Ok((self.session, runtime, commands))
+                let preferred = self.application.default_reasoning()?;
+                Ok((self.session, runtime, commands, preferred))
             })
             .join()
             .await?;
@@ -543,7 +546,7 @@ impl BindingSource {
         Preparation::start_blocking(stop.child_token(), move |stop| {
             check_stop(&stop)?;
             // Core rechecks idle and commits the model and effective effort together.
-            let adjusted_reasoning = runtime.agent.switch_model(&session)?;
+            let adjusted_reasoning = runtime.agent.switch_model(&session, preferred)?;
             Ok(BindingDelta {
                 prepared: PreparedChange::Runtime(runtime, commands),
                 result: BindingResult::ModelSelected { adjusted_reasoning },
@@ -568,7 +571,7 @@ impl BindingSource {
                     .select_reasoning(&self.session, reasoning)?;
                 Ok(BindingDelta {
                     prepared: PreparedChange::Preference,
-                    result: BindingResult::ReasoningSelected,
+                    result: BindingResult::ReasoningSelected { reasoning },
                 })
             }
             BindingChange::SetName(name) => {
@@ -580,7 +583,7 @@ impl BindingSource {
             }
             BindingChange::NewSession => {
                 let _idle = self.session.reserve_idle()?;
-                // New Sessions reset reasoning, unlike conversation copies.
+                // New Sessions use the default effort, unlike conversation copies.
                 // Do not implicitly leave an active plan or switch its account.
                 // Other Sessions use the operator's saved default.
                 let prepared = if matches!(
@@ -595,10 +598,10 @@ impl BindingSource {
                 } else {
                     self.prepare(self.session.cwd(), None)?
                 };
-                prepared
+                let reasoning = prepared
                     .runtime
                     .agent
-                    .validate_reasoning(Reasoning::ProviderDefault)?;
+                    .fit_reasoning(self.application.default_reasoning()?.unwrap_or_default())?;
                 check_stop(&stop)?;
                 let path = self.catalog.new_path()?;
                 let mut selection = prepared.runtime.agent.tool_selection().clone();
@@ -610,7 +613,10 @@ impl BindingSource {
                     self.session.cwd(),
                     selection,
                 )?);
-                prepared.runtime.agent.select_model(&session)?;
+                prepared
+                    .runtime
+                    .agent
+                    .select_reasoning(&session, reasoning)?;
                 Ok(BindingDelta {
                     prepared: PreparedChange::Replacement(session, prepared),
                     result: BindingResult::SessionCreated,
@@ -864,7 +870,7 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                     self.setup.commands = commands;
                 }
                 PreparedChange::Preference => {
-                    if matches!(delta.result, BindingResult::ReasoningSelected) {
+                    if matches!(delta.result, BindingResult::ReasoningSelected { .. }) {
                         self.completions.invalidate_binding();
                     }
                 }

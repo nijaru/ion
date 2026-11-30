@@ -8,7 +8,6 @@ pub(super) struct BindingReply {
     id: Option<Value>,
     command: &'static str,
     credit: ReplyCredit,
-    data: Option<Value>,
 }
 impl Control {
     pub(super) fn queue_binding(
@@ -23,7 +22,6 @@ impl Control {
             "a binding reply is still pending"
         );
         self.idle()?;
-        let mut data = None;
         let (command, change) = match command {
             "navigate_context" => {
                 let expected = serde_json::from_value(
@@ -49,7 +47,6 @@ impl Control {
                 let reasoning = required_string(value, "effort")?
                     .parse::<ion_ai::Reasoning>()
                     .map_err(anyhow::Error::msg)?;
-                data = Some(json!({"reasoning":reasoning.to_string()}));
                 ("set_reasoning", BindingChange::SelectReasoning(reasoning))
             }
             "set_model" => (
@@ -107,7 +104,6 @@ impl Control {
             id,
             command,
             credit,
-            data,
         });
         Ok(())
     }
@@ -134,7 +130,7 @@ impl Control {
                 }
                 data
             }
-            BindingResult::ReasoningSelected => reply.data.expect("reasoning reply captured its literal effort"),
+            BindingResult::ReasoningSelected { reasoning } => json!({"reasoning":reasoning.to_string()}),
             BindingResult::SessionNamed { name } => json!({"name":name}),
             BindingResult::ContextNavigated(position) => json!({"position":position,"files_unchanged":true}),
             BindingResult::SessionCreated | BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } | BindingResult::SessionSwitched => json!({"session":self.session_id(),"model":self.host.agent().model()}),

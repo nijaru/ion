@@ -192,6 +192,7 @@ fn configured_and_invocation_scopes_keep_selection_and_default_ownership() {
             provider: "second".into(),
             model: "one".into(),
         }),
+        default_reasoning: None,
         scope: Some(vec![pattern("first/two"), pattern("first/one")]),
     };
     let path = root.join("models.json");

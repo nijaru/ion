@@ -52,8 +52,8 @@ pub(super) enum ReadOutput {
         identity: ion_ai::ModelRef,
         default_store: Option<std::sync::Arc<ion_app::Host>>,
     },
-    ModelDefaultSaved {
-        label: String,
+    DefaultSaved {
+        preference: DefaultPreference,
         result: Result<()>,
     },
     Reload(Box<Presentation>),
@@ -79,6 +79,47 @@ pub(super) enum ReadOutput {
         error: anyhow::Error,
     },
     Copy(String),
+}
+
+pub(super) enum DefaultPreference {
+    Model {
+        identity: ion_ai::ModelRef,
+        label: String,
+    },
+    Reasoning(ion_ai::Reasoning),
+}
+
+impl DefaultPreference {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Model { .. } => "model",
+            Self::Reasoning(_) => "generation effort",
+        }
+    }
+
+    fn write(&self, store: &ion_app::Host) -> Result<()> {
+        match self {
+            Self::Model { identity, .. } => store.models().save_default_identity(identity.clone()),
+            Self::Reasoning(reasoning) => store.models().save_default_reasoning(*reasoning),
+        }
+    }
+
+    fn selected_only(&self) -> &'static str {
+        match self {
+            Self::Model { .. } => "Model selected for this Session; default not saved",
+            Self::Reasoning(_) => "Generation effort selected for this Session; default not saved",
+        }
+    }
+
+    fn status(&self, result: &Result<()>) -> String {
+        match result {
+            Ok(()) => match self {
+                Self::Model { label, .. } => format!("Default model: {label}"),
+                Self::Reasoning(reasoning) => format!("Default generation effort: {reasoning}"),
+            },
+            Err(error) => format!("{}: {error:#}", self.selected_only()),
+        }
+    }
 }
 
 pub(super) struct History {
@@ -463,7 +504,7 @@ pub(super) fn start_binding(
     Ok(())
 }
 
-pub(super) fn start_model_binding(
+pub(super) fn start_preference_binding(
     runtime: &mut SessionControl<EditorDraft>,
     ui: &mut Frontend,
     change: BindingChange,
@@ -473,9 +514,34 @@ pub(super) fn start_model_binding(
     ui.session_io
         .binding
         .as_mut()
-        .expect("started model selection")
+        .expect("started preference selection")
         .default_store = default_store;
     Ok(())
+}
+
+fn save_selected_default(
+    ui: &mut Frontend,
+    session: &std::sync::Arc<Session>,
+    store: std::sync::Arc<ion_app::Host>,
+    preference: DefaultPreference,
+) -> String {
+    // The Session commit is already durable. Own and join the separate
+    // settings write even if the terminal closes now.
+    let name = preference.name();
+    let selected_only = preference.selected_only();
+    let write = ui.session_io.start_file_write(session, async move {
+        let (preference, result) = tokio::task::spawn_blocking(move || {
+            let result = preference.write(&store);
+            (preference, result)
+        })
+        .await
+        .context(selected_only)?;
+        Ok(ReadOutput::DefaultSaved { preference, result })
+    });
+    match write {
+        Ok(()) => format!("Saving default {name}…"),
+        Err(error) => format!("{selected_only}: {error:#}"),
+    }
 }
 
 pub(super) fn binding_finished(
@@ -535,30 +601,25 @@ pub(super) fn binding_finished(
                             }
                             _ => format!("{}/{}", model.provider, model.model),
                         };
-                        // The Session commit is already durable. Own and join the
-                        // separate settings write even if the terminal closes now.
-                        let write = ui
-                            .session_io
-                            .start_file_write(control.session(), async move {
-                                let result = tokio::task::spawn_blocking(move || {
-                                    store.models().save_default_identity(identity)
-                                })
-                                .await
-                                .context("join default model save")
-                                .and_then(|result| result);
-                                Ok(ReadOutput::ModelDefaultSaved { label, result })
-                            });
-                        match write {
-                            Ok(()) => "Saving default model…".into(),
-                            Err(error) => format!(
-                                "Model selected for this Session; default not saved: {error:#}"
-                            ),
-                        }
+                        save_selected_default(
+                            ui,
+                            control.session(),
+                            store,
+                            DefaultPreference::Model { identity, label },
+                        )
                     } else {
                         format!("Selected {}/{}", model.provider, model.model)
                     }
                 }
-                BindingResult::ReasoningSelected => "Generation effort selected".into(),
+                BindingResult::ReasoningSelected { reasoning } => match default_store {
+                    Some(store) => save_selected_default(
+                        ui,
+                        control.session(),
+                        store,
+                        DefaultPreference::Reasoning(reasoning),
+                    ),
+                    None => "Generation effort selected".into(),
+                },
                 BindingResult::SessionNamed { .. } => "Session renamed".into(),
                 BindingResult::SessionCreated => "Started a new session".into(),
                 BindingResult::SessionCloned { session_id } => {
@@ -719,7 +780,7 @@ pub(super) fn apply(
             identity,
             default_store,
         }) => {
-            let result = start_model_binding(
+            let result = start_preference_binding(
                 runtime,
                 ui,
                 BindingChange::SelectModel(identity),
@@ -727,8 +788,8 @@ pub(super) fn apply(
             );
             finish_command(ui, source, result);
         }
-        Ok(ReadOutput::ModelDefaultSaved { label, result }) => {
-            ui.status = model_default_status(&label, &result);
+        Ok(ReadOutput::DefaultSaved { preference, result }) => {
+            ui.status = preference.status(&result);
         }
         Ok(ReadOutput::Reload(presentation)) => {
             match start_binding(runtime, ui, BindingChange::ReloadResources, None) {
@@ -862,11 +923,9 @@ pub(super) fn cleanup(ui: &mut Frontend, finished: ReadFinished, outcome: &mut R
             );
             return;
         }
-        Ok(ReadOutput::ModelDefaultSaved { label, result }) => {
-            ui.status = model_default_status(&label, &result);
-            if let Err(error) =
-                result.context("Model selected for this Session; default not saved during shutdown")
-            {
+        Ok(ReadOutput::DefaultSaved { preference, result }) => {
+            ui.status = preference.status(&result);
+            if let Err(error) = result.context(preference.selected_only()) {
                 super::activity::combine_error(outcome, error);
             }
             return;
@@ -895,13 +954,6 @@ pub(super) fn cleanup(ui: &mut Frontend, finished: ReadFinished, outcome: &mut R
     }
     if let Err(error) = result {
         super::activity::combine_error(outcome, error);
-    }
-}
-
-fn model_default_status(label: &str, result: &Result<()>) -> String {
-    match result {
-        Ok(()) => format!("Default model: {label}"),
-        Err(error) => format!("Model selected for this Session; default not saved: {error:#}"),
     }
 }
 

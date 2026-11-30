@@ -9,18 +9,19 @@ use serde::{Deserialize, Deserializer};
 mod chord;
 use chord::Chord;
 
-pub(crate) const COMPOSER: u8 = 1;
-pub(crate) const COMPLETION: u8 = 2;
-pub(crate) const PICKER: u8 = 4;
-pub(crate) const CHOICE: u8 = 8;
-pub(crate) const TEXT: u8 = 16;
-pub(crate) const DETAILS: u8 = 32;
-pub(crate) const HISTORY: u8 = 64;
-pub(crate) const MODEL_SCOPE: u8 = 128;
-const GLOBAL: u8 = COMPOSER | COMPLETION | PICKER | CHOICE | TEXT | DETAILS | HISTORY | MODEL_SCOPE;
-const EDIT: u8 = COMPOSER | TEXT;
-const PICK_LIST: u8 = PICKER | MODEL_SCOPE;
-const SELECT: u8 = COMPLETION | PICK_LIST | CHOICE | TEXT;
+pub(crate) const COMPOSER: u16 = 1;
+pub(crate) const COMPLETION: u16 = 2;
+pub(crate) const PICKER: u16 = 4;
+pub(crate) const CHOICE: u16 = 8;
+pub(crate) const TEXT: u16 = 16;
+pub(crate) const DETAILS: u16 = 32;
+pub(crate) const HISTORY: u16 = 64;
+pub(crate) const MODEL_SCOPE: u16 = 128;
+pub(crate) const REASONING_PICKER: u16 = 256;
+const PICK_LIST: u16 = PICKER | MODEL_SCOPE | REASONING_PICKER;
+const GLOBAL: u16 = COMPOSER | COMPLETION | PICK_LIST | CHOICE | TEXT | DETAILS | HISTORY;
+const EDIT: u16 = COMPOSER | TEXT;
+const SELECT: u16 = COMPLETION | PICK_LIST | CHOICE | TEXT;
 
 macro_rules! actions {
     ($($action:ident, $id:literal, $contexts:expr, [$($key:literal),*], $description:literal;)*) => {
@@ -38,10 +39,11 @@ actions! {
     Suspend, "app.suspend", GLOBAL, ["ctrl+z"], "Suspend the terminal job";
     Exit, "app.exit", EDIT, ["ctrl+d"], "Delete forward or exit an empty composer";
     CycleReasoning, "app.thinking.cycle", COMPOSER, ["shift+tab"], "Cycle this route's generation effort";
+    ReasoningSave, "app.thinking.save", REASONING_PICKER, ["ctrl+s"], "Set the default generation effort";
     Model, "app.model.select", COMPOSER, ["ctrl+l"], "Choose Session model";
     ModelForward, "app.model.cycleForward", COMPOSER, ["ctrl+p"], "Cycle to next locally ready model";
     ModelBackward, "app.model.cycleBackward", COMPOSER, ["ctrl+shift+p"], "Cycle to previous locally ready model";
-    ScopeSave, "app.models.save", PICK_LIST, ["ctrl+s"], "Save the model selection or ordered model scope";
+    ScopeSave, "app.models.save", PICKER | MODEL_SCOPE, ["ctrl+s"], "Save the model selection or ordered model scope";
     ScopeEnable, "app.models.enableAll", MODEL_SCOPE, ["ctrl+a"], "Enable all models matching the search";
     ScopeClear, "app.models.clearAll", MODEL_SCOPE, ["ctrl+x"], "Clear all models matching the search";
     ScopeProvider, "app.models.toggleProvider", MODEL_SCOPE, ["alt+p"], "Toggle all known models for the selected provider";
@@ -127,6 +129,7 @@ impl KeyAction {
                 | Self::ChildTasks
                 | Self::InspectEntry
                 | Self::CycleReasoning
+                | Self::ReasoningSave
                 | Self::QuestionCollapse
                 | Self::Scope
                 | Self::ScopeSave
@@ -138,7 +141,7 @@ impl KeyAction {
 struct Definition {
     action: KeyAction,
     id: &'static str,
-    contexts: u8,
+    contexts: u16,
     defaults: &'static [&'static str],
     description: &'static str,
 }
@@ -217,7 +220,7 @@ impl KeyBindings {
         Ok(())
     }
 
-    pub(crate) fn action(&self, context: u8, event: KeyEvent) -> Option<KeyAction> {
+    pub(crate) fn action(&self, context: u16, event: KeyEvent) -> Option<KeyAction> {
         let event = Chord::from_event(event);
         DEFINITIONS
             .iter()
@@ -383,6 +386,26 @@ mod tests {
                     .contains("conflicting keybindings")
             );
         }
+    }
+
+    #[test]
+    fn effort_and_model_defaults_have_independent_save_keys() {
+        let save = KeyEvent::new(KeyCode::Char('s'), Modifiers::CONTROL);
+        let keys = KeyBindings::default();
+        assert_eq!(keys.action(MODEL_SCOPE, save), Some(KeyAction::ScopeSave));
+        assert_eq!(
+            keys.action(REASONING_PICKER, save),
+            Some(KeyAction::ReasoningSave)
+        );
+        let remapped = KeyBindings::parse(br#"{"app.thinking.save":"ctrl+g"}"#).unwrap();
+        assert_eq!(remapped.action(PICKER, save), Some(KeyAction::ScopeSave));
+        assert_eq!(remapped.action(REASONING_PICKER, save), None);
+        let g = KeyEvent::new(KeyCode::Char('g'), Modifiers::CONTROL);
+        assert_eq!(
+            remapped.action(REASONING_PICKER, g),
+            Some(KeyAction::ReasoningSave)
+        );
+        assert_eq!(remapped.action(COMPOSER, g), Some(KeyAction::External));
     }
 
     #[test]

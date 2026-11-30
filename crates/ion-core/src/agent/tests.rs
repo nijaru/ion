@@ -3736,13 +3736,10 @@ fn explicit_model_switch_clamps_only_unsupported_efforts() {
         (Reasoning::XHigh, Reasoning::High),
         (Reasoning::BudgetTokens(512), Reasoning::ProviderDefault),
     ] {
-        assert_eq!(
-            agent.reasoning_for_model_switch(requested).unwrap(),
-            effective
-        );
+        assert_eq!(agent.fit_reasoning(requested).unwrap(), effective);
     }
     assert!(matches!(
-        agent.reasoning_for_model_switch(Reasoning::BudgetTokens(0)),
+        agent.fit_reasoning(Reasoning::BudgetTokens(0)),
         Err(AgentError::Provider(ProviderError {
             kind: ProviderErrorKind::InvalidRequest,
             ..

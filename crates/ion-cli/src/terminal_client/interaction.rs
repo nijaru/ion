@@ -376,12 +376,13 @@ pub(super) async fn apply_picker(
             }
             return Ok(());
         }
-        PickerValue::Reasoning(reasoning) => {
-            if let Err(error) = super::session_io::start_binding(
+        PickerValue::Reasoning(reasoning) | PickerValue::DefaultReasoning(reasoning) => {
+            let save = matches!(value, PickerValue::DefaultReasoning(_));
+            if let Err(error) = super::session_io::start_preference_binding(
                 runtime,
                 ui,
                 ion_app::BindingChange::SelectReasoning(reasoning),
-                None,
+                save.then(|| services.clone()),
             ) {
                 ui.status = format!("{error:#}");
             }
@@ -402,7 +403,7 @@ pub(super) async fn apply_picker(
             .bind(&slug)
             .map_err(anyhow::Error::from)
             .and_then(|model| {
-                super::session_io::start_model_binding(
+                super::session_io::start_preference_binding(
                     runtime,
                     ui,
                     ion_app::BindingChange::SelectPlanModel(model),

@@ -693,6 +693,99 @@ def exercise_model_default(work, base_env, endpoint):
     print("Model picker: Enter selects for this Session; Ctrl-S saves a fresh-launch default; draft and caret retained: OK", flush=True)
 
 
+def exercise_reasoning_default(work, base_env, endpoint):
+    for mode in ("inline", "fullscreen"):
+        cwd = work / f"reasoning-default-{mode}"
+        cwd.mkdir()
+        home = cwd / "ion"
+        env = dict(base_env, ION_HOME=str(home))
+
+        def run(*args, check=True):
+            return subprocess.run([binary, *map(str, args)], cwd=cwd, env=env,
+                                  capture_output=True, check=check, timeout=12)
+
+        def choose(terminal, effort, key):
+            painted = lambda: painted_text(terminal.lifecycle_output)
+            terminal.send("/reasoning\r")
+            terminal.wait(lambda: "Generation effort ·" in painted())
+            terminal.send(effort)
+            terminal.wait(lambda: "1 match(es)" in painted() and f"› {effort}" in painted())
+            terminal.send(key)
+
+        run("use", "simple", "plain", "--endpoint", endpoint, "--wire", "llama-cpp-no-thinking")
+        run("use", "effort", "thinking", "--endpoint", endpoint, "--wire", "chat-completions")
+        settings = home / "models.json"
+        original = settings.read_bytes()
+        before = len(requests)
+        terminal = Terminal(cwd, env, mode)
+        try:
+            painted = lambda: painted_text(terminal.lifecycle_output)
+            terminal.wait_ready(lambda: "reasoning default · /help" in painted())
+            database, = home.rglob("*.sqlite")
+            choose(terminal, "high", b"\r")
+            terminal.wait_ready(lambda: "reasoning high · /help" in painted())
+            assert settings.read_bytes() == original
+            terminal.finish()
+        finally:
+            terminal.close()
+        saved = run("--session", database, "inspect").stdout
+        terminal = Terminal(cwd, env, mode)
+        try:
+            painted = lambda: painted_text(terminal.lifecycle_output)
+            terminal.wait_ready(lambda: "reasoning default · /help" in painted())
+            if mode == "inline":
+                lock = home / "models.lock"
+                lock.unlink()
+                lock.mkdir()
+                try:
+                    choose(terminal, "low", b"\x13")
+                    terminal.wait_ready(lambda: ("Generation effort selected for this Session; default not saved" in terminal.text()
+                                                and "reasoning low · /help" in painted()))
+                    assert settings.read_bytes() == original
+                finally:
+                    lock.rmdir()
+            choose(terminal, "medium", b"\x13")
+            terminal.wait_ready(lambda: "Default generation effort: medium" in painted())
+            expected = json.loads(original)
+            expected["default_reasoning"] = "Medium"
+            assert json.loads(settings.read_bytes()) == expected
+            terminal.send("/reasoning\r")
+            terminal.wait_ready(lambda: "medium (current) (saved default)" in painted())
+            terminal.send(b"\x1b")
+            terminal.wait_ready(lambda: "Generation effort ·" not in painted())
+            terminal.send("/reasoning low\r")
+            terminal.wait_ready(lambda: "reasoning low · /help" in painted())
+            terminal.send("/new\r")
+            terminal.wait_ready(lambda: "Started a new session" in painted() and "reasoning medium · /help" in painted())
+            terminal.send("/model simple/plain\r")
+            terminal.wait_ready(lambda: "simple/plain · reasoning off" in painted())
+            terminal.send("/model effort/thinking\r")
+            terminal.wait_ready(lambda: "effort/thinking · reasoning medium" in painted())
+            assert len(requests) == before and json.loads(settings.read_bytes()) == expected
+            terminal.finish()
+        finally:
+            terminal.close()
+        terminal = Terminal(cwd, env, mode, ["--session", database, "--tui-mode", mode, "chat"])
+        try:
+            terminal.wait_ready(lambda: "effort/thinking · reasoning high" in painted_text(terminal.lifecycle_output))
+            terminal.finish()
+        finally:
+            terminal.close()
+        assert run("--session", database, "inspect").stdout == saved and len(requests) == before
+        prior = set(home.rglob("*.sqlite"))
+        refused = run("--reasoning", "high", "--model", "simple/plain", "run", "NO_ADMISSION", check=False)
+        assert refused.returncode == 1 and b"needs reasoning replay" in refused.stderr, refused
+        assert len(requests) == before and set(home.rglob("*.sqlite")) == prior
+        run("run", "FROM_DEFAULT_EFFORT")
+        run("--reasoning", "high", "run", "FROM_EXPLICIT_EFFORT")
+        assert len(requests) == before + 2
+        for request, prompt, effort in zip(requests[before:], ("FROM_DEFAULT_EFFORT", "FROM_EXPLICIT_EFFORT"), ("medium", "high")):
+            assert user_text(request) == prompt and request["model"] == "thinking" and request["reasoning_effort"] == effort, request
+        assert json.loads(settings.read_bytes()) == expected
+    requests.clear()
+    print("Effort picker: Enter applies to the Session; Ctrl-S saves the default; exact reopen and explicit flags win: OK", flush=True)
+
+
 def exercise_plan_default_unavailable(work, base_env, endpoint):
     cwd = work / "unavailable-plan-default"
     cwd.mkdir()
@@ -2716,6 +2809,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_stale_reasoning(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_switch_effort(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_model_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_reasoning_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_plan_default_unavailable(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_scoped_models(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

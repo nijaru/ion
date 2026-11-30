@@ -2225,7 +2225,7 @@ async fn reasoning_choices_use_adapter_support_and_preselect_current() {
         let current = *expected.last().unwrap();
         fixture.control.select_reasoning(current).await.unwrap();
         let before = fixture.control.session().view().unwrap().entries.len();
-        let picker = Picker::reasoning_for(fixture.control.agent(), current).unwrap();
+        let picker = Picker::reasoning_for(fixture.control.agent(), current, None).unwrap();
         let actual: Vec<_> = picker
             .items
             .iter()

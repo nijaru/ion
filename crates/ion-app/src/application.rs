@@ -2,7 +2,7 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
-use ion_ai::{BoxFuture, ModelRef};
+use ion_ai::{BoxFuture, ModelRef, Reasoning};
 use ion_core::{Agent, Session, ToolOutput, ToolSelection, ToolSource};
 use tokio_util::sync::CancellationToken;
 
@@ -43,6 +43,11 @@ pub trait Application: Send + Sync {
         model: Option<&ModelRef>,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime>;
+    /// Optional operator preference for fresh Sessions and explicit model switches.
+    /// Passive resume never consults it.
+    fn default_reasoning(&self) -> Result<Option<Reasoning>> {
+        Ok(None)
+    }
     /// Bind an existing Session's saved identity without requiring model access.
     /// A recipe may return an inert route for history browsing, but must
     /// preserve the identity and refuse generation if that route is unavailable.
@@ -295,14 +300,32 @@ impl CodingApplication {
         let selected = selected.into();
         crate::binding::SetupPreparation::start(stop, move |stop| {
             let selection = application.tool_selection(options.questions.is_some());
+            let questions = options.questions.map(Arc::new);
+            let fresh = matches!(target, SessionTarget::Create(_));
+            let (application, runtime) =
+                application.setup_runtime(&cwd, &selected, questions.clone())?;
+            let reasoning = match options.reasoning {
+                Some(reasoning) => {
+                    runtime.agent.validate_reasoning(reasoning)?;
+                    Some(reasoning)
+                }
+                None if fresh => application
+                    .default_reasoning()?
+                    .map(|preferred| runtime.agent.fit_reasoning(preferred))
+                    .transpose()?,
+                None => None,
+            };
+            anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
             let session = target.acquire_with_tool_selection(Some(&cwd), selection)?;
             anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
-            application.setup(
+            SessionSetup::from_prepared(
                 session,
-                selected,
-                options.reasoning,
-                options.questions,
+                application.host.sessions(Some(cwd)),
+                Arc::new(application),
                 resources,
+                runtime,
+                reasoning,
+                questions,
             )
         })
     }
@@ -337,13 +360,7 @@ impl CodingApplication {
             .cwd()
             .context("coding requires a working directory")?;
         let catalog = self.host.sessions(Some(cwd.to_path_buf()));
-        let selected = selected.into();
-        let mut recipe = self.clone();
-        recipe.chatgpt = match &selected {
-            CodingModel::ChatGpt(model) => Some(model.clone()),
-            CodingModel::Configured(_) | CodingModel::Unavailable(_) => None,
-        };
-        let runtime = recipe.runtime_with_selection(cwd, &selected, questions.clone())?;
+        let (recipe, runtime) = self.setup_runtime(cwd, &selected.into(), questions.clone())?;
         SessionSetup::from_prepared(
             session,
             catalog,
@@ -353,6 +370,21 @@ impl CodingApplication {
             reasoning,
             questions,
         )
+    }
+
+    fn setup_runtime(
+        &self,
+        cwd: &Path,
+        selected: &CodingModel,
+        questions: Option<Arc<QuestionCustody>>,
+    ) -> Result<(Self, ApplicationRuntime)> {
+        let mut recipe = self.clone();
+        recipe.chatgpt = match selected {
+            CodingModel::ChatGpt(model) => Some(model.clone()),
+            CodingModel::Configured(_) | CodingModel::Unavailable(_) => None,
+        };
+        let runtime = recipe.runtime_with_selection(cwd, selected, questions)?;
+        Ok((recipe, runtime))
     }
 
     fn tool_selection(&self, ask_available: bool) -> ToolSelection {
@@ -537,6 +569,10 @@ impl Application for CodingApplication {
             &CodingModel::ChatGpt(model),
             questions,
         )
+    }
+
+    fn default_reasoning(&self) -> Result<Option<Reasoning>> {
+        self.host.models().saved_default_reasoning()
     }
 
     fn restore_runtime(

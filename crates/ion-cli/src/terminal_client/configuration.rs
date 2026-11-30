@@ -70,7 +70,11 @@ pub(super) fn cycle_reasoning(
 }
 
 impl Picker {
-    pub fn reasoning_for(agent: &ion_core::Agent, current: Reasoning) -> Result<Self> {
+    pub fn reasoning_for(
+        agent: &ion_core::Agent,
+        current: Reasoning,
+        default: Option<Reasoning>,
+    ) -> Result<Self> {
         let mut levels = reasoning_levels(agent)?;
         // Preserve valid explicit budgets. A stale preference must not prevent
         // opening the same picker that can replace it.
@@ -92,12 +96,17 @@ impl Picker {
             .into_iter()
             .map(|reasoning| PickerItem {
                 label: format!(
-                    "{reasoning}{}",
+                    "{reasoning}{}{}",
                     if reasoning == current {
                         " (current)"
                     } else {
                         ""
-                    }
+                    },
+                    if Some(reasoning) == default {
+                        " (saved default)"
+                    } else {
+                        ""
+                    },
                 ),
                 detail: Some(if reasoning == Reasoning::ProviderDefault {
                     "Use this route's default generation policy".into()
