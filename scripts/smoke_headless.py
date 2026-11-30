@@ -23,6 +23,7 @@ refusal_requests = {}
 refusal_text = "I cannot help with that 🦀."
 optional_requests = []
 optional_history = "h" * 36000
+json_pressure_started = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -106,6 +107,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             else:
+                if "JSON_PRESSURE" in prompt:
+                    json_pressure_started.set()
                 # Small valid model deltas create enough JSONL framing to fill
                 # a pipe without relying on an oversized model answer.
                 for _ in range(5000):
@@ -392,6 +395,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
             command = [binary, "--cwd", workspace]
             if json_output:
                 command.append("--json")
+                json_pressure_started.clear()
             child, pipe, padding = pressured_run(command + ["run", "JSON_PRESSURE" if json_output else "TEXT_PRESSURE"], env, json_output)
             native_pid = None
             writer_probe = None
@@ -412,16 +416,15 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
                         previous = count
                         unchanged_since = time.monotonic()
                     blocked = writer_probe is None or not select.select([], [writer_probe], [], 0)[1]
-                    # Plaintext stderr can fill with call-admission activity
-                    # before either command starts. This case promises native
-                    # cancellation, so establish the host effect and running
-                    # second command before sending SIGINT, not just pipe load.
-                    native_started = json_output or (workspace / "native.ready").exists()
-                    if count > 0 and blocked and native_started and time.monotonic() - unchanged_since >= 0.2:
+                    # The pipe is already full before Ion starts. JSON must
+                    # observe the HTTP request, which follows durable Turn
+                    # admission. Text must also observe both native effects.
+                    started = json_pressure_started.is_set() if json_output else (workspace / "native.ready").exists()
+                    if count > 0 and blocked and started and time.monotonic() - unchanged_since >= 0.2:
                         break
                     time.sleep(0.01)
                 else:
-                    raise AssertionError(f"fixture did not establish output pressure and required native work: json={json_output}, available={previous}, native_ready={(workspace / 'native.ready').exists()}")
+                    raise AssertionError(f"fixture did not establish output pressure and required work: json={json_output}, available={previous}, started={started}")
                 if not json_output:
                     # A prior cancelled Session must not become this test's
                     # oracle because a checkpoint/touch changed its file mtime.
