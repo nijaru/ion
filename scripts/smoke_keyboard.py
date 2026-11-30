@@ -16,6 +16,8 @@ import threading
 import time
 from pathlib import Path
 
+from terminal_style import program_ready
+
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = Path(os.environ.get("ION_SMOKE_BIN", ROOT / "target/debug/ion"))
 CSI = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
@@ -197,7 +199,9 @@ def exercise(mode, supported=True, panic=False, editor_fault=None, grapheme_mode
                 assert child.wait() != 0
                 assert b"ION smoke panic" in output
             elif ambiguous_resize:
-                until(lambda: "›".encode() in output)
+                # The first painted composer can precede the initial history
+                # refresh. Keep probing typeahead, but submit only once ready.
+                until(lambda: "›".encode() in output and program_ready(output))
                 terminal.typeahead = False
                 os.write(master, b"ACTIVE_TURN\r")
                 until(lambda: len(requests) == 1 and b"done" in output)
@@ -228,7 +232,7 @@ def exercise(mode, supported=True, panic=False, editor_fault=None, grapheme_mode
                 drain()
                 assert b"\x1b[?1049h" not in output[checkpoint:]
             else:
-                until(lambda: "›".encode() in output)
+                until(lambda: "›".encode() in output and program_ready(output))
                 expected = 3 if supported else (8 if mode == "fullscreen" else 4)
                 assert terminal.stacks[terminal.alternate][-1] == expected, "composer lacks its own keyboard mode"
                 assert terminal.grapheme_mode == (1 if grapheme_mode == 2 else grapheme_mode), "grapheme mode was not negotiated before painting"
