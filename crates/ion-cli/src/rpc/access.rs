@@ -2,6 +2,30 @@
 use super::*;
 use futures_util::future::BoxFuture;
 
+fn available_models(services: &ion_app::Host, current: &ion_ai::ModelRef) -> Result<Vec<Value>> {
+    let mut items: Vec<_> = services
+        .models()
+        .choices(services.credentials())?
+        .into_iter()
+        .map(|item| {
+            json!({
+                "provider": item.selected.provider, "model": item.selected.model,
+                "label": item.label, "image_input": item.selected.image_input,
+            })
+        })
+        .collect();
+    if ion_app::ChatGptPlan::is_saved_identity(current) {
+        items.insert(
+            0,
+            json!({
+                "provider": current.provider, "model": current.model,
+                "label": "ChatGPT plan (current Session)", "image_input": false,
+            }),
+        );
+    }
+    Ok(items)
+}
+
 pub(super) enum AccessData {
     Json(Value),
     Encoded(Vec<u8>),
@@ -130,20 +154,14 @@ impl Control {
                 });
             }
             "list_models" => {
-                let current = self.host.agent().model();
-                if ion_app::ChatGptPlan::is_saved_identity(current) {
-                    let value = json!([{"provider":current.provider,"model":current.model,
-                        "label":"ChatGPT plan (pinned for this launch)","image_input":false}]);
-                    self.queue_access(id, "list_models", credit, async move {
-                        Ok(AccessData::Json(value))
-                    });
-                    return Ok(true);
-                }
+                let current = self.host.agent().model().clone();
                 let services = self.services.clone();
                 let io = self.host.session().io()?;
                 self.queue_access(id, "list_models", credit, async move {
-                    let value = io.run(move |_| Ok(services.models().choices(services.credentials()).map(|items| json!(items.iter().map(|item| json!({"provider":item.selected.provider,"model":item.selected.model,"label":item.label,"image_input":item.selected.image_input})).collect::<Vec<_>>())))).await??;
-                    Ok(AccessData::Json(value))
+                    let items = io
+                        .run(move |_| Ok(available_models(&services, &current)))
+                        .await??;
+                    Ok(AccessData::Json(json!(items)))
                 });
             }
             "navigate_context" | "reload_resources" | "set_reasoning" | "set_model"

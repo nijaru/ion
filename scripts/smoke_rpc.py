@@ -17,6 +17,7 @@ import termios
 import threading
 import time
 import zlib
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -149,6 +150,66 @@ def tiny_png():
             + chunk(b"IEND", b""))
 
 
+def exercise_saved_plan(work, base_env, endpoint):
+    cwd = work / "saved-plan-rpc"
+    cwd.mkdir()
+    env = dict(base_env, ION_HOME=str(cwd / "ion"))
+    configured = {"provider": "rpc-repair", "model": "fixture"}
+    plan = {"provider": "chatgpt-plan-" + "3" * 32, "model": "missing-fixture"}
+    ordinary, saved = cwd / "ordinary.sqlite", cwd / "plan.sqlite"
+
+    def ion(*args):
+        return subprocess.run([binary, "--cwd", cwd, *args], env=env, check=True,
+                              capture_output=True, timeout=10).stdout
+
+    subprocess.run([binary, "use", configured["provider"], configured["model"], "--endpoint", endpoint,
+                    "--wire", "chat-completions"], env=env, check=True, capture_output=True, timeout=10)
+    ion("--session", ordinary, "run", "ORDINARY_RPC_HISTORY")
+    ion("--session", saved, "run", "PLAN_RPC_HISTORY")
+    with closing(sqlite3.connect(saved)) as db, db:
+        db.execute("INSERT INTO entries(body) VALUES (?)", (json.dumps({
+            "kind": "model_selected", "data": {"model": plan},
+        }).encode(),))
+    original = {path: ion("--session", path, "inspect") for path in (ordinary, saved)}
+    before = len(requests)
+    child = subprocess.Popen([binary, "--cwd", cwd, "--session", saved, "rpc"], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    try:
+        ready = read(child)
+        assert ready["type"] == "ready" and ready["session"] == json.loads(original[saved])["id"]
+
+        def call(kind, **fields):
+            send(child, {"id": kind, "type": kind, **fields})
+            reply = read_response(child)
+            assert reply["id"] == kind and reply["success"], reply
+            return reply.get("data")
+
+        assert call("get_state")["model"] == plan
+        assert call("inspect") == json.loads(original[saved])
+        models = {(row["provider"], row["model"]) for row in call("list_models")}
+        assert (plan["provider"], plan["model"]) in models
+        assert (configured["provider"], configured["model"]) in models
+        send(child, {"id": "repair-input", "type": "prompt", "message": "  RETAIN_RPC_DRAFT 🦀  "})
+        returned = until(child, lambda r: r.get("id") == "repair-input" and r["type"] == "uncommitted_prompt")[-1]
+        returned_prompt(returned, "  RETAIN_RPC_DRAFT 🦀  ")
+        assert call("switch_session", session=str(ordinary))["model"] == configured
+        assert call("switch_session", session=str(saved))["model"] == plan
+        assert all(ion("--session", path, "inspect") == original[path] for path in original)
+        assert len(requests) == before and not (cwd / "ion/chatgpt").exists()
+        assert call("set_model", **configured)["model"] == configured
+        assert len(requests) == before, "model repair must not replay the returned input"
+        send(child, {"id": "explicit", "type": "prompt", "message": "RPC_REPAIRED"})
+        assert until(child, lambda r: r["type"] == "turn_end")[-1]["status"] == "completed"
+        assert len(requests) == before + 1
+        assert requests[-1]["messages"][-1]["content"] == "RPC_REPAIRED"
+        assert "RETAIN_RPC_DRAFT" not in str(requests[-1])
+    finally:
+        child.stdin.close()
+        assert child.wait(timeout=8) == 0, child.stderr.read()
+    assert json.loads(ion("--session", saved, "inspect"))["last_model"] == configured
+    print("RPC saved plan: offline history and model inventory, refused input, exact repair without replay: OK")
+
+
 with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
     work = Path(temporary)
     workspace = work / "workspace"
@@ -166,6 +227,8 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
     child = None
     try:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        exercise_saved_plan(work, env, endpoint)
+        requests.clear()
         subprocess.run([binary, "use", "rpc-smoke", "rpc-model", "--endpoint", endpoint, "--wire", "chat-completions", "--images", "--context-window", "131072", "--max-output-tokens", "512"], env=env, check=True, capture_output=True)
         subprocess.run([binary, "use", "rpc-alt", "alt-model", "--endpoint", endpoint, "--wire", "chat-completions", "--images", "--context-window", "262144", "--max-output-tokens", "1024"], env=env, check=True, capture_output=True)
         # Even a custom route's window must constrain the real coding entry point.

@@ -1,11 +1,13 @@
 # Headless JSONL and stdio RPC
 
-Both clients use the same coding application and require an already configured model and credentials. Follow the [setup sequence](../README.md#set-up-a-model) first; requests can incur provider charges.
+Both clients use the same coding application. Generation requires a configured model and any credentials for that route; requests can incur provider charges. Follow the [setup sequence](../README.md#set-up-a-model) for a new Session.
 
 - `ion --json run 'PROMPT'` submits a headless request and emits JSONL progress records.
 - `ion rpc` accepts LF-terminated JSON commands on stdin and publishes JSONL replies and events on stdout.
 
 For CLI grammar, use `ion run --help` and `ion rpc --help`. The current RPC command dispatcher is in [`rpc.rs`](../crates/ion-cli/src/rpc.rs), with read-only access and binding changes in [`rpc/access.rs`](../crates/ion-cli/src/rpc/access.rs) and [`rpc/bindings.rs`](../crates/ion-cli/src/rpc/bindings.rs). These unreleased interfaces may change.
+
+Reopen an existing Session with `ion --session ID rpc` to read its saved history and model without contacting the provider. If the saved route is unavailable, `prompt` returns unaccepted input; it does not try another model. Use `list_models` and `set_model` to choose a configured route explicitly, then submit any returned input again yourself. Selecting another ChatGPT plan account in a new process still uses `--chatgpt PROFILE/MODEL`.
 
 ## RPC input and attachments
 

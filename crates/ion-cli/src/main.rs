@@ -499,8 +499,9 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 _ => {}
             }
 
-            let passive_candidate = interactive_setup && cli.image.is_empty()
-                && matches!(&action, Action::Chat { input } if input.is_empty());
+            let passive_candidate = (interactive_setup && cli.image.is_empty()
+                && matches!(&action, Action::Chat { input } if input.is_empty()))
+                || (matches!(&action, Action::Rpc) && cli.model.is_none() && cli.chatgpt.is_none());
             // Passive reopen and explicit copies can retain the validated
             // writer. Other launches still preflight before trying the lease.
             let acquire_early = passive_candidate || matches!(action, Action::Clone | Action::Fork { .. });
