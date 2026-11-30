@@ -10,7 +10,11 @@ target_dir="${CARGO_TARGET_DIR:-$root/target}"
 # objects. Use an archiver that understands Wasm, including on local builds.
 export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-llvm-ar}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
-command -v "$AR_wasm32_unknown_unknown" >/dev/null
+if ! command -v "$AR_wasm32_unknown_unknown" >/dev/null; then
+  printf 'Wasm archiver %s not found; install LLVM or set AR_wasm32_unknown_unknown.\n' \
+    "$AR_wasm32_unknown_unknown" >&2
+  exit 1
+fi
 
 cargo rustc --manifest-path "$root/Cargo.toml" --locked -p ion-core \
   --target-dir "$target_dir" --target wasm32-unknown-unknown \

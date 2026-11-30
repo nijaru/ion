@@ -133,6 +133,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Install the Wasm C toolchain
+        run: sudo apt-get update && sudo apt-get install -y clang llvm
       - run: cargo install --locked wasm-bindgen-cli --version 0.2.127
       - run: npm ci --no-audit --no-fund
       - run: npm run test:bridge
