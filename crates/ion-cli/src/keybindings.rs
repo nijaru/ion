@@ -49,7 +49,7 @@ actions! {
     ScopeMoveDown, "app.models.reorderDown", MODEL_SCOPE, ["alt+down"], "Move an enabled model down in the full cycle order";
     ScopeReset, "app.models.reset", MODEL_SCOPE, ["ctrl+r"], "Reset scope to all current and future models";
     External, "app.editor.external", EDIT, ["ctrl+g"], "Open external editor";
-    Paste, "app.clipboard.pasteImage", COMPOSER, ["ctrl+v"], "Paste clipboard text or image";
+    Paste, "app.clipboard.pasteImage", COMPOSER, ["ctrl+v"], "Paste clipboard file paths, an image, or text";
     Attachments, "app.attachments.manage", COMPOSER, ["alt+i"], "Inspect or remove a draft attachment";
     Copy, "app.message.copy", COMPOSER | DETAILS, ["ctrl+x"], "Copy answer or selected tool evidence";
     Transcript, "app.transcript.open", COMPOSER | HISTORY, ["alt+t"], "Open or close the read-only transcript";
