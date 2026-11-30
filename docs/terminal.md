@@ -32,7 +32,7 @@ Use `/model` or Ctrl-L to change the current Session model. The picker shows the
 
 ## Steering and queued input
 
-Enter submits normally while idle and steers the current model Turn while it is running. During a shell command or compaction it queues a follow-up instead. Alt-Enter queues a follow-up while work is pending, but behaves like Enter while idle, including after a stopped or failed Turn and for local commands. If a file suggestion is highlighted, either key completes the path without sending or queuing the draft.
+Enter submits normally while idle and steers the current model Turn while it is running. During a shell command or compaction it queues a follow-up instead. Alt-Enter queues a follow-up while work is pending, but behaves like Enter while idle, including after a stopped or failed Turn and for local commands. If a file suggestion is highlighted, either key completes the path without sending or queuing the draft. While busy, Alt-Enter keeps `!` and `!!` shell drafts in the composer instead of sending them as follow-ups.
 
 Like Pi’s default, Ion takes queued steering one message at a time, in order. The next queued message waits for the assistant’s response, even if the current request needs to retry or compact first.
 

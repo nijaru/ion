@@ -87,21 +87,21 @@ pub(super) fn resolve_editor_action(
     }
 }
 
-pub(super) fn submission_error(literal: &str) -> Option<&'static str> {
-    let syntax = literal.trim();
-    if let Some(command) = syntax.strip_prefix("!!") {
-        command
-            .trim()
-            .is_empty()
-            .then_some("Type a shell command after !!")
-    } else if let Some(command) = syntax.strip_prefix('!') {
-        command
-            .trim()
-            .is_empty()
-            .then_some("Type a shell command after !")
-    } else {
-        None
+fn shell_command(literal: &str) -> Option<(&str, bool)> {
+    let command = literal.trim().strip_prefix('!')?;
+    match command.strip_prefix('!') {
+        Some(private) => Some((private.trim(), true)),
+        None => Some((command.trim(), false)),
     }
+}
+
+pub(super) fn submission_error(literal: &str) -> Option<&'static str> {
+    let (command, private) = shell_command(literal)?;
+    command.is_empty().then_some(if private {
+        "Type a shell command after !!"
+    } else {
+        "Type a shell command after !"
+    })
 }
 
 impl Frontend {
@@ -111,16 +111,10 @@ impl Frontend {
             super::Action::Quit
         } else if syntax.starts_with('/') {
             super::Action::Command(super::command::CommandInput::Editor(source))
-        } else if let Some(command) = syntax.strip_prefix("!!") {
+        } else if let Some((command, exclude_from_context)) = shell_command(syntax) {
             super::Action::Shell {
-                command: command.trim().to_owned(),
-                exclude_from_context: true,
-                source,
-            }
-        } else if let Some(command) = syntax.strip_prefix('!') {
-            super::Action::Shell {
-                command: command.trim().to_owned(),
-                exclude_from_context: false,
+                command: command.to_owned(),
+                exclude_from_context,
                 source,
             }
         } else {
@@ -156,14 +150,20 @@ pub(super) fn submit_editor(
         ui.status = "Prompt retained; not sent".into();
         return;
     }
-    if delivery == Delivery::FollowUp
-        && (Builtin::parse(source.literal.split_whitespace().next().unwrap_or("")).is_some()
-            || source.literal.trim_start().starts_with("/command:"))
-    {
-        ui.restore_editor(source);
-        ui.status =
-            "Terminal commands cannot be queued; submit a prompt or resource command".into();
-        return;
+    if delivery == Delivery::FollowUp {
+        if shell_command(&source.literal).is_some() {
+            ui.restore_editor(source);
+            ui.status = "Shell commands cannot be queued; use Enter when idle".into();
+            return;
+        }
+        if Builtin::parse(source.literal.split_whitespace().next().unwrap_or("")).is_some()
+            || source.literal.trim_start().starts_with("/command:")
+        {
+            ui.restore_editor(source);
+            ui.status =
+                "Terminal commands cannot be queued; submit a prompt or resource command".into();
+            return;
+        }
     }
     let attachments = ui.editor.take_attachments();
     let input = UserInput::Prompt {

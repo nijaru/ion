@@ -2543,8 +2543,15 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
                 release.clear()
                 terminal.send("WAIT_HISTORY\r")
                 terminal.wait(lambda: len(requests) == before + 1)
-                terminal.send(b"  !touch MUST_NOT_EXIST  \x1b[H\r")
-                terminal.wait(lambda: "Shell was not started:" in terminal.text())
+                for prefix in ("!", "!!"):
+                    terminal.output.clear()
+                    terminal.send(f"  {prefix}touch MUST_NOT_EXIST  \x1b[H\r")
+                    terminal.wait(lambda: "Shell was not started:" in terminal.text())
+                    terminal.send(b"\x1b[13;3u")  # Alt-Enter while the Turn is still running.
+                    terminal.wait(lambda: "Shell commands cannot be queued" in terminal.text())
+                    assert len(requests) == before + 1
+                    if prefix == "!":
+                        terminal.send(b"\x0b")  # Replace the unsent draft, without stopping work.
                 terminal.output.clear()
                 release.set()
                 # Streamed answer text can appear before the Turn settles.
@@ -2554,7 +2561,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
                 terminal.wait(lambda: len(requests) == before + 2 or bool(list(cwd.glob("MUST_NOT_EXIST*"))))
                 assert not list(cwd.glob("MUST_NOT_EXIST*")), "refused shell input was executed"
                 assert len(requests) == before + 2, "preserved literal was not submitted"
-                assert user_text(requests[-1]) == "SAFE_  !touch MUST_NOT_EXIST  ", user_text(requests[-1])
+                assert user_text(requests[-1]) == "SAFE_  !!touch MUST_NOT_EXIST  ", user_text(requests[-1])
                 terminal.wait(lambda: "DONE_SAFE_" in terminal.text())
                 terminal.paint()
                 terminal.finish()
