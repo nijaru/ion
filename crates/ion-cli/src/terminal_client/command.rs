@@ -586,21 +586,12 @@ pub(super) fn handle_builtin(
                 )))
             })?;
         }
+        Builtin::Logout if args.is_empty() => {
+            ui.pickers
+                .account(services.clone(), super::plan::PlanRequest::LogoutAccounts);
+        }
         Builtin::Logout => {
-            anyhow::ensure!(!args.is_empty(), "use /logout PROVIDER");
-            let services = services.clone();
-            let provider = args.to_owned();
-            let io = runtime.session().io()?;
-            ui.session_io
-                .start_file_write(runtime.session(), async move {
-                    io.run(move |_| {
-                        Ok((|| -> Result<_> {
-                            services.credentials().remove(&provider)?;
-                            Ok(super::session_io::ReadOutput::CredentialRemoved(provider))
-                        })())
-                    })
-                    .await?
-                })?;
+            super::configuration::remove_saved_key(runtime, ui, services.clone(), args.to_owned())?;
         }
         Builtin::Mcp => anyhow::bail!("use /mcp [reconnect [SERVER]]"),
         Builtin::Tasks => {

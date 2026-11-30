@@ -151,21 +151,15 @@ async fn manage(host: &Host, action: ChatGptAction, stop: &CancellationToken) ->
                 ))?;
             }
         }
-        ChatGptAction::Logout { profile } => match existing_store(host, stop)
-            .await?
-            .disconnect(&profile, stop)
-            .await?
-        {
-            Disconnect::AlreadySignedOut => {
-                print_stdout(format_args!("Already signed out: {profile}"))?
+        ChatGptAction::Logout { profile } => {
+            let outcome = sign_out(host, &profile, stop).await?;
+            let status = sign_out_status(outcome, &profile);
+            if outcome == Disconnect::RemoteUnconfirmed {
+                print_stderr(format_args!("{status}"))?;
+            } else {
+                print_stdout(format_args!("{status}"))?;
             }
-            Disconnect::Revoked | Disconnect::NoRenewableSession => {
-                print_stdout(format_args!("Signed out: {profile}"))?
-            }
-            Disconnect::RemoteUnconfirmed => print_stderr(format_args!(
-                "Signed out locally: {profile}. Remote revocation was not confirmed. Check ChatGPT Settings → Usage (https://chatgpt.com/settings/usage)."
-            ))?,
-        },
+        }
     }
     Ok(())
 }
@@ -188,6 +182,27 @@ pub(crate) async fn plan_models(
             .models(stop)
             .await?,
     )
+}
+
+pub(crate) async fn sign_out(
+    host: &Host,
+    profile: &ProfileId,
+    stop: &CancellationToken,
+) -> Result<Disconnect> {
+    Ok(existing_store(host, stop)
+        .await?
+        .disconnect(profile, stop)
+        .await?)
+}
+
+pub(crate) fn sign_out_status(outcome: Disconnect, profile: &ProfileId) -> String {
+    match outcome {
+        Disconnect::AlreadySignedOut => format!("Already signed out: {profile}"),
+        Disconnect::Revoked | Disconnect::NoRenewableSession => format!("Signed out: {profile}"),
+        Disconnect::RemoteUnconfirmed => format!(
+            "Signed out locally: {profile}. Remote revocation was not confirmed. Check ChatGPT Settings → Usage (https://chatgpt.com/settings/usage)."
+        ),
+    }
 }
 
 pub(crate) fn connection_label(status: ConnectionStatus) -> &'static str {

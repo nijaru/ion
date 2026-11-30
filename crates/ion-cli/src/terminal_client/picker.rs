@@ -36,6 +36,7 @@ pub(super) enum PickerValue {
     SaveModelScope(ScopeSave),
     Reasoning(ion_ai::Reasoning),
     Login(String),
+    LogoutKey(String),
     Plan(super::plan::PlanRequest),
     PlanModel(std::sync::Arc<ion_app::ChatGptModels>, String),
     RemoveAttachment {

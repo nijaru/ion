@@ -64,6 +64,35 @@ impl CredentialStore {
         result.context("cannot save credential")
     }
 
+    /// Enumerate local provider IDs without reading key values or the environment.
+    pub fn saved_providers(&self) -> Result<Vec<String>> {
+        let meta = match fs::symlink_metadata(&self.root) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).context("cannot inspect credential directory"),
+        };
+        ensure!(
+            meta.file_type().is_dir() && meta.mode() & 0o077 == 0,
+            "credential directory must be a private directory"
+        );
+        let mut providers = Vec::new();
+        for entry in fs::read_dir(&self.root).context("cannot list saved credentials")? {
+            let entry = entry.context("cannot read a credential directory entry")?;
+            let filename = entry.file_name();
+            if let Some(provider) = filename.to_str().and_then(|name| name.strip_suffix(".key"))
+                && validate_provider_id(provider).is_ok()
+                && entry
+                    .file_type()
+                    .context("cannot inspect a credential directory entry")?
+                    .is_file()
+            {
+                providers.push(provider.into());
+            }
+        }
+        providers.sort();
+        Ok(providers)
+    }
+
     pub fn remove(&self, provider: &str) -> Result<()> {
         let path = self.key_path(provider)?;
         match fs::remove_file(path) {
@@ -266,7 +295,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ion-auth-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let store = CredentialStore::new(&root);
+        assert!(store.saved_providers().unwrap().is_empty());
+        assert!(!root.exists());
         store.save_api_key("openrouter", "test-secret").unwrap();
+        assert_eq!(store.saved_providers().unwrap(), ["openrouter"]);
         assert_eq!(
             store.load_api_key("openrouter").unwrap().as_deref(),
             Some("test-secret")
@@ -283,6 +315,7 @@ mod tests {
         assert!(store.load_api_key("openrouter").unwrap().is_none());
         std::os::unix::fs::symlink(root.join("elsewhere"), root.join("openrouter.key")).unwrap();
         assert!(store.load_api_key("openrouter").is_err());
+        assert!(store.saved_providers().unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

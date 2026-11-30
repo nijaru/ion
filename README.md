@@ -61,7 +61,7 @@ ion chatgpt models PROFILE
 ion chat --chatgpt PROFILE/MODEL
 ```
 
-Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, choose **Enable plan** in chat’s `/login` picker or run `ion chatgpt enable-plan PROFILE`. Reopen the Session without a prompt, or use `/resume` in chat, to read it offline. Sending a prompt checks the exact saved account and model. `ion inspect --session ID` also reads history without opening chat. Stop running clients for that account before `ion chatgpt logout PROFILE`.
+Copy `PROFILE/MODEL` from the model list. If the account says `plan disabled`, choose **Enable plan** in chat’s `/login` picker or run `ion chatgpt enable-plan PROFILE`. Reopen the Session without a prompt, or use `/resume` in chat, to read it offline. Sending a prompt checks the exact saved account and model. `ion inspect --session ID` also reads history without opening chat. Stop other clients using the account before signing it out via `/logout` or `ion chatgpt logout PROFILE`.
 
 ChatGPT plan access is an OpenAI preview. Ion's integration has been tested with offline fixtures, not a live account.
 

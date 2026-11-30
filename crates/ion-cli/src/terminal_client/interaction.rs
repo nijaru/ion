@@ -381,6 +381,9 @@ pub(super) async fn apply_picker(
             }
             return Ok(());
         }
+        PickerValue::LogoutKey(provider) => {
+            super::configuration::remove_saved_key(runtime, ui, services.clone(), provider)
+        }
         PickerValue::Plan(request) => {
             if runtime.is_busy() || ui.session_io.command_slot_occupied() {
                 ui.status = "This action is available after the operation".into();

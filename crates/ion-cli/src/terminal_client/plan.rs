@@ -1,7 +1,7 @@
 //! Account and model choices for the native ChatGPT plan route.
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use ion_ai::ModelRef;
 use ion_app::{
     Host,
@@ -18,6 +18,8 @@ pub(super) enum PlanRequest {
     ModelAccounts(ModelRef),
     SetupAccounts,
     SignIn { action: AccountAction, setup: bool },
+    LogoutAccounts,
+    SignOut(ProfileId),
     Models(ProfileId, Option<ModelRef>),
 }
 
@@ -28,6 +30,8 @@ impl PlanRequest {
                 "ChatGPT accounts"
             }
             Self::SignIn { .. } => "Continue with ChatGPT in your browser",
+            Self::LogoutAccounts => "Log out",
+            Self::SignOut(_) => "ChatGPT sign-out",
             Self::Models(..) => "ChatGPT plan models",
         }
     }
@@ -38,6 +42,8 @@ impl PlanRequest {
                 "reading saved accounts…"
             }
             Self::SignIn { .. } => "waiting for authorization…",
+            Self::LogoutAccounts => "reading saved credentials…",
+            Self::SignOut(_) => "revoking account access…",
             Self::Models(..) => "loading models for this account…",
         }
     }
@@ -54,6 +60,18 @@ impl PlanRequest {
                 .await
                 .map(|profiles| setup_accounts(&profiles)),
             Self::SignIn { action, setup } => return sign_in(&host, action, setup, &stop).await,
+            Self::LogoutAccounts => logout_accounts(&host, &stop).await,
+            Self::SignOut(profile) => {
+                return match chatgpt::sign_out(&host, &profile, &stop).await {
+                    Ok(outcome) => Ok(PickerOutput::AccountNotice(chatgpt::sign_out_status(
+                        outcome, &profile,
+                    ))),
+                    Err(error) if cancelled(&error) => Ok(PickerOutput::AccountNotice(format!(
+                        "ChatGPT sign-out interrupted for {profile}. Check the account before retrying."
+                    ))),
+                    Err(error) => Err(error),
+                };
+            }
             Self::Models(profile, current) => {
                 match chatgpt::plan_models(&host, profile.clone(), &stop).await {
                     Ok(models) => {
@@ -224,6 +242,45 @@ fn model_accounts(profiles: &[Profile], current: Option<&ModelRef>) -> Result<Pi
         "No enabled ChatGPT plan accounts. Use /login to sign in or enable plan usage."
     );
     Ok(account_picker("Choose ChatGPT account", items))
+}
+
+async fn logout_accounts(host: &Host, stop: &CancellationToken) -> Result<Picker> {
+    let credentials = host.credentials().clone();
+    let keys = tokio::task::spawn_blocking(move || credentials.saved_providers())
+        .await
+        .context("join saved-key inspection")??;
+    let profiles = chatgpt::profiles(host, stop).await?;
+    let mut items = keys
+        .into_iter()
+        .map(|provider| PickerItem {
+            label: format!("{provider} API key"),
+            detail: Some(
+                "Remove the saved key from this installation. Environment keys are unaffected."
+                    .into(),
+            ),
+            value: PickerValue::LogoutKey(provider),
+        })
+        .collect::<Vec<_>>();
+    items.extend(
+        profiles
+            .iter()
+            .filter(|profile| {
+                !matches!(
+                    profile.status(),
+                    ConnectionStatus::SignedOut | ConnectionStatus::RemoteUnconfirmed
+                )
+            })
+            .map(|profile| PickerItem {
+                label: format!("{} · ChatGPT plan", label(profile)),
+                detail: Some(
+                    "Sign out of this account. Stop any other running clients using it first."
+                        .into(),
+                ),
+                value: PickerValue::Plan(PlanRequest::SignOut(profile.id().clone())),
+            }),
+    );
+    ensure!(!items.is_empty(), "No saved credentials to remove");
+    Ok(account_picker("Log out", items))
 }
 
 fn setup_accounts(profiles: &[Profile]) -> Picker {

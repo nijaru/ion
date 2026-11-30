@@ -265,6 +265,29 @@ impl Frontend {
     }
 }
 
+pub(super) fn remove_saved_key(
+    runtime: &SessionControl<EditorDraft>,
+    ui: &mut Frontend,
+    services: std::sync::Arc<Host>,
+    provider: String,
+) -> Result<()> {
+    anyhow::ensure!(
+        !runtime.is_busy(),
+        "This action is available after the operation"
+    );
+    let io = runtime.session().io()?;
+    ui.session_io
+        .start_file_write(runtime.session(), async move {
+            io.run(move |_| {
+                Ok(services
+                    .credentials()
+                    .remove(&provider)
+                    .map(|()| super::session_io::ReadOutput::CredentialRemoved(provider)))
+            })
+            .await?
+        })
+}
+
 pub(super) enum ModelRequest {
     Pattern(String),
     Identity(ModelRef),
