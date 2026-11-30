@@ -543,7 +543,9 @@ async fn stalled_inspection_does_not_block_abort_or_eof_join() {
         let session = control.host.session().clone();
         let (input, mut commands) = tokio::io::duplex(4096);
         let (writer, mut reader) = tokio::io::duplex(7);
-        let large = json!({"type":"inspection","data":"x".repeat(1024 * 1024)});
+        // Still far larger than the pipe. The test proves backpressure while
+        // the reader is stopped, not scheduler throughput after it resumes.
+        let large = json!({"type":"inspection","data":"x".repeat(4 * 1024)});
         let mut output = Output::new(writer);
         output
             .enqueue_reliable(large.clone(), ReplyCredits::new(1).acquire().unwrap())
