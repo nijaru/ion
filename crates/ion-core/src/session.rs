@@ -820,31 +820,43 @@ impl Session {
 
     /// Set a model-tool restriction for this Session without granting tools.
     /// Unrestricted creation needs no metadata entry.
-    #[cfg(unix)]
     pub fn create_with_tool_selection(
         path: impl AsRef<Path>,
         cwd: Option<&Path>,
         selection: ToolSelection,
     ) -> Result<Self, SessionError> {
-        let selection = selection
-            .is_filtered()
-            .then_some(SessionEntry::ToolSelection { selection });
-        Self::create_initial(
-            path.as_ref(),
-            cwd,
-            uuid::Uuid::new_v4(),
-            selection.as_slice(),
-            None,
-        )
+        Self::create_configured(path.as_ref(), cwd, selection, None)
     }
 
-    #[cfg(not(unix))]
-    pub fn create_with_tool_selection(
-        _: impl AsRef<Path>,
-        _: Option<&Path>,
-        _: ToolSelection,
+    /// Create a Session with its already validated model and reasoning. The
+    /// preferences and tool restriction commit with the native Session header.
+    pub fn create_bound(
+        path: impl AsRef<Path>,
+        cwd: Option<&Path>,
+        selection: ToolSelection,
+        model: ModelRef,
+        reasoning: Reasoning,
     ) -> Result<Self, SessionError> {
-        Err(SessionError::FilePlatformUnsupported)
+        Self::create_configured(path.as_ref(), cwd, selection, Some((model, reasoning)))
+    }
+
+    fn create_configured(
+        path: &Path,
+        cwd: Option<&Path>,
+        selection: ToolSelection,
+        binding: Option<(ModelRef, Reasoning)>,
+    ) -> Result<Self, SessionError> {
+        let mut entries = Vec::new();
+        if selection.is_filtered() {
+            entries.push(SessionEntry::ToolSelection { selection });
+        }
+        if let Some((model, reasoning)) = binding {
+            entries.push(SessionEntry::ModelSelected { model });
+            if reasoning != Reasoning::default() {
+                entries.push(SessionEntry::ReasoningSelected { reasoning });
+            }
+        }
+        Self::create_initial(path, cwd, uuid::Uuid::new_v4(), &entries, None)
     }
 
     pub fn tool_selection(&self) -> Option<&ToolSelection> {

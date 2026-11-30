@@ -6,7 +6,7 @@ For a pane dedicated to Ion, use `ion chat --dedicated-pane`. Ion clears the pan
 
 `/help` lists commands, `/help COMMAND` shows usage and `/help keys` shows effective keybindings. The keys below are defaults.
 
-Reopening a Session on its saved model without a launch prompt shows history without checking provider access or starting [MCP connections](mcp.md). Ion keeps the saved model selected even if its credential is missing or its route was removed. Sending a prompt checks access before starting a Turn and returns the draft and attachments on refusal. If the route was removed, restore it and reselect it with `/model`, or explicitly choose another. First-run setup, launch inputs, and explicit model changes still check access before use.
+A new Session remembers its model and reasoning even if you close it before sending a prompt. Reopening a Session on its saved model without a launch prompt shows history without checking provider access or starting [MCP connections](mcp.md). Ion keeps the saved model selected even if its credential is missing or its route was removed. Sending a prompt checks access before starting a Turn and returns the draft and attachments on refusal. If the route was removed, restore it and reselect it with `/model`, or explicitly choose another. First-run setup, launch inputs, and explicit model changes still check access before use.
 
 Normal chat shows the selected branch from the beginning. Alt-T browses the transcript without moving the composer. On passive reopen, the first accepted prompt starts configured MCP connections; `/mcp` can inspect them without connecting, and `/mcp reconnect SERVER` starts one explicitly. `ion --session ID inspect` reads history without opening chat.
 

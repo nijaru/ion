@@ -308,6 +308,8 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         ready = read(child)
         assert ready["type"] == "ready" and ready["cwd"] == str(workspace.resolve()), ready
         session = ready["session"]
+        initial = json.loads(subprocess.check_output([binary, "--session", session, "inspect"], env=env))
+        assert [entry["kind"] for entry in initial["entries"]] == ["model_selected"], initial
 
         child.stdin.write(b"{bad}\n")
         child.stdin.flush()
@@ -328,7 +330,8 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         assert returned["type"] == "uncommitted_prompt" and returned["id"] == "missing-image", returned
         returned_prompt(returned, "Look", [{"ImageFile": "missing.png"}])
         send(child, {"id": "empty-state", "type": "get_state"})
-        assert read_response(child)["data"]["entries"] == 0
+        assert read_response(child)["data"]["entries"] == len(initial["entries"])
+        assert json.loads(subprocess.check_output([binary, "--session", session, "inspect"], env=env)) == initial
 
         before_shell = len(requests)
         for command in ({"command": "  "}, {"command": "touch forbidden", "exclude_from_context": "false"}):

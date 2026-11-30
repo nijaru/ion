@@ -301,22 +301,45 @@ impl CodingApplication {
         crate::binding::SetupPreparation::start(stop, move |stop| {
             let selection = application.tool_selection(options.questions.is_some());
             let questions = options.questions.map(Arc::new);
-            let fresh = matches!(target, SessionTarget::Create(_));
+            let target = match target {
+                SessionTarget::OpenOrCreate(path) => {
+                    if path.try_exists()? {
+                        SessionTarget::Open {
+                            path,
+                            expected_id: None,
+                        }
+                    } else {
+                        SessionTarget::Create(path)
+                    }
+                }
+                target => target,
+            };
             let (application, runtime) =
                 application.setup_runtime(&cwd, &selected, questions.clone())?;
-            let reasoning = match options.reasoning {
-                Some(reasoning) => {
-                    runtime.agent.validate_reasoning(reasoning)?;
-                    Some(reasoning)
-                }
-                None if fresh => application
-                    .default_reasoning()?
-                    .map(|preferred| runtime.agent.fit_reasoning(preferred))
-                    .transpose()?,
-                None => None,
-            };
+            if let Some(reasoning) = options.reasoning {
+                runtime.agent.validate_reasoning(reasoning)?;
+            }
             anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
-            let session = target.acquire_with_tool_selection(Some(&cwd), selection)?;
+            let (session, reasoning) = match target {
+                SessionTarget::Create(path) => {
+                    let reasoning = match options.reasoning {
+                        Some(explicit) => explicit,
+                        None => runtime
+                            .agent
+                            .fit_reasoning(application.default_reasoning()?.unwrap_or_default())?,
+                    };
+                    anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
+                    let session = Session::create_bound(
+                        path,
+                        Some(&cwd),
+                        selection,
+                        runtime.agent.model().clone(),
+                        reasoning,
+                    )?;
+                    (Arc::new(session), None)
+                }
+                target => (target.acquire(Some(&cwd))?, options.reasoning),
+            };
             anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
             SessionSetup::from_prepared(
                 session,

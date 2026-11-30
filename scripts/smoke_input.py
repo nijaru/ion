@@ -1890,11 +1890,20 @@ def exercise_orientation(work, env, endpoint):
             terminal.wait_ready(lambda: "custom · other/vendor/model · reasoning default · /help" in terminal.text()
                                 and re.search(r"context ~[0-9]+/\?", terminal.text()))
             database, = set((work / "ion").rglob("*.sqlite")) - previous
-            with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                assert connection.execute("SELECT count(*) FROM entries").fetchone()[0] == 0
-                header = json.loads(connection.execute("SELECT header FROM session WHERE id=1").fetchone()[0])
-            assert Path(header["cwd"]).resolve() == cwd.resolve()
-            terminal.wait_ready(lambda: "Session " + header["id"][:8] in terminal.text())
+            inspect = [binary, "--session", str(database), "inspect"]
+            saved = subprocess.check_output(inspect, cwd=cwd, env=env)
+            initial = json.loads(saved)
+            assert initial["last_model"] == {"provider": "other", "model": "vendor/model"}, initial
+            assert [entry["kind"] for entry in initial["entries"]] == ["model_selected"], initial
+            assert initial["reasoning"] == "ProviderDefault" and initial["cwd"] == str(cwd.resolve())
+            terminal.finish()
+        finally:
+            terminal.close()
+        terminal = Terminal(cwd, env, mode, ["--session", str(database), "--tui-mode", mode, "chat"])
+        try:
+            terminal.wait_ready(lambda: "custom · other/vendor/model · reasoning default · /help" in terminal.text())
+            assert subprocess.check_output(inspect, cwd=cwd, env=env) == saved and len(requests) == before
+            terminal.wait_ready(lambda: "Session " + initial["id"][:8] in terminal.text())
             terminal.send("/name Release\r")
             terminal.wait(lambda: "Release · " in terminal.text())
             terminal.send("/help model\r")
@@ -1959,7 +1968,7 @@ def exercise_orientation(work, env, endpoint):
         finally:
             terminal.close()
         assert (work / "ion/models.json").read_bytes() == defaults, "Session model changed the global default"
-        print(f"Orientation {mode}: canonical model patterns, failed-selection custody, name/new, help, passive Core context estimate and exact draft (tiny resize in fullscreen): OK", flush=True)
+        print(f"Orientation {mode}: initial model survives empty reopen, canonical model patterns, failed-selection custody, name/new, help, passive Core context estimate and exact draft (tiny resize in fullscreen): OK", flush=True)
 
 
 def exercise_scoped_models(work, base_env, endpoint):
@@ -2738,21 +2747,17 @@ def exercise_onboarding(work, base_env, endpoint):
         finally:
             terminal.close()
 
-        # An empty Session without a saved model still needs startup setup.
-        # A known default with a missing key goes directly to masked entry.
-        assert json.loads(inspection.stdout)["last_model"] is None
+        # Setup already bound this empty Session. Losing its key does not restart onboarding.
+        assert json.loads(inspection.stdout)["last_model"] == {"provider": "openai", "model": "gpt-5.4-mini"}
         subprocess.run([binary, "logout", "openai"], env=env, capture_output=True, check=True)
-        before = sessions[0].read_bytes()
         terminal = Terminal(cwd, env, mode, ["--session", sessions[0], "--tui-mode", mode])
         try:
-            terminal.wait(lambda: "openai API key:" in terminal.text())
-            terminal.send(b"\x03")
-            terminal.wait(lambda: "choose a model to retry" in terminal.text())
-            terminal.send(b"\x03")  # Startup chooser dismissal is not guarded.
-            terminal.wait_exit()
-            assert sessions[0].read_bytes() == before, "cancelled setup changed the saved Session"
+            terminal.wait_ready(lambda: "openai/gpt-5.4-mini · reasoning default" in terminal.text())
+            assert "openai API key:" not in terminal.text() and "Choose default model" not in terminal.text()
+            terminal.finish()
         finally:
             terminal.close()
+        assert subprocess.check_output([binary, "--session", sessions[0], "inspect"], env=env) == inspection.stdout
         assert not unexpected_connections, unexpected_connections
         assert not requests, "setup issued a model request"
 

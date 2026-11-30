@@ -5,8 +5,8 @@ use ion_ai::{
     ModelRouteReason, PromptCacheIntent, ProviderErrorKind, Reasoning, Role, ToolChoice, ToolSpec,
 };
 use ion_core::{
-    Session, ToolActivityKind, ToolDefinition, ToolExecutor, ToolExposure, ToolInvocation,
-    ToolOutput, ToolPresentation, ToolRegistration, ToolSet, ToolSource,
+    ToolActivityKind, ToolDefinition, ToolExecutor, ToolExposure, ToolInvocation, ToolOutput,
+    ToolPresentation, ToolRegistration, ToolSet, ToolSource,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -233,21 +233,29 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
         .is_err()
     );
 
-    use crate::{Application, BindingChange, CodingApplication, CodingModel};
+    use crate::{
+        Application, BindingChange, CodingApplication, CodingModel, SessionOptions, SessionTarget,
+    };
     let host = Arc::new(host);
     let application = CodingApplication::new(host.clone(), Some(Arc::new(Echo)))
         .with_tool_selection(ion_core::ToolSelection::include(["echo".to_owned()]));
-    let session =
-        Arc::new(Session::create(fixture.dir.join("turn.sqlite"), Some(&fixture.dir)).unwrap());
-    let setup = application
-        .setup(
-            session.clone(),
-            CodingModel::ChatGpt(b.bind(MODEL).unwrap()),
-            None,
-            None,
-            host.resources(&fixture.dir).unwrap(),
-        )
-        .unwrap();
+    let second_plan = b.bind(MODEL).unwrap();
+    let cwd = fixture.dir.canonicalize().unwrap();
+    let mut startup = application.open_session(
+        SessionTarget::Create(cwd.join("turn.sqlite")),
+        cwd.clone(),
+        CodingModel::ChatGpt(second_plan.clone()),
+        SessionOptions::default(),
+        host.resources(&cwd).unwrap(),
+        stop.clone(),
+    );
+    let setup = startup.join().await.unwrap();
+    let session = setup.session().clone();
+    assert_eq!(setup.agent().model(), second_plan.identity());
+    assert_eq!(
+        session.model_preference().unwrap().as_ref(),
+        Some(second_plan.identity())
+    );
     assert_ne!(setup.agent().model(), identity);
     let mut control = setup.into_control::<()>();
     let switch = control
