@@ -1971,6 +1971,50 @@ def exercise_orientation(work, env, endpoint):
         print(f"Orientation {mode}: initial model survives empty reopen, canonical model patterns, failed-selection custody, name/new, help, passive Core context estimate and exact draft (tiny resize in fullscreen): OK", flush=True)
 
 
+def exercise_new_after_deleted_default(work, base_env, endpoint):
+    for mode in ("inline", "fullscreen"):
+        cwd = work / f"new-missing-default-{mode}"
+        cwd.mkdir()
+        home = cwd / "ion"
+        env = dict(base_env, ION_HOME=str(home))
+
+        def run(*args):
+            return subprocess.check_output([binary, *args], cwd=cwd, env=env, timeout=12)
+
+        for provider, model in (("surviving", "active"), ("removed", "unused")):
+            run("use", provider, model, "--endpoint", endpoint, "--wire", "chat-completions")
+        before = len(requests)
+        terminal = Terminal(cwd, env, mode, ["--model", "surviving/active", "--tui-mode", mode, "chat"])
+        try:
+            terminal.wait_ready(lambda: "surviving/active · reasoning default" in painted_text(terminal.lifecycle_output))
+            original, = home.rglob("*.sqlite")
+            saved = run("--session", original, "inspect")
+            settings = home / "models.json"
+            config = json.loads(settings.read_bytes())
+            missing = {"provider": "removed", "model": "unused"}
+            assert config["default"] == missing
+            config["custom"] = [route for route in config["custom"] if route["provider"] != "removed"]
+            settings.write_text(json.dumps(config))
+            unchanged = settings.read_bytes()
+            terminal.send("/new\r")
+            terminal.wait_ready(lambda: "Started a new session with the current model; default removed/unused is unavailable" in terminal.text())
+            created, = set(home.rglob("*.sqlite")) - {original}
+            fresh = json.loads(run("--session", created, "inspect"))
+            assert fresh["last_model"] == {"provider": "surviving", "model": "active"}, fresh
+            assert [entry["kind"] for entry in fresh["entries"]] == ["model_selected"], fresh
+            assert run("--session", original, "inspect") == saved and settings.read_bytes() == unchanged
+            assert len(requests) == before
+            terminal.send("NEW_CURRENT_ROUTE\r")
+            terminal.wait_ready(lambda: "DONE_NEW_CURRENT_ROUTE" in terminal.text())
+            assert len(requests) == before + 1 and requests[-1]["model"] == "active"
+            assert user_text(requests[-1]) == "NEW_CURRENT_ROUTE"
+            terminal.finish()
+        finally:
+            terminal.close()
+    requests.clear()
+    print("New Session: deleted configured default keeps the exact selected route without changing the default: OK", flush=True)
+
+
 def exercise_scoped_models(work, base_env, endpoint):
     for mode in ("inline", "fullscreen"):
         cwd = work / f"{mode}-scoped-models"
@@ -2817,6 +2861,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_reasoning_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_plan_default_unavailable(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_new_after_deleted_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_scoped_models(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_configuration(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_keybindings(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

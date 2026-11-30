@@ -621,7 +621,15 @@ pub(super) fn binding_finished(
                     None => "Generation effort selected".into(),
                 },
                 BindingResult::SessionNamed { .. } => "Session renamed".into(),
-                BindingResult::SessionCreated => "Started a new session".into(),
+                BindingResult::SessionCreated {
+                    unavailable_default,
+                } => match unavailable_default {
+                    Some(model) => format!(
+                        "Started a new session with the current model; default {}/{} is unavailable",
+                        model.provider, model.model
+                    ),
+                    None => "Started a new session".into(),
+                },
                 BindingResult::SessionCloned { session_id } => {
                     format!("Cloned conversation as {session_id}; workspace files unchanged")
                 }

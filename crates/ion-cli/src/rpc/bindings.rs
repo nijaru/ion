@@ -133,7 +133,14 @@ impl Control {
             BindingResult::ReasoningSelected { reasoning } => json!({"reasoning":reasoning.to_string()}),
             BindingResult::SessionNamed { name } => json!({"name":name}),
             BindingResult::ContextNavigated(position) => json!({"position":position,"files_unchanged":true}),
-            BindingResult::SessionCreated | BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } | BindingResult::SessionSwitched => json!({"session":self.session_id(),"model":self.host.agent().model()}),
+            BindingResult::SessionCreated { unavailable_default } => {
+                let mut data = json!({"session":self.session_id(),"model":self.host.agent().model()});
+                if let Some(model) = unavailable_default {
+                    data["unavailable_default"] = json!(model);
+                }
+                data
+            }
+            BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } | BindingResult::SessionSwitched => json!({"session":self.session_id(),"model":self.host.agent().model()}),
         });
         if output.is_healthy() {
             output.enqueue_reliable(

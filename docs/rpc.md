@@ -9,6 +9,8 @@ For CLI grammar, use `ion run --help` and `ion rpc --help`. The current RPC comm
 
 Reopen an existing Session with `ion --session ID rpc` to read its saved history and model without contacting the provider. If the saved route is unavailable, `prompt` returns unaccepted input; it does not try another model. Use `list_models` and `set_model` to choose a configured route explicitly, then submit any returned input again yourself. A successful `set_model` reply includes `adjusted_reasoning` if Ion had to change the effort to suit the new route. Selecting another ChatGPT plan account in a new process still uses `--chatgpt PROFILE/MODEL`.
 
+If the configured default route was removed, `new_session` can keep the current configured model. In that case the reply names the bound `model` and the removed `unavailable_default`. It does not update the default setting.
+
 ## RPC input and attachments
 
 Commands are JSON objects with a `type` and optional string `id` for reply correlation. For example:

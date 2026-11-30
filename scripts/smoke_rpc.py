@@ -642,6 +642,31 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         assert source_again["success"] and source_again["data"]["session"] == session, source_again
         assert source_again["data"]["model"]["provider"] == "rpc-alt", source_again
 
+        settings = work / "ion/models.json"
+        original_settings = settings.read_bytes()
+        stale = json.loads(original_settings)
+        missing = {"provider": "rpc-smoke", "model": "rpc-model"}
+        assert stale["default"] == missing
+        stale["custom"] = [route for route in stale["custom"] if route["provider"] != "rpc-smoke"]
+        settings.write_text(json.dumps(stale))
+        unchanged = settings.read_bytes()
+        send(child, {"id": "new-current", "type": "new_session"})
+        current = read_response(child)
+        assert current["success"] and current["data"]["session"] != session, current
+        assert current["data"]["model"] == source_again["data"]["model"], current
+        assert current["data"]["unavailable_default"] == missing, current
+        assert len(requests) == before_switch and settings.read_bytes() == unchanged
+        stale["custom"] = [route for route in stale["custom"] if route["provider"] != "rpc-alt"]
+        settings.write_text(json.dumps(stale))
+        databases = set((work / "ion").rglob("*.sqlite"))
+        send(child, {"id": "new-no-current", "type": "new_session"})
+        failed = read_response(child)
+        assert not failed["success"] and "no configured route for rpc-alt/alt-model" in failed["error"], failed
+        send(child, {"id": "unchanged-after-refusal", "type": "get_state"})
+        assert read_response(child)["data"]["session"] == current["data"]["session"]
+        assert len(requests) == before_switch and set((work / "ion").rglob("*.sqlite")) == databases
+        settings.write_bytes(original_settings)
+
         (prompts / "late.md").write_text("A later prompt.\n")
         send(child, {"id": "new", "type": "new_session"})
         fresh = read_response(child)

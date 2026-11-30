@@ -147,7 +147,9 @@ pub enum BindingResult {
     SessionNamed {
         name: Option<String>,
     },
-    SessionCreated,
+    SessionCreated {
+        unavailable_default: Option<ModelRef>,
+    },
     SessionCloned {
         session_id: String,
     },
@@ -482,6 +484,58 @@ impl BindingSource {
         })
     }
 
+    fn prepare_new(&self) -> Result<(PreparedBinding, Option<ModelRef>)> {
+        use crate::{ModelBilling, model_setup::RouteNotConfigured};
+
+        let cwd = self.session.cwd();
+        let billing = self.runtime.billing.as_deref();
+        let (runtime, unavailable_default) = if matches!(
+            billing,
+            Some(ModelBilling::ChatGptPlan(_))
+        ) {
+            // Do not implicitly leave an active plan or switch its account.
+            (self.runtime.clone(), None)
+        } else {
+            let default = self.application.runtime(cwd, None, self.questions.clone());
+            match default {
+                Err(error)
+                    if matches!(
+                        billing,
+                        Some(
+                            ModelBilling::ApiKey
+                                | ModelBilling::CustomApiKey
+                                | ModelBilling::CustomEndpoint
+                        )
+                    ) && error.is::<RouteNotConfigured>() =>
+                {
+                    // A deleted configured default should not strand /new when
+                    // the user has another selected route. Never scan other
+                    // credentials or substitute a different billing authority.
+                    let model = self.runtime.agent.model();
+                    let runtime =
+                        self.application
+                            .runtime(cwd, Some(model), self.questions.clone())?;
+                    validate_model(&runtime, Some(model))?;
+                    ensure!(
+                        runtime.billing.as_deref() == billing,
+                        "current model billing changed; select the model explicitly before starting a new Session"
+                    );
+                    let missing = error.downcast::<RouteNotConfigured>()?.0;
+                    (runtime, Some(missing))
+                }
+                result => (result?, None),
+            }
+        };
+        Ok((
+            PreparedBinding {
+                resources: self.application.resources(cwd)?,
+                commands: self.application.commands(cwd)?,
+                runtime,
+            },
+            unavailable_default,
+        ))
+    }
+
     fn reload(&self, stop: &CancellationToken, result: BindingResult) -> Result<BindingDelta> {
         let resources = self.application.resources(self.session.cwd())?;
         let commands = self.application.commands(self.session.cwd())?;
@@ -570,20 +624,7 @@ impl BindingSource {
             BindingChange::NewSession => {
                 let _idle = self.session.reserve_idle()?;
                 // New Sessions use the default effort, unlike conversation copies.
-                // Do not implicitly leave an active plan or switch its account.
-                // Other Sessions use the operator's saved default.
-                let prepared = if matches!(
-                    self.runtime.billing.as_deref(),
-                    Some(crate::ModelBilling::ChatGptPlan(_))
-                ) {
-                    PreparedBinding {
-                        resources: self.application.resources(self.session.cwd())?,
-                        commands: self.application.commands(self.session.cwd())?,
-                        runtime: self.runtime.clone(),
-                    }
-                } else {
-                    self.prepare(self.session.cwd(), None)?
-                };
+                let (prepared, unavailable_default) = self.prepare_new()?;
                 let reasoning = prepared
                     .runtime
                     .agent
@@ -603,7 +644,9 @@ impl BindingSource {
                 )?);
                 Ok(BindingDelta {
                     prepared: PreparedChange::Replacement(session, prepared),
-                    result: BindingResult::SessionCreated,
+                    result: BindingResult::SessionCreated {
+                        unavailable_default,
+                    },
                 })
             }
             BindingChange::CloneSession => {
