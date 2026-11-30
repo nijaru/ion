@@ -589,17 +589,14 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 (application.restore_configured_model(model)?, true)
             } else {
                 let selection = match cli.model {
-                    Some(pattern) => {
-                        models.resolve_pattern(&pattern.text, pattern.provider.as_deref(), credentials)
-                    }
-                    None => models.choose(None, previous.clone(), credentials),
+                    Some(pattern) => models.resolve_pattern(&pattern.text, pattern.provider.as_deref(), credentials).map(CodingModel::from),
+                    None if previous.is_some() => models.choose(None, previous.clone(), credentials).map(CodingModel::from),
+                    None => models.choose_default(credentials),
                 };
                 // Browsing an already-selected conversation is not model access.
                 // Explicit new inputs or a different model retain startup preflight.
                 let passive_reopen = passive_candidate
-                    && previous.as_ref().is_some_and(|previous| selection.as_ref().is_ok_and(|selected| {
-                        selected.provider == previous.provider && selected.model == previous.model
-                    }));
+                    && previous.as_ref().is_some_and(|previous| selection.as_ref().is_ok_and(|selected| selected.identity() == *previous));
                 let selected = if interactive_setup && !passive_reopen {
                     // Don't hold the writer across a model picker or credential
                     // entry. A saved path must still resolve on later acquisition.
@@ -609,7 +606,18 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     }
                     use terminal_client::SetupSelection;
                     let setup = match selection {
-                        Ok(selected) => SetupSelection::Resolved(selected),
+                        Ok(CodingModel::Configured(selected)) => SetupSelection::Resolved(selected),
+                        Ok(CodingModel::ChatGpt(plan)) => {
+                            match plan.validate_access(&stop).await {
+                                Ok(()) => SetupSelection::ReadyPlan(plan),
+                                Err(error) if !stop.is_cancelled() => SetupSelection::Choose {
+                                    save_default: !saved,
+                                    notice: Some(format!("Default ChatGPT plan unavailable: {error} · choose another model")),
+                                },
+                                Err(error) => return Err(error.into()),
+                            }
+                        }
+                        Ok(CodingModel::Unavailable(_)) => bail!("unavailable model cannot start a new Session"),
                         Err(error) if error.is::<ion_app::ModelSelectionRequired>() => {
                             SetupSelection::Choose { save_default: !saved, notice: None }
                         }
@@ -627,7 +635,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     };
                     selected
                 } else {
-                    CodingModel::Configured(selection?)
+                    let selected = selection?;
+                    if let CodingModel::ChatGpt(plan) = &selected {
+                        plan.validate_access(&stop).await?;
+                    }
+                    selected
                 };
                 if !passive_reopen && let CodingModel::Configured(selection) = &selected {
                     selection.require_access(credentials)?;

@@ -585,11 +585,10 @@ impl Application for CodingApplication {
                 questions,
             );
         }
-        let selected = self
-            .host
-            .models()
-            .choose(None, model.cloned(), self.host.credentials())?
-            .into();
+        let selected = match model {
+            Some(model) => self.host.models().resolve_identity(model)?.into(),
+            None => self.host.models().choose_default(self.host.credentials())?,
+        };
         self.runtime_with_selection(
             cwd.context("coding requires a working directory")?,
             &selected,

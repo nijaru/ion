@@ -46,8 +46,16 @@ pub(super) enum ReadOutput {
     ModelAccess {
         selection: ion_app::Selection,
         missing: bool,
+        save_default: bool,
     },
-    SelectModel(ion_ai::ModelRef),
+    SelectModel {
+        identity: ion_ai::ModelRef,
+        default_store: Option<std::sync::Arc<ion_app::Host>>,
+    },
+    ModelDefaultSaved {
+        label: String,
+        result: Result<()>,
+    },
     Reload(Box<Presentation>),
     SessionInfo(String),
     Context(super::navigation::ContextPickerValue),
@@ -173,6 +181,7 @@ pub(super) struct Binding {
     pub(super) source: Option<EditorDraft>,
     restore: Option<ion_ai::Message>,
     presentation: Option<Box<Presentation>>,
+    default_store: Option<std::sync::Arc<ion_app::Host>>,
 }
 
 pub(super) enum UiEffect {
@@ -180,6 +189,7 @@ pub(super) enum UiEffect {
     ModelAccess {
         selection: ion_app::Selection,
         missing: bool,
+        save_default: bool,
         source: Option<EditorDraft>,
     },
 }
@@ -447,8 +457,24 @@ pub(super) fn start_binding(
         source: None,
         restore,
         presentation: None,
+        default_store: None,
     });
     ui.status = "Preparing Session change…".into();
+    Ok(())
+}
+
+pub(super) fn start_model_binding(
+    runtime: &mut SessionControl<EditorDraft>,
+    ui: &mut Frontend,
+    change: BindingChange,
+    default_store: Option<std::sync::Arc<ion_app::Host>>,
+) -> Result<()> {
+    start_binding(runtime, ui, change, None)?;
+    ui.session_io
+        .binding
+        .as_mut()
+        .expect("started model selection")
+        .default_store = default_store;
     Ok(())
 }
 
@@ -476,7 +502,9 @@ pub(super) fn binding_finished(
     ui.session_io.request_refresh();
     match finished.result {
         Ok(result) => {
+            let mut default_store = None;
             if let Some(pending) = pending {
+                default_store = pending.default_store;
                 ui.session_io.restore = pending.restore;
                 if let Some(presentation) = pending.presentation {
                     ui.editor.break_edit_focus();
@@ -494,7 +522,36 @@ pub(super) fn binding_finished(
                 BindingResult::ResourcesReloaded => String::new(),
                 BindingResult::ModelSelected => {
                     let model = control.agent().model();
-                    format!("Selected {}/{}", model.provider, model.model)
+                    if let Some(store) = default_store {
+                        let identity = model.clone();
+                        let label = match ui.model_billing.as_ref() {
+                            Some(ion_app::ModelBilling::ChatGptPlan(Some(profile))) => {
+                                format!("{} · ChatGPT plan ({profile})", model.model)
+                            }
+                            _ => format!("{}/{}", model.provider, model.model),
+                        };
+                        // The Session commit is already durable. Own and join the
+                        // separate settings write even if the terminal closes now.
+                        let write = ui
+                            .session_io
+                            .start_file_write(control.session(), async move {
+                                let result = tokio::task::spawn_blocking(move || {
+                                    store.models().save_default_identity(identity)
+                                })
+                                .await
+                                .context("join default model save")
+                                .and_then(|result| result);
+                                Ok(ReadOutput::ModelDefaultSaved { label, result })
+                            });
+                        match write {
+                            Ok(()) => "Saving default model…".into(),
+                            Err(error) => format!(
+                                "Model selected for this Session; default not saved: {error:#}"
+                            ),
+                        }
+                    } else {
+                        format!("Selected {}/{}", model.provider, model.model)
+                    }
                 }
                 BindingResult::ReasoningSelected => "Generation effort selected".into(),
                 BindingResult::SessionNamed { .. } => "Session renamed".into(),
@@ -641,16 +698,32 @@ pub(super) fn apply(
                 Err(error) => format!("Model scope save failed: {error:#}"),
             };
         }
-        Ok(ReadOutput::ModelAccess { selection, missing }) => {
+        Ok(ReadOutput::ModelAccess {
+            selection,
+            missing,
+            save_default,
+        }) => {
             return Ok(Some(UiEffect::ModelAccess {
                 selection,
                 missing,
+                save_default,
                 source,
             }));
         }
-        Ok(ReadOutput::SelectModel(identity)) => {
-            let result = start_binding(runtime, ui, BindingChange::SelectModel(identity), None);
+        Ok(ReadOutput::SelectModel {
+            identity,
+            default_store,
+        }) => {
+            let result = start_model_binding(
+                runtime,
+                ui,
+                BindingChange::SelectModel(identity),
+                default_store,
+            );
             finish_command(ui, source, result);
+        }
+        Ok(ReadOutput::ModelDefaultSaved { label, result }) => {
+            ui.status = model_default_status(&label, &result);
         }
         Ok(ReadOutput::Reload(presentation)) => {
             match start_binding(runtime, ui, BindingChange::ReloadResources, None) {
@@ -784,6 +857,15 @@ pub(super) fn cleanup(ui: &mut Frontend, finished: ReadFinished, outcome: &mut R
             );
             return;
         }
+        Ok(ReadOutput::ModelDefaultSaved { label, result }) => {
+            ui.status = model_default_status(&label, &result);
+            if let Err(error) =
+                result.context("Model selected for this Session; default not saved during shutdown")
+            {
+                super::activity::combine_error(outcome, error);
+            }
+            return;
+        }
         Ok(ReadOutput::ModelScopeSave { result, .. }) => {
             if let Err(error) = result.context("save model scope during shutdown") {
                 super::activity::combine_error(outcome, error);
@@ -808,6 +890,13 @@ pub(super) fn cleanup(ui: &mut Frontend, finished: ReadFinished, outcome: &mut R
     }
     if let Err(error) = result {
         super::activity::combine_error(outcome, error);
+    }
+}
+
+fn model_default_status(label: &str, result: &Result<()>) -> String {
+    match result {
+        Ok(()) => format!("Default model: {label}"),
+        Err(error) => format!("Model selected for this Session; default not saved: {error:#}"),
     }
 }
 

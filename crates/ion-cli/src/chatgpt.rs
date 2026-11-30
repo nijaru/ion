@@ -94,12 +94,7 @@ pub(crate) async fn resolve(
     } else {
         let model = saved.context("a saved ChatGPT plan model is required")?;
         let bound = restore_saved(host, model)?;
-        let service = bound.service();
-        tokio::select! {
-            biased;
-            () = stop.cancelled() => anyhow::bail!("ChatGPT account check interrupted"),
-            result = service.validate_access() => result?,
-        }
+        bound.validate_access(stop).await?;
         Ok(bound)
     }
 }

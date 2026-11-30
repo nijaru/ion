@@ -32,13 +32,14 @@ pub(super) enum PickerValue {
         search: SessionSearch,
     },
     Model(ModelRef),
+    DefaultModel(ModelRef),
     ScopeRow,
     SaveModelScope(ScopeSave),
     Reasoning(ion_ai::Reasoning),
     Login(String),
     LogoutKey(String),
     Plan(super::plan::PlanRequest),
-    PlanModel(std::sync::Arc<ion_app::ChatGptModels>, String),
+    PlanModel(std::sync::Arc<ion_app::ChatGptModels>, String, bool),
     RemoveAttachment {
         index: usize,
         baseline: u64,
@@ -206,6 +207,7 @@ pub(super) struct Pickers {
     // Presentation-only state; never captured by discovery jobs or persisted.
     named_only: bool,
     pub(super) models: Option<ModelScope>,
+    pub(super) save_model_default: bool,
     pub(super) scope_editor: Option<ScopeEditor>,
 }
 
@@ -276,6 +278,17 @@ impl Pickers {
             keys.hint(KeyAction::SelectPageUp),
             keys.hint(KeyAction::SelectPageDown)
         );
+        if self.save_model_default
+            && matches!(
+                self.selected_value(),
+                Some(PickerValue::Model(_) | PickerValue::PlanModel(..))
+            )
+        {
+            controls.push_str(&format!(
+                " · {} set as default",
+                keys.hint(KeyAction::ScopeSave)
+            ));
+        }
         if picker
             .items
             .iter()
@@ -984,9 +997,10 @@ impl Pickers {
                     self.move_selection(action == Some(KeyAction::SelectPageDown), steps);
                 }
             }
-            Some(KeyAction::Confirm | KeyAction::Toggle)
+            Some(KeyAction::Confirm | KeyAction::Toggle | KeyAction::ScopeSave)
                 if !loading
                     && (action == Some(KeyAction::Confirm)
+                        || (action == Some(KeyAction::ScopeSave) && self.save_model_default)
                         || (picker.query.is_empty()
                             && picker
                                 .items
@@ -1002,6 +1016,17 @@ impl Pickers {
                         *painted == PickerCandidate::of(&picker.items[*index])
                     })
                 });
+                if action == Some(KeyAction::ScopeSave) {
+                    let value = match &picker.items[index?].value {
+                        PickerValue::Model(model) => PickerValue::DefaultModel(model.clone()),
+                        PickerValue::PlanModel(models, slug, _) => {
+                            PickerValue::PlanModel(models.clone(), slug.clone(), true)
+                        }
+                        _ => return None,
+                    };
+                    self.close();
+                    return Some(value);
+                }
                 if let Some(index) = index {
                     // These actions leave the picker in place. Recorded tool
                     // details take input priority until the inspector closes.

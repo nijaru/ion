@@ -257,6 +257,15 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     let agent = control.agent().clone();
     assert_eq!(agent.model(), identity);
     assert_eq!(session.model_preference().unwrap().as_ref(), Some(identity));
+    host.models()
+        .save_default_identity(agent.model().clone())
+        .unwrap();
+    let default = host.models().choose_default(host.credentials()).unwrap();
+    assert!(matches!(&default, CodingModel::ChatGpt(saved) if saved.profile().is_none()));
+    assert_eq!(&default.identity(), identity);
+    assert!(!host.config_root().join("chatgpt").exists());
+    let from_default = application.runtime(Some(&fixture.dir), None, None).unwrap();
+    assert_eq!(from_default.agent.model(), identity);
     let (answer, ()) = tokio::join!(
         agent.submit(
             session.clone(),
@@ -351,11 +360,21 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
     assert_ne!(&selected, identity);
     let before = session.view().unwrap().entries;
     let failed = control
-        .start_binding(BindingChange::SelectPlanModel(bound))
+        .start_binding(BindingChange::SelectPlanModel(bound.clone()))
         .unwrap();
     assert!(control.join_binding(failed).await.unwrap().result.is_err());
     assert_eq!(control.agent().model(), &selected);
     assert_eq!(session.view().unwrap().entries, before);
+    // The exact saved default cannot drift to the other signed-in account,
+    // even when it exposes the same slug and was selected in this Session.
+    let saved = host.models().choose_default(host.credentials()).unwrap();
+    assert_eq!(&saved.identity(), identity);
+    let base = format!("http://{}", peer.listener.local_addr().unwrap());
+    let restored = ChatGptModel::saved_for_fixture(fixture.root(), saved.identity(), &base);
+    assert_eq!(
+        restored.validate_access(stop).await.unwrap_err().kind,
+        ProviderErrorKind::Authentication
+    );
     peer.none().await;
     assert!(control.shutdown().await.cleanup_errors.is_empty());
     session.shutdown().await.unwrap();

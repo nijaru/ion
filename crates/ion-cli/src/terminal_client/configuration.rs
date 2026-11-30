@@ -299,6 +299,7 @@ pub(super) fn remove_saved_key(
 pub(super) enum ModelRequest {
     Pattern(String),
     Identity(ModelRef),
+    Default(ModelRef),
     Cycle(ion_app::ModelCycleDirection),
 }
 
@@ -318,13 +319,14 @@ pub(super) fn select_model(
         .start_binding_read(runtime.session(), async move {
             io.run(move |_| {
                 Ok((|| -> Result<_> {
+                    let save_default = matches!(request, ModelRequest::Default(_));
                     let selection = match request {
                         ModelRequest::Pattern(pattern) => Some(services.models().resolve_pattern(
                             &pattern,
                             None,
                             services.credentials(),
                         )?),
-                        ModelRequest::Identity(identity) => {
+                        ModelRequest::Identity(identity) | ModelRequest::Default(identity) => {
                             Some(services.models().resolve_identity(&identity)?)
                         }
                         ModelRequest::Cycle(direction) => direction.candidate(
@@ -338,7 +340,11 @@ pub(super) fn select_model(
                         ));
                     };
                     let missing = selection.credential_missing(services.credentials())?;
-                    Ok(super::session_io::ReadOutput::ModelAccess { selection, missing })
+                    Ok(super::session_io::ReadOutput::ModelAccess {
+                        selection,
+                        missing,
+                        save_default,
+                    })
                 })())
             })
             .await?
@@ -350,6 +356,7 @@ pub(super) fn model_access_ready(
     ui: &mut Frontend,
     services: std::sync::Arc<Host>,
     selection: ion_app::Selection,
+    save_default: bool,
 ) -> Result<()> {
     let io = runtime.session().io()?;
     ui.session_io
@@ -357,9 +364,10 @@ pub(super) fn model_access_ready(
             io.run(move |_| {
                 Ok((|| -> Result<_> {
                     selection.require_access(services.credentials())?;
-                    Ok(super::session_io::ReadOutput::SelectModel(
-                        selection.identity(),
-                    ))
+                    Ok(super::session_io::ReadOutput::SelectModel {
+                        identity: selection.identity(),
+                        default_store: save_default.then_some(services),
+                    })
                 })())
             })
             .await?

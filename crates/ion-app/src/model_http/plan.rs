@@ -335,6 +335,10 @@ impl ChatGptModel {
         self.binding.listed().map(|plan| &plan.profile)
     }
 
+    pub async fn validate_access(&self, stop: &CancellationToken) -> Result<(), ProviderError> {
+        self.binding.authorization(stop).await.map(|_| ())
+    }
+
     pub fn service(&self) -> Arc<dyn ModelService> {
         self.service.clone()
     }

@@ -76,6 +76,7 @@ impl PlanRequest {
                 match chatgpt::plan_models(&host, profile.clone(), &stop).await {
                     Ok(models) => {
                         let models = Arc::new(models);
+                        let default = host.models().saved_default()?;
                         let mut items = Vec::new();
                         let mut selected = 0;
                         for entry in models.entries() {
@@ -85,11 +86,15 @@ impl PlanRequest {
                             if is_current {
                                 selected = items.len();
                             }
+                            let is_default = default.as_ref().is_some_and(|model| {
+                                models.provider() == model.provider && entry.slug() == model.model
+                            });
                             items.push(PickerItem {
                                 label: format!(
-                                    "{}{}",
+                                    "{}{}{}",
                                     entry.slug(),
-                                    if is_current { " (current)" } else { "" }
+                                    if is_current { " (current)" } else { "" },
+                                    if is_default { " (default)" } else { "" },
                                 ),
                                 detail: Some(format!(
                                     "{} · ChatGPT plan ({profile})",
@@ -98,6 +103,7 @@ impl PlanRequest {
                                 value: PickerValue::PlanModel(
                                     models.clone(),
                                     entry.slug().to_owned(),
+                                    false,
                                 ),
                             });
                         }

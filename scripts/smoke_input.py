@@ -612,6 +612,125 @@ def exercise_stale_default(work, base_env, endpoint):
     print("Stale default: startup picker, cancellation and explicit replacement without fallback: OK", flush=True)
 
 
+def exercise_model_default(work, base_env, endpoint):
+    for mode in ("inline", "fullscreen"):
+        cwd = work / f"model-default-{mode}"
+        cwd.mkdir()
+        home = cwd / "ion"
+        env = dict(base_env, ION_HOME=str(home))
+        for provider in ("other", "original"):
+            subprocess.run([binary, "use", provider, "fixture", "--endpoint", endpoint,
+                            "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+        settings = home / "models.json"
+        original = settings.read_bytes()
+        before = len(requests)
+        terminal = Terminal(cwd, env, mode)
+        try:
+            painted = lambda: painted_text(terminal.lifecycle_output)
+            terminal.wait_ready(lambda: "custom · original/fixture" in painted())
+            terminal.send(b"leftright\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x0c")
+            terminal.wait(lambda: "Choose model" in painted())
+            terminal.send("other/fixture")
+            terminal.wait(lambda: "1 match(es)" in painted() and "other/fixture" in painted())
+            terminal.send(b"\r")
+            terminal.wait_ready(lambda: "custom · other/fixture" in painted() and "leftright" in painted())
+            assert settings.read_bytes() == original, "Enter must select for the Session only"
+            if mode == "fullscreen":
+                # Route reads and the Session commit still work; only the
+                # independent config write is refused by the native lock.
+                lock = home / "models.lock"
+                lock.unlink()
+                lock.mkdir()
+                try:
+                    terminal.send(b"\x0c")
+                    terminal.wait(lambda: "Choose model" in painted() and "other/fixture (current)" in painted())
+                    terminal.send(b"\x13")
+                    terminal.wait_ready(lambda: "Model selected for this Session; default not saved" in painted())
+                    assert "custom · other/fixture" in painted()
+                    assert settings.read_bytes() == original and len(requests) == before
+                finally:
+                    lock.rmdir()
+            terminal.send(b"\x0c")
+            terminal.wait(lambda: "Choose model" in painted() and "other/fixture (current)" in painted())
+            terminal.send(b"\x13")
+            terminal.wait_ready(lambda: "Default model: other/fixture" in painted())
+            expected = json.loads(original)
+            expected["default"]["provider"] = "other"
+            assert json.loads(settings.read_bytes()) == expected
+            assert len(requests) == before, "model changes must not send the draft"
+            terminal.send("_KEPT_\r")
+            terminal.wait_ready(lambda: "DONE_left_KEPT_right" in terminal.text())
+            terminal.finish()
+        finally:
+            terminal.close()
+        assert len(requests) == before + 1 and user_text(requests[-1]) == "left_KEPT_right"
+        terminal = Terminal(cwd, env, mode)
+        try:
+            painted = lambda: painted_text(terminal.lifecycle_output)
+            terminal.wait_ready(lambda: "custom · other/fixture" in painted())
+            if mode == "inline":
+                terminal.finish()
+            else:
+                with (home / "models.lock").open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    terminal.send(b"\x0c")
+                    terminal.wait(lambda: "Choose model" in painted())
+                    terminal.send("original/fixture")
+                    terminal.wait(lambda: "1 match(es)" in painted() and "original/fixture" in painted())
+                    terminal.send(b"\x13")
+                    terminal.wait(lambda: "Saving default model" in painted())
+                    terminal.child.send_signal(signal.SIGTERM)
+                    terminal.paint()
+                    assert terminal.child.poll() is None and json.loads(settings.read_bytes()) == expected
+                terminal.wait_exit(expected=1)
+                terminal.paint()
+                assert "terminal interrupted" in terminal.text(), terminal.text()[-1500:]
+                assert settings.read_bytes() == original, "shutdown must join an admitted settings write"
+        finally:
+            terminal.close()
+        assert len(requests) == before + 1, "fresh start must not replay the last draft"
+    requests.clear()
+    print("Model picker: Enter selects for this Session; Ctrl-S saves a fresh-launch default; draft and caret retained: OK", flush=True)
+
+
+def exercise_plan_default_unavailable(work, base_env, endpoint):
+    cwd = work / "unavailable-plan-default"
+    cwd.mkdir()
+    home = cwd / "ion"
+    env = dict(base_env, ION_HOME=str(home))
+    subprocess.run([binary, "use", "replacement", "fixture", "--endpoint", endpoint,
+                    "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+    settings = home / "models.json"
+    config = json.loads(settings.read_bytes())
+    config["default"] = {"provider": "chatgpt-plan-" + "1" * 32, "model": "missing-plan-fixture"}
+    config["scope"] = ["replacement/fixture"]
+    settings.write_text(json.dumps(config))
+    original = settings.read_bytes()
+    before = len(requests)
+    command = [binary, "--cwd", cwd, "--models", "replacement/fixture"]
+    refused = subprocess.run([*command, "run", "NO_PLAN_FALLBACK"], env=env,
+                             capture_output=True, timeout=8)
+    assert refused.returncode == 1 and b"saved ChatGPT plan account is not available" in refused.stderr, refused
+    assert not list(home.rglob("*.sqlite"))
+    terminal = Terminal(cwd, env, "inline", [*command[1:], "chat"])
+    try:
+        terminal.wait_ready(lambda: "Choose default model" in terminal.text()
+                            and "Default ChatGPT plan unavailable" in terminal.text())
+        terminal.send(b"\x1b")
+        terminal.wait_exit()
+    finally:
+        terminal.close()
+    assert settings.read_bytes() == original and not list(home.rglob("*.sqlite"))
+    assert not (home / "chatgpt").exists() and len(requests) == before
+    explicit = subprocess.run([*command, "--model", "replacement/fixture", "run", "EXPLICIT_API_ROUTE"],
+                              env=env, capture_output=True, check=True, timeout=8)
+    assert b"DONE_EXPLICIT_API_ROUTE" in explicit.stdout
+    assert len(requests) == before + 1 and user_text(requests[-1]) == "EXPLICIT_API_ROUTE"
+    assert settings.read_bytes() == original and not (home / "chatgpt").exists()
+    requests.clear()
+    print("Plan default: refuse unattended fallback, cancel repair without writes, honor an explicit API override: OK", flush=True)
+
+
 def exercise_stale_reasoning(work, env, endpoint):
     cwd = work / "stale-reasoning"
     cwd.mkdir()
@@ -2532,6 +2651,8 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_removed_model(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_reasoning(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_model_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_plan_default_unavailable(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_orientation(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_scoped_models(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_configuration(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

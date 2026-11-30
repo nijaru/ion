@@ -232,6 +232,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
     let mut interrupt = init.interrupt;
     let mut initial_prompts = Some(init.initial_prompts).filter(|prompts| !prompts.is_empty());
     let mut program = ProgramStatusState::default();
+    ui.pickers.save_model_default = true;
     let mut terminal_owner = None;
     let mut screen_owner = None;
     let mut outcome = async {
@@ -385,13 +386,13 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                                 Err(error) => crate::clipboard::failure_status(error)?,
                             };
                         }
-                        Ok(Some(session_io::UiEffect::ModelAccess { selection, missing, source })) => {
+                        Ok(Some(session_io::UiEffect::ModelAccess { selection, missing, save_default, source })) => {
                             let access = if runtime.is_busy() {
                                 Err(anyhow::anyhow!("This action is available after the operation"))
                             } else if missing {
                                 login_in_terminal(terminal, screen, init.services.credentials(), &selection.provider, &mut program, &mut ui).await?
                             } else { Ok(()) };
-                            let result = access.and_then(|()| configuration::model_access_ready(&runtime, &mut ui, init.services.clone(), selection));
+                            let result = access.and_then(|()| configuration::model_access_ready(&runtime, &mut ui, init.services.clone(), selection, save_default));
                             match result {
                                 Ok(()) => ui.session_io.retain_source(source),
                                 Err(error) => {
@@ -575,6 +576,12 @@ pub async fn chat(init: ChatInit) -> Result<()> {
     }
     for error in report.cleanup_errors {
         activity::combine_error(&mut outcome, error.into());
+    }
+    // A model binding may have committed before Stop, with its receipt
+    // arriving during shutdown. Finish its requested default write as well.
+    while ui.session_io.has_read() {
+        let finished = ui.session_io.complete().await;
+        session_io::cleanup(&mut ui, finished, &mut outcome);
     }
     if outcome.is_ok() {
         let refreshed: Result<()> = async {

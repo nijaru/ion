@@ -85,6 +85,20 @@ struct ModelConfiguration {
     scope: Option<Vec<ModelScopeEntry>>,
 }
 
+impl ModelConfiguration {
+    fn set_default(&mut self, identity: ModelRef) {
+        self.default = Some(identity.clone());
+        if let Some(scope) = &mut self.scope
+            && !crate::ChatGptPlan::is_saved_identity(&identity)
+        {
+            let entry = ModelScopeEntry::Identity(identity);
+            if !scope.iter().any(|saved| saved.configured() == entry) {
+                scope.push(entry);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Selection {
     pub provider: String,
@@ -157,6 +171,7 @@ impl Selection {
 /// Preferences do not exclude explicit selection of other known routes.
 pub struct ModelChoices {
     pub all: Vec<ModelChoice>,
+    pub default: Option<ModelRef>,
     pub preferred: Option<Vec<ModelRef>>,
 }
 
@@ -241,16 +256,23 @@ impl ModelStore {
             });
             configuration.custom.push(effective);
         }
-        configuration.default = Some(selected.identity());
-        if let Some(scope) = &mut configuration.scope {
-            // `ion use` explicitly saves a default; keep it in the rotation.
-            let entry = ModelScopeEntry::Identity(selected.identity());
-            if !scope.iter().any(|saved| saved.configured() == entry) {
-                scope.push(entry);
-            }
-        }
+        configuration.set_default(selected.identity());
         self.write_configuration(&configuration)?;
         Ok(selected)
+    }
+
+    /// Save an explicitly bound route without storing credentials or modifying the route.
+    pub fn save_default_identity(&self, identity: ModelRef) -> Result<()> {
+        let _lock = config_file::lock(&self.root.join("models.lock"), Visibility::Private)?;
+        let mut configuration = self.configuration()?;
+        if crate::ChatGptPlan::is_saved_identity(&identity) {
+            crate::ChatGptModel::saved(self.root.join("chatgpt"), identity.clone())?;
+        } else {
+            validate_configured_provider(&identity.provider)?;
+            self.resolve_identity_with(&identity, &configuration)?;
+        }
+        configuration.set_default(identity);
+        self.write_configuration(&configuration)
     }
 
     /// Replace only the saved rotation, not the default, routes, or invocation override.
@@ -294,9 +316,45 @@ impl ModelStore {
             });
         }
         let configuration = self.configuration()?;
-        if let Some(entries) = self.effective_scope(&configuration) {
-            let choices =
-                scope::resolve(&entries, self.choices_with(&configuration, credentials)?)?;
+        ensure!(
+            Self::plan_default(&configuration).is_none(),
+            "the default is a ChatGPT plan model; choose an explicit API route"
+        );
+        self.configured_default(&configuration, credentials)
+    }
+
+    pub fn saved_default(&self) -> Result<Option<ModelRef>> {
+        Ok(self.configuration()?.default)
+    }
+
+    /// Resolve the exact billing route of a new coding Session, without testing
+    /// remote access. The configured rotation does not contain plan accounts.
+    pub fn choose_default(&self, credentials: &CredentialStore) -> Result<crate::CodingModel> {
+        let configuration = self.configuration()?;
+        if let Some(identity) = Self::plan_default(&configuration) {
+            return Ok(crate::CodingModel::ChatGpt(crate::ChatGptModel::saved(
+                self.root.join("chatgpt"),
+                identity.clone(),
+            )?));
+        }
+        self.configured_default(&configuration, credentials)
+            .map(Into::into)
+    }
+
+    fn plan_default(configuration: &ModelConfiguration) -> Option<&ModelRef> {
+        configuration
+            .default
+            .as_ref()
+            .filter(|identity| crate::ChatGptPlan::is_saved_identity(identity))
+    }
+
+    fn configured_default(
+        &self,
+        configuration: &ModelConfiguration,
+        credentials: &CredentialStore,
+    ) -> Result<Selection> {
+        if let Some(entries) = self.effective_scope(configuration) {
+            let choices = scope::resolve(&entries, self.choices_with(configuration, credentials)?)?;
             let mut ready = choices.into_iter().filter(ModelChoice::is_ready);
             let first = ready.next();
             let preferred = configuration
@@ -309,7 +367,7 @@ impl ModelStore {
                 .ok_or_else(|| ModelSelectionRequired.into());
         }
         if let Some(selected) = &configuration.default {
-            return self.resolve_identity_with(selected, &configuration);
+            return self.resolve_identity_with(selected, configuration);
         }
         for entry in catalog::models() {
             if credentials.status(entry.provider, Some(entry.api_key_env))?
@@ -465,7 +523,11 @@ impl ModelStore {
                 })
             })
             .transpose()?;
-        Ok(ModelChoices { all, preferred })
+        Ok(ModelChoices {
+            all,
+            preferred,
+            default: configuration.default,
+        })
     }
 
     /// Edit the saved defaults even when --models owns this invocation's rotation.

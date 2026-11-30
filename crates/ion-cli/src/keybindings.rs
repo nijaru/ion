@@ -41,7 +41,7 @@ actions! {
     Model, "app.model.select", COMPOSER, ["ctrl+l"], "Choose Session model";
     ModelForward, "app.model.cycleForward", COMPOSER, ["ctrl+p"], "Cycle to next locally ready model";
     ModelBackward, "app.model.cycleBackward", COMPOSER, ["ctrl+shift+p"], "Cycle to previous locally ready model";
-    ScopeSave, "app.models.save", MODEL_SCOPE, ["ctrl+s"], "Save the ordered model scope";
+    ScopeSave, "app.models.save", PICK_LIST, ["ctrl+s"], "Save the model selection or ordered model scope";
     ScopeEnable, "app.models.enableAll", MODEL_SCOPE, ["ctrl+a"], "Enable all models matching the search";
     ScopeClear, "app.models.clearAll", MODEL_SCOPE, ["ctrl+x"], "Clear all models matching the search";
     ScopeProvider, "app.models.toggleProvider", MODEL_SCOPE, ["alt+p"], "Toggle all known models for the selected provider";
@@ -129,6 +129,7 @@ impl KeyAction {
                 | Self::CycleReasoning
                 | Self::QuestionCollapse
                 | Self::Scope
+                | Self::ScopeSave
                 | Self::NamedSessions
         )
     }

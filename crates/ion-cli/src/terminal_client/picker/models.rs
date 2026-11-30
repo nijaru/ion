@@ -44,8 +44,13 @@ impl Pickers {
                 } else {
                     ""
                 };
+                let default = if choices.default.as_ref() == Some(&identity) {
+                    " (default)"
+                } else {
+                    ""
+                };
                 PickerItem {
-                    label: format!("{}/{}{current}", identity.provider, identity.model),
+                    label: format!("{}/{}{current}{default}", identity.provider, identity.model),
                     detail: Some(crate::model_auth::choice_label(&choice)),
                     value: PickerValue::Model(identity),
                 }
@@ -123,6 +128,7 @@ mod tests {
                     credential: CredentialStatus::Environment("OPENAI_API_KEY".into()),
                 }],
                 preferred: None,
+                default: None,
             },
             Some(&identity),
             "Choose model",

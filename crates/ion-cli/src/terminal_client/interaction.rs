@@ -363,6 +363,12 @@ pub(super) async fn apply_picker(
             services.clone(),
             super::configuration::ModelRequest::Identity(model),
         ),
+        PickerValue::DefaultModel(model) => super::configuration::select_model(
+            runtime,
+            ui,
+            services.clone(),
+            super::configuration::ModelRequest::Default(model),
+        ),
         PickerValue::SaveModelScope(submitted) => {
             if let Err(error) = super::model_scope::save(runtime, ui, services.clone(), submitted) {
                 ui.pickers
@@ -392,15 +398,15 @@ pub(super) async fn apply_picker(
             }
             return Ok(());
         }
-        PickerValue::PlanModel(models, slug) => models
+        PickerValue::PlanModel(models, slug, save_default) => models
             .bind(&slug)
             .map_err(anyhow::Error::from)
             .and_then(|model| {
-                super::session_io::start_binding(
+                super::session_io::start_model_binding(
                     runtime,
                     ui,
                     ion_app::BindingChange::SelectPlanModel(model),
-                    None,
+                    save_default.then(|| services.clone()),
                 )
             }),
         PickerValue::Login(provider) => {

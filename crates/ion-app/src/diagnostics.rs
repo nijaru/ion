@@ -32,8 +32,20 @@ impl Host {
                 message,
             })
         };
-        match self.models().choose(None, None, self.credentials()) {
-            Ok(selected) => {
+        match self.models().choose_default(self.credentials()) {
+            Ok(crate::CodingModel::ChatGpt(plan)) => {
+                add(
+                    "model",
+                    Ready,
+                    format!("{} (saved ChatGPT plan)", plan.identity().model),
+                );
+                add(
+                    "credentials",
+                    Warning,
+                    "ChatGPT account access not checked offline; use ion chatgpt accounts".into(),
+                );
+            }
+            Ok(crate::CodingModel::Configured(selected)) => {
                 add(
                     "model",
                     Ready,
@@ -72,6 +84,9 @@ impl Host {
                     ),
                 };
                 add("credentials", status, message);
+            }
+            Ok(crate::CodingModel::Unavailable(_)) => {
+                add("model", Failed, "default model route is unavailable".into());
             }
             Err(error) => {
                 let message = if error.is::<ModelSelectionRequired>() {

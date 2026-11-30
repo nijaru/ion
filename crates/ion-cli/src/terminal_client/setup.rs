@@ -14,6 +14,7 @@ use super::{
 
 pub enum SetupSelection {
     Resolved(Selection),
+    ReadyPlan(ion_app::ChatGptModel),
     Choose {
         save_default: bool,
         notice: Option<String>,
@@ -41,6 +42,7 @@ pub async fn setup_model(
             }
             (Some(selection), false, None)
         }
+        SetupSelection::ReadyPlan(plan) => return Ok(Some(CodingModel::ChatGpt(plan))),
         SetupSelection::Choose {
             save_default,
             notice,
@@ -335,7 +337,7 @@ async fn run(
                     ui.status.clear();
                     ui.pickers.account(host.clone(), request);
                 }
-                Some(PickerValue::PlanModel(models, slug)) => {
+                Some(PickerValue::PlanModel(models, slug, _)) => {
                     return Ok(Some(CodingModel::ChatGpt(models.bind(&slug)?)));
                 }
                 _ if ui.pickers.active().is_none() && !inside_plan => return Ok(None),

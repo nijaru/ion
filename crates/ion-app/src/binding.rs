@@ -573,8 +573,8 @@ impl BindingSource {
             BindingChange::NewSession => {
                 let _idle = self.session.reserve_idle()?;
                 // New Sessions reset reasoning, unlike conversation copies.
-                // A plan is not a configured default. Keep the active plan,
-                // never an account from the Session the process launched with.
+                // Do not implicitly leave an active plan or switch its account.
+                // Other Sessions use the operator's saved default.
                 let prepared = if matches!(
                     self.runtime.billing.as_deref(),
                     Some(crate::ModelBilling::ChatGptPlan(_))
