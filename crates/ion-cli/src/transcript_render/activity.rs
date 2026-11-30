@@ -414,7 +414,10 @@ fn group_header<'a>(activities: impl Iterator<Item = &'a TranscriptActivity>) ->
     for activity in activities {
         count += 1;
         withheld += usize::from(model_result_notice(activity).is_some());
-        counts[kind_index(activity.activity.kind)] += 1;
+        // Count known non-dispatches only in the total and skipped buckets.
+        if activity.state != ActivityState::Rejected {
+            counts[kind_index(activity.activity.kind)] += 1;
+        }
         match activity.state {
             ActivityState::Failed => failed += 1,
             ActivityState::Cancelled => cancelled += 1,

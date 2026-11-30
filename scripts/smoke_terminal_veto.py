@@ -256,6 +256,8 @@ def qualify(mode):
             visible = painted_text(output)
             assert DIRECT in visible and NESTED in visible, (mode, visible)
             assert "Skipped" in visible, visible
+            header = next(line for line in visible.splitlines() if "3 actions · 1 skipped" in line)
+            assert "1 read" in header and "1 write" not in header, header
 
             output.clear()
             os.write(master, b"/tools\r")
