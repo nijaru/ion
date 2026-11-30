@@ -432,6 +432,21 @@ pub(crate) fn parse() -> Result<Invocation> {
             .error(clap::error::ErrorKind::ValueValidation, error)
             .exit()
     });
+    // An explicit picker or chat uses the controlling terminal. Probe it
+    // before reading a pipe or preparing any Session state.
+    if invocation.resume_session {
+        ion_terminal::TerminalSession::check_available().unwrap_or_else(|error| {
+            command
+                .error(
+                    clap::error::ErrorKind::ValueValidation,
+                    format!("--resume requires a terminal; use --session ID instead: {error}"),
+                )
+                .exit()
+        });
+    } else if matches!(&invocation.action, Action::Chat { .. }) {
+        ion_terminal::TerminalSession::check_available()
+            .context("interactive chat requires a terminal")?;
+    }
     if let Action::Run { input } = &invocation.action {
         if !io::stdin().is_terminal() {
             invocation.piped_input = read_pipe(io::stdin().lock())?;
@@ -447,8 +462,9 @@ pub(crate) fn parse() -> Result<Invocation> {
     Ok(invocation)
 }
 
-fn normalize(mut matches: ArgMatches, interactive: bool) -> Result<Invocation> {
+fn normalize(mut matches: ArgMatches, terminal_stdio: bool) -> Result<Invocation> {
     let explicit = matches.subcommand().map(|(name, _)| name.to_owned());
+    let opens_picker = supplied(&matches, "resume_session");
     let print = matches.remove_one::<bool>("print").unwrap_or(false);
     let input = LaunchInput::from_arg_matches_mut(&mut matches)?;
     ensure!(
@@ -461,7 +477,7 @@ fn normalize(mut matches: ArgMatches, interactive: bool) -> Result<Invocation> {
     );
     let action = if explicit.is_some() {
         Action::from_arg_matches(&matches)?
-    } else if print || !interactive {
+    } else if print || !(opens_picker || terminal_stdio) {
         Action::Run { input }
     } else {
         Action::Chat { input }
@@ -512,8 +528,8 @@ fn normalize(mut matches: ArgMatches, interactive: bool) -> Result<Invocation> {
     );
     let json = one(&mut levels, "json")?.unwrap_or(false);
     ensure!(
-        !resume_session || interactive && !json,
-        "--resume requires terminal input and output without --json; use --session ID instead"
+        !resume_session || !json,
+        "--resume cannot be combined with --json; use --session ID instead"
     );
     let tools = patterns(many(&mut levels, "tools"))?;
     let exclude = patterns(many(&mut levels, "exclude_tools"))?;

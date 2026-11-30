@@ -670,6 +670,16 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
         refused = run("--cwd", workspace, "--session", no_terminal, "chat", check=False)
         assert refused.returncode == 1 and b"interactive chat requires a terminal" in refused.stderr
         assert not no_terminal.exists() and len(requests) == calls
+        chooser = subprocess.Popen([BINARY, "--cwd", workspace, "--resume", "-p", "Never send"],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=env)
+        try:
+            assert chooser.wait(timeout=5) == 2, "chooser tried to read stdin without a terminal"
+        finally:
+            if chooser.poll() is None:
+                chooser.kill()
+            out, error = chooser.communicate(timeout=5)
+        assert not out and b"--resume requires a terminal" in error and len(requests) == calls
 
         restricted = root / "retained-tool-policy.sqlite"
         run("use", "retained", "model", "--endpoint", endpoint, "--wire", "chat-completions")

@@ -347,10 +347,6 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         }
         action => {
             let interactive_setup = matches!(action, Action::Chat { .. });
-            if interactive_setup {
-                ion_terminal::TerminalSession::check_available()
-                    .context("interactive chat requires a terminal")?;
-            }
             // Pure owners precede startup UI; the same owner later admits all
             // coding work. Passive commands without a picker keep OS defaults.
             let application = matches!(

@@ -312,7 +312,7 @@ fn resume_is_an_explicit_terminal_chooser_not_a_session_operand() {
         vec!["ion", "usage", "--resume"],
     ] {
         assert!(parse(&args, true).unwrap().resume_session, "{args:?}");
-        assert!(parse(&args, false).is_err(), "{args:?}");
+        assert!(parse(&args, false).unwrap().resume_session, "{args:?}");
     }
     for args in [
         vec!["ion", "--resume", "--session", "saved"],
@@ -324,9 +324,13 @@ fn resume_is_an_explicit_terminal_chooser_not_a_session_operand() {
         assert!(parse(&args, true).is_err(), "{args:?}");
     }
     assert!(!parse(&["ion"], true).unwrap().resume_session);
-    let cli = parse(&["ion", "--resume", "saved"], true).unwrap();
-    assert!(cli.resume_session);
-    assert!(matches!(cli.action, Action::Chat { input } if input.prompts().eq(["saved"])));
+    for terminal_stdio in [true, false] {
+        let cli = parse(&["ion", "--resume", "saved"], terminal_stdio).unwrap();
+        assert!(cli.resume_session);
+        assert!(matches!(cli.action, Action::Chat { input } if input.prompts().eq(["saved"])));
+    }
+    let print = parse(&["ion", "--resume", "-p", "saved"], false).unwrap();
+    assert!(matches!(print.action, Action::Run { input } if input.prompts().eq(["saved"])));
 }
 
 #[test]

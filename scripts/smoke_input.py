@@ -1971,8 +1971,8 @@ def exercise_resume(work, base_env, endpoint):
 
         # Implicit launch cwd can change through an explicit All-folders choice.
         # Stored model and history win over the global default; selection itself
-        # does not submit input. The next real prompt goes into the same Session.
-        terminal = Terminal(a, env, mode, ["--resume", "--tui-mode", mode])
+        # does not submit input. Both the picker and chat use the controlling TTY.
+        terminal = Terminal(a, env, mode, ["--resume", "--tui-mode", mode], redirected_stdin=True)
         try:
             terminal.wait(lambda: "RESUME_ALPHA" in terminal.text())
             terminal.send("RESUME_BETA\t")
@@ -2064,7 +2064,7 @@ def exercise_resume(work, base_env, endpoint):
             "command": sys.executable,
             "args": ["-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"],
         }}}))
-        terminal = Terminal(b, env, mode, ["inspect", "--resume"])
+        terminal = Terminal(b, env, mode, ["inspect", "--resume"], redirected_stdin=True)
         try:
             terminal.wait(lambda: selected(terminal))
             terminal.output.clear()

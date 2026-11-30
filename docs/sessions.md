@@ -19,7 +19,7 @@ ion --session UUID   # reopen a particular Session
 
 In chat, `/name Fix parser tests` names the current Session. `/resume` opens the saved-Session browser; search by name, opening or latest prompt preview, ID or directory. Quoted phrases and multiple search terms are supported. The browser marks the current Session and shows the full ID and recorded model in its details. Follow the displayed controls to filter named Sessions or cancel without switching.
 
-The live `/resume` browser stays in the current working directory. To choose a Session from another directory, start with `ion -r` and use its all-folders control. `/session` shows the current Session and context details; `/new` starts a new conversation.
+The startup picker (`ion -r`) uses the controlling terminal even if stdin is redirected. It still requires terminal output. The live `/resume` browser stays in the current working directory. To choose a Session from another directory, start with `ion -r` and use its all-folders control. `/session` shows the current Session and context details; `/new` starts a new conversation.
 
 After an interruption, inspect unknown effects before asking to repeat a mutation. Send a new message to continue: it starts a distinct Turn under the current runtime, not a replay of the interrupted Turn. The previous Turn is recorded as interrupted, with missing results marked unknown rather than rerun.
 
