@@ -481,6 +481,11 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                                 ui.status = format!("{error:#}");
                             }
                         },
+                        Action::BrowseLiveOutput(occurrence) => {
+                            if let Err(error) = evidence::browse_live(&mut ui, runtime.session(), occurrence) {
+                                ui.status = format!("Cannot read retained output: {error:#}");
+                            }
+                        },
                         Action::ReadCapture(step) => {
                             if let Err(error) = retained_output::start(&mut ui, runtime.session(), step) {
                                 ui.status = format!("Cannot read retained output: {error:#}");
@@ -933,6 +938,7 @@ enum Action {
     InspectOutput,
     InspectAdjacent(bool),
     ChildTasks(crate::tool_output::delegation::TaskTarget),
+    BrowseLiveOutput(ion_core::ToolOccurrence),
     ReadCapture(retained_output::Step),
     SaveOutput,
     Command(CommandInput),

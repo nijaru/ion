@@ -10,8 +10,8 @@ use crate::transcript_render::{
 };
 use document::{Anchor, Document, Field};
 use ion_core::{
-    AgentEvent, LiveTranscript, TranscriptActivity, TranscriptActivityIdentity, TranscriptItem,
-    TranscriptSource,
+    AgentEvent, ArtifactRef, LiveTranscript, ToolActivityKind, ToolOccurrence, TranscriptActivity,
+    TranscriptActivityIdentity, TranscriptItem, TranscriptSource,
 };
 use ratatui::text::Line;
 use std::{collections::BTreeMap, num::NonZeroUsize};
@@ -69,6 +69,7 @@ struct Page {
     evidence: Option<String>,
     adjacent_tools: [Option<ToolSelection>; 2],
     child_task: Option<TaskTarget>,
+    capture_tool: Option<ToolOccurrence>,
 }
 
 impl Page {
@@ -86,6 +87,7 @@ impl Page {
             evidence: None,
             adjacent_tools: [None, None],
             child_task: None,
+            capture_tool: None,
         }
     }
 }
@@ -155,6 +157,7 @@ impl DetailView {
         {
             return;
         }
+        self.target = Target::Tool((evidence.number, evidence.activity.identity));
         let mut document = Document::new(theme);
         let number = evidence.number.to_string();
         document.activity(&evidence.activity, &number, width);
@@ -503,6 +506,7 @@ impl DetailView {
         let mut evidence = None;
         let mut adjacent_tools = [None, None];
         let mut child_task = None;
+        let mut capture_tool = None;
         if let Target::Tool((number, identity)) = &mut self.target {
             let mut previous = None;
             let mut tool_entries = entries
@@ -539,6 +543,11 @@ impl DetailView {
                 document.activity(activity, &number, width);
                 evidence = Some(format_activity(&number, activity));
                 child_task = detail_target(activity);
+                if !command_captures(activity).is_empty()
+                    && let TranscriptActivityIdentity::Tool(occurrence) = activity.identity
+                {
+                    capture_tool = Some(occurrence);
+                }
             } else {
                 document.generated(
                     EntryKey::Tool(*identity),
@@ -603,6 +612,7 @@ impl DetailView {
             evidence,
             adjacent_tools,
             child_task,
+            capture_tool,
         });
     }
 
@@ -628,6 +638,17 @@ impl DetailView {
 
     pub(crate) fn child_task(&self) -> Option<TaskTarget> {
         self.page.as_ref()?.child_task
+    }
+
+    pub(crate) fn selected_tool(&self) -> Option<ToolOccurrence> {
+        match self.target {
+            Target::Tool((_, TranscriptActivityIdentity::Tool(occurrence))) => Some(occurrence),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn capture_tool(&self) -> Option<ToolOccurrence> {
+        self.page.as_ref()?.capture_tool
     }
 
     pub(crate) fn visible_captures(&self) -> Option<&[ion_core::ArtifactRef]> {
@@ -710,6 +731,17 @@ fn entries<'a>(items: impl Iterator<Item = &'a TranscriptItem>) -> impl Iterator
             Some(Entry::Tool(next))
         })
     })
+}
+
+pub(crate) fn command_captures(activity: &TranscriptActivity) -> &[ArtifactRef] {
+    if activity.activity.kind == ToolActivityKind::Command {
+        activity
+            .result
+            .as_ref()
+            .map_or(&[], |result| &result.artifacts)
+    } else {
+        &[]
+    }
 }
 
 pub fn tools<'a>(

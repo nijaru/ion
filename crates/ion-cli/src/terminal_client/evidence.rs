@@ -5,20 +5,21 @@ use std::{num::NonZeroUsize, path::Path};
 use anyhow::Result;
 use ion_app::SessionControl;
 use ion_core::{
-    Session, SessionError, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget,
+    Session, SessionError, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget, ToolOccurrence,
     TranscriptActivity, TranscriptActivityIdentity, TranscriptItem,
 };
 use ion_terminal::KeyEvent;
 use ratatui::text::Line;
+use uuid::Uuid;
 
 use super::{
-    Action, EditorDraft, Frontend, Picker, PickerItem, PickerValue, retained_output,
-    session_io::ReadOutput,
+    Action, EditorDraft, Frontend, Picker, PickerItem, PickerValue, interaction::InputTarget,
+    retained_output, session_io::ReadOutput,
 };
 use crate::{
     keybindings::{DETAILS, KeyAction, KeyBindings},
     presentation_style::Theme,
-    transcript_detail::{DetailView, result_contains, tools},
+    transcript_detail::{DetailView, command_captures, result_contains, tools},
     transcript_render::activity::{activity_subject, state_label},
 };
 
@@ -32,6 +33,7 @@ pub(super) struct Inspection {
     pub(super) view: DetailView,
     pub(super) source: Source,
     pub(super) capture: Option<retained_output::View>,
+    pending_browse: Option<Uuid>,
 }
 
 pub(super) enum Source {
@@ -46,6 +48,7 @@ impl Inspection {
             view,
             source: Source::Live,
             capture: None,
+            pending_browse: None,
         }
     }
 
@@ -54,6 +57,7 @@ impl Inspection {
             view,
             source: Source::HistoryPage,
             capture: None,
+            pending_browse: None,
         }
     }
 }
@@ -66,7 +70,24 @@ pub(super) struct Position {
 
 impl Inspection {
     pub(super) fn captures(&self) -> &[ion_core::ArtifactRef] {
-        command_captures(&self.source)
+        match &self.source {
+            Source::Recorded(tool) => command_captures(&tool.activity),
+            _ => &[],
+        }
+    }
+
+    fn live_capture(&self) -> Option<ToolOccurrence> {
+        if matches!(self.source, Source::Live) {
+            self.view.capture_tool()
+        } else {
+            None
+        }
+    }
+
+    fn open_capture(&mut self) -> Action {
+        let (view, action) = retained_output::View::open(self.captures().len());
+        self.capture = Some(view);
+        action
     }
 
     pub(super) fn capture_rows(
@@ -77,10 +98,13 @@ impl Inspection {
         theme: &Theme,
         status: Option<&str>,
     ) -> Vec<Line<'static>> {
+        let Source::Recorded(tool) = &self.source else {
+            unreachable!("capture owns a committed tool cut");
+        };
         self.capture.as_mut().expect("capture owns viewport").rows(
             width,
             height,
-            command_captures(&self.source),
+            command_captures(&tool.activity),
             keys,
             theme,
             status,
@@ -93,7 +117,7 @@ impl Inspection {
             && let Some(key) = keys.bound_hint(KeyAction::ChildTasks)
         {
             format!("{key} /tasks · {detail}")
-        } else if self.captures().is_empty() {
+        } else if self.captures().is_empty() && self.live_capture().is_none() {
             detail
         } else {
             format!(
@@ -111,20 +135,6 @@ impl Inspection {
             }),
             _ => None,
         }
-    }
-}
-
-fn command_captures(source: &Source) -> &[ion_core::ArtifactRef] {
-    match source {
-        Source::Recorded(tool)
-            if tool.activity.activity.kind == ion_core::ToolActivityKind::Command =>
-        {
-            tool.activity
-                .result
-                .as_ref()
-                .map_or(&[], |result| &result.artifacts)
-        }
-        _ => &[],
     }
 }
 
@@ -298,11 +308,77 @@ fn read_tool(
                 view: DetailView::new(Some((tool.number, tool.activity.identity))),
                 source: Source::Recorded(Box::new(tool)),
                 capture: None,
+                pending_browse: None,
             }),
             from,
             target_focus,
         })
     })
+}
+
+/// A live inspector can display a committed result without owning a read cut.
+/// Resolve the exact command on demand before the retained pager reads bytes.
+pub(super) fn browse_live(
+    ui: &mut Frontend,
+    session: &std::sync::Arc<Session>,
+    occurrence: ToolOccurrence,
+) -> Result<()> {
+    let reader = session.reader()?;
+    let id = Uuid::new_v4();
+    ui.session_io.start(session, async move {
+        let result = reader
+            .tool_evidence(None, ToolEvidenceTarget::Occurrence(occurrence))
+            .await
+            .map(|tool| tool.map(Box::new));
+        Ok(ReadOutput::CaptureTool {
+            id,
+            occurrence,
+            result,
+        })
+    })?;
+    let inspection = ui.details.as_mut().expect("live browse owns inspector");
+    inspection.pending_browse = Some(id);
+    Ok(())
+}
+
+pub(super) fn finish_browse(
+    ui: &mut Frontend,
+    session: &std::sync::Arc<Session>,
+    id: Uuid,
+    occurrence: ToolOccurrence,
+    result: Result<Option<Box<ToolEvidence>>, SessionError>,
+) {
+    let focused = ui.input_target() == InputTarget::Details;
+    let Some(inspection) = ui
+        .details
+        .as_mut()
+        .filter(|inspection| inspection.pending_browse == Some(id))
+    else {
+        return;
+    };
+    inspection.pending_browse = None;
+    if !focused || inspection.view.selected_tool() != Some(occurrence) {
+        return;
+    }
+    let tool = match result {
+        Ok(Some(tool)) if !command_captures(&tool.activity).is_empty() => tool,
+        Ok(_) => {
+            ui.status = "No retained captures for the selected command".into();
+            return;
+        }
+        Err(error) => {
+            ui.status = format!("Cannot read retained output: {error}");
+            return;
+        }
+    };
+    inspection.source = Source::Recorded(tool);
+    inspection.view.invalidate();
+    ui.status.clear();
+    if let Action::ReadCapture(step) = inspection.open_capture()
+        && let Err(error) = retained_output::start(ui, session, step)
+    {
+        ui.status = format!("Cannot read retained output: {error:#}");
+    }
 }
 
 pub(super) fn list(
@@ -425,14 +501,18 @@ impl Frontend {
                     .map_or(Action::None, Action::ChildTasks);
             }
             if action == KeyAction::BrowseOutput {
-                if count == 0 {
-                    self.status = "No retained captures in this committed command view".into();
+                if inspection.pending_browse.is_some() {
                     return Action::None;
                 }
-                let (view, next) = retained_output::View::open(count);
-                inspection.capture = Some(view);
-                self.status.clear();
-                return next;
+                if count > 0 {
+                    self.status.clear();
+                    return inspection.open_capture();
+                }
+                if let Some(occurrence) = inspection.live_capture() {
+                    return Action::BrowseLiveOutput(occurrence);
+                }
+                self.status = "No retained captures for this selection".into();
+                return Action::None;
             }
         }
         match action {
@@ -492,7 +572,11 @@ impl Frontend {
             }
             _ => {
                 if let Some(details) = &mut self.details {
+                    let selected = details.view.selected_tool();
                     details.view.navigate(action);
+                    if details.view.selected_tool() != selected {
+                        details.pending_browse = None;
+                    }
                 }
             }
         }

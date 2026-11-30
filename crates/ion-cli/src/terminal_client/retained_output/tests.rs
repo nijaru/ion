@@ -210,6 +210,51 @@ async fn capture_inspector_pages_selects_exports_and_returns_to_exact_draft() {
 }
 
 #[tokio::test]
+async fn live_inspector_browses_its_committed_capture_and_drops_a_closed_read() {
+    let mut fixture = Fixture::new();
+    record(&fixture).await;
+    let projection =
+        ion_core::TranscriptProjection::from_session(&fixture.control.session().view().unwrap());
+    let mut ui = Frontend {
+        conversation: super::super::conversation::Conversation::history_page(projection),
+        ..Frontend::default()
+    };
+    let open_live = |ui: &mut Frontend| {
+        ui.open_live_details(evidence::Select::Number(1));
+        assert!(rows(ui, 96).contains("browse output"));
+    };
+    let start_browse = |ui: &mut Frontend, session: &Arc<Session>| {
+        let Action::BrowseLiveOutput(occurrence) = press(ui, KeyCode::Char('o')) else {
+            panic!("expected exact live capture lookup");
+        };
+        evidence::browse_live(ui, session, occurrence).unwrap();
+        occurrence
+    };
+
+    open_live(&mut ui);
+    let first = start_browse(&mut ui, fixture.control.session());
+    let late = ui.session_io.complete().await;
+    press(&mut ui, KeyCode::Esc);
+    open_live(&mut ui);
+    session_io::apply(&mut fixture.control, &mut ui, late).unwrap();
+    let details = ui.details.as_ref().unwrap();
+    assert!(matches!(details.source, Source::Live));
+    assert!(details.capture.is_none());
+
+    let occurrence = start_browse(&mut ui, fixture.control.session());
+    assert_eq!(occurrence, first);
+    finish_page(&mut fixture, &mut ui).await;
+    let details = ui.details.as_ref().unwrap();
+    assert!(matches!(&details.source, Source::Recorded(tool)
+        if tool.activity.identity == TranscriptActivityIdentity::Tool(occurrence)));
+    assert!(rows(&mut ui, 96).contains("Choose retained output"));
+    step(&fixture, &mut ui, KeyCode::Enter);
+    finish_page(&mut fixture, &mut ui).await;
+    assert!(rows(&mut ui, 96).contains("stdout · bytes 0..16382"));
+    fixture.control.shutdown().await;
+}
+
+#[tokio::test]
 async fn capture_completion_cannot_follow_the_terminal_to_a_new_session() {
     let mut fixture = Fixture::new();
     record(&fixture).await;

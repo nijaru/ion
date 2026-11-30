@@ -21,6 +21,11 @@ pub(super) enum ReadOutput {
         from: Option<super::evidence::Position>,
         target_focus: super::interaction::InputTarget,
     },
+    CaptureTool {
+        id: uuid::Uuid,
+        occurrence: ion_core::ToolOccurrence,
+        result: Result<Option<Box<ion_core::ToolEvidence>>, ion_core::SessionError>,
+    },
     Capture {
         id: uuid::Uuid,
         result: Result<ion_core::ToolCapturePage, ion_core::SessionError>,
@@ -610,6 +615,11 @@ pub(super) fn apply(
                 ui.details = Some(*inspection);
             }
         }
+        Ok(ReadOutput::CaptureTool {
+            id,
+            occurrence,
+            result,
+        }) => super::evidence::finish_browse(ui, runtime.session(), id, occurrence, result),
         Ok(ReadOutput::Capture { id, result }) => super::retained_output::finish(ui, id, result),
         Ok(ReadOutput::Status(status)) => ui.status = status,
         Ok(ReadOutput::Notice(notice)) => ui.print(notice),
