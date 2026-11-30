@@ -166,7 +166,7 @@ impl CodingModel {
 #[derive(Clone)]
 pub struct CodingApplication {
     host: Arc<Host>,
-    // A plan launch pins one exact route for subsequent reloads and rebinds.
+    // Reuse already-resolved launch authority only for this exact identity.
     chatgpt: Option<ChatGptModel>,
     external_tools: Option<Arc<dyn ToolSource>>,
     mcp_tools: Option<Arc<crate::McpTools>>,
@@ -523,10 +523,21 @@ impl Application for CodingApplication {
         model: &ModelRef,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime> {
-        if self.chatgpt.is_some() || crate::ChatGptPlan::is_saved_identity(model) {
-            return self.runtime(cwd, Some(model), questions);
-        }
-        let selected = self.restore_configured_model(model)?;
+        let selected = if crate::ChatGptPlan::is_saved_identity(model) {
+            let plan = match self
+                .chatgpt
+                .as_ref()
+                .filter(|plan| plan.identity() == model)
+            {
+                Some(plan) => plan.clone(),
+                None => {
+                    ChatGptModel::saved(self.host.config_root().join("chatgpt"), model.clone())?
+                }
+            };
+            CodingModel::ChatGpt(plan)
+        } else {
+            self.restore_configured_model(model)?
+        };
         self.runtime_with_selection(
             cwd.context("coding requires a working directory")?,
             &selected,
@@ -540,31 +551,23 @@ impl Application for CodingApplication {
         model: Option<&ModelRef>,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime> {
-        let selected = match &self.chatgpt {
-            Some(pinned) => {
-                anyhow::ensure!(
-                    model.is_none_or(|model| model == pinned.identity()),
-                    "this ChatGPT plan launch is pinned to the saved account and model {}; relaunch with the desired Session or use `ion inspect` offline",
-                    pinned.identity().model
-                );
-                CodingModel::ChatGpt(pinned.clone())
-            }
-            None => {
-                if let Some(model) =
-                    model.filter(|model| crate::ChatGptPlan::is_saved_identity(model))
-                {
-                    anyhow::bail!(
-                        "saved ChatGPT plan binding {}/{} requires a separate launch. Reopen this Session with `ion --session ID` to resolve its exact account, or use `ion inspect --session ID` offline.",
-                        model.provider,
-                        model.model
-                    );
-                }
-                self.host
-                    .models()
-                    .choose(None, model.cloned(), self.host.credentials())?
-                    .into()
-            }
-        };
+        if let Some(model) = model.filter(|model| crate::ChatGptPlan::is_saved_identity(model)) {
+            let plan = self
+                .chatgpt
+                .as_ref()
+                .filter(|plan| plan.identity() == model)
+                .context("Select a ChatGPT plan model with `--chatgpt PROFILE/MODEL`")?;
+            return self.runtime_with_selection(
+                cwd.context("coding requires a working directory")?,
+                &CodingModel::ChatGpt(plan.clone()),
+                questions,
+            );
+        }
+        let selected = self
+            .host
+            .models()
+            .choose(None, model.cloned(), self.host.credentials())?
+            .into();
         self.runtime_with_selection(
             cwd.context("coding requires a working directory")?,
             &selected,

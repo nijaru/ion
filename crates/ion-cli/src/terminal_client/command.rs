@@ -557,7 +557,6 @@ pub(super) fn handle_builtin(
             }
         }
         Builtin::Model if args.is_empty() => {
-            super::configuration::require_switchable_model(runtime.agent().model())?;
             let services = services.clone();
             let current = runtime.agent().model().clone();
             let io = runtime.session().io()?;

@@ -622,34 +622,76 @@ def exercise_saved_chatgpt_without_profile(work, base_env, endpoint):
         subprocess.run([binary, "--cwd", cwd, "run", "CHATGPT_HISTORY_SEED"], env=env,
                        check=True, capture_output=True)
         database, = home.rglob("*.sqlite")
+        subprocess.run([binary, "--cwd", cwd, "run", "API_HISTORY_SEED"], env=env,
+                       check=True, capture_output=True)
+        ordinary, = set(home.rglob("*.sqlite")) - {database}
         # A valid saved preference from an installation whose profile is absent.
         model = {"provider": "chatgpt-plan-" + "1" * 32, "model": "pinned-fixture"}
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("INSERT INTO entries(body) VALUES (?)", (json.dumps({
                 "kind": "model_selected", "data": {"model": model},
             }).encode(),))
-        def inspect():
-            return subprocess.run([binary, "--session", database, "inspect"], env=env,
+        def inspect(path):
+            return subprocess.run([binary, "--session", path, "inspect"], env=env,
                                   check=True, capture_output=True).stdout
-        saved = inspect()
-        assert json.loads(saved)["last_model"] == model
+
+        saved = {path: inspect(path) for path in (database, ordinary)}
+        assert json.loads(saved[database])["last_model"] == model
         before = len(requests)
-        terminal = Terminal(cwd, env, mode, ["--session", database, "--tui-mode", mode])
-        try:
-            terminal.wait_ready(lambda: "ChatGPT plan · pinned-fixture" in terminal.text()
-                                and "DONE_CHATGPT_HISTORY_SEED" in terminal.text())
-            assert inspect() == saved and len(requests) == before
-            terminal.send("KEEP_THIS_DRAFT\r")
-            terminal.wait(lambda: "Prompt returned: not durably accepted" in terminal.text()
-                          and "saved ChatGPT plan account is not available" in terminal.text())
-            assert "› KEEP_THIS_DRAFT" in painted_text(terminal.lifecycle_output)
-            assert inspect() == saved and len(requests) == before
+
+        def check_passive():
+            assert all(inspect(path) == view for path, view in saved.items())
+            assert len(requests) == before
             assert not (home / "chatgpt").exists()
-            terminal.send(b"\x03")
-            terminal.finish()
-        finally:
-            terminal.close()
-        print(f"Saved ChatGPT {mode}: offline history, missing account refused at Send, draft intact: OK", flush=True)
+
+        def wait_history(terminal, path):
+            history = "CHATGPT_HISTORY_SEED" if path == database else "API_HISTORY_SEED"
+            route = "ChatGPT plan · pinned-fixture" if path == database else "plan-fixture/seed"
+            terminal.wait_ready(lambda: route in terminal.text()
+                                and f"DONE_{history}" in terminal.text())
+            check_passive()
+
+        for initial, target in ((database, ordinary), (ordinary, database)):
+            terminal = Terminal(cwd, env, mode, ["--session", initial, "--tui-mode", mode])
+            try:
+                wait_history(terminal, initial)
+                terminal.output.clear()
+                terminal.send(f"/resume {json.loads(saved[target])['id']}\r")
+                wait_history(terminal, target)
+                if target == database:
+                    terminal.send("KEEP_THIS_DRAFT\r")
+                    terminal.wait(lambda: "Prompt returned: not durably accepted" in terminal.text()
+                                  and "saved ChatGPT plan account is not available" in terminal.text())
+                    assert "› KEEP_THIS_DRAFT" in painted_text(terminal.lifecycle_output)
+                    check_passive()
+                    terminal.send(b"\x03")
+                terminal.output.clear()
+                existing = set(home.rglob("*.sqlite"))
+                terminal.send("/new\r")
+                expected = json.loads(saved[target])["last_model"]
+                route = "ChatGPT plan · pinned-fixture" if target == database else "plan-fixture/seed"
+                terminal.wait(lambda: "Started a new session" in terminal.text()
+                              and route in painted_text(terminal.lifecycle_output)
+                              and available_after_refusal(terminal))
+                fresh, = set(home.rglob("*.sqlite")) - existing
+                assert json.loads(inspect(fresh))["last_model"] == expected
+                check_passive()
+                if target == database:
+                    terminal.output.clear()
+                    terminal.send("\x0c")  # Ctrl-L opens the ordinary /model picker.
+                    terminal.wait(lambda: "Choose model" in terminal.text())
+                    terminal.send("plan-fixture/seed")
+                    terminal.wait(lambda: "1 match(es)" in terminal.text())
+                    terminal.send("\r")
+                    terminal.wait(lambda: "Selected plan-fixture/seed" in terminal.text()
+                                  and "plan-fixture/seed" in painted_text(terminal.lifecycle_output)
+                                  and available_after_refusal(terminal))
+                    assert json.loads(inspect(fresh))["last_model"] == json.loads(saved[ordinary])["last_model"]
+                    check_passive()
+                terminal.finish()
+            finally:
+                terminal.close()
+        print(f"Saved ChatGPT {mode}: offline /resume both ways, exact /new billing, refused Send and /model repair: OK", flush=True)
 
 
 def exercise_editor_tty(work, base_env, endpoint):
