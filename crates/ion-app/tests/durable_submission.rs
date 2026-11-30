@@ -587,6 +587,10 @@ impl HttpEffect {
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // The listener polls for shutdown; the accepted peer
+                        // uses a bounded blocking read even on systems that
+                        // inherit the listener's nonblocking mode.
+                        stream.set_nonblocking(false).unwrap();
                         read_post(&mut stream);
                         let mut file = OpenOptions::new()
                             .create(true)
@@ -629,7 +633,10 @@ impl HttpEffect {
 impl Drop for HttpEffect {
     fn drop(&mut self) {
         let _ = self.stop.send(());
-        self.thread.take().unwrap().join().unwrap();
+        let joined = self.thread.take().unwrap().join();
+        if !std::thread::panicking() {
+            joined.expect("effect listener panicked");
+        }
     }
 }
 
