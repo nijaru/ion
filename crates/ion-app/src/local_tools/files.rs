@@ -497,6 +497,7 @@ fn replace_text_preserving_format(source: &str, edits: &[TextEdit]) -> Result<St
     }
     let normalized = normalize_newlines(source);
     let mut whitespace_view = None;
+    let mut whitespace_view_without_bom = None;
     let mut matched = Vec::with_capacity(edits.len());
     for (index, edit) in edits.iter().enumerate() {
         let old = normalize_newlines(&edit.old_text);
@@ -517,7 +518,17 @@ fn replace_text_preserving_format(source: &str, edits: &[TextEdit]) -> Result<St
             }
             start..start + old.len()
         } else {
-            let view = whitespace_view.get_or_insert_with(|| trailing_whitespace_view(&normalized));
+            // Like Pi, don't require an invisible file marker in an edit to
+            // the first line. A read-back needle can still name it explicitly.
+            // The projection strips no newlines, so line spans map back to
+            // the original snapshot and the splice preserves its marker.
+            let view = if !old.starts_with('\u{feff}')
+                && let Some(content) = normalized.strip_prefix('\u{feff}')
+            {
+                whitespace_view_without_bom.get_or_insert_with(|| trailing_whitespace_view(content))
+            } else {
+                whitespace_view.get_or_insert_with(|| trailing_whitespace_view(&normalized))
+            };
             match trailing_whitespace_match(&normalized, view, &old) {
                 Ok(Some(span)) => span,
                 Ok(None) => {
@@ -1171,6 +1182,33 @@ mod tests {
             replace_text_preserving_format("header\nline", &[edit("line  ", "updated")]).unwrap(),
             "header\nupdated"
         );
+    }
+
+    #[test]
+    fn edit_fallback_preserves_the_bom_on_a_first_line_replacement() {
+        let edit = |old: &str| TextEdit {
+            old_text: old.into(),
+            new_text: "updated\n".into(),
+        };
+        let source = "\u{feff}first \t\r\nuntouched \t\n";
+        for old in ["first\n", "\u{feff}first\n"] {
+            assert_eq!(
+                replace_text_preserving_format(source, &[edit(old)]).unwrap(),
+                "\u{feff}updated\r\nuntouched \t\n"
+            );
+        }
+        assert!(
+            replace_text_preserving_format("\u{feff}first \t\r\nfirst\t\n", &[edit("first\n")])
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        for source in ["\u{feff}first \t", "other\n\u{feff}first \t\n"] {
+            assert!(
+                replace_text_preserving_format(source, &[edit("first\n")])
+                    .unwrap_err()
+                    .contains("not found")
+            );
+        }
     }
 
     #[test]
