@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 
+from terminal_style import painted_text, program_ready
+
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = Path(os.environ.get("ION_SMOKE_BIN", ROOT / "target/debug/ion")).resolve()
 CSI = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
@@ -145,7 +147,8 @@ def exercise(mode):
             terminal.until(lambda: PROMPT in terminal.output)
             command = shlex.join([str(BINARY), "--cwd", str(work), "chat", "--tui-mode", mode])
             terminal.send(command + "\n")
-            terminal.until(lambda: "›".encode() in terminal.output and terminal.queries == 1)
+            terminal.until(lambda: "›".encode() in terminal.output and terminal.queries == 1
+                           and program_ready(terminal.output))
             assert terminal.grapheme_mode == 1, "initial composer lacks grapheme clustering"
             caller_mode = 2
             caller_termios = original
@@ -183,8 +186,12 @@ def exercise(mode):
                 terminal.until(lambda: ready in terminal.output[checkpoint:])
                 assert os.tcgetpgrp(master) == job, "fg replaced the original job"
 
+            checkpoint = len(terminal.output)
             terminal.send("\x1b[200~  keep 🦀\ntail\x1b[201~")
-            terminal.send(b"\x1b[D" * 4)
+            terminal.send(b"\x1b[D" * 4 + b"Q")
+            # SIGTSTP can overtake queued PTY bytes. Observe the caret edit
+            # before handing the terminal back to Bash, not just a write.
+            terminal.until(lambda: "Qtail" in painted_text(terminal.output[checkpoint:]))
             # Keep legacy and enhanced Ctrl-Z coverage, and exercise the
             # process signal in both an idle and a running chat.
             if mode == "inline":
@@ -214,9 +221,11 @@ def exercise(mode):
             foreground()
             terminal.send("X\r")
             terminal.until(lambda: len(requests) == 1)
-            assert requests[0]["messages"][-1]["content"] == "  keep 🦀\nXtail", requests[0]
+            assert requests[0]["messages"][-1]["content"] == "  keep 🦀\nQXtail", requests[0]
 
-            terminal.send("follow 🦀\x1b[D")
+            checkpoint = len(terminal.output)
+            terminal.send("follow 🦀\x1b[DQ")
+            terminal.until(lambda: "follow Q🦀" in painted_text(terminal.output[checkpoint:]))
             if mode == "fullscreen":
                 suspend(lambda: os.kill(job, signal.SIGTSTP))
             else:
@@ -228,7 +237,7 @@ def exercise(mode):
             assert len(requests) == 1, "resuming replayed the running request"
             terminal.send("X\r")
             terminal.until(lambda: len(requests) == 2 and terminal.output[checkpoint:].count(DONE) == 2)
-            assert requests[-1]["messages"][-1]["content"] == "follow X🦀", requests[-1]
+            assert requests[-1]["messages"][-1]["content"] == "follow QX🦀", requests[-1]
             checkpoint = len(terminal.output)
             terminal.send(b"\x04\x04")
             terminal.until(lambda: PROMPT in terminal.output[checkpoint:])
