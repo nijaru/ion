@@ -51,7 +51,7 @@ pub struct DetailView {
     through: Option<Boundary>,
     anchor: Option<Anchor>,
     hunk_aligned: bool,
-    initial_source: Option<TranscriptSource>,
+    initial_target: Option<EntryKey>,
     viewport: usize,
     page: Option<Page>,
 }
@@ -137,7 +137,14 @@ impl DetailView {
 
     pub(crate) fn at_source(source: TranscriptSource) -> Self {
         Self {
-            initial_source: Some(source),
+            initial_target: Some(EntryKey::Fact(source)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn at_activity(activity: TranscriptActivityIdentity) -> Self {
+        Self {
+            initial_target: Some(EntryKey::Tool(activity)),
             ..Self::default()
         }
     }
@@ -437,20 +444,27 @@ impl DetailView {
         // Build a layout from references into the inspector's source document.
         let entries = entries(items).collect::<Vec<_>>();
         let total = entries.len();
-        if let Some(source) = self.initial_source.take() {
-            let key = entries
+        if let Some(target) = self.initial_target.take() {
+            let entry = entries
                 .iter()
-                .find(|entry| entry.key() == EntryKey::Fact(source))
+                .find(|entry| entry.key() == target)
                 .or_else(|| {
-                    entries.iter().find(|entry| match entry.key() {
-                        EntryKey::Tool(TranscriptActivityIdentity::Tool(tool)) => {
-                            tool.assistant_entry == source.entry
+                    entries.iter().find(|entry| match (target, entry.key()) {
+                        (
+                            EntryKey::Fact(source),
+                            EntryKey::Tool(TranscriptActivityIdentity::Tool(tool)),
+                        ) => tool.assistant_entry == source.entry,
+                        (EntryKey::Fact(source), EntryKey::Fact(fact)) => {
+                            fact.entry == source.entry
                         }
-                        EntryKey::Fact(fact) => fact.entry == source.entry,
+                        (
+                            EntryKey::Tool(TranscriptActivityIdentity::Child { parent, .. }),
+                            EntryKey::Tool(TranscriptActivityIdentity::Tool(tool)),
+                        ) => parent == tool,
                         _ => false,
                     })
-                })
-                .map(Entry::key);
+                });
+            let key = entry.map(Entry::key);
             if let Some(entry) = key {
                 self.anchor = Some(Anchor {
                     entry,

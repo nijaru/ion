@@ -549,7 +549,7 @@ impl Frontend {
                         inspection.view.at_page_edge(action == KeyAction::Later)
                     }) =>
             {
-                history.turn_archive_page(action == KeyAction::Later);
+                history.turn_page(action == KeyAction::Later);
             }
             KeyAction::InspectEntry => {
                 if let Some(history) = &mut self.history_view

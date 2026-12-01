@@ -219,6 +219,16 @@ pub(super) struct Mapping {
 }
 
 impl Mapping {
+    pub(super) fn origin_at(&self, display: usize) -> Origin {
+        debug_assert!(self.display.contains(&display));
+        if self.linear || matches!(self.origin, Origin::Expansion { .. }) {
+            let byte = display - self.display.start;
+            self.origin.slice(byte..byte)
+        } else {
+            self.origin.clone()
+        }
+    }
+
     fn project(
         &self,
         source: &Range<usize>,
@@ -254,6 +264,7 @@ impl Mapping {
 pub(super) struct MappedLine {
     pub line: Line<'static>,
     pub map: Vec<Mapping>,
+    pub soft_wrap: bool,
 }
 
 impl MappedLine {
@@ -267,6 +278,7 @@ impl MappedLine {
                 origin: Origin::Raw(source),
                 linear: true,
             }],
+            soft_wrap: false,
         }
     }
 
@@ -279,6 +291,7 @@ impl MappedLine {
                 origin: Origin::Node(node),
                 linear: false,
             }],
+            soft_wrap: false,
         }
     }
 
@@ -294,6 +307,7 @@ impl MappedLine {
                 },
                 linear: true,
             }],
+            soft_wrap: false,
         }
     }
 
@@ -310,6 +324,7 @@ impl MappedLine {
                 },
                 linear: false,
             }],
+            soft_wrap: false,
         }
     }
 
@@ -623,7 +638,11 @@ fn wrap_rows(
             source_map.is_none() || !map.is_empty(),
             "every mapped text row has writer provenance"
         );
-        emit(MappedLine { line: row, map });
+        emit(MappedLine {
+            line: row,
+            map,
+            soft_wrap: content.soft_wrap,
+        });
     }
 }
 
@@ -704,7 +723,7 @@ pub(super) fn fit_mapped(source: MappedLine, width: usize) -> (MappedLine, bool)
     let (units, omitted) = fit_units(&text, width);
     let mut row = MappedLine {
         line: Line::default().style(source.line.style),
-        map: Vec::new(),
+        ..MappedLine::default()
     };
     let mut offset = 0;
     let mut span_end = 0;

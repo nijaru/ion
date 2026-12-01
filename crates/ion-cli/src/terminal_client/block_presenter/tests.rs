@@ -33,6 +33,73 @@ fn item(entry: u64) -> TranscriptItem {
 }
 
 #[test]
+fn page_find_joins_soft_wraps_and_retains_the_semantic_hit() {
+    let document = Conversation::history_page(TranscriptProjection {
+        items: vec![
+            item(1),
+            assistant(
+                2,
+                vec![TranscriptPart::Text(
+                    "Start *Café* with a 🦀 here.\n\nAnother paragraph.".into(),
+                )],
+            ),
+            assistant(3, vec![TranscriptPart::Thinking("Café with a 🦀".into())]),
+            TranscriptItem::Oversized {
+                source: TranscriptSource { entry: 4, part: 0 },
+            },
+        ],
+    });
+    let theme = Theme::default();
+    let options = RenderOptions::new(
+        OutputDetail::Compact,
+        &theme,
+        ThinkingVisibility::Hidden,
+        std::path::Path::new("/workspace"),
+    );
+    let hits = BlockPresenter::find(&document, 12, &options, "CAFÉ with a 🦀", 10);
+    assert_eq!(hits.len(), 1);
+    assert!(BlockPresenter::find(&document, 12, &options, "here. Another", 10).is_empty());
+    assert!(BlockPresenter::find(&document, 12, &options, "History entry", 10).is_empty());
+    assert!(hits == BlockPresenter::find(&document, 72, &options, "CAFÉ with a 🦀", 10));
+
+    let mut view = ConversationView::default();
+    let mut presenter = BlockPresenter::default();
+    view.highlight(Some(hits[0]));
+    for width in [12, 72, 18] {
+        let rows = presenter.window(&document, &mut view, (width, 5), false, false, &options);
+        assert!(rows[0].to_string().contains("Café"));
+        assert!(
+            rows[0]
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        assert_eq!(
+            view.top_source(),
+            Some(TranscriptSource { entry: 2, part: 0 })
+        );
+    }
+    view.highlight(None);
+    presenter.jump_message(&document, &mut view, false, ThinkingVisibility::Hidden);
+    let rows = presenter.window(&document, &mut view, (12, 5), false, false, &options);
+    assert!(
+        rows.iter()
+            .take(2)
+            .any(|row| row.to_string().contains("Start"))
+    );
+    presenter.jump_message(&document, &mut view, false, ThinkingVisibility::Hidden);
+    let rows = presenter.window(&document, &mut view, (12, 5), false, false, &options);
+    assert!(rows[0].to_string().contains("ROOT01"));
+    presenter.jump_message(&document, &mut view, true, ThinkingVisibility::Hidden);
+    let rows = presenter.window(&document, &mut view, (12, 5), false, false, &options);
+    assert!(
+        rows.iter()
+            .take(2)
+            .any(|row| row.to_string().contains("Start"))
+    );
+}
+
+#[test]
 fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
     use ion_core::{
         ActivityGroup, ActivityResult, ActivityState, ToolActivity, ToolActivityKind,

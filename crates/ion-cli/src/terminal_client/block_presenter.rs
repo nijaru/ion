@@ -20,8 +20,8 @@ enum Key {
     Provisional(Option<TranscriptSource>),
 }
 
-#[derive(Clone, Copy)]
-struct Anchor {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Anchor {
     key: Key,
     position: Option<crate::transcript_render::ReadingPoint>,
 }
@@ -43,6 +43,8 @@ pub(super) struct ConversationView {
     reading: bool,
     anchor: Option<Anchor>,
     last_top: Option<Anchor>,
+    last_top_at_block_start: bool,
+    highlight: Option<Anchor>,
     movement: isize,
     scope: Option<Scope>,
     at_start: bool,
@@ -63,6 +65,7 @@ impl ConversationView {
         self.reading = false;
         self.anchor = None;
         self.last_top = None;
+        self.highlight = None;
         self.movement = 0;
     }
     pub(super) fn start_at_top(&mut self) {
@@ -70,10 +73,45 @@ impl ConversationView {
         self.movement = isize::MIN + 1;
     }
 
+    fn select_scope(&mut self, conversation: &Conversation) {
+        if self.scope.as_ref() != conversation.scope() {
+            self.follow_end();
+            self.scope = conversation.scope().cloned();
+        }
+    }
+
+    pub(super) fn land_at(&mut self, anchor: Anchor) {
+        self.reading = true;
+        self.anchor = Some(anchor);
+        self.movement = 0;
+    }
+
+    pub(super) fn highlight(&mut self, hit: Option<Anchor>) {
+        self.highlight = hit;
+        if let Some(hit) = hit {
+            self.land_at(hit);
+        }
+    }
+
     pub(super) fn top_source(&self) -> Option<TranscriptSource> {
-        match self.last_top?.key {
+        let anchor = self.highlight.or(self.last_top)?;
+        if let Some(crate::transcript_render::ReadingPoint {
+            root: crate::transcript_render::ContentRoot::Thinking(source),
+            ..
+        }) = anchor.position
+        {
+            return Some(source);
+        }
+        match anchor.key {
             Key::Fact(source) => Some(source),
             Key::Local(_) | Key::Provisional(_) => None,
+        }
+    }
+
+    pub(super) fn top_activity(&self) -> Option<ion_core::TranscriptActivityIdentity> {
+        match self.highlight.or(self.last_top)?.position?.root {
+            crate::transcript_render::ContentRoot::Activity(identity) => Some(identity),
+            _ => None,
         }
     }
 
@@ -181,7 +219,7 @@ impl Block<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Point {
     block: usize,
     row: usize,
@@ -207,6 +245,7 @@ struct WindowPlan {
     key: PlanKey,
     slots: Vec<Slot>,
     anchors: HashMap<Key, usize>,
+    messages: Vec<usize>,
     live_start: LiveStart,
     running: Option<usize>,
 }
@@ -226,12 +265,18 @@ impl WindowPlan {
         });
         let mut slots = Vec::new();
         let mut anchors = HashMap::new();
+        let mut messages = Vec::new();
         let mut first_live = None;
         let mut running = None;
         visit_blocks(conversation, key.rows, key.thinking, |segment, block| {
             let index = slots.len();
             anchors.entry(block.key).or_insert(index);
-            if let Segment::Item(item) = block.segment {
+            if let Segment::Item(item) = &block.segment {
+                if matches!(item, TranscriptItem::User(_) | TranscriptItem::Assistant(_))
+                    && block.segment.visible(key.thinking)
+                {
+                    messages.push(index);
+                }
                 if first_live.is_none()
                     && turn.is_some()
                     && super::transcript_item_turn(item) == turn
@@ -261,6 +306,7 @@ impl WindowPlan {
             key,
             slots,
             anchors,
+            messages,
             live_start: turn.map_or(LiveStart::Unknown, |_| LiveStart::Known(first_live)),
             running,
         }
@@ -657,6 +703,93 @@ impl BlockPresenter {
         rows
     }
 
+    fn plan(&mut self, conversation: &Conversation, rows: Rows, thinking: bool) {
+        let key = PlanKey {
+            document: conversation.id(),
+            revision: conversation.revision(),
+            rows,
+            thinking,
+        };
+        if self.plan.as_ref().is_none_or(|plan| plan.key != key) {
+            let plan = WindowPlan::build(conversation, key);
+            self.layouts.retain_plan(&plan);
+            self.plan = Some(plan);
+        }
+    }
+
+    pub(super) fn jump_message(
+        &mut self,
+        conversation: &Conversation,
+        view: &mut ConversationView,
+        forward: bool,
+        thinking: ThinkingVisibility,
+    ) {
+        view.select_scope(conversation);
+        self.plan(
+            conversation,
+            Rows::All,
+            thinking == ThinkingVisibility::Visible,
+        );
+        let plan = self.plan.as_ref().expect("planned transcript");
+        let current = view.anchor.or(view.last_top);
+        let index = current
+            .and_then(|anchor| plan.anchors.get(&anchor.key).copied())
+            .unwrap_or(plan.slots.len());
+        let at_start = current.is_some_and(|anchor| {
+            anchor.position.is_none()
+                || (view.last_top_at_block_start
+                    && view.last_top.is_some_and(|top| {
+                        top.key == anchor.key && top.position == anchor.position
+                    }))
+        });
+        let next = if forward {
+            plan.messages
+                .get(plan.messages.partition_point(|slot| *slot <= index))
+        } else {
+            plan.messages[..plan
+                .messages
+                .partition_point(|slot| *slot < index || (*slot == index && !at_start))]
+                .last()
+        };
+        if let Some(&next) = next {
+            view.land_at(Anchor {
+                key: plan.slots[next].key,
+                position: None,
+            });
+        }
+    }
+
+    pub(super) fn find(
+        conversation: &Conversation,
+        width: usize,
+        options: &RenderOptions<'_>,
+        query: &str,
+        limit: usize,
+    ) -> Vec<Anchor> {
+        // The caller owns one bounded committed page. Local notices and a
+        // provisional assistant response are not part of that search scope.
+        let folded = query
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>();
+        let mut hits = Vec::new();
+        for item in conversation.items() {
+            let Some(source) = item.source() else {
+                continue;
+            };
+            let points =
+                crate::transcript_render::find(item, width, options, &folded, limit - hits.len());
+            hits.extend(points.into_iter().map(|position| Anchor {
+                key: Key::Fact(source),
+                position: Some(position),
+            }));
+            if hits.len() == limit {
+                break;
+            }
+        }
+        hits
+    }
+
     pub(super) fn window(
         &mut self,
         conversation: &Conversation,
@@ -667,49 +800,42 @@ impl BlockPresenter {
         options: &RenderOptions<'_>,
     ) -> Vec<Line<'static>> {
         self.layouts.configure(conversation, width, options);
-        if view.scope.as_ref() != conversation.scope() {
-            view.follow_end();
-            view.scope = conversation.scope().cloned();
-        }
+        view.select_scope(conversation);
         let rows = if inline && !view.reading {
             Rows::Mutable
         } else {
             Rows::All
         };
-        let key = PlanKey {
-            document: conversation.id(),
-            revision: conversation.revision(),
+        self.plan(
+            conversation,
             rows,
-            thinking: options.thinking != ThinkingVisibility::Hidden,
-        };
-        if self.plan.as_ref().is_none_or(|plan| plan.key != key) {
-            let plan = WindowPlan::build(conversation, key);
-            self.layouts.retain_plan(&plan);
-            self.plan = Some(plan);
-        }
+            options.thinking == ThinkingVisibility::Visible,
+        );
         let plan = self
             .plan
             .as_ref()
             .expect("the viewport planned this document revision");
-        let revision = key.revision;
+        let revision = plan.key.revision;
         let tail = Point {
             block: plan.slots.len(),
             row: 0,
         };
         let back = isize::try_from(budget).expect("terminal row budget fits isize");
+        let mut project = |anchor: Anchor| {
+            let &index = plan.anchors.get(&anchor.key)?;
+            let block = plan.block(conversation, index);
+            let point = block.project_anchor(&anchor)?;
+            let layout = self.layouts.layout(&block, revision, width, options);
+            Some(Point {
+                block: index,
+                row: point.row(layout, block.gap),
+            })
+        };
+        let highlighted = view.highlight.and_then(&mut project);
         let mut start = view
             .anchor
             .filter(|_| view.reading)
-            .and_then(|anchor| {
-                let &index = plan.anchors.get(&anchor.key)?;
-                let block = plan.block(conversation, index);
-                let point = block.project_anchor(&anchor)?;
-                let layout = self.layouts.layout(&block, revision, width, options);
-                Some(Point {
-                    block: index,
-                    row: point.row(layout, block.gap),
-                })
-            })
+            .and_then(project)
             .unwrap_or_else(|| {
                 self.layouts
                     .shift(plan, conversation, tail, -back, width, options)
@@ -735,6 +861,9 @@ impl BlockPresenter {
                 point.row = 0;
                 continue;
             }
+            if first.is_none() {
+                view.last_top_at_block_start = point.row <= gap;
+            }
             first.get_or_insert(Anchor {
                 key: block.key,
                 position: if gap > 0 && point.row == 0 {
@@ -746,7 +875,14 @@ impl BlockPresenter {
             if gap > 0 && point.row == 0 {
                 rows.push(Line::default());
             } else {
-                rows.push(body[point.row - gap].clone());
+                let mut row = body[point.row - gap].clone();
+                if highlighted == Some(point) {
+                    row = row.style(
+                        ratatui::style::Style::default()
+                            .add_modifier(ratatui::style::Modifier::REVERSED),
+                    );
+                }
+                rows.push(row);
             }
             point.row += 1;
         }

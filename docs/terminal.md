@@ -80,7 +80,11 @@ Unsaved recovery sources and receipt fences are lost when the process exits. Sav
 
 ## Browse the transcript
 
-Press Alt-T in the composer to browse committed transcript pages. Use Up and Down, Page Up and Page Down, or the mouse wheel; keep scrolling at a page edge to load more. End returns to the latest committed page. Streaming output stays in the chat. Alt-O inspects the current page, starting at the top of the viewport. To expand a record that exceeds the page limit, scroll its notice to the top and press Alt-O. If the record also exceeds the inspection limit, use `/export`. Esc returns to the same transcript page. Press Esc or Alt-T from the transcript to return to your draft without changing terminal mode or rewriting scrollback.
+Press Alt-T in the composer to browse committed transcript pages. Use Up and Down, Page Up and Page Down, or the mouse wheel; keep scrolling at a page edge to load more. End returns to the latest committed page. Streaming output stays in the chat. In fullscreen chat or in the transcript browser, Ctrl-Up and Ctrl-Down jump between messages. Ctrl-Shift-Up and Ctrl-Shift-Down do the same. Ctrl-End returns to the tail in fullscreen chat or to the latest committed page in the browser.
+
+Press Ctrl-Shift-F or run `/find` to search a committed page. Type a phrase and press Enter; Enter and Shift-Enter then move through that page's matches. Page Up and Page Down load an adjacent page and repeat the submitted search there. Find ignores case and matches displayed text across ordinary line wraps. It does not search other branches, streaming output, hidden content, or text omitted from the page. Use `/tools` to look up recorded operations independently of transcript display settings.
+
+Alt-O opens details at the selected match or the top of the transcript viewport. To expand a record that exceeds the page limit, scroll its notice to the top and press Alt-O. If the record also exceeds the inspection limit, use `/export`. Esc returns to the same page and reading position. Escape closes find, then closes the transcript browser; Alt-T returns straight from browsing or finding to the draft. Neither operation changes terminal mode or rewrites scrollback.
 
 ## Inspect tool output
 
@@ -88,7 +92,7 @@ Manual `!` and `!!` commands and direct agent-run commands show recent output wh
 
 Press Ctrl-O to expand tool output. In shared inline chat it opens a scrollable transcript with expanded recorded output; press Ctrl-O or Esc to return to the same draft without rewriting native scrollback. Fullscreen and dedicated panes expand or collapse output in place. Use `/settings expanded` to expand future inline output. Ctrl-T shows or hides thinking without changing generation effort; in shared inline chat this applies to live and future rows.
 
-Press Alt-O to inspect the latest tool or finished manual shell run in any terminal mode. The inspector shows just that result. A running manual shell’s live preview stays in chat. Press Esc or Alt-O to return to your draft and caret. Configure the shortcuts as `app.tools.expand`, `app.thinking.toggle`, and `app.tools.inspect`. If a custom key already uses one of these chords, rebind the conflicting action or disable it with `[]` in `keybindings.json`.
+Press Alt-O from the live composer to inspect the latest tool or finished manual shell run. When reading back in fullscreen chat, Alt-O inspects the visible position instead. A running manual shell’s live preview stays in chat. Press Esc or Alt-O to return to your draft and caret. Configure the shortcuts as `app.tools.expand`, `app.thinking.toggle`, and `app.tools.inspect`. If a custom key already uses one of these chords, rebind the conflicting action or disable it with `[]` in `keybindings.json`.
 
 Compact mode shows recent command output, with a longer preview for manual `!` and `!!` commands. It hides successful file contents, directory listings, and search matches while keeping result counts, partial ranges, capture warnings, and errors visible. Use `/tool N` for a specific result or `/tool all` for the conversation, including manual shell output.
 

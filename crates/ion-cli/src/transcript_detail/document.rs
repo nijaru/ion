@@ -758,5 +758,6 @@ fn json_string(prefix: &str, text: &str, suffix: &str) -> MappedLine {
     MappedLine {
         line: Line::from(Span::raw(display)),
         map,
+        soft_wrap: false,
     }
 }

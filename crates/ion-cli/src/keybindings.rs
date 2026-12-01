@@ -18,8 +18,9 @@ pub(crate) const DETAILS: u16 = 32;
 pub(crate) const HISTORY: u16 = 64;
 pub(crate) const MODEL_SCOPE: u16 = 128;
 pub(crate) const REASONING_PICKER: u16 = 256;
+pub(crate) const FIND: u16 = 512;
 const PICK_LIST: u16 = PICKER | MODEL_SCOPE | REASONING_PICKER;
-const GLOBAL: u16 = COMPOSER | COMPLETION | PICK_LIST | CHOICE | TEXT | DETAILS | HISTORY;
+const GLOBAL: u16 = COMPOSER | COMPLETION | PICK_LIST | CHOICE | TEXT | DETAILS | HISTORY | FIND;
 const EDIT: u16 = COMPOSER | TEXT;
 const SELECT: u16 = COMPLETION | PICK_LIST | CHOICE | TEXT;
 
@@ -54,10 +55,16 @@ actions! {
     Paste, "app.clipboard.pasteImage", COMPOSER, ["ctrl+v"], "Paste clipboard file paths, an image, or text";
     Attachments, "app.attachments.manage", COMPOSER, ["alt+i"], "Inspect or remove a draft attachment";
     Copy, "app.message.copy", COMPOSER | DETAILS, ["ctrl+x"], "Copy answer or selected tool evidence";
-    Transcript, "app.transcript.open", COMPOSER | HISTORY, ["alt+t"], "Open or close the read-only transcript";
+    Transcript, "app.transcript.open", COMPOSER | HISTORY | FIND, ["alt+t"], "Open or close the read-only transcript";
+    TranscriptPrevious, "tui.altScreen.previousPrompt", COMPOSER | HISTORY, ["ctrl+shift+up", "ctrl+up"], "Jump to the previous message in fullscreen or transcript history";
+    TranscriptNext, "tui.altScreen.nextPrompt", COMPOSER | HISTORY, ["ctrl+shift+down", "ctrl+down"], "Jump to the next message in fullscreen or transcript history";
+    TranscriptTail, "tui.altScreen.bottom", COMPOSER | HISTORY | FIND, ["ctrl+end"], "Follow the fullscreen transcript or return to the latest history page";
+    TranscriptFind, "tui.altScreen.search", COMPOSER | HISTORY | FIND, ["ctrl+shift+f"], "Find text within a committed transcript page";
+    FindNext, "tui.altScreen.searchNext", FIND, ["enter", "ctrl+g"], "Find on this page or select the next match";
+    FindPrevious, "tui.altScreen.searchPrevious", FIND, ["shift+enter", "ctrl+shift+g"], "Select the previous page match";
     ExpandTools, "app.tools.expand", COMPOSER | HISTORY, ["ctrl+o"], "Open or close expanded tool output in the transcript";
     ToggleThinking, "app.thinking.toggle", COMPOSER, ["ctrl+t"], "Show or hide thinking in chat";
-    InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY, ["alt+o"], "Inspect the latest tool or shell output, inspect the current transcript page, or close inspection";
+    InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY | FIND, ["alt+o"], "Inspect output, inspect the current transcript position, or close inspection";
     FollowUp, "app.message.followUp", COMPOSER, ["alt+enter"], "Queue a follow-up while busy; submit normally when idle";
     Dequeue, "app.message.dequeue", COMPOSER, ["alt+up"], "Withdraw queued steering and follow-ups; cycle returned drafts";
     Scope, "tui.select.toggleScope", PICKER, ["tab"], "Toggle model shortlist/all routes or launch Session folder scope";
@@ -77,14 +84,14 @@ actions! {
     QuestionPrevious, "tui.question.previous", CHOICE, ["shift+tab", "left"], "Previous question or batch review";
     CursorUp, "tui.editor.cursorUp", COMPOSER, ["up"], "Move up or to draft start; browse older prompts";
     CursorDown, "tui.editor.cursorDown", COMPOSER, ["down"], "Move down or to draft end; return toward the current draft";
-    Left, "tui.editor.cursorLeft", EDIT, ["left", "ctrl+b"], "Move left by grapheme";
-    Right, "tui.editor.cursorRight", EDIT, ["right", "ctrl+f"], "Move right by grapheme";
+    Left, "tui.editor.cursorLeft", EDIT | FIND, ["left", "ctrl+b"], "Move left by grapheme";
+    Right, "tui.editor.cursorRight", EDIT | FIND, ["right", "ctrl+f"], "Move right by grapheme";
     WordLeft, "tui.editor.cursorWordLeft", EDIT, ["ctrl+left", "alt+left", "alt+b"], "Move left by word";
     WordRight, "tui.editor.cursorWordRight", EDIT, ["ctrl+right", "alt+right", "alt+f"], "Move right by word";
-    LineStart, "tui.editor.cursorLineStart", EDIT, ["home", "ctrl+a"], "Move to line start";
-    LineEnd, "tui.editor.cursorLineEnd", EDIT, ["end", "ctrl+e"], "Move to line end";
-    Backspace, "tui.editor.deleteCharBackward", EDIT | PICK_LIST, ["backspace"], "Delete previous grapheme";
-    Delete, "tui.editor.deleteCharForward", EDIT, ["delete"], "Delete next grapheme";
+    LineStart, "tui.editor.cursorLineStart", EDIT | FIND, ["home", "ctrl+a"], "Move to line start";
+    LineEnd, "tui.editor.cursorLineEnd", EDIT | FIND, ["end", "ctrl+e"], "Move to line end";
+    Backspace, "tui.editor.deleteCharBackward", EDIT | PICK_LIST | FIND, ["backspace"], "Delete previous grapheme";
+    Delete, "tui.editor.deleteCharForward", EDIT | FIND, ["delete"], "Delete next grapheme";
     KillWordBackward, "tui.editor.deleteWordBackward", EDIT, ["ctrl+w", "alt+backspace"], "Kill previous word";
     KillWordForward, "tui.editor.deleteWordForward", EDIT, ["alt+d", "alt+delete"], "Kill next word";
     KillLineBackward, "tui.editor.deleteToLineStart", EDIT, ["ctrl+u"], "Kill to line start";
@@ -93,8 +100,8 @@ actions! {
     Redo, "tui.editor.redo", COMPOSER, ["ctrl+alt+-"], "Redo composer edit";
     Yank, "tui.editor.yank", COMPOSER, ["ctrl+y"], "Yank last kill";
     YankPop, "tui.editor.yankPop", COMPOSER, ["alt+y"], "Cycle directly preceding yank";
-    PageUp, "tui.editor.pageUp", COMPOSER | DETAILS | CHOICE | HISTORY, ["pageup"], "Scroll transcript/details or question preview/review up";
-    PageDown, "tui.editor.pageDown", COMPOSER | DETAILS | CHOICE | HISTORY, ["pagedown"], "Scroll transcript/details or question preview/review down";
+    PageUp, "tui.editor.pageUp", COMPOSER | DETAILS | CHOICE | HISTORY | FIND, ["pageup"], "Scroll up or load the previous find page";
+    PageDown, "tui.editor.pageDown", COMPOSER | DETAILS | CHOICE | HISTORY | FIND, ["pagedown"], "Scroll down or load the next find page";
     DetailUp, "app.details.up", DETAILS | HISTORY, ["up"], "Scroll details or transcript up one row";
     DetailDown, "app.details.down", DETAILS | HISTORY, ["down"], "Scroll details or transcript down one row";
     SaveOutput, "app.details.saveOutput", DETAILS, ["s"], "Save the selected capture or the first visible capture summary";
@@ -120,6 +127,7 @@ impl KeyAction {
                 | Self::FollowUp
                 | Self::External
                 | Self::Transcript
+                | Self::TranscriptFind
                 | Self::Attachments
                 | Self::ExpandTools
                 | Self::ToggleThinking

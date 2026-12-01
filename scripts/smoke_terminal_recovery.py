@@ -285,7 +285,33 @@ def qualify(mode):
             output.clear()
             os.write(master, b"\x1b")
             wait(lambda: "›".encode() in output)
-            os.write(master, b"\x1b[200~" + FOLLOWUP.encode() + b"\x1b[201~\r")
+            prefix, suffix = FOLLOWUP.split("— ", 1)
+            prefix += "— "
+            os.write(master, b"\x1b[200~" + suffix.encode() + b"\x1b[201~\x1b[H")
+            wait(lambda: suffix.encode() in output)
+            output.clear()
+            os.write(master, b"\x1b[102;6u")  # Ctrl-Shift-F
+            wait(lambda: b"Find committed page" in output and b"Enter to find" in output)
+            output.clear()
+            os.write(master, b"\x1b[200~TOUCH READY\x1b[201~\r")
+            wait(lambda: b"1/1 matches" in output)
+            output.clear()
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 65, 0, 0))
+            wait(lambda: b"1/1 matches" in output)
+            output.clear()
+            os.write(master, b"\x1bo")
+            wait(lambda: b"Tool 1: exec" in output and b"[no committed result]" in output)
+            case.check_passive()
+            output.clear()
+            os.write(master, b"\x1b")
+            wait(lambda: b"Find committed page" in output and b"1/1 matches" in output)
+            output.clear()
+            os.write(master, b"\x1b")
+            wait(lambda: b"Transcript" in output and b"Find committed page" not in output)
+            output.clear()
+            os.write(master, b"\x1bt")
+            wait(lambda: suffix.encode() in output)
+            os.write(master, b"\x1b[200~" + prefix.encode() + b"\x1b[201~\r")
             wait(lambda: ANSWER.encode() in output and program_ready(output))
             case.check_finished()
             os.write(master, b"/exit\r")
@@ -300,7 +326,7 @@ def qualify(mode):
                 for attributes in (before_terminal, after_terminal):
                     attributes[3] &= ~0x20000000
             assert after_terminal == before_terminal, (before_terminal, after_terminal)
-            print(f"Ion {mode} passive interrupted Session / fresh current-runtime input / unknown / no replay: OK")
+            print(f"Ion {mode} interrupted Session / find and inspect / exact draft / no replay: OK")
         finally:
             if child.poll() is None:
                 child.kill()

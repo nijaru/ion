@@ -433,6 +433,10 @@ pub(super) fn handle_builtin(
             }
             _ => anyhow::bail!("use /tui inline or /tui fullscreen"),
         },
+        Builtin::Find => {
+            anyhow::ensure!(args.is_empty(), "use /find");
+            ui.open_find();
+        }
         Builtin::File => {
             anyhow::ensure!(!args.is_empty(), "use /file PATH");
             let home = std::env::var_os("HOME").map(PathBuf::from);

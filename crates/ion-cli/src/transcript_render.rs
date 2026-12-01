@@ -71,11 +71,40 @@ pub(super) struct ReadingPoint {
     pub point: TextPoint,
 }
 
+impl ReadingPoint {
+    fn from_origin(root: ContentRoot, origin: &Origin) -> Self {
+        Self {
+            root,
+            point: match origin {
+                Origin::Raw(range) => TextPoint::Raw(range.start),
+                Origin::Component { component, bytes } => TextPoint::Component {
+                    component: *component,
+                    byte: bytes.start,
+                },
+                Origin::Node(node) => TextPoint::Node(*node),
+                Origin::Expansion {
+                    source,
+                    bytes,
+                    offset,
+                } => TextPoint::Expansion {
+                    source: *source,
+                    byte: bytes.start,
+                    offset: offset.start,
+                },
+            },
+        }
+    }
+}
+
+mod search;
+pub(super) use search::find;
+
 #[derive(Default)]
 pub(super) struct BlockLayout {
     pub rows: Vec<Line<'static>>,
     pub provenance: Vec<Vec<(ContentRoot, Origin)>>,
     pub activities: Vec<ActivityRow>,
+    search: Option<Box<search::Scan>>,
 }
 
 impl BlockLayout {
@@ -110,6 +139,9 @@ impl BlockLayout {
     fn extend(&mut self, root: ContentRoot, rows: Vec<MappedLine>) {
         for row in rows {
             assert!(!row.map.is_empty(), "rendered rows have source provenance");
+            if let Some(search) = &mut self.search {
+                search.row(root, &row);
+            }
             let mut origins: Vec<(ContentRoot, Origin)> = Vec::new();
             for mapping in row.map {
                 match (origins.last_mut(), mapping.origin) {
@@ -143,26 +175,7 @@ impl BlockLayout {
             .find(|(_, origin)| !matches!(origin, Origin::Node(_)))
             .or_else(|| provenance.first())
             .expect("every measured row has provenance");
-        ReadingPoint {
-            root: *root,
-            point: match origin {
-                Origin::Raw(range) => TextPoint::Raw(range.start),
-                Origin::Component { component, bytes } => TextPoint::Component {
-                    component: *component,
-                    byte: bytes.start,
-                },
-                Origin::Node(node) => TextPoint::Node(*node),
-                Origin::Expansion {
-                    source,
-                    bytes,
-                    offset,
-                } => TextPoint::Expansion {
-                    source: *source,
-                    byte: bytes.start,
-                    offset: offset.start,
-                },
-            },
-        }
+        ReadingPoint::from_origin(*root, origin)
     }
 
     pub fn locate(&self, point: ReadingPoint) -> Option<usize> {
@@ -239,7 +252,15 @@ pub(super) fn layout(
     width: usize,
     detail: &RenderOptions<'_>,
 ) -> BlockLayout {
-    let mut block = BlockLayout::default();
+    layout_with(item, width, detail, BlockLayout::default())
+}
+
+fn layout_with(
+    item: &TranscriptItem,
+    width: usize,
+    detail: &RenderOptions<'_>,
+    mut block: BlockLayout,
+) -> BlockLayout {
     if hidden_thinking(item, detail.thinking) {
         return block;
     }

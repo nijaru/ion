@@ -535,7 +535,11 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                             .paste(&text);
                         apply_question_action(&mut ui, questions.as_ref(), action, terminal, screen, &mut interrupt).await?;
                         poll_control = true;
-                    } else if !matches!(ui.input_target(), interaction::InputTarget::Details | interaction::InputTarget::History) {
+                    } else if ui.input_target() == interaction::InputTarget::History {
+                        if let Some(history) = &mut ui.history_view {
+                            history.insert_query(&text);
+                        }
+                    } else if ui.input_target() != interaction::InputTarget::Details {
                         ui.insert(&text);
                     }
                 },
@@ -1302,9 +1306,42 @@ impl Frontend {
                 self.toggle_thinking();
                 Action::None
             }
-            Some(KeyAction::InspectOutput) => Action::InspectOutput,
+            Some(KeyAction::InspectOutput) => {
+                if self.mode == TuiMode::Fullscreen
+                    && self.view.is_reading()
+                    && let Some(view) = self
+                        .view
+                        .top_activity()
+                        .map(DetailView::at_activity)
+                        .or_else(|| self.view.top_source().map(DetailView::at_source))
+                {
+                    self.details = Some(evidence::Inspection::live(view));
+                    Action::None
+                } else {
+                    Action::InspectOutput
+                }
+            }
+            Some(action @ (KeyAction::TranscriptPrevious | KeyAction::TranscriptNext))
+                if self.mode == TuiMode::Fullscreen =>
+            {
+                self.presenter.jump_message(
+                    &self.conversation,
+                    &mut self.view,
+                    action == KeyAction::TranscriptNext,
+                    self.thinking_visibility,
+                );
+                Action::None
+            }
+            Some(KeyAction::TranscriptTail) if self.mode == TuiMode::Fullscreen => {
+                self.view.follow_end();
+                Action::None
+            }
             Some(KeyAction::Transcript) => {
                 self.open_history(HistoryViewport::default());
+                return Action::None;
+            }
+            Some(KeyAction::TranscriptFind) => {
+                self.open_find();
                 return Action::None;
             }
             Some(KeyAction::Attachments) => {
@@ -1409,35 +1446,91 @@ impl Frontend {
         self.history_view = Some(view);
     }
 
+    fn open_find(&mut self) {
+        let mut history = HistoryViewport::default();
+        history.toggle_find();
+        self.open_history(history);
+    }
+
     fn history_key(&mut self, key: KeyEvent) -> Action {
-        let Some(action) = self.keys.action(HISTORY, key) else {
+        let history = self
+            .history_view
+            .as_mut()
+            .expect("derived transcript focus");
+        let finding = history.is_finding();
+        let Some(action) = self.keys.action(
+            if finding {
+                crate::keybindings::FIND
+            } else {
+                HISTORY
+            },
+            key,
+        ) else {
+            if finding && let Some(ch) = keybindings::printable(key) {
+                history.insert_query(ch.encode_utf8(&mut [0; 4]));
+            }
             return Action::None;
         };
         if key.repeat && action.requires_fresh_press() {
             return Action::None;
         }
-        let history = self
-            .history_view
-            .as_mut()
-            .expect("derived transcript focus");
+        if finding {
+            match action {
+                KeyAction::Cancel | KeyAction::Interrupt | KeyAction::TranscriptFind => {
+                    history.toggle_find()
+                }
+                KeyAction::Transcript => self.history_view = None,
+                KeyAction::InspectOutput => self.inspect_history(),
+                KeyAction::FindNext | KeyAction::FindPrevious => {
+                    history.step_match(action == KeyAction::FindPrevious)
+                }
+                KeyAction::PageUp | KeyAction::PageDown => {
+                    history.turn_page(action == KeyAction::PageDown)
+                }
+                KeyAction::TranscriptTail => history.follow_end(),
+                _ => history.edit_query(action),
+            }
+            return Action::None;
+        }
         let page = history.page_rows.max(1) as isize;
         match action {
             KeyAction::Cancel | KeyAction::Transcript => self.history_view = None,
             KeyAction::ExpandTools if history.is_expanded_tools() => self.history_view = None,
-            KeyAction::InspectOutput => {
-                let view = history
-                    .open_inspection()
-                    .map_or_else(|| DetailView::new(None), DetailView::at_source);
-                self.details = Some(evidence::Inspection::page(view));
-            }
+            KeyAction::InspectOutput => self.inspect_history(),
+            KeyAction::TranscriptFind => history.toggle_find(),
             KeyAction::DetailUp => history.scroll(-1),
             KeyAction::DetailDown => history.scroll(1),
             KeyAction::PageUp => history.scroll(-page),
             KeyAction::PageDown => history.scroll(page),
-            KeyAction::DetailEnd => history.follow_end(),
+            KeyAction::DetailEnd | KeyAction::TranscriptTail => history.follow_end(),
+            KeyAction::TranscriptPrevious | KeyAction::TranscriptNext => {
+                if let Some(document) = &history.page {
+                    history.presenter.jump_message(
+                        document,
+                        &mut history.view,
+                        action == KeyAction::TranscriptNext,
+                        self.thinking_visibility,
+                    );
+                }
+            }
             _ => {}
         }
         Action::None
+    }
+
+    fn inspect_history(&mut self) {
+        let history = self
+            .history_view
+            .as_mut()
+            .expect("derived transcript focus");
+        let activity = history.view.top_activity();
+        let source = history.open_inspection();
+        let view = if let Some(activity) = activity {
+            DetailView::at_activity(activity)
+        } else {
+            source.map_or_else(DetailView::default, DetailView::at_source)
+        };
+        self.details = Some(evidence::Inspection::page(view));
     }
 
     fn finish_history_read(&mut self, completion: history_view::Completion) {
@@ -1765,7 +1858,9 @@ fn draw_history_fullscreen(
 ) -> Result<bool> {
     let width = width.max(1) as usize;
     let history = ui.history_view.as_mut().expect("history viewport active");
-    let body = height.max(1) - 1;
+    let height = height.max(1);
+    let finding = history.is_finding();
+    let body = height - 1 - u16::from(finding && height > 1);
     let (title, output_detail, close_keys) = if history.is_expanded_tools() {
         (
             "Expanded transcript",
@@ -1779,6 +1874,13 @@ fn draw_history_fullscreen(
             [KeyAction::Cancel, KeyAction::Transcript],
         )
     };
+    let options = crate::tool_output::RenderOptions::new(
+        output_detail,
+        ui.themes.theme(),
+        ui.thinking_visibility,
+        &ui.cwd,
+    );
+    history.scan(width, &options);
     let mut rows = history.page.as_ref().map_or_else(Vec::new, |page| {
         history.presenter.window(
             page,
@@ -1786,12 +1888,7 @@ fn draw_history_fullscreen(
             (width, body as usize),
             false,
             false,
-            &crate::tool_output::RenderOptions::new(
-                output_detail,
-                ui.themes.theme(),
-                ui.thinking_visibility,
-                &ui.cwd,
-            ),
+            &options,
         )
     });
     rows.resize_with(body as usize, Line::default);
@@ -1808,18 +1905,40 @@ fn draw_history_fullscreen(
     } else {
         ""
     };
-    rows.push(Line::styled(
-        fit_line(
-            &format!("{title}{close}{question}{inspect}{}", history.status()),
-            width,
-        ),
-        ui.themes
-            .theme()
-            .style(crate::presentation_style::Role::Secondary),
-    ));
+    let style = ui
+        .themes
+        .theme()
+        .style(crate::presentation_style::Role::Secondary);
+    let cursor = if let Some(((query, caret), status)) = history.find_frame() {
+        let input = crate::terminal_input::input_window(query, caret, width, 1);
+        rows.extend(input.lines.into_iter().map(Line::raw));
+        if height > 1 {
+            let earlier = ui.keys.hint(KeyAction::PageUp);
+            let later = ui.keys.hint(KeyAction::PageDown);
+            rows.push(Line::styled(fit_line(
+                &format!("Find committed page · {status}{question} · {earlier}/{later} pages{inspect}"), width), style));
+        }
+        Some((body as usize, input.cursor_col as u16))
+    } else {
+        let find = ui
+            .keys
+            .bound_hint(KeyAction::TranscriptFind)
+            .map_or_else(String::new, |key| format!(" · {key} find"));
+        rows.push(Line::styled(
+            fit_line(
+                &format!(
+                    "{title}{close}{question}{inspect}{}{find}",
+                    history.status()
+                ),
+                width,
+            ),
+            style,
+        ));
+        None
+    };
     let painted = terminal
         .paint_fullscreen(screen, |screen, out| {
-            screen.draw_fullscreen(out, &rows, None)
+            screen.draw_fullscreen(out, &rows, cursor)
         })?
         .is_some();
     if painted {

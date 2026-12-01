@@ -10,6 +10,8 @@ use ion_core::{
 
 use super::{block_presenter, conversation};
 
+mod find;
+
 #[derive(Clone, Copy)]
 enum Load {
     Latest,
@@ -58,6 +60,7 @@ pub(super) struct HistoryViewport {
     pub(super) page_rows: u16,
     pub(super) tool_starts: BTreeMap<u64, usize>,
     purpose: Purpose,
+    find: Option<find::Find>,
     read: Option<(Load, u64, Read<TranscriptPage>)>,
     inspection: Option<Inspection>,
     requested: Option<Load>,
@@ -95,7 +98,7 @@ impl HistoryViewport {
         self.page.as_ref()?.items().find_map(TranscriptItem::source)
     }
 
-    pub(super) fn turn_archive_page(&mut self, later: bool) {
+    pub(super) fn turn_page(&mut self, later: bool) {
         if !self.pending() && self.requested.is_none() && self.inspection.is_none() {
             self.requested = if later {
                 self.newer.last().copied().map(Load::Newer)
@@ -162,6 +165,67 @@ impl HistoryViewport {
             self.requested = Some(Load::Latest);
         }
         self.error = false;
+    }
+
+    pub(super) fn is_finding(&self) -> bool {
+        self.find.is_some()
+    }
+
+    pub(super) fn toggle_find(&mut self) {
+        if self.find.take().is_none() {
+            self.find = Some(find::Find::default());
+        } else {
+            self.view.highlight(None);
+        }
+    }
+
+    pub(super) fn insert_query(&mut self, text: &str) {
+        if let Some(find) = &mut self.find {
+            find.insert(text);
+            self.view.highlight(None);
+        }
+    }
+
+    pub(super) fn edit_query(&mut self, action: crate::keybindings::KeyAction) {
+        if self.find.as_mut().is_some_and(|find| find.edit(action)) {
+            self.view.highlight(None);
+        }
+    }
+
+    pub(super) fn step_match(&mut self, backwards: bool) {
+        if let Some(hit) = self.find.as_mut().and_then(|find| find.step(backwards)) {
+            self.view.highlight(Some(hit));
+        }
+    }
+
+    pub(super) fn scan(&mut self, width: usize, options: &crate::tool_output::RenderOptions<'_>) {
+        if self.pending() || self.requested.is_some() {
+            return;
+        }
+        if let (Some(page), Some(find)) = (&self.page, &mut self.find)
+            && let Some(query) = find.request()
+        {
+            let hits = block_presenter::BlockPresenter::find(
+                page,
+                width,
+                options,
+                query,
+                find::MAX_HITS + 1,
+            );
+            self.view.highlight(find.complete(hits));
+        }
+    }
+
+    pub(super) fn find_frame(&self) -> Option<((&str, usize), String)> {
+        let find = self.find.as_ref()?;
+        let status = if self.pending() || self.requested.is_some() {
+            "Loading…".into()
+        } else if self.error {
+            "Read failed; Ctrl-End retries".into()
+        } else {
+            find.status()
+        };
+        Some((find.query(), status))
     }
 
     pub(super) fn open_inspection(&mut self) -> Option<TranscriptSource> {
@@ -236,6 +300,7 @@ impl HistoryViewport {
                 && (!self.is_archive() || self.current.is_none())
                 && self.newer.is_empty()
                 && !self.view.is_reading()
+                && (!self.is_finding() || self.page.is_none())
                 && (self.page.is_none() || !busy)
                 && self.latest_revision != Some(revision))
             .then_some(Load::Latest)
@@ -325,6 +390,9 @@ impl HistoryViewport {
         self.presenter = block_presenter::BlockPresenter::default();
         self.view = block_presenter::ConversationView::default();
         let at_start = matches!(load, Load::Newer(_));
+        if let Some(find) = &mut self.find {
+            find.page_changed(matches!(load, Load::Older(_)));
+        }
         if at_start {
             self.view.start_at_top();
         }

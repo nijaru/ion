@@ -694,6 +694,27 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             wait_for(lambda pane: "Transcript" in pane and "older history" in pane)
             tmux("send-keys", "-t", target, "End")
             wait_for(lambda pane: "Transcript" in pane and "PAGED_SHELL_056" in pane)
+            tmux("send-keys", "-t", target, "-H", "1b", "5b", "31", "30", "32", "3b", "36", "75")
+            wait_for(lambda pane: "Find committed page · Enter to find" in pane)
+            tmux("send-keys", "-t", target, "-l", "paged_shell_00")
+            tmux("send-keys", "-t", target, "Enter")
+            wait_for(lambda pane: "Find committed page · No matches" in pane)
+            tmux("send-keys", "-t", target, "PPage")
+            wait_for(lambda pane: "Find committed page · 10/10 matches" in pane and "PAGED_SHELL_009" in pane)
+            tmux("send-keys", "-t", target, "Enter")
+            wait_for(lambda pane: "Find committed page · 1/10 matches" in pane and "PAGED_SHELL_000" in pane)
+            tmux("send-keys", "-t", target, "-H", "1b", "5b", "31", "33", "3b", "32", "75")  # Shift-Enter
+            wait_for(lambda pane: "Find committed page · 10/10 matches" in pane and "PAGED_SHELL_009" in pane)
+            tmux("send-keys", "-t", target, "M-o")
+            wait_for(lambda pane: "Conversation ·" in pane and "PAGED_SHELL_009" in pane)
+            tmux("send-keys", "-t", target, "Escape")
+            wait_for(lambda pane: "Find committed page · 10/10 matches" in pane and "PAGED_SHELL_009" in pane)
+            tmux("send-keys", "-t", target, "NPage")
+            wait_for(lambda pane: "Find committed page · No matches" in pane)
+            tmux("send-keys", "-t", target, "Escape")
+            wait_for(lambda pane: "Transcript" in pane and "Find committed page" not in pane)
+            tmux("send-keys", "-t", target, "End")
+            wait_for(lambda pane: "Transcript" in pane and "PAGED_SHELL_056" in pane)
             # Force the placeholder to rewrap, so the following assertion
             # cannot pass on tmux's cropped copy of the old viewport.
             tmux("resize-window", "-t", target, "-x", "40", "-y", "2")
@@ -746,7 +767,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
                 time.sleep(0.02)
             tmux("kill-session", "-t", target)
             assert len(requests) == 5, "passive paging issued a model request"
-            print(f"Ion {mode} Alt-T and /tool all: older/newer, resize, page evidence, oversized evidence, exact draft: OK")
+            print(f"Ion {mode} paged transcript: find, inspect, oversized evidence, exact draft: OK")
     finally:
         if native_pid is not None:
             try:
