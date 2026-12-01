@@ -47,8 +47,8 @@ mod delegation_tests;
 pub(crate) mod history;
 mod presentation;
 pub use presentation::{
-    PresentationCursor, SessionPresentation, ToolCapturePage, ToolEvidence, ToolEvidenceCursor,
-    ToolEvidenceTarget, TranscriptCursor, TranscriptPage,
+    PendingToolEvidence, PresentationCursor, SessionPresentation, ToolCapturePage, ToolEvidence,
+    ToolEvidenceCursor, ToolEvidenceTarget, TranscriptCursor, TranscriptPage, UnfinishedWork,
 };
 mod projection;
 mod prompt_recall;

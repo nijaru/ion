@@ -106,13 +106,13 @@ pub use request::{ContextCapacity, ContextEstimateBasis, ContextReport};
 pub use session::{
     ArtifactPage, ArtifactRef, ArtifactSink, ArtifactWriter, AuthorityScope, ContextPoint,
     ContextPosition, ForkPoint, MAX_RECALL_PROMPT_BYTES, ModelContextSnapshot, ModelUsagePurpose,
-    PreparedNavigation, PresentationCursor, RecoveryBinding, RecoveryPoint, RecoveryState,
-    RequestKey, RequestReceipt, Session, SessionEntry, SessionError, SessionHistory,
+    PendingToolEvidence, PreparedNavigation, PresentationCursor, RecoveryBinding, RecoveryPoint,
+    RecoveryState, RequestKey, RequestReceipt, Session, SessionEntry, SessionError, SessionHistory,
     SessionInputPreview, SessionIo, SessionMetadata, SessionPresentation, SessionReader,
     SessionRetirement, SessionRetirements, SessionStatus, SessionView, StoredToolActivity,
     SubmissionRequest, ToolCapturePage, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget,
-    TranscriptCursor, TranscriptPage, TurnEndReason, TurnListing, TurnSummary, UnobservedUserShell,
-    UserShellOutcome,
+    TranscriptCursor, TranscriptPage, TurnEndReason, TurnListing, TurnSummary, UnfinishedWork,
+    UnobservedUserShell, UserShellOutcome,
 };
 pub use session_usage::{ModelUsage, SessionUsage, SessionUsageSnapshot, TokenCount, UsageTotals};
 pub use tool_policy::{ToolDecision, ToolPolicy, ToolPolicyRequest};

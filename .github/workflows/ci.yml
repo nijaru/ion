@@ -86,8 +86,8 @@ jobs:
         run: python3 scripts/smoke_scrollback.py
       - name: Direct shell PTY smoke
         run: python3 scripts/smoke_shell.py
-      - name: Direct shell admission and recovery smoke
-        run: python3 scripts/smoke_shell_recovery.py
+      - name: Terminal Session and direct shell recovery smokes
+        run: python3 scripts/smoke_terminal_recovery.py && python3 scripts/smoke_shell_recovery.py
       - name: RPC smoke
         run: python3 scripts/smoke_rpc.py
       - name: RPC same-Turn question smoke

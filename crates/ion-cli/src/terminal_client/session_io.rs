@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use ion_app::{BindingChange, BindingFinished, BindingOperationId, BindingResult, SessionControl};
 #[cfg(test)]
 use ion_core::SessionView;
-use ion_core::{PresentationCursor, Session, SessionPresentation};
+use ion_core::{PresentationCursor, Session, SessionPresentation, UnfinishedWork};
 
 use super::{EditorDraft, Frontend, conversation};
 
@@ -129,7 +129,7 @@ pub(super) struct History {
     reasoning: ion_ai::Reasoning,
     context: Option<Result<ion_core::ContextReport, ion_core::AgentError>>,
     usage_totals: ion_core::UsageTotals,
-    unfinished: bool,
+    unfinished: Option<UnfinishedWork>,
 }
 
 impl History {
@@ -174,7 +174,6 @@ impl History {
             })
             .collect();
         let label = label(view.id, view.name);
-        let unfinished = view.unfinished_turn.is_some() || view.unfinished_user_shell.is_some();
         Self {
             projection,
             prompts,
@@ -182,7 +181,39 @@ impl History {
             reasoning: view.reasoning,
             context: None,
             usage_totals,
-            unfinished,
+            // Synthetic views are used to test transcript reconciliation, not
+            // interruption notices from a committed Session cut.
+            unfinished: None,
+        }
+    }
+}
+
+fn interruption_notice(work: UnfinishedWork, keys: &crate::keybindings::KeyBindings) -> String {
+    match work {
+        UnfinishedWork::Turn {
+            turn,
+            pending_tools: Some(tools),
+        } => format!(
+            "Turn {turn} interrupted · /tool {} · {} missing tool {}",
+            tools.first_number,
+            tools.count,
+            if tools.count.get() == 1 {
+                "result"
+            } else {
+                "results"
+            },
+        ),
+        UnfinishedWork::Turn {
+            turn,
+            pending_tools: None,
+        } => {
+            format!("Turn {turn} interrupted · Send a message to continue")
+        }
+        UnfinishedWork::Shell { .. } => {
+            let inspect = keys
+                .bound_hint(crate::keybindings::KeyAction::InspectOutput)
+                .unwrap_or_else(|| "/tool all".into());
+            format!("Shell interrupted · {inspect} to inspect · outcome unknown")
         }
     }
 }
@@ -713,10 +744,12 @@ pub(super) fn apply(
                 ui.session_io.schedule_refresh();
                 return Ok(None);
             }
-            let interrupted = history.unfinished && !runtime.is_busy();
+            let unfinished = history.unfinished;
             ui.apply_history(&read.path, *history);
-            if interrupted {
-                ui.status = "Interrupted; effects unknown. Send a message to continue.".into();
+            if let Some(work) = unfinished
+                && !runtime.is_busy()
+            {
+                ui.status = interruption_notice(work, &ui.keys);
             }
             if !ui.session_io.refresh_pending {
                 ui.session_io.blocked = false;

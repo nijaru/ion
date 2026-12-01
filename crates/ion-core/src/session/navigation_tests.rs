@@ -580,7 +580,12 @@ fn terminal_snapshot_streams_selected_facts_but_keeps_global_recall_and_usage() 
         .admit_user_shell("printf selected".into(), true)
         .unwrap();
     let pending = verify(&session, &["base", "inactive prompt"], selection);
-    assert!(pending.unfinished);
+    assert_eq!(
+        pending.unfinished,
+        Some(UnfinishedWork::Shell {
+            admission_entry: admission,
+        })
+    );
     assert!(
         matches!(pending.transcript.items.last(), Some(TranscriptItem::UserShell(shell))
         if shell.source.entry == admission && shell.outcome.is_none())
@@ -594,7 +599,7 @@ fn terminal_snapshot_streams_selected_facts_but_keeps_global_recall_and_usage() 
     finish(&session, "selected prompt", "selected reply");
     let prompts = ["base", "inactive prompt", "selected prompt"];
     let selected = verify(&session, &prompts, selection);
-    assert!(!selected.unfinished);
+    assert_eq!(selected.unfinished, None);
     assert_eq!(selected.usage.observations, 3);
     assert_eq!(selected.transcript.items.len(), 5);
     assert!(
@@ -711,7 +716,14 @@ fn transcript_pages_attach_results_to_repeated_call_occurrences() {
     use crate::TranscriptItem;
     let (root, path, session) = fixture();
     let (turn, _) = session.begin_turn("tools".into(), model("one")).unwrap();
-    for value in ["first result", "second result"] {
+    assert_eq!(
+        session.presentation(None).unwrap().unfinished,
+        Some(UnfinishedWork::Turn {
+            turn,
+            pending_tools: None,
+        })
+    );
+    for (ordinal, value) in ["first result", "second result"].into_iter().enumerate() {
         session
             .record_assistant(
                 turn,
@@ -729,6 +741,26 @@ fn transcript_pages_attach_results_to_repeated_call_occurrences() {
                 false,
             )
             .unwrap();
+        let number = std::num::NonZeroUsize::new(ordinal + 1).unwrap();
+        assert_eq!(
+            session.presentation(None).unwrap().unfinished,
+            Some(UnfinishedWork::Turn {
+                turn,
+                pending_tools: Some(PendingToolEvidence {
+                    count: std::num::NonZeroUsize::MIN,
+                    first_number: number,
+                }),
+            })
+        );
+        assert_eq!(
+            session
+                .tool_evidence(None, ToolEvidenceTarget::Number(number))
+                .unwrap()
+                .unwrap()
+                .activity
+                .state,
+            crate::ActivityState::Unknown
+        );
         session
             .record_tool_result(
                 turn,

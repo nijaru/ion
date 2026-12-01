@@ -25,7 +25,7 @@ BINARY = Path(os.environ.get("ION_SMOKE_BIN", ROOT / "target/debug/ion")).resolv
 PROMPT = "Apply one effect and wait."
 FOLLOWUP = "Continue — inspect café 🦀 effect before changing anything."
 ANSWER = "CONTINUED_WITH_CURRENT_RUNTIME"
-HINT = b"Send a message to continue"
+HINT = "Turn 1 interrupted · /tool 1 · 1 missing tool result".encode()
 
 
 def wait_for(predicate, detail=lambda: "condition timed out"):
@@ -279,6 +279,12 @@ def qualify(mode):
             wait(lambda: HINT in output and program_ready(output))
             case.check_passive()
             output.clear()
+            os.write(master, b"/tool 1\r")
+            wait(lambda: b"Tool 1: exec" in output and b"[no committed result]" in output)
+            case.check_passive()
+            output.clear()
+            os.write(master, b"\x1b")
+            wait(lambda: "›".encode() in output)
             os.write(master, b"\x1b[200~" + FOLLOWUP.encode() + b"\x1b[201~\r")
             wait(lambda: ANSWER.encode() in output and program_ready(output))
             case.check_finished()

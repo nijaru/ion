@@ -127,7 +127,15 @@ def qualify(case, excluded=False):
             if case == "crash":
                 child = launch()
                 wait_until(lambda: "›".encode() in output and b"external effect unknown" in output
+                           and b"Shell interrupted" in output and b"Alt-O to inspect" in output
                            and program_ready(output))
+                output.clear()
+                os.write(master, b"\x1bo")
+                wait_until(lambda: b"User shell" in output and b"external effect unknown" in output)
+                assert inspect()["entries"] == before["entries"], "reopen or inspection changed the journal"
+                output.clear()
+                os.write(master, b"\x1b")
+                wait_until(lambda: "›".encode() in output)
             # Explicit NEW shell admission closes the interruption, not replays it.
             # Result-write faults recover in the same UI; crash cases reopen.
             # Split the marker so only the executed output can contain it.

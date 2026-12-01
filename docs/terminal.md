@@ -56,6 +56,16 @@ To leave chat, enter `/quit` or press Ctrl-D once with an empty composer and no 
 
 Reported key repeats cannot submit input, accept completions or choices, open or close output inspection, toggle question/picker controls, open an external editor, or start another cancellation. Ordinary held-key editing and navigation still repeat. Legacy terminals cannot distinguish auto-repeat from another press.
 
+## Reopen after an interruption
+
+Reopening a Session does not rerun a command, call a model, or complete an
+unfinished turn. The status distinguishes an unfinished model turn from an
+interrupted shell command. If tool results are missing, it points to the first
+missing result in `/tool N`; for a shell command, press Alt-O to inspect its
+record. A missing result does not tell you whether an effect happened. Check
+the workspace or other affected state before retrying. Send a new message to
+continue with the current route; this starts a fresh turn, not a replay.
+
 ## Local recovery
 
 When input acceptance or a Session/file command outcome is unknown, Ion keeps the original source separately rather than restoring it for retry. `/recovery` lists these process-local records; `/recovery ID` shows the original Session UUID/path, cause, current receipt status, literal editor text, caret byte offset and attachment metadata. Inspection does not dump image base64.
