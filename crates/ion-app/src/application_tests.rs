@@ -484,6 +484,94 @@ fn configured_command_is_rejected_when_the_application_has_no_user_shell_authori
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn coding_setup_resolves_workspace_aliases_before_binding() {
+    use crate::{CodingApplication, Host, SavedSelection, SessionOptions, SessionTarget, Wire};
+    use tokio_util::sync::CancellationToken;
+
+    let root = std::env::temp_dir().join(format!("ion-workspace-alias-{}", uuid::Uuid::now_v7()));
+    let workspace = root.join("work");
+    let alias = root.join("alias");
+    fs::create_dir_all(&workspace).unwrap();
+    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+    let canonical = workspace.canonicalize().unwrap();
+    let host = Arc::new(Host::new(root.join("config"), root.join("state")));
+    let model = host
+        .models()
+        .save_default(&SavedSelection {
+            provider: "offline".into(),
+            model: "alias-model".into(),
+            endpoint: Some("http://127.0.0.1:1/v1/chat/completions".into()),
+            wire: Some(Wire::ChatCompletions),
+            api_key_env: None,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            image_input: false,
+        })
+        .unwrap();
+    let application = CodingApplication::new(host.clone(), None);
+    let path = host.sessions(Some(canonical.clone())).new_path().unwrap();
+    let start = |target, cwd| {
+        application.open_session(
+            target,
+            cwd,
+            model.clone(),
+            SessionOptions::default(),
+            host.resources(&workspace).unwrap(),
+            CancellationToken::new(),
+        )
+    };
+    let created = start(SessionTarget::Create(path.clone()), alias.clone())
+        .join()
+        .await
+        .unwrap();
+    assert_eq!(created.session().cwd(), Some(canonical.as_path()));
+    let id = created.session().id();
+    drop(created);
+    let before = Session::inspect(&path).unwrap();
+    let reopened = start(
+        SessionTarget::Open {
+            path: path.clone(),
+            expected_id: Some(id),
+        },
+        alias,
+    )
+    .join()
+    .await
+    .unwrap();
+    assert_eq!(reopened.session().id(), id);
+    drop(reopened);
+    let after = Session::inspect(&path).unwrap();
+    assert_eq!(
+        serde_json::to_value(after).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+
+    let wrong = start(
+        SessionTarget::Open {
+            path,
+            expected_id: Some(id),
+        },
+        root.clone(),
+    )
+    .join()
+    .await;
+    let Err(error) = wrong else {
+        panic!("a different workspace was accepted")
+    };
+    assert!(
+        error.to_string().contains("working directory changed"),
+        "{error:#}"
+    );
+    let absent = root.join("unstarted.sqlite");
+    let lookup = start(SessionTarget::Create(absent.clone()), root.join("missing"))
+        .join()
+        .await;
+    assert!(lookup.is_err() && !absent.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn coding_application_selection_and_read_only_narrow_the_model_loadout() {
     let root = std::env::temp_dir().join(format!("ion-selection-{}", uuid::Uuid::now_v7()));

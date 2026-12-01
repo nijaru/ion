@@ -54,7 +54,7 @@ The SDK does not launch a browser. The CLI uses the same store and binding throu
 
 Core execution APIs treat a caller's cancellation token as a parent scope. Cancelling it stops all operations beneath it. Stopping or dropping one `Operation` stops only that operation and its descendants, not the parent or sibling Sessions. Dropping an operation handle requests stop but does not join it. Retain and await the handle, or join through Session shutdown, before releasing host resources its work uses.
 
-Async clients use `CodingApplication::open_session` or `SessionSetup::open`. The retained setup handle acquires the writer and builds the binding off the executor. `request_stop()` is cooperative; join the handle even after requesting stop.
+Async clients use `CodingApplication::open_session` or `SessionSetup::open`. The retained setup handle acquires the writer and builds the binding off the executor. `CodingApplication::open_session` resolves workspace aliases before opening the writer; a saved Session must still belong to that same directory. If you construct a scoped catalog directly with `Host::sessions`, pass the canonical path because it also selects the storage directory. `request_stop()` is cooperative; join the handle even after requesting stop.
 
 Use `setup.into_control()` when the application is shared: shutdown stops only that controller's Session. A standalone client uses `setup.into_application_control()`. Its shutdown also closes and joins application-owned subagents and processes. Both return pending control updates and cleanup errors; a cleanup failure does not replace an earlier operation failure.
 

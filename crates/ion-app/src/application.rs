@@ -284,8 +284,9 @@ impl CodingApplication {
         self
     }
 
-    /// Acquire the writer and prepare the initial binding off-executor. Retain the handle through
-    /// Stop and join: abandoning a borrowed wait does not discard native work or
+    /// Resolve the workspace path, acquire the writer, and prepare the binding off-executor.
+    /// An existing Session must belong to the same canonical workspace. Retain the handle
+    /// through Stop and join: abandoning a borrowed wait does not discard native work or
     /// an already committed preference.
     pub fn open_session(
         &self,
@@ -299,6 +300,10 @@ impl CodingApplication {
         let application = self.clone();
         let selected = selected.into();
         crate::binding::SetupPreparation::start(stop, move |stop| {
+            let cwd = cwd
+                .canonicalize()
+                .with_context(|| format!("cannot resolve working directory {}", cwd.display()))?;
+            anyhow::ensure!(cwd.is_dir(), "working directory is not a directory");
             let selection = application.tool_selection(options.questions.is_some());
             let questions = options.questions.map(Arc::new);
             let target = match target {

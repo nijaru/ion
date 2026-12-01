@@ -59,6 +59,8 @@ with tempfile.TemporaryDirectory(prefix="ion-embedded-") as temporary:
     workspace = root / "workspace"
     workspace.mkdir()
     (workspace / ".git").mkdir()
+    alias = root / "workspace-alias"
+    alias.symlink_to(workspace, target_is_directory=True)
     other = root / "other"
     other.mkdir()
     env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
@@ -67,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix="ion-embedded-") as temporary:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
-    def command(session, prompt, cwd=workspace):
+    def command(session, prompt, cwd=alias):
         return [example, "--cwd", cwd, "--session", root / session, "--provider", "sdk-fixture", "--model", "sdk-fixture", prompt]
 
     def inspect(session):
@@ -89,6 +91,7 @@ with tempfile.TemporaryDirectory(prefix="ion-embedded-") as temporary:
         run("coding.sqlite", "CREATE_α🦀", "COMMITTED_α🦀")
         run("coding.sqlite", "REOPEN", "REOPEN_OK")
         saved = inspect("coding.sqlite")
+        assert saved["cwd"] == str(workspace.resolve()), saved
         assert reasons(saved) == ["completed", "completed"]
         count = len(requests)
         mismatch = subprocess.run(command("coding.sqlite", "REOPEN", other), env=env, capture_output=True, timeout=10)

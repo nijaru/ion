@@ -27,10 +27,7 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let cwd = args
-        .cwd
-        .canonicalize()
-        .context("resolve working directory")?;
+    let cwd = args.cwd;
     let host = Arc::new(Host::from_environment()?);
     let selected = host.models().choose(
         Some(ion_ai::ModelRef {
