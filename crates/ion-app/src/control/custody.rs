@@ -334,13 +334,76 @@ impl<M> Custody<M> {
             .updates
             .iter()
             .position(|update| update.with(&matches))?;
+        Some(self.take_at(index))
+    }
+
+    pub(super) fn take_turn(&mut self, id: InputId) -> Option<TurnResult<M>> {
+        let mut disposition = None;
+        let mut settlement = None;
+        for (index, update) in self.updates.iter().enumerate() {
+            update.with(|update| match update {
+                ControlUpdate::Returned(input)
+                    if input.id == id && input.delivery == Delivery::Start =>
+                {
+                    disposition = Some((index, false));
+                }
+                ControlUpdate::Unresolved(input)
+                    if input.id == id && input.delivery == Delivery::Start =>
+                {
+                    disposition = Some((index, true));
+                }
+                ControlUpdate::Settled(value) if value.start == Some(id) => {
+                    settlement = Some((index, value.turn.is_some()));
+                }
+                _ => {}
+            });
+        }
+        // Join publishes a dispatched root's disposition and settlement under
+        // this same lock, with disposition first. A partial bundle is possible
+        // if the FIFO consumer already took the original; leave that tail alone.
+        let result = match (disposition, settlement) {
+            (Some((index, false)), settlement) => {
+                let settlement = settlement.map(|(index, _)| self.take_settlement_at(index));
+                let ControlUpdate::Returned(input) = self.take_at(index) else {
+                    unreachable!("located returned Start");
+                };
+                TurnResult::Returned { input, settlement }
+            }
+            (Some((index, true)), Some((joined, _))) => {
+                let settlement = self.take_settlement_at(joined);
+                let ControlUpdate::Unresolved(input) = self.take_at(index) else {
+                    unreachable!("located unresolved Start");
+                };
+                TurnResult::Unresolved { input, settlement }
+            }
+            (None, Some((index, true))) => TurnResult::Settled(self.take_settlement_at(index)),
+            _ => return None,
+        };
+        self.updates.retain(|update| {
+            !update.with(|update| {
+                matches!(update, ControlUpdate::Input { id: input, .. }
+                    | ControlUpdate::Dispatched { id: input, .. }
+                    | ControlUpdate::Accepted { id: input, .. } if *input == id)
+            })
+        });
+        Some(result)
+    }
+
+    fn take_settlement_at(&mut self, index: usize) -> Settlement<M> {
+        let ControlUpdate::Settled(settlement) = self.take_at(index) else {
+            unreachable!("located joined Start");
+        };
+        settlement
+    }
+
+    fn take_at(&mut self, index: usize) -> ControlUpdate<M> {
         let mut update = self
             .updates
             .remove(index)
             .expect("located reliable decision")
             .into_inner();
         self.occupied -= update.release();
-        Some(update)
+        update
     }
 
     pub(super) fn pop(&mut self) -> Option<ControlUpdate<M>> {

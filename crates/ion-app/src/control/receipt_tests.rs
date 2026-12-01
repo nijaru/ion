@@ -21,24 +21,17 @@ async fn uncertain_input_transfers_exact_custody_and_retains_its_byte_budget() {
         .control
         .submit(Delivery::Start, prompt(original), meta("exact metadata"))
         .unwrap();
-    let (unresolved, settlement) = tokio::time::timeout(Duration::from_secs(5), async {
-        let mut unresolved = None;
-        loop {
-            match fixture.control.next().await {
-                ControlUpdate::Unresolved(input) => unresolved = Some(input),
-                ControlUpdate::Returned(_) => {
-                    panic!("uncertain commit cannot become retryable input")
-                }
-                ControlUpdate::Accepted { .. } => {
-                    panic!("uncertain commit is not a positive receipt")
-                }
-                ControlUpdate::Settled(settlement) => break (unresolved.unwrap(), settlement),
-                _ => {}
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let TurnResult::Unresolved {
+        input: unresolved,
+        settlement,
+    } = tokio::time::timeout(Duration::from_secs(5), fixture.control.wait_turn(id))
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("uncertain commit is neither accepted nor retryable");
+    };
+    assert!(fixture.control.take_update().is_none());
     assert_eq!(unresolved.id, id);
     assert_eq!(unresolved.session, session);
     assert_eq!(unresolved.operation, settlement.operation);

@@ -81,8 +81,9 @@ pub use control::{
     RecoveryAdmission, RecoveryDecision, RecoveryFailure, RejectedBatch, RejectedInput,
     RequestAdmission, RequestDecision, RequestLaunch, RequestPlan, ReturnReason, ReturnSnapshot,
     ReturnedInput, SessionClose, SessionControl, Settlement, ShutdownError, ShutdownReport,
-    SnapshotCursor, SteeringReceipt, SteeringStatus, StopTarget, TurnSteering, UnresolvedInput,
-    UnresolvedRequest, UpdateSnapshot, UserInput, WakeRecovery, WakeTarget, preflight_messages,
+    SnapshotCursor, SteeringReceipt, SteeringStatus, StopTarget, TurnResult, TurnSteering,
+    UnresolvedInput, UnresolvedRequest, UpdateSnapshot, UserInput, WakeRecovery, WakeTarget,
+    preflight_messages,
 };
 pub use credentials::{CredentialResolutionError, CredentialResolver};
 pub use delegation::{

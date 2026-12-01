@@ -518,17 +518,20 @@ async fn preparation_refusal_retains_exact_input_and_blocks_silent_replacement()
         fixture.control.new_session().await.is_err(),
         "unreturned input cannot move to another binding"
     );
-    match fixture.control.next().await {
-        ControlUpdate::Returned(input) => {
-            assert_eq!(input.id, id);
-            assert_eq!(input.metadata.literal, "original");
-            assert!(matches!(input.reason, ReturnReason::Preparation(_)));
-            assert!(
-                matches!(input.input, UserInput::Prompt { text, attachments, .. } if text == "literal" && matches!(&attachments[..], [AttachmentSource::ImageFile(path)] if path == std::path::Path::new("missing image.png")))
-            );
-        }
-        _ => panic!("preparation refusal must return input"),
-    }
+    let TurnResult::Returned {
+        input,
+        settlement: None,
+    } = fixture.control.wait_turn(id).await.unwrap()
+    else {
+        panic!("preparation refusal must return input without a Core settlement");
+    };
+    assert_eq!(input.id, id);
+    assert_eq!(input.metadata.literal, "original");
+    assert!(matches!(input.reason, ReturnReason::Preparation(_)));
+    assert!(
+        matches!(input.input, UserInput::Prompt { text, attachments, .. } if text == "literal" && matches!(&attachments[..], [AttachmentSource::ImageFile(path)] if path == std::path::Path::new("missing image.png")))
+    );
+    assert!(fixture.control.take_update().is_none());
     assert_eq!(model.calls.load(Ordering::SeqCst), 0);
 }
 

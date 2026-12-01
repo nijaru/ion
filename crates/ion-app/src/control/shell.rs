@@ -193,6 +193,7 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                     pending.withdraw(ReturnReason::PredecessorFailed);
                 }
                 custody.push_update(ControlUpdate::Settled(Settlement {
+                    start: None,
                     operation,
                     turn: None,
                     automated: false,

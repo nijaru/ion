@@ -629,6 +629,9 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
             custody.accept(id, operation, commit.turn);
         }
         let turn = self.active_turn(&active, &custody);
+        let start = active
+            .root
+            .filter(|id| custody.inputs[id].delivery == Delivery::Start);
         for (id, status) in dispositions {
             if matches!(status, InputStatus::Committed(_)) {
                 continue;
@@ -663,6 +666,7 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
             None => (None, None),
         };
         custody.push_update(ControlUpdate::Settled(Settlement {
+            start,
             operation: active.id,
             turn,
             automated: active.automated,
@@ -698,6 +702,49 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
             if let Some(observation) = self.drive(ActivityRetention::Retain).await {
                 // Newly discovered commit receipts precede this progress item.
                 lock(&self.custody).push_update(ControlUpdate::Activity(observation));
+            }
+        }
+    }
+
+    /// Drive and claim the joined result of one explicit Start on this control.
+    /// For a keyed request, first obtain its `RequestAdmission::Started`;
+    /// this wait does not claim the admission decision itself.
+    ///
+    /// This skips live display activity. On transfer it also retires the
+    /// Start's queued input, dispatch, and acceptance notices. Other queued
+    /// updates stay in order, and independent observers are unaffected.
+    /// Dropping the wait does not request Stop or claim any result. Use
+    /// `request_stop` and wait again to stop and join.
+    ///
+    /// Returns an error if the ID is not an eligible Start or its terminal
+    /// result has already been taken (including via `next` or `take_update`).
+    pub async fn wait_turn(&mut self, id: InputId) -> Result<TurnResult<M>> {
+        let pending_root = |control: &Self| {
+            control.starting.is_some_and(|(root, _)| root == id)
+                || control
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.root == Some(id))
+        };
+        loop {
+            {
+                let mut custody = lock(&self.custody);
+                if let Some(result) = custody.take_turn(id) {
+                    return Ok(result);
+                }
+                ensure!(
+                    pending_root(self)
+                        && custody
+                            .inputs
+                            .get(&id)
+                            .is_some_and(|input| input.delivery == Delivery::Start),
+                    "no pending or unclaimed Start result for {id:?}"
+                );
+            }
+            self.advance();
+            // Advance can return a withdrawn Start without any task to join.
+            if pending_root(self) {
+                drop(self.drive(ActivityRetention::Discard).await);
             }
         }
     }

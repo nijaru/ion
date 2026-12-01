@@ -304,6 +304,9 @@ impl OperationOutcome {
 }
 
 pub struct Settlement<M> {
+    // Only explicit Starts are claimable through wait_turn. Accepted metadata
+    // can also contain steering, while a refused Start has no accepted input.
+    pub(super) start: Option<InputId>,
     /// No fabricated user input or client correlation accompanies this operation.
     pub automated: bool,
     pub operation: OperationId,
@@ -315,6 +318,21 @@ pub struct Settlement<M> {
     /// Shell/compaction/continuation metadata (no new user-message acceptance).
     pub metadata: Option<M>,
     pub(super) reservation: Option<InputReservation>,
+}
+
+/// The joined result of an explicit root submission. If acceptance was refused
+/// or is uncertain, this also transfers the original input and its metadata.
+pub enum TurnResult<M> {
+    Settled(Settlement<M>),
+    Returned {
+        input: ReturnedInput<M>,
+        /// Absent if the input never reached a Core operation.
+        settlement: Option<Settlement<M>>,
+    },
+    Unresolved {
+        input: UnresolvedInput<M>,
+        settlement: Settlement<M>,
+    },
 }
 
 /// Reliable result of user management, not a Core Turn settlement.

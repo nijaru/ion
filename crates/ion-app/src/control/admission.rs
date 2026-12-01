@@ -774,6 +774,7 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                         turn: None,
                     });
                     custody.push_update(ControlUpdate::Settled(Settlement {
+                        start: None,
                         automated: true,
                         operation,
                         turn: None,

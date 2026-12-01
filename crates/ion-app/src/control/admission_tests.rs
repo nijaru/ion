@@ -161,6 +161,10 @@ async fn abandoned_keyed_wait_shutdown_delivers_positive_receipt_and_exact_metad
         Some(Observation::Gap { skipped: 0 })
     ));
     let id = abandon_request(&mut fixture.control, &service).await;
+    assert!(matches!(
+        futures_util::poll!(Box::pin(fixture.control.wait_turn(id))),
+        std::task::Poll::Ready(Err(_))
+    ));
     service.release();
     // Core can already execute before Host has polled/adopted its admission.
     service.model.wait_calls(1).await;

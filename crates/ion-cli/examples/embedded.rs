@@ -5,8 +5,8 @@ use std::{io::Write, path::PathBuf, sync::Arc};
 use anyhow::{Context, Result};
 use clap::Parser;
 use ion_app::{
-    CodingApplication, ControlUpdate, Delivery, Host, OperationOutcome, ReturnReason,
-    SessionControl, SessionOptions, SessionTarget, UserInput,
+    CodingApplication, Delivery, Host, OperationOutcome, ReturnReason, SessionControl,
+    SessionOptions, SessionTarget, TurnResult, UserInput,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -75,7 +75,7 @@ fn cleanup<T>(outcome: Result<T>, error: anyhow::Error) -> Result<T> {
 async fn prompt(control: &mut SessionControl, text: String) -> Result<String> {
     // Registration is fallible before admission, not a detached listener task.
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    control
+    let id = control
         .submit(
             Delivery::Start,
             UserInput::Prompt {
@@ -85,31 +85,34 @@ async fn prompt(control: &mut SessionControl, text: String) -> Result<String> {
             (),
         )
         .map_err(|rejected| rejected.reason)?;
-    let mut listening = true;
-    let mut rejection = None;
-    let answer = loop {
-        tokio::select! {
-            _ = signal.recv(), if listening => {
-                listening = false;
-                control.request_stop();
-            }
-            update = control.next() => match update {
-                ControlUpdate::Settled(settlement) => break match settlement.outcome {
-                    OperationOutcome::Turn(result) => result.map_err(Into::into),
-                    _ => unreachable!("this example only submits coding input"),
-                },
-                ControlUpdate::Returned(input) => rejection = Some(match input.reason {
-                    ReturnReason::Preparation(error) => error,
-                    ReturnReason::Stopped => ion_core::AgentError::Cancelled.into(),
-                    ReturnReason::PredecessorFailed => anyhow::anyhow!("input was not attempted because preceding work failed"),
-                    reason => anyhow::anyhow!("input not accepted: {reason:?}"),
-                }),
-                ControlUpdate::Unresolved(input) => {
-                    rejection = Some(anyhow::anyhow!("input commit unresolved in Session {}; inspect before retrying", input.session));
-                    control.request_shutdown();
-                }
-                ControlUpdate::Idle => break Err(rejection.unwrap_or_else(|| anyhow::anyhow!("operation ended without settlement"))),
-                _ => {} // Passive progress never performs blocking publication.
+    let (result, interrupted) = tokio::select! {
+        _ = signal.recv() => {
+            control.request_stop();
+            (control.wait_turn(id).await?, true)
+        }
+        result = control.wait_turn(id) => (result?, false),
+    };
+    let answer = match result {
+        TurnResult::Settled(settlement) => turn_answer(settlement.outcome),
+        TurnResult::Returned { input, settlement } => {
+            let reason = match input.reason {
+                ReturnReason::Preparation(error) => error,
+                ReturnReason::Stopped => ion_core::AgentError::Cancelled.into(),
+                reason => anyhow::anyhow!("input not accepted: {reason:?}"),
+            };
+            let cause = settlement
+                .and_then(|settlement| turn_answer(settlement.outcome).err())
+                .or(input.preparation_error);
+            Err(cause.unwrap_or(reason))
+        }
+        TurnResult::Unresolved { input, settlement } => {
+            let reason = format!(
+                "input commit unresolved in Session {}; inspect before retrying",
+                input.session
+            );
+            match turn_answer(settlement.outcome) {
+                Ok(_) => Err(anyhow::anyhow!(reason)),
+                Err(cause) => Err(cause.context(reason)),
             }
         }
     };
@@ -117,7 +120,7 @@ async fn prompt(control: &mut SessionControl, text: String) -> Result<String> {
         && let Some(owner) = control.owner()
     {
         tokio::select! {
-            _ = signal.recv(), if listening => {
+            _ = signal.recv(), if !interrupted => {
                 control.request_shutdown();
                 return Err(ion_core::AgentError::Cancelled.into());
             }
@@ -125,4 +128,12 @@ async fn prompt(control: &mut SessionControl, text: String) -> Result<String> {
         }
     }
     answer
+}
+
+fn turn_answer(outcome: OperationOutcome) -> Result<String> {
+    match outcome {
+        OperationOutcome::Turn(result) => result.map_err(Into::into),
+        OperationOutcome::NotDispatched(error) => Err(error),
+        _ => anyhow::bail!("expected a coding Turn"),
+    }
 }

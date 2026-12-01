@@ -356,6 +356,7 @@ fn non_sync_metadata_does_not_prevent_sending_the_owner_or_its_waits() {
     fn require_send(_: impl Send) {}
     let mut fixture = Fixture::new(Model::new(1), false);
     require_send(fixture.control.next());
+    require_send(fixture.control.wait_turn(InputId(0)));
     require_send(fixture.control.shutdown());
     require_send(fixture.control.observe().next());
     let key = ion_core::RequestKey::new("fixture".into(), "send".into()).unwrap();
@@ -559,31 +560,111 @@ async fn faults_before_and_after_acceptance_preserve_exact_custody() {
             model.wait_calls(1).await;
             model.release();
         }
-        let (returned, settlement) = settle(&mut fixture.control).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(5), fixture.control.wait_turn(id))
+            .await
+            .unwrap()
+            .unwrap();
+        let settlement = match outcome {
+            TurnResult::Returned {
+                input,
+                settlement: Some(settlement),
+            } if before => {
+                assert_eq!(input.id, id);
+                assert_eq!(input.metadata.literal, "  /literal ORIGINAL\n");
+                assert_eq!(input.metadata.marker.get(), 7);
+                assert!(
+                    matches!(&input.input, UserInput::Message(original) if original == &message)
+                );
+                assert!(matches!(input.reason, ReturnReason::NotAccepted));
+                assert!(settlement.accepted.is_empty());
+                assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+                settlement
+            }
+            TurnResult::Settled(settlement) if !before => {
+                assert_eq!(settlement.accepted[0].id, id);
+                assert_eq!(
+                    settlement.accepted[0].metadata.literal,
+                    "  /literal ORIGINAL\n"
+                );
+                settlement
+            }
+            _ => panic!("wrong disposition for joined storage fault"),
+        };
         assert!(matches!(settlement.outcome, OperationOutcome::Turn(Err(_))));
-        if before {
-            assert_eq!(returned.len(), 1);
-            assert_eq!(returned[0].id, id);
-            assert_eq!(returned[0].metadata.literal, "  /literal ORIGINAL\n");
-            assert!(
-                matches!(&returned[0].input, UserInput::Message(original) if original == &message)
-            );
-            assert!(settlement.accepted.is_empty());
-            assert_eq!(model.calls.load(Ordering::SeqCst), 0);
-        } else {
-            assert!(
-                returned.is_empty(),
-                "accepted inputs must never be replayable"
-            );
-            assert_eq!(settlement.accepted[0].id, id);
-            assert_eq!(
-                settlement.accepted[0].metadata.literal,
-                "  /literal ORIGINAL\n"
-            );
-        }
+        assert_eq!(lock(&fixture.control.custody).occupied, 0);
+        assert!(fixture.control.take_update().is_none());
         let report = fixture.control.shutdown().await;
         assert!(report.cleanup_errors.is_empty());
     }
+}
+
+#[tokio::test]
+async fn targeted_wait_leaves_other_updates_and_survives_drop() {
+    let model = Model::new(1);
+    let mut fixture = Fixture::new(model.clone(), false);
+    let control = &mut fixture.control;
+    let root = control
+        .submit(Delivery::Start, prompt("target"), meta("target"))
+        .unwrap();
+    let mut observer = control.observe();
+    model.wait_calls(1).await;
+    let operation = control.current_operation().unwrap();
+    let steer = control
+        .submit(Delivery::Steer(operation), prompt("steer"), meta("steer"))
+        .unwrap();
+    model.release();
+    model.wait_calls(2).await;
+    control.reconcile_admissions();
+    let other = control
+        .submit(Delivery::Steer(operation), prompt("other"), meta("other"))
+        .unwrap();
+    control.clear_queue();
+    assert!(control.wait_turn(steer).await.is_err());
+    assert!(control.wait_turn(other).await.is_err());
+    assert!(control.wait_turn(InputId(0)).await.is_err());
+    {
+        let wait = control.wait_turn(root);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+    }
+    assert!(!control.state().stop_requested);
+    assert_eq!(lock(&control.custody).occupied, 3);
+    model.release();
+    let TurnResult::Settled(result) =
+        tokio::time::timeout(Duration::from_secs(5), control.wait_turn(root))
+            .await
+            .unwrap()
+            .unwrap()
+    else {
+        panic!("expected joined target");
+    };
+    assert_eq!(result.operation, operation);
+    assert!(matches!(result.outcome, OperationOutcome::Turn(Ok(ref answer)) if answer == "x"));
+    assert_eq!(
+        result
+            .accepted
+            .iter()
+            .map(|m| (m.id, m.metadata.literal.as_str()))
+            .collect::<Vec<_>>(),
+        [(root, "target"), (steer, "steer")]
+    );
+    assert_eq!(lock(&control.custody).occupied, 1);
+    assert!(control.wait_turn(root).await.is_err());
+
+    assert!(matches!(control.next().await, ControlUpdate::Input { id, .. } if id == steer));
+    assert!(matches!(control.next().await, ControlUpdate::Accepted { id, .. } if id == steer));
+    assert!(matches!(control.next().await, ControlUpdate::Input { id, .. } if id == other));
+    assert!(
+        matches!(control.next().await, ControlUpdate::Returned(input) if input.id == other && input.metadata.literal == "other" && matches!(input.reason, ReturnReason::Cleared))
+    );
+    assert!(matches!(control.next().await, ControlUpdate::Idle));
+    assert_eq!(lock(&control.custody).occupied, 0);
+    assert!(
+        std::iter::from_fn(|| observer.try_next()).any(
+            |event| matches!(event, Observation::Event { operation: id, .. } if id == operation)
+        )
+    );
+    control.shutdown().await;
 }
 
 #[tokio::test]
