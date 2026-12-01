@@ -24,6 +24,7 @@ refusal_text = "I cannot help with that 🦀."
 optional_requests = []
 optional_history = "h" * 36000
 json_pressure_started = threading.Event()
+final_pressure_started = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -92,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif "BURST" in prompt:
+                if prompt == "FINAL_PRESSURE_BURST":
+                    final_pressure_started.set()
                 deltas = [{"content": "x"}] * 5000 + [{}]
                 records = [b"data: " + json.dumps({"id": "burst", "choices": [{"index": 0, "delta": delta, "finish_reason": "stop" if index == 5000 else None}]}).encode() + b"\n\n" for index, delta in enumerate(deltas)]
                 self.wfile.write(b"".join(records) + b"data: [DONE]\n\n")
@@ -135,7 +138,7 @@ def entries(database):
         return [dict(json.loads(body), entry=seq) for seq, body in connection.execute("SELECT seq, body FROM entries ORDER BY seq")]
 
 
-def pressured_run(command, env, json_output):
+def pressured_run(command, env, *, stdout):
     """Start with a full publication pipe, independent of event sizes."""
     read_fd, write_fd = os.pipe()
     padding = b"x" * 4096
@@ -151,19 +154,60 @@ def pressured_run(command, env, json_output):
                 break
         os.set_blocking(write_fd, True)
         child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=write_fd if json_output else subprocess.PIPE,
-                                 stderr=subprocess.PIPE if json_output else write_fd)
+                                 stdout=write_fd if stdout else subprocess.PIPE,
+                                 stderr=subprocess.PIPE if stdout else write_fd)
     except BaseException:
         os.close(read_fd)
         raise
     finally:
         os.close(write_fd)
     pipe = os.fdopen(read_fd, "rb", buffering=0)
-    if json_output:
+    if stdout:
         child.stdout = pipe
     else:
         child.stderr = pipe
     return child, pipe, size
+
+
+def exercise_final_retirement(work, env):
+    workspace = work / "final-pressure"
+    workspace.mkdir()
+    child, pipe, padding = pressured_run(
+        [binary, "--cwd", workspace, "run", "FINAL_PRESSURE_BURST"], env, stdout=True,
+    )
+    try:
+        assert final_pressure_started.wait(timeout=8), "no model request after Session acquisition"
+        database = session_database(work / "ion", workspace)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            facts = entries(database)
+            if facts and facts[-1]["kind"] == "turn_ended":
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("blocked stdout delayed Turn settlement")
+        assert facts[-1]["data"]["reason"] == "completed", facts[-1]
+        # Try the same exclusive OS lease as a second writer, without opening
+        # another Turn. No bytes have been read from the publisher's full pipe.
+        with open(str(database) + ".lock", "r+b") as lease:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.01)
+            else:
+                raise AssertionError("blocked final output retained the Session writer lease")
+        assert child.poll() is None and available(pipe) >= padding, "final output was not backpressured"
+        output, stderr = child.communicate(timeout=5)
+        assert child.returncode == 0 and output == b"x" * (padding + 5000) + b"\n", stderr
+        assert entries(database) == facts, "draining output changed settled history"
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=5)
+    print("Ion releases the Session writer before backpressured final output: OK")
 
 
 def session_database(state, workspace):
@@ -350,6 +394,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         subprocess.run([binary, "use", "headless-smoke", "model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         exercise_optional_compaction(work, endpoint)
         exercise_refusals(work, env)
+        exercise_final_retirement(work, env)
         burst_workspace = work / "burst"
         burst_workspace.mkdir()
         burst = subprocess.run([binary, "--cwd", burst_workspace, "--json", "run", "BURST"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
@@ -396,7 +441,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
             if json_output:
                 command.append("--json")
                 json_pressure_started.clear()
-            child, pipe, padding = pressured_run(command + ["run", "JSON_PRESSURE" if json_output else "TEXT_PRESSURE"], env, json_output)
+            child, pipe, padding = pressured_run(command + ["run", "JSON_PRESSURE" if json_output else "TEXT_PRESSURE"], env, stdout=json_output)
             native_pid = None
             writer_probe = None
             try:
@@ -508,7 +553,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
                 command.append("--json")
             # Establish backpressure independently of the size of human tool previews.
             # This test drops a reader while publication is pending, not an idle pipe.
-            child, pipe, _ = pressured_run(command + ["run", "TEXT_PRESSURE"], env, json_output)
+            child, pipe, _ = pressured_run(command + ["run", "TEXT_PRESSURE"], env, stdout=json_output)
             try:
                 deadline = time.monotonic() + 8
                 while not (workspace / "native.ready").exists() and time.monotonic() < deadline:

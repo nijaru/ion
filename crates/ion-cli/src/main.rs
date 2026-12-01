@@ -798,9 +798,9 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             if let Some(tools) = &external_mcp {
                 application = application.with_mcp_tools(tools.clone());
             }
-            let retirements = application
+            let mut retirements = Some(application
                 .session_retirements()
-                .expect("coding resource scope");
+                .expect("coding resource scope"));
             // Every fallible setup step after MCP startup belongs to the same
             // exit scope as the client, so preflight errors still join cleanup.
             let result = async {
@@ -872,6 +872,9 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 let setup = setup.with_completion_delivery(cli.completion_delivery);
                 match client {
                     Client::Headless(request, json) => {
+                        // Headless joins this scope through its owning close,
+                        // before potentially blocking on final publication.
+                        retirements.take();
                         headless::run(setup, request, json, interrupt, terminated.clone()).await
                     }
                     Client::Rpc => rpc::run(setup, host, interrupt, terminated.clone()).await,
@@ -911,12 +914,16 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             } else {
                 result
             };
-            let result = match (result, retirements.join().await) {
-                (result, Ok(())) => result,
-                (Ok(()), Err(error)) => Err(error.into()),
-                (Err(error), Err(cleanup)) => {
-                    Err(error.context(format!("Session resource cleanup also failed: {cleanup}")))
+            let result = if let Some(retirements) = retirements {
+                match (result, retirements.join().await) {
+                    (result, Ok(())) => result,
+                    (Ok(()), Err(error)) => Err(error.into()),
+                    (Err(error), Err(cleanup)) => {
+                        Err(error.context(format!("Session resource cleanup also failed: {cleanup}")))
+                    }
                 }
+            } else {
+                result
             };
             let cleanup = match external_mcp {
                 Some(tools) => tools.shutdown().await,

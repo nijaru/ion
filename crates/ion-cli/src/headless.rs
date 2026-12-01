@@ -26,83 +26,56 @@ pub(super) async fn run(
     termination: tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     let mut control = setup.into_application_control::<()>();
-    let result = foreground(
-        &mut control,
-        request,
-        json_output,
-        &mut signal,
-        &termination,
-    )
-    .await;
-    finish_control(&mut control, result).await
-}
-
-async fn finish_control<T>(control: &mut SessionControl, mut result: Result<T>) -> Result<T> {
-    let report = control.shutdown().await;
-    for error in report.cleanup_errors {
-        result = combine(result, Err(error.into()), "cleanup also failed");
-    }
-    for update in report.updates {
-        if let ControlUpdate::Settled(settlement) = update {
-            result = combine(
-                result,
-                answer(settlement.outcome).map(|_| ()),
-                "settlement also failed",
-            );
+    let launch = async {
+        // Capture both streams before changing flags: `2>&1` can alias them.
+        let (stdout, stderr) = Stdio::open(
+            (io::stdout(), Interest::WRITABLE),
+            (io::stderr(), Interest::WRITABLE),
+        )?;
+        let mut stdout = Output::new(stdout);
+        let mut stderr = Output::new(stderr);
+        if json_output {
+            stdout.enqueue(
+                json!({"type":"session","id":control.session_id(),"cwd":control.session().cwd()}),
+            )?;
+        } else {
+            stderr.enqueue(format!("[session: {}]", control.session_id()))?;
         }
+        // A signal received during binding must not admit the launch batch.
+        tokio::select! {
+            biased;
+            _ = crate::termination::requested(&mut signal, &termination) => return Err(AgentError::Cancelled.into()),
+            () = std::future::ready(()) => {}
+        }
+        match request {
+            Request::Prompts(messages) => {
+                control
+                    .submit_batch(
+                        messages
+                            .into_iter()
+                            .map(|message| (UserInput::Message(message), ()))
+                            .collect(),
+                    )
+                    .map_err(|rejected| rejected.reason)?;
+            }
+            Request::Compact(instructions) => {
+                control
+                    .compact(instructions, ())
+                    .map_err(|(_, error)| error)?;
+            }
+        }
+        Ok((stdout, stderr))
     }
-    result
-}
-
-async fn foreground(
-    control: &mut SessionControl,
-    request: Request,
-    json_output: bool,
-    signal: &mut tokio::signal::unix::Signal,
-    termination: &tokio_util::sync::CancellationToken,
-) -> Result<()> {
-    // Capture both streams before changing flags: `2>&1` can alias them.
-    let (stdout, stderr) = Stdio::open(
-        (io::stdout(), Interest::WRITABLE),
-        (io::stderr(), Interest::WRITABLE),
-    )?;
-    let mut stdout = Output::new(stdout);
-    let mut stderr = Output::new(stderr);
+    .await;
+    let (mut stdout, mut stderr) = match launch {
+        Ok(streams) => streams,
+        Err(error) => return close(control, Err(error)).await,
+    };
     let output = if json_output {
         &mut stdout
     } else {
         &mut stderr
     };
-    if json_output {
-        output.enqueue(
-            json!({"type":"session","id":control.session_id(),"cwd":control.session().cwd()}),
-        )?;
-    } else {
-        output.enqueue(format!("[session: {}]", control.session_id()))?;
-    }
-    // A signal received during binding must not admit the launch batch.
-    tokio::select! {
-        biased;
-        _ = crate::termination::requested(signal, termination) => return Err(AgentError::Cancelled.into()),
-        () = std::future::ready(()) => {}
-    }
-    match request {
-        Request::Prompts(messages) => {
-            control
-                .submit_batch(
-                    messages
-                        .into_iter()
-                        .map(|message| (UserInput::Message(message), ()))
-                        .collect(),
-                )
-                .map_err(|rejected| rejected.reason)?;
-        }
-        Request::Compact(instructions) => {
-            control
-                .compact(instructions, ())
-                .map_err(|(_, error)| error)?;
-        }
-    }
     let mut listening = true;
     let mut publication_error = None;
     let mut rejected = None;
@@ -138,7 +111,7 @@ async fn foreground(
                 completion_revision = readiness.revision();
                 poll_control = true;
             }
-            _ = crate::termination::requested(signal, termination), if listening => {
+            _ = crate::termination::requested(&mut signal, &termination), if listening => {
                 listening = false;
                 control.request_shutdown();
                 if parent_result.is_some() { parent_result = Some(Err(AgentError::Cancelled.into())); }
@@ -254,7 +227,8 @@ async fn foreground(
     };
 
     // Final publication may block indefinitely on an otherwise healthy pipe.
-    let result = finish_control(control, result).await;
+    // None of that wait should retain the Session writer.
+    let result = close(control, result).await;
     let mut publication = output.finish().await;
     if publication.is_ok() && output.is_healthy() {
         if suppress_progress {
@@ -317,6 +291,26 @@ async fn foreground(
         stdout.finish().await?;
     }
     Ok(())
+}
+
+async fn close<T>(control: SessionControl, mut result: Result<T>) -> Result<T> {
+    let report = match control.begin_close().join().await {
+        Ok(report) => report,
+        Err(error) => return combine(result, Err(error), "cleanup also failed"),
+    };
+    for error in report.cleanup_errors {
+        result = combine(result, Err(error.into()), "cleanup also failed");
+    }
+    for update in report.updates {
+        if let ControlUpdate::Settled(settlement) = update {
+            result = combine(
+                result,
+                answer(settlement.outcome).map(|_| ()),
+                "settlement also failed",
+            );
+        }
+    }
+    result
 }
 
 fn answer(outcome: OperationOutcome) -> Result<String> {
