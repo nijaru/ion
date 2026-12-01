@@ -36,6 +36,40 @@ The process exits nonzero on failure; the exit code alone cannot say which
 inputs committed. Startup errors before local queueing may only appear on
 stderr. Broken transport or process loss can prevent `run_end` from arriving.
 
+### Script a two-prompt batch
+
+Run this from the Ion checkout with `jq` installed and a model configured. The two prompts read this guide without editing it.
+
+```sh
+work="$(mktemp -d)"
+events="$work/events.jsonl"
+if ion --read-only --json run \
+    'Read docs/rpc.md and report its title.' \
+    'Summarize the One-shot JSONL result section.' >"$events" 2>"$work/stderr"
+then
+    ion_status=0
+else
+    ion_status=$?
+fi
+printf 'Ion exit: %s; logs: %s\n' "$ion_status" "$work"
+
+# Parse complete records even if process loss truncated the last line.
+session_id="$(jq -Rr 'fromjson? | select(.type == "session") | .id' "$events")"
+run_end="$(jq -Rc 'fromjson? | select(.type == "run_end")' "$events")"
+if [ -n "$run_end" ]; then
+    printf '%s\n' "$run_end"
+else
+    printf 'No run_end reached stdout; check stderr and the saved Session.\n' >&2
+fi
+if [ -n "$session_id" ]; then
+    ion --session "$session_id" inspect
+else
+    printf 'No Session ID reached stdout; do not guess which Session to reopen.\n' >&2
+fi
+```
+
+Use the same `ION_HOME` for inspection and return `$ion_status` from your wrapper if it should propagate Ion's exit code. A missing record does not establish that nothing committed. `--continue` selects the latest Session in the directory, which might not be the one that ran this batch. Inspect committed history before resubmitting anything with an unknown disposition.
+
 ## RPC input and attachments
 
 Commands are JSON objects with a `type` and optional string `id` for reply correlation. For example:
