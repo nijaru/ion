@@ -444,7 +444,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         resize_unsent_draft([(60, 20), (24, 7), (50, 10), (24, 7)])
         os.kill(native_pid, 0)
         tmux("send-keys", "-t", "ion", "C-c", "C-c")
-        while "Shell finished" not in tmux("capture-pane", "-p", "-t", "ion"):
+        while "Shell stopped" not in tmux("capture-pane", "-p", "-t", "ion"):
             assert time.monotonic() < deadline, "native cancellation did not settle"
             time.sleep(0.02)
         try:
@@ -455,10 +455,12 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             raise AssertionError("cancelled native root remains alive")
         assert (workspace / "resize-once").read_text() == "once\n"
         native_pid = None
-        # Stop stays latched after settlement; Home resets it without changing
-        # the preserved literal before a separate guarded clear intent.
-        tmux("send-keys", "-t", "ion", "Home", "C-c", "C-c")
-        time.sleep(0.05)
+        # Clear the single-line draft after the joined stop. Do not send a
+        # second interrupt gesture while the Stop latch may still own the key.
+        tmux("send-keys", "-t", "ion", "End", "C-u")
+        while not any(row.rstrip() == "›" for row in tmux("capture-pane", "-p", "-t", "ion").splitlines()):
+            assert time.monotonic() < deadline, "native Stop left the composer uncleared"
+            time.sleep(0.02)
         assert len(requests) == 2, "resize admitted unsent input"
 
         def toggle(key, receipt):
@@ -714,10 +716,14 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             tmux("send-keys", "-t", target, "Escape")
             wait_for(lambda pane: composer_ready(pane) and "Conversation ·" not in pane)
             tmux("send-keys", "-t", target, "C-d", "C-d")
-            while tmux("display-message", "-p", "-t", target, "#{pane_dead}").strip() != "1":
-                assert time.monotonic() < end, f"{mode}: reopened pager did not exit"
+            # The PTY may close before tmux has reaped the process.
+            while True:
+                dead, status = tmux("display-message", "-p", "-t", target, "#{pane_dead},#{pane_dead_status}#{pane_dead_signal}").strip().split(",")
+                if dead == "1" and status:
+                    assert status == "0", (mode, status)
+                    break
+                assert time.monotonic() < end, f"{mode}: reopened pager did not report an exit status"
                 time.sleep(0.02)
-            assert tmux("display-message", "-p", "-t", target, "#{pane_dead_status}").strip() == "0"
             tmux("kill-session", "-t", target)
             assert len(requests) == 5, "passive paging issued a model request"
             print(f"Ion {mode} Alt-T and /tool all: older/newer, resize, page evidence, oversized evidence, exact draft: OK")

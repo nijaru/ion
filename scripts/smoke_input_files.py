@@ -32,7 +32,7 @@ class FileTerminal:
         return result.stdout
 
     def snapshot(self):
-        lines = self.tmux("capture-pane", "-p", "-N", "-t", "ion:0.0", ";", "display-message", "-p", "-t", "ion:0.0", "#{pane_dead},#{pane_dead_status},#{cursor_x},#{cursor_y}").splitlines()
+        lines = self.tmux("capture-pane", "-p", "-N", "-t", "ion:0.0", ";", "display-message", "-p", "-t", "ion:0.0", "#{pane_dead},#{pane_dead_status}#{pane_dead_signal},#{cursor_x},#{cursor_y}").splitlines()
         dead, status, column, row = lines.pop().split(",")
         return lines, bool(int(dead)), status, int(column), int(row)
 
@@ -105,8 +105,16 @@ class FileTerminal:
 
     def finish(self):
         self.send(b"\x04\x04")
-        self.wait(lambda: self.snapshot()[1])
-        assert self.snapshot()[2] == "0", self.snapshot()
+        end = time.monotonic() + 10
+        # tmux can see PTY EOF before it has reaped the pane process.
+        while True:
+            snapshot = self.snapshot()
+            _, dead, status, _, _ = snapshot
+            if dead and status:
+                assert status == "0", snapshot
+                return
+            assert time.monotonic() < end, ("pane did not report an exit status", snapshot)
+            time.sleep(0.01)
 
     def close(self):
         try:
