@@ -98,6 +98,36 @@ async fn account_cancellation_waits_for_the_join_and_reports_a_late_saved_sign_i
     assert!(pickers.active().is_none());
 }
 
+#[tokio::test]
+async fn a_returned_account_picker_owns_its_notice() {
+    let (request, title) = account_request();
+    let (mut pickers, release) = held_job(
+        request,
+        title,
+        Ok(PickerOutput::AccountPicker(
+            Box::new(Picker {
+                title: "Choose ChatGPT account",
+                query: String::new(),
+                selected: 0,
+                items: vec![],
+            }),
+            Some("Signed in to ChatGPT.".into()),
+        )),
+    );
+    release.send(()).unwrap();
+    assert!(
+        pickers.complete().await.is_none(),
+        "do not repeat the notice in the outer status"
+    );
+    let rows = pickers.painted_rows(76, 12, &Theme::default());
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.to_string() == "Signed in to ChatGPT.")
+            .count(),
+        1
+    );
+}
+
 fn files(path: &str) -> Result<PickerOutput> {
     Ok(PickerOutput::Files {
         paths: vec![path.into()],

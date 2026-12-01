@@ -395,6 +395,7 @@ pub(super) async fn apply_picker(
             if runtime.is_busy() || ui.session_io.command_slot_occupied() {
                 ui.status = "This action is available after the operation".into();
             } else {
+                ui.status.clear();
                 ui.pickers.account(services.clone(), request);
             }
             return Ok(());

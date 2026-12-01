@@ -807,11 +807,15 @@ impl Pickers {
             }
             Ok(PickerOutput::Files { .. } | PickerOutput::Sessions(_)) => None,
         };
-        if publish && self.active.is_some() {
-            self.notice = notice.clone();
-        }
         self.admit();
-        notice
+        // A result belongs to one surface: the visible picker, or the
+        // caller's status when there is no picker to present it.
+        if publish && self.active.is_some() {
+            self.notice = notice;
+            None
+        } else {
+            notice
+        }
     }
 
     pub async fn shutdown(&mut self) -> Result<()> {

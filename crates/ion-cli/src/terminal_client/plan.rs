@@ -96,10 +96,8 @@ impl PlanRequest {
                                     if is_current { " (current)" } else { "" },
                                     if is_default { " (default)" } else { "" },
                                 ),
-                                detail: Some(format!(
-                                    "{} · ChatGPT plan ({profile})",
-                                    crate::metadata_field(entry.display_name())
-                                )),
+                                detail: (entry.display_name() != entry.slug())
+                                    .then(|| crate::metadata_field(entry.display_name())),
                                 value: PickerValue::PlanModel(
                                     models.clone(),
                                     entry.slug().to_owned(),
@@ -153,8 +151,8 @@ async fn finish_sign_in(
     setup: bool,
     stop: &CancellationToken,
 ) -> Result<PickerOutput> {
-    let profile = match result {
-        Ok(profile) => profile,
+    match result {
+        Ok(_) => {}
         Err(error)
             if matches!(
                 error.downcast_ref::<StoreError>(),
@@ -181,8 +179,8 @@ async fn finish_sign_in(
             )));
         }
         Err(error) => return Err(error),
-    };
-    let saved = format!("ChatGPT sign-in saved for {profile}.");
+    }
+    let saved = "Signed in to ChatGPT.";
     if !setup {
         return Ok(PickerOutput::AccountNotice(format!(
             "{saved} Use /model to choose a plan model. If plan usage is disabled, enable it in /login."
@@ -190,7 +188,7 @@ async fn finish_sign_in(
     }
     // The credential is already committed. A cancelled/failed inventory read
     // must not erase that outcome or automatically retry sign-in.
-    Ok(reopen_accounts(host, true, stop, saved).await)
+    Ok(reopen_accounts(host, true, stop, saved.into()).await)
 }
 
 async fn reopen_accounts(
@@ -222,12 +220,30 @@ fn cancelled(error: &anyhow::Error) -> bool {
     )
 }
 
-fn label(profile: &Profile) -> String {
-    let id = profile.id();
-    if let Some(email) = profile.email() {
-        format!("{} ({id})", crate::metadata_field(email))
+fn label(profile: &Profile, accounts: &[Profile]) -> String {
+    account_label(
+        profile.id(),
+        profile.email(),
+        accounts
+            .iter()
+            .filter(|other| other.id() != profile.id())
+            .filter_map(Profile::email),
+    )
+}
+
+fn account_label<'a>(
+    id: &ProfileId,
+    email: Option<&str>,
+    mut other_emails: impl Iterator<Item = &'a str>,
+) -> String {
+    let Some(email) = email.map(str::trim).filter(|email| !email.is_empty()) else {
+        return id.to_string();
+    };
+    let label = crate::metadata_field(email);
+    if other_emails.any(|other| other.trim().eq_ignore_ascii_case(email)) {
+        format!("{label} ({id})")
     } else {
-        id.to_string()
+        label
     }
 }
 
@@ -248,14 +264,19 @@ fn login_items(profiles: &[Profile], setup: bool) -> Vec<PickerItem> {
                 _ => return None,
             };
             Some(PickerItem {
-                label: format!("{verb} {}", label(profile)),
+                label: format!("{verb} {}", label(profile, profiles)),
                 detail: Some(chatgpt::connection_label(profile.status()).into()),
                 value: PickerValue::Plan(PlanRequest::SignIn { action, setup }),
             })
         })
         .collect();
     items.push(PickerItem {
-        label: "Sign in to ChatGPT".into(),
+        label: if profiles.is_empty() {
+            "Sign in to ChatGPT"
+        } else {
+            "Sign in to another account"
+        }
+        .into(),
         detail: Some(
             "Open the system browser to connect a new account. API keys are separate.".into(),
         ),
@@ -277,8 +298,8 @@ fn model_items(profiles: &[Profile], current: Option<&ModelRef>) -> Vec<PickerIt
             )
         })
         .map(|profile| PickerItem {
-            label: format!("{} · ChatGPT plan", label(profile)),
-            detail: Some("Fetch the available models for this account".into()),
+            label: label(profile, profiles),
+            detail: None,
             value: PickerValue::Plan(PlanRequest::Models(profile.id().clone(), current.cloned())),
         })
         .collect()
@@ -320,7 +341,7 @@ async fn logout_accounts(host: &Host, stop: &CancellationToken) -> Result<Picker
                 )
             })
             .map(|profile| PickerItem {
-                label: format!("{} · ChatGPT plan", label(profile)),
+                label: format!("{} · ChatGPT plan", label(profile, &profiles)),
                 detail: Some(
                     "Sign out of this account. Stop any other running clients using it first."
                         .into(),
@@ -350,6 +371,53 @@ fn account_picker(title: &'static str, items: Vec<PickerItem>) -> Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_label_prefers_email_without_losing_disambiguation() {
+        let id: ProfileId = "oaiapp_fixture_registration".parse().unwrap();
+        let email = "reader@example.test";
+        assert_eq!(
+            account_label(&id, Some(email), ["other@example.test"].into_iter()),
+            email
+        );
+        assert_eq!(account_label(&id, None, std::iter::empty()), id.as_str());
+        assert_eq!(
+            account_label(&id, Some(" "), std::iter::empty()),
+            id.as_str()
+        );
+        assert_eq!(
+            account_label(&id, Some(email), ["Reader@example.test"].into_iter()),
+            format!("{email} ({id})"),
+        );
+    }
+
+    #[tokio::test]
+    async fn successful_sign_in_notices_do_not_expose_the_registration() {
+        let root =
+            std::env::temp_dir().join(format!("ion-plan-signed-in-{}", uuid::Uuid::now_v7()));
+        let host = Host::new(root.join("config"), root.join("state"));
+        let profile: ProfileId = "oaiapp_fixture_registration".parse().unwrap();
+        for setup in [true, false] {
+            let result =
+                finish_sign_in(&host, Ok(profile.clone()), setup, &CancellationToken::new())
+                    .await
+                    .unwrap();
+            match result {
+                PickerOutput::AccountPicker(picker, Some(notice)) if setup => {
+                    assert_eq!(picker.title, "Choose ChatGPT account");
+                    assert_eq!(notice, "Signed in to ChatGPT.");
+                }
+                PickerOutput::AccountNotice(notice) if !setup => {
+                    assert!(
+                        notice.starts_with("Signed in to ChatGPT.") && notice.contains("/model")
+                    );
+                    assert!(!notice.contains(profile.as_str()));
+                }
+                _ => panic!("unexpected sign-in result"),
+            }
+        }
+        assert!(!root.exists());
+    }
 
     #[tokio::test]
     async fn expired_sign_in_offers_a_fresh_explicit_attempt_in_the_same_flow() {
