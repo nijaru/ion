@@ -1944,10 +1944,11 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        text.contains("Choose model · scoped · 3 match(es)"),
+        text.contains("Choose model · scoped · 4 match(es)"),
         "{text}"
     );
     assert!(text.find("shortlist/second").unwrap() < text.find("shortlist/first").unwrap());
+    assert!(text.find("deepseek/deepseek-flash").unwrap() < text.find("ChatGPT plan").unwrap());
     assert!(text.contains("custom · no key"), "{text}");
     assert!(
         !text.contains("fixture/fixture"),
