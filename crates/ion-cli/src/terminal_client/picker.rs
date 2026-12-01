@@ -131,11 +131,17 @@ impl Picker {
             })
             .collect();
         if let Some(models) = models {
+            // The scope orders configured models; the account route is a
+            // separate explicit action, not part of that rotation.
+            let plan_actions = matching
+                .iter()
+                .copied()
+                .filter(|&(index, _)| matches!(&self.items[index].value, PickerValue::Plan(_)));
             matching = models.iter().filter_map(|identity| {
                 matching.iter().copied().find(|&(index, _)| {
                     matches!(&self.items[index].value, PickerValue::Model(model) if model == identity)
                 })
-            }).collect();
+            }).chain(plan_actions).collect();
         }
         if !model_query.is_empty() {
             matching.sort_by_key(|&(_, rank)| rank);

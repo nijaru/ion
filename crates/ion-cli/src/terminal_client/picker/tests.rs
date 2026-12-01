@@ -216,9 +216,19 @@ fn scoped_model_matches_deduplicate_routes_and_keep_preference_order() {
             })
             .collect(),
     };
+    picker.items.push(PickerItem {
+        label: "ChatGPT plan".into(),
+        detail: None,
+        value: PickerValue::Plan(super::super::plan::PlanRequest::ModelAccounts(identity(
+            "first",
+        ))),
+    });
     let scope = [identity("second"), identity("first")];
-    assert_eq!(picker.matches(false, Some(&scope)), [1, 0]);
-    assert_eq!(picker.matches(false, None), [0, 1, 2, 3]);
+    assert_eq!(picker.matches(false, Some(&scope)), [1, 0, 4]);
+    assert_eq!(picker.matches(false, None), [0, 1, 2, 3, 4]);
+    picker.query = "ChatGPT plan".into();
+    assert_eq!(picker.matches(false, Some(&scope)), [4]);
+    assert_eq!(picker.matches(false, Some(&[])), [4]);
     picker.query = "first".into();
     assert_eq!(picker.matches(false, Some(&scope)), [0]);
     picker.query = "outside".into();

@@ -1066,7 +1066,7 @@ Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
         env = dict(base_env, ION_HOME=str(home), PATH=f"{cwd}:{base_env['PATH']}")
         subprocess.run([binary, "use", "login-fixture", "seed", "--endpoint", endpoint,
                         "--wire", "chat-completions"], env=env, check=True, capture_output=True)
-        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode])
+        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "--models", "login-fixture/seed"])
         try:
             terminal.wait_ready(lambda: "login-fixture/seed" in terminal.text())
             terminal.send("/login\r")
@@ -1093,6 +1093,9 @@ Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
         finally:
             terminal.close()
         first_home = cwd / "first-ion"
+        first_home.mkdir()
+        first_models = json.dumps({"custom": [], "default": None, "scope": ["openai/gpt-6.2-sol"]})
+        (first_home / "models.json").write_text(first_models)
         first_env = dict(env, ION_HOME=str(first_home))
         terminal = Terminal(cwd, first_env, mode, ["--tui-mode", mode])
         try:
@@ -1104,7 +1107,7 @@ Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
             terminal.send(b"\x1b")
             terminal.wait_exit()
             assert termios.tcgetattr(terminal.master) == terminal.original_modes
-            assert not (first_home / "models.json").exists()
+            assert (first_home / "models.json").read_text() == first_models
             assert not list(first_home.rglob("*.sqlite"))
             assert len(requests) == before
         finally:
