@@ -46,7 +46,7 @@ actions! {
     ScopeSave, "app.models.save", PICKER | MODEL_SCOPE, ["ctrl+s"], "Save the model selection or ordered model scope";
     ScopeEnable, "app.models.enableAll", MODEL_SCOPE, ["ctrl+a"], "Enable all models matching the search";
     ScopeClear, "app.models.clearAll", MODEL_SCOPE, ["ctrl+x"], "Clear all models matching the search";
-    ScopeProvider, "app.models.toggleProvider", MODEL_SCOPE, ["alt+p"], "Toggle all known models for the selected provider";
+    ScopeProvider, "app.models.toggleProvider", MODEL_SCOPE, ["ctrl+p"], "Toggle all known models for the selected provider";
     ScopeMoveUp, "app.models.reorderUp", MODEL_SCOPE, ["alt+up"], "Move an enabled model up in the full cycle order";
     ScopeMoveDown, "app.models.reorderDown", MODEL_SCOPE, ["alt+down"], "Move an enabled model down in the full cycle order";
     ScopeReset, "app.models.reset", MODEL_SCOPE, ["ctrl+r"], "Reset scope to all current and future models";
@@ -386,6 +386,14 @@ mod tests {
                     .contains("conflicting keybindings")
             );
         }
+    }
+
+    #[test]
+    fn provider_toggle_and_model_cycle_share_a_key_not_a_context() {
+        let keys = KeyBindings::default();
+        let p = KeyEvent::new(KeyCode::Char('p'), Modifiers::CONTROL);
+        assert_eq!(keys.action(COMPOSER, p), Some(KeyAction::ModelForward));
+        assert_eq!(keys.action(MODEL_SCOPE, p), Some(KeyAction::ScopeProvider));
     }
 
     #[test]

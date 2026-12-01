@@ -2061,7 +2061,7 @@ def exercise_scoped_models(work, base_env, endpoint):
                 terminal.paint()
             terminal.send("\x15side/delta")
             terminal.paint()
-            terminal.send("\x1bp")  # Alt-P enables both side routes, including the hidden one
+            terminal.send("\x10")  # Ctrl-P enables both side routes, including the hidden one
             terminal.paint()
             terminal.send("\x18\x01")  # clear, then re-enable just delta at the end
             terminal.paint()
