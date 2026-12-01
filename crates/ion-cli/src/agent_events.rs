@@ -1,6 +1,18 @@
 //! Shared JSONL projection of committed coding events and provisional progress.
+use ion_app::ReturnReason;
 use ion_core::AgentEvent;
 use serde_json::{Value, json};
+
+pub(super) fn return_reason(reason: &ReturnReason) -> &'static str {
+    match reason {
+        ReturnReason::Stopped => "stopped",
+        ReturnReason::Cleared => "cleared",
+        ReturnReason::TurnEnded => "turn_ended",
+        ReturnReason::NotAccepted => "not_accepted",
+        ReturnReason::PredecessorFailed => "predecessor_failed",
+        ReturnReason::Preparation(_) => "preparation_failed",
+    }
+}
 
 pub(super) fn event_record(event: &AgentEvent) -> Value {
     match event {

@@ -412,7 +412,7 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             assert requests[-1]["messages"][-1]["content"] == expected, requests[-1]
             if "--json" in args:
                 records = [json.loads(line) for line in result.stdout.splitlines()]
-                assert records[-1] == {"type": "run_end", "status": "completed"}, records
+                assert (records[-1]["type"], records[-1]["status"]) == ("run_end", "completed"), records
             else:
                 assert result.stdout.strip() == b"CLI_OK", result.stdout
 
@@ -464,7 +464,12 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
         assert not (workspace / "UNEXPECTED_BATCH_EFFECT").exists()
         records = [json.loads(line) for line in result.stdout.splitlines()]
         assert [record for record in records if record["type"] == "final"] == [{"type": "final", "text": "BATCH_LAST_OK"}], records
-        assert records[-1] == {"type": "run_end", "status": "completed"}
+        assert records[-1] == {
+            "type": "run_end", "status": "completed", "inputs": [
+                {"disposition": "settled", "turn": turn, "status": "completed", "stop_requested": False}
+                for turn in range(1, 5)
+            ],
+        }, records[-1]
         assert ended(batch_session) == ["completed"] * 4
         count = len(requests)
         run("--cwd", workspace, "run", "--", "@literal-first", "usage", "@literal-last")
@@ -480,10 +485,44 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             assert result.returncode != 0
             assert len(requests) == count + len(prefix) + 1
             records = [json.loads(line) for line in result.stdout.splitlines()]
-            assert records[-1]["status"] == "failed" and "BATCH_FAILURE" in records[-1]["error"], records
+            end = records[-1]
+            assert end["status"] == "failed" and "BATCH_FAILURE" in end["error"], records
+            expected = [{"disposition": "settled", "turn": turn, "status": "completed", "stop_requested": False}
+                        for turn in range(1, len(prefix) + 1)]
+            assert end["inputs"] == expected + [
+                {"disposition": "settled", "turn": len(prefix) + 1, "status": "failed", "stop_requested": False},
+                {"disposition": "returned", "reason": "predecessor_failed"},
+            ], end
             assert not any(record["type"] == "final" for record in records)
             reasons = ended(database)
             assert reasons[:-1] == ["completed"] * len(prefix) and "failed" in reasons[-1], reasons
+        # A deferred constraint fails COMMIT, unlike a definite statement
+        # refusal. The Host must not authorize retry just because the fixture
+        # can later observe that no bytes were committed for this attempt.
+        database = root / "uncertain-batch.sqlite"
+        run("--cwd", workspace, "--session", database, "run", "seed")
+        with closing(sqlite3.connect(database)) as connection:
+            connection.executescript("""
+                CREATE TABLE commit_parent (id INTEGER PRIMARY KEY);
+                CREATE TABLE commit_child (parent INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER uncertain_commit AFTER INSERT ON entries
+                WHEN json_extract(NEW.body, '$.kind') = 'turn_started'
+                BEGIN INSERT INTO commit_child(parent) VALUES (999); END;
+            """)
+        before = json.loads(run("--session", database, "inspect").stdout)
+        count = len(requests)
+        uncertain = run("--cwd", workspace, "--session", database, "--json", "run",
+                        "UNCERTAIN_INPUT", "NEVER_RUN", check=False)
+        records = [json.loads(line) for line in uncertain.stdout.splitlines()]
+        assert uncertain.returncode == 1 and records[-1]["status"] == "unresolved", (records, uncertain.stderr)
+        assert records[-1]["inputs"] == [
+            {"disposition": "unresolved", "input_status": {"state": "unresolved"}},
+            {"disposition": "returned", "reason": "predecessor_failed"},
+        ], records
+        assert not any(record["type"] == "final" for record in records)
+        assert b"UNCERTAIN_INPUT" not in uncertain.stdout and b"NEVER_RUN" not in uncertain.stdout
+        assert len(requests) == count and json.loads(run("--session", database, "inspect").stdout) == before
+
         database = root / "cancelled-batch.sqlite"
         count = len(requests)
         child = subprocess.Popen([BINARY, "--cwd", workspace, "--session", database, "--json",
@@ -494,7 +533,11 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             child.send_signal(signal.SIGINT)
             output, errors = child.communicate(timeout=5)
             assert child.returncode != 0, errors
-            assert json.loads(output.splitlines()[-1])["status"] == "cancelled", output
+            end = json.loads(output.splitlines()[-1])
+            assert end["status"] == "cancelled" and end["inputs"] == [
+                {"disposition": "settled", "turn": 1, "status": "cancelled", "stop_requested": True},
+                {"disposition": "returned", "reason": "stopped"},
+            ], output
             assert len(requests) == count + 1 and ended(database) == ["cancelled"]
         finally:
             batch_release.set()

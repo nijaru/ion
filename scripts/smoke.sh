@@ -155,7 +155,7 @@ python3 - "$WORK/events.jsonl" "$WORK/other-workspace" <<'PY'
 import json, pathlib, sys
 events = [json.loads(line) for line in open(sys.argv[1])]
 assert events[0]['type'] == 'session' and pathlib.Path(events[0]['cwd']) == pathlib.Path(sys.argv[2]).resolve()
-assert events[-1] == {'type': 'run_end', 'status': 'completed'}
+assert (events[-1]["type"], events[-1]["status"]) == ("run_end", "completed")
 started = [event['call_id'] for event in events if event['type'] == 'tool_started']
 finished = [event['call_id'] for event in events if event['type'] == 'tool_finished']
 assert len(started) == 4 and started == finished
@@ -174,7 +174,7 @@ printf 'PIPED_CONTEXT_MARKER\n' | "$BIN" --json --cwd "$WORK/other-workspace" --
 python3 - "$WORK/piped-events.jsonl" "$WORK/json-requests" <<'PY'
 import json, sys
 events = [json.loads(line) for line in open(sys.argv[1])]
-assert events[-1] == {'type': 'run_end', 'status': 'completed'}
+assert (events[-1]["type"], events[-1]["status"]) == ("run_end", "completed")
 assert next(event['text'] for event in events if event['type'] == 'final') == 'RESUMED'
 requests = [json.loads(line) for line in open(sys.argv[2])]
 assert 'PIPED_CONTEXT_MARKER\n\nWhat did we finish previously?' in requests[-1]['messages'][-1]['content']

@@ -224,10 +224,10 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/messages"
         run(binary, env, "use", "smoke", "mock", "--endpoint", endpoint, "--wire", "anthropic-messages")
         first = run(binary, env, "--json", "--cwd", workspace, "run", "Read data.txt")
-        assert first[-1] == {"type": "run_end", "status": "completed"}, first
+        assert (first[-1]["type"], first[-1]["status"]) == ("run_end", "completed"), first
         assert any(item.get("type") == "tool_finished" for item in first), first
         second = run(binary, env, "--json", "--cwd", workspace, "--continue", "run", "Continue")
-        assert second[-1] == {"type": "run_end", "status": "completed"}, second
+        assert (second[-1]["type"], second[-1]["status"]) == ("run_end", "completed"), second
         assert len(requests) == 3, requests
         signed = requests[1]["messages"][1]["content"][0]
         assert signed == {"type": "thinking", "thinking": "", "signature": "signed-1"}, signed
@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         run(binary, env, "--cwd", workspace, "--continue", "compact")
         assert len(summary_requests) >= 1
         compacted = run(binary, env, "--json", "--cwd", workspace, "--continue", "run", "After compaction")
-        assert compacted[-1] == {"type": "run_end", "status": "completed"}, compacted
+        assert (compacted[-1]["type"], compacted[-1]["status"]) == ("run_end", "completed"), compacted
         assert any(item.get("type") == "provider_replay_rebased" for item in compacted), compacted
         assert len(requests) == 4, requests
         assert all(
@@ -251,7 +251,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         )
         instructions.write_text("PROJECT_BETA\n")
         third = run(binary, env, "--json", "--cwd", workspace, "--continue", "run", "Continue again")
-        assert third[-1] == {"type": "run_end", "status": "completed"}, third
+        assert (third[-1]["type"], third[-1]["status"]) == ("run_end", "completed"), third
         assert any(item.get("type") == "provider_replay_rebased" for item in third), third
         assert len(requests) == 5, requests
         assert all(
@@ -276,7 +276,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         retry_endpoint = f"http://127.0.0.1:{server.server_port}/retry/v1/messages"
         run(binary, env, "use", "smoke", "mock", "--endpoint", retry_endpoint, "--wire", "anthropic-messages")
         retried = run(binary, env, "--json", "--cwd", workspace, "run", "Retry before output")
-        assert retried[-1] == {"type": "run_end", "status": "completed"}, retried
+        assert (retried[-1]["type"], retried[-1]["status"]) == ("run_end", "completed"), retried
         retries = [i for i, item in enumerate(retried) if item["type"] == "provider_retry"]
         assert len(retries) == 1, retried
         assert not any(
@@ -290,7 +290,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         truncated_endpoint = f"http://127.0.0.1:{server.server_port}/truncated/v1/messages"
         run(binary, env, "use", "smoke", "mock", "--endpoint", truncated_endpoint, "--wire", "anthropic-messages")
         recovered = run(binary, env, "--json", "--cwd", workspace, "--session", truncated_session, "run", "Write fixed.txt")
-        assert recovered[-1] == {"type": "run_end", "status": "completed"}, recovered
+        assert (recovered[-1]["type"], recovered[-1]["status"]) == ("run_end", "completed"), recovered
         assert truncated_paths_before_request == [(False, False), (False, False), (False, True)], truncated_paths_before_request
         assert (workspace / "fixed.txt").read_text() == "complete\n"
         assert not (workspace / "sibling.txt").exists()
@@ -324,7 +324,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         base = f"http://127.0.0.1:{server.server_port}"
         run(binary, env, "use", "smoke", "legacy", "--endpoint", f"{base}/migration-chat/v1/chat/completions", "--wire", "chat-completions")
         legacy = run(binary, env, "--json", "--cwd", workspace, "--session", migration, "run", "Legacy reads")
-        assert legacy[-1] == {"type": "run_end", "status": "completed"}, legacy
+        assert (legacy[-1]["type"], legacy[-1]["status"]) == ("run_end", "completed"), legacy
         assert len(legacy_requests) == 2, legacy_requests
 
         def migration_view():
@@ -341,9 +341,9 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         assert raw_ids == ["functions.echo:0", "ion_0"], raw_ids
         run(binary, env, "use", "smoke", "mock", "--endpoint", f"{base}/migration/v1/messages", "--wire", "anthropic-messages")
         migrated = run(binary, env, "--json", "--cwd", workspace, "--session", migration, "--provider", "smoke", "--model", "mock", "run", "Native continuation")
-        assert migrated[-1] == {"type": "run_end", "status": "completed"}, migrated
+        assert (migrated[-1]["type"], migrated[-1]["status"]) == ("run_end", "completed"), migrated
         reopened = run(binary, env, "--json", "--cwd", workspace, "--session", migration, "run", "Reopen signed continuation")
-        assert reopened[-1] == {"type": "run_end", "status": "completed"}, reopened
+        assert (reopened[-1]["type"], reopened[-1]["status"]) == ("run_end", "completed"), reopened
         assert len(migration_requests) == 3, migration_requests
         assert not any(item["type"] == "provider_replay_rebased" for item in reopened), reopened
         first_wire = migration_requests[0]["messages"]
@@ -371,7 +371,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
             binary, env, "--json", "--cwd", workspace, "--session", work / "adaptive.sqlite",
             "--reasoning", "high", "run", "Adaptive effort check",
         )
-        assert adaptive[-1] == {"type": "run_end", "status": "completed"}, adaptive
+        assert (adaptive[-1]["type"], adaptive[-1]["status"]) == ("run_end", "completed"), adaptive
         assert reasoning_requests[-1]["thinking"] == {"type": "adaptive"}, reasoning_requests[-1]
         assert reasoning_requests[-1]["output_config"] == {"effort": "high"}, reasoning_requests[-1]
         before_refusal = len(reasoning_requests)
@@ -388,7 +388,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
             args = ("--reasoning", effort) if effort else ()
             result = run(binary, env, "--json", "--cwd", workspace, "--session", fable,
                          *args, "run", "Continue with the selected effort")
-            assert result[-1] == {"type": "run_end", "status": "completed"}, result
+            assert (result[-1]["type"], result[-1]["status"]) == ("run_end", "completed"), result
         initial, changed, reopened = reasoning_requests[-3:]
         assert [body["output_config"]["effort"] for body in (initial, changed, reopened)] == ["xhigh", "max", "max"]
         assert all(body["thinking"] == {"type": "adaptive"} for body in (initial, changed, reopened))
@@ -422,7 +422,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
             binary, env, "--json", "--cwd", workspace, "--session", work / "budget.sqlite",
             "--reasoning", "low", "run", "Budget effort check",
         )
-        assert budget[-1] == {"type": "run_end", "status": "completed"}, budget
+        assert (budget[-1]["type"], budget[-1]["status"]) == ("run_end", "completed"), budget
         assert reasoning_requests[-1]["thinking"] == {"type": "enabled", "budget_tokens": 2048}, reasoning_requests[-1]
         print("Anthropic effort: xhigh/max, exact signed continuation across effort and reopen, Off and legacy budget behavior: OK", flush=True)
     finally:

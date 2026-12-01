@@ -4,14 +4,17 @@ use std::io;
 use anyhow::{Result, anyhow};
 use ion_ai::Message;
 use ion_app::{
-    ControlUpdate, Observation, OperationOutcome, ReturnReason, SessionControl, SessionSetup,
-    UserInput,
+    ControlUpdate, Observation, OperationOutcome, ReturnReason, ReturnedInput, SessionControl,
+    SessionSetup, UnresolvedInput, UserInput,
 };
 use ion_core::{AgentError, AgentEvent};
 use serde_json::json;
 use tokio::io::Interest;
 
 use crate::{agent_events, publication::Output, stdio::Stdio};
+
+mod outcomes;
+use outcomes::Outcomes;
 
 pub(super) enum Request {
     Prompts(Vec<Message>),
@@ -25,7 +28,8 @@ pub(super) async fn run(
     mut signal: tokio::signal::unix::Signal,
     termination: tokio_util::sync::CancellationToken,
 ) -> Result<()> {
-    let mut control = setup.into_application_control::<()>();
+    let mut control = setup.into_application_control::<usize>();
+    let mut outcomes = Outcomes::default();
     let launch = async {
         // Capture both streams before changing flags: `2>&1` can alias them.
         let (stdout, stderr) = Stdio::open(
@@ -49,18 +53,20 @@ pub(super) async fn run(
         }
         match request {
             Request::Prompts(messages) => {
-                control
+                let inputs = control
                     .submit_batch(
                         messages
                             .into_iter()
-                            .map(|message| (UserInput::Message(message), ()))
+                            .enumerate()
+                            .map(|(index, message)| (UserInput::Message(message), index))
                             .collect(),
                     )
                     .map_err(|rejected| rejected.reason)?;
+                outcomes = Outcomes::new(inputs.len());
             }
             Request::Compact(instructions) => {
                 control
-                    .compact(instructions, ())
+                    .compact(instructions, 0)
                     .map_err(|(_, error)| error)?;
             }
         }
@@ -69,7 +75,7 @@ pub(super) async fn run(
     .await;
     let (mut stdout, mut stderr) = match launch {
         Ok(streams) => streams,
-        Err(error) => return close(control, Err(error)).await,
+        Err(error) => return close(control, Err(error), &mut outcomes).await.0,
     };
     let output = if json_output {
         &mut stdout
@@ -134,7 +140,7 @@ pub(super) async fn run(
                     if let Err(error) = record { publication_error = Some(error); control.request_shutdown(); }
                 }
             }
-            update = control.next(), if poll_control => match update {
+            update = control.next(), if poll_control => match outcomes.observe(update) {
                 ControlUpdate::BindingFinished(_) | ControlUpdate::RequestAdmission(_) | ControlUpdate::RecoveryAdmission(_) => {
                     // This client launches only anonymous prompts or compaction.
                     // Do not silently consume an unrequested management result.
@@ -179,23 +185,15 @@ pub(super) async fn run(
                 }
                 ControlUpdate::Returned(input) => {
                     let stopped = matches!(input.reason, ReturnReason::Stopped);
-                    let error = match input.reason {
-                        ReturnReason::Preparation(error) => error,
-                        ReturnReason::Stopped => AgentError::Cancelled.into(),
-                        ReturnReason::PredecessorFailed => anyhow!("input was not attempted because preceding work failed"),
-                        reason => anyhow!("input was not accepted: {reason:?}"),
-                    };
+                    let error = returned_error(input);
                     rejected = Some(match rejected.take() {
                         None => error,
                         Some(primary) if stopped => primary,
                         Some(primary) => primary.context(format!("another input also failed: {error:#}")),
                     });
-                    if let Some(error) = input.preparation_error {
-                        rejected = rejected.map(|first| first.context(format!("preparation also failed: {error:#}")));
-                    }
                 }
                 ControlUpdate::Unresolved(input) => {
-                    rejected = Some(anyhow!("input commit is unresolved in Session {}; inspect it before retrying", input.session));
+                    rejected = Some(unresolved_error(input));
                     control.request_shutdown();
                 }
                 ControlUpdate::Settled(settlement) => {
@@ -228,7 +226,13 @@ pub(super) async fn run(
 
     // Final publication may block indefinitely on an otherwise healthy pipe.
     // None of that wait should retain the Session writer.
-    let result = close(control, result).await;
+    let (mut result, cleanup_failed) = close(control, result, &mut outcomes).await;
+    let unresolved = outcomes.unresolved();
+    if unresolved && result.is_ok() {
+        result = Err(anyhow!(
+            "prompt disposition is unresolved; inspect the Session before retrying"
+        ));
+    }
     let mut publication = output.finish().await;
     if publication.is_ok() && output.is_healthy() {
         if suppress_progress {
@@ -258,6 +262,8 @@ pub(super) async fn run(
             }
             if publication.is_ok() {
                 let status = match &result {
+                    _ if unresolved => "unresolved",
+                    _ if cleanup_failed => "failed",
                     Ok(_) => "completed",
                     Err(error)
                         if matches!(
@@ -269,7 +275,10 @@ pub(super) async fn run(
                     }
                     Err(_) => "failed",
                 };
-                let mut end = json!({"type":"run_end","status":status});
+                let mut end = json!({"type":"run_end","status":status,"inputs":outcomes});
+                if cleanup_failed {
+                    end["cleanup_failed"] = json!(true);
+                }
                 if let Err(error) = &result {
                     end["error"] = json!(format!("{error:#}"));
                 }
@@ -293,24 +302,59 @@ pub(super) async fn run(
     Ok(())
 }
 
-async fn close<T>(control: SessionControl, mut result: Result<T>) -> Result<T> {
+async fn close<T>(
+    control: SessionControl<usize>,
+    mut result: Result<T>,
+    outcomes: &mut Outcomes,
+) -> (Result<T>, bool) {
     let report = match control.begin_close().join().await {
         Ok(report) => report,
-        Err(error) => return combine(result, Err(error), "cleanup also failed"),
+        Err(error) => return (combine(result, Err(error), "cleanup also failed"), true),
     };
+    let cleanup_failed = !report.cleanup_errors.is_empty();
     for error in report.cleanup_errors {
         result = combine(result, Err(error.into()), "cleanup also failed");
     }
     for update in report.updates {
-        if let ControlUpdate::Settled(settlement) = update {
-            result = combine(
-                result,
+        let (new, context) = match outcomes.observe(update) {
+            ControlUpdate::Settled(settlement) => (
                 answer(settlement.outcome).map(|_| ()),
                 "settlement also failed",
-            );
-        }
+            ),
+            ControlUpdate::Returned(input) => (Err(returned_error(input)), "input also returned"),
+            ControlUpdate::Unresolved(input) => {
+                (Err(unresolved_error(input)), "input also unresolved")
+            }
+            _ => continue,
+        };
+        result = combine(result, new, context);
     }
-    result
+    (result, cleanup_failed)
+}
+
+fn returned_error(input: ReturnedInput<usize>) -> anyhow::Error {
+    let error = match input.reason {
+        ReturnReason::Preparation(error) => error,
+        ReturnReason::Stopped => AgentError::Cancelled.into(),
+        ReturnReason::PredecessorFailed => {
+            anyhow!("input was not attempted because preceding work failed")
+        }
+        reason => anyhow!(
+            "input was not accepted: {}",
+            agent_events::return_reason(&reason)
+        ),
+    };
+    match input.preparation_error {
+        Some(preparation) => error.context(format!("preparation also failed: {preparation:#}")),
+        None => error,
+    }
+}
+
+fn unresolved_error(input: UnresolvedInput<usize>) -> anyhow::Error {
+    anyhow!(
+        "input commit is unresolved in Session {}; inspect it before retrying",
+        input.session
+    )
 }
 
 fn answer(outcome: OperationOutcome) -> Result<String> {

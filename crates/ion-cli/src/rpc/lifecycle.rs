@@ -328,13 +328,10 @@ impl Control {
             metadata.command != "submit_request",
             "durably admitted request was returned; inspect committed acceptance"
         );
-        let (reason, error) = match returned.reason {
-            ReturnReason::Stopped => ("stopped", None),
-            ReturnReason::Cleared => ("cleared", None),
-            ReturnReason::TurnEnded => ("turn_ended", None),
-            ReturnReason::NotAccepted => ("not_accepted", None),
-            ReturnReason::PredecessorFailed => ("predecessor_failed", None),
-            ReturnReason::Preparation(error) => ("preparation_failed", Some(format!("{error:#}"))),
+        let reason = crate::agent_events::return_reason(&returned.reason);
+        let error = match returned.reason {
+            ReturnReason::Preparation(error) => Some(format!("{error:#}")),
+            _ => None,
         };
         if !output.is_healthy() {
             return Ok(());

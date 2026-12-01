@@ -11,6 +11,31 @@ Reopen an existing Session with `ion --session ID rpc` to read its saved history
 
 If the configured default route was removed, `new_session` can keep the current configured model. In that case the reply names the bound `model` and the removed `unavailable_default`. It does not update the default setting.
 
+## One-shot JSONL result
+
+After a locally queued `ion --json run` batch joins and closes, `run_end`
+reports one `inputs` item per prompt operand, in command-line order. It does
+not echo the prompt or its attachments. Do not reconstruct this list from
+progress events, which may be omitted under pressure.
+
+- `{"disposition":"settled","turn":N,"status":"completed","stop_requested":false}`
+  identifies a committed Turn and its joined result. Its status can also be
+  `cancelled` or `failed`. This is not proof that every effect is known.
+- `{"disposition":"returned","reason":"predecessor_failed"}` means the
+  input was not accepted. Other reasons include `not_accepted`, `stopped`,
+  and `preparation_failed`.
+- `{"disposition":"unresolved","input_status":{"state":"unresolved"}}`
+  means acceptance could not be reconciled. `input_status` is a receipt
+  snapshot, not a reusable key. A `null` item means no disposition was
+  recovered. In either case inspect the Session before deciding whether
+  to submit anything again.
+
+The batch status is `completed`, `cancelled`, `failed`, or `unresolved`.
+A failed cleanup sets `cleanup_failed` without erasing prompt outcomes.
+The process exits nonzero on failure; the exit code alone cannot say which
+inputs committed. Startup errors before local queueing may only appear on
+stderr. Broken transport or process loss can prevent `run_end` from arriving.
+
 ## RPC input and attachments
 
 Commands are JSON objects with a `type` and optional string `id` for reply correlation. For example:

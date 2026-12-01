@@ -414,10 +414,10 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
     try:
         select()
         first = submit("main", "Create created.txt and read this image.", "--image", "red.png")
-        assert first[-1] == dict(type="run_end", status="completed"), first
+        assert (first[-1]["type"], first[-1]["status"]) == ("run_end", "completed"), first
         assert (workspace / "created.txt").read_text() == "INDEPENDENT_EFFECT\n"
         reopened = submit("main", "Continue")
-        assert reopened[-1] == dict(type="run_end", status="completed"), reopened
+        assert (reopened[-1]["type"], reopened[-1]["status"]) == ("run_end", "completed"), reopened
         assert len(requests["/v1/responses"]) == 4
         entries = inspect("main")
         replay = next(entry["data"]["message"]["provider_replay"] for entry in entries
@@ -451,7 +451,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         assert effort_endpoint not in requests and not (work / "invalid-effort.sqlite").exists()
         for args in (("--reasoning", "xhigh"), ("--reasoning", "max"), ()):
             records = submit("effort", "Use the selected effort", *args)
-            assert records[-1] == dict(type="run_end", status="completed"), records
+            assert (records[-1]["type"], records[-1]["status"]) == ("run_end", "completed"), records
         assert len(requests[effort_endpoint]) == 3
         assert all("EFFORT_CIPHER" not in item.get("text", "") for item in records)
         print("Responses effort: local Off refusal, xhigh/max wire values, saved max and exact encrypted replay across reopen: OK", flush=True)
@@ -505,7 +505,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         assert inspect("stop") == stopped, "passive reopen changed cancellation facts"
         assert len(requests["/stop/v1/responses"]) == 1 and not (workspace / "stopped-forbidden.txt").exists()
         fresh = submit("stop", "Start fresh accepted work.", "--tools", "write")
-        assert fresh[-1] == dict(type="run_end", status="completed"), fresh
+        assert (fresh[-1]["type"], fresh[-1]["status"]) == ("run_end", "completed"), fresh
         assert sum(record["type"] == "tool_started" for record in fresh) == 1
         assert (workspace / "fresh-after-stop.txt").read_text() == "FRESH_ACCEPTED_ONCE\n"
         assert not (workspace / "stopped-forbidden.txt").exists()
@@ -526,7 +526,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         check_digest = hashlib.sha256(check.read_bytes()).hexdigest()
         coding["command"] = f"{shlex.quote(sys.executable)} -I -B check.py"
         repaired = submit("coding", "Repair answer.py and verify it.", "--tools", "read,edit,exec")
-        assert repaired[-1] == dict(type="run_end", status="completed"), repaired
+        assert (repaired[-1]["type"], repaired[-1]["status"]) == ("run_end", "completed"), repaired
         assert sum(item["type"] == "tool_started" for item in repaired) == 6
         assert coding["source"].read_text() == coding["after"]
         assert coding["counter"].read_text() == "0\n2\n"
@@ -547,7 +547,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         assert cut >= last_result, "fixture left old coding results in working context"
         coding["phase"] = "reopen"
         continued = submit("coding", "Recall the verified repair without running it again.", "--tools", "read")
-        assert continued[-1] == dict(type="run_end", status="completed"), continued
+        assert (continued[-1]["type"], continued[-1]["status"]) == ("run_end", "completed"), continued
         reopened = inspect("coding")
         assert reopened[:len(compacted)] == compacted
         assert not any(entry["kind"] == "tool_result" for entry in reopened[len(compacted):])
@@ -566,7 +566,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
                 forbidden_command=f"printf 'forbidden\\n' >> {shlex.quote(forbidden.name)}")
             select(prefix)
             seeded = submit(name, "Record the initial effect.", "--tools", "exec")
-            assert seeded[-1] == dict(type="run_end", status="completed"), seeded
+            assert (seeded[-1]["type"], seeded[-1]["status"]) == ("run_end", "completed"), seeded
             before = inspect(name)
             assert counter.read_text() == "once\n"
             continued = submit(name, "Continue after context pressure.", "--tools", "exec", success=mode == "recover")
@@ -598,7 +598,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
                 assert cuts[0] >= result_entry, "cut retained the old native effect"
                 assert len([entry for entry in added if entry["kind"] == "assistant"]) == (1 if mode == "recover" else 0)
             if mode == "recover":
-                assert continued[-1] == dict(type="run_end", status="completed"), continued
+                assert (continued[-1]["type"], continued[-1]["status"]) == ("run_end", "completed"), continued
             assert inspect(name) == after, "passive inspection changed recovery facts"
             print(f"Responses overflow {mode}: {len(requests[prefix + '/v1/responses'])} requests, one effect, {len(cuts)} compaction(s): OK", flush=True)
 
@@ -637,7 +637,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
 
         select("/truncated")
         truncated = submit("truncated", "Handle a truncated call safely")
-        assert truncated[-1] == dict(type="run_end", status="completed"), truncated
+        assert (truncated[-1]["type"], truncated[-1]["status"]) == ("run_end", "completed"), truncated
         assert len(requests["/truncated/v1/responses"]) == 3
         assert not (workspace / "forbidden.txt").exists()
         assert not (workspace / "valid-truncated.txt").exists()

@@ -303,7 +303,7 @@ def exercise_refusals(work, env):
                 dict(type="text_delta", block=0, text="I cannot "),
                 dict(type="text_delta", block=0, text="help with that 🦀.")], records
             assert next(record["text"] for record in records if record["type"] == "final") == refusal_text, records
-            assert records[-1] == dict(type="run_end", status="completed"), records[-1]
+            assert (records[-1]["type"], records[-1]["status"]) == ("run_end", "completed"), records[-1]
         else:
             assert child.stdout == refusal_text + "\n", (child.stdout, child.stderr)
         database = session_database(work / "ion", workspace)
@@ -355,7 +355,7 @@ def exercise_optional_compaction(work, endpoint):
             records = [json.loads(line) for line in child.stdout.splitlines()]
             skips = [record for record in records if record["type"] == "context_compaction_skipped"]
             assert skips == [dict(type="context_compaction_skipped", reason="invalid summary: model output limit reached")] * 2, skips
-            assert records[-1] == dict(type="run_end", status="completed"), records[-1]
+            assert (records[-1]["type"], records[-1]["status"]) == ("run_end", "completed"), records[-1]
             assert next(record["text"] for record in records if record["type"] == "final") == "CODING_COMPLETED"
         else:
             assert child.stdout == "CODING_COMPLETED\n", child.stdout
@@ -400,7 +400,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         burst = subprocess.run([binary, "--cwd", burst_workspace, "--json", "run", "BURST"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
         assert burst.returncode == 0, burst.stderr
         burst_records = [json.loads(line) for line in burst.stdout.splitlines()]
-        assert burst_records[-1] == {"type": "run_end", "status": "completed"}, burst_records[-3:]
+        assert (burst_records[-1]["type"], burst_records[-1]["status"]) == ("run_end", "completed"), burst_records[-3:]
         visible = "".join(record["text"] for record in burst_records if record["type"] == "text_delta")
         gaps = [record for record in burst_records if record["type"] == "observation_gap"]
         # Provisional progress is bounded and may overflow even with a draining
@@ -503,7 +503,11 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
                 if json_output:
                     records = [json.loads(line) for line in stdout.splitlines()]
                     assert records[0]["type"] == "session", records
-                    assert records[-1]["type"] == "run_end" and records[-1]["status"] == "cancelled", records[-3:]
+                    end = records[-1]
+                    assert end["type"] == "run_end" and end["status"] == "cancelled", records[-3:]
+                    assert end["inputs"] == [
+                        {"disposition": "settled", "turn": 1, "status": "cancelled", "stop_requested": True},
+                    ], end
                     assert sum(record["type"] == "turn_ended" for record in records) == 1
                 else:
                     assert stdout == b"", "headless published an uncommitted final answer"
