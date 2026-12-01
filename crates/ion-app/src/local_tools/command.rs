@@ -8,7 +8,7 @@ use futures_util::FutureExt;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::{io::AsyncReadExt, sync::watch, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{ToolOutput, error};
@@ -75,13 +75,16 @@ pub(super) async fn run(
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw)
         .expect("spawned unreaped command has a positive Unix pid");
+    let capture_window = CaptureWindow::new();
     let stdout = OutputCapture::start(
+        &capture_window,
         child.stdout.take().expect("piped"),
         artifacts.clone(),
         OutputStream::Stdout,
         progress.clone(),
     );
     let stderr = OutputCapture::start(
+        &capture_window,
         child.stderr.take().expect("piped"),
         artifacts,
         OutputStream::Stderr,
@@ -114,7 +117,7 @@ pub(super) async fn run(
         },
     };
     // A descendant may hold the pipes after the direct command exits.
-    // Continue reading while output arrives, then release idle pipes.
+    // Continue reading both pipes while either is active, then release them.
     // Timeout already requested process stop too: neither stream may
     // follow an endlessly writing descendant during the final drain.
     let already_stopped = cancelled || timed_out;
@@ -372,9 +375,100 @@ fn start_artifact(
     sink.start(label)
 }
 
+/// One idle window for the command, not a timeout for each individual stream.
+/// A quiet stderr may still produce diagnostics while stdout is active (and
+/// vice versa). Artifact writes apply backpressure, not evidence of idleness.
+#[derive(Clone)]
+struct CaptureWindow {
+    state: watch::Sender<DrainState>,
+}
+
+#[derive(Clone, Copy)]
+enum DrainPhase {
+    Running,
+    Draining(Instant),
+    Closed,
+}
+
+struct DrainState {
+    phase: DrainPhase,
+    writes: usize,
+}
+
+impl DrainState {
+    fn deadline(&self) -> Option<Instant> {
+        match self.phase {
+            DrainPhase::Draining(deadline) if self.writes == 0 => Some(deadline),
+            _ => None,
+        }
+    }
+
+    fn extend(&mut self) -> bool {
+        if let DrainPhase::Draining(deadline) = &mut self.phase {
+            *deadline = Instant::now() + POST_EXIT_OUTPUT_IDLE;
+            return true;
+        }
+        false
+    }
+}
+
+impl CaptureWindow {
+    fn new() -> Self {
+        Self {
+            state: watch::Sender::new(DrainState {
+                phase: DrainPhase::Running,
+                writes: 0,
+            }),
+        }
+    }
+
+    fn begin_drain(&self) {
+        self.state.send_if_modified(|state| {
+            if matches!(state.phase, DrainPhase::Running) {
+                state.phase = DrainPhase::Draining(Instant::now() + POST_EXIT_OUTPUT_IDLE);
+                return true;
+            }
+            false
+        });
+    }
+
+    fn output(&self) {
+        self.state.send_if_modified(DrainState::extend);
+    }
+
+    fn begin_write(&self) -> CaptureWrite<'_> {
+        self.state.send_modify(|state| state.writes += 1);
+        CaptureWrite(self)
+    }
+
+    fn close_if_idle(&self) {
+        self.state.send_if_modified(|state| {
+            if state
+                .deadline()
+                .is_some_and(|deadline| deadline <= Instant::now())
+            {
+                state.phase = DrainPhase::Closed;
+                return true;
+            }
+            false
+        });
+    }
+}
+
+struct CaptureWrite<'a>(&'a CaptureWindow);
+
+impl Drop for CaptureWrite<'_> {
+    fn drop(&mut self) {
+        self.0.state.send_modify(|state| {
+            state.writes -= 1;
+            state.extend();
+        });
+    }
+}
+
 struct OutputCapture {
     task: tokio::task::JoinHandle<CaptureState>,
-    exited: CancellationToken,
+    window: CaptureWindow,
     stop_acquisition: CancellationToken,
 }
 impl Drop for OutputCapture {
@@ -385,14 +479,15 @@ impl Drop for OutputCapture {
 }
 impl OutputCapture {
     fn start(
+        window: &CaptureWindow,
         mut pipe: impl tokio::io::AsyncRead + Unpin + Send + 'static,
         sink: Option<ion_core::ArtifactSink>,
         stream: OutputStream,
         progress: Option<ShellOutputObserver>,
     ) -> Self {
         let label = stream.label();
-        let exited = CancellationToken::new();
-        let capture_exited = exited.clone();
+        let capture_window = window.clone();
+        let mut changes = window.state.subscribe();
         let stop_acquisition = CancellationToken::new();
         let capture_stop = stop_acquisition.clone();
         let task = tokio::spawn(async move {
@@ -407,20 +502,34 @@ impl OutputCapture {
             };
             let mut chunk = [0u8; 8192];
             let mut writer: Option<ion_core::ArtifactWriter> = None;
-            let mut post_exit = false;
             loop {
-                // Idle means a pending pipe read, never a writer write/flush.
-                // Stop takes priority even for endless ready output; otherwise
-                // ready bytes or EOF win over a simultaneously expired idle wait.
+                let deadline = {
+                    let state = changes.borrow_and_update();
+                    if matches!(state.phase, DrainPhase::Closed) {
+                        break;
+                    }
+                    state.deadline()
+                };
+                // Stop takes priority even for endless ready output. Otherwise
+                // accept ready bytes or EOF before checking the shared idle window.
                 let read = tokio::select! {
                     biased;
                     () = capture_stop.cancelled() => break,
                     result = pipe.read(&mut chunk) => result,
-                    () = capture_exited.cancelled(), if !post_exit => {
-                        post_exit = true;
+                    changed = changes.changed() => {
+                        // Every reader also retains the shared sender.
+                        debug_assert!(changed.is_ok());
                         continue;
                     }
-                    () = tokio::time::sleep(POST_EXIT_OUTPUT_IDLE), if post_exit => break,
+                    () = async {
+                        match deadline {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        capture_window.close_if_idle();
+                        continue;
+                    }
                 };
                 match read {
                     Ok(0) => {
@@ -428,6 +537,7 @@ impl OutputCapture {
                         break;
                     }
                     Ok(n) => {
+                        capture_window.output();
                         if let Some(observe) = &progress {
                             observe(stream, &chunk[..n]);
                         }
@@ -449,6 +559,7 @@ impl OutputCapture {
                         state.bytes.drain(..remove_existing);
                         state.bytes.extend(&chunk[overflow - remove_existing..n]);
                         if let Some(prefix) = prefix {
+                            let _writing = capture_window.begin_write();
                             match async {
                                 let mut writer = start_artifact(sink.as_ref(), label)?;
                                 writer.write_bytes(&prefix).await?;
@@ -460,11 +571,12 @@ impl OutputCapture {
                                 Ok(capture) => writer = Some(capture),
                                 Err(error) => state.record_error(error.to_string()),
                             }
-                        } else if let Some(capture) = &mut writer
-                            && let Err(error) = capture.write_bytes(&chunk[..n]).await
-                        {
-                            writer = None;
-                            state.record_error(error.to_string());
+                        } else if let Some(capture) = &mut writer {
+                            let _writing = capture_window.begin_write();
+                            if let Err(error) = capture.write_bytes(&chunk[..n]).await {
+                                writer = None;
+                                state.record_error(error.to_string());
+                            }
                         }
                         tokio::task::consume_budget().await;
                     }
@@ -521,13 +633,13 @@ impl OutputCapture {
         });
         Self {
             task,
-            exited,
+            window: window.clone(),
             stop_acquisition,
         }
     }
 
     async fn finish(mut self, stop: &CancellationToken, already_stopped: bool) -> Captured {
-        self.exited.cancel();
+        self.window.begin_drain();
         // Only cancellation/timeout imposes a bounded drain regardless of
         // activity. Normal direct exit has no total post-exit cutoff.
         let stop_reading = async {
@@ -716,6 +828,7 @@ mod tests {
                 entered.await.unwrap();
                 let (eof_tx, eof) = tokio::sync::oneshot::channel();
                 let capture = OutputCapture::start(
+                    &CaptureWindow::new(),
                     ObservedRead {
                         cursor: std::io::Cursor::new(payload.clone()),
                         delivered: delivered.clone(),
@@ -811,6 +924,7 @@ mod tests {
         for kind in [ErrorKind::Interrupted, ErrorKind::Other] {
             let owner = ArtifactFixture::new();
             let captured = OutputCapture::start(
+                &CaptureWindow::new(),
                 FaultThenTail {
                     prefix: std::io::Cursor::new(prefix.clone()),
                     fault: Some(kind),
@@ -862,9 +976,15 @@ mod tests {
         let bytes = b"\xff\0\xc3";
         open_pipe.write_all(bytes).await.unwrap();
         // Simulate an exited command whose descendant still holds the pipe.
-        let captured = OutputCapture::start(reader, Some(owner.sink()), OutputStream::Stdout, None)
-            .finish(&CancellationToken::new(), false)
-            .await;
+        let captured = OutputCapture::start(
+            &CaptureWindow::new(),
+            reader,
+            Some(owner.sink()),
+            OutputStream::Stdout,
+            None,
+        )
+        .finish(&CancellationToken::new(), false)
+        .await;
         drop(open_pipe);
         assert!(!captured.complete);
         assert_eq!(captured.omitted_bytes, None);
@@ -1067,12 +1187,13 @@ mod tests {
         assert!(!reference.complete);
         assert_eq!(owner.bytes(reference), b"x\n".repeat(35000));
     }
-    #[tokio::test]
-    async fn post_exit_output_activity_keeps_the_pipe_open_until_idle() {
-        // A native producer sleeping 50ms can actually remain quiet beyond the
-        // 100ms idle contract under load. Model readable arrivals in poll_read:
-        // even if scheduling is delayed, available bytes beat an expired timer.
-        // Native held-pipe, cancellation and storage custody have separate coverage.
+    #[tokio::test(start_paused = true)]
+    async fn post_exit_output_activity_keeps_both_pipes_open_until_idle() {
+        use tokio::io::AsyncWriteExt;
+
+        // Readable arrivals are deterministic on a paused clock. One pipe
+        // produces regular chunks, while the other speaks well after its own
+        // idle window. The quiet pipe must remain open in both directions.
         struct Pulse {
             next: std::pin::Pin<Box<tokio::time::Sleep>>,
             count: u8,
@@ -1098,20 +1219,39 @@ mod tests {
                 std::task::Poll::Ready(Ok(()))
             }
         }
-        let reader = Pulse {
-            next: Box::pin(tokio::time::sleep(POST_EXIT_OUTPUT_IDLE / 4)),
-            count: 0,
-        };
-        let output = tokio::time::timeout(
-            Duration::from_secs(3),
-            OutputCapture::start(reader, None, OutputStream::Stdout, None)
-                .finish(&CancellationToken::new(), false),
-        )
-        .await
-        .expect("active output failed to settle");
-        assert_eq!(output.bytes, (b'a'..=b'x').collect::<Vec<_>>());
-        assert!(output.complete);
-        assert_eq!(output.omitted_bytes, Some(0));
+        for (active, quiet) in [
+            (OutputStream::Stdout, OutputStream::Stderr),
+            (OutputStream::Stderr, OutputStream::Stdout),
+        ] {
+            let window = CaptureWindow::new();
+            let pulse = Pulse {
+                next: Box::pin(tokio::time::sleep(POST_EXIT_OUTPUT_IDLE / 4)),
+                count: 0,
+            };
+            let (reader, mut writer) = tokio::io::duplex(64);
+            let active = OutputCapture::start(&window, pulse, None, active, None);
+            let quiet = OutputCapture::start(&window, reader, None, quiet, None);
+            let stop = CancellationToken::new();
+            let delayed = async move {
+                writer.write_all(b"early\n").await.unwrap();
+                tokio::time::sleep(POST_EXIT_OUTPUT_IDLE * 3).await;
+                writer.write_all(b"late\n").await.unwrap();
+            };
+            let (active, quiet, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(
+                    active.finish(&stop, false),
+                    quiet.finish(&stop, false),
+                    delayed
+                )
+            })
+            .await
+            .expect("active capture failed to settle");
+            assert_eq!(active.bytes, (b'a'..=b'x').collect::<Vec<_>>());
+            assert_eq!(quiet.bytes, b"early\nlate\n");
+            assert!(active.complete && quiet.complete);
+            assert_eq!(active.omitted_bytes, Some(0));
+            assert_eq!(quiet.omitted_bytes, Some(0));
+        }
     }
     #[tokio::test]
     async fn cancellation_stops_post_exit_capture() {
@@ -1144,7 +1284,14 @@ mod tests {
         };
         let output = tokio::time::timeout(
             Duration::from_secs(2),
-            OutputCapture::start(reader, None, OutputStream::Stdout, None).finish(&stop, false),
+            OutputCapture::start(
+                &CaptureWindow::new(),
+                reader,
+                None,
+                OutputStream::Stdout,
+                None,
+            )
+            .finish(&stop, false),
         )
         .await
         .expect("post-exit capture ignored cancellation");
@@ -1169,7 +1316,14 @@ mod tests {
         stop.cancel();
         let output = tokio::time::timeout(
             Duration::from_millis(500),
-            OutputCapture::start(reader, None, OutputStream::Stdout, None).finish(&stop, true),
+            OutputCapture::start(
+                &CaptureWindow::new(),
+                reader,
+                None,
+                OutputStream::Stdout,
+                None,
+            )
+            .finish(&stop, true),
         )
         .await;
         writer_task.abort();
@@ -1182,8 +1336,14 @@ mod tests {
     async fn stopped_capture_bounds_continuously_ready_output() {
         let captured = tokio::time::timeout(
             Duration::from_secs(2),
-            OutputCapture::start(tokio::io::repeat(b'x'), None, OutputStream::Stdout, None)
-                .finish(&CancellationToken::new(), true),
+            OutputCapture::start(
+                &CaptureWindow::new(),
+                tokio::io::repeat(b'x'),
+                None,
+                OutputStream::Stdout,
+                None,
+            )
+            .finish(&CancellationToken::new(), true),
         )
         .await
         .expect("stopped capture followed continuously ready output");
