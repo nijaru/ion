@@ -34,6 +34,11 @@ Custom runtimes default to no filesystem attachment access. Explicitly set `Appl
 
 Pending sources and prepared messages share a 32 MiB encoded custody budget. A locally queued input can still be returned if preparation exceeds that budget or the model's limits. A local input ID or pending launch is not durable acceptance. Use Core input/request receipts and reliable control updates to distinguish committed, not accepted and unresolved inputs. Never automatically retry or restore an unresolved input as a fresh request. Transferring an `UnresolvedInput` frees its admission slot, but its byte reservation remains charged while the recipient retains the wrapper; dropping it releases local custody, not proof of rollback.
 
+`SessionView::unfinished` (also in a controller snapshot) describes committed
+foreground work without an end or shell observation. A missing tool result
+points to a stable `ToolOccurrence`, not the terminal's tool number. This is
+a read-only fact, separate from live custody and explicit, fenced Turn recovery.
+
 ## Model access
 
 `Host::agent` constructs a model/tool binding without requiring credentials to be present. Core calls `ModelService::validate_access` before admitting a new user Turn or explicit Turn recovery. Failure leaves a new Turn's input unaccepted; an already-committed keyed request can still be reconciled without current access. Passive context reports do not check credentials.

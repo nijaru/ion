@@ -219,7 +219,13 @@ async fn snapshots_retain_bounded_recovery_without_consuming_owner_results() {
     // The durable request receipt acknowledges admission before asynchronous
     // progress. No observer is needed to establish this fact.
     let early = control.snapshot(|m| m.literal.clone()).await.unwrap();
-    assert_eq!(early.session.unfinished_turn, Some(1));
+    assert!(matches!(
+        early.session.unfinished,
+        Some(ion_core::UnfinishedWork::Turn {
+            turn: 1,
+            pending_tools: None
+        })
+    ));
     assert_eq!(early.state.operation.unwrap().turn, Some(1));
     assert!(matches!(
         early.inputs[0].phase,

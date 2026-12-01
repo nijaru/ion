@@ -2073,7 +2073,7 @@ async fn long_coding_turn_is_not_stopped_by_an_arbitrary_step_count() {
         .unwrap();
     assert_eq!(answer, "done");
     assert_eq!(service.requests().len(), 82);
-    assert!(session.view().unwrap().unfinished_turn.is_none());
+    assert!(session.view().unwrap().unfinished.is_none());
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2275,7 +2275,7 @@ async fn truncated_tool_call_is_rejected_and_reissued_without_effect() {
     )));
     drop(session);
     let reopened = Arc::new(Session::open(&path).unwrap());
-    assert!(reopened.view().unwrap().unfinished_turn.is_none());
+    assert!(reopened.view().unwrap().unfinished.is_none());
     drop(reopened);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -2465,7 +2465,7 @@ async fn completion_modes_preserve_natural_requests_and_typed_idle_turns() {
     );
     drop(session);
     let reopened = Session::open(&path).unwrap();
-    assert!(reopened.view().unwrap().unfinished_turn.is_none());
+    assert!(reopened.view().unwrap().unfinished.is_none());
     drop(reopened);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -3065,7 +3065,9 @@ async fn committed_transcript_survives_steering_and_response_restart() {
                 if restart {
                     *observed_restarted.lock().unwrap() = true;
                     let view = observed_session.view().unwrap();
-                    let turn = view.unfinished_turn.unwrap();
+                    let Some(crate::UnfinishedWork::Turn { turn, .. }) = view.unfinished else {
+                        panic!("tool must run inside a committed Turn");
+                    };
                     let committed = TranscriptProjection::from_session(&view);
                     let prefix = committed
                         .items
@@ -3799,7 +3801,10 @@ async fn idle_preferences_survive_unfinished_shell_without_recovering_it() {
 
     let session = Arc::new(Session::open(&path).unwrap());
     let before = session.view().unwrap();
-    assert!(before.unfinished_user_shell.is_some());
+    assert!(matches!(
+        before.unfinished,
+        Some(crate::UnfinishedWork::Shell { .. })
+    ));
     replacement.select_model(&session).unwrap();
     let before_invalid = session.view().unwrap().entries;
     assert!(
@@ -3814,7 +3819,7 @@ async fn idle_preferences_survive_unfinished_shell_without_recovering_it() {
     let selected = session.view().unwrap();
     assert_eq!(selected.last_model, Some(replacement_model.clone()));
     assert_eq!(selected.reasoning, Reasoning::High);
-    assert_eq!(selected.unfinished_user_shell, before.unfinished_user_shell);
+    assert_eq!(selected.unfinished, before.unfinished);
     assert!(
         !selected
             .entries
@@ -3830,10 +3835,7 @@ async fn idle_preferences_survive_unfinished_shell_without_recovering_it() {
         Some(replacement_model.clone())
     );
     assert_eq!(session.reasoning().unwrap(), Reasoning::High);
-    assert_eq!(
-        session.view().unwrap().unfinished_user_shell,
-        before.unfinished_user_shell
-    );
+    assert_eq!(session.view().unwrap().unfinished, before.unfinished);
     replacement
         .submit(
             session.clone(),
@@ -3845,7 +3847,7 @@ async fn idle_preferences_survive_unfinished_shell_without_recovering_it() {
         .await
         .unwrap();
     let after = session.view().unwrap();
-    assert!(after.unfinished_user_shell.is_none());
+    assert!(after.unfinished.is_none());
     assert!(matches!(
         after.entries[selected.entries.len()],
         crate::session::SessionEntry::UserShellSettled {
@@ -3899,7 +3901,7 @@ async fn observer_panic_before_history_dispatch_records_no_effect() {
         matches!(result, Err(AgentError::ObserverPanicked)),
         "{result:?}"
     );
-    assert_eq!(view.unfinished_turn, None);
+    assert_eq!(view.unfinished, None);
     assert_eq!(scripts.requests().len(), 1);
     let outcomes: Vec<_> = view
         .entries
@@ -4246,7 +4248,7 @@ async fn repeated_provider_overflow_can_compact_more_without_folding_the_active_
             assert_eq!(requests.len(), history_turns + 4, "no earlier cut remains");
         }
         let view = session.view().unwrap();
-        assert_eq!(view.unfinished_turn, None);
+        assert_eq!(view.unfinished, None);
         assert_eq!(
             view.entries
                 .iter()
@@ -4475,7 +4477,7 @@ async fn rejected_assistant_retains_usage_without_committing_calls_or_effects() 
         assert_eq!(view.usage().uncommitted.reported_tokens(), 30);
         assert_eq!(view.usage().assistant.observations, 0);
         assert_eq!(view.messages.len(), 1);
-        assert!(view.unfinished_turn.is_none());
+        assert!(view.unfinished.is_none());
         assert!(!view.entries.iter().any(|entry| matches!(
             entry,
             SessionEntry::Assistant { .. } | SessionEntry::ToolResult { .. }
@@ -5393,7 +5395,10 @@ async fn cancellation_durably_rejects_only_unstarted_calls() {
             assert!(matches!(result, Err(AgentError::Session(_))), "{result:?}");
             assert_eq!(closures, 0, "failed closure published uncommitted facts");
             let view = session.view().unwrap();
-            assert_eq!(view.unfinished_turn, Some(1));
+            assert!(matches!(
+                view.unfinished,
+                Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+            ));
             assert!(!view.entries.iter().any(|entry| matches!(
                 entry,
                 crate::SessionEntry::ToolResult { .. } | crate::SessionEntry::TurnEnded { .. }
@@ -6018,7 +6023,7 @@ async fn request_pressure_rebuild_rechecks_steering_and_stop() {
                 1,
                 "stop must precede the rebuilt coding request"
             );
-            assert!(session.view().unwrap().unfinished_turn.is_none());
+            assert!(session.view().unwrap().unfinished.is_none());
         } else {
             assert_eq!(
                 requests[1].messages.last(),

@@ -137,7 +137,10 @@ async fn completed_shutdown_allows_typed_reads_but_never_reopens_write_lanes() {
     let reader = session.reader().unwrap();
     session.shutdown().await.unwrap();
 
-    assert_eq!(reader.view().await.unwrap().unfinished_turn, Some(1));
+    assert!(matches!(
+        reader.view().await.unwrap().unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+    ));
     let status = reader.status().await.unwrap();
     assert_eq!(status.name.as_deref(), Some("final snapshot"));
     assert_eq!(status.entries, 1);
@@ -293,7 +296,10 @@ async fn abandoned_read_failure_survives_join_and_diagnostics_remain_available()
         )))
     ));
     let diagnostic = session.reader().unwrap();
-    assert_eq!(diagnostic.view().await.unwrap().unfinished_turn, Some(1));
+    assert!(matches!(
+        diagnostic.view().await.unwrap().unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+    ));
     assert!(matches!(
         session.io(),
         Err(SessionError::Operation(OperationError::Closed))

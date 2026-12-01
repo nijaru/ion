@@ -170,7 +170,7 @@ class Case:
         sessions = list((self.root / "ion").rglob("*.sqlite"))
         assert len(sessions) == 1, sessions
         view = json.loads(self.run("--session", sessions[0], "inspect").stdout)
-        assert view["unfinished_turn"] is None, view
+        assert view["unfinished"] is None, view
         ends = [entry["data"] for entry in view["entries"] if entry["kind"] == "turn_ended"]
         assert len(ends) == 5 and all(entry["reason"] == "completed" for entry in ends), ends
         results = [entry["data"]["result"] for entry in view["entries"] if entry["kind"] == "tool_result"]

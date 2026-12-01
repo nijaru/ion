@@ -148,26 +148,6 @@ pub struct PresentationCursor {
     through: u64,
 }
 
-/// Unfinished foreground work at a committed cut. This describes missing
-/// observations, not whether an executor is live or what actually ran.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnfinishedWork {
-    Turn {
-        turn: u64,
-        pending_tools: Option<PendingToolEvidence>,
-    },
-    Shell {
-        admission_entry: u64,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingToolEvidence {
-    pub count: NonZeroUsize,
-    /// Number of the first unobserved call in this selection's tool inspector.
-    pub first_number: NonZeroUsize,
-}
-
 /// The selected transcript (or a suffix) and display metadata at one committed cut.
 /// Recent editor prompts and cumulative usage deliberately include inactive branches.
 pub struct SessionPresentation {
@@ -177,7 +157,8 @@ pub struct SessionPresentation {
     pub head_entry: u64,
     pub name: Option<String>,
     pub reasoning: Reasoning,
-    pub unfinished: Option<UnfinishedWork>,
+    /// First pending call is numbered in this selection's tool inspector.
+    pub unfinished: Option<UnfinishedWork<NonZeroUsize>>,
     pub after: Option<PresentationCursor>,
     pub checkpoint: Option<PresentationCursor>,
     pub transcript: TranscriptProjection,
@@ -657,31 +638,32 @@ impl Session {
             let revision = store.working.state.sequence;
             let index = &store.working.context_index;
             let state = &store.working.state;
-            let unfinished = if let Some(turn) = state.active {
-                let pending_tools = match NonZeroUsize::new(state.pending.len()) {
-                    Some(count) => {
-                        let first_number = index
-                            .tool_number(index.tool_head(), state.pending[0].occurrence)
-                            .and_then(NonZeroUsize::new)
-                            .ok_or(SessionError::InvalidHistory)?;
-                        Some(PendingToolEvidence {
-                            count,
-                            first_number,
-                        })
-                    }
-                    None => None,
-                };
+            let unfinished = match state.unfinished() {
                 Some(UnfinishedWork::Turn {
                     turn,
                     pending_tools,
-                })
-            } else {
-                state
-                    .pending_shell
-                    .as_ref()
-                    .map(|shell| UnfinishedWork::Shell {
-                        admission_entry: shell.admission_entry,
+                }) => {
+                    let pending_tools = if let Some(tools) = pending_tools {
+                        let first = index
+                            .tool_number(index.tool_head(), tools.first)
+                            .and_then(NonZeroUsize::new)
+                            .ok_or(SessionError::InvalidHistory)?;
+                        Some(PendingToolEvidence {
+                            count: tools.count,
+                            first,
+                        })
+                    } else {
+                        None
+                    };
+                    Some(UnfinishedWork::Turn {
+                        turn,
+                        pending_tools,
                     })
+                }
+                Some(UnfinishedWork::Shell { admission_entry }) => {
+                    Some(UnfinishedWork::Shell { admission_entry })
+                }
+                None => None,
             };
             let after = after.filter(|cut| {
                 cut.session == header.id

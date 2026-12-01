@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix="ion-fork-") as temporary:
             copied = json.loads(ion("--session", saved, "inspect").stdout)
             assert copied["id"] != source_id
             assert [entry["data"]["turn"] for entry in copied["entries"] if entry["kind"] == "turn_started"] == expected_turns
-            assert copied["messages"] == expected_messages and copied["unfinished_turn"] is None, copied
+            assert copied["messages"] == expected_messages and copied["unfinished"] is None, copied
             assert copied["last_model"] == source_view["last_model"]
             reopened = subprocess.Popen([binary, "--cwd", workspace, "--session", copied["id"], "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             try:
@@ -247,7 +247,7 @@ with tempfile.TemporaryDirectory(prefix="ion-fork-") as temporary:
         picked = json.loads(ion("--session", children.pop(), "inspect").stdout)
         assert [entry["data"]["turn"] for entry in picked["entries"] if entry["kind"] == "turn_started"] == [1, 2]
         assert picked["messages"] == source_before["messages"]
-        assert picked["unfinished_turn"] is None
+        assert picked["unfinished"] is None
         assert picked["last_model"] == source_before["last_model"]
         assert json.loads(ion("--session", source_id, "inspect").stdout) == source_before, "picked /fork-after changed source facts"
 

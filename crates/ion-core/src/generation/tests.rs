@@ -278,7 +278,7 @@ async fn cancellation_from_retry_observer_settles_the_agent_without_redispatch()
         view.last_end,
         Some((1, crate::TurnEndReason::Cancelled))
     ));
-    assert!(view.unfinished_turn.is_none());
+    assert!(view.unfinished.is_none());
     assert_eq!(view.messages.len(), 1);
     assert_eq!(view.messages[0].role, Role::User);
     assert_eq!(view.usage().uncommitted.input_tokens.reported, 55);
@@ -484,7 +484,7 @@ async fn boundary_input_rejection_retains_response_usage_and_original_input() {
     assert_eq!(view.usage().uncommitted.observations, 1);
     assert_eq!(view.usage().assistant.observations, 0);
     assert_eq!(view.messages.len(), 1);
-    assert!(view.unfinished_turn.is_none());
+    assert!(view.unfinished.is_none());
     assert_eq!(service.requests.load(Ordering::SeqCst), 1);
     let returned = inbox.take_uncommitted();
     assert_eq!(returned.len(), 1);
@@ -522,15 +522,18 @@ async fn usage_storage_failure_blocks_retry_without_publishing_or_closing() {
     assert!(matches!(result, Err(AgentError::Session(_))));
     assert_eq!(service.requests.load(Ordering::SeqCst), 1);
     let view = session.view().unwrap();
-    assert_eq!(view.unfinished_turn, Some(1));
+    assert!(matches!(
+        view.unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+    ));
     assert!(view.last_end.is_none());
     assert_eq!(view.usage().total().observations, 0);
     assert_eq!(view.messages.len(), 1);
     drop(connection);
     drop(session);
     assert_eq!(
-        crate::Session::inspect(&path).unwrap().unfinished_turn,
-        Some(1)
+        crate::Session::inspect(&path).unwrap().unfinished,
+        view.unfinished
     );
     std::fs::remove_dir_all(root).unwrap();
 }

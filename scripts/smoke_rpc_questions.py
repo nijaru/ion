@@ -315,7 +315,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-questions-") as temporary:
                 client.send({"type": "get_question", "id": "broken"})
                 assert client.process.wait(timeout=8) == 1
             view = inspect(client)
-            assert view["unfinished_turn"] is None, view
+            assert view["unfinished"] is None, view
             outcomes = {entry["data"]["result"]["call_id"]: entry["data"]["result"]["outcome"] for entry in view["entries"] if entry["kind"] == "tool_result"}
             assert outcomes["question-1"]["state"] == "observed", outcomes
             assert outcomes["question-1"]["output"]["value"]["status"] == "cancelled", outcomes

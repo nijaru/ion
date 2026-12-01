@@ -381,7 +381,10 @@ async fn optional_failure_cannot_bypass_failed_usage_storage() {
     assert_eq!(fixture.scripts.requests().len(), 1);
     assert!(skip_reasons(&events).is_empty());
     let view = fixture.session.view().unwrap();
-    assert_eq!(view.unfinished_turn, Some(2));
+    assert!(matches!(
+        view.unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 2, .. })
+    ));
     assert_eq!(view.usage().uncommitted.observations, 0);
     assert!(
         !view

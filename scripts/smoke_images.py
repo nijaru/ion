@@ -495,7 +495,7 @@ with tempfile.TemporaryDirectory(prefix="ion-images-") as temporary:
             rpc.stdout.close()
             rpc.stderr.close()
         rpc_view = json.loads(subprocess.run([binary, "--cwd", rpc_work, "--session", rpc_session, "inspect"], env=env, check=True, capture_output=True, text=True).stdout)
-        assert rpc_view["unfinished_turn"] is None, rpc_view
+        assert rpc_view["unfinished"] is None, rpc_view
         assert [entry["data"]["reason"] for entry in rpc_view["entries"] if entry["kind"] == "turn_ended"] == ["cancelled", "completed"], rpc_view
         # Reopen must retain accepted images, not resurrect withdrawn queues.
         subprocess.run([binary, "--cwd", rpc_work, "--session", rpc_session, "run", "RPC_IMAGE_REOPEN"], env=env, check=True, capture_output=True)

@@ -52,7 +52,7 @@ grep -q 'RESUMED' "$WORK/second.out"
 python3 - "$WORK/first.json" "$WORK/second.json" "$WORK/requests" <<'PY'
 import json, sys
 first, second = (json.load(open(path)) for path in sys.argv[1:3])
-assert first['unfinished_turn'] is None and second['unfinished_turn'] is None
+assert first['unfinished'] is None and second['unfinished'] is None
 first_kinds = [entry['kind'] for entry in first['entries']]
 second_kinds = [entry['kind'] for entry in second['entries']]
 assert first_kinds.count('tool_result') == 4

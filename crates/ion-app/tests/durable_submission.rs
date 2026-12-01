@@ -713,7 +713,10 @@ fn durable_submission_survives_process_loss() {
             reader.join().unwrap();
         }
         let view = Session::inspect(root.join("session.db")).unwrap();
-        assert_eq!(view.unfinished_turn, Some(1));
+        assert!(matches!(
+            view.unfinished,
+            Some(ion_core::UnfinishedWork::Turn { turn: 1, .. })
+        ));
         assert_eq!(
             view.entries
                 .iter()

@@ -827,7 +827,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
             outcomes = {entry["data"]["result"]["call_id"]: entry["data"]["result"]["outcome"] for entry in view["entries"] if entry["kind"] == "tool_result"}
             assert outcomes["io-call"]["state"] == "observed" and outcomes["io-call"]["output"]["value"]["cancelled"] is True, outcomes
             assert outcomes["unused-io"]["state"] == "not_dispatched" and not (fault_workspace / "io.unused").exists(), outcomes
-            assert view["unfinished_turn"] is None, view
+            assert view["unfinished"] is None, view
             try:
                 os.kill(native_pid, 0)
             except ProcessLookupError:
@@ -900,7 +900,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
             assert b"Broken pipe" in disconnected.stderr.read()
             view = json.loads(subprocess.run([binary, "--cwd", workspace, "--session", disconnected_session, "inspect"], env=env, capture_output=True, check=True).stdout)
             results = [entry["data"]["result"] for entry in view["entries"] if entry["kind"] == "tool_result"]
-            assert len(results) == 2, ("native and unused outcomes were not committed on output failure", [entry["kind"] for entry in view["entries"]], view["unfinished_turn"])
+            assert len(results) == 2, ("native and unused outcomes were not committed on output failure", [entry["kind"] for entry in view["entries"]], view["unfinished"])
             by_call = {result["call_id"]: result["outcome"] for result in results}
             assert by_call["io-call"]["state"] == "observed", results
             assert by_call["unused-io"]["state"] == "not_dispatched" and "output" not in by_call["unused-io"], results
@@ -908,7 +908,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
             output = by_call["io-call"]["output"]["value"]
             assert output["stdout"] == "OBSERVED_BEFORE_DISCONNECT\n" and output["cancelled"] is True, output
             assert output["signal"] is not None and output["wait_error"] is None, output
-            assert view["unfinished_turn"] is None and view["entries"][-1]["data"]["reason"] == "cancelled", view
+            assert view["unfinished"] is None and view["entries"][-1]["data"]["reason"] == "cancelled", view
             assert len(requests) == before + 1, "disconnect dispatched another model request"
             try:
                 os.kill(pid, 0)
@@ -985,7 +985,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
                     # it must exit without waiting for this unread peer to drain.
                     assert pressure.wait(timeout=5) == 1
                     view = json.loads(subprocess.run([binary, "--cwd", pressure_workspace, "--session", pressure_session, "inspect"], env=env, check=True, capture_output=True).stdout)
-                    assert view["unfinished_turn"] is None, view
+                    assert view["unfinished"] is None, view
                     shell = next(entry["data"]["outcome"] for entry in view["entries"] if entry["kind"] == "user_shell_settled")
                     assert shell["kind"] == "observed" and shell["output"]["value"]["cancelled"], shell
                     continue
@@ -1011,7 +1011,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
                     gaps = [record for record in records if record["type"] == "publication_gap"]
                     assert sum(record["commands_not_admitted"] for record in gaps) >= 9, gaps
                 view = json.loads(subprocess.run([binary, "--cwd", pressure_workspace, "--session", pressure_session, "inspect"], env=env, check=True, capture_output=True).stdout)
-                assert view["unfinished_turn"] is None, view
+                assert view["unfinished"] is None, view
             finally:
                 if pressure.stdout is not None:
                     pressure.stdout.close()

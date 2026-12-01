@@ -1440,13 +1440,11 @@ async fn committed_roots_publish_during_work_but_unobserved_shells_remain_mutabl
             },
         ];
         if shell {
-            view.unfinished_user_shell = Some(ion_core::UnobservedUserShell { admission_entry: 3 });
             view.entries.push(SessionEntry::UserShellAdmitted {
                 command: "UNFINISHED_VISIBLE".into(),
                 exclude_from_context: false,
             });
         } else {
-            view.unfinished_turn = Some(2);
             view.entries.push(started(2, "UNFINISHED_VISIBLE"));
         }
         view.context_path = (1..=view.entries.len() as u64).collect();

@@ -568,6 +568,7 @@ fn terminal_snapshot_streams_selected_facts_but_keeps_global_recall_and_usage() 
         assert_eq!(snapshot.reasoning, view.reasoning);
         assert_eq!(snapshot.prompts, prompts);
         assert_eq!(snapshot.usage, view.usage().total());
+        assert_eq!(view.unfinished, Session::inspect(&path).unwrap().unfinished);
         snapshot
     };
 
@@ -580,6 +581,12 @@ fn terminal_snapshot_streams_selected_facts_but_keeps_global_recall_and_usage() 
         .admit_user_shell("printf selected".into(), true)
         .unwrap();
     let pending = verify(&session, &["base", "inactive prompt"], selection);
+    assert_eq!(
+        session.view().unwrap().unfinished,
+        Some(UnfinishedWork::Shell {
+            admission_entry: admission
+        })
+    );
     assert_eq!(
         pending.unfinished,
         Some(UnfinishedWork::Shell {
@@ -723,6 +730,18 @@ fn transcript_pages_attach_results_to_repeated_call_occurrences() {
             pending_tools: None,
         })
     );
+    let inspect = || {
+        let persisted = Session::inspect(&path).unwrap();
+        assert_eq!(session.view().unwrap().unfinished, persisted.unfinished);
+        persisted
+    };
+    assert_eq!(
+        inspect().unfinished,
+        Some(UnfinishedWork::Turn {
+            turn,
+            pending_tools: None
+        })
+    );
     for (ordinal, value) in ["first result", "second result"].into_iter().enumerate() {
         session
             .record_assistant(
@@ -742,25 +761,43 @@ fn transcript_pages_attach_results_to_repeated_call_occurrences() {
             )
             .unwrap();
         let number = std::num::NonZeroUsize::new(ordinal + 1).unwrap();
+        let view = inspect();
+        let assistant_entry = (view
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, SessionEntry::Assistant { .. }))
+            .unwrap()
+            + 1) as u64;
+        let occurrence = crate::ToolOccurrence {
+            assistant_entry,
+            ordinal: 0,
+        };
+        assert_eq!(
+            view.unfinished,
+            Some(UnfinishedWork::Turn {
+                turn,
+                pending_tools: Some(PendingToolEvidence {
+                    count: std::num::NonZeroUsize::MIN,
+                    first: occurrence,
+                }),
+            })
+        );
         assert_eq!(
             session.presentation(None).unwrap().unfinished,
             Some(UnfinishedWork::Turn {
                 turn,
                 pending_tools: Some(PendingToolEvidence {
                     count: std::num::NonZeroUsize::MIN,
-                    first_number: number,
+                    first: number,
                 }),
             })
         );
-        assert_eq!(
-            session
-                .tool_evidence(None, ToolEvidenceTarget::Number(number))
-                .unwrap()
-                .unwrap()
-                .activity
-                .state,
-            crate::ActivityState::Unknown
-        );
+        let evidence = session
+            .tool_evidence(None, ToolEvidenceTarget::Occurrence(occurrence))
+            .unwrap()
+            .unwrap();
+        assert_eq!(evidence.number, number);
+        assert_eq!(evidence.activity.state, crate::ActivityState::Unknown);
         session
             .record_tool_result(
                 turn,
@@ -1299,7 +1336,7 @@ fn interrupted_effects_close_atomically_before_selection_without_replay() {
     assert!(!root.join("unknown-file").exists());
     drop(session);
     let reopened = Session::open(&path).unwrap();
-    assert!(reopened.view().unwrap().unfinished_user_shell.is_none());
+    assert!(reopened.view().unwrap().unfinished.is_none());
     drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }

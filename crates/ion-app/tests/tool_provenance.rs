@@ -41,7 +41,9 @@ impl ToolExecutor for Recorder {
         if let Some(origin) = origin {
             assert_eq!(origin.session(), self.session.id());
             let view = self.session.view().unwrap();
-            assert_eq!(view.unfinished_turn, Some(origin.turn()));
+            assert!(
+                matches!(view.unfinished, Some(ion_core::UnfinishedWork::Turn { turn, .. }) if turn == origin.turn())
+            );
             let SessionEntry::Assistant { turn, message, .. } = &view.entries[usize::try_from(
                 origin.occurrence().assistant_entry.checked_sub(1).unwrap(),
             )

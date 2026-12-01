@@ -1,5 +1,5 @@
 //! Owned inspection and binding completions, polled by the terminal's input pump.
-use std::{future::Future, path::PathBuf, pin::Pin};
+use std::{future::Future, num::NonZeroUsize, path::PathBuf, pin::Pin};
 
 use anyhow::{Context, Result};
 use ion_app::{BindingChange, BindingFinished, BindingOperationId, BindingResult, SessionControl};
@@ -129,7 +129,7 @@ pub(super) struct History {
     reasoning: ion_ai::Reasoning,
     context: Option<Result<ion_core::ContextReport, ion_core::AgentError>>,
     usage_totals: ion_core::UsageTotals,
-    unfinished: Option<UnfinishedWork>,
+    unfinished: Option<UnfinishedWork<NonZeroUsize>>,
 }
 
 impl History {
@@ -188,14 +188,17 @@ impl History {
     }
 }
 
-fn interruption_notice(work: UnfinishedWork, keys: &crate::keybindings::KeyBindings) -> String {
+fn interruption_notice(
+    work: UnfinishedWork<NonZeroUsize>,
+    keys: &crate::keybindings::KeyBindings,
+) -> String {
     match work {
         UnfinishedWork::Turn {
             turn,
             pending_tools: Some(tools),
         } => format!(
             "Turn {turn} interrupted · /tool {} · {} missing tool {}",
-            tools.first_number,
+            tools.first,
             tools.count,
             if tools.count.get() == 1 {
                 "result"

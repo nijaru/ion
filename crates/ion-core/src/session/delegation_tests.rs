@@ -155,7 +155,10 @@ fn recovery_orders_lost_relationships_before_tools_and_rolls_back_as_one_batch()
         assert!(
             matches!(suffix.last(), Some(SessionEntry::ToolResult { result, .. }) if matches!(result.outcome, crate::ToolOutcome::Unknown))
         );
-        assert_eq!(view.unfinished_turn, Some(1));
+        assert!(matches!(
+            view.unfinished,
+            Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+        ));
         assert_eq!(
             view.delegations()[0].outcome,
             Some(DelegationOutcome::Unknown)

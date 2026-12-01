@@ -463,7 +463,10 @@ fn statement_failure_rolls_back_partial_batch_preserves_projection_and_allows_re
     assert_eq!(session.context_messages().unwrap(), before.messages);
     assert_eq!(session.context_position().unwrap(), position);
     assert_eq!(session.entry_count().unwrap(), 1);
-    assert_eq!(session.view().unwrap().unfinished_turn, Some(1));
+    assert!(matches!(
+        session.view().unwrap().unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+    ));
 
     sql(&session, "DROP TRIGGER refuse_input");
     assert_eq!(
@@ -473,7 +476,10 @@ fn statement_failure_rolls_back_partial_batch_preserves_projection_and_allows_re
     drop(session);
     let reopened = Session::open(fixture.path()).unwrap();
     assert_eq!(reopened.entry_count().unwrap(), 3);
-    assert_eq!(reopened.view().unwrap().unfinished_turn, Some(2));
+    assert!(matches!(
+        reopened.view().unwrap().unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 2, .. })
+    ));
 }
 
 #[test]

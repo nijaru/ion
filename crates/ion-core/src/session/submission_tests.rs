@@ -208,7 +208,10 @@ fn logical_identity_survives_moves_but_copies_do_not_inherit_deliveries() {
     let reopened = Session::open(moved).unwrap();
     assert_eq!(reopened.id(), id);
     assert_eq!(reopened.request_receipt(&key).unwrap(), Some(receipt));
-    assert!(reopened.view().unwrap().unfinished_turn.is_some());
+    assert!(matches!(
+        reopened.view().unwrap().unfinished,
+        Some(crate::UnfinishedWork::Turn { .. })
+    ));
     drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }

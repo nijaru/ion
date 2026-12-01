@@ -259,7 +259,10 @@ async fn qualify(
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     ensure!(
         live.cursor.owner == first.owner
-            && live.session.unfinished_turn == Some(2)
+            && matches!(
+                live.session.unfinished,
+                Some(ion_core::UnfinishedWork::Turn { turn: 2, .. })
+            )
             && live.state.busy,
         "disconnect changed execution ownership"
     );

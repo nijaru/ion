@@ -103,7 +103,7 @@ def exercise_discarded_usage(root, base_env, endpoint):
         if prompt == "USAGE_REJECTED":
             assert observation["execution"]["returned_model"] == "served-rejected", observation
         assert not any(entry["kind"] in ("assistant", "tool_result") for entry in view["entries"]), view
-        assert view["unfinished_turn"] is None and len(view["messages"]) == 1, view
+        assert view["unfinished"] is None and len(view["messages"]) == 1, view
         report = call("--session", database, "usage")
         assert report.returncode == 0, report.stderr
         assert f"Uncommitted: {input_tokens + output_tokens} token(s), 1 observation(s)" in report.stdout.decode(), report.stdout

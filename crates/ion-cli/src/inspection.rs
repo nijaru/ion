@@ -10,7 +10,7 @@ use ion_ai::{
 use ion_core::{
     ChildIntent, ChildOutcome, ModelContextSnapshot, SessionEntry, SessionView, StoredToolActivity,
     ToolOccurrence, ToolOutcome, ToolOutput, ToolResultProjection, ToolSettlement, TurnEndReason,
-    UnobservedUserShell, UserShellOutcome,
+    UnfinishedWork, UserShellOutcome,
 };
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
@@ -28,8 +28,7 @@ struct Inspection {
     #[serde(serialize_with = "omit_each")]
     messages: Vec<Message>,
     context_path: Vec<u64>,
-    unfinished_turn: Option<u64>,
-    unfinished_user_shell: Option<UnobservedUserShell>,
+    unfinished: Option<UnfinishedWork>,
     last_end: Option<(u64, TurnEndReason)>,
     last_model: Option<ModelRef>,
     reasoning: Reasoning,
@@ -545,8 +544,10 @@ mod tests {
             context_path: (1..=entries.len() as u64).collect(),
             entries,
             messages,
-            unfinished_turn: Some(1),
-            unfinished_user_shell: None,
+            unfinished: Some(UnfinishedWork::Turn {
+                turn: 1,
+                pending_tools: None,
+            }),
             last_end: None,
             last_model: Some(model),
             reasoning: Reasoning::High,

@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="ion-embedded-") as temporary:
         return json.loads(result.stdout)
 
     def reasons(view):
-        assert view["unfinished_turn"] is None, view
+        assert view["unfinished"] is None, view
         return [entry["data"]["reason"] for entry in view["entries"] if entry["kind"] == "turn_ended"]
 
     def run(session, prompt, answer):

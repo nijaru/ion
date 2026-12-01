@@ -89,7 +89,15 @@ class Case:
         assert len(sessions) == 1, sessions
         self.session = sessions[0]
         self.before = self.inspect()
-        assert self.before["unfinished_turn"] == 1, self.before
+        assistant_entry, = (
+            n for n, entry in enumerate(self.before["entries"], 1)
+            if entry["kind"] == "assistant"
+        )
+        assert self.before["unfinished"] == {
+            "kind": "turn", "turn": 1, "pending_tools": {
+                "count": 1, "first": {"assistant_entry": assistant_entry, "ordinal": 0},
+            },
+        }, self.before
         assert not any(entry["kind"] == "tool_result" for entry in self.before["entries"])
         assert len(self.requests["before"]) == 1, self.requests
 
@@ -130,7 +138,7 @@ class Case:
         view = self.inspect()
         entries = view["entries"]
         assert entries[:len(self.before["entries"])] == self.before["entries"]
-        assert view["unfinished_turn"] is None, view
+        assert view["unfinished"] is None, view
         starts = [entry["data"] for entry in entries if entry["kind"] == "turn_started"]
         assert [entry["turn"] for entry in starts] == [1, 2], starts
         assert starts[1]["input"]["content"] == [{"Text": FOLLOWUP}], starts[1]

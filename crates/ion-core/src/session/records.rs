@@ -1,6 +1,8 @@
 //! Durable Session entry schema and public inspection records.
 
 use super::*;
+use crate::ToolOccurrence;
+use std::num::NonZeroUsize;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -195,12 +197,27 @@ pub enum ForkPoint {
     AfterTurn(u64),
 }
 
-/// Passive inspection of an admission without a committed host observation.
-/// Dispatch and physical termination cannot be inferred from this state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "effect", rename = "unknown")]
-pub struct UnobservedUserShell {
-    pub admission_entry: u64,
+/// Foreground work without a committed end or shell observation at this cut.
+/// This does not report liveness, dispatch, rollback, or permission to retry.
+/// Machine readers use the stable call occurrence. Terminal presentation
+/// substitutes its selection-local tool number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UnfinishedWork<Target = ToolOccurrence> {
+    Turn {
+        turn: u64,
+        pending_tools: Option<PendingToolEvidence<Target>>,
+    },
+    Shell {
+        admission_entry: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PendingToolEvidence<Target = ToolOccurrence> {
+    pub count: NonZeroUsize,
+    /// First call without a committed result, in the selected tool order.
+    pub first: Target,
 }
 
 /// Coherent operational status without reading or cloning conversation history.
@@ -223,8 +240,7 @@ pub struct SessionView {
     pub messages: Vec<Message>,
     /// Original entry coordinates on the selected context path, in order.
     pub context_path: Vec<u64>,
-    pub unfinished_turn: Option<u64>,
-    pub unfinished_user_shell: Option<UnobservedUserShell>,
+    pub unfinished: Option<UnfinishedWork>,
     pub last_end: Option<(u64, TurnEndReason)>,
     pub last_model: Option<ModelRef>,
     pub reasoning: Reasoning,

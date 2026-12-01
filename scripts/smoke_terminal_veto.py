@@ -161,7 +161,7 @@ class Case:
         assert PRIVATE not in json.dumps(view), "policy diagnostics entered the journal"
         ends = [entry["data"] for entry in view["entries"] if entry["kind"] == "turn_ended"]
         assert len(ends) == 4 and all(entry["reason"] == "completed" for entry in ends), ends
-        assert view["unfinished_turn"] is None
+        assert view["unfinished"] is None
         return view
 
 

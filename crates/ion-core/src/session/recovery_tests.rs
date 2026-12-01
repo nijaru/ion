@@ -82,7 +82,10 @@ fn continuation_commit_is_atomic_checkpointed_and_does_not_grant_copies_authorit
         Err(SessionError::StaleRecoveryPoint)
     ));
     let view = session.view().unwrap();
-    assert_eq!(view.unfinished_turn, Some(1));
+    assert!(matches!(
+        view.unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 1, .. })
+    ));
     assert!(
         matches!(&view.entries[before.len()..], [SessionEntry::TurnResumed { .. }, SessionEntry::ChildToolResult { outcome: crate::ChildOutcome::Unknown, .. }, SessionEntry::ToolResult { result, .. }] if matches!(result.outcome, crate::ToolOutcome::Unknown))
     );

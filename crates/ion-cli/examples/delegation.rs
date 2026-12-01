@@ -360,7 +360,7 @@ async fn main() -> Result<()> {
         ensure!(child.id() == links[0].record.child && child.view()?.parent_delegation() == Some(&links[0].record), "child materialization identity changed");
         if recovering {
             ensure!(links[0].record == old.unwrap() && links[0].outcome == Some(DelegationOutcome::Unknown), "lost relationship was replayed or certainty invented");
-            ensure!(child.view()?.unfinished_turn == Some(parent_turn), "parent recovery rewrote the lost child's execution truth");
+            ensure!(matches!(child.view()?.unfinished, Some(ion_core::UnfinishedWork::Turn { turn, .. }) if turn == parent_turn), "parent recovery rewrote the lost child's execution truth");
             ensure!(child_service.requests().is_empty() && service.requests().len() == 1, "recovery dispatched child work");
             ensure!(view.last_end == Some((parent_turn + u64::from(!resume), TurnEndReason::Completed)), "wrong recovery Turn");
         } else {

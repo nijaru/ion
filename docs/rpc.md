@@ -35,6 +35,13 @@ A `tool_output_progress` event contains bounded, lossy UTF-8 stdout and stderr p
 
 The event projection is defined in [`agent_events.rs`](../crates/ion-cli/src/agent_events.rs). Progress is not a durable acceptance receipt or proof that a tool effect succeeded. Read committed outcomes and reconcile interruptions before retrying work.
 
+## Committed inspection
+
+The `inspect` reply's `data` uses the same [committed `unfinished` value](sessions.md#find-and-reopen)
+as `ion inspect`. `get_state` is a separate, cheap view of the live controller
+and basic journal status; its `busy` field is not a recovery disposition.
+Neither read restarts unfinished work.
+
 ## Backpressure and shutdown
 
 Keep reading stdout while submitting commands. Publication and admission are bounded. A `publication_gap` requires reconciliation with current state and committed history; do not assume that every submitted command received custody or that missing progress means no effect occurred. See [`rpc/connection.rs`](../crates/ion-cli/src/rpc/connection.rs) for the current capacity and gap fields.

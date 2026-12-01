@@ -47,8 +47,8 @@ mod delegation_tests;
 pub(crate) mod history;
 mod presentation;
 pub use presentation::{
-    PendingToolEvidence, PresentationCursor, SessionPresentation, ToolCapturePage, ToolEvidence,
-    ToolEvidenceCursor, ToolEvidenceTarget, TranscriptCursor, TranscriptPage, UnfinishedWork,
+    PresentationCursor, SessionPresentation, ToolCapturePage, ToolEvidence, ToolEvidenceCursor,
+    ToolEvidenceTarget, TranscriptCursor, TranscriptPage,
 };
 mod projection;
 mod prompt_recall;
@@ -109,9 +109,9 @@ use projection::{
 };
 pub(crate) use records::valid_user_message;
 pub use records::{
-    ForkPoint, ModelContextSnapshot, ModelUsagePurpose, SessionEntry, SessionInputPreview,
-    SessionMetadata, SessionStatus, SessionView, StoredToolActivity, TurnEndReason, TurnListing,
-    TurnSummary, UnobservedUserShell, UserShellOutcome,
+    ForkPoint, ModelContextSnapshot, ModelUsagePurpose, PendingToolEvidence, SessionEntry,
+    SessionInputPreview, SessionMetadata, SessionStatus, SessionView, StoredToolActivity,
+    TurnEndReason, TurnListing, TurnSummary, UnfinishedWork, UserShellOutcome,
 };
 pub use recovery::{AuthorityScope, RecoveryBinding, RecoveryPoint, RecoveryState};
 #[cfg(test)]
@@ -381,6 +381,26 @@ struct EntryTransition {
 }
 
 impl State {
+    fn unfinished(&self) -> Option<UnfinishedWork> {
+        if let Some(turn) = self.active {
+            Some(UnfinishedWork::Turn {
+                turn,
+                pending_tools: std::num::NonZeroUsize::new(self.pending.len()).map(|count| {
+                    PendingToolEvidence {
+                        count,
+                        first: self.pending[0].occurrence,
+                    }
+                }),
+            })
+        } else {
+            self.pending_shell
+                .as_ref()
+                .map(|shell| UnfinishedWork::Shell {
+                    admission_entry: shell.admission_entry,
+                })
+        }
+    }
+
     fn select_model(&mut self, model: &ModelRef) {
         self.last_model = Some(model.clone());
     }
@@ -1103,10 +1123,7 @@ impl Session {
             context_path,
             entries,
             messages,
-            unfinished_turn: state.active,
-            unfinished_user_shell: state.pending_shell.map(|shell| UnobservedUserShell {
-                admission_entry: shell.admission_entry,
-            }),
+            unfinished: state.unfinished(),
             last_end: state.last_end,
             last_model: state.last_model,
             reasoning: state.reasoning,
@@ -1589,12 +1606,7 @@ impl Session {
             context_path,
             entries: Vec::new(),
             messages: Vec::new(),
-            unfinished_turn: store.working.state.active,
-            unfinished_user_shell: store.working.state.pending_shell.as_ref().map(|shell| {
-                UnobservedUserShell {
-                    admission_entry: shell.admission_entry,
-                }
-            }),
+            unfinished: store.working.state.unfinished(),
             last_end: store.working.state.last_end.clone(),
             last_model: store.working.state.last_model.clone(),
             reasoning: store.working.state.reasoning,

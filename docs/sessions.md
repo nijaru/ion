@@ -33,6 +33,20 @@ ion --continue export      # text transcript on stdout
 ion --continue compact     # model-backed summary; provider charges may apply
 ```
 
+`inspect` reports `unfinished` at the same committed cut as the history.
+It is `null` when there is no unfinished foreground work, or one of:
+
+- `{"kind":"turn","turn":N,"pending_tools":null}`: the Turn has no recorded end
+  and no currently missing tool results. When results are missing, `pending_tools`
+  contains a nonzero `count` and the `first` call, identified by its one-based
+  `assistant_entry` and zero-based tool-call `ordinal`.
+- `{"kind":"shell","admission_entry":N}`: the recorded shell admission has no
+  committed observation.
+
+This is neither a liveness check nor a guarantee about which effects ran.
+A Turn with no currently missing results can still contain an earlier unknown
+outcome. None of these values authorize replay.
+
 ## Saved input and attachments
 
 Attach UTF-8 text files or pictures with `ion run @notes.md @screenshot.png 'Explain this'`, or `/file PATH` in chat. Use `--image PATH` when the operand must be an image. These requests need a [configured model](../README.md#set-up-a-model) with image support when applicable.

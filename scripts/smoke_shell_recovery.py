@@ -106,14 +106,14 @@ def qualify(case, excluded=False):
             admissions = [(index, entry["data"]) for index, entry in enumerate(before["entries"], 1) if entry["kind"] == "user_shell_admitted"]
             if case == "admission":
                 assert not (workspace / "effects").exists(), "failed admission dispatched host work"
-                assert not admissions and before["unfinished_user_shell"] is None, before
+                assert not admissions and before["unfinished"] is None, before
                 print("Ion shell admission refusal before dispatch: OK")
                 return
             assert (workspace / "effects").read_text() == "effect\n"
             assert len(admissions) == 1, "started command was not durably admitted"
             occurrence, intent = admissions[0]
             assert intent == {"command": command, "exclude_from_context": excluded}, intent
-            assert before["unfinished_user_shell"] == {"effect": "unknown", "admission_entry": occurrence} and before["unfinished_turn"] is None, before
+            assert before["unfinished"] == {"kind": "shell", "admission_entry": occurrence}, before
             assert not any(entry["kind"] == "user_shell_settled" for entry in before["entries"]), before
             assert ("external effect unknown" in json.dumps(before["messages"])) == (not excluded), before["messages"]
             exported = subprocess.run([binary, "--cwd", workspace, "--session", session, "export"], env=env, capture_output=True, text=True, check=True).stdout
@@ -147,7 +147,7 @@ def qualify(case, excluded=False):
             assert child.returncode == 0
             after = inspect()
             assert (workspace / "effects").read_text() == "effect\n", "recovery replayed external effect"
-            assert after["unfinished_user_shell"] is None and after["unfinished_turn"] is None, after
+            assert after["unfinished"] is None, after
             closed = [entry["data"] for entry in after["entries"] if entry["kind"] == "user_shell_settled"]
             assert closed[0] == {"admission_entry": occurrence, "outcome": {"kind": "unknown"}}, closed
             assert closed[1]["outcome"]["kind"] == "observed" and closed[1]["outcome"]["output"]["value"]["stdout"] == "RECOVERY_DONE", closed

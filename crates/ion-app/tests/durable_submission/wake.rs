@@ -265,7 +265,10 @@ pub(super) fn qualify(root: &Path) {
         "PROVISIONAL_MODEL_STREAM",
     );
     let view = Session::inspect(stream.join("session.db")).unwrap();
-    assert_eq!(view.unfinished_turn, Some(1));
+    assert!(matches!(
+        view.unfinished,
+        Some(ion_core::UnfinishedWork::Turn { turn: 1, .. })
+    ));
     assert!(
         !view
             .entries
@@ -307,7 +310,7 @@ pub(super) fn qualify(root: &Path) {
         drop(http);
         assert_eq!(fs::read(case.join("effects")).unwrap(), b"effect\n");
         let view = Session::inspect(case.join("session.db")).unwrap();
-        assert!(view.unfinished_turn.is_none());
+        assert!(view.unfinished.is_none());
         assert_eq!(
             view.entries
                 .iter()

@@ -112,7 +112,7 @@ pub use session::{
     SessionRetirement, SessionRetirements, SessionStatus, SessionView, StoredToolActivity,
     SubmissionRequest, ToolCapturePage, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget,
     TranscriptCursor, TranscriptPage, TurnEndReason, TurnListing, TurnSummary, UnfinishedWork,
-    UnobservedUserShell, UserShellOutcome,
+    UserShellOutcome,
 };
 pub use session_usage::{ModelUsage, SessionUsage, SessionUsageSnapshot, TokenCount, UsageTotals};
 pub use tool_policy::{ToolDecision, ToolPolicy, ToolPolicyRequest};

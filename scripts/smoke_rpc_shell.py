@@ -147,10 +147,14 @@ def qualify(case):
                 assert (cwd / "effects").read_text() == "effect\n"
                 assert len(admissions) == 1 and admissions[0]["data"] == {"command": command, "exclude_from_context": excluded}, admissions
                 if case in ("result", "crash"):
-                    assert not outcomes and before["unfinished_user_shell"]["effect"] == "unknown", before
+                    admission = next(i for i, entry in enumerate(before["entries"], 1)
+                                     if entry["kind"] == "user_shell_admitted")
+                    assert not outcomes and before["unfinished"] == {
+                        "kind": "shell", "admission_entry": admission,
+                    }, before
                     assert ("external effect unknown" in json.dumps(before["messages"])) == (not excluded), before
                 else:
-                    assert before["unfinished_user_shell"] is None and len(outcomes) == 1, before
+                    assert before["unfinished"] is None and len(outcomes) == 1, before
                     output = outcomes[0]["output"]["value"]
                     assert outcomes[0]["kind"] == "observed" and output["stdout"] == "BEFORE_STOP\n" and output["cancelled"] and output["wait_error"] is None, output
             if pid is not None:
@@ -168,14 +172,16 @@ def qualify(case):
                 child = subprocess.Popen([binary, "--cwd", cwd, "--session", session, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
                 assert read(child)["type"] == "ready"
                 send({"id": "passive", "type": "inspect"})
-                assert read(child)["data"]["entries"] == before["entries"], "opening repaired or replayed history"
+                observed = read(child)["data"]
+                assert observed["entries"] == before["entries"], "opening repaired or replayed history"
+                assert observed["unfinished"] == before["unfinished"], observed
                 send({"id": "next", "type": "shell", "command": "printf NEXT"})
                 assert read(child)["success"]
                 assert until(child, lambda record: record["type"] == "shell_end")["outcome"]["output"]["value"]["stdout"] == "NEXT"
                 child.stdin.close()
                 assert child.wait(timeout=8) == 0, child.stderr.read()
                 after = inspect()
-                assert after["unfinished_user_shell"] is None
+                assert after["unfinished"] is None
                 assert sum(entry["kind"] == "user_shell_admitted" for entry in after["entries"]) == 2
                 assert any(entry["kind"] == "user_shell_settled" and entry["data"]["outcome"]["kind"] == "unknown" for entry in after["entries"]), after
                 assert (cwd / "effects").read_text() == "effect\n", "recovery replayed the old shell"

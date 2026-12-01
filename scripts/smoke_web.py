@@ -246,7 +246,7 @@ if __name__ == "__main__":
                 assert not failures, failures
                 assert len(web_calls) - before == (0 if prompt == "WEB_EXCLUDED" else 3), web_calls
                 view = json.loads(run("--continue", "inspect").stdout)
-                assert view["unfinished_turn"] is None, view
+                assert view["unfinished"] is None, view
                 if prompt == "WEB_EXCLUDED":
                     assert not any(e["kind"] == "child_tool_admitted" for e in view["entries"]), view
                     continue
@@ -307,7 +307,7 @@ if __name__ == "__main__":
                 assert len(search_calls) - before_search == count, search_calls
                 assert len(web_calls) - before_web == count, web_calls
                 view = json.loads(run("--continue", "inspect").stdout)
-                assert view["unfinished_turn"] is None, view
+                assert view["unfinished"] is None, view
                 outputs = []
                 for entry in view["entries"]:
                     if entry["kind"] == "tool_result":

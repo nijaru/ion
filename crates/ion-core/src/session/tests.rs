@@ -245,7 +245,9 @@ fn shell_admission_recovers_before_authority_and_rejects_failed_recovery() {
     drop(session);
     let session = Session::open(&path).unwrap();
     let before = session.view().unwrap();
-    assert_eq!(before.unfinished_turn, Some(turn));
+    assert!(
+        matches!(before.unfinished, Some(crate::UnfinishedWork::Turn { turn: recorded, .. }) if recorded == turn)
+    );
     session.store().lock().unwrap().connection.execute_batch(
         "CREATE TRIGGER reject_recovery BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'recovery unavailable'); END;"
     ).unwrap();
@@ -267,7 +269,10 @@ fn shell_admission_recovers_before_authority_and_rejects_failed_recovery() {
         .unwrap();
     let recovered = session.view().unwrap();
     assert_eq!(
-        recovered.unfinished_turn, None,
+        recovered.unfinished,
+        Some(UnfinishedWork::Shell {
+            admission_entry: admission
+        }),
         "recovery must precede permission to run an effect"
     );
     assert!(matches!(
@@ -352,8 +357,8 @@ fn shell_admission_and_result_faults_leave_only_committed_authority() {
         Some(SessionEntry::UserShellAdmitted { command, .. }) if command == "touch effect"
     ));
     assert_eq!(
-        session.view().unwrap().unfinished_user_shell,
-        Some(UnobservedUserShell { admission_entry: 1 })
+        session.view().unwrap().unfinished,
+        Some(crate::UnfinishedWork::Shell { admission_entry: 1 })
     );
     // Simulate the started host's effect, then fail only result publication.
     fs::write(root.join("effect"), "observed").unwrap();
@@ -402,10 +407,9 @@ fn interrupted_shell_recovery_is_atomic_private_and_never_replayed() {
         let session = Session::open(&path).unwrap();
         let before = session.view().unwrap();
         assert_eq!(
-            before.unfinished_user_shell,
-            Some(UnobservedUserShell { admission_entry: 1 })
+            before.unfinished,
+            Some(crate::UnfinishedWork::Shell { admission_entry: 1 })
         );
-        assert_eq!(before.unfinished_turn, None);
         assert_eq!(before.display_messages().len(), 1);
         assert_eq!(before.messages.len(), usize::from(!excluded));
         let transcript = crate::TranscriptProjection::from_session(&before);
@@ -465,7 +469,7 @@ fn interrupted_shell_recovery_is_atomic_private_and_never_replayed() {
                 .unwrap();
         }
         let recovered = session.view().unwrap();
-        assert_eq!(recovered.unfinished_user_shell, None);
+        assert_eq!(recovered.unfinished, None);
         let transcript = crate::TranscriptProjection::from_session(&recovered);
         assert!(transcript.items[0].is_sealed());
         assert!(
@@ -1092,7 +1096,10 @@ fn selected_point_forks_preserve_valid_prefix_and_source_history() {
     let after = source
         .fork_to(root.join("after.sqlite"), ForkPoint::AfterTurn(2))
         .unwrap();
-    assert_eq!(source.view().unwrap().unfinished_turn, Some(3));
+    assert!(matches!(
+        source.view().unwrap().unfinished,
+        Some(crate::UnfinishedWork::Turn { turn: 3, .. })
+    ));
     assert_eq!(before.view().unwrap().last_model, Some(model.clone()));
     assert_eq!(before.context_messages().unwrap().len(), 1); // summary only
     assert_eq!(
@@ -1253,7 +1260,9 @@ fn interrupted_call_closes_atomically_with_next_input() {
         .unwrap();
     drop(session);
     let before = Session::inspect(&path).unwrap();
-    assert_eq!(before.unfinished_turn, Some(turn));
+    assert!(
+        matches!(before.unfinished, Some(crate::UnfinishedWork::Turn { turn: recorded, .. }) if recorded == turn)
+    );
     assert_eq!(before.entries.len(), 2);
     let reopened = Session::open(&path).unwrap();
     let (next, interrupted) = reopened.begin_turn("second".into(), model).unwrap();
@@ -1687,7 +1696,9 @@ fn idle_preferences_do_not_rewrite_or_recover_an_unfinished_turn() {
         .unwrap();
     drop(operation);
     let selected = session.view().unwrap();
-    assert_eq!(selected.unfinished_turn, Some(old_turn));
+    assert!(
+        matches!(selected.unfinished, Some(crate::UnfinishedWork::Turn { turn: recorded, .. }) if recorded == old_turn)
+    );
     assert_eq!(selected.turns()[0].model, original);
     assert_eq!(selected.turns()[0].reasoning, Reasoning::High);
     assert!(selected.turns()[0].end.is_none());
@@ -4011,7 +4022,9 @@ fn cloned_session_preserves_context_but_diverges_independently() {
         cloned.context_messages().unwrap(),
         source.context_messages().unwrap()
     );
-    assert_eq!(cloned.view().unwrap().unfinished_turn, Some(second));
+    assert!(
+        matches!(cloned.view().unwrap().unfinished, Some(crate::UnfinishedWork::Turn { turn: recorded, .. }) if recorded == second)
+    );
     assert_eq!(cloned.view().unwrap().name, None);
     let (third, interrupted) = cloned.begin_turn("alternate".into(), model).unwrap();
     assert_eq!((third, interrupted), (second + 1, 0));

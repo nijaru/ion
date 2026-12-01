@@ -275,7 +275,7 @@ def terminal_turn(workspace, env, session_id, prompt, expected):
         tmux("send-keys", "-t", "ion", "Enter")
         while True:
             pane = tmux("capture-pane", "-p", "-S", "-", "-t", "ion", check=False)
-            if expected in pane and "›" in pane and inspect_session(workspace, env, None)["unfinished_turn"] is None:
+            if expected in pane and "›" in pane and inspect_session(workspace, env, None)["unfinished"] is None:
                 break
             assert not receipt.exists() and time.monotonic() < deadline, pane
             time.sleep(0.02)
@@ -386,7 +386,7 @@ def qualify(client):
             run_turn(initial_command, PROMPT, "CODING_SMOKE_OK")
             assert stat.S_IMODE(source_path.stat().st_mode) == SOURCE_MODE
             first_view = inspect_session(workspace, env, session)
-            assert first_view["unfinished_turn"] is None, first_view
+            assert first_view["unfinished"] is None, first_view
             assert first_view["entries"][-1]["kind"] == "turn_ended", first_view["entries"][-1]
             assert first_view["entries"][-1]["data"]["reason"] == "completed", first_view["entries"][-1]
             run_turn(followup_command, FOLLOWUP, "CODING_FOLLOWUP_OK", first_view["id"])
@@ -423,7 +423,7 @@ def qualify(client):
         view = inspect_session(workspace, env, session)
         assert view["id"] == first_view["id"], (view["id"], first_view["id"])
         assert view["entries"][:len(first_view["entries"])] == first_view["entries"]
-        assert view["unfinished_turn"] is None, view["unfinished_turn"]
+        assert view["unfinished"] is None, view["unfinished"]
         kinds = [entry["kind"] for entry in view["entries"]]
         assert kinds.count("turn_started") == 2, kinds
         assert kinds.count("turn_ended") == 2, kinds
