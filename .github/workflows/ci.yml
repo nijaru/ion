@@ -26,6 +26,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
+        # Leave room for a cold build without letting a stuck test hold the runner for hours.
+        timeout-minutes: 25
       - name: Build client smoke binaries
         run: cargo build --locked -p ion --bins --example embedded --example restricted --example service --example delegation
       - name: Restricted application smoke
