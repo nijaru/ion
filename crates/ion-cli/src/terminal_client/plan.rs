@@ -138,8 +138,38 @@ async fn sign_in(
     setup: bool,
     stop: &CancellationToken,
 ) -> Result<PickerOutput> {
-    let profile = match chatgpt::sign_in(host, &action, stop).await {
+    finish_sign_in(
+        host,
+        chatgpt::sign_in(host, &action, stop).await,
+        setup,
+        stop,
+    )
+    .await
+}
+
+async fn finish_sign_in(
+    host: &Host,
+    result: Result<ProfileId>,
+    setup: bool,
+    stop: &CancellationToken,
+) -> Result<PickerOutput> {
+    let profile = match result {
         Ok(profile) => profile,
+        Err(error)
+            if matches!(
+                error.downcast_ref::<StoreError>(),
+                Some(StoreError::SignIn(SignInError::CallbackTimeout))
+            ) =>
+        {
+            return Ok(reopen_accounts(
+                host,
+                setup,
+                stop,
+                "ChatGPT sign-in expired. Close the old browser tab and start a new sign-in."
+                    .into(),
+            )
+            .await);
+        }
         Err(error) if cancelled(&error) => {
             let where_to = if setup {
                 "the ChatGPT account picker"
@@ -160,15 +190,28 @@ async fn sign_in(
     }
     // The credential is already committed. A cancelled/failed inventory read
     // must not erase that outcome or automatically retry sign-in.
+    Ok(reopen_accounts(host, true, stop, saved).await)
+}
+
+async fn reopen_accounts(
+    host: &Host,
+    setup: bool,
+    stop: &CancellationToken,
+    notice: String,
+) -> PickerOutput {
     match chatgpt::profiles(host, stop).await {
-        Ok(profiles) => Ok(PickerOutput::AccountPicker(
-            Box::new(setup_accounts(&profiles)),
-            Some(saved),
-        )),
-        Err(error) if !cancelled(&error) => Ok(PickerOutput::AccountNotice(format!(
-            "{saved} Could not reload accounts: {error:#}"
-        ))),
-        Err(_) => Ok(PickerOutput::AccountNotice(saved)),
+        Ok(profiles) => {
+            let picker = if setup {
+                setup_accounts(&profiles)
+            } else {
+                account_picker("ChatGPT login", login_items(&profiles, false))
+            };
+            PickerOutput::AccountPicker(Box::new(picker), Some(notice))
+        }
+        Err(error) if !cancelled(&error) => {
+            PickerOutput::AccountNotice(format!("{notice} Could not reload accounts: {error:#}"))
+        }
+        Err(_) => PickerOutput::AccountNotice(notice),
     }
 }
 
@@ -301,5 +344,37 @@ fn account_picker(title: &'static str, items: Vec<PickerItem>) -> Picker {
         query: String::new(),
         selected: 0,
         items,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn expired_sign_in_offers_a_fresh_explicit_attempt_in_the_same_flow() {
+        let root = std::env::temp_dir().join(format!("ion-plan-expiry-{}", uuid::Uuid::now_v7()));
+        let host = Host::new(root.join("config"), root.join("state"));
+        for (setup, title) in [(true, "Choose ChatGPT account"), (false, "ChatGPT login")] {
+            let result = finish_sign_in(
+                &host,
+                Err(StoreError::SignIn(SignInError::CallbackTimeout).into()),
+                setup,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let PickerOutput::AccountPicker(picker, Some(notice)) = result else {
+                panic!("expiration must give an explicit retry choice");
+            };
+            assert_eq!(picker.title, title);
+            assert!(notice.contains("expired") && notice.contains("Close the old browser tab"));
+            assert_eq!(picker.items.len(), 1);
+            assert!(matches!(
+                picker.items[0].value,
+                PickerValue::Plan(PlanRequest::SignIn { action: AccountAction::SignIn(None), setup: retry }) if retry == setup
+            ));
+        }
+        assert!(!root.exists(), "offering retry must not start an attempt");
     }
 }
