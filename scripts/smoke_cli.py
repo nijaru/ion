@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -336,6 +337,10 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
                 "SELECT body FROM entries WHERE json_extract(body, '$.kind') = 'turn_ended' ORDER BY seq")]
 
     try:
+        version = run("--version", input=b"not a prompt").stdout
+        assert re.fullmatch(rb"ion [^\s]+\n", version), version
+        assert run("-v").stdout == version and b"--version" in run("--help").stdout
+        assert not (root / "ion").exists() and not requests
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         exercise_doctor(root, env, endpoint)
         exercise_model_scope(root, env, endpoint)

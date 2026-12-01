@@ -410,6 +410,13 @@ fn command() -> Command {
     Action::augment_subcommands(
         LaunchInput::augment_args(Command::new("ion")
             .about("Ion: a local coding agent")
+            .version(env!("CARGO_PKG_VERSION"))
+            .disable_version_flag(true)
+            .arg(Arg::new("version")
+                .short('v')
+                .long("version")
+                .action(ArgAction::Version)
+                .help("Print version"))
             .subcommand_precedence_over_arg(true)
             .after_help("Without a command, open chat in a terminal or submit piped stdin headlessly.\nOptions may precede a command, but must apply to that command. See ion COMMAND --help.")
             .args(options.iter().cloned())),

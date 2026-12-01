@@ -17,6 +17,7 @@ To install `ion` on your Cargo binary path:
 
 ```sh
 cargo install --locked --path crates/ion-cli
+ion --version
 ```
 
 The examples below use the installed `ion`. For a build-only checkout, replace it with `target/debug/ion` when running from the repository root.

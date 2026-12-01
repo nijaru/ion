@@ -334,6 +334,18 @@ fn resume_is_an_explicit_terminal_chooser_not_a_session_operand() {
 }
 
 #[test]
+fn version_reports_package_version_without_an_invocation() {
+    for flag in ["--version", "-v"] {
+        let error = command().try_get_matches_from(["ion", flag]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            error.to_string(),
+            format!("ion {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
 fn scopes_reject_unused_options_in_both_positions_and_help_matches() {
     for (verb, flag, value) in [
         ("auth", "--model", "openai/gpt-5.4"),
