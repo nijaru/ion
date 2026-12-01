@@ -174,8 +174,11 @@ def exercise(mode, supported=True, panic=False, editor_fault=None, grapheme_mode
 
             def drain(seconds=0.1):
                 end = time.monotonic() + seconds
-                while time.monotonic() < end:
-                    if select.select([master], [], [], min(0.02, end - time.monotonic()))[0]:
+                while True:
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    if select.select([master], [], [], min(0.02, remaining))[0]:
                         try:
                             data = os.read(master, 65536)
                         except OSError as error:
