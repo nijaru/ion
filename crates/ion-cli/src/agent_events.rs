@@ -76,14 +76,9 @@ pub(super) fn event_record(event: &AgentEvent) -> Value {
             activity,
             outcome,
         } => {
-            let state = match outcome {
-                ion_core::ToolOutcome::Observed { .. } => "observed",
-                ion_core::ToolOutcome::NotDispatched { .. } => "not_dispatched",
-                ion_core::ToolOutcome::Unknown => "unknown",
-            };
-            let projection = outcome.projection();
-            let output = outcome.inspection_output();
-            json!({"type":"tool_finished","call_id":call_id,"name":name,"activity":activity,"state":state,"output":output.value,"artifacts":output.artifacts,"image_mime_types":output.images.iter().map(|image| image.mime_type().as_str()).collect::<Vec<_>>(),"is_error":output.is_error,"model_projection":projection})
+            let evidence = outcome.evidence();
+            let output = evidence.output;
+            json!({"type":"tool_finished","call_id":call_id,"name":name,"activity":activity,"state":evidence.state,"output":output.value,"artifacts":output.artifacts,"image_mime_types":output.images.iter().map(|image| image.mime_type().as_str()).collect::<Vec<_>>(),"is_error":output.is_error,"model_projection":evidence.projection})
         }
         AgentEvent::ChildToolAdmitted {
             parent_call_id,
@@ -97,13 +92,9 @@ pub(super) fn event_record(event: &AgentEvent) -> Value {
             child,
             outcome,
         } => {
-            let state = match outcome {
-                ion_core::ChildOutcome::Observed { .. } => "observed",
-                ion_core::ChildOutcome::NotDispatched { .. } => "not_dispatched",
-                ion_core::ChildOutcome::Unknown => "unknown",
-            };
-            let output = child_output(outcome);
-            json!({"type":"child_tool_finished","parent":parent,"child":child,"state":state,"output":output.value,"artifacts":output.artifacts,"is_error":output.is_error,"image_mime_types":output.images.iter().map(|image| image.mime_type().as_str()).collect::<Vec<_>>()})
+            let evidence = outcome.evidence();
+            let output = evidence.output;
+            json!({"type":"child_tool_finished","parent":parent,"child":child,"state":evidence.state,"output":output.value,"artifacts":output.artifacts,"is_error":output.is_error,"image_mime_types":output.images.iter().map(|image| image.mime_type().as_str()).collect::<Vec<_>>()})
         }
         AgentEvent::InterruptedCalls(count) => {
             json!({"type":"interrupted_calls","count":count})
@@ -145,15 +136,17 @@ pub(super) fn diagnostic(event: &AgentEvent) -> Option<String> {
         } => format!("[provider retry {attempt}/{max_retries} in {delay_ms}ms]"),
         AgentEvent::ToolStarted { name, .. } => format!("[tool: {name}]"),
         AgentEvent::ToolFinished { name, outcome, .. } => {
-            let label = match outcome {
-                ion_core::ToolOutcome::Observed { .. } => "tool",
-                ion_core::ToolOutcome::NotDispatched { .. } => "tool skipped",
-                ion_core::ToolOutcome::Unknown => "tool effect unknown",
+            let evidence = outcome.evidence();
+            let label = match evidence.state {
+                ion_core::ToolEffectState::Observed => "tool",
+                ion_core::ToolEffectState::NotDispatched => "tool skipped",
+                ion_core::ToolEffectState::Unknown => "tool effect unknown",
             };
-            let projection = outcome.projection();
-            let mut text =
-                output_diagnostic(&format!("{label}: {name}"), &outcome.inspection_output());
-            if let Some(notice) = projection.and_then(ion_core::ToolResultProjection::notice) {
+            let mut text = output_diagnostic(&format!("{label}: {name}"), &evidence.output);
+            if let Some(notice) = evidence
+                .projection
+                .and_then(ion_core::ToolResultProjection::notice)
+            {
                 text.push_str(&format!("\n[tool: {name}] {notice}"));
             }
             text
@@ -162,7 +155,7 @@ pub(super) fn diagnostic(event: &AgentEvent) -> Option<String> {
             format!("[child tool: {}]", intent.call.name)
         }
         AgentEvent::ChildToolFinished { outcome, .. } => {
-            output_diagnostic("child result", &child_output(outcome))
+            output_diagnostic("child result", &outcome.evidence().output)
         }
         AgentEvent::CompletionCommitted {
             notices, new_turn, ..
@@ -217,13 +210,6 @@ pub(super) fn diagnostic(event: &AgentEvent) -> Option<String> {
             })
             .collect(),
     )
-}
-
-fn child_output(outcome: &ion_core::ChildOutcome) -> std::borrow::Cow<'_, ion_core::ToolOutput> {
-    match outcome {
-        ion_core::ChildOutcome::Observed { output } => std::borrow::Cow::Borrowed(output),
-        _ => std::borrow::Cow::Owned(outcome.clone().inspection_output()),
-    }
 }
 
 fn output_diagnostic(label: &str, output: &ion_core::ToolOutput) -> String {
@@ -314,6 +300,13 @@ mod tests {
             },
         ] {
             let record = event_record(&event);
+            assert_eq!(record["state"], "observed");
+            match &event {
+                AgentEvent::ToolFinished { .. } => {
+                    assert_eq!(record["model_projection"], "images_unsupported");
+                }
+                _ => assert!(!record.as_object().unwrap().contains_key("model_projection")),
+            }
             assert_eq!(record["output"], output.value);
             assert_eq!(
                 record["artifacts"],

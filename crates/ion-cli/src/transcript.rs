@@ -7,7 +7,7 @@ use std::{
 };
 
 use ion_ai::{Content, ImageContent, Message, Role};
-use ion_core::{SessionEntry, SessionView};
+use ion_core::{SessionEntry, SessionView, ToolEffectState, ToolResultView};
 
 mod html;
 #[cfg(test)]
@@ -88,30 +88,11 @@ fn document(view: &SessionView, mut doc: impl Document) -> String {
                 message(&mut doc, answer);
             }
             SessionEntry::ToolResult { result, .. } => {
-                let output = result.outcome.inspection_output();
-                let state = match &result.outcome {
-                    ion_core::ToolOutcome::Observed { output, .. } => {
-                        if output.is_error {
-                            "error"
-                        } else {
-                            "ok"
-                        }
-                    }
-                    ion_core::ToolOutcome::NotDispatched { .. } => "not dispatched",
-                    ion_core::ToolOutcome::Unknown => "external effect unknown",
-                };
-                doc.heading(&format!(
-                    "Tool result · {} · {} · {state}",
-                    result.name, result.call_id
-                ));
-                if let Some(notice) = result
-                    .outcome
-                    .projection()
-                    .and_then(ion_core::ToolResultProjection::notice)
-                {
-                    doc.literal(notice);
-                }
-                tool_output(&mut doc, &output);
+                tool_evidence(
+                    &mut doc,
+                    format!("Tool result · {} · {}", result.name, result.call_id),
+                    result.outcome.evidence(),
+                );
             }
             SessionEntry::ChildToolAdmitted { intent, .. } => {
                 doc.heading(&format!(
@@ -130,23 +111,14 @@ fn document(view: &SessionView, mut doc: impl Document) -> String {
                 outcome,
                 ..
             } => {
-                let output = outcome.clone().inspection_output();
-                let state = match outcome {
-                    ion_core::ChildOutcome::Observed { .. } => {
-                        if output.is_error {
-                            "error"
-                        } else {
-                            "ok"
-                        }
-                    }
-                    ion_core::ChildOutcome::NotDispatched { .. } => "not dispatched",
-                    ion_core::ChildOutcome::Unknown => "external effect unknown",
-                };
-                doc.heading(&format!(
-                    "Child result · parent {}:{} · child {} · {state}",
-                    parent.assistant_entry, parent.ordinal, child
-                ));
-                tool_output(&mut doc, &output);
+                tool_evidence(
+                    &mut doc,
+                    format!(
+                        "Child result · parent {}:{} · child {child}",
+                        parent.assistant_entry, parent.ordinal
+                    ),
+                    outcome.evidence(),
+                );
             }
             SessionEntry::UserShellAdmitted {
                 command,
@@ -207,6 +179,25 @@ fn document(view: &SessionView, mut doc: impl Document) -> String {
         }
     }
     doc.finish()
+}
+
+fn tool_evidence(doc: &mut impl Document, mut heading: String, evidence: ToolResultView<'_>) {
+    let state = match evidence.state {
+        ToolEffectState::Observed if evidence.output.is_error => "error",
+        ToolEffectState::Observed => "ok",
+        ToolEffectState::NotDispatched => "not dispatched",
+        ToolEffectState::Unknown => "external effect unknown",
+    };
+    heading.push_str(" · ");
+    heading.push_str(state);
+    doc.heading(&heading);
+    if let Some(notice) = evidence
+        .projection
+        .and_then(ion_core::ToolResultProjection::notice)
+    {
+        doc.literal(notice);
+    }
+    tool_output(doc, &evidence.output);
 }
 
 fn tool_output(doc: &mut impl Document, output: &ion_core::ToolOutput) {

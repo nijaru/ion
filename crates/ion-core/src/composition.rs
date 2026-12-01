@@ -129,20 +129,6 @@ pub struct ChildIntent {
     pub activity: ToolActivity,
 }
 
-impl ChildOutcome {
-    pub fn inspection_output(self) -> ToolOutput {
-        match self {
-            Self::Observed { output } => output,
-            Self::NotDispatched { reason } => {
-                failure(format!("Child tool was not dispatched: {reason}"))
-            }
-            Self::Unknown => failure(
-                "The child tool result was not committed. Its external effect is unknown; inspect the working directory before retrying.",
-            ),
-        }
-    }
-}
-
 pub(crate) fn failure(message: impl Into<String>) -> ToolOutput {
     ToolOutput {
         artifacts: Vec::new(),

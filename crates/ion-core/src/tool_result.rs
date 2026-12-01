@@ -47,25 +47,78 @@ pub struct ToolSettlement {
     pub outcome: ToolOutcome,
 }
 
-impl ToolOutcome {
-    pub fn inspection_output(&self) -> Cow<'_, ToolOutput> {
-        let error = match self {
-            Self::Observed { output, .. } => return Cow::Borrowed(output),
-            Self::NotDispatched { reason } => format!("Tool call was not dispatched: {reason}"),
-            Self::Unknown => "The tool result was not committed. Its external effect is unknown; inspect the working directory before retrying.".into(),
-        };
-        Cow::Owned(ToolOutput {
-            artifacts: Vec::new(),
-            value: serde_json::json!({"error": error}),
-            images: Vec::new(),
-            is_error: true,
-        })
+/// The recorded disposition, independent of success and model delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEffectState {
+    Observed,
+    NotDispatched,
+    Unknown,
+}
+
+/// Read-only presentation of a direct or composed tool outcome. Only an
+/// observed result borrows host output. Other output is a synthetic diagnostic,
+/// not an observation. Only direct observations have a model projection.
+#[non_exhaustive]
+pub struct ToolResultView<'a> {
+    pub state: ToolEffectState,
+    pub output: Cow<'a, ToolOutput>,
+    pub projection: Option<ToolResultProjection>,
+}
+
+impl<'a> ToolResultView<'a> {
+    fn observed(output: &'a ToolOutput, projection: Option<ToolResultProjection>) -> Self {
+        Self {
+            state: ToolEffectState::Observed,
+            output: Cow::Borrowed(output),
+            projection,
+        }
     }
 
-    pub fn projection(&self) -> Option<ToolResultProjection> {
+    fn diagnostic(state: ToolEffectState, error: impl Into<String>) -> Self {
+        Self {
+            state,
+            output: Cow::Owned(ToolOutput {
+                artifacts: Vec::new(),
+                value: serde_json::json!({"error": error.into()}),
+                images: Vec::new(),
+                is_error: true,
+            }),
+            projection: None,
+        }
+    }
+}
+
+impl ToolOutcome {
+    pub fn evidence(&self) -> ToolResultView<'_> {
         match self {
-            Self::Observed { projection, .. } => Some(*projection),
-            Self::NotDispatched { .. } | Self::Unknown => None,
+            Self::Observed { output, projection } => {
+                ToolResultView::observed(output, Some(*projection))
+            }
+            Self::NotDispatched { reason } => ToolResultView::diagnostic(
+                ToolEffectState::NotDispatched,
+                format!("Tool call was not dispatched: {reason}"),
+            ),
+            Self::Unknown => ToolResultView::diagnostic(
+                ToolEffectState::Unknown,
+                "The tool result was not committed. Its external effect is unknown; inspect the working directory before retrying.",
+            ),
+        }
+    }
+}
+
+impl crate::ChildOutcome {
+    pub fn evidence(&self) -> ToolResultView<'_> {
+        match self {
+            Self::Observed { output } => ToolResultView::observed(output, None),
+            Self::NotDispatched { reason } => ToolResultView::diagnostic(
+                ToolEffectState::NotDispatched,
+                format!("Child tool was not dispatched: {reason}"),
+            ),
+            Self::Unknown => ToolResultView::diagnostic(
+                ToolEffectState::Unknown,
+                "The child tool result was not committed. Its external effect is unknown; inspect the working directory before retrying.",
+            ),
         }
     }
 }
@@ -100,7 +153,7 @@ impl ToolSettlement {
                 is_error: output.is_error,
             }
         } else {
-            self.outcome.inspection_output().into_owned()
+            self.outcome.evidence().output.into_owned()
         };
         let images = std::mem::take(&mut output.images);
         let is_error = output.is_error;
@@ -203,5 +256,24 @@ impl ToolResultProjection {
                 "The observed tool output exceeds this route's request bound and was withheld from model context. Committed Session entry {entry} retains its original output. Withholding does not undo effects or authorize rerunning the tool."
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composed_evidence_borrows_the_observed_output() {
+        let outcome = crate::ChildOutcome::Observed {
+            output: ToolOutput::success(serde_json::json!({"content":"saved"})),
+        };
+        let crate::ChildOutcome::Observed { output } = &outcome else {
+            unreachable!()
+        };
+        let evidence = outcome.evidence();
+        assert!(std::ptr::eq(output, evidence.output.as_ref()));
+        assert_eq!(evidence.state, ToolEffectState::Observed);
+        assert_eq!(evidence.projection, None);
     }
 }

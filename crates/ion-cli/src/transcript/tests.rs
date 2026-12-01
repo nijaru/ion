@@ -124,17 +124,30 @@ fn both_formats_omit_inactive_facts_and_preserve_effect_states() {
         child: 3,
         outcome: ChildOutcome::Unknown,
     });
+    view.entries.push(SessionEntry::ChildToolResult {
+        turn: 1,
+        parent: ToolOccurrence {
+            assistant_entry: 4,
+            ordinal: 2,
+        },
+        child: 4,
+        outcome: ChildOutcome::NotDispatched {
+            reason: "CHILD_NO_AUTHORITY".into(),
+        },
+    });
     view.entries.push(SessionEntry::UserShellAdmitted {
         command: "echo LOST_SHELL".into(),
         exclude_from_context: true,
     });
-    view.context_path = vec![1, 2, 4, 5, 6, 7];
+    view.context_path = vec![1, 2, 4, 5, 6, 7, 8];
     for result in [render(&view), document(&view, html::Html::new())] {
         assert!(!result.contains("HIDDEN_ALTERNATIVE"));
         assert!(result.contains("Tool result · rejected · rejected-call · not dispatched"));
         assert!(result.contains("NO_AUTHORITY"));
         assert!(result.contains("Tool result · lost · lost-call · external effect unknown"));
         assert!(result.contains("Child result · parent 4:2 · child 3 · external effect unknown"));
+        assert!(result.contains("Child result · parent 4:2 · child 4 · not dispatched"));
+        assert!(result.contains("CHILD_NO_AUTHORITY"));
         assert!(result.contains("not shared with model · external effect unknown"));
         assert!(result.contains("LOST_SHELL"));
     }

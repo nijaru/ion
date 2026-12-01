@@ -980,7 +980,8 @@ pub(crate) mod tests {
         let outcome = ion_core::ToolOutcome::NotDispatched {
             reason: "Operator refused this call — café 🦀".into(),
         };
-        let output = outcome.inspection_output();
+        let evidence = outcome.evidence();
+        let output = evidence.output;
         let theme = Theme::default();
         for kind in [
             ToolActivityKind::Read,
@@ -1003,7 +1004,7 @@ pub(crate) mod tests {
                 state: ActivityState::Rejected,
                 result: Some(ion_core::ActivityResult {
                     artifacts: Vec::new(),
-                    projection: outcome.projection(),
+                    projection: evidence.projection,
                     value: output.value.clone(),
                     image_mime_types: Vec::new(),
                     is_error: output.is_error,

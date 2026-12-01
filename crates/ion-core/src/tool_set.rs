@@ -715,13 +715,15 @@ impl ToolCatalog {
         Box::pin(async move {
             match self.dispatch(invocation).await {
                 ToolDispatch::Rejected(reason) => crate::ToolOutcome::NotDispatched { reason }
-                    .inspection_output()
+                    .evidence()
+                    .output
                     .into_owned(),
                 ToolDispatch::Execution(execution) => match execution.await {
                     ToolExecution::Observed { output, .. } => output,
                     ToolExecution::NotDispatched { reason } => {
                         crate::ToolOutcome::NotDispatched { reason }
-                            .inspection_output()
+                            .evidence()
+                            .output
                             .into_owned()
                     }
                 },

@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::{
     agent::AgentEvent,
     session::{SessionEntry, SessionView},
-    tool_result::ToolResultProjection,
+    tool_result::{ToolEffectState, ToolResultProjection, ToolResultView},
     tool_set::ToolActivity,
 };
 
@@ -105,21 +105,25 @@ impl TranscriptActivity {
         }
     }
 
-    pub(crate) fn observe_outcome(&mut self, outcome: &crate::ToolOutcome) {
+    pub(crate) fn observe_evidence(&mut self, evidence: ToolResultView<'_>) {
         self.child_progress = None;
-        let output = outcome.inspection_output();
-        self.state = match outcome {
-            crate::ToolOutcome::Observed { .. } => result_state(output.is_error, &output.value),
-            crate::ToolOutcome::NotDispatched { .. } => ActivityState::Rejected,
-            crate::ToolOutcome::Unknown => ActivityState::Unknown,
+        let output = evidence.output;
+        self.state = match evidence.state {
+            ToolEffectState::Observed => result_state(output.is_error, &output.value),
+            ToolEffectState::NotDispatched => ActivityState::Rejected,
+            ToolEffectState::Unknown => ActivityState::Unknown,
         };
-        self.result = Some(activity_result(
-            output.value.clone(),
-            &output.images,
-            output.artifacts.clone(),
-            output.is_error,
-            outcome.projection(),
-        ));
+        self.result = Some(ActivityResult {
+            projection: evidence.projection,
+            value: output.value.clone(),
+            artifacts: output.artifacts.clone(),
+            image_mime_types: output
+                .images
+                .iter()
+                .map(|image| image.mime_type().as_str().to_owned())
+                .collect(),
+            is_error: output.is_error,
+        });
     }
 
     pub(crate) fn mark_unobserved(&mut self) {
@@ -492,7 +496,8 @@ impl TranscriptBuilder {
     }
 
     fn push_outcome(&mut self, turn: u64, call_id: &str, outcome: &crate::ToolOutcome) {
-        self.activity_mut(turn, call_id).observe_outcome(outcome);
+        self.activity_mut(turn, call_id)
+            .observe_evidence(outcome.evidence());
     }
 
     fn observe_child_progress(
@@ -549,21 +554,7 @@ impl TranscriptBuilder {
         child: usize,
         outcome: &crate::ChildOutcome,
     ) {
-        let activity = &mut self.parent_mut(parent).children[child];
-        activity.child_progress = None;
-        let output = outcome.clone().inspection_output();
-        activity.state = match outcome {
-            crate::ChildOutcome::Observed { .. } => result_state(output.is_error, &output.value),
-            crate::ChildOutcome::NotDispatched { .. } => ActivityState::Rejected,
-            crate::ChildOutcome::Unknown => ActivityState::Unknown,
-        };
-        activity.result = Some(activity_result(
-            output.value,
-            &output.images,
-            output.artifacts,
-            output.is_error,
-            None,
-        ));
+        self.parent_mut(parent).children[child].observe_evidence(outcome.evidence());
     }
 
     fn ensure_group(&mut self, turn: u64, source: TranscriptSource) -> usize {
@@ -643,25 +634,6 @@ fn result_state(is_error: bool, value: &Value) -> ActivityState {
         return ActivityState::TimedOut;
     }
     ActivityState::Failed
-}
-
-fn activity_result(
-    value: Value,
-    images: &[ion_ai::ImageContent],
-    artifacts: Vec<crate::ArtifactRef>,
-    is_error: bool,
-    projection: Option<ToolResultProjection>,
-) -> ActivityResult {
-    ActivityResult {
-        projection,
-        value,
-        artifacts,
-        image_mime_types: images
-            .iter()
-            .map(|image| image.mime_type().as_str().to_owned())
-            .collect(),
-        is_error,
-    }
 }
 
 /// One active Turn's committed projection plus a removable streamed response.

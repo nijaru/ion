@@ -550,7 +550,7 @@ impl Session {
                             && result.call_id == call.id
                             && result.name == call.name =>
                         {
-                            activity.observe_outcome(&result.outcome)
+                            activity.observe_evidence(result.outcome.evidence())
                         }
                         _ => return Err(SessionError::InvalidHistory),
                     }

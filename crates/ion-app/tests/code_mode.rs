@@ -1118,7 +1118,7 @@ async fn failed_guest_evidence_is_rediscovered_after_cut_and_reopen_without_reex
         .into_iter()
         .find_map(|entry| match entry {
             SessionEntry::ToolResult { result, .. } if result.call_id == "original" => {
-                Some(result.outcome.inspection_output().into_owned())
+                Some(result.outcome.evidence().output.into_owned())
             }
             _ => None,
         })
@@ -1174,7 +1174,7 @@ async fn failed_guest_evidence_is_rediscovered_after_cut_and_reopen_without_reex
         .iter()
         .find_map(|entry| match entry {
             SessionEntry::ToolResult { result, .. } if result.call_id == "recover" => {
-                Some(result.outcome.inspection_output())
+                Some(result.outcome.evidence().output)
             }
             _ => None,
         })

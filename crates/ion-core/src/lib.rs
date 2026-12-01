@@ -126,7 +126,9 @@ pub use composition::{
     ChildIntent, ChildOutcome, CodeLimits, CodeOutput, CodeReply, CodeRequest, CodeRequestKind,
     CodeResult, CodeRuntime, CodeTask,
 };
-pub use tool_result::{ToolOutcome, ToolOutput, ToolResultProjection, ToolSettlement};
+pub use tool_result::{
+    ToolEffectState, ToolOutcome, ToolOutput, ToolResultProjection, ToolResultView, ToolSettlement,
+};
 
 pub use transcript::{
     ActivityGroup, ActivityResult, ActivityState, GroupThinking, LiveTranscript,
