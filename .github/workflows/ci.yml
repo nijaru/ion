@@ -58,8 +58,16 @@ jobs:
         run: python3 scripts/smoke_embedded.py
       - name: Install native-scrollback test terminal
         run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Headless coding and recovery smoke
-        run: bash scripts/smoke.sh && python3 scripts/smoke_headless.py
+      - name: Installed CLI coding and recovery smoke
+        run: |
+          install_root="$(mktemp -d)"
+          trap 'rm -rf "$install_root"' EXIT
+          cargo install --debug --locked --path crates/ion-cli --root "$install_root" --target-dir "$GITHUB_WORKSPACE/target"
+          export ION_SMOKE_BIN="$install_root/bin/ion"
+          "$ION_SMOKE_BIN" --version
+          cd "$install_root"
+          bash "$GITHUB_WORKSPACE/scripts/smoke.sh"
+          python3 "$GITHUB_WORKSPACE/scripts/smoke_headless.py"
       - name: CLI invocation and input boundary smoke
         run: python3 scripts/smoke_cli.py
       - name: Anthropic signed replay and migration smoke

@@ -2,7 +2,7 @@
 
 Ion is an experimental Rust agent engine and coding application. One agent/Session engine serves headless CLI, terminal chat, stdio RPC and Rust hosts, including non-coding applications. The coding application provides filesystem, search, guarded editing, shell and web tools, with optional MCP and Code Mode. Conversations are saved in SQLite.
 
-**Status:** unreleased v0. Native chat on macOS has passed live edit, test, Stop, compaction, and resume workflows with a local Inkling 2 Mini Chat Completions endpoint. These checks used disposable workspaces; they do not qualify other providers or hosts. Ion follows Pi’s interactions where they fit, with compact terminal styling inspired by fx.
+**Status:** unreleased v0, installed from source on macOS or Linux. Offline tests exercise terminal chat, the CLI and stdio RPC, and Rust embedding. Native chat on macOS has also passed edit, test, Stop, compaction, and resume checks in disposable workspaces with a local Inkling 2 Mini endpoint. That is not sustained daily-use or live-provider qualification. Ion follows Pi’s interactions where they fit, with compact terminal styling inspired by fx.
 
 ## Build or install
 
@@ -20,7 +20,7 @@ cargo install --locked --path crates/ion-cli
 ion --version
 ```
 
-The examples below use the installed `ion`. For a build-only checkout, replace it with `target/debug/ion` when running from the repository root.
+The examples below use the installed `ion`. For a build-only checkout, replace it with `target/debug/ion` when running from the repository root. Local macOS builds are not notarized. Keep the checkout revision and [back up your Sessions](docs/sessions.md#copy-backup-and-storage-limits) before upgrading.
 
 ## Set up a model
 

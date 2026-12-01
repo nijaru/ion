@@ -126,4 +126,6 @@ To revisit an image after compaction, call `history` directly with `{"action":"i
 
 Conversation clones, forks and delegated forks copy their referenced observed captures before publishing new history; they do not copy unclaimed forensic data. A consistent whole-database backup can retain that data as well. Chunk commits add SQLite/WAL work and disk retention; there is no automatic artifact eviction.
 
-During early unstable development, incompatible Session databases are rejected rather than migrated. Keep backups if retained evidence matters; saved history is not a backup of workspace files.
+Before upgrading, close clients that can write to the Session and make a consistent SQLite backup (for example, with the SQLite shell’s `.backup` command). Copying only the main database file can miss commits still in its WAL. Record the Ion revision that last wrote the backup so you can reopen it with a compatible build if needed.
+
+Ion checks the Session format before interpreting its records. While Ion is unreleased, builds reject an unsupported format rather than migrating it. Do not change the version marker to force a journal open. A Session backup preserves recorded history and evidence; it does not restore workspace files or undo external effects.
