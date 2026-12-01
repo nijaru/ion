@@ -90,7 +90,7 @@ fn wrapped_editor_navigation_keeps_history_and_sticky_column_at_visual_boundarie
         editor: Editor {
             draft: "one two three".into(),
             cursor: 4,
-            prompt_history: vec!["older input".into()].into(),
+            prompt_history: vec!["older".into()].into(),
             ..Editor::default()
         },
         ..Frontend::default()
@@ -105,10 +105,17 @@ fn wrapped_editor_navigation_keeps_history_and_sticky_column_at_visual_boundarie
     ui.key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), None, None);
     assert_eq!(ui.editor.cursor, 4);
     ui.key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), None, None);
-    assert_eq!(ui.editor.draft, "older input");
+    assert_eq!(
+        (ui.editor.draft.as_str(), ui.editor.cursor),
+        ("one two three", 0)
+    );
+    ui.key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), None, None);
+    assert_eq!(ui.editor.draft, "older");
     ui.key(KeyEvent::new(KeyCode::Down, Modifiers::NONE), None, None);
-    assert_eq!(ui.editor.draft, "one two three");
-    assert_eq!(ui.editor.cursor, 4);
+    assert_eq!(
+        (ui.editor.draft.as_str(), ui.editor.cursor),
+        ("one two three", 0)
+    );
 
     ui.restore_editor(EditorDraft {
         literal: "abcdef\nx\nabcdef".into(),

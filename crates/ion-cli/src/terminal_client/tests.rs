@@ -714,12 +714,12 @@ fn editing_or_submitting_recalled_text_preserves_the_displaced_draft() {
             .replace_prompt_history(vec!["previous".into()], true);
         ui.editor.history_previous();
         if edit {
-            ui.insert(" edited");
+            ui.insert("edited ");
         }
         let submitted = ui.editor.take_literal();
         assert_eq!(
             submitted.literal,
-            if edit { "previous edited" } else { "previous" }
+            if edit { "edited previous" } else { "previous" }
         );
         ui.recover_draft();
         assert_eq!(

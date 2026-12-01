@@ -2837,6 +2837,47 @@ def exercise_onboarding(work, base_env, endpoint):
         print(f"Onboarding {mode}: picker, masked key, quarantine, default, cancellation, MCP fence, reopen and keyless admission: OK", flush=True)
 
 
+def exercise_history_arrows(work, base_env, endpoint):
+    for mode in ("inline", "fullscreen"):
+        cwd = work / (mode + "-history-arrows")
+        cwd.mkdir()
+        env = {**base_env, "ION_HOME": str(cwd / "ion")}
+        subprocess.run([binary, "use", "local", "fixture", "--endpoint", endpoint,
+                        "--wire", "chat-completions"], env=env, capture_output=True, check=True)
+        terminal = Terminal(cwd, env, mode)
+        try:
+            terminal.wait_ready(lambda: "›" in terminal.text())
+            before = len(requests)
+            for prompt in ("HISTORY_OLDER", "HISTORY_NEWER\nsecond 🦀 line"):
+                terminal.output.clear()
+                terminal.send(f"\x1b[200~{prompt}\x1b[201~\r")
+                terminal.wait_ready(lambda: "DONE_" + prompt.splitlines()[0] in terminal.text())
+
+            terminal.output.clear()
+            terminal.send("DRAFT_🦀\x1b[APREFIX_\r")
+            terminal.wait(lambda: len(requests) == before + 3)
+            assert user_text(requests[-1]) == "PREFIX_DRAFT_🦀", user_text(requests[-1])
+            terminal.wait_ready(lambda: "DONE_PREFIX_DRAFT_🦀" in terminal.text())
+
+            def recall(key, row):
+                terminal.output.clear()
+                terminal.send(key)
+                terminal.wait(lambda: row in painted_text(terminal.output))
+
+            recall(b"\x1b[A", "› PREFIX_DRAFT_🦀")
+            recall(b"\x1b[A", "› HISTORY_NEWER")
+            # Consecutive Up keys traverse entries, not multiline draft rows.
+            recall(b"\x1b[A", "› HISTORY_OLDER")
+            recall(b"\x1b[B", "› HISTORY_NEWER")
+            recall(b"\x1b[B", "› PREFIX_DRAFT_🦀")
+            terminal.send(b"\x1b[B")
+            terminal.finish()
+            assert len(requests) == before + 3, "history browsing submitted a prompt"
+        finally:
+            terminal.close()
+        print(f"History arrows {mode}: draft boundary, directional multiline recall and no admission: OK", flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
     work = Path(temporary)
     env = {name: value for name, value in os.environ.items() if name in ("PATH", "SHELL", "TMPDIR")}
@@ -2850,6 +2891,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
         exercise_saved_chatgpt_without_profile(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_chatgpt_login(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_slash_input(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_history_arrows(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_editor_tty(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         subprocess.run([binary, "use", "smoke", "smoke-model", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1/chat/completions", "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         exercise_queue_controls(binary, work, env, requests, release)

@@ -75,8 +75,8 @@ actions! {
     QuestionCollapse, "tui.question.toggleCollapsed", CHOICE | TEXT, ["ctrl+]"], "Hide/reopen the pending question without releasing input";
     QuestionNext, "tui.question.next", CHOICE, ["tab", "right"], "Next question or batch review";
     QuestionPrevious, "tui.question.previous", CHOICE, ["shift+tab", "left"], "Previous question or batch review";
-    CursorUp, "tui.editor.cursorUp", COMPOSER, ["up"], "Move up; browse history at first line";
-    CursorDown, "tui.editor.cursorDown", COMPOSER, ["down"], "Move down; browse history at last line";
+    CursorUp, "tui.editor.cursorUp", COMPOSER, ["up"], "Move up or to draft start; browse older prompts";
+    CursorDown, "tui.editor.cursorDown", COMPOSER, ["down"], "Move down or to draft end; return toward the current draft";
     Left, "tui.editor.cursorLeft", EDIT, ["left", "ctrl+b"], "Move left by grapheme";
     Right, "tui.editor.cursorRight", EDIT, ["right", "ctrl+f"], "Move right by grapheme";
     WordLeft, "tui.editor.cursorWordLeft", EDIT, ["ctrl+left", "alt+left", "alt+b"], "Move left by word";

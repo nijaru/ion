@@ -105,10 +105,21 @@ impl Editor {
         let map = EditorVisualMap::new(&self.draft, width);
         if let Some(cursor) = map.movement(self.cursor, down, &mut self.preferred_column) {
             self.cursor = cursor;
-        } else if down {
-            self.history_next();
-        } else {
+            return;
+        }
+        self.preferred_column = None;
+        if down {
+            if self.browsing.is_some() {
+                self.history_next();
+            } else {
+                self.cursor = self.draft.len();
+            }
+        } else if self.browsing.is_some() || self.cursor == 0 {
             self.history_previous();
+        } else {
+            // First reach the start of the live draft. Only another Up
+            // displaces it with a historical prompt.
+            self.cursor = 0;
         }
     }
 

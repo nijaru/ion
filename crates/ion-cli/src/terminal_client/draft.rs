@@ -94,8 +94,8 @@ impl Editor {
             return;
         };
         browse.index = index;
-        let text = browse.window[index].clone();
-        self.set_editor_baseline(EditorDraft::at_end(text));
+        let literal = browse.window[index].clone();
+        self.set_editor_baseline(EditorDraft { literal, cursor: 0 });
     }
 
     pub(super) fn history_next(&mut self) {

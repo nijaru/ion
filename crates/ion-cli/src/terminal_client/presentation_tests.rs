@@ -982,14 +982,14 @@ async fn returned_input_does_not_move_a_pending_paste_out_of_browsed_history() {
     ui.return_draft(EditorDraft::at_end("returned".into()), Vec::new());
     assert_eq!(ui.editor.draft, "history target");
     release
-        .send(PreparedPaste::Text(" + paste".into()))
+        .send(PreparedPaste::Text("paste + ".into()))
         .unwrap_or_else(|_| panic!("clipboard worker is retained"));
     finish_clipboard_paste(&mut ui).await.unwrap();
-    assert_eq!(ui.editor.draft, "history target + paste");
+    assert_eq!(ui.editor.draft, "paste + history target");
     ui.recover_draft();
     assert_eq!(ui.editor.draft, "returned");
     ui.recover_draft();
-    assert_eq!(ui.editor.draft, "history target + paste");
+    assert_eq!(ui.editor.draft, "paste + history target");
 }
 
 #[tokio::test]
@@ -1386,16 +1386,28 @@ fn prompt_history_restores_unsent_draft_and_moves_between_lines() {
     };
     ui.insert("unsent");
     ui.editor.publish_editor_width(80);
-    ui.key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), None, None);
-    assert_eq!(ui.editor.draft, "second\nline");
-    ui.key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), None, None);
-    assert_eq!(ui.editor.cursor, "line".len());
-    ui.key(KeyEvent::new(KeyCode::Up, Modifiers::NONE), None, None);
+    let up = KeyEvent::new(KeyCode::Up, Modifiers::NONE);
+    let down = KeyEvent::new(KeyCode::Down, Modifiers::NONE);
+    ui.key(up, None, None);
+    assert_eq!((ui.editor.draft.as_str(), ui.editor.cursor), ("unsent", 0));
+    ui.key(up, None, None);
+    assert_eq!(
+        (ui.editor.draft.as_str(), ui.editor.cursor),
+        ("second\nline", 0)
+    );
+    ui.key(down, None, None);
+    assert_eq!(ui.editor.cursor, "second\n".len());
+    ui.key(up, None, None);
+    assert_eq!(ui.editor.cursor, 0);
+    ui.key(up, None, None);
     assert_eq!(ui.editor.draft, "first");
-    ui.key(KeyEvent::new(KeyCode::Down, Modifiers::NONE), None, None);
+    ui.key(down, None, None);
     assert_eq!(ui.editor.draft, "second\nline");
-    ui.key(KeyEvent::new(KeyCode::Down, Modifiers::NONE), None, None);
-    assert_eq!(ui.editor.draft, "unsent");
+    assert_eq!(ui.editor.cursor, "second\nline".len());
+    ui.key(down, None, None);
+    assert_eq!((ui.editor.draft.as_str(), ui.editor.cursor), ("unsent", 0));
+    ui.key(down, None, None);
+    assert_eq!(ui.editor.cursor, "unsent".len());
 }
 
 #[test]
