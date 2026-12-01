@@ -4,7 +4,39 @@
 
 An external Rust crate can use `ion-ai`, `ion-core`, and `ion-app` as path dependencies pointing into a pinned Ion checkout. It does not need to build the CLI or TUI. For a lower-level host, see the [Core API example](../crates/ion-core/src/lib.rs). These are unreleased APIs with no compatibility commitment.
 
-Generate Core's reference locally:
+### Run the restricted example from another crate
+
+Run this from the root of a pinned Ion checkout. It copies the example into a temporary Cargo project outside the Ion workspace and seeds its lockfile with the checkout's dependency versions. Cargo updates that copy for the new project and may download dependencies on the first build. The example itself uses a scripted model and needs no network, credentials, or `ion` executable.
+
+```sh
+ION_DIR="$(pwd -P)"
+SCRATCH="$(mktemp -d)"
+mkdir -p "$SCRATCH/src"
+cp "$ION_DIR/crates/ion-cli/examples/restricted.rs" "$SCRATCH/src/main.rs"
+cp "$ION_DIR/Cargo.lock" "$SCRATCH/Cargo.lock"
+
+cat > "$SCRATCH/Cargo.toml" <<EOF
+[package]
+name = "restricted-demo"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0"
+ion-ai = { path = "$ION_DIR/crates/ion-ai" }
+ion-core = { path = "$ION_DIR/crates/ion-core" }
+ion-app = { path = "$ION_DIR/crates/ion-app" }
+serde_json = "1.0.151"
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
+tokio-util = { version = "0.7.19", features = ["rt"] }
+EOF
+
+(cd "$SCRATCH" && cargo run -- state)
+```
+
+The example prints that it ran one custom tool and reconciled delivery after reopen. Its Session is in `$SCRATCH/state`; use a new state directory to repeat the ordinary run.
+
+Generate Core's reference from the Ion checkout:
 
 ```sh
 cargo doc --locked -p ion-core --no-deps
