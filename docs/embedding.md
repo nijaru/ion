@@ -1,6 +1,8 @@
 # Rust embedding
 
-`CodingApplication` and `SessionControl` expose the engine used by the coding clients. For application entry points and examples, see [`crates/ion-cli/examples/`](../crates/ion-cli/examples/). For a lower-level, non-coding host, start with the [Core API example](../crates/ion-core/src/lib.rs). These are unreleased APIs with no compatibility commitment.
+`CodingApplication` and `SessionControl` expose the engine used by the coding clients. Start with the [coding example](../crates/ion-cli/examples/embedded.rs) or the [restricted host example](../crates/ion-cli/examples/restricted.rs). The restricted example runs without credentials or a workspace, using only its one custom tool and a scripted model. It waits for an exact keyed Turn, reconciles redelivery after close, and shows passive inspection before an explicitly authorized continuation.
+
+An external Rust crate can use `ion-ai`, `ion-core`, and `ion-app` as path dependencies pointing into a pinned Ion checkout. It does not need to build the CLI or TUI. For a lower-level host, see the [Core API example](../crates/ion-core/src/lib.rs). These are unreleased APIs with no compatibility commitment.
 
 Generate Core's reference locally:
 

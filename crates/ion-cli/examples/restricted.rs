@@ -16,11 +16,11 @@ use ion_ai::{
 };
 use ion_app::{
     Application, ApplicationRuntime, ControlUpdate, OperationOutcome, RequestAdmission, Resources,
-    SessionCatalog, SessionControl, SessionOptions, SessionSetup, SessionTarget,
+    SessionCatalog, SessionControl, SessionOptions, SessionSetup, SessionTarget, TurnResult,
 };
 use ion_core::{
-    Agent, AuthorityScope, RequestKey, SessionEntry, ToolDefinition, ToolExecutor, ToolOutcome,
-    ToolOutput, ToolRegistration, ToolSource, TurnEndReason,
+    Agent, AuthorityScope, RequestKey, Session, SessionEntry, ToolDefinition, ToolExecutor,
+    ToolOutcome, ToolOutput, ToolRegistration, ToolSource, TurnEndReason, UnfinishedWork,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -182,47 +182,57 @@ async fn main() -> Result<()> {
     let path = control.session().file_path()?.to_owned();
     let session_id = control.session().id();
     let result: Result<()> = async {
-        if resume {
+        let settlement = if resume {
+            // Passive inspection locates the missing result; it never grants
+            // continuation. Only this host can attest its configured scope.
+            let snapshot = control.snapshot(|_| ()).await?;
+            let passive = Session::inspect(&path)?;
+            ensure!(snapshot.session.unfinished == passive.unfinished, "inspection cuts disagree");
+            let Some(UnfinishedWork::Turn { turn: 1, pending_tools: Some(tools) }) = passive.unfinished else {
+                return Err(anyhow!("expected the original Turn with a missing tool result"));
+            };
+            let entry = usize::try_from(tools.first.assistant_entry.checked_sub(1)
+                .context("invalid assistant entry")?)?;
+            ensure!(tools.count.get() == 1 && tools.first.ordinal == 0 &&
+                matches!(passive.entries.get(entry), Some(SessionEntry::Assistant { turn: 1, message, .. })
+                    if message.content.iter().any(|part| matches!(part, Content::ToolCall(call) if call.id == "count"))),
+                "inspection did not identify the original call"
+            );
+            ensure!(!snapshot.state.busy && service.requests().is_empty(), "inspection restarted work");
             let state = control.session().recovery_state()?.context("no recoverable Turn")?;
             let admission = control.resume_turn(state.point, ()).await.map_err(|failure| failure.reason)?;
-            ensure!(admission.point.turn == 1, "continued a different Turn");
-        } else {
-        let admission = control
-            .submit_request(&key, literal.clone(), ()).await
-            .map_err(|input| input.reason)?;
-        ensure!(
-            matches!(admission, RequestAdmission::Started { .. }),
-            "first delivery must start work"
-        );
-        ensure!(
-            matches!(
-                control
-                    .submit_request(&key, literal.clone(), ()).await
-                    .map_err(|input| input.reason)?,
-                RequestAdmission::Existing { .. }
-            ),
-            "redelivery started another operation"
-        );
-        }
-        loop {
-            match control.next().await {
-                ControlUpdate::Settled(settlement) => {
-                    match settlement.outcome {
-                        OperationOutcome::Turn(result) => {
-                            result?;
-                        }
-                        _ => return Err(anyhow!("unexpected operation")),
-                    }
-                    break;
+            loop {
+                match control.next().await {
+                    ControlUpdate::Settled(result) if result.operation == admission.operation => break result,
+                    ControlUpdate::Idle => return Err(anyhow!("continuation ended without settlement")),
+                    _ => {}
                 }
-                ControlUpdate::Returned(input) => {
-                    return Err(input
-                        .preparation_error
-                        .unwrap_or_else(|| anyhow!("input returned: {:?}", input.reason)));
-                }
-                _ => {}
             }
-        }
+        } else {
+            let RequestAdmission::Started { id, .. } = control
+                .submit_request(&key, literal.clone(), ()).await.map_err(|input| input.reason)?
+            else {
+                return Err(anyhow!("first delivery must start work"));
+            };
+            ensure!(
+                matches!(
+                    control.submit_request(&key, literal.clone(), ()).await.map_err(|input| input.reason)?,
+                    RequestAdmission::Existing { .. }
+                ),
+                "redelivery started another operation"
+            );
+            match control.wait_turn(id).await? {
+                TurnResult::Settled(result) => result,
+                TurnResult::Returned { input, .. } => return Err(anyhow!("input returned: {:?}", input.reason)),
+                TurnResult::Unresolved { input, .. } => return Err(anyhow!("inspect Session {} before retrying", input.session)),
+            }
+        };
+        ensure!(settlement.turn == Some(1), "settled a different Turn");
+        let OperationOutcome::Turn(answer) = settlement.outcome else {
+            return Err(anyhow!("unexpected operation"));
+        };
+        ensure!(answer? == "2 characters", "unexpected answer");
+        ensure!(control.session().view()?.unfinished.is_none(), "joined Turn still unfinished");
         ensure!(
             counter.effects.load(Ordering::SeqCst) == usize::from(!resume),
             "new work must execute once; continuation must not replay the old tool"
