@@ -394,6 +394,17 @@ mod tests {
         let p = KeyEvent::new(KeyCode::Char('p'), Modifiers::CONTROL);
         assert_eq!(keys.action(COMPOSER, p), Some(KeyAction::ModelForward));
         assert_eq!(keys.action(MODEL_SCOPE, p), Some(KeyAction::ScopeProvider));
+        assert!(
+            KeyBindings::parse(br#"{"tui.select.up":"ctrl+p"}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("app.models.toggleProvider")
+        );
+        let custom =
+            KeyBindings::parse(br#"{"app.models.toggleProvider":[],"tui.select.up":"ctrl+p"}"#)
+                .unwrap();
+        assert_eq!(custom.action(MODEL_SCOPE, p), Some(KeyAction::SelectUp));
+        assert_eq!(custom.action(COMPOSER, p), Some(KeyAction::ModelForward));
     }
 
     #[test]

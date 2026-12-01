@@ -1560,6 +1560,7 @@ def exercise_keybindings(work, base_env, endpoint):
             "app.thinking.toggle": [],
             "tui.select.confirm": "alt+enter", "tui.select.cancel": "alt+x",
             "tui.select.down": "ctrl+n", "tui.select.up": "ctrl+p",
+            "app.models.toggleProvider": [],
             "app.tools.inspect": "alt+o", "app.message.copy": [],
             "tui.select.toggleScope": "ctrl+f",
             "app.session.toggleNamedFilter": "alt+n",
