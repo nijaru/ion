@@ -55,7 +55,7 @@ actions! {
     Attachments, "app.attachments.manage", COMPOSER, ["alt+i"], "Inspect or remove a draft attachment";
     Copy, "app.message.copy", COMPOSER | DETAILS, ["ctrl+x"], "Copy answer or selected tool evidence";
     Transcript, "app.transcript.open", COMPOSER | HISTORY, ["alt+t"], "Open or close the read-only transcript";
-    ExpandTools, "app.tools.expand", COMPOSER, ["ctrl+o"], "Toggle tool output expansion in chat";
+    ExpandTools, "app.tools.expand", COMPOSER | HISTORY, ["ctrl+o"], "Open or close expanded tool output in the transcript";
     ToggleThinking, "app.thinking.toggle", COMPOSER, ["ctrl+t"], "Show or hide thinking in chat";
     InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY, ["alt+o"], "Inspect the latest tool or shell output, inspect the current transcript page, or close inspection";
     FollowUp, "app.message.followUp", COMPOSER, ["alt+enter"], "Queue a follow-up while busy; submit normally when idle";

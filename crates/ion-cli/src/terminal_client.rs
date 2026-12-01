@@ -1291,6 +1291,10 @@ impl Frontend {
                 Action::None
             }
             Some(KeyAction::ExpandTools) => {
+                if self.mode == TuiMode::Inline && !self.dedicated_pane {
+                    self.open_history(HistoryViewport::expanded_tools());
+                    return Action::None;
+                }
                 self.toggle_tool_output();
                 Action::None
             }
@@ -1300,9 +1304,7 @@ impl Frontend {
             }
             Some(KeyAction::InspectOutput) => Action::InspectOutput,
             Some(KeyAction::Transcript) => {
-                self.editor.completion.clear();
-                self.pickers.cancel_files();
-                self.history_view = Some(HistoryViewport::default());
+                self.open_history(HistoryViewport::default());
                 return Action::None;
             }
             Some(KeyAction::Attachments) => {
@@ -1401,6 +1403,12 @@ impl Frontend {
         }
     }
 
+    fn open_history(&mut self, view: HistoryViewport) {
+        self.editor.completion.clear();
+        self.pickers.cancel_files();
+        self.history_view = Some(view);
+    }
+
     fn history_key(&mut self, key: KeyEvent) -> Action {
         let Some(action) = self.keys.action(HISTORY, key) else {
             return Action::None;
@@ -1415,6 +1423,7 @@ impl Frontend {
         let page = history.page_rows.max(1) as isize;
         match action {
             KeyAction::Cancel | KeyAction::Transcript => self.history_view = None,
+            KeyAction::ExpandTools if history.is_expanded_tools() => self.history_view = None,
             KeyAction::InspectOutput => {
                 let view = history
                     .open_inspection()
@@ -1757,6 +1766,19 @@ fn draw_history_fullscreen(
     let width = width.max(1) as usize;
     let history = ui.history_view.as_mut().expect("history viewport active");
     let body = height.max(1) - 1;
+    let (title, output_detail, close_keys) = if history.is_expanded_tools() {
+        (
+            "Expanded transcript",
+            crate::tool_output::OutputDetail::Expanded,
+            [KeyAction::ExpandTools, KeyAction::Cancel],
+        )
+    } else {
+        (
+            "Transcript",
+            ui.output_detail,
+            [KeyAction::Cancel, KeyAction::Transcript],
+        )
+    };
     let mut rows = history.page.as_ref().map_or_else(Vec::new, |page| {
         history.presenter.window(
             page,
@@ -1765,7 +1787,7 @@ fn draw_history_fullscreen(
             false,
             false,
             &crate::tool_output::RenderOptions::new(
-                ui.output_detail,
+                output_detail,
                 ui.themes.theme(),
                 ui.thinking_visibility,
                 &ui.cwd,
@@ -1773,10 +1795,9 @@ fn draw_history_fullscreen(
         )
     });
     rows.resize_with(body as usize, Line::default);
-    let close = ui
-        .keys
-        .bound_hint(KeyAction::Cancel)
-        .or_else(|| ui.keys.bound_hint(KeyAction::Transcript))
+    let close = close_keys
+        .into_iter()
+        .find_map(|action| ui.keys.bound_hint(action))
         .map_or_else(String::new, |key| format!(" · {key} close"));
     let inspect = ui
         .keys
@@ -1789,7 +1810,7 @@ fn draw_history_fullscreen(
     };
     rows.push(Line::styled(
         fit_line(
-            &format!("Transcript{close}{question}{inspect}{}", history.status()),
+            &format!("{title}{close}{question}{inspect}{}", history.status()),
             width,
         ),
         ui.themes

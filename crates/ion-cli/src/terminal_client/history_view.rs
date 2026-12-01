@@ -44,6 +44,7 @@ pub(super) enum Completion {
 enum Purpose {
     #[default]
     Transcript,
+    ExpandedTools,
     Archive {
         restore: Option<Box<DetailView>>,
     },
@@ -68,6 +69,17 @@ pub(super) struct HistoryViewport {
 }
 
 impl HistoryViewport {
+    pub(super) fn expanded_tools() -> Self {
+        Self {
+            purpose: Purpose::ExpandedTools,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn is_expanded_tools(&self) -> bool {
+        matches!(self.purpose, Purpose::ExpandedTools)
+    }
+
     pub(super) fn archive() -> Self {
         Self {
             purpose: Purpose::Archive { restore: None },

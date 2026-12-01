@@ -1703,14 +1703,27 @@ fn disclosure_and_inspection_keys_keep_their_intent_in_every_terminal_mode() {
             ..Frontend::default()
         };
         ui.view.scroll(-1);
-        for ch in ['o', 't'] {
-            let key = KeyEvent::new(KeyCode::Char(ch), Modifiers::CONTROL);
-            assert!(matches!(ui.key(key, None, None), Action::None));
-            let mut repeat = key;
-            repeat.repeat = true;
-            assert!(matches!(ui.key(repeat, None, None), Action::None));
-        }
-        assert_eq!(ui.output_detail, OutputDetail::Expanded);
+        let expand = KeyEvent::new(KeyCode::Char('o'), Modifiers::CONTROL);
+        assert!(matches!(ui.key(expand, None, None), Action::None));
+        let mut repeat = expand;
+        repeat.repeat = true;
+        assert!(matches!(ui.key(repeat, None, None), Action::None));
+        let expected = if mode == TuiMode::Inline && !dedicated_pane {
+            assert_eq!(ui.input_target(), interaction::InputTarget::History);
+            assert!(ui.history_view.as_ref().unwrap().is_expanded_tools());
+            assert!(matches!(ui.key(expand, None, None), Action::None));
+            assert!(ui.history_view.is_none());
+            OutputDetail::Compact
+        } else {
+            assert!(ui.history_view.is_none());
+            OutputDetail::Expanded
+        };
+        assert_eq!(ui.output_detail, expected);
+        let thinking = KeyEvent::new(KeyCode::Char('t'), Modifiers::CONTROL);
+        assert!(matches!(ui.key(thinking, None, None), Action::None));
+        repeat = thinking;
+        repeat.repeat = true;
+        assert!(matches!(ui.key(repeat, None, None), Action::None));
         assert_eq!(ui.thinking_visibility, ThinkingVisibility::Visible);
         let inspect = KeyEvent::new(KeyCode::Char('o'), Modifiers::ALT);
         assert!(matches!(ui.key(inspect, None, None), Action::InspectOutput));
@@ -1731,7 +1744,7 @@ fn disclosure_and_inspection_keys_keep_their_intent_in_every_terminal_mode() {
         assert_eq!(ui.editor.cursor, 7);
         assert_eq!(ui.mode, mode);
         assert!(ui.view.is_reading());
-        assert_eq!(ui.output_detail, OutputDetail::Expanded);
+        assert_eq!(ui.output_detail, expected);
         assert_eq!(ui.thinking_visibility, ThinkingVisibility::Visible);
         assert_eq!(ui.editor.draft, "draft X🦀\nnext");
         assert_eq!(ui.editor.cursor, 7);

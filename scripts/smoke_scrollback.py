@@ -470,12 +470,32 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
                 time.sleep(0.02)
 
         assert "FIRST_HIDDEN" not in tmux("capture-pane", "-p", "-t", "ion", "-S", "-")
-        toggle("C-o", "Tool output: expanded")
-        assert not alternate_screen(), "Ctrl-O took the composer out of native chat"
-        check_history()
         tmux("resize-window", "-t", "ion", "-x", "100", "-y", "60")
-        command("/tui fullscreen", "FIRST_HIDDEN")
-        assert tmux("capture-pane", "-p", "-t", "ion").count("COMMAND_OUTPUT_ONCE") == 1, "expanded source output lost or duplicated"
+        tmux("send-keys", "-t", "ion", "-l", "INLINE_DRAFT")
+        tmux("send-keys", "-t", "ion", "Left")
+        toggle("C-o", "Expanded transcript")
+        while "FIRST_HIDDEN" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
+            assert time.monotonic() < deadline, f"Ctrl-O did not reveal recorded output:\n{pane}"
+            time.sleep(0.02)
+        assert alternate_screen() and "INLINE_DRAFT" not in pane, pane
+        assert pane.count("COMMAND_OUTPUT_ONCE") == 1, "expanded source output lost or duplicated"
+        tmux("resize-window", "-t", "ion", "-x", "64", "-y", "60")
+        while (
+            tmux("display-message", "-p", "-t", "ion", "#{pane_width}").strip() != "64"
+            or "FIRST_HIDDEN" not in (pane := tmux("capture-pane", "-p", "-t", "ion"))
+        ):
+            assert time.monotonic() < deadline, "resize lost expanded command output"
+            time.sleep(0.02)
+        toggle("C-o", "INLINE_DRAFT")
+        assert not alternate_screen()
+        toggle("X", "INLINE_DRAFXT")
+        tmux("send-keys", "-t", "ion", "End", "C-u")
+        check_history()
+        assert "FIRST_HIDDEN" not in tmux("capture-pane", "-p", "-t", "ion", "-S", "-")
+        assert len(requests) == 2, "expanded transcript submitted the draft"
+        tmux("resize-window", "-t", "ion", "-x", "100", "-y", "60")
+        command("/tui fullscreen", "Fullscreen TUI")
+        toggle("C-o", "Tool output: expanded")
         assert '--- "data.txt"' in tmux("capture-pane", "-p", "-t", "ion"), "expanded diff header missing"
         toggle("C-t", "Thinking: Shown")
         view = tmux("capture-pane", "-p", "-t", "ion")
@@ -491,7 +511,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         command("/tui inline", "native terminal scrollback")
         check_history()
         assert "FIRST_HIDDEN" not in tmux("capture-pane", "-p", "-t", "ion", "-S", "-"), "settings republished old native output"
-        toggle("C-o", "Tool output: expanded")
+        command("/settings expanded", "Tool output: expanded")
         toggle("C-t", "Thinking: Shown")
         command("NEXT_INPUT: run a follow-up command", "FUTURE_DONE")
         wait_completed_turns(2)

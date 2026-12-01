@@ -76,7 +76,7 @@ Press Alt-T in the composer to browse committed transcript pages. Use Up and Dow
 
 Manual `!` and `!!` commands and direct agent-run commands show recent output while they run. When the command finishes, the saved result replaces the live preview.
 
-Press Ctrl-O to expand or collapse tool output in chat, and Ctrl-T to show or hide thinking. Neither shortcut changes your draft or the model's reasoning effort. Fullscreen and dedicated panes redraw the transcript; shared inline chat applies the change to live and future rows without rewriting existing scrollback.
+Press Ctrl-O to expand tool output. In shared inline chat it opens a scrollable transcript with expanded recorded output; press Ctrl-O or Esc to return to the same draft without rewriting native scrollback. Fullscreen and dedicated panes expand or collapse output in place. Use `/settings expanded` to expand future inline output. Ctrl-T shows or hides thinking without changing generation effort; in shared inline chat this applies to live and future rows.
 
 Press Alt-O to inspect the latest tool or finished manual shell run in any terminal mode. The inspector shows just that result. A running manual shell’s live preview stays in chat. Press Esc or Alt-O to return to your draft and caret. Configure the shortcuts as `app.tools.expand`, `app.thinking.toggle`, and `app.tools.inspect`. If a custom key already uses one of these chords, rebind the conflicting action or disable it with `[]` in `keybindings.json`.
 
