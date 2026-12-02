@@ -120,7 +120,7 @@ fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
                     ordinal: 0,
                 }),
                 call_id: "check".into(),
-                name: "exec".into(),
+                name: "bash".into(),
                 activity: ToolActivity {
                     kind: ToolActivityKind::Command,
                     subject: Some(command.into()),

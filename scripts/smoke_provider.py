@@ -18,7 +18,7 @@ steps = [
         {"old_text": "sample data", "new_text": "sample data updated"},
     ]}),
     ("write", {"path": "created.txt", "content": "created by ion\n"}),
-    ("exec", {"command": "cat data.txt created.txt"}),
+    ("bash", {"command": "cat data.txt created.txt"}),
 ]
 count = 0
 require_steering = os.environ.get("ION_SMOKE_STEERING") == "1"
@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                 assert "tools" not in body
             else:
                 names = {tool["function"]["name"] for tool in body["tools"]}
-                default = {"read", "edit", "write", "exec", "process", "subagent", "history", "ls", "find", "grep", "web_fetch", "web_search"}
+                default = {"read", "edit", "write", "bash", "process", "subagent", "history", "ls", "find", "grep", "web_fetch", "web_search"}
                 expected = default | ({"ask_user_question"} if questions or os.environ.get("ION_SMOKE_TERMINAL") == "1" else set())
                 assert names == expected, (names, expected)
             if questions:
@@ -81,9 +81,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if salience:
                 if count == 0:
-                    calls = [("exec", {"command": "printf 'FAILURE_MARKER\\n'; kill -TERM $$"})]
+                    calls = [("bash", {"command": "printf 'FAILURE_MARKER\\n'; kill -TERM $$"})]
                     calls.extend(("write", {"path": f"mutation-{index}.txt", "content": "observed mutation\\n"}) for index in range(14))
-                    calls.append(("exec", {"command": "touch active.ready; printf '%s%s\\n' LIVE_ TEST_PROGRESS; i=0; while ! test -e active.release && test \"$i\" -lt 100; do sleep 0.05; i=$((i+1)); done"}))
+                    calls.append(("bash", {"command": "touch active.ready; printf '%s%s\\n' LIVE_ TEST_PROGRESS; i=0; while ! test -e active.release && test \"$i\" -lt 100; do sleep 0.05; i=$((i+1)); done"}))
                     calls.extend(("read", {"path": f"mutation-{index}.txt"}) for index in range(2))
                     delta = {"tool_calls": [{"index": index, "id": f"salience-{index}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}} for index, (name, arguments) in enumerate(calls)]}
                     finish = "tool_calls"

@@ -6,15 +6,15 @@ Ion normally runs coding tools with your host permissions. It does not ask for a
 
 ```sh
 ion --read-only
-ion --tools read,ls,find,grep,exec
-ion --exclude-tools exec,process
+ion --tools read,ls,find,grep,bash
+ion --exclude-tools bash,process
 ```
 
-Ion calls its shell tool `exec`, not `bash`. Either flag rejects the exact name `bash` rather than silently ignoring it. Other names and `*` patterns can target optional tools that aren't loaded yet; use `/tools` in chat to check the current loadout.
+The built-in `bash` tool takes `command` and an optional positive `timeout` in seconds, like Pi. Replace the former `exec` name in launch flags, and check any wildcard that used to match it. Use `timeout` instead of `timeout_ms` in tool arguments. Other names and `*` patterns can target optional tools that aren't loaded yet; use `/tools` in chat to check the current loadout.
 
-`--read-only` cannot be combined with `--tools` or `--exclude-tools`. It selects the built-in read-only model loadout, excluding mutation tools, `exec`, `process` and `subagent`. Optional Code Mode can compose only the selected tools; a veto cannot restore an excluded or undeclared tool.
+`--read-only` cannot be combined with `--tools` or `--exclude-tools`. It selects the built-in read-only model loadout, excluding mutation tools, `bash`, `process` and `subagent`. Optional Code Mode can compose only the selected tools; a veto cannot restore an excluded or undeclared tool.
 
-When you start a new Session with one of these flags, Ion saves the restriction. Clones and forks keep it. When you reopen the Session, the current application's filter can narrow that restriction, never widen it. Sessions without a saved restriction use the current launch's filter.
+When you start a new Session with one of these flags, Ion saves the restriction. Clones and forks keep it. When you reopen the Session, the current application's filter can narrow that restriction, never widen it. Sessions without a saved restriction use the current launch's filter. For restrictions saved before the rename, Ion offers the built-in shell only if the saved rules allow both `exec` and `bash`. A saved exclusion cannot become permission. If an old allowlist names only `exec`, start a new Session with `bash` to enable it. Inspection still shows old calls under their original name.
 
 Explicit human shell execution (`!` / `!!`) and [trusted executable commands](customization.md#add-an-executable-command) remain available in a main coding Session, including with `--read-only`. These are separate application actions, not model tool calls. Tool selection does not isolate the filesystem, credentials or arbitrary trusted host code.
 
@@ -63,12 +63,13 @@ Add `tool_veto` to your operator settings file, `~/.ion/settings.json` or `$ION_
   "tool_veto": {
     "program": "/absolute/path/to/python3",
     "args": ["/absolute/path/to/ion-policy.py"],
-    "timeout_ms": 30000
+    "timeout_ms": 30000,
+    "tool_api": 2
   }
 }
 ```
 
-Use your own absolute paths. This is operator configuration, not a workspace `.ion` policy file. Keep the program and settings under your control. `args` defaults to `[]`; the default timeout is 30 seconds. Omit `tool_veto` or set it to `null` to disable it for a new runtime.
+Use your own absolute paths. This is operator configuration, not a workspace `.ion` policy file. Keep the program and settings under your control. `args` defaults to `[]`; the default timeout is 30 seconds. If you already have a veto program, review its shell rules for the `bash` name and seconds-based `timeout` before setting `tool_api` to `2`. Without this setting a configured veto refuses `bash` rather than assuming the old program recognizes it. The veto program's own `timeout_ms` setting is unchanged. Omit `tool_veto` or set it to `null` to disable it for a new runtime.
 
 `ion doctor` validates settings without executing the program. It does not prove that the program can start or return a valid decision; those failures refuse the attempted tool call.
 

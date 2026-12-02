@@ -132,14 +132,14 @@ fn compact_command_headers_fit_one_row_and_expanded_headers_keep_the_full_comman
     let theme = distinct_theme();
     let command = "python3 -B scripts/check_checkout.py --fixture checkout-界界👩‍💻 --case subtotal";
     let failed = activity(
-        "exec",
+        "bash",
         ToolActivityKind::Command,
         command,
         ActivityState::Failed,
         Some(serde_json::json!({"exit_code": 7, "stderr": "bad subtotal\n"})),
     );
     let mut running = activity(
-        "exec",
+        "bash",
         ToolActivityKind::Command,
         command,
         ActivityState::Running,

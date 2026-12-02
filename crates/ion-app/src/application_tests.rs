@@ -272,7 +272,7 @@ async fn workspace_free_application_keeps_its_authority_across_shared_lifecycle(
     let service = Arc::new(ScriptedModelService::new([
         response(vec![Content::ToolCall(ToolCall {
             id: "attempt".into(),
-            name: "exec".into(),
+            name: "bash".into(),
             arguments: json!({"command":format!("touch {}", must_not_exist.display())}),
             raw_arguments: None,
         })]),
@@ -616,7 +616,7 @@ async fn coding_application_selection_and_read_only_narrow_the_model_loadout() {
         let catalog = control.agent().tool_catalog();
         assert_eq!(catalog.specs().len(), names.len());
         for name in [
-            "read", "write", "edit", "exec", "process", "subagent", "ls", "find", "grep",
+            "read", "write", "edit", "bash", "process", "subagent", "ls", "find", "grep",
         ] {
             assert_eq!(catalog.is_declared(name), names.contains(&name), "{name}");
         }
@@ -655,7 +655,7 @@ async fn coding_application_selection_and_read_only_narrow_the_model_loadout() {
     assert!(catalog.is_declared("find"));
     assert!(catalog.is_declared("grep"));
     assert!(catalog.is_declared("history"));
-    for excluded in ["edit", "write", "exec", "process", "subagent"] {
+    for excluded in ["edit", "write", "bash", "process", "subagent"] {
         assert!(!catalog.is_declared(excluded), "{excluded}");
     }
     drop(control);
@@ -685,7 +685,7 @@ async fn coding_application_selection_and_read_only_narrow_the_model_loadout() {
     for included in ["code_mode", "read", "ls", "find", "grep", "history"] {
         assert!(catalog.is_declared(included), "{included}");
     }
-    for excluded in ["edit", "write", "exec", "process", "subagent"] {
+    for excluded in ["edit", "write", "bash", "process", "subagent"] {
         assert!(!catalog.is_declared(excluded), "{excluded}");
     }
     drop(control);

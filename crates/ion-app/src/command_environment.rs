@@ -217,7 +217,7 @@ mod tests {
             .execute(ion_core::ToolInvocation::untracked(
                 &ion_ai::ToolCall {
                     id: "env".into(),
-                    name: "exec".into(),
+                    name: "bash".into(),
                     arguments: serde_json::json!({"command":"helper"}),
                     raw_arguments: None,
                 },

@@ -153,6 +153,7 @@ pub trait ToolExecutor: Send + Sync {
 pub struct ToolRegistration {
     pub definition: ToolDefinition,
     pub executor: Arc<dyn ToolExecutor>,
+    prior_selection_name: Option<&'static str>,
 }
 
 impl ToolRegistration {
@@ -160,7 +161,16 @@ impl ToolRegistration {
         Self {
             definition,
             executor,
+            prior_selection_name: None,
         }
+    }
+
+    /// Honor an additional name in legacy restrictions when renaming this
+    /// registration. This never exposes it under the old name or routes calls
+    /// to that name.
+    pub fn with_prior_selection_name(mut self, name: &'static str) -> Self {
+        self.prior_selection_name = Some(name);
+        self
     }
 }
 
@@ -432,7 +442,7 @@ impl ToolSet {
         for source in sources {
             for registration in source.clone().registrations() {
                 let name = registration.definition.spec.name.clone();
-                if !selection.allows(&name) {
+                if !selection.allows_registration(&name, registration.prior_selection_name) {
                     continue;
                 }
                 match positions.get(&name).copied() {

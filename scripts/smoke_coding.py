@@ -75,13 +75,13 @@ class Provider(BaseHTTPRequestHandler):
         try:
             if count == 0:
                 names = {tool["function"]["name"] for tool in body["tools"]}
-                assert {"read", "edit", "write", "exec", "subagent"} <= names, names
+                assert {"read", "edit", "write", "bash", "subagent"} <= names, names
                 assert body["messages"][-1]["role"] == "user", body["messages"][-1]
                 # Valid-looking arguments are still unsafe when the response
                 # hits its output limit. Neither mutation may be dispatched.
                 self.send_calls([
                     tool_call("truncated-write", "write", {"path": "truncated-write.txt", "content": "wrong"}),
-                    tool_call("truncated-exec", "exec", {"command": "printf wrong > truncated-exec.txt"}),
+                    tool_call("truncated-exec", "bash", {"command": "printf wrong > truncated-exec.txt"}),
                 ], finish_reason="length")
             elif count == 1:
                 rejected = [message for message in body["messages"] if message["role"] == "tool"]
@@ -109,7 +109,7 @@ class Provider(BaseHTTPRequestHandler):
                     assert result["start_line"] == 1 and result["has_more"] is False, result
                 observation = reads["read-source"]["result"]["project_instructions"]
                 assert HOME_RULES in observation["text"], observation
-                self.send_calls([tool_call("baseline-tests", "exec", {"command": CHECK_COMMAND})])
+                self.send_calls([tool_call("baseline-tests", "bash", {"command": CHECK_COMMAND})])
             elif count == 3:
                 tool_messages = [m for m in body["messages"] if m["role"] == "tool"]
                 assert len(tool_messages) == 5, tool_messages
@@ -150,7 +150,7 @@ class Provider(BaseHTTPRequestHandler):
                     [
                         tool_call(
                             "run-tests",
-                            "exec",
+                            "bash",
                             {"command": CHECK_COMMAND},
                         )
                     ]

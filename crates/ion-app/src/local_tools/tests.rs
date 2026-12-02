@@ -356,8 +356,8 @@ async fn optional_native_inputs_reject_null_before_effects() {
         ("grep", "literal", json!({"pattern":"needle"})),
         ("grep", "limit", json!({"pattern":"needle"})),
         (
-            "exec",
-            "timeout_ms",
+            "bash",
+            "timeout",
             json!({"command":"printf effect > marker"}),
         ),
     ] {
@@ -392,32 +392,22 @@ async fn optional_native_inputs_reject_null_before_effects() {
 }
 
 #[test]
-fn native_schema_keeps_exec_timeout_optional_and_uncapped() {
-    // The frozen provider schema is where the optional-and-uncapped
-    // timeout contract is declared. Runtime long-timeout behavior belongs
-    // to the command owner; assert only the declaration here.
+fn native_bash_schema_uses_pi_name_and_optional_seconds() {
     let catalog = ion_core::ToolSet::new([
         Arc::new(LocalTools::new(std::env::temp_dir()).unwrap()) as Arc<dyn ToolSource>,
     ])
     .snapshot();
     let specs = catalog.specs();
-    let exec = specs
-        .iter()
-        .find(|spec| spec.name == "exec")
-        .expect("exec is registered");
-    assert_eq!(exec.input_schema["required"], json!(["command"]));
-    assert_eq!(exec.input_schema["additionalProperties"], false);
+    let bash = specs.iter().find(|spec| spec.name == "bash").unwrap();
+    assert!(!catalog.is_declared("exec"));
+    assert_eq!(bash.input_schema["required"], json!(["command"]));
+    assert_eq!(bash.input_schema["additionalProperties"], false);
+    assert_eq!(bash.input_schema["properties"]["timeout"]["type"], "number");
     assert_eq!(
-        exec.input_schema["properties"]["timeout_ms"]["type"],
-        "integer"
+        bash.input_schema["properties"]["timeout"]["maximum"],
+        json!(command::MAX_TIMEOUT_SECONDS)
     );
-    assert_eq!(exec.input_schema["properties"]["timeout_ms"]["minimum"], 1);
-    // No upper bound: the declaration accepts arbitrarily long positive
-    // limits rather than inventing a maximum.
-    assert_eq!(
-        exec.input_schema["properties"]["timeout_ms"].get("maximum"),
-        None
-    );
+    assert!(bash.input_schema["properties"].get("timeout_ms").is_none());
 }
 
 #[test]
@@ -744,8 +734,8 @@ async fn turn_cancellation_waits_for_native_tool_settlement_with_or_without_warm
                 role: Role::Assistant,
                 content: vec![Content::ToolCall(ToolCall {
                     id: "running".into(),
-                    name: "exec".into(),
-                    arguments: json!({"command":"printf 'OBSERVED_BEFORE_CANCEL\\n'; printf ready > ready; exec sleep 30", "timeout_ms": 120000}),
+                    name: "bash".into(),
+                    arguments: json!({"command":"printf 'OBSERVED_BEFORE_CANCEL\\n'; printf ready > ready; exec sleep 30", "timeout": 120}),
                     raw_arguments: None,
                 })],
                 provider_replay: None,

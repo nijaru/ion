@@ -26,9 +26,16 @@ pub struct ToolVetoSettings {
     pub args: Vec<String>,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    /// Set to 2 after reviewing the program for the `bash` tool contract.
+    #[serde(default)]
+    pub tool_api: Option<u8>,
 }
 impl ToolVetoSettings {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.tool_api.is_none_or(|version| version == 2),
+            "tool veto tool_api must be 2 if set"
+        );
         ensure!(
             !self.program.is_empty() && !self.program.contains('\0'),
             "tool veto program must be nonempty and contain no NUL"
@@ -99,6 +106,13 @@ impl ToolPolicy for ToolVeto {
         stop: CancellationToken,
     ) -> BoxFuture<'a, Result<ToolDecision, String>> {
         Box::pin(async move {
+            if request.call.name == crate::local_tools::BASH_TOOL_NAME
+                && self.settings.tool_api.is_none()
+            {
+                return Ok(ToolDecision::Deny {
+                    reason: "The operator must review the veto for the bash tool and set tool_veto.tool_api to 2.".into(),
+                });
+            }
             let mut input = serde_json::to_vec(&Request {
                 tool_name: &request.call.name,
                 arguments: &request.call.arguments,

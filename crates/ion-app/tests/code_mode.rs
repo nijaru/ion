@@ -212,7 +212,7 @@ async fn read_only_discovery_is_callable_from_code_mode_without_mutation_authori
                 files: found.value.files,
                 match: grepped.value.matches[0],
                 content: read.value.content,
-                exec: typeof tools.exec,
+                bash: typeof tools.bash,
                 edit: typeof tools.edit,
                 write: typeof tools.write,
             };
@@ -278,7 +278,7 @@ async fn read_only_discovery_is_callable_from_code_mode_without_mutation_authori
     assert_eq!(result["match"]["path"], "nested/note.txt");
     assert_eq!(result["match"]["line"], 2);
     assert_eq!(result["content"], "needle here\n");
-    assert_eq!(result["exec"], "undefined");
+    assert_eq!(result["bash"], "undefined");
     assert_eq!(result["edit"], "undefined");
     assert_eq!(result["write"], "undefined");
     assert_eq!(
@@ -298,7 +298,7 @@ async fn history_retrieves_compacted_evidence_through_direct_and_code_mode_route
     let model = Arc::new(ScriptedModelService::new([
         response(vec![Content::ToolCall(ToolCall {
             id: "source".into(),
-            name: "exec".into(),
+            name: "bash".into(),
             arguments: json!({"command":"printf 'HISTORY_NEEDLE\n' >> effects; printf 'HISTORY_NEEDLE\n'"}),
             raw_arguments: None,
         })]),
@@ -316,7 +316,7 @@ async fn history_retrieves_compacted_evidence_through_direct_and_code_mode_route
             r#"
             const found = await tools.history({action:'search',query:'HISTORY_'+'NEEDLE'});
             if (found.is_error) throw new Error(JSON.stringify(found.value));
-            const target = found.value.entries.find(entry => entry.kind === 'tool_result' && entry.tool && entry.tool.name === 'exec');
+            const target = found.value.entries.find(entry => entry.kind === 'tool_result' && entry.tool && entry.tool.name === 'bash');
             if (!target) throw new Error('missing historical tool result');
             const page = await tools.history({action:'read',entry:target.entry,limit:512});
             if (page.is_error) throw new Error(JSON.stringify(page.value));
@@ -346,7 +346,7 @@ async fn history_retrieves_compacted_evidence_through_direct_and_code_mode_route
         .entries
         .iter()
         .position(|entry| {
-            matches!(entry, SessionEntry::ToolResult { result, .. } if result.name == "exec")
+            matches!(entry, SessionEntry::ToolResult { result, .. } if result.name == "bash")
         })
         .unwrap() as u64
         + 1;
@@ -647,8 +647,8 @@ async fn observer_panic_stops_and_joins_other_started_vm_children() {
         [response(vec![code(
             "parent",
             r#"
-        const slow=tools.exec({command:'printf "%s" "$$" > slow.pid; exec sleep 30',timeout_ms:120000});
-        const fast=tools.exec({command:'while [ ! -f slow.pid ]; do sleep 0.01; done; printf FAST_DONE',timeout_ms:120000});
+        const slow=tools.bash({command:'printf "%s" "$$" > slow.pid; exec sleep 30',timeout:120});
+        const fast=tools.bash({command:'while [ ! -f slow.pid ]; do sleep 0.01; done; printf FAST_DONE',timeout:120});
         await Promise.all([slow,fast]); return true;
     "#,
         )])],
@@ -843,7 +843,7 @@ async fn guest_budget_excludes_awaited_host_work_and_post_return_settlement() {
                 response(vec![code(
                     "parent",
                     &format!(
-                        "const pending = [0,1,2,3].map(i => tools.exec({{command:`sleep 0.4; printf done > settled-${{i}}`}})); {} return 7;",
+                        "const pending = [0,1,2,3].map(i => tools.bash({{command:`sleep 0.4; printf done > settled-${{i}}`}})); {} return 7;",
                         if awaited {
                             "await Promise.all(pending);"
                         } else {
@@ -890,7 +890,7 @@ async fn cancellation_settles_native_children_before_return() {
         &root.0,
         [response(vec![code(
             "parent",
-            "await Promise.all(['a','b'].map(x => tools.exec({command:`printf started; printf ready > ${x}; exec sleep 30`,timeout_ms:120000}))); return true;",
+            "await Promise.all(['a','b'].map(x => tools.bash({command:`printf started; printf ready > ${x}; exec sleep 30`,timeout:120}))); return true;",
         )])],
         CodeLimits::default(),
     );
@@ -951,8 +951,8 @@ async fn child_commit_failure_blocks_consumption_drains_started_work_and_reopens
         BEGIN SELECT RAISE(ABORT,'child observation fault'); END;").unwrap();
     let (agent, model) = make_agent(&root.0, [response(vec![code("parent",
         "await Promise.all([
-            tools.exec({command:'printf first > first; sleep 0.15; printf FIRST'}),
-            tools.exec({command:'printf second > second; printf SECOND; exec sleep 30',timeout_ms:120000})]);
+            tools.bash({command:'printf first > first; sleep 0.15; printf FIRST'}),
+            tools.bash({command:'printf second > second; printf SECOND; exec sleep 30',timeout:120})]);
          await tools.write({path:'dependent',content:'must not happen'}); return true;")])], CodeLimits::default());
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -1087,7 +1087,7 @@ async fn failed_guest_evidence_is_rediscovered_after_cut_and_reopen_without_reex
         [
             response(vec![code(
                 "original",
-                "await tools.read({path:'report'}); await tools.exec({command:'printf ONCE >> effects; printf ORIGINAL_FAILURE >&2; exit 7'}); throw new Error('after effects');",
+                "await tools.read({path:'report'}); await tools.bash({command:'printf ONCE >> effects; printf ORIGINAL_FAILURE >&2; exit 7'}); throw new Error('after effects');",
             )]),
             response(vec![Content::Text("FAILED_GUEST".into())]),
             // Deliberately omit the locator to exercise a lossy summary boundary,
@@ -1222,7 +1222,7 @@ async fn guest_failure_retains_prior_mutation_and_budget_exhaustion_settles_nati
         let root = Workspace::new();
         let session = root.session();
         let script = if exhaust_budget {
-            "await tools.write({path:'effect',content:'kept'}); void tools.exec({command:'printf BEFORE_BUDGET; exec sleep 30',timeout_ms:120000}); while(true) {}"
+            "await tools.write({path:'effect',content:'kept'}); void tools.bash({command:'printf BEFORE_BUDGET; exec sleep 30',timeout:120}); while(true) {}"
         } else {
             "await tools.write({path:'effect',content:'kept'}); throw new Error('after mutation');"
         };

@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory(prefix="ion-subagent-routing-") as temporary:
                 elif child:
                     assert user == "CHILD_" + current["name"]
                     names = {item["function"]["name"] for item in body.get("tools", [])}
-                    assert not names.intersection({"subagent", "exec", "ask_user_question"}), names
+                    assert not names.intersection({"subagent", "bash", "ask_user_question"}), names
                     assert ("SETTLED_FORK_SEED" in json.dumps(body)) == current["fork"]
                     assert "PARENT_" not in json.dumps(body), "unfinished initiating Turn leaked"
                     if fresh:

@@ -50,9 +50,9 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
                 calls = [
                     ("read", {"path": "data.txt"}),
                     ("edit", {"path": "data.txt", "base_digest": data_digest, "edits": [{"old_text": "observed data", "new_text": "UPDATED_SNAPSHOT"}]}),
-                    ("exec", {"command": "printf 'FIRST_%s\\nmid-one\\nmid-two\\nmid-three\\nCOMMAND_OUTPUT_%s\\n' HIDDEN ONCE; seq -f 'LIVE_%02g' 25 >&2; while ! test -f release-preview; do sleep 0.05; done"}),
+                    ("bash", {"command": "printf 'FIRST_%s\\nmid-one\\nmid-two\\nmid-three\\nCOMMAND_OUTPUT_%s\\n' HIDDEN ONCE; seq -f 'LIVE_%02g' 25 >&2; while ! test -f release-preview; do sleep 0.05; done"}),
                 ] if len(requests) == 1 else [
-                    ("exec", {"command": "printf 'FUTURE_%s\\nmid-one\\nmid-two\\nfuture-last\\n' FIRST"}),
+                    ("bash", {"command": "printf 'FUTURE_%s\\nmid-one\\nmid-two\\nfuture-last\\n' FIRST"}),
                 ]
                 delta = {
                     "content": "NARRATIVE_ONCE" if len(requests) == 1 else "FUTURE_NARRATIVE",
@@ -222,20 +222,20 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         while "Recorded tools · 3 match(es)" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
             assert time.monotonic() < deadline, f"recorded tool list did not open:\n{pane}"
             time.sleep(0.02)
-        assert pane.index("3 · exec") < pane.index("2 · edit") < pane.index("1 · read"), pane
+        assert pane.index("3 · bash") < pane.index("2 · edit") < pane.index("1 · read"), pane
         tmux("send-keys", "-t", "ion", "Escape")
         while not composer_ready(pane := tmux("capture-pane", "-p", "-t", "ion")) or "Recorded tools" in pane:
             assert time.monotonic() < deadline, f"tool list did not return to composer:\n{pane}"
             time.sleep(0.02)
 
         # Search for a marker omitted from the preview and not present in
-        # the exec arguments, then open the original numbered evidence.
+        # the bash arguments, then open the original numbered evidence.
         tmux("send-keys", "-t", "ion", "-l", "/tools output FIRST_HIDDEN")
         tmux("send-keys", "-t", "ion", "Enter")
         while "Recorded tool output · 1 match(es)" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
             assert time.monotonic() < deadline, f"recorded output search did not find the command:\n{pane}"
             time.sleep(0.02)
-        assert "3 · exec" in pane, pane
+        assert "3 · bash" in pane, pane
         tmux("send-keys", "-t", "ion", "Enter")
         while '"stdout": (text)\n    FIRST_HIDDEN' not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
             assert time.monotonic() < deadline, f"saved stdout did not open:\n{pane}"
@@ -310,7 +310,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         tmux("send-keys", "-t", "ion", "M-o")
         while True:
             pane = tmux("capture-pane", "-p", "-t", "ion")
-            if "Tool 3: exec" in pane and "FIRST_HIDDEN" in pane:
+            if "Tool 3: bash" in pane and "FIRST_HIDDEN" in pane:
                 break
             assert time.monotonic() < deadline, f"Alt-O did not show recorded output:\n{pane}"
             time.sleep(0.02)
@@ -324,7 +324,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         while "FIRST_HIDDEN" not in (pane := tmux("capture-pane", "-p", "-t", "ion")):
             assert time.monotonic() < deadline, f"Home did not return to the start of recorded output:\n{pane}"
             time.sleep(0.02)
-        assert "Tool 3: exec" in pane, pane
+        assert "Tool 3: bash" in pane, pane
         tmux("send-keys", "-t", "ion", "M-o")
         while True:
             pane = tmux("capture-pane", "-p", "-t", "ion")
@@ -356,7 +356,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
         tmux("send-keys", "-t", "ion", "Left", "M-o")
         while True:
             pane = tmux("capture-pane", "-p", "-t", "ion")
-            if "Tool 3: exec" in pane and "FIRST_HIDDEN" in pane:
+            if "Tool 3: bash" in pane and "FIRST_HIDDEN" in pane:
                 break
             assert time.monotonic() < deadline, f"fullscreen did not open committed output:\n{pane}"
             time.sleep(0.02)

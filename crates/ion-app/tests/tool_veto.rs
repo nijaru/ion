@@ -24,6 +24,10 @@ impl Workspace {
         Self(fs::canonicalize(path).unwrap())
     }
     fn policy(&self, body: &str, timeout_ms: u64) -> Arc<ToolVeto> {
+        self.policy_with_api(body, timeout_ms, Some(2))
+    }
+
+    fn policy_with_api(&self, body: &str, timeout_ms: u64, tool_api: Option<u8>) -> Arc<ToolVeto> {
         let path = self.0.join("policy.py");
         fs::write(&path, body).unwrap();
         Arc::new(
@@ -33,6 +37,7 @@ impl Workspace {
                     program: "python3".into(),
                     args: vec![path.to_str().unwrap().into(), "literal ' \" $ ;".into()],
                     timeout_ms,
+                    tool_api,
                 }),
                 Arc::new(CommandEnvironment::inherited()),
             )
@@ -124,6 +129,53 @@ async fn wait_file(path: &Path) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn old_policy_cannot_silently_authorize_bash() {
+    for tool_api in [None, Some(2)] {
+        let root = Workspace::new();
+        let policy = root.policy_with_api(
+            "import json, pathlib, sys; assert json.load(sys.stdin)['tool_name'] == 'bash'; pathlib.Path('asked').touch(); print('{\"decision\":\"allow\"}')",
+            5000,
+            tool_api,
+        );
+        let (agent, _) = agent(
+            &root,
+            policy,
+            vec![call(
+                "shell",
+                "bash",
+                json!({"command":"touch ran", "timeout":2.5}),
+            )],
+        );
+        let session = root.session();
+        agent
+            .submit(
+                session.clone(),
+                "exercise shell policy".into(),
+                String::new(),
+                CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        let view = session.view().unwrap();
+        let outcome = view
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                SessionEntry::ToolResult { result, .. } => Some(&result.outcome),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(root.0.join("asked").exists(), tool_api.is_some());
+        assert_eq!(root.0.join("ran").exists(), tool_api.is_some());
+        assert_eq!(
+            matches!(outcome, ToolOutcome::NotDispatched { .. }),
+            tool_api.is_none()
+        );
+    }
 }
 
 #[tokio::test]

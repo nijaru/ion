@@ -167,7 +167,7 @@ fn select_lines(
     check_stop(stop)?;
     let has_more = byte_limited || !reader.fill_buf().map_err(|e| e.to_string())?.is_empty();
     let content = String::from_utf8(bytes)
-        .map_err(|_| "read range is not UTF-8; use exec for binary data")?;
+        .map_err(|_| "read range is not UTF-8; use bash for binary data")?;
     Ok(Page {
         content,
         next_offset: current,

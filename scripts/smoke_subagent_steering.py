@@ -45,7 +45,7 @@ const ids = [];
 const start = async (task, extra={}) => { const r=await tools.subagent({action:'start',task,mode:'background',...extra}); ids.push(r.value.id); return r.value.id; };
 const steer = (child,message) => tools.subagent({action:'steer',id:child,message});
 const wait = child => tools.subagent({action:'wait',ids:[child],timeout_ms:10000});
-const ready = name => tools.exec({command:'while [ ! -f '+name+'.ready ]; do sleep 0.01; done',timeout_ms:10000});
+const ready = name => tools.bash({command:'while [ ! -f '+name+'.ready ]; do sleep 0.01; done',timeout:10});
 try {
   const worker=await start('WORKER'), cancel=await start('CANCEL');
   await Promise.all([ready('WORKER'),ready('CANCEL')]);
@@ -98,7 +98,7 @@ try {
                 elif count == 1:
                     assert task in ("WORKER", "CANCEL", "DEADLINE"), task
                     assert "subagent" not in {t["function"]["name"] for t in body.get("tools", [])}
-                    delta = tool("exec", {"command": "exec " + shlex.join([sys.executable, str(program), task]), "timeout_ms": 15000})
+                    delta = tool("bash", {"command": "exec " + shlex.join([sys.executable, str(program), task]), "timeout": 15})
                 elif task == "WORKER" and count == 2:
                     assert users == ["WORKER", GUIDANCE], users
                     roles = [m["role"] for m in body["messages"]]
@@ -141,7 +141,7 @@ try {
         subprocess.run([BINARY, "use", "smoke", "steering", "--wire", "chat-completions",
                         "--max-output-tokens", "256", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1"],
                        env=env, capture_output=True, text=True, check=True, timeout=50)
-        process = run("--tools", "read,write,exec,subagent,code_mode", "--code-mode", "--json", "run", "PARENT")
+        process = run("--tools", "read,write,bash,subagent,code_mode", "--code-mode", "--json", "run", "PARENT")
         records = [json.loads(line) for line in process.stdout.splitlines()]
         finished = next(record for record in records if record["type"] == "tool_finished")
         assert not finished["is_error"] and "result" in finished["output"], records

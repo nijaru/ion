@@ -278,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = payload["output"]
             return envelope["is_error"], payload
         if step == 1:
-            name, arguments = "exec", dict(command=coding["command"], timeout_ms=5000)
+            name, arguments = "bash", dict(command=coding["command"], timeout=5)
         elif step == 2:
             failed, output = result(1)
             assert failed and output["exit_code"] == 1 and "CODING_CHECK_FAILED" in output["stdout"]
@@ -306,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
             assert not failed and output["new_digest"] == hashlib.sha256(coding["after"].encode()).hexdigest()
             assert coding["source"].read_text() == coding["after"]
             assert coding["counter"].read_text() == "0\n"
-            name, arguments = "exec", dict(command=coding["command"], timeout_ms=5000)
+            name, arguments = "bash", dict(command=coding["command"], timeout=5)
         else:
             failed, output = result(6)
             assert not failed and output["exit_code"] == 0 and "CODING_CHECK_PASSED" in output["stdout"]
@@ -322,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
     def overflow_response(self, body, step):
         fixture = overflow[self.path]
         if step == 1:
-            invocation = call(dict(command=fixture["command"]), name="exec")
+            invocation = call(dict(command=fixture["command"]), name="bash")
             invocation.update(id="fc_overflow_seed", call_id="call_overflow_seed")
             return finish([dict(type="reasoning", id="rs_overflow", summary=[], encrypted_content="OVERFLOW_CIPHER"), invocation])
         if step == 2:
@@ -337,7 +337,7 @@ class Handler(BaseHTTPRequestHandler):
             if fixture["mode"] == "observed":
                 # The failed terminal snapshot itself is output observation;
                 # a complete native call is still not execution authority.
-                invocation = call(dict(command=fixture["forbidden_command"]), name="exec")
+                invocation = call(dict(command=fixture["forbidden_command"]), name="bash")
                 invocation.update(id="fc_overflow_forbidden", call_id="call_overflow_forbidden")
                 output = [invocation]
             return failed(output, dict(input_tokens=31, output_tokens=5 if output else 0), code="context_length_exceeded")
@@ -525,7 +525,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         check.write_text("import pathlib, runpy, sys\nroot = pathlib.Path(__file__).parent\nvalue = runpy.run_path(str(root / 'answer.py'))['answer']()\nwith (root / 'coding-checks').open('a') as output:\n    output.write(f'{value}\\n')\nprint('CODING_CHECK_PASSED' if value == 2 else 'CODING_CHECK_FAILED')\nsys.exit(0 if value == 2 else 1)\n")
         check_digest = hashlib.sha256(check.read_bytes()).hexdigest()
         coding["command"] = f"{shlex.quote(sys.executable)} -I -B check.py"
-        repaired = submit("coding", "Repair answer.py and verify it.", "--tools", "read,edit,exec")
+        repaired = submit("coding", "Repair answer.py and verify it.", "--tools", "read,edit,bash")
         assert (repaired[-1]["type"], repaired[-1]["status"]) == ("run_end", "completed"), repaired
         assert sum(item["type"] == "tool_started" for item in repaired) == 6
         assert coding["source"].read_text() == coding["after"]
@@ -536,7 +536,7 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         # Retain a large settled suffix so the cut genuinely removes every old
         # repair result from working context, not just an unrelated early entry.
         coding["phase"] = "padding"
-        submit("coding", "Settled context:\n" + "retain recent context\n" * 4096, "--tools", "read,edit,exec")
+        submit("coding", "Settled context:\n" + "retain recent context\n" * 4096, "--tools", "read,edit,bash")
         before_compaction = inspect("coding")
         coding["phase"] = "summary"
         run(env, "--cwd", workspace, "--session", work / "coding.sqlite", "compact")
@@ -565,11 +565,11 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
                 command=f"printf 'once\\n' >> {shlex.quote(counter.name)}; printf 'PRESSURE_EFFECT_OBSERVED\\n'",
                 forbidden_command=f"printf 'forbidden\\n' >> {shlex.quote(forbidden.name)}")
             select(prefix)
-            seeded = submit(name, "Record the initial effect.", "--tools", "exec")
+            seeded = submit(name, "Record the initial effect.", "--tools", "bash")
             assert (seeded[-1]["type"], seeded[-1]["status"]) == ("run_end", "completed"), seeded
             before = inspect(name)
             assert counter.read_text() == "once\n"
-            continued = submit(name, "Continue after context pressure.", "--tools", "exec", success=mode == "recover")
+            continued = submit(name, "Continue after context pressure.", "--tools", "bash", success=mode == "recover")
             assert not any(item["type"] in ("provider_retry", "tool_started", "tool_finished") for item in continued), continued
             assert counter.read_text() == "once\n" and not forbidden.exists(), "recovery replayed or dispatched an effect"
             after = inspect(name)

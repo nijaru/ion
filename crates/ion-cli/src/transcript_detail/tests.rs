@@ -13,7 +13,7 @@ fn activity(ordinal: usize) -> TranscriptActivity {
             ordinal,
         }),
         call_id: format!("call-{ordinal}"),
-        name: "exec".into(),
+        name: "bash".into(),
         activity: ToolActivity {
             kind: ToolActivityKind::Command,
             subject: Some("check".into()),
@@ -201,14 +201,14 @@ fn selected_tools_open_at_the_heading_and_can_scroll_to_the_end() {
     let history = tool_history(vec![first, second]);
     let mut view = DetailView::new(Some((NonZeroUsize::MIN, identity)));
     view.prepare(history.items.iter(), &[], 0, 30);
-    assert!(view.window(8)[0].starts_with("Tool 1: exec"));
+    assert!(view.window(8)[0].starts_with("Tool 1: bash"));
     for height in [8, 20] {
         view.window(height);
         let step = height - 2;
         view.navigate(KeyAction::PageDown);
         assert_eq!(view.window(height)[0], view.rows()[step]);
         view.navigate(KeyAction::PageUp);
-        assert!(view.window(height)[0].starts_with("Tool 1: exec"));
+        assert!(view.window(height)[0].starts_with("Tool 1: bash"));
     }
     view.window(8);
     view.navigate(KeyAction::DetailEnd);
@@ -217,10 +217,10 @@ fn selected_tools_open_at_the_heading_and_can_scroll_to_the_end() {
     view.prepare(history.items.iter(), &[], 0, 24);
     assert_eq!(view.anchor, bottom);
     view.navigate(KeyAction::DetailStart);
-    assert!(view.window(8)[0].starts_with("Tool 1: exec"));
+    assert!(view.window(8)[0].starts_with("Tool 1: bash"));
     view.navigate(KeyAction::Later);
     view.prepare(history.items.iter(), &[], 0, 24);
-    assert!(view.window(8)[0].starts_with("Tool 2: exec"));
+    assert!(view.window(8)[0].starts_with("Tool 2: bash"));
 }
 
 #[test]
@@ -848,7 +848,7 @@ fn conversation_tracks_active_facts_and_preserves_full_results() {
         turn: 2,
         content: vec![Content::ToolCall(ToolCall {
             id: "call".into(),
-            name: "exec".into(),
+            name: "bash".into(),
             arguments: serde_json::json!({"command": "run-check"}),
             raw_arguments: None,
         })],
@@ -876,7 +876,7 @@ fn conversation_tracks_active_facts_and_preserves_full_results() {
     assert!(initial.contains("no committed result"));
     live.observe(&AgentEvent::ToolFinished {
         call_id: "call".into(),
-        name: "exec".into(),
+        name: "bash".into(),
         activity,
         outcome: ion_core::ToolOutcome::Observed {
             projection: ion_core::ToolResultProjection::Observed,
@@ -913,7 +913,7 @@ fn conversation_tracks_active_facts_and_preserves_full_results() {
     let restarted = view.rows().join("\n");
     assert!(!restarted.contains("PROVISIONAL_TEXT"));
     assert!(restarted.contains("END_MARKER"));
-    assert_eq!(restarted.matches("Tool 1: exec").count(), 1);
+    assert_eq!(restarted.matches("Tool 1: bash").count(), 1);
     let mut selected = DetailView::new(Some((
         NonZeroUsize::new(1).unwrap(),
         tools(live.projection().items.iter())

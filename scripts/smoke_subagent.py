@@ -336,9 +336,9 @@ os.write(2, b'MERGED_STDERR\\n')
                 elif user == "SEED":
                     delta = {"content": "SEEDED_CONTEXT"}
                 elif user == "PARENT_BUSY":
-                    delta = call("exec", {"command": "printf '%s' $$ > busy.pid; touch busy.ready; exec sleep 30", "timeout_ms":120000})
+                    delta = call("bash", {"command": "printf '%s' $$ > busy.pid; touch busy.ready; exec sleep 30", "timeout":120})
                 elif user == "PARENT_BG_FAULT_ACTIVE" and not fresh:
-                    delta = call("exec", {"command":"printf '%s' $$ > active.pid; touch active.ready; exec sleep 30", "timeout_ms":120000})
+                    delta = call("bash", {"command":"printf '%s' $$ > active.pid; touch active.ready; exec sleep 30", "timeout":120})
                 elif user.startswith("PARENT_"):
                     assert "subagent" in tools
                     if fresh:
@@ -358,7 +358,7 @@ os.write(2, b'MERGED_STDERR\\n')
                         if user == "PARENT_BG_EOF":
                             arguments["task"] += " " + "x" * 64000
                         if user == "PARENT_BG_WAIT":
-                            code = "const r=await tools.subagent(" + json.dumps(arguments) + "); await tools.exec({command:'while [ ! -f CHILD_BG_WAIT.ready ]; do sleep 0.01; done; touch parent.work',timeout_ms:10000}); const joined=await tools.subagent({action:'wait',ids:[r.value.id]}); const same=await tools.subagent({action:'status',id:r.value.id}); const ack=await tools.subagent({action:'acknowledge',id:r.value.id}); return {joined:joined.value.runs[0],same:same.value,ack:ack.value};"
+                            code = "const r=await tools.subagent(" + json.dumps(arguments) + "); await tools.bash({command:'while [ ! -f CHILD_BG_WAIT.ready ]; do sleep 0.01; done; touch parent.work',timeout:10}); const joined=await tools.subagent({action:'wait',ids:[r.value.id]}); const same=await tools.subagent({action:'status',id:r.value.id}); const ack=await tools.subagent({action:'acknowledge',id:r.value.id}); return {joined:joined.value.runs[0],same:same.value,ack:ack.value};"
                             delta = call("code_mode", {"code":code})
                         elif user == "PARENT_COMPOSED":
                             delta = call("code_mode", {"code":"const r=await tools.subagent(" + json.dumps(arguments) + "); return r.value;"})
@@ -390,12 +390,12 @@ os.write(2, b'MERGED_STDERR\\n')
                         if user == "CHILD_PROCESS_RESOURCE":
                             delta = call("process", {"action":"start", "backend":"pty", "command":"printf '%s' $$ > CHILD_PROCESS_RESOURCE.pid; touch CHILD_PROCESS_RESOURCE.ready; exec sleep 30"})
                         elif user == "CHILD_CANCEL":
-                            delta = call("exec", {"command":"printf '%s' $$ > CHILD_CANCEL.pid; touch CHILD_CANCEL.ready; exec sleep 30", "timeout_ms":120000})
+                            delta = call("bash", {"command":"printf '%s' $$ > CHILD_CANCEL.pid; touch CHILD_CANCEL.ready; exec sleep 30", "timeout":120})
                         elif user.startswith("CHILD_BG_"):
                             release = "parent.work" if user == "CHILD_BG_WAIT" else user + ".release"
                             redirect = ">>" if user == "CHILD_BG_DRAIN" else ">"
                             native = "printf '%s' $$ > " + user + ".pid; touch " + user + ".ready; while [ ! -f " + release + " ]; do sleep 0.01; done; printf CHILD_EFFECT " + redirect + " " + user + ".effect"
-                            delta = call("exec", {"command":native,"timeout_ms":120000})
+                            delta = call("bash", {"command":native,"timeout":120})
                         else:
                             marker = next(name for name in tools if name.startswith("mcp__") and name.endswith("marker"))
                             if user == "CHILD_COMPOSED":
@@ -407,7 +407,7 @@ os.write(2, b'MERGED_STDERR\\n')
                                 second["index"] = 1
                                 calls = [first, second]
                                 if user == "CHILD_DIRECT":
-                                    third = call("exec", {"command":'printf "%s" "$ION_ENV_MARKER" > CHILD_COMMAND_ENV.txt'})["tool_calls"][0]
+                                    third = call("bash", {"command":'printf "%s" "$ION_ENV_MARKER" > CHILD_COMMAND_ENV.txt'})["tool_calls"][0]
                                     third["index"] = 2
                                     calls.append(third)
                                 delta = {"tool_calls":calls}
@@ -586,7 +586,7 @@ os.write(2, b'MERGED_STDERR\\n')
         observed = rpc.request("get_background")["data"]["background"]["runs"][0]["progress"]
         assert observed["child_session"] == job["receipt"]["record"]["child"]
         assert observed["request"] == {"scope":"ion.delegation","id":child_id}
-        assert observed["current_tool"] == "exec" and observed["last_activity_at_ms"] > 0
+        assert observed["current_tool"] == "bash" and observed["last_activity_at_ms"] > 0
         assert observed["provisional_output"] is None
         rpc.settled(1, "completed")
         # Abort a different active parent operation, not the transferred child.

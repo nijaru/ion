@@ -59,7 +59,7 @@ const empty = await tools.subagent({action:'list'});
 const held = await start({task:'HELD',join_timeout_ms:50});
 if (held.is_error) return {unsupported:held};
 try {
-  const ready = await tools.exec({command:'while [ ! -f native.before ]; do sleep 0.01; done',timeout_ms:10000});
+  const ready = await tools.bash({command:'while [ ! -f native.before ]; do sleep 0.01; done',timeout:10});
   const live = await tools.subagent({action:'status',id:held.value.id});
   const brief = await tools.subagent({action:'wait',ids:[held.value.id],timeout_ms:10});
   const guided = await tools.subagent({action:'steer',id:held.value.id,message:'FOLLOW_LITERAL'});
@@ -101,8 +101,8 @@ try {
                     else:
                         assert task == "HELD", task
                         if count == 1:
-                            delta = tool("exec", {"command": "exec " + shlex.join([sys.executable, str(program)]),
-                                                  "timeout_ms": 120000})
+                            delta = tool("bash", {"command": "exec " + shlex.join([sys.executable, str(program)]),
+                                                  "timeout": 120})
                         else:
                             assert count == 2 and "FOLLOW_LITERAL" in json.dumps(body), body
                             actual = json.loads((workspace / "native.after").read_text())
@@ -135,7 +135,7 @@ try {
         subprocess.run([BINARY, "use", "smoke", "join", "--wire", "chat-completions",
                         "--max-output-tokens", "256", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1"],
                        env=env, capture_output=True, text=True, check=True, timeout=30)
-        process = run("--tools", "read,write,exec,subagent,code_mode", "--code-mode", "--json", "run", "PARENT")
+        process = run("--tools", "read,write,bash,subagent,code_mode", "--code-mode", "--json", "run", "PARENT")
         records = [json.loads(line) for line in process.stdout.splitlines()]
         assert not failures, failures
         finished = next(record for record in records if record["type"] == "tool_finished")

@@ -65,7 +65,7 @@ class Provider(BaseHTTPRequestHandler):
                 names = {t["function"]["name"] for t in body["tools"]}
                 assert ("web_fetch" in names) == (prompt != "WEB_EXCLUDED"), names
                 if prompt == "WEB_READONLY":
-                    assert "exec" not in names and "write" not in names, names
+                    assert "bash" not in names and "write" not in names, names
                 if prompt in {"WEB_CODE", "WEB_EXCLUDED"}:
                     code = "const r=await tools.web_fetch(" + json.dumps(args) + ");"
                     if prompt == "WEB_CODE":
@@ -179,7 +179,7 @@ class Provider(BaseHTTPRequestHandler):
             names = {t["function"]["name"] for t in body["tools"]}
             assert ("web_search" in names) == (not excluded), names
             if prompt == "SEARCH_READONLY_PARENT_PRIVATE_CONTEXT":
-                assert "exec" not in names and "write" not in names, names
+                assert "bash" not in names and "write" not in names, names
             if composed:
                 code = "const s=await tools.web_search(" + json.dumps(args) + ");"
                 if not excluded:

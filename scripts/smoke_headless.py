@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
                     event({"content": "CODING_COMPLETED"}, "stop")
                 else:
                     event({"tool_calls": [{"index": 0, "id": "optional-effect", "type": "function", "function": {
-                        "name": "exec", "arguments": json.dumps({"command": "printf 'ONCE\\n' >> effect.txt", "timeout_ms": 5000})}}]}, "tool_calls")
+                        "name": "bash", "arguments": json.dumps({"command": "printf 'ONCE\\n' >> effect.txt", "timeout": 5})}}]}, "tool_calls")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif refusal_prompt is not None:
@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
                     return  # EOF without finish_reason must not hide observed refusal output.
                 if "CORRUPT" in refusal_prompt and body["messages"][-1]["role"] != "tool":
                     event({"tool_calls": [{"index": 0, "id": "refusal-call", "type": "function", "function": {
-                        "name": "exec", "arguments": json.dumps({"command": "printf ONCE > refusal-effect", "timeout_ms": 5000})}}]})
+                        "name": "bash", "arguments": json.dumps({"command": "printf ONCE > refusal-effect", "timeout": 5})}}]})
                     event({"refusal": 42}, "tool_calls")
                 elif "COMPLETE" in refusal_prompt:
                     event({"content": None, "refusal": "I cannot "})
@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
                         "while [ ! -e native.ready ]; do sleep 0.01; done; "
                         + ("exit 0" if direct_exits else "exec sleep 30")
                     )
-                    event({"tool_calls": [{"index": 0, "id": "group", "type": "function", "function": {"name": "exec", "arguments": json.dumps({"command": command, "timeout_ms": 1000})}}]}, "tool_calls")
+                    event({"tool_calls": [{"index": 0, "id": "group", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command, "timeout": 1})}}]}, "tool_calls")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif "BURST" in prompt:
@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
                     "printf '%s\\n' $$ > native.pid; sh -c 'trap \"\" TERM; printf %s $$ > descendant.pid; touch native.ready; exec sleep 30' >/dev/null 2>&1 & exec sleep 30",
                     "touch unused",
                 ]
-                calls = [{"index": index, "id": f"call-{index}", "type": "function", "function": {"name": "exec", "arguments": json.dumps({"command": command, "timeout_ms": 120000})}} for index, command in enumerate(commands)]
+                calls = [{"index": index, "id": f"call-{index}", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command, "timeout": 120})}} for index, command in enumerate(commands)]
                 event({"tool_calls": calls}, "tool_calls")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()

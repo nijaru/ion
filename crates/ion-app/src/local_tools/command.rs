@@ -21,13 +21,15 @@ const OUTPUT_HEAD_BYTES: usize = 8 * 1024;
 const OUTPUT_GAP: &str = "\n[… middle of output omitted …]\n";
 /// Quiet-pipe allowance after the direct child exits or a stop is requested.
 pub(crate) const POST_EXIT_OUTPUT_IDLE: Duration = Duration::from_millis(100);
+/// Stock Pi's maximum optional bash timeout, in seconds.
+pub(super) const MAX_TIMEOUT_SECONDS: f64 = 2_147_483.647;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ExecInput {
+struct BashInput {
     command: String,
     #[serde(default, deserialize_with = "super::present_input")]
-    timeout_ms: Option<u64>,
+    timeout: Option<f64>,
 }
 
 /// Run a validated command in `cwd`, returning its observed streams and status.
@@ -39,16 +41,24 @@ pub(super) async fn run(
     artifacts: Option<ion_core::ArtifactSink>,
     progress: Option<ShellOutputObserver>,
 ) -> ToolOutput {
-    let input: ExecInput = match serde_json::from_value(args.clone()) {
+    let input: BashInput = match serde_json::from_value(args.clone()) {
         Ok(value) => value,
-        Err(e) => return error(format!("invalid exec arguments: {e}")),
+        Err(e) => return error(format!("invalid bash arguments: {e}")),
     };
     if input.command.is_empty() || input.command.contains('\0') {
         return error("invalid command");
     }
-    if input.timeout_ms == Some(0) {
-        return error("timeout_ms must be positive");
-    }
+    let timeout = match input.timeout {
+        None => None,
+        Some(seconds) if seconds > 0.0 && seconds <= MAX_TIMEOUT_SECONDS => {
+            Some(Duration::from_secs_f64(seconds))
+        }
+        Some(_) => {
+            return error(format!(
+                "timeout must be positive and at most {MAX_TIMEOUT_SECONDS} seconds"
+            ));
+        }
+    };
     if stop.is_cancelled() {
         return error("cancelled before command start");
     }
@@ -93,8 +103,8 @@ pub(super) async fn run(
     let mut cancelled = false;
     let mut timed_out = false;
     let deadline = async {
-        if let Some(timeout) = input.timeout_ms {
-            tokio::time::sleep(Duration::from_millis(timeout)).await;
+        if let Some(timeout) = timeout {
+            tokio::time::sleep(timeout).await;
         } else {
             std::future::pending::<()>().await;
         }
@@ -713,8 +723,8 @@ mod tests {
             .execute(
                 ion_core::ToolInvocation::untracked(
                     &ToolCall {
-                        id: "exec".into(),
-                        name: "exec".into(),
+                        id: "bash".into(),
+                        name: "bash".into(),
                         arguments: args,
                         raw_arguments: None,
                     },
@@ -736,8 +746,8 @@ mod tests {
         let output = tools(&std::env::temp_dir())
             .execute(ion_core::ToolInvocation::untracked(
                 &ToolCall {
-                    id: "exec".into(),
-                    name: "exec".into(),
+                    id: "bash".into(),
+                    name: "bash".into(),
                     arguments: json!({"command":"head -c 70000 /dev/zero | tr '\\000' x"}),
                     raw_arguments: None,
                 },
@@ -1470,8 +1480,8 @@ mod tests {
                     let catalog = tools(&root);
                     let call = ToolCall {
                         id: "stop-group".into(),
-                        name: "exec".into(),
-                        arguments: json!({"command": command, "timeout_ms": if cancel { 30000 } else { 1000 }}),
+                        name: "bash".into(),
+                        arguments: json!({"command": command, "timeout": if cancel { 30 } else { 1 }}),
                         raw_arguments: None,
                     };
                     // Continuous ready output cannot accidentally hit the idle
@@ -1555,7 +1565,7 @@ mod tests {
     async fn shell_timeout_is_opt_in_and_accepts_long_explicit_limits() {
         for args in [
             json!({"command":"printf ok"}),
-            json!({"command":"printf ok","timeout_ms":600000}),
+            json!({"command":"printf ok","timeout":600}),
         ] {
             let (output, _owner) =
                 run_exec(&std::env::temp_dir(), args, CancellationToken::new()).await;

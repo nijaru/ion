@@ -740,10 +740,39 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
         run("--cwd", workspace, "--session", restricted, "--read-only",
             "run", "Start with restricted tools")
         allowed = {tool["function"]["name"] for tool in requests[-1]["tools"]}
-        assert "read" in allowed and "exec" not in allowed, allowed
+        assert "read" in allowed and "bash" not in allowed, allowed
         run("--session", restricted, "run", "Resume without tool flags")
         reopened_tools = {tool["function"]["name"] for tool in requests[-1]["tools"]}
         assert reopened_tools == allowed, reopened_tools
+
+        canonical = root / "pi-tool-names.sqlite"
+        run("--cwd", workspace, "--session", canonical, "--tools", "read,edit,bash",
+            "run", "Use a Pi-style allowlist")
+        names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+        assert names == {"read", "edit", "bash"}, names
+        run("--session", canonical, "run", "Resume without tool flags")
+        names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+        assert names == {"read", "edit", "bash"}, names
+
+        legacy = root / "legacy-shell-exclusion.sqlite"
+        run("--cwd", workspace, "--session", legacy, "--exclude-tools", "bash",
+            "run", "Start with a shell exclusion")
+        # Replace only the test fixture's initial filter with its old on-disk
+        # representation. The old selector vetoed exec via a wildcard.
+        old = {"kind": "tool_selection", "data": {"selection": {"include": [], "exclude": ["e*"]}}}
+        with closing(sqlite3.connect(legacy)) as db:
+            db.execute("UPDATE entries SET body = ? WHERE seq = 1", (json.dumps(old).encode(),))
+            db.commit()
+        before = len(requests)
+        view = json.loads(run("--session", legacy, "inspect").stdout)
+        assert view["entries"][0] == {"entry": 1, **old}, view["entries"][0]
+        assert len(requests) == before
+        run("--session", legacy, "--tools", "read,bash", "run", "Resume with the canonical name")
+        assert len(requests) == before + 1
+        names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+        assert names == {"read"}, names
+        latest = json.loads(run("--session", legacy, "inspect").stdout)
+        assert latest["entries"][:len(view["entries"])] == view["entries"], latest
     finally:
         batch_release.set()
         server.shutdown()

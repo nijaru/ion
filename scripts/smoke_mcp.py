@@ -63,7 +63,7 @@ class Provider(BaseHTTPRequestHandler):
         elif len(requests) == 1:
             names = {tool["function"]["name"] for tool in body["tools"]}
             greet = next(name for name in names if name.startswith("mcp__4_demo__greet_user_"))
-            assert {"read", "edit", "write", "exec", "mcp__4_demo__greet_user", "mcp__4_demo__picture"} <= names, names
+            assert {"read", "edit", "write", "bash", "mcp__4_demo__greet_user", "mcp__4_demo__picture"} <= names, names
             assert any(name.startswith("mcp__4_demo__query") and len(name) <= 64 for name in names), names
             changes = [
                 {"id": "mcp", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call-mcp", "type": "function", "function": {"name": greet, "arguments": '{"name":"Ion"}'}}]}, "finish_reason": None}]},
@@ -274,7 +274,7 @@ class Provider(BaseHTTPRequestHandler):
             assert "tool_search" in names and "mcp__4_demo__picture" not in names, names
             calls = [
                 ("discover", "tool_search", {"query": "Visual laboratory", "limit": 1}),
-                ("hold", "exec", {"command": "printf ready > discovery-ready; sleep 30"}),
+                ("hold", "bash", {"command": "printf ready > discovery-ready; sleep 30"}),
                 ("unstarted", "write", {"path": "discovery-must-not-exist", "content": "wrong"}),
             ]
         elif len(discovery_requests) == 2:

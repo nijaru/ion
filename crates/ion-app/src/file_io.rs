@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 #[error("file published, but syncing its directory failed: {0}")]
 pub(crate) struct PublicationSyncError(io::Error);
 
-/// Serializes cooperating Ion mutations, not external editors or `exec` writes.
+/// Serializes cooperating Ion mutations, not external editors or shell writes.
 /// A fresh parent-directory descriptor survives target-inode replacement and
 /// coordinates separate instances/processes without leaving lock files behind.
 pub(crate) struct FileMutation<'a> {

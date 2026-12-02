@@ -1699,13 +1699,13 @@ fn chat_completion_needs_finish_and_valid_tool() {
     );
 
     let mut state = ChatState::default();
-    state.accept(&json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"broken","function":{"name":"exec","arguments":"{\"command\":"}}]},"finish_reason":"tool_calls"}]})).unwrap();
+    state.accept(&json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"broken","function":{"name":"bash","arguments":"{\"command\":"}}]},"finish_reason":"tool_calls"}]})).unwrap();
     let response = state.complete(&OutputContract::from(&request)).unwrap();
     assert_eq!(
         response.message.content,
         vec![Content::ToolCall(ToolCall {
             id: "broken".into(),
-            name: "exec".into(),
+            name: "bash".into(),
             arguments: json!({}),
             raw_arguments: Some("{\"command\":".into()),
         })]

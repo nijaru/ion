@@ -29,7 +29,7 @@ class Peer(BaseHTTPRequestHandler):
             name, arguments, call_id = "write", {"path": "effect.txt", "content": "preserved α🦀\n"}, "create-file"
         elif task == "CANCEL":
             code = "from pathlib import Path; import time; Path('started.txt').write_text('started once'); time.sleep(30)"
-            name, arguments, call_id = "exec", {"command": f"python3 -c {shlex.quote(code)}"}, "cancel-exec"
+            name, arguments, call_id = "bash", {"command": f"python3 -c {shlex.quote(code)}"}, "cancel-exec"
         else:
             if task == "CREATE_α🦀":
                 assert json.loads(messages[-1]["content"])["is_error"] is False

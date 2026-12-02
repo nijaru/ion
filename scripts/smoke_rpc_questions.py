@@ -54,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
                     # The second call must not dispatch before the question resolves.
                     calls = [
                         ("question-1", "ask_user_question", {"questions": questions}),
-                        ("dependent-1", "exec", {"command": "printf 'dependent\\n' > question-effect.txt"}),
+                        ("dependent-1", "bash", {"command": "printf 'dependent\\n' > question-effect.txt"}),
                     ]
                     delta = {"tool_calls": [
                         {"index": index, "id": call, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}

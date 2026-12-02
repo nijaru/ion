@@ -72,7 +72,7 @@ class Case:
         self.use(server)
         with (self.root / "crashed.log").open("wb") as log:
             self.child = subprocess.Popen(
-                [str(BINARY), "--cwd", str(self.workspace), "--tools", "exec,read", "run", PROMPT],
+                [str(BINARY), "--cwd", str(self.workspace), "--tools", "bash,read", "run", PROMPT],
                 env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             )
         wait_for(lambda: (self.workspace / "ready").exists(),
@@ -167,7 +167,7 @@ class Case:
                     count = len(case.requests[route])
                     if route == "before":
                         assert count == 1, "historical model request replayed"
-                        delta = self.call("old-effect", "exec", {
+                        delta = self.call("old-effect", "bash", {
                             "command": "printf 'effect\\n' >> effects; printf '%s' $$ > worker.pid; touch ready; exec sleep 90",
                         })
                     else:
@@ -175,7 +175,7 @@ class Case:
                         old = [message for message in body["messages"] if message["role"] == "tool" and message["tool_call_id"] == "old-effect"]
                         assert len(old) == 1 and "unknown" in old[0]["content"].lower(), old
                         tools = {tool["function"]["name"] for tool in body["tools"]}
-                        assert "read" in tools and "exec" not in tools, tools
+                        assert "read" in tools and "bash" not in tools, tools
                         if count == 1:
                             delta = self.call("fresh-observation", "read", {"path": "effects"})
                         else:
@@ -288,7 +288,7 @@ def qualify(mode):
             case.check_passive()
             output.clear()
             os.write(master, b"/tool 1\r")
-            wait(lambda: b"Tool 1: exec" in output and b"[no committed result]" in output)
+            wait(lambda: b"Tool 1: bash" in output and b"[no committed result]" in output)
             case.check_passive()
             output.clear()
             os.write(master, b"\x1b")
@@ -308,7 +308,7 @@ def qualify(mode):
             wait(lambda: b"1/1 matches" in output)
             output.clear()
             os.write(master, b"\x1bo")
-            wait(lambda: b"Tool 1: exec" in output and b"[no committed result]" in output)
+            wait(lambda: b"Tool 1: bash" in output and b"[no committed result]" in output)
             case.check_passive()
             output.clear()
             os.write(master, b"\x1b")

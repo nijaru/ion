@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
                 if prompt.startswith("TASK_PARENT_"):
                     name, arguments = "subagent", {"action": "start", "mode": "background", "task": prompt.replace("TASK_PARENT_", "TASK_CHILD_")}
                 else:
-                    name, arguments = "exec", {"command": "printf '%s' $$ > task.pid; touch task.ready; while [ ! -f task.release ]; do sleep 0.01; done; printf TASK_EFFECT > task.effect", "timeout_ms": 120000}
+                    name, arguments = "bash", {"command": "printf '%s' $$ > task.pid; touch task.ready; while [ ! -f task.release ]; do sleep 0.01; done; printf TASK_EFFECT > task.effect", "timeout": 120}
                 delta = {"tool_calls": [{"index": 0, "id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
             else:
                 delta = {"content": "TASK_ACCEPTED" if prompt.startswith("TASK_PARENT_") else "TASK_FINAL_🦀"}
@@ -1461,7 +1461,7 @@ def exercise_launch(work, base_env, endpoint):
         finally:
             terminal.close()
 
-        # A launched model Turn can be stopped while its real exec child is
+        # A launched model Turn can be stopped while its real bash child is
         # running. Stop joins that child, keeps unsent text/cursor, and never
         # replays the accepted launch prompt.
         pid = None
@@ -1477,7 +1477,7 @@ def exercise_launch(work, base_env, endpoint):
             terminal.wait_ready(lambda: "Turn stopped" in terminal.text())
             try:
                 os.kill(pid, 0)
-                raise AssertionError("startup Stop did not join its exec child")
+                raise AssertionError("startup Stop did not join its bash child")
             except ProcessLookupError:
                 pass
             assert len(requests) == before + 4 and not (cwd / "task.effect").exists()

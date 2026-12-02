@@ -82,15 +82,15 @@ try {
   ]);
   if (expired.is_error || survivor.is_error) return {unsupported:[expired,survivor]};
   const ids = [expired.value.id,survivor.value.id];
-  await tools.exec({command:'while [ ! -f EXPIRE.ready ] || [ ! -f SURVIVE.ready ]; do sleep 0.01; done',timeout_ms:10000});
+  await tools.bash({command:'while [ ! -f EXPIRE.ready ] || [ ! -f SURVIVE.ready ]; do sleep 0.01; done',timeout:10});
   const brief = await tools.subagent({action:'wait',ids:ids,timeout_ms:10});
   const first = await tools.subagent({action:'wait',ids:ids,timeout_ms:10000});
   const retained = await tools.subagent({action:'status',id:ids[0]});
-  const checked = await tools.exec({command:CHECK_COMMAND,timeout_ms:10000});
+  const checked = await tools.bash({command:CHECK_COMMAND,timeout:10});
   await release('SURVIVE');
   const survived = await tools.subagent({action:'wait',ids:[ids[1]],timeout_ms:10000});
   const cancelled = await start('CANCEL',{mode:'background',execution_timeout_ms:7200000});
-  await tools.exec({command:'while [ ! -f CANCEL.ready ]; do sleep 0.01; done',timeout_ms:10000});
+  await tools.bash({command:'while [ ! -f CANCEL.ready ]; do sleep 0.01; done',timeout:10});
   await tools.subagent({action:'cancel',id:cancelled.value.id});
   const stopped = await tools.subagent({action:'wait',ids:[cancelled.value.id],timeout_ms:10000});
   const foreground = await start('FOREGROUND',{execution_timeout_ms:3000});
@@ -157,8 +157,8 @@ try {
                         return
                     assert "subagent" not in {item["function"]["name"] for item in body.get("tools", [])}
                     if fresh:
-                        delta = tool("exec", {"command": "exec " + shlex.join([sys.executable, str(program), user]),
-                                              "timeout_ms": 120000})
+                        delta = tool("bash", {"command": "exec " + shlex.join([sys.executable, str(program), user]),
+                                              "timeout": 120})
                         delta['content'] = 'VISIBLE_'+user
                     else:
                         assert user == "SURVIVE", f"stopped child dispatched more model work: {user}"
@@ -190,7 +190,7 @@ try {
         subprocess.run([BINARY, "use", "smoke", "deadline", "--wire", "chat-completions",
                         "--max-output-tokens", "256", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1"],
                        env=env, capture_output=True, text=True, check=True, timeout=35)
-        process = run("--tools", "read,write,exec,subagent,code_mode", "--code-mode", "--json", "run", "PARENT")
+        process = run("--tools", "read,write,bash,subagent,code_mode", "--code-mode", "--json", "run", "PARENT")
         records = [json.loads(line) for line in process.stdout.splitlines()]
         assert not failures, failures
         finished = next(record for record in records if record["type"] == "tool_finished")
@@ -253,7 +253,7 @@ try {
         # Waiting for the first timeout never turns the sibling tool's activity
         # into a heartbeat, answer, or completed effect.
         assert running['progress']['activity'] == 'tool'
-        assert running['progress']['current_tool'] == 'exec'
+        assert running['progress']['current_tool'] == 'bash'
         assert running['progress']['provisional_output']['text'] == 'VISIBLE_SURVIVE'
         assert requests.count("SURVIVE") == 2 and requests.count("PARENT") == 2, requests
         for name in ("EXPIRE", "CANCEL", "FOREGROUND"):

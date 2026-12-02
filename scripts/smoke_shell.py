@@ -51,7 +51,7 @@ def terminal_failure_settles_operation(workspace, env, mode, coding, fault):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             if coding and requests == 1:
-                delta = {"tool_calls": [{"index": 0, "id": "render-call", "type": "function", "function": {"name": "exec", "arguments": json.dumps({"command": command, "timeout_ms": 120000})}}]}
+                delta = {"tool_calls": [{"index": 0, "id": "render-call", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command, "timeout": 120})}}]}
                 finish = "tool_calls"
             else:
                 delta = {"content": "Done without tools."}

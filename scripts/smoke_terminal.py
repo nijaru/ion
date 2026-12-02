@@ -473,7 +473,7 @@ with tempfile.TemporaryDirectory(prefix="ion-terminal-") as temporary:
                     sent_selected = True
                 # The command outcome and stdout must be reachable on the
                 # first screen without paging through capture metadata.
-                if sent_selected and b"Tool 4: exec" in output[selected_start:] and b"sample data updated" in output[selected_start:] and not closed_selected:
+                if sent_selected and b"Tool 4: bash" in output[selected_start:] and b"sample data updated" in output[selected_start:] and not closed_selected:
                     os.write(master, b"\x1bo")
                     closed_selected = True
                 if closed_selected and b"Details closed" in output[selected_start:] and not sent_compact:

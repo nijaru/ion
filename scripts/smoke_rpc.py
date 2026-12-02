@@ -68,10 +68,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 return
             if users and "IO_SETTLEMENT" in str(users[-1].get("content")):
-                arguments = {"command": "printf '%s\\n' $$ > io.pid; printf 'OBSERVED_BEFORE_DISCONNECT\\n'; touch io.ready; exec sleep 30", "timeout_ms": 120000}
+                arguments = {"command": "printf '%s\\n' $$ > io.pid; printf 'OBSERVED_BEFORE_DISCONNECT\\n'; touch io.ready; exec sleep 30", "timeout": 120}
                 event({"tool_calls": [
-                    {"index": 0, "id": "io-call", "type": "function", "function": {"name": "exec", "arguments": json.dumps(arguments)}},
-                    {"index": 1, "id": "unused-io", "type": "function", "function": {"name": "exec", "arguments": json.dumps({"command": "touch io.unused"})}},
+                    {"index": 0, "id": "io-call", "type": "function", "function": {"name": "bash", "arguments": json.dumps(arguments)}},
+                    {"index": 1, "id": "unused-io", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": "touch io.unused"})}},
                 ]}, "tool_calls")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()

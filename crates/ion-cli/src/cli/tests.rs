@@ -468,23 +468,23 @@ fn normalize_cross_level_conflicts_and_append_repeatable_options() {
 }
 
 #[test]
-fn pi_shell_name_is_rejected_without_changing_tool_pattern_matching() {
+fn shell_filters_use_the_pi_name_without_aliasing_legacy_exec() {
     for flag in ["--tools", "--exclude-tools"] {
-        let error = parse(&["ion", "run", "hello", flag, "read, bash"], false)
+        let error = parse(&["ion", "run", "hello", flag, "read, exec"], false)
             .err()
-            .expect("Pi's shell spelling should be rejected")
+            .expect("an obsolete exclusion must not silently do nothing")
             .to_string();
-        assert!(error.contains("`exec`, not `bash`"), "{error}");
+        assert!(error.contains("replace `exec` with `bash`"), "{error}");
     }
     let selection = parse(
         &[
             "ion",
             "--tools",
-            "read,exec,mcp__*__bash",
+            "read,bash,mcp__*__bash",
             "run",
             "hello",
             "--exclude-tools",
-            "exec,ask_user_question",
+            "bash,ask_user_question",
         ],
         false,
     )
@@ -492,7 +492,12 @@ fn pi_shell_name_is_rejected_without_changing_tool_pattern_matching() {
     .tool_selection;
     assert!(selection.allows("read"));
     assert!(selection.allows("mcp__4_peer__bash"));
-    assert!(!selection.allows("exec"));
+    assert!(!selection.allows("bash"));
+    let included = parse(&["ion", "--tools", "read,edit,bash", "run", "hello"], false)
+        .unwrap()
+        .tool_selection;
+    assert!(included.allows("bash"));
+    assert!(!included.allows("exec"));
 }
 
 #[test]

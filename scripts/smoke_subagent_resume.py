@@ -84,7 +84,7 @@ try {
   invalid.push(await start('SELF',{resume:PARENT}));
   const next=await start('FOLLOW2',{resume:first.path,cwd:'child'});
   if(next.is_error)return {unsupported:next};
-  const ready=await tools.exec({command:READY,timeout_ms:10000});
+  const ready=await tools.bash({command:READY,timeout:10});
   if(ready.is_error)return {unsupported:ready};
   const busy=await start('BUSY',{resume:first.path,cwd:'child'});
   const retained=await tools.subagent({action:'status',id:first.id});
@@ -126,7 +126,7 @@ try {
                         delta = {"content": "Seeded the restricted Code Mode parent"}
                 elif task == "PARENT_TWO_SEED":
                     names = {t["function"]["name"] for t in body.get("tools", [])}
-                    assert names == {"read", "exec", "subagent"}, names
+                    assert names == {"read", "bash", "subagent"}, names
                     if phase == "PARENT_TWO":
                         delta = tool("subagent", {"action": "start", "task": "FOLLOW3", "resume": str(resumed_path), "cwd": "child"}) if count == 1 else {"content": "SECOND_PARENT_DONE"}
                     else:
@@ -142,10 +142,10 @@ try {
                     if phase != "BASE":
                         assert any(m["role"] == "assistant" and m.get("content") == "SAVED:" + nonce for m in body["messages"]), body["messages"]
                         assert nonce in json.dumps([m for m in body["messages"] if m["role"] == "tool"])
-                    expected = {"read", "exec"} if phase == "FOLLOW3" else {"read", "exec", "write", "code_mode"}
+                    expected = {"read", "bash"} if phase == "FOLLOW3" else {"read", "bash", "write", "code_mode"}
                     assert names == expected, (phase, "child did not inherit the reopened parent's filter", names)
                     if count == 1:
-                        delta = tool("exec", {"command": "exec " + shlex.join([sys.executable, str(program), phase, nonce]), "timeout_ms": 20000})
+                        delta = tool("bash", {"command": "exec " + shlex.join([sys.executable, str(program), phase, nonce]), "timeout": 20})
                     elif phase == "FOLLOW2" and count == 2:
                         assert users == ["BASE", "FOLLOW2", GUIDE], users
                         delta = tool("write", {"path": "GUIDED", "content": nonce + "\n" + users[-1]})
@@ -183,7 +183,7 @@ try {
 
         configure("saved", "saved")
         configure("smoke", "parent")
-        run("--tools", "read,write,exec,subagent,code_mode", "run", "PARENT_ONE_SEED")
+        run("--tools", "read,write,bash,subagent,code_mode", "run", "PARENT_ONE_SEED")
         output = run("--continue", "--code-mode", "--json", "run", "PARENT_ONE")
         records = [json.loads(line) for line in output.stdout.splitlines()]
         completed = next(r for r in records if r["type"] == "tool_finished")
@@ -212,7 +212,7 @@ try {
         before_header, before_entries = facts(resumed_path)
         marker.write_text("CURRENT_CHILD_RESOURCES_V2\n")
         configure("fresh", "fresh")
-        run("--tools", "read,exec,subagent", "run", "PARENT_TWO_SEED")
+        run("--tools", "read,bash,subagent", "run", "PARENT_TWO_SEED")
         output = run("--continue", "--json", "run", "PARENT_TWO")
         records = [json.loads(line) for line in output.stdout.splitlines()]
         third = next(r["output"] for r in records if r["type"] == "tool_finished")

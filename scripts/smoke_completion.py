@@ -156,7 +156,7 @@ class Fixture:
                         assert "subagent" not in tools and not any(message["role"] == "user" and text(message).startswith("WATCH_") for message in messages), "child inherited parent control/context"
                         if not calls:
                             command = fixture.native(human)
-                            delta = tool("exec", {"command": command, "timeout_ms": 120000})
+                            delta = tool("bash", {"command": command, "timeout": 120})
                         else:
                             delta = {"content": "CHILD_DONE_" + human}
                     elif human == "WATCH_COMPACT" and fixture.compaction_step != "done" and (notices or fixture.compaction_notice is not None):
@@ -174,7 +174,7 @@ class Fixture:
                         if step in ("first", "second"):
                             marker = "A" if step == "first" else "B"
                             command = "python3 -c " + shlex.quote(f"import sys; sys.stdout.write('{marker}' * 70000)")
-                            delta = tool("exec", {"command": command})
+                            delta = tool("bash", {"command": command})
                             fixture.compaction_step = "second" if step == "first" else "reject"
                         elif step == "reject":
                             fixture.compaction_tail = messages[-2:]
@@ -216,7 +216,7 @@ class Fixture:
                                 assert fixture.parent_release.wait(5), "active-boundary fixture was not released"
                             delta = {"content": "ROOT_DONE_" + human}
                     elif human == "BUSY":
-                        delta = tool("exec", {"command": fixture.native("BUSY"), "timeout_ms": 120000}) if not calls else {"content": "BUSY_DONE"}
+                        delta = tool("bash", {"command": fixture.native("BUSY"), "timeout": 120}) if not calls else {"content": "BUSY_DONE"}
                     else:
                         assert human == "FRESH" or human.startswith("FOLLOW_"), human
                         delta = {"content": "FRESH_DONE"}

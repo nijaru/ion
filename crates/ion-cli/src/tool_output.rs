@@ -753,7 +753,7 @@ pub(crate) mod tests {
                 ordinal: 0,
             }),
             call_id: "command".into(),
-            name: "exec".into(),
+            name: "bash".into(),
             activity: ion_core::ToolActivity {
                 kind: ToolActivityKind::Command,
                 subject: Some("probe".into()),
