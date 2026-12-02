@@ -8,6 +8,19 @@ The coding `subagent` tool starts another Session using the same engine. The chi
 
 A child cannot recursively invoke the built-in subagent tool. If `subagent` is excluded from the parent's tools, the model cannot use it.
 
+## Continue after background Code Mode work
+
+Launch `ion --code-mode --completion-delivery wake chat`, then ask, for example:
+
+> Start a background subagent to run the test suite using Code Mode. Return
+> now and wait for its completion notice. Then read the result and summarize
+> the failing tests.
+
+The child owns the Code Mode call while the parent is idle. Ion wakes the
+parent after the child and its tools have finished and joined. A Code Mode
+call made directly in the parent stays in its current Turn; it does not
+detach an interpreter. See also [waking on a single managed program](processes.md#continue-when-a-program-ends).
+
 ## Inspect a background task
 
 Open `/tasks` in terminal chat. Search by the full task UUID, its shortened prefix, or displayed model/state text, then press Enter. The selected row shows the full task handle, parent Session and saved child Session path. List summaries show activity metadata, not task prompts, reasoning or provisional answers.

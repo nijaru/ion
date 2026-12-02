@@ -49,9 +49,10 @@ def text(message):
 
 
 class Rpc:
-    def __init__(self, fixture, policy):
+    def __init__(self, fixture, policy, code_mode=False):
         self.fixture = fixture
-        self.process = subprocess.Popen(fixture.command("--completion-delivery", policy, "rpc"), env=fixture.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        options = ["--code-mode"] if code_mode else []
+        self.process = subprocess.Popen(fixture.command("--completion-delivery", policy, *options, "rpc"), env=fixture.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         fixture.processes.append(self.process)
         self.events, self.records, self.number = queue.Queue(), [], 0
         def read():
@@ -154,10 +155,23 @@ class Fixture:
                     notices = [(index, text(message)) for index, message in enumerate(current) if message["role"] == "user" and text(message).startswith(NOTICE)]
                     if human.startswith("CHILD_"):
                         assert "subagent" not in tools and not any(message["role"] == "user" and text(message).startswith("WATCH_") for message in messages), "child inherited parent control/context"
+                        composed = human == "CHILD_WATCH_CODE_MODE"
                         if not calls:
                             command = fixture.native(human)
-                            delta = tool("bash", {"command": command, "timeout": 120})
+                            args = {"command": command, "timeout": 120}
+                            if composed:
+                                assert "code_mode" in tools
+                                code = "const r = await tools.bash(" + json.dumps(args) + "); " \
+                                    "return {marker:'CODE_MODE_JOINED', exit:r.value.output?.exit_code ?? r.value.exit_code};"
+                                delta = tool("code_mode", {"code": code})
+                            else:
+                                delta = tool("bash", args)
                         else:
+                            if composed:
+                                assert len(calls) == 1 and calls[0]["function"]["name"] == "code_mode", calls
+                                output = json.loads(messages[-1]["content"])
+                                assert not output["is_error"] and output["result"]["calls"] == 1, output
+                                assert output["result"]["result"] == {"marker": "CODE_MODE_JOINED", "exit": 0}, output
                             delta = {"content": "CHILD_DONE_" + human}
                     elif human == "WATCH_COMPACT" and fixture.compaction_step != "done" and (notices or fixture.compaction_notice is not None):
                         assert len(notices) == 1, "compaction lost the active readiness notice"
@@ -284,16 +298,24 @@ class Fixture:
 def smoke():
     fixture = Fixture()
     try:
-        for policy, case in (("inbox", "WATCH_INBOX"), ("continue", "WATCH_CONTINUE"), ("wake", "WATCH_WAKE"), ("continue", "WATCH_COMPACT")):
+        for policy, case in (("inbox", "WATCH_INBOX"), ("continue", "WATCH_CONTINUE"), ("wake", "WATCH_WAKE"),
+                             ("wake", "WATCH_CODE_MODE"), ("continue", "WATCH_COMPACT")):
             fixture.parent_waiting.clear()
             fixture.parent_release.clear()
-            rpc = Rpc(fixture, policy)
+            rpc = Rpc(fixture, policy, code_mode=case == "WATCH_CODE_MODE")
             assert rpc.request("get_state")["completion_delivery"] == policy
             rpc.send("prompt", message=case)
             if policy == "continue":
                 assert fixture.parent_waiting.wait(5), "parent never reached in-flight response"
             else:
                 assert rpc.settled(1)["text"] == "ROOT_DONE_" + case
+            if case == "WATCH_CODE_MODE":
+                # The native child command is running while its parent is idle.
+                name = "CHILD_" + case
+                until(lambda: (fixture.workspace / (name + ".ready")).exists(), "Code Mode child did not start")
+                idle = rpc.request("get_state")
+                assert not idle["busy"] and idle["pending_wake"], idle
+                assert not (fixture.workspace / (name + ".effect")).exists()
             fixture.release_child(case)
             if policy == "continue":
                 until(lambda: rpc.job()["completion"]["state"] == "queued", "actual joined source did not queue readiness")
@@ -324,6 +346,11 @@ def smoke():
             job = rpc.job()
             assert job["joined"] and job["completion"]["state"] == "offered", "offer must not acknowledge the report"
             fixture.effect(case)
+            if case == "WATCH_CODE_MODE":
+                child = facts(fixture.session(job["receipt"]["record"]["child"]))
+                composed = [entry["data"]["outcome"] for entry in child if entry["kind"] == "child_tool_result"]
+                assert len(composed) == 1 and composed[0]["state"] == "observed", composed
+                assert child[-1]["kind"] == "turn_ended" and child[-1]["data"]["reason"] == "completed"
             rpc.request("acknowledge_background", run=job["receipt"]["record"]["run"])
             assert rpc.request("get_background")["background"]["runs"] == []
             rpc.close()
@@ -390,7 +417,7 @@ def smoke():
         assert any(entry["kind"] == "completion" or entry["kind"] == "turn_started" and entry["data"].get("completion") for entry in facts(path))
         fixture.effect(case)
         assert not fixture.failures, fixture.failures
-        print("managed completion: inbox, active continuation, context-overflow recovery, idle wake, Stop/new Start, failed admission and headless passed")
+        print("managed completion: inbox, active continuation, context-overflow recovery, idle wake (including Code Mode), Stop/new Start, failed admission and headless passed")
     except BaseException:
         print("provider failures:", fixture.failures)
         for rpc in fixture.rpcs:
