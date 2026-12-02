@@ -190,6 +190,12 @@ pub enum TurnEndReason {
     Failed(String),
 }
 
+impl TurnEndReason {
+    pub(crate) fn output_limit_reached() -> Self {
+        Self::Failed("output_limit_reached".into())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForkPoint {

@@ -5247,7 +5247,16 @@ async fn full_dispatched_output_budget_does_not_trigger_context_recovery() {
         } else {
             assert_eq!(dispatched, ceiling);
         }
-        assert!(session.view().unwrap().compacted_through.is_none());
+        let view = session.view().unwrap();
+        assert!(view.compacted_through.is_none() && view.unfinished.is_none());
+        assert_eq!(
+            view.last_end,
+            Some((2, TurnEndReason::output_limit_reached()))
+        );
+        assert_eq!(
+            session.last_assistant_text().unwrap().as_deref(),
+            Some("unfinished")
+        );
         drop(requests);
         drop(session);
         std::fs::remove_dir_all(root).unwrap();

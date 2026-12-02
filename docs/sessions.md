@@ -137,6 +137,12 @@ Automatic compaction for extra output room is best-effort: a provider failure or
 
 If the provider rejects the compacted request as too long before producing output, Ion can make one further recovery pass. It summarizes more settled history without folding the latest active tool call and results. If there is no earlier cut to make, or the provider still rejects the request, the Turn fails without rerunning tools.
 
+If the answer hits the model's output token limit, Ion saves the public text
+that made it through, provided that response had no tool calls. The Turn still
+fails, and headless runs exit nonzero. Reopen the Session and ask to continue
+from the saved text. This does not save provisional text from a cancelled or
+disconnected stream.
+
 ## Retained evidence and captures
 
 Original result envelopes and retained captures remain in the Session's SQLite database after compaction. Native command overflow/raw bytes, omitted web snapshots (converted text, not raw HTML), and retained MCP responses/resources use typed artifact receipts. Capture completeness is separate from command or server success. Partial, unfinished and unclaimed captures are retained conservatively, not automatically deleted or replayed.

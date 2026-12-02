@@ -907,7 +907,7 @@ impl AgentError {
             Self::IncompleteModelResponse => {
                 TurnEndReason::Failed("incomplete_model_response".into())
             }
-            Self::OutputLimitReached => TurnEndReason::Failed("output_limit_reached".into()),
+            Self::OutputLimitReached => TurnEndReason::output_limit_reached(),
             Self::InvalidProviderReplay => TurnEndReason::Failed("invalid_provider_replay".into()),
             Self::ReplayContextChanged => TurnEndReason::Failed("replay_context_changed".into()),
             Self::InvalidToolCall => TurnEndReason::Failed("invalid_tool_call".into()),

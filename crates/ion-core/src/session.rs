@@ -599,16 +599,22 @@ impl State {
                 {
                     return Err(SessionError::InvalidHistory);
                 }
-                if matches!(termination, ResponseTermination::Incomplete(_))
-                    && (!matches!(
-                        termination,
-                        ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens)
-                    ) || !message
+                if let ResponseTermination::Incomplete(reason) = termination {
+                    let has_calls = message
                         .content
                         .iter()
-                        .any(|part| matches!(part, Content::ToolCall(_))))
-                {
-                    return Err(SessionError::InvalidHistory);
+                        .any(|part| matches!(part, Content::ToolCall(_)));
+                    let text_only = message.provider_replay.is_none()
+                        && message
+                            .content
+                            .iter()
+                            .all(|part| matches!(part, Content::Text(_)))
+                        && message.content.iter().any(
+                            |part| matches!(part, Content::Text(text) if !text.trim().is_empty()),
+                        );
+                    if *reason != IncompleteReason::MaxOutputTokens || !(has_calls || text_only) {
+                        return Err(SessionError::InvalidHistory);
+                    }
                 }
                 let mut activity_index = 0usize;
                 let mut call_ids = BTreeSet::new();
@@ -1937,6 +1943,17 @@ impl Session {
         let change = store
             .working
             .plan_assistant(turn, assistant, steering, completion)?;
+        store.commit_turn_change(change)
+    }
+
+    /// Retain the public prefix and fail the Turn in the same commit.
+    pub(crate) fn close_output_limited_answer(
+        &self,
+        turn: u64,
+        assistant: AssistantRecord,
+    ) -> Result<(u64, u64), SessionError> {
+        let mut store = self.lock_store()?;
+        let change = store.working.plan_output_limited_answer(turn, assistant)?;
         store.commit_turn_change(change)
     }
 

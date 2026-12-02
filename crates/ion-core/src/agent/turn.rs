@@ -27,21 +27,21 @@ pub(super) struct Turn<'a> {
     pub stop: &'a CancellationToken,
 }
 
+enum TurnAnswer {
+    Completed(String),
+    OutputLimited,
+}
+
 fn validated_calls(
     response: &ModelResponse,
     execution: &ModelExecution,
-    truncated_calls: bool,
+    output_limited: bool,
 ) -> Result<Vec<ToolCall>, AgentError> {
     if response.message.role != Role::Assistant {
         return Err(AgentError::IncompleteModelResponse);
     }
-    if let ResponseTermination::Incomplete(reason) = &response.termination
-        && !truncated_calls
-    {
-        return Err(match reason {
-            IncompleteReason::MaxOutputTokens => AgentError::OutputLimitReached,
-            _ => AgentError::IncompleteModelResponse,
-        });
+    if matches!(response.termination, ResponseTermination::Incomplete(_)) && !output_limited {
+        return Err(AgentError::IncompleteModelResponse);
     }
     if response
         .message
@@ -70,7 +70,11 @@ fn validated_calls(
         }
     }
     if calls.is_empty() && !text {
-        return Err(AgentError::IncompleteModelResponse);
+        return Err(if output_limited {
+            AgentError::OutputLimitReached
+        } else {
+            AgentError::IncompleteModelResponse
+        });
     }
     Ok(calls)
 }
@@ -129,15 +133,11 @@ impl Turn<'_> {
                     route,
                     returned_model: response.returned_model.clone(),
                 };
-                let truncated_calls = matches!(
+                let output_limited = matches!(
                     response.termination,
                     ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens)
-                ) && response
-                    .message
-                    .content
-                    .iter()
-                    .any(|part| matches!(part, Content::ToolCall(_)));
-                let calls = match validated_calls(&response, &execution, truncated_calls) {
+                );
+                let calls = match validated_calls(&response, &execution, output_limited) {
                     Ok(calls) => calls,
                     Err(error) => {
                         io.run(move |session| {
@@ -151,6 +151,36 @@ impl Turn<'_> {
                         return Err(error);
                     }
                 };
+                if output_limited && calls.is_empty() {
+                    let mut message = response.message;
+                    message
+                        .content
+                        .retain(|part| matches!(part, Content::Text(_)));
+                    message.provider_replay = None;
+                    let content = message.content.clone();
+                    let assistant = AssistantRecord {
+                        message,
+                        tool_activities: Vec::new(),
+                        execution,
+                        usage: response.usage,
+                    };
+                    let (entry, end) = io
+                        .run(move |session| session.close_output_limited_answer(turn, assistant))
+                        .await?;
+                    observe(AgentEvent::AssistantCommitted {
+                        turn,
+                        entry,
+                        content,
+                        tool_activities: Vec::new(),
+                        termination: response.termination,
+                    });
+                    observe(AgentEvent::TurnEnded {
+                        turn,
+                        entry: end,
+                        reason: TurnEndReason::output_limit_reached(),
+                    });
+                    return Ok(TurnAnswer::OutputLimited);
+                }
                 let tool_activities = calls
                     .iter()
                     .map(|call| StoredToolActivity {
@@ -159,7 +189,7 @@ impl Turn<'_> {
                     })
                     .collect::<Vec<_>>();
                 let committed_content = response.message.content.clone();
-                if truncated_calls {
+                if output_limited {
                     let assistant = AssistantRecord {
                         message: response.message,
                         tool_activities: tool_activities.clone(),
@@ -271,7 +301,7 @@ impl Turn<'_> {
                         reason: TurnEndReason::Completed,
                     });
                     observe(AgentEvent::Final(final_text.clone()));
-                    return Ok(final_text);
+                    return Ok(TurnAnswer::Completed(final_text));
                 }
                 reason = if calls.is_empty() && human_continuation {
                     ModelRouteReason::Steering
@@ -298,7 +328,8 @@ impl Turn<'_> {
         }
         .await;
         match outcome {
-            Ok(answer) => Ok(answer),
+            Ok(TurnAnswer::Completed(answer)) => Ok(answer),
+            Ok(TurnAnswer::OutputLimited) => Err(AgentError::OutputLimitReached),
             Err(error) => {
                 // Storage failure blocks dependency and is never disguised by a
                 // second closure write. Only the live batch proves non-dispatch.

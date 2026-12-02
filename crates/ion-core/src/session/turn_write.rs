@@ -143,6 +143,28 @@ impl WorkingJournal {
         })
     }
 
+    pub(super) fn plan_output_limited_answer(
+        &self,
+        turn: u64,
+        assistant: AssistantRecord,
+    ) -> Result<TurnRecords<(u64, u64)>, SessionError> {
+        let entry = self.next_entry()?;
+        let end = entry.checked_add(1).ok_or(SessionError::InvalidHistory)?;
+        Ok(TurnRecords {
+            entries: vec![
+                assistant.into_entry(
+                    turn,
+                    ResponseTermination::Incomplete(IncompleteReason::MaxOutputTokens),
+                )?,
+                SessionEntry::TurnEnded {
+                    turn,
+                    reason: TurnEndReason::output_limit_reached(),
+                },
+            ],
+            receipt: (entry, end),
+        })
+    }
+
     pub(super) fn plan_truncated_assistant(
         &self,
         turn: u64,

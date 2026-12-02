@@ -21,6 +21,8 @@ root = Path(__file__).resolve().parent.parent
 binary = Path(os.environ.get("ION_SMOKE_BIN", root / "target/debug/ion"))
 refusal_requests = {}
 refusal_text = "I cannot help with that 🦀."
+length_requests = []
+length_reply = "The parser keeps the original offset. 🦀\nNext, the error path "
 optional_requests = []
 optional_history = "h" * 36000
 json_pressure_started = threading.Event()
@@ -46,7 +48,16 @@ class Handler(BaseHTTPRequestHandler):
             group_prompt = next((str(message["content"]) for message in body["messages"] if message["role"] == "user" and "GROUP_TIMEOUT" in str(message["content"])), None)
             refusal_prompt = next((str(message["content"]) for message in reversed(body["messages"])
                                    if message["role"] == "user" and str(message["content"]).startswith("CHAT_REFUSAL_")), None)
-            if body["model"] == "optional-model":
+            if prompt == "REVIEW_AT_OUTPUT_LIMIT" or prompt == "CONTINUE_THE_REVIEW":
+                length_requests.append(body)
+                if prompt == "REVIEW_AT_OUTPUT_LIMIT":
+                    event({"reasoning_content": "not part of the partial answer"})
+                    event({"content": length_reply}, "length")
+                else:
+                    event({"content": "REVIEW_CONTINUED"}, "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            elif body["model"] == "optional-model":
                 optional_requests.append(body)
                 if not body.get("tools"):
                     event({"content": "AUX_INCOMPLETE_NEVER_CONTEXT"}, "length",
@@ -326,6 +337,44 @@ def exercise_refusals(work, env):
     print("Ion headless refusal output, continuation, and response admission: OK")
 
 
+def exercise_output_limit(work, env):
+    workspace = work / "output-limit"
+    workspace.mkdir()
+
+    def ion(*args):
+        return subprocess.run([binary, "--cwd", workspace, *args], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=15)
+
+    failed = ion("--json", "run", "REVIEW_AT_OUTPUT_LIMIT")
+    events = [json.loads(line) for line in failed.stdout.splitlines()]
+    assert failed.returncode == 1 and len(length_requests) == 1, failed
+    assert events[-1]["type"] == "run_end" and events[-1]["status"] == "failed", events[-1]
+    assert not any(event["type"] in ("final", "tool_started") for event in events), events
+    reply, ended = [event for event in events if event["type"] in ("assistant_committed", "turn_ended")]
+    assert reply["type"] == "assistant_committed" and reply["content"] == [{"Text": length_reply}], reply
+    assert ended["type"] == "turn_ended" and ended["reason"] == {"failed": "output_limit_reached"}, ended
+
+    database = session_database(work / "ion", workspace)
+    before = entries(database)
+    assistant, end = before[-2:]
+    assert assistant["kind"] == "assistant" and assistant["data"]["termination"] == {"Incomplete": "MaxOutputTokens"}, before
+    saved_message = assistant["data"]["message"]
+    assert saved_message["content"] == [{"Text": length_reply}] and not saved_message.get("provider_replay"), saved_message
+    assert end["kind"] == "turn_ended" and end["data"]["reason"] == {"failed": "output_limit_reached"}, end
+    assert not any(entry["kind"] in ("tool_result", "uncommitted_usage") for entry in before), before
+    passive = ion("--session", database, "inspect")
+    assert passive.returncode == 0 and json.loads(passive.stdout)["entries"] == before, passive
+    assert len(length_requests) == 1, "passive inspection contacted the provider"
+
+    resumed = ion("--session", database, "run", "CONTINUE_THE_REVIEW")
+    assert resumed.returncode == 0 and resumed.stdout == "REVIEW_CONTINUED\n", resumed
+    assert len(length_requests) == 2, length_requests
+    partial = [m for m in length_requests[-1]["messages"] if m["role"] == "assistant"]
+    assert len(partial) == 1 and partial[0]["content"] == length_reply, partial
+    assert entries(database)[:len(before)] == before, "continuation rewrote the incomplete response"
+    print("Ion output limit: nonzero exit, committed public prefix and next-Turn context without replay: OK")
+
+
 def exercise_optional_compaction(work, endpoint):
     for json_output in (True, False):
         sandbox = work / f"optional-{json_output}"
@@ -394,6 +443,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         subprocess.run([binary, "use", "headless-smoke", "model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         exercise_optional_compaction(work, endpoint)
         exercise_refusals(work, env)
+        exercise_output_limit(work, env)
         exercise_final_retirement(work, env)
         burst_workspace = work / "burst"
         burst_workspace.mkdir()
