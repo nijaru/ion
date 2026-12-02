@@ -74,7 +74,7 @@ struct EditInput {
     base_digest: Option<String>,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextEdit {
     old_text: String,
     new_text: String,
@@ -433,7 +433,7 @@ fn ambiguous_edit(source: &str, old: &str, index: usize, first: usize, second: u
         "start lines"
     };
     format!(
-        "edits[{index}].old_text is ambiguous: found {occurrences} matches ({preview}: {lines}); include more surrounding text"
+        "edits[{index}].oldText is ambiguous: found {occurrences} matches ({preview}: {lines}); include more surrounding text"
     )
 }
 
@@ -502,7 +502,7 @@ fn replace_text_preserving_format(source: &str, edits: &[TextEdit]) -> Result<St
     for (index, edit) in edits.iter().enumerate() {
         let old = normalize_newlines(&edit.old_text);
         if old.is_empty() {
-            return Err(format!("edits[{index}].old_text must not be empty"));
+            return Err(format!("edits[{index}].oldText must not be empty"));
         }
         let span = if let Some(start) = normalized.find(&old) {
             // Advance one character so overlapping occurrences are ambiguous too.
@@ -533,12 +533,12 @@ fn replace_text_preserving_format(source: &str, edits: &[TextEdit]) -> Result<St
                 Ok(Some(span)) => span,
                 Ok(None) => {
                     return Err(format!(
-                        "edits[{index}].old_text was not found; reread the target and copy the current text, including indentation and trailing spaces"
+                        "edits[{index}].oldText was not found; reread the target and copy the current text, including indentation and trailing spaces"
                     ));
                 }
                 Err(()) => {
                     return Err(format!(
-                        "edits[{index}].old_text is ambiguous after ignoring trailing whitespace; include more surrounding text"
+                        "edits[{index}].oldText is ambiguous after ignoring trailing whitespace; include more surrounding text"
                     ));
                 }
             }
@@ -868,7 +868,7 @@ mod tests {
 
             let edited = edit(
                 &tools.cwd,
-                &json!({"path":"link.txt","edits":[{"old_text":"new","new_text":"edited"}],"base_digest":written.value["new_digest"]}),
+                &json!({"path":"link.txt","edits":[{"oldText":"new","newText":"edited"}],"base_digest":written.value["new_digest"]}),
                 &stop,
                 None,
             );
@@ -921,7 +921,7 @@ mod tests {
         let tools = LocalTools::new(&root).unwrap();
         let edit = edit(
             &tools.cwd,
-            &json!({"path":"file.txt","edits":[{"old_text":"old","new_text":"new"}],"base_digest":hex_digest(b"old")}),
+            &json!({"path":"file.txt","edits":[{"oldText":"old","newText":"new"}],"base_digest":hex_digest(b"old")}),
             &CancellationToken::new(),
             None,
         );
@@ -950,7 +950,7 @@ mod tests {
             &tools.cwd,
             &json!({
                 "path":"file.txt",
-                "edits":[{"old_text":"two\nthree","new_text":"TWO\nthree"}],
+                "edits":[{"oldText":"two\nthree","newText":"TWO\nthree"}],
                 "base_digest": hex_digest(original.as_bytes()),
             }),
             &CancellationToken::new(),
@@ -999,7 +999,7 @@ mod tests {
                 &json!({
                     "path":"file.txt",
                     "base_digest":observed.value["base_digest"],
-                    "edits":[{"old_text":observed.value["content"],"new_text":replacement}],
+                    "edits":[{"oldText":observed.value["content"],"newText":replacement}],
                 }),
                 &stop,
                 None,
@@ -1088,7 +1088,7 @@ mod tests {
             &tools.cwd,
             &json!({
                 "path":"file.txt",
-                "edits":[{"old_text":"beta","new_text":"BETA"}],
+                "edits":[{"oldText":"beta","newText":"BETA"}],
                 "base_digest":digest,
             }),
             &CancellationToken::new(),
@@ -1132,7 +1132,7 @@ mod tests {
         let run = |old_text| {
             edit(
                 &root,
-                &json!({"path":"file.txt", "edits":[{"old_text":old_text, "new_text":"updated"}]}),
+                &json!({"path":"file.txt", "edits":[{"oldText":old_text, "newText":"updated"}]}),
                 &CancellationToken::new(),
                 None,
             )
@@ -1141,14 +1141,14 @@ mod tests {
         assert!(rejected.is_error);
         assert_eq!(
             rejected.value["error"],
-            "edits[0].old_text is ambiguous: found at least 5 matches (first start lines: 2, 2, 3, 4); include more surrounding text"
+            "edits[0].oldText is ambiguous: found at least 5 matches (first start lines: 2, 2, 3, 4); include more surrounding text"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         let missing = run(" header\nααα");
         assert!(missing.is_error);
         assert_eq!(
             missing.value["error"],
-            "edits[0].old_text was not found; reread the target and copy the current text, including indentation and trailing spaces"
+            "edits[0].oldText was not found; reread the target and copy the current text, including indentation and trailing spaces"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
         let retried = run("header\nααα");
@@ -1268,7 +1268,7 @@ mod tests {
             fs::write(&path, source).unwrap();
             let output = edit(
                 &root,
-                &json!({"path":"file.txt", "edits":[{"old_text":"remove", "new_text":replacement}],
+                &json!({"path":"file.txt", "edits":[{"oldText":"remove", "newText":replacement}],
                     "base_digest":hex_digest(source.as_bytes())}),
                 &CancellationToken::new(),
                 None,
@@ -1297,8 +1297,8 @@ mod tests {
             &json!({
                 "path":"file.txt",
                 "edits":[
-                    {"old_text":"second","new_text":"SECOND"},
-                    {"old_text":"α","new_text":"β"}
+                    {"oldText":"second","newText":"SECOND"},
+                    {"oldText":"α","newText":"β"}
                 ],
                 "base_digest":hex_digest(original.as_bytes()),
             }),
@@ -1315,12 +1315,12 @@ mod tests {
         for (source, edits) in [
             (
                 "abcdef",
-                json!([{"old_text":"bcd","new_text":"B"},{"old_text":"cde","new_text":"C"}]),
+                json!([{"oldText":"bcd","newText":"B"},{"oldText":"cde","newText":"C"}]),
             ),
-            ("aaa", json!([{"old_text":"aa","new_text":"A"}])),
+            ("aaa", json!([{"oldText":"aa","newText":"A"}])),
             (
                 "abcdef",
-                json!([{"old_text":"abc","new_text":"ABC"},{"old_text":"missing","new_text":"M"}]),
+                json!([{"oldText":"abc","newText":"ABC"},{"oldText":"missing","newText":"M"}]),
             ),
         ] {
             fs::write(&path, source).unwrap();

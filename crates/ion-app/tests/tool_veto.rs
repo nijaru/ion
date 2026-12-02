@@ -133,7 +133,7 @@ async fn wait_file(path: &Path) {
 
 #[tokio::test]
 async fn old_policy_cannot_silently_authorize_bash() {
-    for tool_api in [None, Some(2)] {
+    for tool_api in [None, Some(2), Some(3)] {
         let root = Workspace::new();
         let policy = root.policy_with_api(
             "import json, pathlib, sys; assert json.load(sys.stdin)['tool_name'] == 'bash'; pathlib.Path('asked').touch(); print('{\"decision\":\"allow\"}')",
@@ -174,6 +174,64 @@ async fn old_policy_cannot_silently_authorize_bash() {
         assert_eq!(
             matches!(outcome, ToolOutcome::NotDispatched { .. }),
             tool_api.is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_operator_policy_must_acknowledge_the_new_edit_shape() {
+    for tool_api in [None, Some(2), Some(3)] {
+        let root = Workspace::new();
+        fs::write(root.0.join("target.txt"), "before").unwrap();
+        let policy = root.policy_with_api(
+            r#"import json, pathlib, sys
+event = json.load(sys.stdin)
+assert event['tool_name'] == 'edit', event
+assert event['arguments']['edits'] == [{'oldText': 'before', 'newText': 'after'}], event
+pathlib.Path('asked').touch()
+print('{"decision":"allow"}')
+"#,
+            5000,
+            tool_api,
+        );
+        let (agent, _) = agent(
+            &root,
+            policy,
+            vec![call(
+                "edit-target",
+                "edit",
+                json!({"path":"target.txt", "edits":[{"oldText":"before", "newText":"after"}]}),
+            )],
+        );
+        let session = root.session();
+        agent
+            .submit(
+                session.clone(),
+                "change the target".into(),
+                String::new(),
+                CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        let view = session.view().unwrap();
+        let outcome = view
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                SessionEntry::ToolResult { result, .. } => Some(&result.outcome),
+                _ => None,
+            })
+            .unwrap();
+        let allowed = tool_api == Some(3);
+        assert_eq!(root.0.join("asked").exists(), allowed);
+        assert_eq!(
+            fs::read_to_string(root.0.join("target.txt")).unwrap(),
+            if allowed { "after" } else { "before" },
+        );
+        assert_eq!(
+            matches!(outcome, ToolOutcome::NotDispatched { .. }),
+            !allowed
         );
     }
 }

@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             if len(requests) in (1, 3):
                 calls = [
                     ("read", {"path": "data.txt"}),
-                    ("edit", {"path": "data.txt", "base_digest": data_digest, "edits": [{"old_text": "observed data", "new_text": "UPDATED_SNAPSHOT"}]}),
+                    ("edit", {"path": "data.txt", "base_digest": data_digest, "edits": [{"oldText": "observed data", "newText": "UPDATED_SNAPSHOT"}]}),
                     ("bash", {"command": "printf 'FIRST_%s\\nmid-one\\nmid-two\\nmid-three\\nCOMMAND_OUTPUT_%s\\n' HIDDEN ONCE; seq -f 'LIVE_%02g' 25 >&2; while ! test -f release-preview; do sleep 0.05; done"}),
                 ] if len(requests) == 1 else [
                     ("bash", {"command": "printf 'FUTURE_%s\\nmid-one\\nmid-two\\nfuture-last\\n' FIRST"}),

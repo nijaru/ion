@@ -133,8 +133,8 @@ class Provider(BaseHTTPRequestHandler):
                             "base_digest": observed_source["base_digest"],
                             "edits": [
                                 {
-                                    "old_text": observed_source["content"],
-                                    "new_text": observed_source["content"].replace("return a - b", "return a + b"),
+                                    "oldText": observed_source["content"],
+                                    "newText": observed_source["content"].replace("return a - b", "return a + b"),
                                 }
                             ],
                         },

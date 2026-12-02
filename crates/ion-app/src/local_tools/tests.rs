@@ -152,7 +152,7 @@ async fn filesystem_tools_share_captured_home_and_refuse_unusable_home() {
         ),
         (
             "edit",
-            json!({"path":"~/file.txt","base_digest":digest,"edits":[{"old_text":"needle","new_text":"changed"}]}),
+            json!({"path":"~/file.txt","base_digest":digest,"edits":[{"oldText":"needle","newText":"changed"}]}),
             "new_digest",
             json!(hex_digest(b"changed")),
         ),
@@ -209,7 +209,7 @@ async fn filesystem_tools_share_captured_home_and_refuse_unusable_home() {
             ("write", json!({"path":"~/new/file.txt","content":"wrong"})),
             (
                 "edit",
-                json!({"path":"~/file.txt","base_digest":hex_digest(b"literal"),"edits":[{"old_text":"literal","new_text":"wrong"}]}),
+                json!({"path":"~/file.txt","base_digest":hex_digest(b"literal"),"edits":[{"oldText":"literal","newText":"wrong"}]}),
             ),
         ] {
             let call = ToolCall {
@@ -342,7 +342,7 @@ async fn optional_native_inputs_reject_null_before_effects() {
         (
             "edit",
             "base_digest",
-            json!({"path":"file.txt","edits":[{"old_text":"old","new_text":"new"}]}),
+            json!({"path":"file.txt","edits":[{"oldText":"old","newText":"new"}]}),
         ),
         ("ls", "limit", json!({})),
         ("ls", "path", json!({})),
@@ -543,7 +543,7 @@ async fn concurrent_native_edits_preserve_guards_and_disjoint_changes() {
     for guarded in [true, false] {
         fs::write(root.join("file"), &source).unwrap();
         let calls = [("file", "LEFT", "1"), ("aliases/link", "RIGHT", "2")].map(|(path, anchor, value)| {
-            let mut arguments = json!({"path":path,"edits":[{"old_text":format!("{anchor}:"),"new_text":format!("{anchor}:{value}")}]});
+            let mut arguments = json!({"path":path,"edits":[{"oldText":format!("{anchor}:"),"newText":format!("{anchor}:{value}")}]});
             if guarded { arguments["base_digest"] = json!(hex_digest(source.as_bytes())); }
             ToolCall { id: anchor.into(), name: "edit".into(), arguments, raw_arguments: None }
         });
@@ -604,7 +604,7 @@ async fn stopped_native_mutations_leave_an_externally_locked_target_unchanged() 
     for (name, arguments) in [
         (
             "edit",
-            json!({"path":"file","edits":[{"old_text":"old","new_text":"edited"}],"base_digest":hex_digest(b"old")}),
+            json!({"path":"file","edits":[{"oldText":"old","newText":"edited"}],"base_digest":hex_digest(b"old")}),
         ),
         (
             "write",
@@ -675,7 +675,7 @@ fn queued_file_work_keeps_async_polling_live_and_cancels_before_effects() {
             ("grep", json!({"pattern":"old"})),
             (
                 "edit",
-                json!({"path":"file.txt","edits":[{"old_text":"old","new_text":"new"}],"base_digest":hex_digest(b"old")}),
+                json!({"path":"file.txt","edits":[{"oldText":"old","newText":"new"}],"base_digest":hex_digest(b"old")}),
             ),
             ("write", json!({"path":"file.txt","content":"new","base_digest":hex_digest(b"old")})),
         ] {

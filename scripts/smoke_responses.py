@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The model then issues its edit with that real, now-stale digest.
                 coding["source"].write_text(coding["before"])
             name, arguments = "edit", dict(path="answer.py", base_digest=digest,
-                edits=[dict(old_text="return 0", new_text="return 2")])
+                edits=[dict(oldText="return 0", newText="return 2")])
         elif step == 4:
             failed, output = result(3)
             assert failed and "base_digest does not match" in output["error"]

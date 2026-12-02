@@ -14,8 +14,8 @@ DATA_DIGEST = hashlib.sha256(b"sample data\nsecond token\n").hexdigest()
 steps = [
     ("read", {"path": "data.txt"}),
     ("edit", {"path": "data.txt", "base_digest": DATA_DIGEST, "edits": [
-        {"old_text": "second token", "new_text": "second token updated"},
-        {"old_text": "sample data", "new_text": "sample data updated"},
+        {"oldText": "second token", "newText": "second token updated"},
+        {"oldText": "sample data", "newText": "sample data updated"},
     ]}),
     ("write", {"path": "created.txt", "content": "created by ion\n"}),
     ("bash", {"command": "cat data.txt created.txt"}),

@@ -33,6 +33,10 @@ The shared [Core compiler](../crates/ion-core/src/json_schema.rs) performs no HT
 
 Native filesystem tools (`read`, `ls`, `find`, `grep`, `edit`, `write`) accept `~` and `~/…` using the bound Host's captured `HOME`, independently of `ION_HOME`. A missing or non-absolute `HOME` is an error for these paths. Use `./~/…` for a literal tilde directory; other shell expansion is not performed.
 
+## Native edits
+
+The `edit` tool uses Pi's `edits: [{ oldText, newText }]` shape. Replace the previous `old_text` and `new_text` keys in prompts or Code Mode scripts; those keys are not accepted for new calls. Saved calls keep their original arguments. Each entry matches the original file, not the result of an earlier replacement in the batch. Pass the optional `base_digest` from `read` if the edit depends on that exact snapshot.
+
 ## Native grep context
 
 Pass `context` to include neighboring lines from the same file:
@@ -67,12 +71,12 @@ Add `tool_veto` to your operator settings file, `~/.ion/settings.json` or `$ION_
     "program": "/absolute/path/to/python3",
     "args": ["/absolute/path/to/ion-policy.py"],
     "timeout_ms": 30000,
-    "tool_api": 2
+    "tool_api": 3
   }
 }
 ```
 
-Use your own absolute paths. This is operator configuration, not a workspace `.ion` policy file. Keep the program and settings under your control. `args` defaults to `[]`; the default timeout is 30 seconds. If you already have a veto program, review its shell rules for the `bash` name and seconds-based `timeout` before setting `tool_api` to `2`. Without this setting a configured veto refuses `bash` rather than assuming the old program recognizes it. The veto program's own `timeout_ms` setting is unchanged. Omit `tool_veto` or set it to `null` to disable it for a new runtime.
+Use your own absolute paths. This is operator configuration, not a workspace `.ion` policy file. Keep the program and settings under your control. `args` defaults to `[]`; the default timeout is 30 seconds. Review existing veto programs for the `bash` name and seconds-based `timeout`, and for the `edit` argument keys `oldText` and `newText`, before setting `tool_api` to `3`. Version `2` still enables a program to decide `bash` calls, but Ion refuses `edit` unless the program opts into version `3`. With no version, Ion refuses both calls before launching the program. The veto program's own `timeout_ms` setting is unchanged. Omit `tool_veto` or set it to `null` to disable it for a new runtime.
 
 `ion doctor` validates settings without executing the program. It does not prove that the program can start or return a valid decision; those failures refuse the attempted tool call.
 

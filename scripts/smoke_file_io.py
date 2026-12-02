@@ -63,7 +63,7 @@ def scoped_response(body):
             else:
                 assert results[-1]["is_error"], results[-1]
                 assert results[-1]["result"]["project_instructions"]["text"] == "", results[-1]
-            return invoke(call("edit", {"path": target, "base_digest": hashlib.sha256(b"before-edit").hexdigest(), "edits": [{"old_text": "before-edit", "new_text": "after-edit"}]}))
+            return invoke(call("edit", {"path": target, "base_digest": hashlib.sha256(b"before-edit").hexdigest(), "edits": [{"oldText": "before-edit", "newText": "after-edit"}]}))
         assert step == 5 and path.read_text() == "after-edit", (step, results)
         return {"content": "SCOPED_WRITES_COMPLETE"}, "stop"
 
@@ -82,7 +82,7 @@ def scoped_response(body):
 
     if fixture == "scoped_compact":
         target = "sub/new/deeper/reopened"
-        edit = call("edit", {"path": target, "base_digest": hashlib.sha256(b"before-edit").hexdigest(), "edits": [{"old_text": "before-edit", "new_text": "after-compaction"}]})
+        edit = call("edit", {"path": target, "base_digest": hashlib.sha256(b"before-edit").hexdigest(), "edits": [{"oldText": "before-edit", "newText": "after-compaction"}]})
         if step == 0:
             # Same target and unchanged rules as before compaction. The archive
             # is not model delivery, and the deliberately lossy summary has no
@@ -129,8 +129,12 @@ def bom_response(body):
 
     if step == 0:
         if fixture == "bom_code":
-            return invoke("code_mode", {"code": "const r=await tools.read({path:'bom.txt',limit:1}); const e=await tools.edit({path:'bom.txt',base_digest:r.value.base_digest,edits:[{old_text:r.value.content,new_text:r.value.content.replace(' = 1;',' = 2;')}]}); return {read_error:r.is_error,edit_error:e.is_error};"})
+            return invoke("code_mode", {"code": "const r=await tools.read({path:'bom.txt',limit:1}); const e=await tools.edit({path:'bom.txt',base_digest:r.value.base_digest,edits:[{oldText:r.value.content,newText:r.value.content.replace(' = 1;',' = 2;')}]}); return {read_error:r.is_error,edit_error:e.is_error};"})
         return invoke("grep", {"glob": "./bom.txt", "pattern": "^α"})
+    if fixture == "bom_direct" and step == 3:
+        assert results[-1]["is_error"], results[-1]
+        assert (workspace / "bom.txt").read_bytes() == "\ufeffα = 1;\r\nexternal change\n".encode()
+        return invoke("edit", {"path": "bom.txt", "edits": [{"oldText": "\ufeffα = 1;\r\n", "newText": "\ufeffα = 2;\r\n"}]})
     assert not results[-1]["is_error"], results[-1]
     if fixture == "bom_direct" and step == 1:
         matches = results[-1]["result"]["matches"]
@@ -142,11 +146,13 @@ def bom_response(body):
         page = results[-1]["result"]
         edit_spec = next(tool["function"] for tool in body["tools"] if tool["function"]["name"] == "edit")
         assert "base_digest" not in edit_spec["parameters"]["required"], edit_spec
+        assert set(edit_spec["parameters"]["properties"]["edits"]["items"]["required"]) == {"oldText", "newText"}, edit_spec
         assert page["content"] == "\ufeffα = 1;\r\n" and page["has_more"], page
         assert page["base_digest"] == hashlib.sha256("\ufeffα = 1;\r\nunchanged\n".encode()).hexdigest(), page
         # Save an unrelated change after the model's bounded read.
         (workspace / "bom.txt").write_bytes("\ufeffα = 1;\r\nexternal change\n".encode())
-        return invoke("edit", {"path": "bom.txt", "edits": [{"old_text": page["content"], "new_text": page["content"].replace(" = 1;", " = 2;")}]})
+        # Obsolete snake_case inputs must not be coerced into a mutation.
+        return invoke("edit", {"path": "bom.txt", "edits": [{"old_text": page["content"], "new_text": "must not be written"}]})
     if fixture == "bom_code":
         assert results[-1]["result"]["result"] == {"read_error": False, "edit_error": False}, results[-1]
     suffix = "unchanged\n" if fixture == "bom_code" else "external change\n"
@@ -281,7 +287,7 @@ with tempfile.TemporaryDirectory(prefix="ion-file-io-") as temporary:
             result = subprocess.run([binary, "--cwd", workspace, *options, "run", "Read and edit the exact BOM-prefixed first line."], env=env, capture_output=True, text=True, timeout=10)
             assert not failures, failures
             assert result.returncode == 0 and result.stdout.strip() == "BOM_ROUNDTRIP_COMPLETE", result
-            assert len(requests) == (2 if fixture == "bom_code" else 4), len(requests)
+            assert len(requests) == (2 if fixture == "bom_code" else 5), len(requests)
         requests.clear()
         os.mkfifo(workspace / "AGENTS.md")
         fixture = "instructions"
