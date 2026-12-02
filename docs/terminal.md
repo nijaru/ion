@@ -22,11 +22,15 @@ Chat shows the bound model, billing route, and selected reasoning preference. Th
 
 Up and Down at the edges of the composer recall recent submitted prompts from the current Session, including prompts on other branches. Recall keeps up to 96 recent editable prompts within a 256 KiB text budget. It recalls the prompt text, not its attachments. Alt-T can still show the older transcript.
 
-In fullscreen chat, drag over the conversation to copy the selected text. Use
-Ctrl-X to copy the selection again while it is visible. Copy follows the
-painted rows, including their line breaks, and keeps whole graphemes. Scrolling
-or resizing clears the selection. Inline chat leaves selection to the
-terminal emulator.
+`/copy` copies the latest assistant text saved on the current branch, even if
+the Turn stopped or failed after that message. It leaves out thinking and
+provisional text.
+
+In fullscreen chat, drag over the conversation to copy the selected text.
+Ctrl-X copies the selection again while it is visible, or the latest saved
+assistant text otherwise. Selection follows painted rows, including their line
+breaks, and keeps whole graphemes. Scrolling or resizing clears the selection.
+Inline chat leaves selection to the terminal emulator.
 
 ## Sign in and switch models
 

@@ -291,7 +291,7 @@ async fn in_memory_bound_admits_and_reconciles_a_keyed_turn_without_a_journal_fi
     );
     assert_eq!(final_view.last_context.unwrap().tools, requests[1].tools);
     assert_eq!(
-        reader.last_completed_answer().await.unwrap().as_deref(),
+        reader.last_assistant_text().await.unwrap().as_deref(),
         Some("Order 42 has shipped.")
     );
     assert_eq!(

@@ -254,9 +254,9 @@ pub(super) async fn dispatch_command(
             let result = ui.session_io.start(runtime.session(), async move {
                 Ok(super::session_io::ReadOutput::Copy(
                     reader
-                        .last_completed_answer()
+                        .last_assistant_text()
                         .await?
-                        .context("no completed assistant answer to copy")?,
+                        .context("no assistant text to copy")?,
                 ))
             });
             match result {

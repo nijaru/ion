@@ -51,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
         prompt = last_user["content"]
         if isinstance(prompt, list):
             prompt = "".join(part["text"] for part in prompt if part["type"] == "text")
-        if prompt == "FAILED_OUTCOME":
+        if prompt == "FAILED_OUTCOME" or (prompt == "COPY_FAILED" and body["messages"][-1]["role"] == "tool"):
             payload = json.dumps({"error": {"type": "invalid_request_error", "message": "fixture rejected request"}}).encode()
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
@@ -68,6 +68,11 @@ class Handler(BaseHTTPRequestHandler):
             assert release.wait(10), "fixture did not release stopped response"
             return
         delta = None
+        if prompt == "COPY_FAILED":
+            delta = {"content": "Recorded before the read.", "tool_calls": [{
+                "index": 0, "id": "copy-read", "type": "function",
+                "function": {"name": "read", "arguments": '{"path":"fixture.txt"}'},
+            }]}
         if prompt == "MCP_DEFERRED_ORDINARY":
             assert not any(t["function"]["name"].startswith("mcp__") for t in body["tools"]), body
         if prompt in ("MCP_DEFERRED_DISCOVERY", "MCP_DIRECT_READY"):
@@ -2376,8 +2381,22 @@ def exercise_transcript_selection(work, base_env, endpoint):
         env = dict(base_env, ION_HOME=str(cwd / "ion"), SSH_CONNECTION="fixture")
         subprocess.run([binary, "use", "copy", "fixture", "--endpoint", endpoint, "--wire", "chat-completions"],
                        env=env, capture_output=True, check=True)
-        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "chat"])
+        (cwd / "fixture.txt").write_text("COPY_READ_EVIDENCE\n")
+        database = cwd / "conversation.sqlite"
+        args = ["--session", database, "--tui-mode", mode, "chat"]
+        terminal = Terminal(cwd, env, mode, args)
         before = len(requests)
+
+        def copy_reply(terminal, expected):
+            previous = len(copied(terminal))
+            terminal.send("/copy\r")
+            terminal.wait(lambda: len(copied(terminal)) == previous + 1)
+            assert copied(terminal)[-1] == expected, (mode, copied(terminal))
+
+        def inspect():
+            return json.loads(subprocess.run([binary, "--session", database, "inspect"],
+                                             cwd=cwd, env=env, check=True, capture_output=True).stdout)
+
         try:
             terminal.wait_ready(lambda: "copy/fixture" in terminal.text())
             terminal.send("COPY界🙂e\u0301END\r")
@@ -2410,10 +2429,25 @@ def exercise_transcript_selection(work, base_env, endpoint):
             terminal.wait(lambda: len(copied(terminal)) == previous + 1)
             assert copied(terminal)[-1] == "DONE_COPY界🙂e\u0301END", copied(terminal)
             assert len(requests) == before + 1, "copy submitted input"
+
+            terminal.send("COPY_FAILED\r")
+            terminal.wait(lambda: "Turn 2 failed" in terminal.text() and b"state=error:app=ion" in terminal.output)
+            copy_reply(terminal, "Recorded before the read.")
             terminal.finish()
         finally:
             terminal.close()
-    print("Transcript selection: fullscreen graphemes and recopy, resize fence, native inline behavior: OK", flush=True)
+        view = inspect()
+        assert len(requests) == before + 3 and "COPY_READ_EVIDENCE" in user_text(requests[-1]), requests[before:]
+        assert view["entries"][-1]["data"]["reason"] == {"failed": "provider: InvalidRequest"}, view
+        terminal = Terminal(cwd, env, mode, args)
+        try:
+            terminal.wait_ready(lambda: "Recorded before the read." in terminal.text())
+            copy_reply(terminal, "Recorded before the read.")
+            terminal.finish()
+        finally:
+            terminal.close()
+        assert inspect() == view and len(requests) == before + 3, "copy or reopen changed history or contacted the model"
+    print("Transcript copy: fullscreen selection and resize fence, inline native selection, latest reply after failure and reopen: OK", flush=True)
 
 
 def exercise_resume(work, base_env, endpoint):

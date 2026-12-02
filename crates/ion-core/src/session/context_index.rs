@@ -1,6 +1,7 @@
 //! Persistent ancestry and sparse selected-context metadata; no raw payload cache.
 use super::*;
 use navigation::{PointKind, PointLocation};
+use std::num::NonZeroU64;
 
 #[derive(Default)]
 pub(super) struct ContextIndex {
@@ -12,7 +13,6 @@ pub(super) struct ContextIndex {
     pub(super) usage: crate::session_usage::UsageIndex,
     display_dependents: BTreeMap<u64, Vec<DisplayDependent>>,
     tool_batches: BTreeMap<u64, ToolBatch>,
-    text_assistants: BTreeMap<u64, u64>,
     turns: Vec<TurnLocation>,
     pending: usize,
     shell: bool,
@@ -25,7 +25,6 @@ pub(super) struct TurnLocation {
     pub(super) turn: u64,
     pub(super) start: u64,
     pub(super) end: Option<u64>,
-    completed: bool,
 }
 
 struct Node {
@@ -73,24 +72,13 @@ struct ContextRefs {
     context: u64,
     compaction: u64,
     assistant: u64,
+    text_assistant: Option<NonZeroU64>,
 }
 
 impl ContextIndex {
-    pub(super) fn last_completed_answer(&self) -> Option<(u64, u64)> {
-        let mut head = self.head;
-        while head != 0 {
-            let assistant = self.context_refs(self.context_key(head)).assistant;
-            if assistant == 0 {
-                break;
-            }
-            if let Some(&turn) = self.text_assistants.get(&assistant)
-                && self.turn_location(turn).is_some_and(|turn| turn.completed)
-            {
-                return Some((assistant, turn));
-            }
-            head = self.parent(assistant);
-        }
-        None
+    pub(super) fn last_text_assistant(&self) -> Option<NonZeroU64> {
+        self.context_refs(self.context_key(self.head))
+            .text_assistant
     }
 
     pub(super) fn turn_location(&self, turn: u64) -> Option<TurnLocation> {
@@ -297,16 +285,6 @@ impl ContextIndex {
         self.usage.observe(entry);
         let coordinate = self.nodes.len() as u64;
         let (root, ordinal) = match entry {
-            SessionEntry::Assistant { turn, message, .. } => {
-                if message
-                    .content
-                    .iter()
-                    .any(|part| matches!(part, Content::Text(text) if !text.trim().is_empty()))
-                {
-                    self.text_assistants.insert(coordinate, *turn);
-                }
-                return;
-            }
             // Branch navigation cannot select pending effects. A selected
             // admission with a dependent below the cut selects it too.
             SessionEntry::ToolResult { .. } => {
@@ -436,14 +414,12 @@ impl ContextIndex {
                     turn: *turn,
                     start: coordinate,
                     end: None,
-                    completed: false,
                 });
             }
-            SessionEntry::TurnEnded { turn, reason } => {
+            SessionEntry::TurnEnded { turn, .. } => {
                 let location = self.turns.last_mut().expect("validated Turn admission");
                 debug_assert_eq!(location.turn, *turn);
                 location.end = Some(coordinate);
-                location.completed = *reason == TurnEndReason::Completed;
                 settled = true;
             }
             SessionEntry::DelegationAdmitted { record } => {
@@ -497,8 +473,15 @@ impl ContextIndex {
             SessionEntry::EffectiveModelChanged { .. } => refs.effective = coordinate,
             SessionEntry::ModelContextChanged { .. } => refs.context = coordinate,
             SessionEntry::Compacted { .. } => refs.compaction = coordinate,
-            SessionEntry::Assistant { .. } => {
+            SessionEntry::Assistant { message, .. } => {
                 refs.assistant = coordinate;
+                if message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, Content::Text(text) if !text.trim().is_empty()))
+                {
+                    refs.text_assistant = NonZeroU64::new(coordinate);
+                }
                 if refs.effective == 0 {
                     refs.effective = coordinate;
                 }

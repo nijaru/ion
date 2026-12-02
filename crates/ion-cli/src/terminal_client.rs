@@ -406,7 +406,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                     match session_io::apply(&mut runtime, &mut ui, finished) {
                         Ok(Some(session_io::UiEffect::Copy(text))) => {
                             ui.status = match crate::clipboard::copy(&text, terminal).await {
-                                Ok(crate::clipboard::CopyOutcome::Copied) => "Copied last assistant answer".into(),
+                                Ok(crate::clipboard::CopyOutcome::Copied) => "Copied last assistant text".into(),
                                 Ok(crate::clipboard::CopyOutcome::RequestedFromTerminal) => "Sent clipboard request to terminal".into(),
                                 Err(error) => crate::clipboard::failure_status(error)?,
                             };

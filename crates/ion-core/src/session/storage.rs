@@ -194,8 +194,9 @@ impl SessionReader {
         self.run(move |session| Ok(project(session.view()?))).await
     }
 
-    pub async fn last_completed_answer(&self) -> Result<Option<String>, SessionError> {
-        self.run(Session::last_completed_answer).await
+    /// Read the latest committed assistant text on the selected path.
+    pub async fn last_assistant_text(&self) -> Result<Option<String>, SessionError> {
+        self.run(Session::last_assistant_text).await
     }
 
     /// Project one navigation point at a time and finish the result on the

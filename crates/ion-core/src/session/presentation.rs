@@ -5,7 +5,7 @@ use crate::{
     ToolOccurrence, TranscriptActivity, TranscriptActivityIdentity, TranscriptItem,
     TranscriptProjection, TranscriptSource, UsageTotals,
 };
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 const PAGE_RECORDS: usize = 96;
 const PAGE_BYTES: usize = 256 * 1024;
@@ -78,19 +78,16 @@ fn encoded_len(size: &mut rusqlite::Statement<'_>, record: u64) -> Result<usize,
     usize::try_from(len).map_err(|_| SessionError::InvalidHistory)
 }
 
-fn read_completed_answer(
+fn read_assistant_text(
     snapshot: &Connection,
-    target: Option<(u64, u64)>,
+    target: Option<NonZeroU64>,
 ) -> Result<Option<String>, SessionError> {
-    let Some((entry, expected_turn)) = target else {
+    let Some(entry) = target else {
         return Ok(None);
     };
-    let SessionEntry::Assistant { turn, message, .. } = read_entry(snapshot, entry)? else {
+    let SessionEntry::Assistant { message, .. } = read_entry(snapshot, entry.get())? else {
         return Err(SessionError::InvalidHistory);
     };
-    if turn != expected_turn {
-        return Err(SessionError::InvalidHistory);
-    }
     let text = message
         .content
         .iter()
@@ -167,13 +164,13 @@ pub struct SessionPresentation {
 }
 
 impl Session {
-    /// Return the newest nonblank assistant text on the selected path whose
-    /// Turn completed anywhere in this journal cut. The closure need not be
-    /// on the selected path. Read only the chosen assistant record.
-    pub fn last_completed_answer(&self) -> Result<Option<String>, SessionError> {
+    /// Return the newest nonblank committed assistant text on the selected
+    /// path, regardless of how its enclosing Turn settled. Provisional deltas
+    /// are not Session records. Read only the chosen assistant record.
+    pub fn last_assistant_text(&self) -> Result<Option<String>, SessionError> {
         self.read_committed(
-            |store, _| Ok(store.working.context_index.last_completed_answer()),
-            read_completed_answer,
+            |store, _| Ok(store.working.context_index.last_text_assistant()),
+            read_assistant_text,
         )
     }
 

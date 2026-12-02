@@ -192,7 +192,7 @@ fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
     );
     assert_eq!(
         executor
-            .complete(reader.last_completed_answer())
+            .complete(reader.last_assistant_text())
             .unwrap()
             .as_deref(),
         Some("done")

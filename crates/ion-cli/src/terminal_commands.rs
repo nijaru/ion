@@ -61,7 +61,7 @@ commands! {
     Find => (Editor, "find", "", "Find text in a committed transcript page"),
     File => (Editor, "file", "PATH", "Attach a UTF-8 text file or image to the next input"),
     Attachments => (Editor, "attachments", "", "Inspect or remove an attachment from the current draft"),
-    Copy => (Editor, "copy", "", "Copy the last completed answer"),
+    Copy => (Editor, "copy", "", "Copy the latest recorded assistant text"),
     Editor => (Editor, "editor", "", "Edit the draft in an external editor"),
     Export => (Editor, "export", "[PATH]", "Save offline HTML (.html), or a text transcript"),
     Recovery => (Editor, "recovery", "[ID|save ID PATH|discard ID]", "Inspect, save or discard local quarantined sources; never replay"),

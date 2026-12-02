@@ -118,7 +118,7 @@ async fn context_browser_reads_only_indexed_points_and_direct_selection_reads_on
 }
 
 #[tokio::test]
-async fn copy_reads_only_the_latest_selected_answer_from_a_globally_completed_turn() {
+async fn copy_reads_only_the_latest_committed_text_on_the_selected_path() {
     let (root, path, session) = fixture();
     let session = Arc::new(session);
     let reader = session.reader().unwrap();
@@ -134,32 +134,32 @@ async fn copy_reads_only_the_latest_selected_answer_from_a_globally_completed_tu
         .unwrap();
     let original = "  first\n\nlast  ";
     let (pending, _) = session.begin_turn("pending".into(), model("one")).unwrap();
+    assert_eq!(
+        reader.last_assistant_text().await.unwrap().as_deref(),
+        Some(original)
+    );
     session
-        .record_assistant(pending, answer("not finished"), Usage::unknown(), true)
+        .record_assistant(pending, answer("committed so far"), Usage::unknown(), true)
         .unwrap();
     assert_eq!(
-        reader.last_completed_answer().await.unwrap().as_deref(),
-        Some(original)
+        reader.last_assistant_text().await.unwrap().as_deref(),
+        Some("committed so far")
     );
     session
         .end_turn(pending, TurnEndReason::Cancelled, &BTreeSet::new())
         .unwrap();
-    assert_eq!(
-        reader.last_completed_answer().await.unwrap().as_deref(),
-        Some(original)
-    );
     finish(&session, "blank", " \n\t");
     assert_eq!(
-        reader.last_completed_answer().await.unwrap().as_deref(),
-        Some(original)
+        reader.last_assistant_text().await.unwrap().as_deref(),
+        Some("committed so far")
     );
 
     select(&session, 0);
-    assert_eq!(reader.last_completed_answer().await.unwrap(), None);
+    assert_eq!(reader.last_assistant_text().await.unwrap(), None);
     finish(&session, "inactive input", "inactive answer");
-    select(&session, 2); // The selected response precedes its closure at entry 3.
+    select(&session, 2); // A selected branch does not inherit text from later forks.
     assert_eq!(
-        reader.last_completed_answer().await.unwrap().as_deref(),
+        reader.last_assistant_text().await.unwrap().as_deref(),
         Some(original)
     );
     drop(reader);
@@ -175,14 +175,14 @@ async fn copy_reads_only_the_latest_selected_answer_from_a_globally_completed_tu
         .unwrap();
     assert!(reader.view().await.is_err());
     assert_eq!(
-        reader.last_completed_answer().await.unwrap().as_deref(),
+        reader.last_assistant_text().await.unwrap().as_deref(),
         Some(original)
     );
     // The selected payload itself is still read and errors are not hidden.
     unrelated
         .execute("UPDATE entries SET body=CAST('{}' AS BLOB) WHERE seq=2", [])
         .unwrap();
-    assert!(reader.last_completed_answer().await.is_err());
+    assert!(reader.last_assistant_text().await.is_err());
     drop(unrelated);
     drop(reader);
     drop(session);
