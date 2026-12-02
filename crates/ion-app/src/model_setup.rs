@@ -135,6 +135,23 @@ impl std::error::Error for ModelSelectionRequired {}
 pub struct RouteNotConfigured(pub(crate) ModelRef);
 
 impl Selection {
+    /// Validate public SDK selections before a Host can associate credentials.
+    pub(crate) fn validate_route_authority(&self) -> Result<()> {
+        validate_configured_provider(&self.provider)?;
+        if let Some(model) = catalog::find(&self.provider, &self.model) {
+            ensure!(
+                self.endpoint == model.endpoint
+                    && self.wire == catalog_http_wire(model.wire)
+                    && self.api_key_env.as_deref() == Some(model.api_key_env)
+                    && self.requires_key,
+                "catalog model must use its catalog endpoint, wire and credential source"
+            );
+            Ok(())
+        } else {
+            validate_custom_namespace(&self.provider)
+        }
+    }
+
     pub fn is_custom(&self) -> bool {
         catalog::find(&self.provider, &self.model).is_none()
     }
@@ -205,6 +222,27 @@ pub(crate) fn validate_configured_provider(provider: &str) -> Result<()> {
         "ChatGPT plan models require an explicit account binding"
     );
     Ok(())
+}
+
+fn validate_custom_namespace(provider: &str) -> Result<()> {
+    ensure!(
+        !catalog::models()
+            .iter()
+            .any(|model| model.provider == provider),
+        "built-in provider IDs are reserved for catalog models; use a custom provider identifier"
+    );
+    Ok(())
+}
+
+fn catalog_http_wire(wire: catalog::CatalogWire) -> HttpWire {
+    match wire {
+        catalog::CatalogWire::OpenAiResponses(_) => HttpWire::OpenAiResponses,
+        catalog::CatalogWire::DeepSeekChat => HttpWire::DeepSeekChat,
+        catalog::CatalogWire::MiMoChat => HttpWire::MiMoChat,
+        catalog::CatalogWire::OpenRouterChat => HttpWire::OpenRouterChat,
+        catalog::CatalogWire::AnthropicMessages(_) => HttpWire::AnthropicMessages,
+        catalog::CatalogWire::GeminiGenerateContent(_) => HttpWire::GeminiGenerateContent,
+    }
 }
 
 pub struct ModelStore {
@@ -643,16 +681,7 @@ impl ModelStore {
                 provider: saved.provider.clone(),
                 model: saved.model.clone(),
                 endpoint: model.endpoint.into(),
-                wire: match model.wire {
-                    catalog::CatalogWire::OpenAiResponses(_) => HttpWire::OpenAiResponses,
-                    catalog::CatalogWire::DeepSeekChat => HttpWire::DeepSeekChat,
-                    catalog::CatalogWire::MiMoChat => HttpWire::MiMoChat,
-                    catalog::CatalogWire::OpenRouterChat => HttpWire::OpenRouterChat,
-                    catalog::CatalogWire::AnthropicMessages(_) => HttpWire::AnthropicMessages,
-                    catalog::CatalogWire::GeminiGenerateContent(_) => {
-                        HttpWire::GeminiGenerateContent
-                    }
-                },
+                wire: catalog_http_wire(model.wire),
                 api_key_env: Some(model.api_key_env.into()),
                 max_output_tokens: model.max_output_tokens,
                 context_window_tokens: Some(model.context_window),
@@ -661,6 +690,7 @@ impl ModelStore {
                 capabilities: model.capabilities,
             });
         }
+        validate_custom_namespace(&saved.provider)?;
         let endpoint = saved
             .endpoint
             .as_deref()
@@ -758,6 +788,88 @@ mod tests {
             Some(Reasoning::Medium)
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn built_in_namespaces_are_only_for_catalog_routes() {
+        let store = ModelStore::new(PathBuf::new());
+        let mut route = desktop_route("http://localhost:1234/v1");
+        for model in catalog::models() {
+            route.provider = model.provider.into();
+            assert!(
+                store
+                    .resolve_saved(&route)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("reserved")
+            );
+            let selected = store
+                .resolve_identity(&ModelRef {
+                    provider: model.provider.into(),
+                    model: model.id.into(),
+                })
+                .unwrap();
+            assert!(selected.validate_route_authority().is_ok());
+        }
+    }
+
+    #[test]
+    fn host_checks_public_sdk_route_fields_before_binding_catalog_credentials() {
+        let host = crate::Host::new(PathBuf::new(), PathBuf::new());
+        let model = catalog::models()
+            .iter()
+            .find(|model| model.provider == "openai")
+            .unwrap();
+        let exact = host
+            .models()
+            .resolve_identity(&ModelRef {
+                provider: model.provider.into(),
+                model: model.id.into(),
+            })
+            .unwrap();
+        let tools = std::sync::Arc::new(ion_core::ToolSet::new([]));
+        assert!(host.agent(&exact, tools.clone()).is_ok());
+        let endpoint = "http://127.0.0.1:9/v1/chat/completions".to_owned();
+        let mismatches = [
+            Selection {
+                endpoint: endpoint.clone(),
+                ..exact.clone()
+            },
+            Selection {
+                wire: HttpWire::ChatCompletions,
+                ..exact.clone()
+            },
+            Selection {
+                api_key_env: Some("SYNTHETIC_GATEWAY_KEY".into()),
+                ..exact.clone()
+            },
+            Selection {
+                requires_key: false,
+                ..exact.clone()
+            },
+        ];
+        for invalid in mismatches {
+            assert!(
+                host.agent(&invalid, tools.clone())
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("catalog endpoint")
+            );
+        }
+        let shared_namespace = Selection {
+            model: "not-a-catalog-model".into(),
+            endpoint,
+            ..exact
+        };
+        assert!(
+            host.agent(&shared_namespace, tools)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("reserved")
+        );
     }
 
     #[test]

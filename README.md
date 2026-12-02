@@ -39,7 +39,7 @@ ion login PROVIDER
 ion doctor
 ```
 
-`login` takes an API key at a masked terminal prompt. Skip it if the route already has credentials through its supported environment variable or needs no key. `auth` shows sources without displaying secrets; `doctor` checks configuration offline. These setup commands do not send model requests. For a custom compatible endpoint, see `ion use --help`; supply the endpoint and wire format for your actual service rather than a catalog route.
+`login` takes an API key at a masked terminal prompt. Skip it if the route already has credentials through its supported environment variable or needs no key. `auth` shows sources without displaying secrets; `doctor` checks configuration offline. These setup commands do not send model requests. For a custom compatible endpoint, see `ion use --help`. Choose a distinct provider ID (such as `local`), then supply your endpoint and wire format. Built-in provider IDs are reserved for catalog routes and their credentials.
 
 For example, `ion use openai gpt-6.2-sol` selects the OpenAI Responses API with `OPENAI_API_KEY` or an API key saved with `ion login openai`. It does not use your ChatGPT plan.
 

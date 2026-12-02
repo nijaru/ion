@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = Path(os.environ.get("ION_SMOKE_BIN", ROOT / "target/debug/ion"))
 requests = []
+gateway_has_auth = []
 batch_waiting = threading.Event()
 batch_release = threading.Event()
 
@@ -30,6 +31,8 @@ class Handler(BaseHTTPRequestHandler):
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         ]
         prompt = requests[-1]["messages"][-1]["content"]
+        if prompt == "GATEWAY_NAMESPACE_PROBE":
+            gateway_has_auth.append("Authorization" in self.headers)
         if prompt == "BATCH_FAIL":
             payload = json.dumps({"error": {"message": "BATCH_FAILURE", "type": "invalid_request_error"}}).encode()
             self.send_response(400)
@@ -109,6 +112,45 @@ def exercise_discarded_usage(root, base_env, endpoint):
         assert f"Uncommitted: {input_tokens + output_tokens} token(s), 1 observation(s)" in report.stdout.decode(), report.stdout
         assert json.loads(call("--session", database, "inspect").stdout) == view
         assert len(requests) == count + 1, "inspection and usage must remain passive"
+
+
+def exercise_catalog_gateway_isolation(root, base_env, endpoint):
+    sandbox = root / "gateway-isolation"
+    home = sandbox / "ion"
+    credentials = home / "credentials"
+    credentials.mkdir(mode=0o700, parents=True)
+    key = credentials / "openai.key"
+    key.write_text("synthetic-catalog-key")
+    key.chmod(0o600)
+    env = dict(base_env, HOME=str(sandbox / "home"), ION_HOME=str(home))
+
+    def call(*args):
+        return subprocess.run([BINARY, *args], env=env, cwd=sandbox,
+                              capture_output=True, timeout=15)
+
+    count = len(requests)
+    route = ["--endpoint", endpoint, "--wire", "chat-completions"]
+    rejected = call("use", "openai", "gateway-fixture", *route)
+    assert rejected.returncode and b"reserved for catalog models" in rejected.stderr, rejected.stderr
+    store = home / "models.json"
+    assert not store.exists() and len(requests) == count
+
+    # Hand-edited configuration must not bypass the same binding validation.
+    identity = {"provider": "openai", "model": "gateway-fixture"}
+    store.write_text(json.dumps({
+        "default": identity,
+        "custom": [identity | {"endpoint": endpoint, "wire": "chat-completions"}],
+    }))
+    refused = call("--no-session", "run", "GATEWAY_NAMESPACE_PROBE")
+    assert refused.returncode and b"reserved for catalog models" in refused.stderr, refused.stderr
+    assert len(requests) == count and not (home / "sessions").exists()
+    store.unlink()
+
+    configured = call("use", "fixture-gateway", "gateway-fixture", *route)
+    assert configured.returncode == 0, configured.stderr
+    result = call("--no-session", "run", "GATEWAY_NAMESPACE_PROBE")
+    assert result.returncode == 0 and b"CLI_OK" in result.stdout, result.stderr
+    assert len(requests) == count + 1 and gateway_has_auth == [False]
 
 
 def exercise_model_scope(root, base_env, endpoint):
@@ -343,6 +385,7 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
         assert not (root / "ion").exists() and not requests
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         exercise_doctor(root, env, endpoint)
+        exercise_catalog_gateway_isolation(root, env, endpoint)
         exercise_model_scope(root, env, endpoint)
         exercise_discarded_usage(root, env, endpoint)
         run("use", "pictures", "model", "--endpoint", endpoint, "--wire", "chat-completions", "--images")

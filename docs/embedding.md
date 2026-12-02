@@ -77,7 +77,10 @@ a read-only fact, separate from live custody and explicit, fenced Turn recovery.
 
 `Host::agent` constructs a model/tool binding without requiring credentials to be present. Core calls `ModelService::validate_access` before admitting a new user Turn or explicit Turn recovery. Failure leaves a new Turn's input unaccepted; an already-committed keyed request can still be reconciled without current access. Passive context reports do not check credentials.
 
-Anonymous and synthetic services may use the default access preflight. Forwarding services must delegate it. HTTP routes that require credentials reject a missing key both during preflight and at dispatch. Dispatch resolves credentials again: preflight is not an atomic grant, and logout or revocation can prevent a later request. Credentials are never Session facts.
+Anonymous and synthetic services may use the default access preflight. Forwarding services must delegate it. HTTP routes that require credentials reject a missing key both during preflight and at dispatch. Dispatch resolves credentials again: preflight is not an atomic grant, and logout or revocation can prevent a later request. Credentials are never Session facts. Constructing a `Selection` does not
+authorize sending a built-in credential elsewhere: `Host::agent` verifies the
+catalog endpoint, wire and credential source before binding. Use a separate
+provider ID for a custom endpoint.
 
 `ion_app::auth::chatgpt` implements [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for native embedders. Open a `ProfileStore` once with a dedicated owner-only directory on a local filesystem. Call `begin_sign_in(None, …)` to register or pass `Some(&profile_id)` to sign back in to a saved account. Open the attempt's `url()` in the system browser and await `callback()`. Save the returned `profile_id()` for retry, then call `finish()` to exchange the code and store the verified grant. On failure, start a fresh attempt with that same profile ID; never retry the code.
 

@@ -250,7 +250,7 @@ impl Host {
         selected: &Selection,
         tools: Arc<ToolSet>,
     ) -> Result<(Arc<Agent>, ModelBilling)> {
-        model_setup::validate_configured_provider(&selected.provider)?;
+        selected.validate_route_authority()?;
         let (resolver, keyed) = self.credentials.model_resolver(
             &selected.provider,
             selected.api_key_env.as_deref(),
