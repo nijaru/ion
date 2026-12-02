@@ -34,6 +34,27 @@ This is the only supported pin, and it applies only to HTTP. Ion sends
 Leave the field out to keep the existing handshake. Ion does not start
 stateless change subscriptions or continue calls that return `input_required`.
 
+## Review a working tree with Git MCP
+
+Install a current [Git MCP server](https://github.com/modelcontextprotocol/servers/tree/main/src/git),
+then register its executable while in the repository you want it to inspect:
+
+```sh
+ion mcp add git "$(command -v mcp-server-git)" -- --repository "$PWD"
+ion --no-tools --tools mcp__3_git__git_diff_unstaged run \
+  "Review the unstaged changes for changes to retry behavior."
+```
+
+This invocation exposes only the unstaged-diff tool to the model. The
+`--repository` argument scopes the server; the Ion tool selection is not an OS
+sandbox. A server configured for one repository should not be reused for an
+unrelated checkout.
+
+To share the review prompt, put it in `prompts/review-config.md` in a
+[resource bundle](customization.md#install-a-resource-bundle) and install the
+bundle. Invoke `/review-config` in place of the literal prompt. The bundle
+supplies the prompt, not the executable server configuration.
+
 ## Use Context7 for library documentation
 
 Export `CONTEXT7_API_KEY` in the environment that will launch Ion. Then register

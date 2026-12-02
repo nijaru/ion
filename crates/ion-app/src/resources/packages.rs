@@ -1,6 +1,7 @@
 //! Explicit operator publication of Markdown resources. Binding loads never
 //! acquire a source or grant executable trust.
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::ErrorKind,
@@ -12,8 +13,10 @@ use anyhow::{Context, Result, ensure};
 use rustix::fs::{Dir, FlockOperation, Mode, OFlags, flock, open, openat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod git;
 #[cfg(test)]
 mod tests;
 
@@ -47,7 +50,7 @@ pub struct ResourcePackages {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourcePackage {
-    source: PathBuf,
+    source: Origin,
     snapshot: Uuid,
     digest: String,
     skills: BTreeSet<String>,
@@ -55,13 +58,65 @@ pub struct ResourcePackage {
 }
 
 impl ResourcePackage {
-    pub fn source(&self) -> &Path {
-        &self.source
+    pub fn source(&self) -> Cow<'_, str> {
+        self.source.key()
     }
 
     pub fn digest(&self) -> &str {
         &self.digest
     }
+
+    pub fn commit(&self) -> Option<&str> {
+        match &self.source {
+            Origin::Directory(_) => None,
+            Origin::Git(git) => Some(&git.commit),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Origin {
+    Directory(PathBuf),
+    Git(GitOrigin),
+}
+
+impl Origin {
+    fn key(&self) -> Cow<'_, str> {
+        match self {
+            Self::Directory(path) => path.to_string_lossy(),
+            Self::Git(git) => Cow::Owned(format!("git:{}", git.remote)),
+        }
+    }
+
+    fn is_directory(&self, candidate: &Path) -> bool {
+        matches!(self, Self::Directory(path) if path == candidate)
+    }
+
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Directory(path) => ensure!(
+                path.is_absolute() && path.to_str().is_some(),
+                "invalid package source directory"
+            ),
+            Self::Git(git) => {
+                ensure!(
+                    !git.remote.is_empty() && git::valid_branch(&git.branch),
+                    "invalid Git package source"
+                );
+                ensure!(git::valid_commit(&git.commit), "invalid Git package commit");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitOrigin {
+    remote: String,
+    branch: String,
+    commit: String,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -81,8 +136,11 @@ impl Index {
         let mut skills = BTreeSet::new();
         let mut prompts = BTreeSet::new();
         for entry in &self.packages {
-            ensure!(entry.source.is_absolute(), "invalid package source");
-            ensure!(sources.insert(&entry.source), "duplicate package source");
+            entry.source.validate()?;
+            ensure!(
+                sources.insert(entry.source.key()),
+                "duplicate package source"
+            );
             ensure!(
                 snapshots.insert(entry.snapshot),
                 "duplicate package snapshot"
@@ -177,23 +235,46 @@ impl ResourcePackages {
         Ok(self.read_index()?.packages)
     }
 
-    /// Snapshot and publish an operator-selected local bundle.
-    pub fn install(&self, path: &Path) -> Result<ResourcePackage> {
-        let source = path
-            .canonicalize()
-            .with_context(|| format!("cannot resolve package source {}", path.display()))?;
-        self.select(&source, None)
+    /// Snapshot and publish an operator-selected directory or explicit Git source.
+    pub async fn install(
+        &self,
+        cwd: &Path,
+        source: &str,
+        stop: CancellationToken,
+    ) -> Result<ResourcePackage> {
+        ensure!(!source.is_empty(), "package source is empty");
+        ensure!(!stop.is_cancelled(), "package acquisition cancelled");
+        let (origin, files) = if let Some(remote) = source.strip_prefix("git:") {
+            acquire_git(remote, None, stop.clone()).await?
+        } else {
+            let path = cwd.join(source);
+            let path = path
+                .canonicalize()
+                .with_context(|| format!("cannot resolve package source {}", path.display()))?;
+            acquire_directory(path)?
+        };
+        self.select(origin, files, None, &stop)
     }
 
     /// Validate a new snapshot before replacing the selected version.
-    pub fn update(&self, path: &Path) -> Result<ResourcePackage> {
-        let entry = self.entry(path)?;
-        self.select(&entry.source, Some(entry.snapshot))
+    pub async fn update(
+        &self,
+        cwd: &Path,
+        source: &str,
+        stop: CancellationToken,
+    ) -> Result<ResourcePackage> {
+        ensure!(!stop.is_cancelled(), "package acquisition cancelled");
+        let previous = self.entry(cwd, source)?;
+        let (origin, files) = match previous.source {
+            Origin::Directory(path) => acquire_directory(path)?,
+            Origin::Git(git) => acquire_git(&git.remote, Some(&git.branch), stop.clone()).await?,
+        };
+        self.select(origin, files, Some(previous.snapshot), &stop)
     }
 
-    /// Disable this bundle, even if its original directory is gone.
-    pub fn remove(&self, path: &Path) -> Result<ResourcePackage> {
-        let entry = self.entry(path)?;
+    /// Disable this bundle without contacting its source.
+    pub fn remove(&self, cwd: &Path, source: &str) -> Result<ResourcePackage> {
+        let entry = self.entry(cwd, source)?;
         let _guard = self.lock()?;
         let mut index = self.read_index()?;
         let position = index
@@ -207,35 +288,51 @@ impl ResourcePackages {
         Ok(entry)
     }
 
-    fn entry(&self, path: &Path) -> Result<ResourcePackage> {
-        let absolute = std::path::absolute(path)?;
+    fn entry(&self, cwd: &Path, source: &str) -> Result<ResourcePackage> {
         let mut entries = self.list()?;
+        let missing = || format!("no installed package matches {source}; see `ion list`");
+        if source.starts_with("git:") {
+            return entries
+                .into_iter()
+                .find(|entry| entry.source.key() == source)
+                .with_context(missing);
+        }
+        let path = cwd.join(source);
+        let absolute = std::path::absolute(&path)?;
         let named = path
             .parent()
             .zip(path.file_name())
             .and_then(|(parent, name)| parent.canonicalize().ok().map(|parent| parent.join(name)));
         for key in [Some(absolute), named].into_iter().flatten() {
-            if let Some(index) = entries.iter().position(|entry| entry.source == key) {
+            if let Some(index) = entries
+                .iter()
+                .position(|entry| entry.source.is_directory(&key))
+            {
                 return Ok(entries.swap_remove(index));
             }
         }
         let canonical = path.canonicalize().ok();
         entries
             .into_iter()
-            .find(|entry| canonical.as_ref() == Some(&entry.source))
-            .with_context(|| {
-                format!(
-                    "no installed package matches {}; see `ion list`",
-                    path.display()
-                )
+            .find(|entry| {
+                canonical
+                    .as_ref()
+                    .is_some_and(|path| entry.source.is_directory(path))
             })
+            .with_context(missing)
     }
 
-    fn select(&self, source: &Path, previous: Option<Uuid>) -> Result<ResourcePackage> {
-        let files =
-            collect(source).with_context(|| format!("cannot read bundle {}", source.display()))?;
+    fn select(
+        &self,
+        source: Origin,
+        files: PackageFiles,
+        previous: Option<Uuid>,
+        stop: &CancellationToken,
+    ) -> Result<ResourcePackage> {
+        validate_files(&files)?;
         let digest = digest(&files);
         let _guard = self.lock()?;
+        ensure!(!stop.is_cancelled(), "package publication cancelled");
         let mut index = self.read_index()?;
         // A previous process may have renamed the index but failed to sync
         // its parent. Confirm this selection before reaping older snapshots.
@@ -245,11 +342,14 @@ impl ResourcePackages {
         let position = index
             .packages
             .iter()
-            .position(|entry| entry.source == source);
+            .position(|entry| entry.source.key() == source.key());
         match (position, previous) {
             (Some(position), Some(expected)) if index.packages[position].snapshot == expected => {
                 let current = &index.packages[position];
-                if current.digest == digest && self.pin_snapshot(current).is_ok() {
+                if current.source == source
+                    && current.digest == digest
+                    && self.pin_snapshot(current).is_ok()
+                {
                     self.reap(&index);
                     return Ok(current.clone());
                 }
@@ -273,7 +373,7 @@ impl ResourcePackages {
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         let prepared = (|| {
             let mut entry = ResourcePackage {
-                source: source.to_owned(),
+                source,
                 snapshot,
                 digest,
                 skills: BTreeSet::new(),
@@ -309,6 +409,7 @@ impl ResourcePackages {
                 None => index.packages.push(entry.clone()),
             }
             index.validate()?;
+            ensure!(!stop.is_cancelled(), "package publication cancelled");
             Ok::<_, anyhow::Error>(entry)
         })();
         let entry = match prepared {
@@ -362,13 +463,13 @@ impl ResourcePackages {
         let files = collect(&dir).with_context(|| {
             format!(
                 "cannot read installed package {}; run `ion update` to repair it",
-                entry.source.display()
+                entry.source.key()
             )
         })?;
         ensure!(
             digest(&files) == entry.digest,
             "installed package {} changed; run `ion update` to repair it",
-            entry.source.display()
+            entry.source.key()
         );
         Ok((dir, lease))
     }
@@ -403,6 +504,57 @@ impl ResourcePackages {
             }
         }
     }
+}
+
+fn acquire_directory(path: PathBuf) -> Result<(Origin, PackageFiles)> {
+    let files = collect(&path).with_context(|| format!("cannot read bundle {}", path.display()))?;
+    Ok((Origin::Directory(path), files))
+}
+
+async fn acquire_git(
+    remote: &str,
+    branch: Option<&str>,
+    stop: CancellationToken,
+) -> Result<(Origin, PackageFiles)> {
+    let acquired = git::acquire(remote, branch, stop).await?;
+    let origin = Origin::Git(GitOrigin {
+        remote: remote.to_owned(),
+        branch: acquired.branch,
+        commit: acquired.commit,
+    });
+    Ok((origin, acquired.files))
+}
+
+// Every importer shares the same publication allowlist. In particular a Git
+// tree path must not select file locations outside the staged resource roots.
+fn validate_files(files: &PackageFiles) -> Result<()> {
+    ensure!(
+        (1..=MAX_PACKAGE_FILES).contains(&files.len()),
+        "invalid package file count"
+    );
+    let mut size = 0;
+    for (path, contents) in files {
+        let printable = path
+            .to_str()
+            .context("package resource path is not UTF-8")?;
+        let parts: Vec<_> = printable.split('/').collect();
+        let markdown_name = |name: &str| name.strip_suffix(".md").is_some_and(valid_name);
+        ensure!(
+            match parts.as_slice() {
+                ["skills", name, "SKILL.md"] => valid_name(name),
+                ["skills" | "prompts", name] => markdown_name(name),
+                _ => false,
+            },
+            "invalid package resource path {printable}"
+        );
+        ensure!(
+            contents.len() <= MAX_RESOURCE_BYTES,
+            "package file exceeds its byte limit"
+        );
+        size += contents.len();
+    }
+    ensure!(size <= MAX_PACKAGE_BYTES, "package exceeds its byte limit");
+    Ok(())
 }
 
 fn collect(path: &Path) -> Result<PackageFiles> {

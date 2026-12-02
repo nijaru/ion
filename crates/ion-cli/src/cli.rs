@@ -144,15 +144,15 @@ pub(crate) enum Action {
     Sessions,
     /// List skills and prompt templates available in the working directory.
     Resources,
-    /// Install a local bundle of skills and prompt templates.
-    Install { source: PathBuf },
+    /// Install skills and prompt templates from a directory or explicit Git source.
+    Install { source: String },
     /// List installed resource bundles.
     List,
     /// Replace an installed resource bundle after validating the new contents.
-    Update { source: PathBuf },
+    Update { source: String },
     /// Remove an installed resource bundle.
     #[command(visible_alias = "uninstall")]
-    Remove { source: PathBuf },
+    Remove { source: String },
     /// Submit ordered prompts as separate Turns and print the last answer.
     Run {
         #[command(flatten)]

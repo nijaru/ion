@@ -102,15 +102,31 @@ ion update ./review-bundle
 ion remove ./review-bundle
 ```
 
-`ion list` shows the installed bundle's absolute source path and selected
-digest. Use that path to update from another working directory or to remove a
-bundle after deleting its source.
+For a public Git repository with the same layout, use an explicit `git:`
+source:
+
+```sh
+ion install git:https://example.org/team/review-bundle.git
+ion update git:https://example.org/team/review-bundle.git
+ion remove git:https://example.org/team/review-bundle.git
+```
+
+Ion records the initial default branch and exact commit. Updates follow that
+branch, even if the server changes its default. If a fetch or validation
+fails, the previous snapshot remains selected. Git sources require `git`;
+Ion does not use Git credentials or run hooks. For a local Git repository,
+`git:/absolute/path/to/repo` imports committed files rather than the working
+tree. For private or very large repositories, clone separately and install
+the local directory.
+
+`ion list` shows the reusable source key, selected digest, and commit for a
+Git source. Use the key to update from another working directory or to remove
+an installed bundle without contacting its source.
 
 Ion copies those Markdown files into your Ion home. It does not load package
 scripts, MCP or command manifests, auxiliary files, or system prompts. Editing
 or pulling changes in the source does not affect Ion until `ion update`
-validates and selects a new snapshot. A failed validation leaves the old
-version selected. Start a new client or use `/reload` to pick up changes;
+validates and selects a new snapshot. Start a new client or use `/reload` to pick up changes;
 already bound clients retain their selected version until reload or close.
 If a snapshot is still in use when removed, the next package change after
 those clients close can clean it up.

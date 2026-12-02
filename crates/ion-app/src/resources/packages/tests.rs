@@ -15,8 +15,8 @@ impl Drop for Work {
     }
 }
 
-#[test]
-fn selection_is_atomic_and_old_bindings_pin_their_skill_paths() -> Result<()> {
+#[tokio::test]
+async fn selection_is_atomic_and_old_bindings_pin_their_skill_paths() -> Result<()> {
     let work = Work::new();
     let work = &work.0;
     let source = work.join("bundle");
@@ -33,7 +33,8 @@ fn selection_is_atomic_and_old_bindings_pin_their_skill_paths() -> Result<()> {
     write("INITIAL")?;
     let config = work.join("ion");
     let packages = ResourcePackages::new(&config);
-    let first = packages.install(&source)?;
+    let stop = CancellationToken::new();
+    let first = packages.install(work, "bundle", stop.clone()).await?;
     let load = || Resources::load_with_settings(work, &config, &ResourceSelection::default());
     let old = load()?;
     let path = old
@@ -49,10 +50,10 @@ fn selection_is_atomic_and_old_bindings_pin_their_skill_paths() -> Result<()> {
     );
 
     fs::write(&skill, "missing skill frontmatter")?;
-    assert!(packages.update(&source).is_err());
+    assert!(packages.update(work, "bundle", stop.clone()).await.is_err());
     assert_eq!(packages.list()?[0].digest(), first.digest());
     write("UPDATED")?;
-    let second = packages.update(&source)?;
+    let second = packages.update(work, "bundle", stop.clone()).await?;
     assert_ne!(first.digest(), second.digest());
     let new = load()?;
     assert!(
@@ -65,15 +66,16 @@ fn selection_is_atomic_and_old_bindings_pin_their_skill_paths() -> Result<()> {
             .unwrap()?
             .contains("INITIAL")
     );
+    let (origin, files) = acquire_directory(source.canonicalize()?)?;
     assert!(
         packages
-            .select(&source, Some(first.snapshot))
+            .select(origin, files, Some(first.snapshot), &stop)
             .unwrap_err()
             .to_string()
             .contains("selection changed")
     );
     fs::remove_dir_all(&source)?;
-    packages.remove(&source)?;
+    packages.remove(work, "bundle")?;
     assert!(packages.list()?.is_empty());
     assert!(load()?.skills().all(|skill| skill.name != name));
     assert!(path.is_file());
@@ -89,8 +91,9 @@ fn selection_is_atomic_and_old_bindings_pin_their_skill_paths() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn listed_sources_take_precedence_over_aliases_and_disabled_bundles_are_not_pinned() -> Result<()> {
+#[tokio::test]
+async fn listed_sources_take_precedence_over_aliases_and_disabled_bundles_are_not_pinned()
+-> Result<()> {
     let work = Work::new();
     let a = work.0.join("a");
     let b = work.0.join("b");
@@ -99,11 +102,15 @@ fn listed_sources_take_precedence_over_aliases_and_disabled_bundles_are_not_pinn
         fs::write(root.join(format!("prompts/{name}.md")), name)?;
     }
     let packages = ResourcePackages::new(&work.0.join("ion"));
-    let alpha = packages.install(&a)?;
-    let beta = packages.install(&b)?;
+    let stop = CancellationToken::new();
+    let alpha = packages.install(&work.0, "a", stop.clone()).await?;
+    let beta = packages.install(&work.0, "b", stop.clone()).await?;
     fs::remove_dir_all(&b)?;
     std::os::unix::fs::symlink(&a, &b)?;
-    assert_eq!(packages.remove(beta.source())?.snapshot, beta.snapshot);
+    assert_eq!(
+        packages.remove(&work.0, &beta.source())?.snapshot,
+        beta.snapshot
+    );
     assert_eq!(packages.list()?[0].snapshot, alpha.snapshot);
 
     let selected_prompt = packages
@@ -113,7 +120,7 @@ fn listed_sources_take_precedence_over_aliases_and_disabled_bundles_are_not_pinn
     fs::write(&selected_prompt, "tampered")?;
     assert!(packages.installed(true, false)?.leases.is_empty());
     assert!(packages.installed(true, true).is_err());
-    let repaired = packages.update(&a)?;
+    let repaired = packages.update(&work.0, "a", stop).await?;
     assert_ne!(alpha.snapshot, repaired.snapshot);
     assert_eq!(packages.installed(true, true)?.prompts.len(), 1);
     Ok(())

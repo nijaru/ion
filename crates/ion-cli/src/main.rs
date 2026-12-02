@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeSet,
     io::{self, IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -126,24 +126,28 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         Action::Chatgpt { action } => chatgpt::run(&host, action).await,
         Action::Doctor => doctor::run(&host, &configured_cwd(cli.cwd)?),
         Action::Install { source } => {
-            let packages = ion_app::ResourcePackages::new(host.config_root());
-            report_package(
-                "Installed",
-                packages.install(&configured_cwd(cli.cwd)?.join(source))?,
+            change_package(
+                &host,
+                &configured_cwd(cli.cwd)?,
+                &source,
+                PackageChange::Install,
             )
+            .await
         }
         Action::Update { source } => {
-            let packages = ion_app::ResourcePackages::new(host.config_root());
-            report_package(
-                "Selected",
-                packages.update(&configured_cwd(cli.cwd)?.join(source))?,
+            change_package(
+                &host,
+                &configured_cwd(cli.cwd)?,
+                &source,
+                PackageChange::Update,
             )
+            .await
         }
         Action::Remove { source } => {
             let packages = ion_app::ResourcePackages::new(host.config_root());
             report_package(
-                "Removed",
-                packages.remove(&configured_cwd(cli.cwd)?.join(source))?,
+                "Removed ",
+                &packages.remove(&configured_cwd(cli.cwd)?, &source)?,
             )
         }
         Action::List => {
@@ -152,11 +156,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 return print_stdout(format_args!("No packages installed."));
             }
             for package in packages {
-                print_stdout(format_args!(
-                    "{}\t{}",
-                    metadata_field(&package.source().to_string_lossy()),
-                    package.digest(),
-                ))?;
+                report_package("", &package)?;
             }
             Ok(())
         }
@@ -1005,12 +1005,55 @@ async fn run_cli(cli: Invocation) -> Result<()> {
 
 // Keep each lock inside synchronous publication, never across client awaits.
 // A failed confirmation does not roll back an already-applied host effect.
-fn report_package(verb: &str, package: ion_app::ResourcePackage) -> Result<()> {
-    print_stdout(format_args!(
-        "{verb} {}\t{}",
-        metadata_field(&package.source().to_string_lossy()),
-        package.digest(),
-    ))
+enum PackageChange {
+    Install,
+    Update,
+}
+
+async fn change_package(
+    host: &Host,
+    cwd: &Path,
+    source: &str,
+    change: PackageChange,
+) -> Result<()> {
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let termination =
+        termination::Termination::listen(tokio_util::sync::CancellationToken::new(), None)?;
+    let stop = termination.token().child_token();
+    let packages = ion_app::ResourcePackages::new(host.config_root());
+    let mut request = std::pin::pin!(async {
+        match change {
+            PackageChange::Install => packages.install(cwd, source, stop.clone()).await,
+            PackageChange::Update => packages.update(cwd, source, stop.clone()).await,
+        }
+    });
+    let result = tokio::select! {
+        biased;
+        _ = interrupt.recv() => {
+            stop.cancel();
+            request.await
+        }
+        result = &mut request => result,
+    };
+    let label = match change {
+        PackageChange::Install => "Installed ",
+        PackageChange::Update => "Selected ",
+    };
+    termination
+        .finish(result.and_then(|package| report_package(label, &package)))
+        .await
+}
+
+fn report_package(prefix: &str, package: &ion_app::ResourcePackage) -> Result<()> {
+    let source = metadata_field(&package.source());
+    if let Some(commit) = package.commit() {
+        print_stdout(format_args!(
+            "{prefix}{source}\t{}\t{commit}",
+            package.digest()
+        ))
+    } else {
+        print_stdout(format_args!("{prefix}{source}\t{}", package.digest()))
+    }
 }
 
 fn print_stdout(arguments: std::fmt::Arguments<'_>) -> Result<()> {

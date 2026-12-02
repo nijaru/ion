@@ -174,6 +174,65 @@ def exercise_packages(work, workspace, env):
     print("Ion packages: install/list, failed and valid updates, RPC reload, remove missing source and inert executable config: OK")
 
 
+def exercise_git_packages(work, workspace, env):
+    remote = work / "git-review-bundle"
+    prompt = remote / "prompts/git-review.md"
+    prompt.parent.mkdir(parents=True)
+    key = f"git:{remote.resolve()}"
+    git_env = {
+        "HOME": env["HOME"], "PATH": env["PATH"], "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Ion smoke", "GIT_AUTHOR_EMAIL": "ion@example.invalid",
+        "GIT_COMMITTER_NAME": "Ion smoke", "GIT_COMMITTER_EMAIL": "ion@example.invalid",
+    }
+
+    def git(*args):
+        return subprocess.run(["git", "-C", remote, *args], env=git_env,
+                              capture_output=True, text=True, timeout=15, check=True).stdout.strip()
+
+    def ion(*args, check=True):
+        return subprocess.run([binary, *args], cwd=workspace, env=env,
+                              capture_output=True, text=True, timeout=20, check=check)
+
+    def commit(text):
+        prompt.write_text(text)
+        git("add", "prompts")
+        git("commit", "-qm", text)
+        return git("rev-parse", "HEAD")
+
+    def assert_prompt(text):
+        ion("run", "/git-review")
+        assert requests[-1]["messages"][-1]["content"] == text
+
+    git("init", "-q", "-b", "main")
+    first = commit("GIT_POLICY_V1")
+    marker = work / "UNEXPECTED_GIT_HOOK"
+    hook = remote / ".git/hooks/post-checkout"
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    hook.chmod(0o700)
+    assert ion("install", key).stdout.strip().split("\t")[-1] == first
+    assert not marker.exists()
+    hook.unlink()
+    assert key in ion("list").stdout
+    assert_prompt("GIT_POLICY_V1")
+
+    second = commit("GIT_POLICY_V2")
+    git("switch", "-qc", "different-default")
+    commit("MUST_NOT_SWITCH_BRANCHES")
+    assert ion("update", key).stdout.strip().split("\t")[-1] == second
+    assert_prompt("GIT_POLICY_V2")
+    git("branch", "-D", "main")
+    assert ion("update", key, check=False).returncode != 0
+    assert second in ion("list").stdout
+    assert_prompt("GIT_POLICY_V2")
+
+    remote.rename(remote.with_name("retired-git-review-bundle"))
+    assert ion("update", key, check=False).returncode != 0
+    assert second in ion("remove", key).stdout
+    assert "No packages installed." in ion("list").stdout
+    assert_prompt("/git-review")
+    print("Ion Git packages: exact commits, pinned branch, failed fetch retention and passive removal: OK")
+
+
 with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
     work = Path(temporary)
     workspace = work / "workspace"
@@ -231,6 +290,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
 
         expected_cwd = workspace
         exercise_packages(work, workspace, env)
+        exercise_git_packages(work, workspace, env)
 
         # Metadata is a quoted string fact, not prompt syntax. A workspace path
         # and skill description containing quotes, a newline and Unicode must
