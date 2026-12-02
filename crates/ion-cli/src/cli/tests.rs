@@ -397,6 +397,7 @@ fn scopes_reject_unused_options_in_both_positions_and_help_matches() {
         .to_string();
     assert!(help.contains("--model"));
     assert!(help.contains("--json"));
+    assert!(help.contains("--no-tools"));
     assert!(!help.contains("--tui-mode"));
     assert!(!help.contains("--use-theme"));
     for args in [
@@ -498,6 +499,57 @@ fn shell_filters_use_the_pi_name_without_aliasing_legacy_exec() {
         .tool_selection;
     assert!(included.allows("bash"));
     assert!(!included.allows("exec"));
+}
+
+#[test]
+fn no_tools_starts_empty_and_explicit_tools_or_excludes_win() {
+    for verb in ["run", "chat", "rpc"] {
+        let selection = parse(&["ion", verb, "--no-tools"], true)
+            .unwrap()
+            .tool_selection;
+        for name in ["read", "bash", "mcp__4_peer__bash", "tool_search"] {
+            assert!(!selection.allows(name), "{verb}: {name}");
+        }
+    }
+    let explicit = parse(
+        &["ion", "--no-tools", "--tools", "read,bash", "run", "hello"],
+        false,
+    )
+    .unwrap()
+    .tool_selection;
+    assert!(explicit.allows("read") && explicit.allows("bash"));
+    assert!(!explicit.allows("edit"));
+    let excluded = parse(
+        &[
+            "ion",
+            "run",
+            "hello",
+            "--no-tools",
+            "--tools",
+            "read,bash",
+            "--exclude-tools",
+            "bash",
+        ],
+        false,
+    )
+    .unwrap()
+    .tool_selection;
+    assert!(excluded.allows("read") && !excluded.allows("bash"));
+    // A saved empty inclusion cannot be widened by an explicit reopen filter.
+    let saved = parse(&["ion", "--no-tools", "run", "hello"], false)
+        .unwrap()
+        .tool_selection;
+    assert!(!explicit.narrowed_by(&saved).allows("read"));
+    for args in [
+        vec!["ion", "--no-tools", "--read-only", "run", "hello"],
+        vec!["ion", "rpc", "--read-only", "--no-tools"],
+        vec!["ion", "--no-tools", "inspect"],
+        vec!["ion", "usage", "--no-tools"],
+        vec!["ion", "doctor", "--no-tools"],
+        vec!["ion", "--no-tools", "chat", "--no-tools"],
+    ] {
+        assert!(parse(&args, true).is_err(), "{args:?}");
+    }
 }
 
 #[test]

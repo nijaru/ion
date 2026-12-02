@@ -5,6 +5,7 @@ Ion normally runs coding tools with your host permissions. It does not ask for a
 ## Select the model's tools
 
 ```sh
+ion --no-tools
 ion --read-only
 ion --tools read,ls,find,grep,bash
 ion --exclude-tools bash,process
@@ -12,11 +13,13 @@ ion --exclude-tools bash,process
 
 The built-in `bash` tool takes `command` and an optional positive `timeout` in seconds, like Pi. Replace the former `exec` name in launch flags, and check any wildcard that used to match it. Use `timeout` instead of `timeout_ms` in tool arguments. Other names and `*` patterns can target optional tools that aren't loaded yet; use `/tools` in chat to check the current loadout.
 
-`--read-only` cannot be combined with `--tools` or `--exclude-tools`. It selects the built-in read-only model loadout, excluding mutation tools, `bash`, `process` and `subagent`. Optional Code Mode can compose only the selected tools; a veto cannot restore an excluded or undeclared tool.
+Use `--no-tools` to start with no model-visible tools, including MCP tools. Add `--tools` to select specific tools instead. For example, `ion --no-tools --tools read` exposes only `read`. Exclusions still win.
 
-When you start a new Session with one of these flags, Ion saves the restriction. Clones and forks keep it. When you reopen the Session, the current application's filter can narrow that restriction, never widen it. Sessions without a saved restriction use the current launch's filter. For restrictions saved before the rename, Ion offers the built-in shell only if the saved rules allow both `exec` and `bash`. A saved exclusion cannot become permission. If an old allowlist names only `exec`, start a new Session with `bash` to enable it. Inspection still shows old calls under their original name.
+`--read-only` cannot be combined with `--tools`, `--exclude-tools` or `--no-tools`. It selects the built-in read-only model loadout, excluding mutation tools, `bash`, `process` and `subagent`. Optional Code Mode can compose only the selected tools; a veto cannot restore an excluded or undeclared tool.
 
-Explicit human shell execution (`!` / `!!`) and [trusted executable commands](customization.md#add-an-executable-command) remain available in a main coding Session, including with `--read-only`. These are separate application actions, not model tool calls. Tool selection does not isolate the filesystem, credentials or arbitrary trusted host code.
+When you start a new Session with one of these flags, Ion saves the restriction. Clones and forks keep it. When you reopen the Session, the current application's filter can narrow that restriction, never widen it. If you started with no tools, reopening with `--tools` does not enable any. Start a new Session to select tools. Sessions without a saved restriction use the current launch's filter. For restrictions saved before the rename, Ion offers the built-in shell only if the saved rules allow both `exec` and `bash`. A saved exclusion cannot become permission. If an old allowlist names only `exec`, start a new Session with `bash` to enable it. Inspection still shows old calls under their original name.
+
+Explicit human shell execution (`!` / `!!`) and [trusted executable commands](customization.md#add-an-executable-command) remain available in a main coding Session, including with `--read-only` or `--no-tools`. These are separate application actions, not model tool calls. Tool selection does not isolate the filesystem, credentials or arbitrary trusted host code.
 
 ## Registered input schemas
 

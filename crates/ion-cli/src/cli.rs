@@ -318,6 +318,8 @@ fn options() -> Vec<Arg> {
             .value_name("PATTERNS").help("Limit visible tools to comma-separated names or * patterns"),
         Arg::new("exclude_tools").long("exclude-tools").action(ArgAction::Append).value_delimiter(',')
             .value_name("PATTERNS").help("Remove visible tools by comma-separated names or * patterns"),
+        Arg::new("no_tools").long("no-tools").action(ArgAction::SetTrue)
+            .help("Start with no model-visible tools; explicit --tools overrides"),
         Arg::new("read_only").long("read-only").action(ArgAction::SetTrue)
             .help("Restrict model tools to read-only set; human shell/commands remain enabled"),
         Arg::new("cwd").long("cwd").value_parser(clap::value_parser!(PathBuf))
@@ -383,6 +385,7 @@ fn applicable(command: &str, option: &str) -> bool {
         | "code_mode"
         | "tools"
         | "exclude_tools"
+        | "no_tools"
         | "read_only" => coding,
         "image" => matches!(command, "run" | "chat"),
         "skills" | "no_skills" | "prompt_templates" | "no_prompt_templates" => {
@@ -540,15 +543,16 @@ fn normalize(mut matches: ArgMatches, terminal_stdio: bool) -> Result<Invocation
     );
     let tools = patterns(many(&mut levels, "tools"))?;
     let exclude = patterns(many(&mut levels, "exclude_tools"))?;
+    let no_tools = one(&mut levels, "no_tools")?.unwrap_or(false);
     let read_only = one(&mut levels, "read_only")?.unwrap_or(false);
     ensure!(
-        !read_only || tools.is_empty() && exclude.is_empty(),
-        "--read-only conflicts with --tools and --exclude-tools"
+        !read_only || tools.is_empty() && exclude.is_empty() && !no_tools,
+        "--read-only conflicts with --tools, --exclude-tools and --no-tools"
     );
-    let tool_selection = if tools.is_empty() {
-        ToolSelection::all()
-    } else {
+    let tool_selection = if no_tools || !tools.is_empty() {
         ToolSelection::include(tools)
+    } else {
+        ToolSelection::all()
     }
     .with_exclude(exclude);
     let provider: Option<String> = one(&mut levels, "provider")?;

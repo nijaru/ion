@@ -754,6 +754,22 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
         names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
         assert names == {"read", "edit", "bash"}, names
 
+        no_tools = root / "no-tools.sqlite"
+        run("--cwd", workspace, "--session", no_tools, "--no-tools",
+            "run", "Open without model tools")
+        assert not requests[-1].get("tools"), requests[-1]
+        run("--session", no_tools, "run", "Resume without model tools")
+        assert not requests[-1].get("tools"), requests[-1]
+        # An explicit reopen filter narrows a saved restriction, never widens it.
+        run("--session", no_tools, "--tools", "read,bash", "run", "Explicit tools cannot widen")
+        assert not requests[-1].get("tools"), requests[-1]
+        # On a fresh invocation, explicit --tools replaces the empty default.
+        explicit_no_tools = root / "no-tools-explicit.sqlite"
+        run("--cwd", workspace, "--session", explicit_no_tools, "--no-tools", "--tools", "read,bash",
+            "--exclude-tools", "bash", "run", "Explicit tools override the empty default")
+        names = {tool["function"]["name"] for tool in requests[-1].get("tools", [])}
+        assert names == {"read"}, names
+
         legacy = root / "legacy-shell-exclusion.sqlite"
         run("--cwd", workspace, "--session", legacy, "--exclude-tools", "bash",
             "run", "Start with a shell exclusion")
