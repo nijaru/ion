@@ -56,7 +56,11 @@ Each confirmed withdrawal returns its original draft, caret and attachments sepa
 
 Press Esc once to stop foreground work from the composer. If a picker or completion menu is open, Esc dismisses it first. Ctrl-C also requests a stop, including when a question is unanswered. A stop request does not promise immediate termination: Ion still joins started work and cleanup, and effects are not undone. Transferred background work has a [separate lifetime](delegation.md#lifetime-and-recovery). While [attached to a program](processes.md#attach-and-detach), Ctrl-C is forwarded to that program instead. External editors handle their own Ctrl-C.
 
-A pending clipboard read in the composer is cancelled first. At idle, Ctrl-C clears the draft; Ctrl-_ restores its text and attachments. Esc clears an unsent shell command, not an ordinary draft. Cancelling a question with Esc still takes two presses.
+A pending clipboard read in the composer is cancelled first. At idle with a
+[pending wake](processes.md#continue-when-a-program-ends), Ctrl-C withdraws
+the wake without stopping its producer or clearing the draft. Otherwise,
+idle Ctrl-C clears the draft; Ctrl-_ restores its text and attachments.
+Esc clears an unsent shell command, not an ordinary draft. Cancelling a question with Esc still takes two presses.
 
 To leave chat, enter `/quit` or press Ctrl-D once with an empty composer and no attachments. Two quick Ctrl-C presses also exit if the composer was already empty; clearing a draft cannot turn into an exit.
 

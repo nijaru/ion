@@ -26,9 +26,10 @@ The default `inbox` policy offers the notice on the next model request.
 `continue` may offer it at a request boundary in the starting Turn.
 `wake` can start a new Turn when the Session is idle. An `ion run` invocation
 with wake enabled waits for watched jobs before exiting; unwatched programs
-do not keep it open. Stop, changing the binding or policy, closing the process,
-or acknowledging it withdraws a pending notice. None of these erases an
-observation already committed.
+do not keep it open. To withdraw a wake while chat is idle, press Ctrl-C
+(or send RPC `abort`); the managed program keeps running. Changing the
+binding or policy, closing the process, or acknowledging it also withdraws
+a pending notice. None of these erases an observation already committed.
 A notice cannot restart Ion after exit or revive a process handle from saved
 history.
 

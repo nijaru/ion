@@ -184,9 +184,12 @@ impl Control {
                     Ok(json!({"disposition":"requested","recovery":"input_return_events"}))
                 }
                 "abort" => {
-                    let busy = self.host.is_busy() || !self.accesses.is_empty();
+                    let stoppable = self.host.stop_target().is_some() || !self.accesses.is_empty();
                     self.stop_requests();
-                    ensure!(busy, "no active operation or input preparation");
+                    ensure!(
+                        stoppable,
+                        "no active operation, input preparation, or pending wake"
+                    );
                     Ok(json!({"disposition":"requested"}))
                 }
                 "set_completion_delivery" => {

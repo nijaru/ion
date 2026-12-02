@@ -453,9 +453,14 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                         poll_control = true;
                         continue;
                     }
-                    if let Some(confirmed) = ui.stop_key(key, runtime.stop_target()) {
+                    let stop_target = runtime.stop_target();
+                    let wake_only = stop_target.as_ref().is_some_and(ion_app::StopTarget::wake_only);
+                    if let Some(confirmed) = ui.stop_key(key, stop_target) {
                         if confirmed {
                             runtime.request_stop();
+                            if wake_only {
+                                ui.status = "Pending wake cancelled; managed work was not stopped".into();
+                            }
                             poll_control = true;
                         }
                         continue;

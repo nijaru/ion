@@ -268,18 +268,20 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         let custody = lock(&self.custody);
         self.state_with(&custody)
     }
-    /// Sample the exact cancellation domain, including work still preparing.
+    /// Sample live stop targets, including preparation and unadmitted wakes.
     pub fn stop_target(&self) -> Option<StopTarget> {
         self.reconcile_admissions();
         let custody = lock(&self.custody);
         let state = self.state_with(&custody);
-        (state.busy || state.binding.is_some()).then(|| StopTarget {
+        let foreground = state.busy || state.binding.is_some();
+        (foreground || state.pending_wake).then(|| StopTarget {
             owner: self.owner,
             session: self.session().id(),
             operation: state.operation.map(|operation| operation.id),
             binding: state.binding,
             reconnect: state.mcp_reconnect.map(|reconnect| reconnect.id),
             inputs: custody.inputs.keys().copied().collect(),
+            wake_only: !foreground,
         })
     }
 
@@ -346,6 +348,7 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                 || self.wake_is_runnable(custody),
             completion_delivery: self.completion_delivery(),
             preparing_input: self.preparing.is_some() || self.admitting.is_some(),
+            pending_wake: self.completion_changes().has_pending_wake(),
             pending_steering,
             pending_follow_ups,
             stop_requested: self.stop_requested,

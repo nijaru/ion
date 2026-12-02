@@ -50,6 +50,9 @@ pub struct ControlState {
     pub mcp_reconnect: Option<McpReconnectState>,
     pub busy: bool,
     pub preparing_input: bool,
+    /// An authorized wake is still in producer or admission custody.
+    /// Waiting for a producer does not make the controller busy.
+    pub pending_wake: bool,
     pub pending_steering: usize,
     pub pending_follow_ups: usize,
     pub stop_requested: bool,
@@ -71,8 +74,8 @@ pub struct QueuedInput {
     pub attachments: usize,
 }
 
-/// Identity of the foreground work and inputs affected by a stop request.
-/// Progress and admission acknowledgement do not change this identity.
+/// The live cancellation domain for a stop gesture.
+/// Progress and admission acknowledgement do not change its foreground identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StopTarget {
     pub(super) owner: uuid::Uuid,
@@ -81,6 +84,15 @@ pub struct StopTarget {
     pub(super) binding: Option<crate::binding::BindingOperationId>,
     pub(super) reconnect: Option<OperationId>,
     pub(super) inputs: Vec<InputId>,
+    pub(super) wake_only: bool,
+}
+
+impl StopTarget {
+    /// Stopping suppresses an automatic wake but need not interrupt a running
+    /// operation or stop the producer.
+    pub fn wake_only(&self) -> bool {
+        self.wake_only
+    }
 }
 
 /// Prepared messages are literal. Prompt expands only `text`; file snapshots

@@ -93,9 +93,14 @@ class Rpc:
         assert self.child.wait(timeout=TIMEOUT) == 0, "RPC exited unsuccessfully"
 
 
+FRESH = "Confirm the new input is live without handling the old process"
+RECHECK = "Join my original process and summarize its exit, without running it again"
+
+
 class Case:
-    def __init__(self, root, composed):
+    def __init__(self, root, composed, revocation=None):
         self.composed = composed
+        self.revocation = revocation
         self.workspace = root / "workspace"
         self.workspace.mkdir()
         self.env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root / "home"),
@@ -151,6 +156,8 @@ exit 7'''
         if step < 2:
             assert users == [PROMPT], users
             assert not self.release.exists(), "released during the human Turn"
+        elif self.revocation:
+            return self.respond_after_revocation(messages, users, step)
         else:
             assert len(users) == 2 and users[0] == PROMPT, users
             notice = users[1]
@@ -221,6 +228,24 @@ exit 7'''
         assert self.report.read_bytes() == f"exit=7\n{stdout}".encode()
         return {"content": FINISHED}
 
+    def respond_after_revocation(self, messages, users, step):
+        original = [PROMPT, FRESH] if self.revocation == "Stop" else [PROMPT]
+        if step == 2:
+            expected = original if self.revocation == "Stop" else [FRESH]
+            assert users == expected and not self.release.exists(), users
+            return {"content": "FRESH_READY"}
+        assert users == original + [RECHECK], users
+        if step == 3:
+            assert not alive(self.pid), "manual inspection preceded child reap"
+            return tool("wait-after-revocation", "process", action="wait", id=self.process, timeout_ms=1000)
+        assert step == 4, (step, users)
+        tail = messages[-1]
+        assert tail["role"] == "tool" and tail["tool_call_id"] == "wait-after-revocation", tail
+        envelope = json.loads(tail["content"])
+        remaining = envelope["result"]
+        assert not envelope["is_error"] and remaining["joined"] and remaining["exit"]["exit_code"] == 7, envelope
+        return {"content": "MANUAL_JOIN_OK"}
+
     def handler(self):
         case = self
 
@@ -265,12 +290,16 @@ exit 7'''
         assert first["turn"] == 1 and first["status"] == "completed" and first["text"] == STARTED, first
         assert not first.get("automated"), first
         self.pid = self.read_pid()
-        assert not rpc.request("get_state")["busy"], "original Turn did not leave the Session idle"
+        idle = rpc.request("get_state")
+        assert not idle["busy"] and idle["pending_wake"], idle
         before = rpc.request("inspect")
         assert before["unfinished"] is None and before["last_end"] == [1, "completed"], before["last_end"]
         assert [start["turn"] for start in entries(before, "turn_started")] == [1]
         assert self.requests == 2 and not self.release.exists() and not self.report.exists()
         assert alive(self.pid), "child exited before the independently released gate"
+        if self.revocation:
+            self.exercise_revocation(rpc)
+            return
         self.release.touch()
 
         wake = rpc.wait("automated_turn_started")
@@ -316,6 +345,45 @@ exit 7'''
         assert self.requests == 6 and not self.failures, (self.requests, self.failures)
         self.assert_effects()
 
+    def exercise_revocation(self, rpc):
+        if self.revocation == "Stop":
+            assert rpc.request("abort") == {"disposition": "requested"}
+            fresh_turn, manual_turn = 2, 3
+        else:
+            other = rpc.request("new_session")["session"]
+            assert other != self.session
+            fresh_turn, manual_turn = 1, 2
+        assert alive(self.pid), "revoking a wake grant should leave the managed process alone"
+        idle = rpc.request("get_state")
+        assert not idle["busy"] and not idle["pending_wake"], idle
+        assert rpc.request("prompt", message=FRESH) == {"disposition": "started", "turn": fresh_turn}
+        fresh = rpc.wait("turn_end")
+        assert fresh["turn"] == fresh_turn and fresh["text"] == "FRESH_READY" and not fresh.get("automated"), fresh
+        self.release.touch()
+        deadline = time.monotonic() + TIMEOUT
+        while alive(self.pid):
+            assert time.monotonic() < deadline, "released process was not reaped"
+            time.sleep(0.01)
+        if self.revocation == "binding replacement":
+            assert rpc.request("switch_session", session=self.session)["session"] == self.session
+            assert not rpc.request("get_state")["pending_wake"]
+        assert rpc.request("prompt", message=RECHECK) == {"disposition": "started", "turn": manual_turn}
+        last = rpc.wait("turn_end")
+        assert last["turn"] == manual_turn and last["text"] == "MANUAL_JOIN_OK" and not last.get("automated"), last
+        rpc.finish()
+        view = json.loads(self.run("--session", self.session, "inspect"))
+        assert view["last_end"] == [manual_turn, "completed"] and view["unfinished"] is None
+        starts = entries(view, "turn_started")
+        assert [start["turn"] for start in starts] == list(range(1, manual_turn + 1)), starts
+        assert not any(start.get("completion") for start in starts) and not entries(view, "completion"), view["entries"]
+        if self.revocation == "binding replacement":
+            parked = json.loads(self.run("--session", other, "inspect"))
+            assert parked["last_end"] == [1, "completed"] and not entries(parked, "completion"), parked
+            assert [start.get("completion") for start in entries(parked, "turn_started")] == [None]
+        assert not any(record["type"] == "automated_turn_started" for record in rpc.records)
+        assert self.requests == 5 and not self.failures, (self.requests, self.failures)
+        assert self.starts.read_bytes() == f"{self.pid}\n".encode() and not self.report.exists()
+
     def assert_effects(self):
         assert self.starts.read_bytes() == f"{self.pid}\n".encode(), "managed command ran more than once"
         assert self.report.read_bytes() == f"exit=7\nPROCESS_STDOUT:{self.pid}\n".encode()
@@ -349,9 +417,10 @@ exit 7'''
 
 def smoke(mode):
     composed, headless = mode == "Code Mode", mode == "headless"
+    revocation = mode if mode in ("Stop", "binding replacement") else None
     with tempfile.TemporaryDirectory(prefix="ion-process-wake-") as temporary:
         root = Path(temporary).resolve()
-        case = Case(root, composed)
+        case = Case(root, composed, revocation)
         with HTTPServer(("127.0.0.1", 0), case.handler()) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -374,7 +443,7 @@ def smoke(mode):
                             case.exercise(rpc)
                     except BaseException:
                         print("provider failures:", case.failures, "requests:", case.requests, flush=True)
-                        print("recent RPC records:", rpc.records[-6:], flush=True)
+                        print("recent RPC records:", [repr(record)[:500] for record in rpc.records[-6:]], flush=True)
                         print("Ion stderr:", stderr_path.read_text(errors="replace"), flush=True)
                         raise
                     finally:
@@ -392,9 +461,10 @@ def smoke(mode):
                 server.shutdown()
                 worker.join(timeout=5)
                 assert not worker.is_alive(), "fixture server did not stop"
-    print(f"managed process wake ({mode}): idle release, joined nonzero exit and stdout, one autonomous write, no rerun: OK")
+    outcome = "old wake withdrawn; original process joins without replay" if revocation else "joined nonzero exit and stdout; one autonomous write; no rerun"
+    print(f"managed process wake ({mode}): {outcome}: OK")
 
 
 if __name__ == "__main__":
-    for mode in ("direct", "Code Mode", "headless"):
+    for mode in ("direct", "Code Mode", "headless", "Stop", "binding replacement"):
         smoke(mode)

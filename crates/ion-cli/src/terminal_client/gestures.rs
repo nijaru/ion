@@ -220,7 +220,10 @@ impl super::Frontend {
     pub(super) fn stop_key(&mut self, key: KeyEvent, target: Option<StopTarget>) -> Option<bool> {
         self.gestures.reconcile_stop(target.as_ref());
         let target = target?;
-        let cancel_composer = self.cancel_stops_work()
+        // Idle Escape still belongs to the composer and its popups. Use
+        // the explicit interrupt binding to withdraw a dormant wake.
+        let cancel_composer = !target.wake_only()
+            && self.cancel_stops_work()
             && self
                 .keys
                 .matches(crate::keybindings::KeyAction::Cancel, key);

@@ -146,4 +146,7 @@ for the acceptance and settlement of a keyed input.
 
 Keep reading stdout while submitting commands. Publication and admission are bounded. A `publication_gap` requires reconciliation with current state and committed history; do not assume that every submitted command received custody or that missing progress means no effect occurred. See [`rpc/connection.rs`](../crates/ion-cli/src/rpc/connection.rs) for the current capacity and gap fields.
 
-`abort` requests cancellation; it is not a promise of immediate settlement or rollback. EOF or transport failure stops intake and joins owned work. Final output can still wait for a reader. See [CLI shutdown signals](terminal.md#cli-shutdown-signals) and [recovery limits](sessions.md#files-and-effects-stay-current).
+`abort` requests cancellation; it is not a promise of immediate settlement or rollback.
+It also succeeds while idle if a wake is pending. `get_state.pending_wake` reports
+that separately from `busy`. Revoking the wake does not stop its producer.
+EOF or transport failure stops intake and joins owned work. Final output can still wait for a reader. See [CLI shutdown signals](terminal.md#cli-shutdown-signals) and [recovery limits](sessions.md#files-and-effects-stay-current).
