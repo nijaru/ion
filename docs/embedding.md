@@ -82,6 +82,29 @@ authorize sending a built-in credential elsewhere: `Host::agent` verifies the
 catalog endpoint, wire and credential source before binding. Use a separate
 provider ID for a custom endpoint.
 
+### Supply a custom gateway transport
+
+Use `CodingApplication::with_gateway_transport(&cwd, &selection, transport)`
+to replace HTTP dispatch for one [custom gateway](customization.md#custom-gateways).
+Ion still encodes the provider request, resolves credentials, parses the stream,
+and owns Turn admission and settlement. This does not replace `ModelService`
+or change catalog, ChatGPT plan, or web-search traffic.
+
+Implement `GatewayTransport::send` to execute the prepared request once and
+return the streaming response. For example, an adapter backed by a
+`reqwest::Client` calls `client.execute(request).await.map_err(|_| GatewaySendError)`.
+Build that client with redirects and retries disabled
+(`redirect::Policy::none()`, `retry::never()`). Do not log request headers or
+use a proxy that would receive plaintext credentials. Your adapter is trusted:
+it must not reroute the request or detach work when the future or response is
+dropped. An adapter failure before response headers is an unknown dispatch;
+Ion does not retry it or fall back to its native client.
+
+The binding is not saved. Rebind it explicitly when opening from a new host,
+when the route changes, or when using another workspace. A managed subagent
+must use a different configured model; it does not inherit the adapter or
+silently send the same route through native HTTP.
+
 `ion_app::auth::chatgpt` implements [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for native embedders. Open a `ProfileStore` once with a dedicated owner-only directory on a local filesystem. Call `begin_sign_in(None, …)` to register or pass `Some(&profile_id)` to sign back in to a saved account. Open the attempt's `url()` in the system browser and await `callback()`. Save the returned `profile_id()` for retry, then call `finish()` to exchange the code and store the verified grant. On failure, start a fresh attempt with that same profile ID; never retry the code.
 
 Read `profile().status()` after sign-in. `PlanDisabled` means the identity was verified but this grant cannot authorize discovery or inference. Let the user explicitly choose to enable plan usage with `begin_plan_consent(&profile_id, …)`, or independently configure a different billing route. Complete the same browser flow and check the resulting status again. Do not log authorization URLs: the consent URL contains a signed identity hint.

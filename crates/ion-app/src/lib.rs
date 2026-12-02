@@ -93,7 +93,10 @@ pub use delegation::{
     ChildSteeringReport, DelegationPreparation, DelegationPreparationError, PreparedDelegation,
     SessionDelegation,
 };
-pub use gateway::{ChatTokenField, GatewayHeader, GatewayOptions};
+pub use gateway::{
+    ChatTokenField, GatewayHeader, GatewayOptions, GatewayRequest, GatewayResponse,
+    GatewaySendError, GatewayTransport,
+};
 pub use local_tools::LocalTools;
 pub use mcp::{
     McpConfig, McpDiagnostics, McpExposure, McpHttpProtocolVersion, McpHttpServer, McpReconnect,
@@ -244,13 +247,14 @@ impl Host {
     /// Binding does not grant model access: credentials are checked at admission
     /// and dispatch, leaving passive Session inspection available without a key.
     pub fn agent(&self, selected: &Selection, tools: Arc<ToolSet>) -> Result<Arc<Agent>> {
-        Ok(self.agent_with_billing(selected, tools)?.0)
+        Ok(self.agent_with_billing(selected, tools, None)?.0)
     }
 
     fn agent_with_billing(
         &self,
         selected: &Selection,
         tools: Arc<ToolSet>,
+        transport: Option<Arc<dyn GatewayTransport>>,
     ) -> Result<(Arc<Agent>, ModelBilling)> {
         let gateway = selected.validate_route_authority()?;
         let (resolver, keyed) = self.credentials.model_resolver(
@@ -270,6 +274,10 @@ impl Host {
             service.require_credential(selected.missing_key_message())
         } else {
             service
+        };
+        let service = match transport {
+            Some(transport) => service.with_dispatch(selected.identity(), transport),
+            None => service,
         };
         let agent = Arc::new(
             Agent::with_tool_set_and_clock(

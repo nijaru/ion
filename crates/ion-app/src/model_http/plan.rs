@@ -324,6 +324,7 @@ impl ChatGptModel {
             capabilities: ModelCapabilities::conservative(),
             context_window_tokens: None,
             gateway: Default::default(),
+            dispatch: None,
         });
         Self { binding, service }
     }

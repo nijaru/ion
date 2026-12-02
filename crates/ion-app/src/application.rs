@@ -193,6 +193,7 @@ pub struct CodingApplication {
     host: Arc<Host>,
     // Reuse already-resolved launch authority only for this exact identity.
     chatgpt: Option<ChatGptModel>,
+    gateway_transport: Option<Arc<crate::gateway::ScopedGatewayTransport>>,
     external_tools: Option<Arc<dyn ToolSource>>,
     mcp: CodingMcp,
     persistent_session: bool,
@@ -255,6 +256,7 @@ impl CodingApplication {
         Self {
             host,
             chatgpt: None,
+            gateway_transport: None,
             external_tools,
             mcp: CodingMcp::Disabled,
             persistent_session: true,
@@ -267,6 +269,35 @@ impl CodingApplication {
             tool_veto: None,
             session_retirements: crate::SessionRetirements::default(),
         }
+    }
+
+    /// Send matching custom model requests through a trusted embedder instead
+    /// of native HTTP. The grant covers one exact route and physical workspace;
+    /// it is not persisted, inherited by children, or carried across workspaces.
+    /// An altered route with the same identity requires explicit rebinding.
+    pub fn with_gateway_transport(
+        mut self,
+        cwd: &Path,
+        selected: &Selection,
+        transport: Arc<dyn crate::GatewayTransport>,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            self.gateway_transport.is_none(),
+            "this coding application already has a gateway transport binding"
+        );
+        selected.validate_route_authority()?;
+        anyhow::ensure!(
+            selected.is_custom(),
+            "gateway transport requires a custom model route"
+        );
+        crate::HttpModelService::validate_endpoint(&selected.endpoint)?;
+        let workspace = crate::workspace_identity::WorkspaceIdentity::capture(cwd)?;
+        self.gateway_transport = Some(Arc::new(crate::gateway::ScopedGatewayTransport {
+            selected: selected.clone(),
+            workspace,
+            transport,
+        }));
+        Ok(self)
     }
 
     /// Install shared MCP access and explicit user management authority.
@@ -533,6 +564,24 @@ impl CodingApplication {
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime> {
         let workspace = crate::workspace_identity::WorkspaceIdentity::capture(cwd)?;
+        let transport = if let Some(scope) = &self.gateway_transport {
+            anyhow::ensure!(
+                workspace == scope.workspace,
+                "gateway transport is scoped to its original workspace"
+            );
+            match selected {
+                CodingModel::Configured(model) if model.identity() == scope.selected.identity() => {
+                    anyhow::ensure!(
+                        *model == scope.selected,
+                        "custom gateway route changed; bind the transport again"
+                    );
+                    Some(scope.transport.clone())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let cwd = workspace.path();
         let settings = if self.command_environment.is_none() {
             crate::user_settings::UserSettings::load(self.host.config_root())?
@@ -626,7 +675,7 @@ impl CodingApplication {
         let tools = Arc::new(tools);
         let (agent, provider_usage, billing) = match selected {
             CodingModel::Configured(model) => {
-                let (agent, billing) = self.host.agent_with_billing(model, tools)?;
+                let (agent, billing) = self.host.agent_with_billing(model, tools, transport)?;
                 let usage = crate::ProviderUsage::for_selection(model, self.host.credentials());
                 (agent, usage, billing)
             }
@@ -659,6 +708,10 @@ impl CodingApplication {
 
 impl Application for CodingApplication {
     fn workspace_recipe(&self, cwd: &Path, stop: CancellationToken) -> Result<WorkspaceRecipe> {
+        anyhow::ensure!(
+            self.gateway_transport.is_none(),
+            "gateway transport is scoped to its original workspace; bind a separate coding application"
+        );
         anyhow::ensure!(
             matches!(self.role, CodingRole::Main(_))
                 && self.external_tools.is_none()

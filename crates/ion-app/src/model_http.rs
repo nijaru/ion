@@ -118,6 +118,12 @@ pub struct HttpModelService {
     capabilities: ModelCapabilities,
     context_window_tokens: Option<u32>,
     gateway: crate::gateway::BoundGateway,
+    dispatch: Option<GatewayDispatch>,
+}
+
+struct GatewayDispatch {
+    identity: ion_ai::ModelRef,
+    transport: Arc<dyn crate::GatewayTransport>,
 }
 
 enum RouteAuth {
@@ -245,7 +251,51 @@ impl HttpModelService {
             capabilities,
             context_window_tokens,
             gateway,
+            dispatch: None,
         })
+    }
+
+    pub(crate) fn with_dispatch(
+        mut self,
+        identity: ion_ai::ModelRef,
+        transport: Arc<dyn crate::GatewayTransport>,
+    ) -> Self {
+        self.dispatch = Some(GatewayDispatch {
+            identity,
+            transport,
+        });
+        self
+    }
+
+    async fn send(
+        &self,
+        post: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, ProviderError> {
+        if let Some(dispatch) = &self.dispatch {
+            let request = post
+                .build()
+                .map_err(|_| invalid("invalid custom gateway request"))?;
+            let result =
+                tokio::time::timeout(PROVIDER_IDLE_TIMEOUT, dispatch.transport.send(request)).await;
+            // No observed response: the embedder may have sent this request.
+            // Do not synthesize a transient error that Core would replay.
+            return match result {
+                Ok(Ok(response)) => Ok(response),
+                Ok(Err(_)) | Err(_) => Err(error(
+                    ProviderErrorKind::Unknown,
+                    "custom gateway transport did not return an HTTP response; dispatch outcome is unknown",
+                )),
+            };
+        }
+        tokio::time::timeout(PROVIDER_IDLE_TIMEOUT, post.send())
+            .await
+            .map_err(|_| {
+                error(
+                    ProviderErrorKind::Timeout,
+                    "provider response headers timed out",
+                )
+            })?
+            .map_err(|_| transport("provider HTTP request failed"))
     }
 
     fn gateway_headers(&self) -> Result<HeaderMap, ProviderError> {
@@ -271,6 +321,13 @@ impl HttpModelService {
     }
 
     fn validate_binding(&self, requested: &ion_ai::ModelRef) -> Result<(), ProviderError> {
+        if let Some(dispatch) = &self.dispatch
+            && requested != &dispatch.identity
+        {
+            return Err(invalid(
+                "model does not match the custom gateway transport binding",
+            ));
+        }
         if let RouteAuth::Plan(binding) = &self.auth
             && requested != &binding.identity
         {
@@ -455,15 +512,7 @@ impl ModelService for HttpModelService {
                     post = post.header("anthropic-beta", betas);
                 }
             }
-            let mut response = tokio::time::timeout(PROVIDER_IDLE_TIMEOUT, post.send())
-                .await
-                .map_err(|_| {
-                    error(
-                        ProviderErrorKind::Timeout,
-                        "provider response headers timed out",
-                    )
-                })?
-                .map_err(|_| transport("provider HTTP request failed"))?;
+            let mut response = self.send(post).await?;
             let mime = response
                 .headers()
                 .get("content-type")

@@ -136,8 +136,10 @@ impl Start {
         let parent_cwd = host.cwd.clone();
         let directory = host.directory.clone();
         let authority = host.authority.clone();
-        let mut preparation =
-            DelegationPreparation::start(Some(self.startup_timeout_ms), stop, move |stop| {
+        let mut preparation = DelegationPreparation::start(
+            Some(self.startup_timeout_ms),
+            stop,
+            move |stop| {
                 check_stop(&stop)?;
                 // Same identity retains the captured route, including unsaved
                 // overrides. Alternate identity is resolved exactly once here.
@@ -159,12 +161,17 @@ impl Start {
                     }
                     _ => inherited_application.selected.clone(),
                 };
+                ensure!(
+                    inherited_application.excluded_gateway.as_ref() != Some(&selected.identity()),
+                    "custom gateway transport is not available to subagents; select a different configured model"
+                );
                 let application = Arc::new(ChildApplication {
                     coding: inherited_application
                         .coding
                         .clone()
                         .with_tool_selection(selection),
                     selected,
+                    excluded_gateway: inherited_application.excluded_gateway.clone(),
                 });
                 let target = if let Some(path) = self.resume {
                     DelegationTarget::resume(parent_cwd.join(path))?
@@ -192,7 +199,8 @@ impl Start {
                     authority,
                 }
                 .preflight(Message::user_input(self.task, []), &stop)
-            })?;
+            },
+        )?;
         Ok(PreparedStart {
             task: preparation.join().await?,
             join_timeout_ms,

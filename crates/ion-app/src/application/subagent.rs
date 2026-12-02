@@ -41,6 +41,8 @@ pub(super) struct Subagent {
 struct ChildApplication {
     coding: CodingApplication,
     selected: CodingModel,
+    // Keep only the refusal fence, never the custom transport or its workspace grant.
+    excluded_gateway: Option<ion_ai::ModelRef>,
 }
 impl Application for ChildApplication {
     fn session_retirements(&self) -> Option<crate::SessionRetirements> {
@@ -81,6 +83,7 @@ impl Subagent {
                 coding: CodingApplication {
                     host: parent.host.clone(),
                     chatgpt: parent.chatgpt.clone(),
+                    gateway_transport: None,
                     external_tools: parent.external_tools.clone(),
                     mcp: parent.mcp.clone(),
                     persistent_session: true,
@@ -94,6 +97,10 @@ impl Subagent {
                     tool_veto,
                 },
                 selected: selected.clone(),
+                excluded_gateway: parent
+                    .gateway_transport
+                    .as_ref()
+                    .map(|scope| scope.selected.identity()),
             }),
             directory: parent
                 .host

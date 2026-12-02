@@ -155,12 +155,14 @@ async fn saved_key_removal_does_not_turn_a_bound_custom_route_anonymous() {
         })
         .unwrap();
     let tools = Arc::new(ion_core::ToolSet::new(Vec::new()));
-    let (_, billing) = host.agent_with_billing(&selected, tools.clone()).unwrap();
+    let (_, billing) = host
+        .agent_with_billing(&selected, tools.clone(), None)
+        .unwrap();
     assert_eq!(billing, crate::ModelBilling::CustomEndpoint);
     host.credentials()
         .save_api_key(provider, "fixture-key")
         .unwrap();
-    let (agent, billing) = host.agent_with_billing(&selected, tools).unwrap();
+    let (agent, billing) = host.agent_with_billing(&selected, tools, None).unwrap();
     assert_eq!(billing, crate::ModelBilling::CustomApiKey);
     let stop = CancellationToken::new();
     agent.preflight_access(&stop).await.unwrap();

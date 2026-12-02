@@ -104,7 +104,7 @@ impl ModelConfiguration {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Selection {
     pub provider: String,
     pub model: String,

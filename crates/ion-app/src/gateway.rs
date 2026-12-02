@@ -6,7 +6,32 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::HttpWire;
+use crate::{HttpWire, Selection, workspace_identity::WorkspaceIdentity};
+
+pub use reqwest::{Request as GatewayRequest, Response as GatewayResponse};
+
+/// Trusted embedder hook at the prepared HTTP request boundary. The request
+/// can contain credentials. Execute it once, unchanged, with no redirects or
+/// background retries. Dropping the future or response must release local I/O
+/// custody; do not spawn detached work. A remote effect is not thereby undone.
+pub trait GatewayTransport: Send + Sync {
+    fn send(
+        &self,
+        request: GatewayRequest,
+    ) -> ion_ai::BoxFuture<'_, Result<GatewayResponse, GatewaySendError>>;
+}
+
+/// Send failed without an observed HTTP response. May have reached the server.
+/// No embedder-provided diagnostic or credential material enters Session state.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("custom gateway transport did not return an HTTP response")]
+pub struct GatewaySendError;
+
+pub(crate) struct ScopedGatewayTransport {
+    pub(crate) selected: Selection,
+    pub(crate) workspace: WorkspaceIdentity,
+    pub(crate) transport: std::sync::Arc<dyn GatewayTransport>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +66,7 @@ impl std::str::FromStr for ChatTokenField {
 }
 
 /// Only the environment variable name is saved, never its value.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayHeader {
     pub name: String,
@@ -63,7 +88,7 @@ impl std::str::FromStr for GatewayHeader {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayOptions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
