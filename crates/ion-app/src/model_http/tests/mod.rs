@@ -16,6 +16,10 @@ use tokio::{
     net::TcpListener,
 };
 
+fn chat_body(request: &ModelRequest, wire: HttpWire) -> Result<Value, ProviderError> {
+    super::chat_body(request, wire, None)
+}
+
 async fn read_request_body(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut reader = BufReader::new(socket);
     let mut length = 0;

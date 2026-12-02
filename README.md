@@ -51,7 +51,7 @@ ion use local inkling-2-mini --wire chat-completions \
   --context-window 16384 --max-output-tokens 2048
 ```
 
-Use the model ID, URL, and token limits of your running server. `ion use` saves the route; it does not start the server.
+Use the model ID, URL, and token limits of your running server. `ion use` saves the route; it does not start the server. For a gateway that requires extra headers or a different output-limit field, see [custom gateways](docs/customization.md#custom-gateways).
 
 To start with a ChatGPT plan, choose **ChatGPT plan** in the first-run model picker and sign in through the system browser. The account is saved; the selected plan model applies to that Session. In chat, use `/login` → **ChatGPT plan** to sign in and `/model` → **ChatGPT plan** to change models. Signing in does not change your current model. You can also set up an account and start a Session from the command line:
 

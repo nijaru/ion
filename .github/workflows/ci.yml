@@ -83,6 +83,8 @@ jobs:
         run: python3 scripts/smoke_responses.py
       - name: Gemini GenerateContent wire smoke
         run: python3 scripts/smoke_gemini.py
+      - name: Custom gateway request and credential isolation smoke
+        run: python3 scripts/smoke_gateway.py
       - name: Shared TUI, CLI, and SDK coding qualification smoke
         run: python3 scripts/smoke_coding.py
       - name: Native web retrieval smoke

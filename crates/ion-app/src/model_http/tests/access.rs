@@ -148,6 +148,7 @@ async fn saved_key_removal_does_not_turn_a_bound_custom_route_anonymous() {
             endpoint: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
             wire: Some(crate::Wire::ChatCompletions),
             api_key_env: None,
+            gateway: Default::default(),
             context_window_tokens: None,
             max_output_tokens: None,
             image_input: false,

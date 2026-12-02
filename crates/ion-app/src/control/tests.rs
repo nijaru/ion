@@ -241,6 +241,7 @@ impl<M: Serialize + Send + 'static> Fixture<M> {
                 endpoint: Some("http://127.0.0.1:1".into()),
                 wire: Some(Wire::ChatCompletions),
                 api_key_env: None,
+                gateway: Default::default(),
                 context_window_tokens: None,
                 max_output_tokens: None,
                 image_input: images,

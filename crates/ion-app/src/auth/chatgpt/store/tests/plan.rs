@@ -222,6 +222,7 @@ async fn account_catalog_owns_binding_and_coding_turn_stops_after_sign_out() {
                 endpoint: "http://127.0.0.1:1/v1/responses".into(),
                 wire: HttpWire::OpenAiResponses,
                 api_key_env: None,
+                gateway: Default::default(),
                 max_output_tokens: 1024,
                 context_window_tokens: None,
                 requires_key: true,

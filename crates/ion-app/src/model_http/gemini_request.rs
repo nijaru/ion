@@ -336,7 +336,7 @@ pub(super) fn gemini_body(request: &ModelRequest) -> Result<Value, ProviderError
     transcript.finish()?;
     flush_tools(&mut contents, &mut order, &mut responses, separate_images)?;
     let mut body = json!({"contents":contents,"store":false,
-        "generationConfig":control_fields(model, &request.controls, HttpWire::GeminiGenerateContent, false)?});
+        "generationConfig":control_fields(model, &request.controls, HttpWire::GeminiGenerateContent, false, None)?});
     if let Some(instructions) = &request.instructions {
         body["systemInstruction"] = json!({"parts":[{"text":instructions}]});
     }

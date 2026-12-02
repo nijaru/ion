@@ -323,6 +323,7 @@ impl ChatGptModel {
             auth: RouteAuth::Plan(binding.clone()),
             capabilities: ModelCapabilities::conservative(),
             context_window_tokens: None,
+            gateway: Default::default(),
         });
         Self { binding, service }
     }

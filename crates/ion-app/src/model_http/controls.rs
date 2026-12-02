@@ -205,6 +205,7 @@ pub(super) fn control_fields(
     controls: &ion_ai::GenerationControls,
     wire: HttpWire,
     native_anthropic: bool,
+    chat_token_field: Option<crate::ChatTokenField>,
 ) -> Result<Value, ProviderError> {
     controls.validate()?;
     if wire == HttpWire::AnthropicMessages {
@@ -229,11 +230,12 @@ pub(super) fn control_fields(
         }
         _ => {}
     }
-    let mut fields = if wire == HttpWire::DeepSeekChat {
-        json!({"max_tokens":controls.max_output_tokens})
+    let token_field = chat_token_field.unwrap_or(if wire == HttpWire::DeepSeekChat {
+        crate::ChatTokenField::MaxTokens
     } else {
-        json!({"max_completion_tokens":controls.max_output_tokens})
-    };
+        crate::ChatTokenField::MaxCompletionTokens
+    });
+    let mut fields = json!({(token_field.name()): controls.max_output_tokens});
     if let Some(temperature) = controls.temperature {
         fields["temperature"] = json!(temperature);
     }

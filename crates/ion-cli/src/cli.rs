@@ -10,7 +10,7 @@ use clap::{
     builder::TypedValueParser, parser::ValueSource,
 };
 use ion_ai::Reasoning;
-use ion_app::{McpExposure, Wire};
+use ion_app::{ChatTokenField, GatewayHeader, McpExposure, Wire};
 use ion_core::ToolSelection;
 
 use crate::terminal_client::TuiMode;
@@ -105,6 +105,14 @@ pub(crate) enum Action {
         /// Environment variable supplying the custom endpoint API key.
         #[arg(long)]
         api_key_env: Option<String>,
+        /// Read a custom gateway header from an environment variable. Repeat for more headers.
+        #[arg(long, value_name = "HEADER=ENV_VAR", requires = "endpoint")]
+        header_env: Vec<GatewayHeader>,
+        /// Output-limit field used by a custom Chat Completions gateway.
+        #[arg(long, requires = "endpoint", value_parser = clap::builder::PossibleValuesParser::new(
+            ChatTokenField::VALUES.iter().map(|(name, _)| *name)
+        ).map(|value| value.parse::<ChatTokenField>().expect("listed token field is valid")))]
+        chat_token_field: Option<ChatTokenField>,
         /// Context capacity in tokens for a custom endpoint's model.
         #[arg(long)]
         context_window: Option<u32>,

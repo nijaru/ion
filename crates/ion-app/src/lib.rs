@@ -30,6 +30,7 @@ pub use diagnostics::{ConfigurationCheck, ConfigurationStatus};
 mod edit_diff;
 pub mod file_io;
 mod file_paths;
+mod gateway;
 pub use file_paths::expand_home_path;
 pub mod attachments;
 mod local_tools;
@@ -92,6 +93,7 @@ pub use delegation::{
     ChildSteeringReport, DelegationPreparation, DelegationPreparationError, PreparedDelegation,
     SessionDelegation,
 };
+pub use gateway::{ChatTokenField, GatewayHeader, GatewayOptions};
 pub use local_tools::LocalTools;
 pub use mcp::{
     McpConfig, McpDiagnostics, McpExposure, McpHttpProtocolVersion, McpHttpServer, McpReconnect,
@@ -250,18 +252,19 @@ impl Host {
         selected: &Selection,
         tools: Arc<ToolSet>,
     ) -> Result<(Arc<Agent>, ModelBilling)> {
-        selected.validate_route_authority()?;
+        let gateway = selected.validate_route_authority()?;
         let (resolver, keyed) = self.credentials.model_resolver(
             &selected.provider,
             selected.api_key_env.as_deref(),
             selected.requires_key,
         )?;
-        let service = HttpModelService::new_with_capabilities(
+        let service = HttpModelService::for_route(
             &selected.endpoint,
             selected.wire,
             resolver,
             selected.capabilities,
             selected.context_window_tokens,
+            gateway,
         )?;
         let service = if keyed {
             service.require_credential(selected.missing_key_message())
@@ -445,6 +448,7 @@ mod tests {
             endpoint: "http://127.0.0.1:1/v1/chat/completions".into(),
             wire: HttpWire::ChatCompletions,
             api_key_env: None,
+            gateway: Default::default(),
             max_output_tokens: 1024,
             context_window_tokens: Some(32_000),
             requires_key: true,
@@ -536,6 +540,7 @@ mod tests {
             endpoint: Some(endpoint),
             wire: Some(Wire::ChatCompletions),
             api_key_env: None,
+            gateway: Default::default(),
             context_window_tokens: Some(50_000),
             max_output_tokens: Some(1234),
             image_input: false,

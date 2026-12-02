@@ -15,6 +15,30 @@ model input. Known skills and templates expand into prompts. Built-in controls
 and explicit `/command:NAME` invocations keep their command behavior; an invalid
 `/command:NAME` reports an error instead of becoming a prompt.
 
+## Custom gateways
+
+Use a distinct provider ID for each gateway whose credentials should be kept
+separate. For a gateway that requires a tenant header and the older Chat
+Completions output-limit field, set `GATEWAY_KEY` and `GATEWAY_TENANT` in the
+environment where Ion runs, then register the route:
+
+```sh
+ion use company-gateway team-model --wire chat-completions \
+  --endpoint https://gateway.example/v1/chat/completions \
+  --api-key-env GATEWAY_KEY --header-env X-Tenant=GATEWAY_TENANT \
+  --chat-token-field max_tokens --max-output-tokens 2048
+```
+
+Repeat `--header-env` for additional headers. Pass variable names, not secret
+values. Ion saves the names on this model's route and reads the values before
+sending a request. Missing or invalid values stop the request. Ion manages
+`Authorization`, `Host`, and other protocol headers itself. Extra headers require
+HTTPS or direct loopback HTTP, and Ion does not follow redirects.
+
+Use `--chat-token-field max_completion_tokens` for a gateway that expects the
+newer field. If omitted, the wire keeps its default. Built-in catalog routes
+cannot be overridden with these flags.
+
 ## Customize the system prompt
 
 Put `SYSTEM.md` in `~/.ion` (or `$ION_HOME`) to replace the built-in coding preamble. Put `APPEND_SYSTEM.md` there to add guidance. Either file can be used independently. Replacing the preamble keeps the working directory, applicable `AGENTS.md` instructions, and skill discovery.

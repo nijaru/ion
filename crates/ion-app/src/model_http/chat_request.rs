@@ -4,9 +4,19 @@ use super::transcript::{
 };
 use super::*;
 
-pub(super) fn chat_body(request: &ModelRequest, wire: HttpWire) -> Result<Value, ProviderError> {
+pub(super) fn chat_body(
+    request: &ModelRequest,
+    wire: HttpWire,
+    token_field: Option<crate::ChatTokenField>,
+) -> Result<Value, ProviderError> {
     validate_request(request)?;
-    let mut body = control_fields(&request.route.effective, &request.controls, wire, false)?;
+    let mut body = control_fields(
+        &request.route.effective,
+        &request.controls,
+        wire,
+        false,
+        token_field,
+    )?;
     let mut messages = Vec::new();
     if let Some(instructions) = &request.instructions {
         messages.push(json!({"role":"system","content":instructions}));

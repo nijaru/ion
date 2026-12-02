@@ -327,6 +327,7 @@ fn coding_profiles_enable_only_applicable_native_search_paths() {
         endpoint: "http://127.0.0.1:1/custom-model-handler".into(),
         wire: HttpWire::ChatCompletions,
         api_key_env: None,
+        gateway: Default::default(),
         max_output_tokens: 1024,
         context_window_tokens: None,
         requires_key: false,

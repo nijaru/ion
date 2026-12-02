@@ -443,6 +443,7 @@ pub(super) fn anthropic_request_for_route(
         &request.controls,
         HttpWire::AnthropicMessages,
         native_api,
+        None,
     )?;
     let context_plan = anthropic_context_plan(
         ModelContextEncoding::from_request(request),

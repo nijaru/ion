@@ -251,6 +251,7 @@ async fn run(
                                 endpoint: None,
                                 wire: None,
                                 api_key_env: None,
+                                gateway: Default::default(),
                                 context_window_tokens: None,
                                 max_output_tokens: None,
                                 image_input: false,

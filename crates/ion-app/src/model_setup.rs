@@ -3,6 +3,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -68,6 +69,8 @@ pub struct SavedSelection {
     pub endpoint: Option<String>,
     pub wire: Option<Wire>,
     pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::GatewayOptions::is_empty")]
+    pub gateway: crate::GatewayOptions,
     /// Explicit custom-model capacity; absent means unknown, not a guessed window.
     pub context_window_tokens: Option<u32>,
     /// Custom-model output ceiling; absent retains the default ceiling.
@@ -108,6 +111,7 @@ pub struct Selection {
     pub endpoint: String,
     pub wire: HttpWire,
     pub api_key_env: Option<String>,
+    pub gateway: Option<Arc<crate::GatewayOptions>>,
     pub max_output_tokens: u32,
     pub context_window_tokens: Option<u32>,
     pub requires_key: bool,
@@ -136,19 +140,23 @@ pub struct RouteNotConfigured(pub(crate) ModelRef);
 
 impl Selection {
     /// Validate public SDK selections before a Host can associate credentials.
-    pub(crate) fn validate_route_authority(&self) -> Result<()> {
+    pub(crate) fn validate_route_authority(&self) -> Result<crate::gateway::BoundGateway> {
         validate_configured_provider(&self.provider)?;
         if let Some(model) = catalog::find(&self.provider, &self.model) {
             ensure!(
                 self.endpoint == model.endpoint
                     && self.wire == catalog_http_wire(model.wire)
                     && self.api_key_env.as_deref() == Some(model.api_key_env)
-                    && self.requires_key,
+                    && self.requires_key
+                    && self.gateway.is_none(),
                 "catalog model must use its catalog endpoint, wire and credential source"
             );
-            Ok(())
         } else {
-            validate_custom_namespace(&self.provider)
+            validate_custom_namespace(&self.provider)?;
+        }
+        match &self.gateway {
+            Some(gateway) => gateway.bind(&self.endpoint, self.wire),
+            None => Ok(Default::default()),
         }
     }
 
@@ -275,6 +283,7 @@ impl ModelStore {
                 ensure!(
                     saved.wire.is_none()
                         && saved.api_key_env.is_none()
+                        && saved.gateway.is_empty()
                         && !saved.image_input
                         && saved.context_window_tokens.is_none()
                         && saved.max_output_tokens.is_none(),
@@ -525,6 +534,7 @@ impl ModelStore {
                 endpoint: None,
                 wire: None,
                 api_key_env: None,
+                gateway: Default::default(),
                 context_window_tokens: None,
                 max_output_tokens: None,
                 image_input: false,
@@ -672,6 +682,7 @@ impl ModelStore {
                 saved.endpoint.is_none()
                     && saved.wire.is_none()
                     && saved.api_key_env.is_none()
+                    && saved.gateway.is_empty()
                     && !saved.image_input
                     && saved.context_window_tokens.is_none()
                     && saved.max_output_tokens.is_none(),
@@ -683,6 +694,7 @@ impl ModelStore {
                 endpoint: model.endpoint.into(),
                 wire: catalog_http_wire(model.wire),
                 api_key_env: Some(model.api_key_env.into()),
+                gateway: None,
                 max_output_tokens: model.max_output_tokens,
                 context_window_tokens: Some(model.context_window),
                 requires_key: true,
@@ -713,12 +725,14 @@ impl ModelStore {
                 "--api-key-env requires an environment variable name, not an assignment"
             );
         }
+        saved.gateway.bind(&endpoint, wire)?;
         Ok(Selection {
             provider: saved.provider.clone(),
             model: saved.model.clone(),
             endpoint,
             wire,
             api_key_env: saved.api_key_env.clone(),
+            gateway: (!saved.gateway.is_empty()).then(|| Arc::new(saved.gateway.clone())),
             max_output_tokens: saved.max_output_tokens.unwrap_or(8192),
             context_window_tokens: saved.context_window_tokens,
             requires_key: saved.api_key_env.is_some(),
@@ -751,6 +765,7 @@ mod tests {
             endpoint: Some(endpoint.into()),
             wire: Some(Wire::ChatCompletions),
             api_key_env: None,
+            gateway: Default::default(),
             context_window_tokens: None,
             max_output_tokens: None,
             image_input: false,
@@ -901,6 +916,7 @@ mod tests {
             endpoint: Some("http://localhost:1234/v1/chat/completions".into()),
             wire: Some(Wire::ChatCompletions),
             api_key_env: None,
+            gateway: Default::default(),
             context_window_tokens: None,
             max_output_tokens: None,
             image_input: false,
@@ -971,6 +987,7 @@ mod tests {
                 endpoint: None,
                 wire: None,
                 api_key_env: None,
+                gateway: Default::default(),
                 context_window_tokens: None,
                 max_output_tokens: None,
                 image_input: false,
@@ -1161,6 +1178,7 @@ mod tests {
                 endpoint: Some("https://example.com/v1/chat/completions".into()),
                 wire: Some(Wire::ChatCompletions),
                 api_key_env: None,
+                gateway: Default::default(),
                 context_window_tokens: None,
                 max_output_tokens: None,
                 image_input: false,
@@ -1368,6 +1386,7 @@ mod tests {
                 endpoint: None,
                 wire: None,
                 api_key_env: None,
+                gateway: Default::default(),
                 context_window_tokens: None,
                 max_output_tokens: None,
                 image_input: false,
@@ -1380,6 +1399,7 @@ mod tests {
                 endpoint: None,
                 wire: None,
                 api_key_env: None,
+                gateway: Default::default(),
                 context_window_tokens: None,
                 max_output_tokens: None,
                 image_input: false,

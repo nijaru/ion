@@ -117,6 +117,7 @@ pub struct HttpModelService {
     auth: RouteAuth,
     capabilities: ModelCapabilities,
     context_window_tokens: Option<u32>,
+    gateway: crate::gateway::BoundGateway,
 }
 
 enum RouteAuth {
@@ -199,14 +200,38 @@ impl HttpModelService {
         capabilities: ModelCapabilities,
         context_window_tokens: Option<u32>,
     ) -> Result<Self, ProviderError> {
+        Self::for_route(
+            endpoint,
+            wire,
+            credentials,
+            capabilities,
+            context_window_tokens,
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn for_route(
+        endpoint: &str,
+        wire: HttpWire,
+        credentials: Arc<dyn CredentialResolver>,
+        capabilities: ModelCapabilities,
+        context_window_tokens: Option<u32>,
+        gateway: crate::gateway::BoundGateway,
+    ) -> Result<Self, ProviderError> {
         let mut endpoint = parse_endpoint(endpoint)?;
         if wire == HttpWire::GeminiGenerateContent {
             endpoint = gemini_request::resolve_base(endpoint)?;
         }
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(30));
+        // An explicit loopback HTTP endpoint is not consent to send secret
+        // headers through a configured forward proxy in plaintext.
+        if endpoint.scheme() == "http" && gateway.has_headers() {
+            builder = builder.no_proxy();
+        }
+        let client = builder
             .build()
             .map_err(|_| transport("HTTP client setup failed"))?;
         Ok(Self {
@@ -219,7 +244,14 @@ impl HttpModelService {
             },
             capabilities,
             context_window_tokens,
+            gateway,
         })
+    }
+
+    fn gateway_headers(&self) -> Result<HeaderMap, ProviderError> {
+        self.gateway
+            .resolve_headers()
+            .map_err(|failure| invalid(&failure.to_string()))
     }
 
     /// Require a credential for this selected route. Constructors otherwise allow
@@ -321,7 +353,10 @@ fn parse_endpoint(endpoint: &str) -> Result<Url, ProviderError> {
 
 impl ModelService for HttpModelService {
     fn validate_access(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-        Box::pin(async { self.credential_header().await.map(|_| ()) })
+        Box::pin(async {
+            self.gateway_headers()?;
+            self.credential_header().await.map(|_| ())
+        })
     }
 
     fn validate_controls(
@@ -333,7 +368,14 @@ impl ModelService for HttpModelService {
         if self.wire == HttpWire::OpenAiResponses {
             return self.responses_mode().controls(model, controls).map(|_| ());
         }
-        control_fields(model, controls, self.wire, self.native_anthropic()).map(|_| ())
+        control_fields(
+            model,
+            controls,
+            self.wire,
+            self.native_anthropic(),
+            self.gateway.chat_token_field,
+        )
+        .map(|_| ())
     }
 
     fn context_encoding_overhead(
@@ -376,7 +418,7 @@ impl ModelService for HttpModelService {
                     anthropic_prefix = Some(prepared.prefix_digest);
                     prepared.body
                 }
-                _ => chat_body(request, self.wire)?,
+                _ => chat_body(request, self.wire, self.gateway.chat_token_field)?,
             };
             if native_anthropic
                 && request.prompt_cache == PromptCacheIntent::Reusable
@@ -384,6 +426,7 @@ impl ModelService for HttpModelService {
             {
                 body["cache_control"] = json!({"type":"ephemeral"});
             }
+            let gateway_headers = self.gateway_headers()?;
             let credential = self.credential_header().await?;
             let gemini_credential = (self.wire == HttpWire::GeminiGenerateContent)
                 .then(|| credential.clone())
@@ -394,6 +437,7 @@ impl ModelService for HttpModelService {
             let mut post = self
                 .client
                 .post(endpoint)
+                .headers(gateway_headers)
                 .header("accept", "text/event-stream")
                 .json(&body);
             // RequestBuilder now owns the serialized bytes, not this JSON tree.
