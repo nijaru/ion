@@ -944,8 +944,9 @@ async fn cancelled_shutdown_wait_retains_errors_recovery_and_closure() {
 async fn queued_expansion_is_frozen_and_prepared_messages_are_literal() {
     let model = Model::new(1);
     let mut fixture = Fixture::new(model.clone(), false);
-    fs::create_dir_all(fixture.root.join(".ion/prompts")).unwrap();
-    let template = fixture.root.join(".ion/prompts/next.md");
+    let prompts = fixture.host.config_root().join("prompts");
+    fs::create_dir_all(&prompts).unwrap();
+    let template = prompts.join("next.md");
     fs::write(&template, "OLD $1").unwrap();
     fixture.control.reload_resources().await.unwrap();
     fixture

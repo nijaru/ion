@@ -43,7 +43,7 @@ pub(super) fn skills(resources: &Resources, cwd: &Path) -> String {
         lines.push(format!("  {}", source(&skill.path, cwd)));
     }
     if resources.skills().next().is_none() {
-        lines.push("No skills loaded. With default discovery, add .agents/skills/NAME/SKILL.md and /reload. Select explicit sources at startup with --skill PATH.".into());
+        lines.push("No skills loaded. Add a skill in the Ion home, select --skill PATH, or launch with --approve-project-resources for project skills.".into());
     }
     with_warnings(lines, warnings(resources, cwd))
 }
@@ -69,7 +69,7 @@ pub(super) fn prompts(resources: &Resources, cwd: &Path) -> String {
         lines.push(format!("  {}", source(&template.path, cwd)));
     }
     if resources.templates().next().is_none() {
-        lines.push("No prompt templates loaded. With default discovery, add .ion/prompts/NAME.md and /reload. Select explicit sources at startup with --prompt-template PATH.".into());
+        lines.push("No prompt templates loaded. Add one in the Ion home, select --prompt-template PATH, or launch with --approve-project-resources for project templates.".into());
     }
     with_warnings(lines, warnings(resources, cwd))
 }
@@ -181,8 +181,8 @@ mod tests {
     fn empty_catalogs_explain_how_to_add_enabled_sources() {
         let resources = Resources::new(String::new());
         let cwd = Path::new("/workspace");
-        assert!(skills(&resources, cwd).contains(".agents/skills/NAME/SKILL.md"));
-        assert!(prompts(&resources, cwd).contains(".ion/prompts/NAME.md"));
+        assert!(skills(&resources, cwd).contains("--approve-project-resources"));
+        assert!(prompts(&resources, cwd).contains("--approve-project-resources"));
         assert!(skills(&resources, cwd).contains("--skill PATH"));
         assert!(prompts(&resources, cwd).contains("--prompt-template PATH"));
     }

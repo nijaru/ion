@@ -31,6 +31,7 @@ pub(crate) struct Invocation {
     pub image: Vec<PathBuf>,
     pub skills: Vec<PathBuf>,
     pub no_skills: bool,
+    pub approve_project_resources: bool,
     pub system_prompt: Option<String>,
     pub append_system_prompts: Vec<String>,
     pub prompt_templates: Vec<PathBuf>,
@@ -345,6 +346,8 @@ fn options() -> Vec<Arg> {
         Arg::new("image").long("image").action(ArgAction::Append)
             .value_parser(clap::value_parser!(PathBuf)).value_name("PATH")
             .help("Attach an image to the first prompt (repeatable)"),
+        Arg::new("approve_project_resources").long("approve-project-resources").action(ArgAction::SetTrue)
+            .help("Load prompt resources in the launch checkout; does not trust executable configuration"),
         Arg::new("system_prompt").long("system-prompt").value_name("TEXT_OR_FILE")
             .help("Replace the coding preamble with text or an existing UTF-8 file"),
         Arg::new("append_system_prompt").long("append-system-prompt").action(ArgAction::Append)
@@ -398,6 +401,7 @@ fn applicable(command: &str, option: &str) -> bool {
         | "no_skills"
         | "prompt_templates"
         | "no_prompt_templates"
+        | "approve_project_resources"
         | "system_prompt"
         | "append_system_prompt" => coding || matches!(command, "resources" | "doctor" | "compact"),
         "json" => command == "run",
@@ -613,6 +617,7 @@ fn normalize(mut matches: ArgMatches, terminal_stdio: bool) -> Result<Invocation
         image: many(&mut levels, "image"),
         skills: many(&mut levels, "skills"),
         no_skills: one(&mut levels, "no_skills")?.unwrap_or(false),
+        approve_project_resources: one(&mut levels, "approve_project_resources")?.unwrap_or(false),
         system_prompt: one(&mut levels, "system_prompt")?,
         append_system_prompts: many(&mut levels, "append_system_prompt"),
         prompt_templates: many(&mut levels, "prompt_templates"),

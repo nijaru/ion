@@ -159,15 +159,25 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         default_system.write_text("\ufeffOPERATOR_SYSTEM_DEFAULT\n")
         default_append.write_text("OPERATOR_APPEND_DEFAULT\n")
         (quoted_workspace / ".ion").mkdir()
-        (quoted_workspace / ".ion/SYSTEM.md").write_text("UNAPPROVED_PROJECT_PREAMBLE")
-        quoted_listing = subprocess.run([binary, "--cwd", quoted_workspace, "resources"], env=env, check=True, capture_output=True, text=True)
+        (quoted_workspace / ".ion/SYSTEM.md").write_text("PROJECT_PREAMBLE\n")
+        (quoted_workspace / ".ion/APPEND_SYSTEM.md").write_text("PROJECT_APPEND\n")
+        (quoted_workspace / "AGENTS.md").write_text("ALWAYS_LOAD_AGENTS\n")
+        unapproved = subprocess.run([binary, "--cwd", quoted_workspace, "run", "/skill:quoted src/lib.rs"], env=env, check=True, capture_output=True, text=True)
+        assert unapproved.stdout.strip() == "RESOURCE_OK", unapproved
+        messages = requests[-1]["messages"]
+        assert messages[-1]["content"] == "/skill:quoted src/lib.rs"
+        assert messages[0]["content"].startswith("OPERATOR_SYSTEM_DEFAULT\n")
+        assert "OPERATOR_APPEND_DEFAULT" in messages[0]["content"]
+        assert "ALWAYS_LOAD_AGENTS" in messages[0]["content"]
+        assert "PROJECT_PREAMBLE" not in messages[0]["content"] and "Describe" not in messages[0]["content"]
+        quoted_listing = subprocess.run([binary, "--cwd", quoted_workspace, "--approve-project-resources", "resources"], env=env, check=True, capture_output=True, text=True)
         assert "skill\tquoted\t" in quoted_listing.stdout
-        quoted_run = subprocess.run([binary, "--cwd", quoted_workspace, "run", "/skill:quoted src/lib.rs"], env=env, check=True, capture_output=True, text=True)
+        quoted_run = subprocess.run([binary, "--cwd", quoted_workspace, "--approve-project-resources", "run", "/skill:quoted src/lib.rs"], env=env, check=True, capture_output=True, text=True)
         assert quoted_run.stdout.strip() == "RESOURCE_OK", quoted_run
         discovery = requests[-1]["messages"][0]["content"]
-        assert discovery.startswith("OPERATOR_SYSTEM_DEFAULT\n")
-        assert "OPERATOR_APPEND_DEFAULT" in discovery
-        assert "UNAPPROVED_PROJECT_PREAMBLE" not in discovery and "You are Ion," not in discovery
+        assert discovery.startswith("PROJECT_PREAMBLE\n")
+        assert "PROJECT_APPEND" in discovery and "OPERATOR_APPEND_DEFAULT" not in discovery
+        assert "You are Ion," not in discovery
         default_system.unlink()
         default_append.unlink()
         quoted_path = str((quoted_skill / "SKILL.md").resolve())
@@ -187,11 +197,36 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         assert "\nSkill quoted from " not in expansion
         expected_cwd = workspace
 
-        listing = subprocess.run([binary, "--cwd", workspace, "resources"], env=env, check=True, capture_output=True, text=True)
+        outside = work / "outside.md"
+        outside.write_text("OUTSIDE_RESOURCE_SENTINEL\n")
+        (prompts / "escaped.md").symlink_to(outside)
+        (workspace / "team-check.md").write_text("Team review: $1\n")
+        (workspace / "team-skill.md").write_text("---\nname: team-review\ndescription: Review a team change.\n---\nTeam review.\n")
+        project_settings = workspace / ".ion/settings.json"
+        project_settings.write_text(json.dumps({
+            "prompts": ["../team-check.md", "../../outside.md"], "skills": ["../team-skill.md"],
+            "shell": {"program": "not a shell setting here"},
+        }))
+        listing = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "resources"], env=env, check=True, capture_output=True, text=True)
         assert "skill\taudit\t" in listing.stdout and "prompt\tcheck\t" in listing.stdout
+        assert "skill\tteam-review\t" in listing.stdout and "prompt\tteam-check\t" in listing.stdout
+        assert "escaped" not in listing.stdout and "outside" not in listing.stdout
+        assert "outside the approved checkout" in listing.stderr and "OUTSIDE_RESOURCE_SENTINEL" not in listing.stderr
+        mcp_marker = workspace / "UNEXPECTED_MCP_EFFECT"
+        mcp_config = workspace / ".ion/mcp.json"
+        mcp_config.write_text(json.dumps({"servers": {"must-not-run": {
+            "command": "touch", "args": [str(mcp_marker)],
+        }}}))
+        result = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "run", "/team-check patch"], env=env, check=True, capture_output=True, text=True)
+        assert "not trusted" in result.stderr and not mcp_marker.exists(), result
+        mcp_config.unlink()
+        assert requests[-1]["messages"][-1]["content"].strip() == "Team review: patch"
+        assert "Review a team change." in requests[-1]["messages"][0]["content"]
+        (prompts / "escaped.md").unlink()
+        project_settings.unlink()
         baseline = len(requests)
         for command in ("/check Rust", "/skill:audit src/lib.rs"):
-            result = subprocess.run([binary, "--cwd", workspace, "--reasoning", "low", "run", command], env=env, check=True, capture_output=True, text=True)
+            result = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "--reasoning", "low", "run", command], env=env, check=True, capture_output=True, text=True)
             assert result.stdout.strip() == "RESOURCE_OK", result
         assert len(requests) == baseline + 2, requests
         assert all(request["reasoning_effort"] == "low" for request in requests[baseline:]), requests
@@ -204,7 +239,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
 
         (prompts / "ask.md").write_text("Second: $2\nAll: $@\n")
         for text in ("why doesn't this work", "why doesn't the user's cache work"):
-            result = subprocess.run([binary, "--cwd", workspace, "run", f"/ask {text}"], env=env, check=True, capture_output=True, text=True)
+            result = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "run", f"/ask {text}"], env=env, check=True, capture_output=True, text=True)
             assert result.stdout.strip() == "RESOURCE_OK", result
             assert requests[-1]["messages"][-1]["content"].strip() == f"Second: doesn't\nAll: {text}"
         (prompts / "ask.md").unlink()
@@ -221,18 +256,18 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         home.mkdir(exist_ok=True)
         (home / "picked.md").symlink_to(selected_file)
         selected_flags = ["--no-skills", "--skill", "chosen.md", "--skill", "~/picked.md", "--skill", "bundles"]
-        isolated = subprocess.run([binary, "--cwd", workspace, *selected_flags, "resources"], env=env, check=True, capture_output=True, text=True)
+        isolated = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", *selected_flags, "resources"], env=env, check=True, capture_output=True, text=True)
         assert {line.split("\t")[1] for line in isolated.stdout.splitlines() if line.startswith("skill\t")} == {"extra", "selected"}, isolated
         assert "prompt\tcheck\t" in isolated.stdout and not isolated.stderr, isolated
-        ordinary = subprocess.run([binary, "--cwd", workspace, "resources", "--skill", "chosen.md"], env=env, check=True, capture_output=True, text=True)
+        ordinary = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "resources", "--skill", "chosen.md"], env=env, check=True, capture_output=True, text=True)
         assert "skill\taudit\t" in ordinary.stdout and "skill\tselected\t" in ordinary.stdout, ordinary
         fifo = workspace / "skill-pipe"
         os.mkfifo(fifo)
-        invalid = subprocess.run([binary, "--cwd", workspace, "resources", "--no-skills", "--skill", "missing.md", "--skill", str(fifo)], env=env, check=True, capture_output=True, text=True, timeout=10)
+        invalid = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "resources", "--no-skills", "--skill", "missing.md", "--skill", str(fifo)], env=env, check=True, capture_output=True, text=True, timeout=10)
         assert "missing.md" in invalid.stderr and "regular Markdown" in invalid.stderr, invalid
         assert not [line for line in invalid.stdout.splitlines() if line.startswith("skill\t")], invalid
         before_selection = len(requests)
-        picked = subprocess.run([binary, "--cwd", workspace, *selected_flags, "run", "/skill:selected verify"], env=env, check=True, capture_output=True, text=True)
+        picked = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", *selected_flags, "run", "/skill:selected verify"], env=env, check=True, capture_output=True, text=True)
         assert picked.stdout.strip() == "RESOURCE_OK" and len(requests) == before_selection + 1, picked
         selected_instructions = requests[-1]["messages"][0]["content"]
         assert "PROJECT_MARKER" in selected_instructions and "Selected vocabulary." in selected_instructions, selected_instructions
@@ -254,18 +289,18 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         (template_set / "extra-template.md").write_text("EXTRA_TEMPLATE")
         (template_set / "nested/ignored.md").write_text("NOT_RECURSIVE")
         template_flags = ["--no-prompt-templates", "--prompt-template", "chosen-templates/request.md", "--prompt-template", "~/template-aliases/request.md", "--prompt-template", "template-set"]
-        chosen = subprocess.run([binary, "--cwd", workspace, *template_flags, "resources"], env=env, check=True, capture_output=True, text=True)
+        chosen = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", *template_flags, "resources"], env=env, check=True, capture_output=True, text=True)
         assert {line.split("\t")[1] for line in chosen.stdout.splitlines() if line.startswith("prompt\t")} == {"extra-template", "request"}, chosen
         assert "skill\taudit\t" in chosen.stdout and not chosen.stderr, chosen
-        additive = subprocess.run([binary, "--cwd", workspace, "--prompt-template", "chosen-templates/request.md", "resources"], env=env, check=True, capture_output=True, text=True)
+        additive = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "--prompt-template", "chosen-templates/request.md", "resources"], env=env, check=True, capture_output=True, text=True)
         assert "prompt\tcheck\t" in additive.stdout and "prompt\trequest\t" in additive.stdout, additive
         prompt_pipe = workspace / "prompt-pipe.md"
         os.mkfifo(prompt_pipe)
-        invalid = subprocess.run([binary, "--cwd", workspace, "resources", "--no-prompt-templates", "--prompt-template", "missing-template.md", "--prompt-template", str(prompt_pipe)], env=env, check=True, capture_output=True, text=True, timeout=10)
+        invalid = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "resources", "--no-prompt-templates", "--prompt-template", "missing-template.md", "--prompt-template", str(prompt_pipe)], env=env, check=True, capture_output=True, text=True, timeout=10)
         assert "missing-template.md" in invalid.stderr and "regular Markdown" in invalid.stderr, invalid
         assert not any(line.startswith("prompt\t") for line in invalid.stdout.splitlines()), invalid
         before_templates = len(requests)
-        templated = subprocess.run([binary, "--cwd", workspace, *selected_flags, *template_flags, "run", "/request '$@'"], env=env, check=True, capture_output=True, text=True)
+        templated = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", *selected_flags, *template_flags, "run", "/request '$@'"], env=env, check=True, capture_output=True, text=True)
         assert templated.stdout.strip() == "RESOURCE_OK" and len(requests) == before_templates + 1, templated
         assert requests[-1]["messages"][-1]["content"] == "EXPLICIT_TEMPLATE $@; all $@; fallback none", requests[-1]
         assert "PROJECT_MARKER" in requests[-1]["messages"][0]["content"] and "Selected vocabulary." in requests[-1]["messages"][0]["content"], requests[-1]
@@ -279,7 +314,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         before_refusal = len(requests)
         before_turns = admitted_turns(work / "ion")
         refusal = subprocess.run(
-            [binary, "--cwd", workspace, "run", "/amplify " + "x" * 4000],
+            [binary, "--cwd", workspace, "--approve-project-resources", "run", "/amplify " + "x" * 4000],
             env=env, capture_output=True, text=True,
         )
         assert refusal.returncode != 0, refusal
@@ -297,7 +332,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         append_file.write_text("APPEND_FROM_FILE")
         default_append.write_text("IGNORED_WHEN_EXPLICIT")
         child = subprocess.Popen([
-            binary, "--cwd", workspace, *selected_flags, *rpc_templates,
+            binary, "--cwd", workspace, "--approve-project-resources", *selected_flags, *rpc_templates,
             "--system-prompt", system_file.name, "--append-system-prompt", "APPEND_FIRST",
             "rpc", "--append-system-prompt", append_file.name,
         ], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
@@ -351,7 +386,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         before_refusal = len(requests)
         # A valid resource input still works after the refusal, with its own
         # provider request and no extra Turn replay.
-        recovery = subprocess.run([binary, "--cwd", workspace, "run", "/check Recovery"], env=env, check=True, capture_output=True, text=True)
+        recovery = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "run", "/check Recovery"], env=env, check=True, capture_output=True, text=True)
         assert recovery.stdout.strip() == "RESOURCE_OK", recovery
         assert len(requests) == before_refusal + 1, requests[before_refusal:]
         assert requests[-1]["messages"][-1]["content"].strip() == "Check Recovery; scope all."
@@ -387,7 +422,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
             # directory discovery. Both use the same reload/control path.
             terminal_flags = ["--no-prompt-templates", "--prompt-template", "chosen-templates"] if mode == "inline" else []
             live_prompts = chosen_templates if mode == "inline" else prompts
-            child = subprocess.Popen([binary, "--cwd", workspace, *terminal_flags, "--tui-mode", mode, "chat"], env=terminal_env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach_terminal)
+            child = subprocess.Popen([binary, "--cwd", workspace, "--approve-project-resources", *terminal_flags, "--tui-mode", mode, "chat"], env=terminal_env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach_terminal)
             os.close(slave)
             output = bytearray()
             phase = 0
@@ -519,7 +554,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                 master, slave = pty.openpty()
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
                 previous_sessions = set((work / "ion").rglob("*.sqlite"))
-                child = subprocess.Popen([binary, "--cwd", workspace, "--tui-mode", mode, "chat"], env={**env, "TERM": "xterm-256color"}, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach_terminal)
+                child = subprocess.Popen([binary, "--cwd", workspace, "--approve-project-resources", "--tui-mode", mode, "chat"], env={**env, "TERM": "xterm-256color"}, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach_terminal)
                 os.close(slave)
                 output = bytearray()
                 phase = 0

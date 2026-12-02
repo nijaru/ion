@@ -293,7 +293,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         resource_prompts = resource_workspace / ".ion/prompts"
         resource_prompts.mkdir(parents=True)
         (resource_prompts / "plain.md").write_text("Ordinary Unicode 雪\n")
-        resource_rows = subprocess.run([binary, "--cwd", resource_workspace, "resources"], env=env, check=True, capture_output=True).stdout.decode()
+        resource_rows = subprocess.run([binary, "--cwd", resource_workspace, "--approve-project-resources", "resources"], env=env, check=True, capture_output=True).stdout.decode()
         expected_path = str((resource_prompts / "plain.md").resolve()).replace(controls, "       ")
         assert resource_rows == f"prompt\tplain\tOrdinary Unicode 雪\t{expected_path}\n", repr(resource_rows)
         command = "COMMAND" + controls + "雪"
@@ -304,7 +304,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         mcp_rows = subprocess.run([binary, "mcp", "list"], env=env, check=True, capture_output=True).stdout.decode()
         assert mcp_rows == "text-smoke\tdirect\tCOMMAND       雪 ARG       雪\n", repr(mcp_rows)
         subprocess.run([binary, "mcp", "remove", "text-smoke"], env=env, check=True, capture_output=True)
-        child = subprocess.Popen([binary, "--cwd", workspace, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        child = subprocess.Popen([binary, "--cwd", workspace, "--approve-project-resources", "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         ready = read(child)
         assert ready["type"] == "ready" and ready["cwd"] == str(workspace.resolve()), ready
         session = ready["session"]
@@ -849,7 +849,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         # Expansion must stop at the Host's caller-derived request cap before
         # encoded admission/queue acknowledgement, without poisoning the Turn.
         (prompts / "oversize.md").write_text("$1 $1\n")
-        disconnected = subprocess.Popen([binary, "--cwd", workspace, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        disconnected = subprocess.Popen([binary, "--cwd", workspace, "--approve-project-resources", "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         pid = None
         try:
             disconnected_session = read(disconnected)["session"]

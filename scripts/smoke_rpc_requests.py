@@ -55,7 +55,7 @@ def wait_for(predicate):
 class Client:
     def __init__(self, workspace, env, state, session=None):
         before = set(state.rglob("*.sqlite"))
-        args = [str(binary), "--cwd", str(workspace)]
+        args = [str(binary), "--cwd", str(workspace), "--approve-project-resources"]
         if session is not None:
             args += ["--session", str(session)]
         self.process = subprocess.Popen(args + ["rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)

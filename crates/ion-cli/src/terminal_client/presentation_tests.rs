@@ -1634,7 +1634,10 @@ fn resource_completion_preserves_literal_commands_and_terminal_control_names() {
     let resources = Resources::load(
         &root,
         &root.join("config"),
-        &ion_app::ResourceSelection::default(),
+        &ion_app::ResourceSelection {
+            project: Some(ion_app::ProjectResourceApproval::new(&root).unwrap()),
+            ..ion_app::ResourceSelection::default()
+        },
     )
     .unwrap();
     let mut ui = published_ui();

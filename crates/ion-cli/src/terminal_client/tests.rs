@@ -991,8 +991,9 @@ async fn host_rejection_restores_exact_editor_and_images() {
 #[tokio::test]
 async fn rejected_launch_batch_keeps_empty_attached_first_and_ordered_literal_tail() {
     let mut fixture = Fixture::new();
-    fs::create_dir_all(fixture.root.join(".ion/prompts")).unwrap();
-    fs::write(fixture.root.join(".ion/prompts/check.md"), "Expanded $1").unwrap();
+    let prompts = fixture.host.config_root().join("prompts");
+    fs::create_dir_all(&prompts).unwrap();
+    fs::write(prompts.join("check.md"), "Expanded $1").unwrap();
     fixture.control.reload_resources().await.unwrap();
     let before = fixture.control.session().view().unwrap().entries.len();
     let mut ui = Frontend {
@@ -1047,8 +1048,9 @@ async fn rejected_launch_batch_keeps_empty_attached_first_and_ordered_literal_ta
 #[tokio::test]
 async fn asynchronous_preparation_return_retains_raw_source_and_other_edits() {
     let mut fixture = Fixture::new();
-    fs::create_dir_all(fixture.root.join(".ion/prompts")).unwrap();
-    fs::write(fixture.root.join(".ion/prompts/check.md"), "Expanded $1").unwrap();
+    let prompts = fixture.host.config_root().join("prompts");
+    fs::create_dir_all(&prompts).unwrap();
+    fs::write(prompts.join("check.md"), "Expanded $1").unwrap();
     fixture.control.reload_resources().await.unwrap();
     let literal = "  /check café 🦀\n";
     let mut ui = Frontend {

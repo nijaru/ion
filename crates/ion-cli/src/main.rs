@@ -89,7 +89,8 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         // chooses the initial binding. Invalid preferences must not be ignored.
         host.models().cycle_choices(host.credentials())?;
     }
-    if cli.no_skills
+    if cli.approve_project_resources
+        || cli.no_skills
         || !cli.skills.is_empty()
         || cli.no_prompt_templates
         || !cli.prompt_templates.is_empty()
@@ -104,6 +105,10 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 !cli.no_prompt_templates,
                 cli.prompt_templates,
             )?,
+            project: cli
+                .approve_project_resources
+                .then(|| ion_app::ProjectResourceApproval::new(&cwd))
+                .transpose()?,
             system_prompts: ion_app::SystemPrompts::resolve(
                 &cwd,
                 cli.system_prompt,

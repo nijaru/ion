@@ -9,7 +9,8 @@ use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 
 use super::{
-    ResourceDiagnostic, ResourcePaths, frontmatter, project_directories, read_resource, valid_name,
+    ProjectResourceApproval, ResourceDiagnostic, ResourcePaths, frontmatter, read_resource,
+    valid_name,
 };
 use crate::command_args::parse_prompt_args;
 
@@ -33,16 +34,26 @@ pub(super) fn discover(
     cwd: &Path,
     config_root: &Path,
     selection: &ResourcePaths,
+    approval: Option<&ProjectResourceApproval>,
+    project_paths: &[PathBuf],
 ) -> (BTreeMap<String, PromptTemplate>, Vec<ResourceDiagnostic>) {
     let mut loader = Loader::default();
+    for path in &selection.paths {
+        loader.path(path, true, None);
+    }
     if selection.include_defaults {
-        loader.path(&config_root.join("prompts"), false);
-        for directory in project_directories(cwd) {
-            loader.path(&directory.join(".ion/prompts"), false);
+        loader.path(&config_root.join("prompts"), false, None);
+        if let Some(approval) = approval {
+            for directory in approval.directories(cwd) {
+                loader.path(&directory.join(".ion/prompts"), false, Some(approval));
+            }
+            for path in project_paths {
+                loader.path(path, true, Some(approval));
+            }
         }
     }
-    for path in &selection.paths {
-        loader.path(path, true);
+    for path in &selection.configured {
+        loader.path(path, true, None);
     }
     (loader.templates, loader.diagnostics)
 }
@@ -63,15 +74,15 @@ impl Loader {
         });
     }
 
-    fn path(&mut self, path: &Path, explicit: bool) {
+    fn path(&mut self, path: &Path, explicit: bool, approval: Option<&ProjectResourceApproval>) {
         match fs::metadata(path) {
-            Ok(metadata) if metadata.is_dir() => self.directory(path),
+            Ok(metadata) if metadata.is_dir() => self.directory(path, approval),
             Ok(metadata)
                 if explicit
                     && metadata.is_file()
                     && path.extension().is_some_and(|ext| ext == "md") =>
             {
-                self.file(path)
+                self.file(path, approval)
             }
             Ok(_) => self.diagnostic(
                 path,
@@ -89,7 +100,13 @@ impl Loader {
         }
     }
 
-    fn directory(&mut self, root: &Path) {
+    fn directory(&mut self, root: &Path, approval: Option<&ProjectResourceApproval>) {
+        if let Some(approval) = approval
+            && let Err(error) = approval.resolve(root)
+        {
+            self.diagnostic(root, error.to_string());
+            return;
+        }
         if let Ok(identity) = root.canonicalize()
             && !self.directories.insert(identity)
         {
@@ -111,13 +128,13 @@ impl Loader {
                 }
             };
             if path.extension().is_some_and(|ext| ext == "md") && path.is_file() {
-                self.file(&path);
+                self.file(&path, approval);
             }
         }
     }
 
-    fn file(&mut self, path: &Path) {
-        let template = match load_template(path) {
+    fn file(&mut self, path: &Path, approval: Option<&ProjectResourceApproval>) {
+        let template = match load_template(path, approval) {
             Ok(template) => template,
             Err(error) => {
                 self.diagnostic(path, format!("{error:#}"));
@@ -145,8 +162,11 @@ impl Loader {
     }
 }
 
-pub(super) fn load_template(path: &Path) -> Result<PromptTemplate> {
-    let source = read_resource(path)?;
+fn load_template(
+    path: &Path,
+    approval: Option<&ProjectResourceApproval>,
+) -> Result<PromptTemplate> {
+    let source = read_resource(path, approval)?;
     let name = path
         .file_stem()
         .and_then(|name| name.to_str())

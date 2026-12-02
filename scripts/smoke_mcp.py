@@ -683,7 +683,7 @@ def check_owned_cleanup():
         cases = [
             ("exit", "ready", ["rpc"], None),
             ("preflight", "ready", ["--reasoning", "budget:128", "rpc"], "exact reasoning-token budgets"),
-            ("input-preflight", "ready", ["run", "/probe 'unfinished"], "quote"),
+            ("input-preflight", "ready", ["--approve-project-resources", "run", "/probe 'unfinished"], "quote"),
             ("init-fault", "init-error", ["rpc"], "initialization failed"),
             ("listing-fault", "list-error", ["rpc"], "tool listing failed"),
             ("diagnostic-io", "ready", ["rpc"], None),

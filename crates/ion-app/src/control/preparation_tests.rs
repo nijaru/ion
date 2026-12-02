@@ -312,7 +312,7 @@ async fn hold_preparation(
 async fn literal_files_survive_expansion_image_preparation_and_rejected_input() {
     let model = Model::new(1);
     let mut fixture = Fixture::new(model.clone(), true);
-    let prompts = fixture.root.join(".ion/prompts");
+    let prompts = fixture.host.config_root().join("prompts");
     fs::create_dir_all(&prompts).unwrap();
     fs::write(prompts.join("next.md"), "EXPANDED $1").unwrap();
     fixture.control.reload_resources().await.unwrap();
@@ -446,8 +446,9 @@ async fn normalized_attachments_keep_notes_while_prompt_resources_expand() {
     use base64::Engine as _;
     let model = Model::new(1);
     let mut fixture = Fixture::new(model.clone(), true);
-    fs::create_dir_all(fixture.root.join(".ion/prompts")).unwrap();
-    fs::write(fixture.root.join(".ion/prompts/check.md"), "expanded $1").unwrap();
+    let prompts = fixture.host.config_root().join("prompts");
+    fs::create_dir_all(&prompts).unwrap();
+    fs::write(prompts.join("check.md"), "expanded $1").unwrap();
     fixture.control.reload_resources().await.unwrap();
     let mut image = ion_ai::normalize_image(
         &base64::engine::general_purpose::STANDARD

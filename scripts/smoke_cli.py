@@ -417,7 +417,7 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
                 assert result.stdout.strip() == b"CLI_OK", result.stdout
 
         # Expansion applies to the argument, not to command-looking pipe input.
-        prompts = workspace / ".ion" / "prompts"
+        prompts = Path(env["ION_HOME"]) / "prompts"
         prompts.mkdir(parents=True)
         (prompts / "hello.md").write_text("EXPANDED_ARGUMENT\n")
         run("--cwd", workspace, "-p", "/hello", input=b"/hello")

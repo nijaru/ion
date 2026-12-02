@@ -29,7 +29,7 @@ ion --system-prompt ./review-system.md \
 
 `--system-prompt` overrides `SYSTEM.md`. Explicit additions replace `APPEND_SYSTEM.md` and appear in flag order. Relative file paths are selected from the launch directory (or `--cwd`) and stay anchored when a saved Session is opened. The combined custom prompt is limited to 64 KiB, and selected files must be regular, nonblank UTF-8 files.
 
-Use `/reload` in chat or `reload_resources` over RPC to read file changes. A failed reload keeps the current resource snapshot. These settings affect future requests; they do not rewrite committed history. Prompt options do not grant tools or execution authority. Ion does not automatically use project `.ion/SYSTEM.md` or `.ion/APPEND_SYSTEM.md`; select reviewed repository files explicitly.
+Use `/reload` in chat or `reload_resources` over RPC to read file changes. A failed reload keeps the current resource snapshot. These settings affect future requests; they do not rewrite committed history. Prompt options do not grant tools or execution authority.
 
 ## Configure the terminal footer
 
@@ -83,11 +83,39 @@ Set `skills` and `prompts` in `~/.ion/settings.json` (or `$ION_HOME/settings.jso
 Each list accepts Markdown files and directories. Relative paths start at the
 directory containing `settings.json`, not the workspace. Ion expands a leading
 `~/`, but not globs or environment variables. If names collide, the first source
-wins: default directories, then CLI paths, then settings paths in list order.
+wins: CLI paths, default directories, then configured paths in list order.
 
 Run `/reload` to pick up path additions and removals without restarting. The
 `--no-skills` and `--no-prompt-templates` flags skip the respective default and
 configured sources. Explicit `--skill` and `--prompt-template` paths still work.
+
+## Use shared project resources
+
+After reviewing a checkout's prompt resources, run `ion --approve-project-resources`
+from that checkout (or set `--cwd`). To see what would load without starting a
+conversation, run `ion --approve-project-resources resources`. Approval lasts for
+this invocation and only applies to the launch checkout. It does not trust MCP
+servers or executable commands. `AGENTS.md`, operator resources, and explicit
+`--skill`, `--prompt-template` and system-prompt flags do not need this approval.
+
+An approved checkout can set `.ion/SYSTEM.md` and `.ion/APPEND_SYSTEM.md` at its
+root. They take precedence over the corresponding Ion home files; explicit flags
+still take precedence over both. It can also share skill and prompt paths in its
+root `.ion/settings.json`:
+
+```json
+{
+  "skills": ["../team/skills"],
+  "prompts": ["../team/review.md"]
+}
+```
+
+These paths are relative to `.ion` and must resolve inside the approved checkout.
+Only `skills` and `prompts` are read from project settings. Explicit CLI paths
+win, then default directories, then project and operator settings paths.
+`/reload` refreshes approved resources without granting approval to a different
+checkout. The checkout restriction applies to Ion's resource loader and slash
+expansion, not to ordinary file or shell tools.
 
 ## Add a skill
 
@@ -102,7 +130,7 @@ Read the relevant source and tests. Report concrete defects with file locations.
 Do not edit files unless asked.
 ```
 
-Run `/reload`, then `/skills`. Invoke the skill explicitly with:
+In an approved checkout, run `/reload`, then `/skills`. Invoke the skill explicitly with:
 
 ```text
 /skill:review Check the current diff
@@ -119,7 +147,7 @@ Default skill locations are:
 
 - The active Ion home's `skills/` directory (`~/.ion/skills/` by default).
 - `~/.agents/skills/`.
-- Project `.agents/skills/` directories, bounded by the nearest Git root.
+- In approved checkouts: project `.agents/skills/` and `.ion/skills/` directories, bounded by the nearest Git root.
 
 To select other files or directories at startup:
 
@@ -142,7 +170,7 @@ argument-hint: TARGET
 Review $1 for correctness. Limit the review to ${2:-the current diff}.
 ```
 
-After `/reload`, use `/prompts` or type `/review-change` to discover it:
+In an approved checkout, use `/prompts` or type `/review-change` to discover it after `/reload`:
 
 ```text
 /review-change src/parser.rs "error handling"
@@ -157,7 +185,7 @@ Choose a name that does not conflict with a built-in slash command; terminal
 chat reports conflicts rather than advertising the template as usable.
 
 Default templates come from the active Ion home's `prompts/` directory and
-project `.ion/prompts/` directories. Each template filename supplies its command
+approved project `.ion/prompts/` directories. Each template filename supplies its command
 name. Template directories are shallow: put templates directly in the directory.
 Explicit startup selection works independently of skill selection:
 

@@ -190,18 +190,28 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
 /// Read at most `limit` bytes from a verified regular file or its symlink.
 /// Special files are rejected without a blocking open; oversized data is an error.
 pub fn read_bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    read_bounded_file(open_regular(path)?, limit)
+}
+
+pub(crate) fn read_bounded_file(file: File, limit: usize) -> io::Result<Vec<u8>> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
     let bound = u64::try_from(limit)
         .ok()
         .and_then(|limit| limit.checked_add(1))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "read byte bound overflow"))?;
-    let file = open_regular(path)?;
     let too_large = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("file exceeds {limit}-byte read bound"),
         )
     };
-    if file.metadata()?.len() >= bound {
+    if metadata.len() >= bound {
         return Err(too_large());
     }
     let mut bytes = Vec::new();

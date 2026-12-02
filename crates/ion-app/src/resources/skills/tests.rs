@@ -11,7 +11,7 @@ fn write_skill(path: &Path, name: &str, body: &str) {
 }
 
 #[test]
-fn explicit_files_and_directories_keep_default_precedence_and_can_isolate_skills() {
+fn explicit_files_and_directories_take_precedence_and_can_isolate_skills() {
     let root = std::env::temp_dir().join(format!("ion-selected-skills-{}", uuid::Uuid::now_v7()));
     let cwd = root.join("project");
     let config = root.join("config");
@@ -46,6 +46,7 @@ fn explicit_files_and_directories_keep_default_precedence_and_can_isolate_skills
     for include_defaults in [true, false] {
         let selection = ResourceSelection {
             skills: ResourcePaths::new(&cwd, include_defaults, paths.clone()).unwrap(),
+            project: Some(crate::ProjectResourceApproval::new(&cwd).unwrap()),
             ..ResourceSelection::default()
         };
         let resources = Resources::load_selected(&cwd, &config, None, &selection).unwrap();
@@ -62,11 +63,7 @@ fn explicit_files_and_directories_keep_default_precedence_and_can_isolate_skills
             .expand_command("/skill:shared inspect", 4096)
             .unwrap()
             .unwrap();
-        assert!(expanded.contains(if include_defaults {
-            "USER_COPY"
-        } else {
-            "EXPLICIT_COPY"
-        }));
+        assert!(expanded.contains("EXPLICIT_COPY"));
         assert!(expanded.contains("User request: inspect"));
         assert!(resources.instructions().contains("PROJECT_RULE"));
         assert_eq!(resources.templates().count(), 1);

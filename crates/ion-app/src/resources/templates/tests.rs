@@ -94,6 +94,7 @@ fn explicit_templates_are_shallow_ordered_and_independent_of_skills_and_instruct
     for include_defaults in [true, false] {
         let selection = ResourceSelection {
             prompt_templates: ResourcePaths::new(&cwd, include_defaults, paths.clone()).unwrap(),
+            project: Some(crate::ProjectResourceApproval::new(&cwd).unwrap()),
             ..ResourceSelection::default()
         };
         let resources = Resources::load_selected(&cwd, &config, None, &selection).unwrap();
@@ -113,11 +114,7 @@ fn explicit_templates_are_shallow_ordered_and_independent_of_skills_and_instruct
                 .expand_command("/check target", 4096)
                 .unwrap()
                 .unwrap(),
-            if include_defaults {
-                "USER target"
-            } else {
-                "EXPLICIT target"
-            }
+            "EXPLICIT target"
         );
         let chosen = resources.templates().find(|t| t.name == "chosen").unwrap();
         assert_eq!(chosen.description, "Selected command");

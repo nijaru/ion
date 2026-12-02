@@ -1206,7 +1206,7 @@ def exercise_slash_input(work, base_env, endpoint):
                         "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         database = sandbox / "conversation.sqlite"
         terminal = Terminal(cwd, env, mode, ["--cwd", cwd, "--session", database,
-                            "--tui-mode", mode, "chat"])
+                            "--tui-mode", mode, "--approve-project-resources", "chat"])
         before = len(requests)
         literals = ["  /Users/nick/project/src/main.rs\nInspect this file 🦀  ",
                     "/unregistered-command literal prompt", "/skill:missing literal skill input"]
@@ -1446,7 +1446,7 @@ def exercise_launch(work, base_env, endpoint):
         picture.write_bytes(bytes.fromhex(
             "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
             "0000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"))
-        terminal = Terminal(cwd, env, mode, [*args, "--image", picture, "chat", "/launch 'RESTORED_🦀"])
+        terminal = Terminal(cwd, env, mode, [*args, "--approve-project-resources", "--image", picture, "chat", "/launch 'RESTORED_🦀"])
         try:
             terminal.wait(lambda: "Input was not queued" in terminal.text())
             assert len(requests) == before + 2

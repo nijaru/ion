@@ -319,8 +319,9 @@ async fn replacement_restores_model_and_keeps_old_binding_on_preflight_failure()
         ion_ai::Reasoning::High
     );
     assert_ne!(binding.session_id(), second_id);
-    fs::create_dir_all(cwd.join(".ion/prompts")).unwrap();
-    fs::write(cwd.join(".ion/prompts/hello.md"), "Hello $1").unwrap();
+    let prompts = host.config_root().join("prompts");
+    fs::create_dir_all(&prompts).unwrap();
+    fs::write(prompts.join("hello.md"), "Hello $1").unwrap();
     binding.reload_resources().await.unwrap();
     assert!(
         binding

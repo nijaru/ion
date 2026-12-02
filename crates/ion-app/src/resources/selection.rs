@@ -9,6 +9,7 @@ pub struct ResourceSelection {
     pub skills: ResourcePaths,
     pub prompt_templates: ResourcePaths,
     pub system_prompts: super::SystemPrompts,
+    pub project: Option<super::ProjectResourceApproval>,
 }
 
 /// Default discovery plus ordered explicit files/directories for one resource kind.
@@ -17,6 +18,7 @@ pub struct ResourceSelection {
 pub struct ResourcePaths {
     pub(super) include_defaults: bool,
     pub(super) paths: Vec<PathBuf>,
+    pub(super) configured: Vec<PathBuf>,
 }
 
 impl Default for ResourcePaths {
@@ -24,6 +26,7 @@ impl Default for ResourcePaths {
         Self {
             include_defaults: true,
             paths: Vec::new(),
+            configured: Vec::new(),
         }
     }
 }
@@ -36,6 +39,7 @@ impl ResourcePaths {
         Ok(Self {
             include_defaults,
             paths: resolve_paths(cwd, home.as_deref(), paths)?,
+            configured: Vec::new(),
         })
     }
 
@@ -46,7 +50,8 @@ impl ResourcePaths {
         paths: Vec<PathBuf>,
     ) -> Result<()> {
         if !paths.is_empty() {
-            self.paths.extend(resolve_paths(config_root, home, paths)?);
+            self.configured
+                .extend(resolve_paths(config_root, home, paths)?);
         }
         Ok(())
     }

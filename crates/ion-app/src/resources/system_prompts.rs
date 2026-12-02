@@ -6,6 +6,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
+use super::ProjectResourceApproval;
+
 // Leave room for cwd and repository instructions in the shared 128 KiB budget.
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
@@ -66,15 +68,19 @@ impl SystemPrompts {
         })
     }
 
-    pub(super) fn load(&self, config_root: &Path) -> Result<LoadedSystemPrompts> {
+    pub(super) fn load(
+        &self,
+        config_root: &Path,
+        approval: Option<&ProjectResourceApproval>,
+    ) -> Result<LoadedSystemPrompts> {
         let mut remaining = MAX_PROMPT_BYTES;
         let replacement = match &self.replacement {
             Some(source) => Some(load_explicit(source, &mut remaining)?),
-            None => read_file(&config_root.join("SYSTEM.md"), &mut remaining, true)?,
+            None => load_default(config_root, approval, "SYSTEM.md", &mut remaining)?,
         };
         let mut additions = String::new();
         if self.additions.is_empty() {
-            additions = read_file(&config_root.join("APPEND_SYSTEM.md"), &mut remaining, true)?
+            additions = load_default(config_root, approval, "APPEND_SYSTEM.md", &mut remaining)?
                 .unwrap_or_default();
         } else {
             for source in &self.additions {
@@ -108,14 +114,42 @@ fn load_explicit(source: &PromptSource, remaining: &mut usize) -> Result<String>
             Ok(text.clone())
         }
         PromptSource::File(path) => {
-            read_file(path, remaining, false)?.context("missing system prompt file")
+            read_file(path, remaining, false, None)?.context("missing system prompt file")
         }
     }
 }
 
-fn read_file(path: &Path, remaining: &mut usize, optional: bool) -> Result<Option<String>> {
+fn load_default(
+    config_root: &Path,
+    approval: Option<&ProjectResourceApproval>,
+    name: &str,
+    remaining: &mut usize,
+) -> Result<Option<String>> {
+    if let Some(approval) = approval
+        && let Some(text) = read_file(
+            &approval.config_dir().join(name),
+            remaining,
+            true,
+            Some(approval),
+        )?
+    {
+        return Ok(Some(text));
+    }
+    read_file(&config_root.join(name), remaining, true, None)
+}
+
+fn read_file(
+    path: &Path,
+    remaining: &mut usize,
+    optional: bool,
+    approval: Option<&ProjectResourceApproval>,
+) -> Result<Option<String>> {
+    let read = match approval {
+        Some(approval) => approval.read(path, *remaining),
+        None => crate::file_io::read_bounded(path, *remaining),
+    };
     let bytes =
-        match crate::file_io::read_bounded(path, *remaining) {
+        match read {
             Ok(bytes) => bytes,
             Err(error) if optional && error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).with_context(|| {
@@ -150,7 +184,7 @@ mod tests {
                 PromptSource::Literal("b".into()),
             ],
         };
-        let error = selection.load(Path::new(".")).err().unwrap();
+        let error = selection.load(Path::new("."), None).err().unwrap();
         assert!(
             error
                 .to_string()

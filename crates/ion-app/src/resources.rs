@@ -15,6 +15,9 @@ pub use templates::PromptTemplate;
 mod selection;
 pub use selection::{ResourcePaths, ResourceSelection};
 
+mod project;
+pub use project::ProjectResourceApproval;
+
 mod system_prompts;
 pub(crate) use system_prompts::LoadedSystemPrompts;
 pub use system_prompts::SystemPrompts;
@@ -90,11 +93,39 @@ impl Resources {
         let cwd = cwd
             .canonicalize()
             .with_context(|| format!("cannot resolve {}", cwd.display()))?;
-        let prompts = selection.system_prompts.load(config_root)?;
+        let approval = match &selection.project {
+            Some(approval) if approval.applies_to(&cwd)? => Some(approval),
+            _ => None,
+        };
+        let paths = match approval {
+            Some(approval)
+                if selection.skills.include_defaults
+                    || selection.prompt_templates.include_defaults =>
+            {
+                approval.settings(
+                    selection.skills.include_defaults,
+                    selection.prompt_templates.include_defaults,
+                )?
+            }
+            _ => project::ProjectResourcePaths::default(),
+        };
+        let prompts = selection.system_prompts.load(config_root, approval)?;
         let project = project_instructions::load(&cwd, config_root, prompts)?;
-        let (skills, diagnostics) = skills::discover(&cwd, config_root, home, &selection.skills);
-        let (templates, template_diagnostics) =
-            templates::discover(&cwd, config_root, &selection.prompt_templates);
+        let (skills, diagnostics) = skills::discover(
+            &cwd,
+            config_root,
+            home,
+            &selection.skills,
+            approval,
+            &paths.skills,
+        );
+        let (templates, template_diagnostics) = templates::discover(
+            &cwd,
+            config_root,
+            &selection.prompt_templates,
+            approval,
+            &paths.prompts,
+        );
         let mut resources = Self {
             instructions: project.text,
             skills,
@@ -166,23 +197,15 @@ impl Resources {
     }
 }
 
-fn project_directories(cwd: &Path) -> Vec<PathBuf> {
-    let root = cwd
-        .ancestors()
-        .find(|directory| directory.join(".git").exists())
-        .unwrap_or(cwd);
-    let mut directories = Vec::new();
-    for directory in cwd.ancestors() {
-        directories.push(directory.to_owned());
-        if directory == root {
-            break;
-        }
+pub(super) fn read_resource(
+    path: &Path,
+    approval: Option<&ProjectResourceApproval>,
+) -> Result<String> {
+    let bytes = match approval {
+        Some(approval) => approval.read(path, MAX_RESOURCE_BYTES),
+        None => crate::file_io::read_bounded(path, MAX_RESOURCE_BYTES),
     }
-    directories
-}
-
-pub(super) fn read_resource(path: &Path) -> Result<String> {
-    let bytes = crate::file_io::read_bounded(path, MAX_RESOURCE_BYTES).with_context(|| {
+    .with_context(|| {
         format!(
             "cannot read resource {} (regular file, 1 MiB maximum)",
             path.display()
@@ -237,7 +260,11 @@ mod tests {
 
     impl Resources {
         fn load_with_home(cwd: &Path, config_root: &Path, home: Option<&Path>) -> Result<Self> {
-            Self::load_selected(cwd, config_root, home, &ResourceSelection::default())
+            let selection = ResourceSelection {
+                project: Some(ProjectResourceApproval::new(cwd)?),
+                ..ResourceSelection::default()
+            };
+            Self::load_selected(cwd, config_root, home, &selection)
         }
     }
 
@@ -480,7 +507,7 @@ mod tests {
             "---\nname: merge\nbase: &base\n  description: Injected through a merge key\n<<: *base\n---\nBODY\n",
         )
         .unwrap();
-        let error = load_skill(&path).unwrap_err();
+        let error = load_skill(&path, None).unwrap_err();
         fs::remove_dir_all(root).unwrap();
         assert!(
             format!("{error:#}").contains("description"),
@@ -573,7 +600,7 @@ mod tests {
         let path = PathBuf::from(std::ffi::OsString::from_vec(
             b"skill-\xff/SKILL.md".to_vec(),
         ));
-        let error = load_skill(&path).unwrap_err();
+        let error = load_skill(&path, None).unwrap_err();
         assert!(format!("{error:#}").contains("not representable as UTF-8"));
     }
 
