@@ -1,10 +1,12 @@
-//! Frame terminal replies and enhanced key metadata without losing type-ahead.
+//! Frame terminal replies, enhanced keys and SGR mouse reports without losing type-ahead.
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use crate::colors::observe_osc;
-use crate::{Appearance, InputError, Modifiers, TerminalColors};
+use crate::{Appearance, InputError, Modifiers, MouseEvent, TerminalColors};
+
+use super::mouse::SgrMouse;
 
 const MAX_OSC_BYTES: usize = 1024;
 const ALL_COLORS: u32 = (1 << 18) - 1;
@@ -110,6 +112,7 @@ pub(super) enum KeyFrame {
         modifiers: Modifiers,
         repeat: bool,
     },
+    Mouse(MouseEvent),
     ColorsChanged,
     Rejected(InputError),
 }
@@ -159,6 +162,7 @@ enum State {
         private: bool,
         bytes: Vec<u8>,
     },
+    SgrMouse(SgrMouse),
     // ESC ] is also legacy Alt+]. Do not claim a control string until a
     // numeric OSC command and its semicolon have actually arrived.
     OscPrefix {
@@ -180,8 +184,11 @@ enum State {
 
 impl TerminalReplyFilter {
     pub(super) fn quarantine(&mut self) {
-        if matches!(self.state, State::Body { private: false, .. }) {
-            // Consume a partial key, not merely its decoded events. Its suffix
+        if matches!(
+            self.state,
+            State::Body { private: false, .. } | State::SgrMouse(_)
+        ) {
+            // Consume a partial key or mouse report, not just decoded events. Its suffix
             // stays in bounded discard custody, never in the next input lease.
             self.state = State::PrivateDiscard;
             return;
@@ -322,6 +329,7 @@ impl TerminalReplyFilter {
         }
         self.state = match std::mem::take(&mut self.state) {
             State::Osc { .. } => State::OscDiscard,
+            State::SgrMouse(_) => State::PrivateDiscard,
             State::OscEscape { expired, .. } => State::OscEscape {
                 bytes: None,
                 expired,
@@ -337,6 +345,7 @@ impl TerminalReplyFilter {
             State::Osc { .. }
             | State::OscDiscard
             | State::OscEscape { .. }
+            | State::SgrMouse(_)
             | State::PrivateDiscard
             | State::RejectedCr => true,
             State::Body { private, bytes } => Self::owned_csi(*private, bytes),
@@ -406,6 +415,12 @@ impl TerminalReplyFilter {
                         State::Ground
                     }
                 }
+                State::Csi if byte == b'<' => {
+                    // Once claimed, neither a malformed report nor a removed
+                    // report can become or join bytes in the legacy key parser.
+                    Self::removed(&mut frames, &mut output, false);
+                    State::SgrMouse(SgrMouse::default())
+                }
                 State::Csi if byte == b'?' => State::Body {
                     private: true,
                     bytes: Vec::new(),
@@ -474,6 +489,26 @@ impl TerminalReplyFilter {
                         }
                     }
                 }
+                State::SgrMouse(mut mouse) => match byte {
+                    b'\x1b' => State::Esc,
+                    b'\r' | b'\n' => self.reject_newline(byte, &mut frames, &mut output),
+                    byte if byte.is_ascii_control() => {
+                        // Preserve Stop/Cancel as separate keyboard input.
+                        output.push(byte);
+                        State::Ground
+                    }
+                    0x40..=0x7e => {
+                        if let Some(mouse) = mouse.finish(byte) {
+                            frames.push(KeyFrame::Mouse(mouse));
+                        }
+                        State::Ground
+                    }
+                    byte if mouse.push(byte) => State::SgrMouse(mouse),
+                    _ => {
+                        self.abandon(InputError::TerminalReplyTooLarge, &mut frames, &mut output);
+                        State::PrivateDiscard
+                    }
+                },
                 State::OscPrefix { mut command } => {
                     if byte.is_ascii_digit() && command.len() < MAX_OSC_BYTES {
                         command.push(byte);
@@ -589,7 +624,9 @@ impl TerminalReplyFilter {
                     output.extend_from_slice(b"\x1b]");
                     output.extend_from_slice(&command);
                 }
-                state @ (State::Osc { .. } | State::OscDiscard) => self.state = state,
+                state @ (State::Osc { .. } | State::OscDiscard | State::SgrMouse(_)) => {
+                    self.state = state;
+                }
                 State::OscEscape { expired, .. } => {
                     Self::removed(&mut frames, &mut output, false);
                     if !expired {

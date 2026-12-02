@@ -24,7 +24,7 @@ from pathlib import Path
 from smoke_input_editor import exercise_external_editor
 from smoke_input_files import exercise_attachment_repair, exercise_file_input
 from smoke_input_queue import exercise_queue_controls
-from terminal_style import painted_text, program_ready
+from terminal_style import CSI, painted_text, program_ready
 
 
 root = Path(__file__).resolve().parent.parent
@@ -2349,6 +2349,73 @@ def exercise_configuration(work, base_env, endpoint):
         print(f"Configuration {mode}: model cycling/wrap/preflight/scope, live settings, effort, API-key provider, model auth/cancel, secret quarantine and draft: OK", flush=True)
 
 
+def exercise_transcript_selection(work, base_env, endpoint):
+    import base64
+
+    def copied(terminal):
+        return [base64.b64decode(match).decode() for match in
+                re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", terminal.lifecycle_output)]
+
+    def location(terminal, needle):
+        output = terminal.lifecycle_output
+        updates = list(re.finditer(rb"\x1b\[([0-9]+);1H\x1b\[2K", output))
+        for index in range(len(updates) - 1, -1, -1):
+            row = updates[index]
+            end = updates[index + 1].start() if index + 1 < len(updates) else len(output)
+            text = CSI.sub(b"", output[row.end():end]).decode("utf-8", "replace")
+            if needle in text:
+                return int(row[1]), text.index(needle) + len(needle) + 1
+        return None
+
+    def mouse(button, col, row, release=False):
+        return f"\x1b[<{button};{col};{row}{'m' if release else 'M'}".encode()
+
+    for mode in ("fullscreen", "inline"):
+        cwd = work / f"selection-{mode}"
+        cwd.mkdir()
+        env = dict(base_env, ION_HOME=str(cwd / "ion"), SSH_CONNECTION="fixture")
+        subprocess.run([binary, "use", "copy", "fixture", "--endpoint", endpoint, "--wire", "chat-completions"],
+                       env=env, capture_output=True, check=True)
+        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "chat"])
+        before = len(requests)
+        try:
+            terminal.wait_ready(lambda: "copy/fixture" in terminal.text())
+            terminal.send("COPY界🙂e\u0301END\r")
+            terminal.wait_ready(lambda: "DONE_COPY界🙂e\u0301END" in terminal.text())
+            terminal.paint()
+            if mode == "fullscreen":
+                found = location(terminal, "DONE_COPY")
+                assert found, terminal.text()
+                row, wide = found
+                terminal.send(mouse(0, wide, row) + mouse(0, wide, row, release=True))
+                terminal.paint()
+                assert not copied(terminal), "a stationary click copied"
+                # Start on the second cell of the CJK glyph, end on a
+                # combining grapheme after a two-cell emoji.
+                terminal.send(mouse(0, wide + 1, row) + mouse(32, wide + 4, row)
+                              + mouse(3, wide + 4, row, release=True))
+                terminal.wait(lambda: len(copied(terminal)) == 1)
+                assert copied(terminal) == ["界🙂e\u0301"], copied(terminal)
+                terminal.send(b"\x18")
+                terminal.wait(lambda: len(copied(terminal)) == 2)
+                assert copied(terminal)[-1] == "界🙂e\u0301", copied(terminal)
+                terminal.resize(30, 90)
+            else:
+                assert b"\x1b[?1002h" not in terminal.lifecycle_output
+                terminal.send(mouse(0, 2, 2) + mouse(32, 9, 2) + mouse(0, 9, 2, release=True))
+                terminal.paint()
+                assert not copied(terminal), "inline chat intercepted selection"
+            previous = len(copied(terminal))
+            terminal.send(b"\x18")
+            terminal.wait(lambda: len(copied(terminal)) == previous + 1)
+            assert copied(terminal)[-1] == "DONE_COPY界🙂e\u0301END", copied(terminal)
+            assert len(requests) == before + 1, "copy submitted input"
+            terminal.finish()
+        finally:
+            terminal.close()
+    print("Transcript selection: fullscreen graphemes and recopy, resize fence, native inline behavior: OK", flush=True)
+
+
 def exercise_resume(work, base_env, endpoint):
     def selected(terminal, current=False):
         # The query also starts with ›; only a rendered Session ID is a result.
@@ -2929,6 +2996,7 @@ with tempfile.TemporaryDirectory(prefix="ion-input-") as temporary:
             exercise_attachment_repair(binary, work, env, mode, requests)
         exercise_recovery_sources(work, env)
         exercise_resume(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+        exercise_transcript_selection(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_removed_model(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_default(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
         exercise_stale_reasoning(work, env, f"http://127.0.0.1:{server.server_port}/v1/chat/completions")

@@ -16,10 +16,12 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
 mod error;
+mod mouse;
 mod paste;
 mod query;
 mod wait;
 pub use error::InputError;
+pub use mouse::{MouseEvent, MouseKind};
 use paste::{Frame as InputFrame, PasteFramer};
 use query::TerminalReplyFilter;
 use wait::InputWait;
@@ -112,70 +114,6 @@ impl KeyEvent {
             modifiers,
             repeat: false,
         }
-    }
-}
-
-/// Mouse input, typed at the boundary; the raw event stays private to
-/// this crate. Fullscreen frontends decode scroll steps and clicks from
-/// this vocabulary only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MouseEvent(term_input::MouseEvent);
-
-/// The application-owned mouse vocabulary a frontend needs: wheel
-/// steps and button presses with their cell position. Coordinates are
-/// 0-based cell (column, row) in the terminal viewport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseKind {
-    ScrollUp,
-    ScrollDown,
-    ScrollLeft,
-    ScrollRight,
-    Press(u8),
-    Release(u8),
-    Move,
-}
-
-impl MouseEvent {
-    /// What happened, in frontend terms.
-    #[must_use]
-    pub fn kind(&self) -> MouseKind {
-        use term_input::MouseButtons as Button;
-        let buttons = &self.0.mouse_buttons;
-        if buttons.contains(Button::VERT_WHEEL) {
-            return if buttons.contains(Button::WHEEL_POSITIVE) {
-                MouseKind::ScrollUp
-            } else {
-                MouseKind::ScrollDown
-            };
-        }
-        if buttons.contains(Button::HORZ_WHEEL) {
-            return if buttons.contains(Button::WHEEL_POSITIVE) {
-                MouseKind::ScrollRight
-            } else {
-                MouseKind::ScrollLeft
-            };
-        }
-        if buttons.contains(Button::LEFT) {
-            MouseKind::Press(0)
-        } else if buttons.contains(Button::RIGHT) {
-            MouseKind::Press(1)
-        } else if buttons.contains(Button::MIDDLE) {
-            MouseKind::Press(2)
-        } else {
-            MouseKind::Move
-        }
-    }
-
-    /// 0-based cell column of the event.
-    #[must_use]
-    pub fn column(&self) -> u16 {
-        self.0.x.saturating_sub(1)
-    }
-
-    /// 0-based cell row of the event.
-    #[must_use]
-    pub fn row(&self) -> u16 {
-        self.0.y.saturating_sub(1)
     }
 }
 
@@ -676,18 +614,20 @@ impl InputStream {
         for frame in frames {
             match frame {
                 query::KeyFrame::Bytes(bytes) => self.parse_key_bytes(&bytes, maybe_more),
-                query::KeyFrame::Boundary => self.parse_key_bytes(&[], false),
-                query::KeyFrame::Key {
-                    bytes,
-                    modifiers,
-                    repeat,
-                } => {
+                query::KeyFrame::Boundary => {
                     self.parse_key_bytes(&[], false);
                     if !self.utf8.is_empty() {
                         self.utf8.clear();
                         self.pending
                             .push_back(InputEvent::Rejected(InputError::InvalidUtf8));
                     }
+                }
+                query::KeyFrame::Mouse(mouse) => self.pending.push_back(InputEvent::Mouse(mouse)),
+                query::KeyFrame::Key {
+                    bytes,
+                    modifiers,
+                    repeat,
+                } => {
                     let events = self.parser.parse_as_vec(&bytes, false);
                     if let [event] = events.as_slice()
                         && let Some(InputEvent::Key(mut key)) = Self::decode(event.clone())
@@ -782,7 +722,9 @@ impl InputStream {
             // Paste openers never reach this decoder: the bounded framer owns
             // them, and removed replies cannot bridge key sequence boundaries.
             term_input::InputEvent::Paste(_) => None,
-            term_input::InputEvent::Mouse(mouse) => Some(InputEvent::Mouse(MouseEvent(mouse))),
+            term_input::InputEvent::Mouse(mouse) => {
+                Some(InputEvent::Mouse(MouseEvent::from_legacy(&mouse)))
+            }
             term_input::InputEvent::Resized { cols, rows } => Some(InputEvent::Resize(Size {
                 columns: cols.try_into().unwrap_or(u16::MAX),
                 rows: rows.try_into().unwrap_or(u16::MAX),
@@ -906,6 +848,8 @@ fn decode_modifiers(modifiers: term_input::Modifiers) -> Modifiers {
 
 #[cfg(test)]
 mod colors_tests;
+#[cfg(test)]
+mod mouse_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1554,37 +1498,6 @@ mod tests {
             assert_eq!(
                 InputStream::decode(events[0].clone()),
                 Some(InputEvent::Key(KeyEvent::new(code, modifiers)))
-            );
-        }
-    }
-
-    #[test]
-    fn enabled_mouse_and_private_replies_do_not_become_draft_text() {
-        let mut parser = InputParser::new();
-        let mut replies = TerminalReplyFilter::default();
-        for sequence in [b"\x1b[<64;3;4M".as_slice(), b"\x1b[?1u"] {
-            let mut events = Vec::new();
-            for frame in replies.feed(sequence, true, false) {
-                match frame {
-                    query::KeyFrame::Bytes(bytes) => {
-                        events.extend(parser.parse_as_vec(&bytes, false))
-                    }
-                    query::KeyFrame::Boundary => events.extend(parser.parse_as_vec(&[], false)),
-                    query::KeyFrame::Key { .. } => {
-                        panic!("no enhanced key in a reply/mouse fixture")
-                    }
-                    query::KeyFrame::ColorsChanged | query::KeyFrame::Rejected(_) => {}
-                }
-            }
-            assert!(
-                !events.iter().any(|event| matches!(
-                    event,
-                    term_input::InputEvent::Key(term_input::KeyEvent {
-                        key: term_input::KeyCode::Char(_),
-                        ..
-                    })
-                )),
-                "sequence {sequence:?} leaked as text: {events:?}"
             );
         }
     }

@@ -244,6 +244,12 @@ pub(super) async fn dispatch_command(
             }
         }
         CommandKind::Builtin(Builtin::Copy) if args.is_empty() => {
+            if ui.mode == TuiMode::Fullscreen
+                && ui.input_target() == super::interaction::InputTarget::Composer
+                && let Some(text) = ui.text_selection.selected_text()
+            {
+                return super::copy_visible_selection(ui, terminal, &text, true).await;
+            }
             let reader = runtime.session().reader()?;
             let result = ui.session_io.start(runtime.session(), async move {
                 Ok(super::session_io::ReadOutput::Copy(

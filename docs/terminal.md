@@ -22,6 +22,12 @@ Chat shows the bound model, billing route, and selected reasoning preference. Th
 
 Up and Down at the edges of the composer recall recent submitted prompts from the current Session, including prompts on other branches. Recall keeps up to 96 recent editable prompts within a 256 KiB text budget. It recalls the prompt text, not its attachments. Alt-T can still show the older transcript.
 
+In fullscreen chat, drag over the conversation to copy the selected text. Use
+Ctrl-X to copy the selection again while it is visible. Copy follows the
+painted rows, including their line breaks, and keeps whole graphemes. Scrolling
+or resizing clears the selection. Inline chat leaves selection to the
+terminal emulator.
+
 ## Sign in and switch models
 
 Choose **ChatGPT plan** in the first-run model picker to sign in and select a plan model for the new Session. The account is available in later Sessions, but this does not change your configured default. If the configured default route was removed, a new interactive launch opens the picker so you can choose a replacement. Headless commands still refuse to switch routes automatically.

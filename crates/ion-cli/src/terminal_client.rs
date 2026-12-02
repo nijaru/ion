@@ -2,7 +2,7 @@
 #[cfg(test)]
 use ion_ai::{Content, Message};
 #[cfg(test)]
-use ion_terminal::{KeyCode, Modifiers};
+use ion_terminal::KeyCode;
 #[cfg(test)]
 use std::fs;
 use std::{
@@ -23,7 +23,8 @@ use ion_core::TranscriptItem;
 #[cfg(test)]
 use ion_core::{Session, SessionEntry, TurnEndReason};
 use ion_terminal::{
-    Frame, InputEvent, KeyEvent, MouseKind, ProgramStatus, Screen, TerminalSession,
+    Frame, InputEvent, KeyEvent, Modifiers, MouseEvent, MouseKind, ProgramStatus, Screen,
+    TerminalSession,
 };
 use ratatui::text::Line;
 use tokio::time::Duration;
@@ -66,6 +67,7 @@ mod session_io;
 mod session_search;
 mod setup;
 mod tasks;
+mod text_selection;
 mod theme_io;
 mod theme_selection;
 use clipboard_input::*;
@@ -191,6 +193,7 @@ struct Frontend {
     task_return: Option<Pickers>,
     details: Option<evidence::Inspection>,
     clipboard_job: Option<ClipboardJob>,
+    text_selection: text_selection::Selection,
     termination: CancellationToken,
     question: Option<QuestionModal>,
     cwd: PathBuf,
@@ -571,6 +574,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                     ui.status = error.to_string();
                 },
                 InputEvent::Resize(size) => {
+                    ui.text_selection.invalidate();
                     ui.editor.completion.invalidate_visibility();
                     ui.pickers.invalidate_visibility();
                     if let Some(question) = &mut ui.question {
@@ -580,6 +584,9 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                 },
                 InputEvent::Mouse(mouse) => {
                     ui.gestures.reset();
+                    if let Some(text) = ui.transcript_mouse(mouse) {
+                        copy_visible_selection(&mut ui, terminal, &text, false).await?;
+                    }
                     ui.mouse(mouse.kind());
                 },
                 InputEvent::ColorsChanged => {},
@@ -709,6 +716,7 @@ fn invalidate_resized_input(
     if size != published {
         // Stale paint cannot authorize a selection. Keyboard cursor motion
         // still follows the last painted wrapping until a new frame lands.
+        ui.text_selection.invalidate();
         ui.invalidate_interaction_paint();
     }
     Ok(())
@@ -1432,12 +1440,37 @@ impl Frontend {
         action
     }
 
+    fn transcript_mouse(&mut self, event: MouseEvent) -> Option<String> {
+        if self.mode != TuiMode::Fullscreen
+            || self.input_target() != interaction::InputTarget::Composer
+        {
+            return None;
+        }
+        if event.modifiers() != Modifiers::NONE {
+            self.text_selection.cancel_drag();
+            return None;
+        }
+        let (row, col) = (event.row(), event.column());
+        match event.kind() {
+            MouseKind::Press(0) => {
+                self.text_selection.press(row, col);
+            }
+            MouseKind::Drag(0) => {
+                self.text_selection.drag(row, col);
+            }
+            MouseKind::Release(0 | 3) => return self.text_selection.release(row, col),
+            _ => self.text_selection.cancel_drag(),
+        }
+        None
+    }
+
     fn mouse(&mut self, kind: MouseKind) {
         let down = match kind {
             MouseKind::ScrollUp => false,
             MouseKind::ScrollDown => true,
             _ => return,
         };
+        self.text_selection.invalidate();
         self.invalidate_interaction_paint();
         match self.input_target() {
             interaction::InputTarget::Details => {
@@ -1649,6 +1682,7 @@ async fn draw(
     // leave an old menu authorized as a keyboard target.
     ui.invalidate_interaction_paint();
     let Some(geometry) = prepare_draw(terminal, screen, ui).await? else {
+        ui.text_selection.invalidate();
         return Ok(false);
     };
     draw_prepared(terminal, screen, ui, operation, model, queued, geometry)
@@ -1663,6 +1697,9 @@ fn draw_prepared(
     queued: &[ion_app::QueuedInput],
     (width, height): (u16, u16),
 ) -> Result<bool> {
+    if ui.mode != TuiMode::Fullscreen || ui.input_target() != interaction::InputTarget::Composer {
+        ui.text_selection.invalidate();
+    }
     if tasks::from_details(ui) {
         return tasks::draw(terminal, screen, ui, operation, width, height);
     }
@@ -2004,16 +2041,54 @@ fn draw_chat_fullscreen(
     for (index, row) in dock.rows.into_iter().enumerate() {
         rows[dock.body_rows + index] = row;
     }
+    let selection_frame = (ui.input_target() == interaction::InputTarget::Composer).then(|| {
+        text_selection::Frame::new(
+            (width as u16, height as u16),
+            padding,
+            &rows[padding..dock.body_rows],
+            ui.conversation.revision(),
+        )
+    });
+    if let Some(frame) = &selection_frame {
+        ui.text_selection.prepare(frame, &mut rows);
+    }
 
     let Some(receipt) = terminal.paint_fullscreen(screen, |screen, out| {
         screen.draw_fullscreen(out, &rows, cursor)
     })?
     else {
+        ui.text_selection.invalidate();
         return Ok(false);
     };
+    if let Some(frame) = selection_frame {
+        ui.text_selection.publish(frame);
+    }
     dock.paint.observe(ui, receipt);
     Ok(true)
 }
+
+async fn copy_visible_selection(
+    ui: &mut Frontend,
+    terminal: &mut TerminalSession,
+    text: &str,
+    notify: bool,
+) -> Result<()> {
+    match crate::clipboard::copy(text, terminal).await {
+        Ok(outcome) if notify => {
+            ui.status = match outcome {
+                crate::clipboard::CopyOutcome::Copied => "Copied selection",
+                crate::clipboard::CopyOutcome::RequestedFromTerminal => {
+                    "Terminal clipboard requested"
+                }
+            }
+            .into();
+        }
+        Ok(_) => {}
+        Err(error) => ui.status = crate::clipboard::failure_status(error)?,
+    }
+    Ok(())
+}
+
 async fn apply_question_action(
     ui: &mut Frontend,
     responder: Option<&QuestionResponder>,
