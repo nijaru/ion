@@ -29,10 +29,20 @@ requests = []
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        requests.append(request)
+        latest = request["messages"][-1]
+        delta = {"content": "FORK_OK"}
+        finish = "stop"
+        if latest["role"] == "user" and latest["content"] in ("Read original checkout", "Read moved checkout"):
+            delta = {"tool_calls": [{
+                "index": 0, "id": "read-original" if latest["content"] == "Read original checkout" else "read-moved",
+                "type": "function", "function": {"name": "read", "arguments": '{"path":"probe.txt"}'},
+            }]}
+            finish = "tool_calls"
         events = [
-            {"id": "fork", "choices": [{"index": 0, "delta": {"content": "FORK_OK"}, "finish_reason": None}]},
-            {"id": "fork", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"id": "fork", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {"id": "fork", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
         ]
         payload = b"".join(b"data: " + json.dumps(event).encode() + b"\n\n" for event in events) + b"data: [DONE]\n\n"
         self.send_response(200)
@@ -43,6 +53,53 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+
+def exercise_workspace_move(work, env):
+    original = work / "checkout before move"
+    moved = work / "checkout after move"
+    original.mkdir()
+    (original / "probe.txt").write_text("ORIGINAL_CHECKOUT_BYTES\n")
+
+    def ion(cwd, *args, check=True):
+        return subprocess.run([binary, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=check, timeout=15)
+
+    def inspect(cwd, session):
+        return json.loads(ion(cwd, "--session", session, "inspect").stdout)
+
+    before = len(requests)
+    first = ion(original, "--tools", "read", "run", "Read original checkout")
+    source = first.stderr.split("[session: ")[1].split("]")[0]
+    original_view = inspect(original, source)
+    assert len(requests) == before + 2 and "ORIGINAL_CHECKOUT_BYTES" in requests[-1]["messages"][-1]["content"]
+    source_provider_id = requests[-1]["session_id"]
+    original.rename(moved)
+    (moved / "probe.txt").write_text("MOVED_CHECKOUT_BYTES\n")
+
+    missing = ion(moved, "--session", source, "run", "must not run", check=False)
+    assert missing.returncode != 0 and "saved working directory is unavailable" in missing.stderr, missing
+    assert "ion --session ID_OR_PATH --cwd NEW_DIR clone" in missing.stderr, missing
+    refused = ion(moved, "--session", source, "--cwd", moved, "run", "must not run", check=False)
+    assert refused.returncode != 0 and "--cwd does not match the session" in refused.stderr, refused
+    assert inspect(moved, source) == original_view
+    copied = ion(moved, "--session", source, "--cwd", moved, "clone").stdout.split()[-1]
+    target = json.loads(ion(moved, "--continue", "inspect").stdout)
+    assert copied != source and target["id"] == copied and Path(target["cwd"]) == moved.resolve(), target
+    assert target["entries"] == original_view["entries"] and target["unfinished"] is None, target
+    ready = json.loads(ion(moved, "--session", copied, "rpc").stdout.splitlines()[0])
+    assert ready["type"] == "ready" and ready["session"] == copied and Path(ready["cwd"]) == moved.resolve(), ready
+    assert len(requests) == before + 2, "refusal, clone, or passive reopen called the provider"
+
+    ion(moved, "--session", copied, "run", "Read moved checkout")
+    fresh, continuation = requests[-2:]
+    assert len(requests) == before + 4
+    assert {tool["function"]["name"] for tool in fresh["tools"]} == {"read"}, fresh["tools"]
+    assert continuation["session_id"] == fresh["session_id"] != source_provider_id
+    result = continuation["messages"][-1]
+    assert result["role"] == "tool" and "MOVED_CHECKOUT_BYTES" in result["content"], result
+    assert inspect(moved, source) == original_view and not original.exists(), "clone changed the source"
+    print("Ion moved checkout: explicit clone, unchanged source, passive RPC, restricted read in new workspace: OK", flush=True)
 
 
 with tempfile.TemporaryDirectory(prefix="ion-fork-") as temporary:
@@ -458,6 +515,7 @@ with tempfile.TemporaryDirectory(prefix="ion-fork-") as temporary:
             assert copied["messages"] == before["messages"]
             assert sentinel.read_text() == "Current workspace — not a historical snapshot. 🦀\n"
         print("Ion fork/clone, safe navigation defaults, selected HTML/text export, provider affinity, terminal control and image-note restoration: OK")
+        exercise_workspace_move(work, env)
     finally:
         server.shutdown()
         server.server_close()

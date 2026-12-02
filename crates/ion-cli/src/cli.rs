@@ -187,7 +187,7 @@ pub(crate) enum Action {
     Export { path: Option<PathBuf> },
     /// List numbered Turns in a saved Session.
     Turns,
-    /// Copy a saved conversation into an independent Session in this directory.
+    /// Copy a saved conversation into a new Session; --cwd sets its destination workspace.
     Clone,
     /// Fork a saved Session before a Turn, or after it with --after.
     Fork {

@@ -107,6 +107,18 @@ Fork choosers list recorded Turns oldest first and initially select the newest e
 
 A fork or clone has a new Session ID. Copying and restoring input do not submit it to the model. Saved history and referenced observed captures are copied; these are not filesystem snapshots or running-program copies.
 
+If you moved the checkout, copy the saved conversation into its new location:
+
+```sh
+ion --session OLD_UUID --cwd /path/to/moved/checkout clone
+ion --session NEW_UUID   # use the ID printed by clone
+```
+
+You can give the source database path instead of its full UUID. Without
+`--cwd`, `clone` keeps the source workspace. The copy keeps saved tool
+restrictions but does not carry project approvals. Reopening the original
+Session still uses its original directory.
+
 ## Files and effects stay current
 
 **Reopening, navigating, cloning and forking do not roll back workspace files or external effects.** A conversation can describe an older file state while the files on disk remain newer. Inspect the workspace before continuing from an earlier point.

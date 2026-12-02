@@ -574,7 +574,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 None
             };
             if let Some((id, actual)) = &location {
-                check_cwd(actual.as_deref())?;
+                // For an explicit copy, --cwd names the destination. All
+                // execution and selected-point forks still require a match.
+                if !matches!(action, Action::Clone) {
+                    check_cwd(actual.as_deref())?;
+                }
                 check_identity(*id)?;
             }
             let mut opened = if let Some((id, actual)) = &location && acquire_early {
@@ -591,8 +595,12 @@ async fn run_cli(cli: Invocation) -> Result<()> {
 
             if matches!(action, Action::Clone) {
                 let source = opened.as_ref().context("session does not exist")?;
-                let target = host.sessions(source.cwd().map(std::path::Path::to_owned)).new_path()?;
-                let cloned = source.clone_to(&target)?;
+                let cloned = if explicit_cwd {
+                    source.clone_into_workspace(catalog.new_path()?, &cwd)?
+                } else {
+                    let target = host.sessions(source.cwd().map(std::path::Path::to_owned)).new_path()?;
+                    source.clone_to(target)?
+                };
                 let id = cloned.id().to_string();
                 print_stdout(format_args!("Cloned session as {}", metadata_field(&id)))?;
                 return Ok(());
@@ -616,7 +624,15 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 ensure!(saved, "session does not exist");
             }
             let session_cwd = match &location {
-                Some((_, cwd)) => cwd.as_deref().context("coding requires a working directory")?,
+                Some((_, saved_cwd)) => {
+                    let saved_cwd = saved_cwd.as_deref().context("coding requires a working directory")?;
+                    ensure!(
+                        saved_cwd.is_dir(),
+                        "saved working directory is unavailable: {}; if the checkout moved, use `ion --session ID_OR_PATH --cwd NEW_DIR clone`",
+                        metadata_field(&saved_cwd.to_string_lossy()),
+                    );
+                    saved_cwd
+                }
                 None => cwd.as_path(),
             };
             let previous = match &opened {

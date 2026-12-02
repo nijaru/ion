@@ -983,13 +983,24 @@ impl Session {
     /// Copy committed conversation and context into a new Session. Future
     /// entries are independent; the working directory remains shared.
     pub fn clone_to(&self, path: impl AsRef<Path>) -> Result<Self, SessionError> {
-        self.copy_at(path.as_ref(), None)
+        self.copy_at(path.as_ref(), self.cwd(), None)
+    }
+
+    /// Copy a saved Session's committed history and referenced artifacts into
+    /// a new Session bound to `cwd`. Leave the source binding unchanged.
+    /// This does not open a runtime or copy any workspace authority.
+    pub fn clone_into_workspace(
+        &self,
+        path: impl AsRef<Path>,
+        cwd: &Path,
+    ) -> Result<Self, SessionError> {
+        self.copy_at(path.as_ref(), Some(cwd), None)
     }
 
     /// Copy the valid prefix at a selected Turn boundary into an independent
     /// Session. The source and target still share the live working directory.
     pub fn fork_to(&self, path: impl AsRef<Path>, point: ForkPoint) -> Result<Self, SessionError> {
-        self.copy_at(path.as_ref(), Some(point))
+        self.copy_at(path.as_ref(), self.cwd(), Some(point))
     }
 
     /// Copy an in-memory Session without creating a saved database. A selected
@@ -1018,10 +1029,14 @@ impl Session {
         ))
     }
 
-    fn copy_at(&self, path: &Path, point: Option<ForkPoint>) -> Result<Self, SessionError> {
+    fn copy_at(
+        &self,
+        path: &Path,
+        cwd: Option<&Path>,
+        point: Option<ForkPoint>,
+    ) -> Result<Self, SessionError> {
         let connection = self.open_file_reader()?;
-        self.pin_copy(&connection, point)?
-            .materialize(path, self.cwd())
+        self.pin_copy(&connection, point)?.materialize(path, cwd)
     }
 
     fn pin_copy<'a>(
