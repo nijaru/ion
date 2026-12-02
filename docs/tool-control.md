@@ -10,7 +10,9 @@ ion --tools read,ls,find,grep,exec
 ion --exclude-tools exec,process
 ```
 
-Run `ion --help` for supported selection options. `--read-only` cannot be combined with `--tools` or `--exclude-tools`. It selects the built-in read-only model loadout, excluding mutation tools, `exec`, `process` and `subagent`. Optional Code Mode can compose only the selected tools; a veto cannot restore an excluded or undeclared tool.
+Ion calls its shell tool `exec`, not `bash`. Either flag rejects the exact name `bash` rather than silently ignoring it. Other names and `*` patterns can target optional tools that aren't loaded yet; use `/tools` in chat to check the current loadout.
+
+`--read-only` cannot be combined with `--tools` or `--exclude-tools`. It selects the built-in read-only model loadout, excluding mutation tools, `exec`, `process` and `subagent`. Optional Code Mode can compose only the selected tools; a veto cannot restore an excluded or undeclared tool.
 
 When you start a new Session with one of these flags, Ion saves the restriction. Clones and forks keep it. When you reopen the Session, the current application's filter can narrow that restriction, never widen it. Sessions without a saved restriction use the current launch's filter.
 

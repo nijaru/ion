@@ -468,6 +468,34 @@ fn normalize_cross_level_conflicts_and_append_repeatable_options() {
 }
 
 #[test]
+fn pi_shell_name_is_rejected_without_changing_tool_pattern_matching() {
+    for flag in ["--tools", "--exclude-tools"] {
+        let error = parse(&["ion", "run", "hello", flag, "read, bash"], false)
+            .err()
+            .expect("Pi's shell spelling should be rejected")
+            .to_string();
+        assert!(error.contains("`exec`, not `bash`"), "{error}");
+    }
+    let selection = parse(
+        &[
+            "ion",
+            "--tools",
+            "read,exec,mcp__*__bash",
+            "run",
+            "hello",
+            "--exclude-tools",
+            "exec,ask_user_question",
+        ],
+        false,
+    )
+    .unwrap()
+    .tool_selection;
+    assert!(selection.allows("read"));
+    assert!(selection.allows("mcp__4_peer__bash"));
+    assert!(!selection.allows("exec"));
+}
+
+#[test]
 fn metadata_positionals_and_nested_working_directory_have_separate_custody() {
     let cli = parse(
         &[

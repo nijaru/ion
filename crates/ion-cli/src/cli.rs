@@ -652,6 +652,10 @@ fn patterns(values: Vec<String>) -> Result<Vec<String>> {
         .map(|value| {
             let value = value.trim();
             ensure!(!value.is_empty(), "tool pattern is empty");
+            ensure!(
+                value != "bash",
+                "Ion's shell tool is `exec`, not `bash`; use `exec` in the tool filter"
+            );
             Ok(value.to_owned())
         })
         .collect()
