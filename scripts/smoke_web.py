@@ -47,7 +47,7 @@ class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if self.path in {"/proxy/v1/responses", "/search/exa", "/search/deepseek"}:
+            if self.path in {"/search/exa", "/search/deepseek"}:
                 self.search_response(body)
                 return
             prompt = next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user")
@@ -128,21 +128,14 @@ class Provider(BaseHTTPRequestHandler):
         self.events({"content": "CAPTURE_FAILURE_REPORTED"}, "stop")
 
     def search_response(self, body):
-        if self.path == "/proxy/v1/responses":
-            assert self.headers["Authorization"] == "Bearer model-secret"
-            assert body["model"] == "search-fixture" and body["input"] == SEARCH_QUERY, body
-            assert body["store"] is False and body["max_tool_calls"] == 1, body
-            assert "messages" not in body and "PARENT_PRIVATE_CONTEXT" not in json.dumps(body), body
-            result = {"status": "completed", "output": [{"type": "web_search_call", "status": "completed", "action": {"sources": [self.search_source()]}}], "usage": {"input_tokens": 13, "output_tokens": 7}}
+        assert self.headers["Authorization"] == "Bearer search-secret"
+        assert body["query"] == SEARCH_QUERY and "messages" not in body, body
+        assert "PARENT_PRIVATE_CONTEXT" not in json.dumps(body), body
+        if self.path == "/search/exa":
+            assert body["type"] == "auto" and body["numResults"] == 2, body
         else:
-            assert self.headers["Authorization"] == "Bearer search-secret"
-            assert body["query"] == SEARCH_QUERY, body
-            if self.path == "/search/exa":
-                assert body["type"] == "auto" and body["numResults"] == 2, body
-            else:
-                assert body["count"] == 2 and body["need_content"] is False, body
-            result = {"results": [self.search_source()]}
-        self.search_json(result)
+            assert body["count"] == 2 and body["need_content"] is False, body
+        self.search_json({"results": [self.search_source()]})
 
     def do_GET(self):
         try:
@@ -170,6 +163,7 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(wire)
 
     def search_step(self, body, prompt):
+        assert self.headers["Authorization"] == "Bearer model-secret"
         step = steps.get(prompt, 0)
         steps[prompt] = step + 1
         args = {"query": SEARCH_QUERY, "max_results": 2}
@@ -284,21 +278,21 @@ if __name__ == "__main__":
             assert json.loads(run("--session", str(capture_database), "inspect").stdout)["entries"] == view["entries"]
             assert not failures, failures
             env.update(MODEL_TOKEN="model-secret", SEARCH_TOKEN="search-secret")
+            # Production catalog routes cannot be redirected. The native wire
+            # has its own real loopback tests in ion-app/src/search_tools/tests.rs.
+            subprocess.run([str(BINARY), "use", "fixture", "search-fixture", "--endpoint", f"http://127.0.0.1:{provider.server_port}/proxy/v1", "--wire", "chat-completions", "--api-key-env", "MODEL_TOKEN"],
+                           env=env, capture_output=True, text=True, timeout=45, check=True)
             cases = [
-                ("SEARCH_NATIVE", "openai", []),
-                ("SEARCH_READONLY", "openai", ["--read-only"]),
-                ("SEARCH_CODE", "openai", ["--code-mode"]),
-                ("SEARCH_EXCLUDED", "openai", ["--code-mode", "--exclude-tools", "web_search"]),
-                ("SEARCH_EXA", "fixture", []),
-                ("SEARCH_DEEPSEEK", "fixture", []),
-                ("SEARCH_BRAVE", "fixture", []),
+                ("SEARCH_READONLY", "exa", ["--read-only"]),
+                ("SEARCH_CODE", "exa", ["--code-mode"]),
+                ("SEARCH_EXCLUDED", "exa", ["--code-mode", "--exclude-tools", "web_search"]),
+                ("SEARCH_EXA", "exa", []),
+                ("SEARCH_DEEPSEEK", "deepseek", []),
+                ("SEARCH_BRAVE", "brave", []),
             ]
-            for mode, active, options in cases:
-                backend = mode.removeprefix("SEARCH_").lower()
-                fallback = [{"provider": backend, "endpoint": f"http://127.0.0.1:{provider.server_port}/search/{backend}", "api_key_env": "SEARCH_TOKEN"}] if active == "fixture" else []
+            for mode, backend, options in cases:
+                fallback = [{"provider": backend, "endpoint": f"http://127.0.0.1:{provider.server_port}/search/{backend}", "api_key_env": "SEARCH_TOKEN"}]
                 (root / "ion/settings.json").write_text(json.dumps({"search": {"fallbacks": fallback}}))
-                subprocess.run([str(BINARY), "use", active, "search-fixture", "--endpoint", f"http://127.0.0.1:{provider.server_port}/proxy/v1", "--wire", "chat-completions", "--api-key-env", "MODEL_TOKEN"],
-                               env=env, capture_output=True, text=True, timeout=45, check=True)
                 before_search, before_web = len(search_calls), len(web_calls)
                 result = run(*options, "run", mode + "_PARENT_PRIVATE_CONTEXT")
                 assert result.stdout.strip() == "SEARCH_FETCH_OK", result
@@ -323,13 +317,12 @@ if __name__ == "__main__":
                 else:
                     observed = next(v for v in outputs if "results" in v)
                     assert observed["source"]["body_sha256"] == search_calls[-1][1], observed
-                    assert observed["source"]["backend"] == ("openai" if active == "openai" else backend), observed
-                    assert observed["source"]["native"] == (active == "openai"), observed
+                    assert observed["source"]["backend"] == backend and observed["source"]["native"] is False, observed
                     assert observed["results"][0]["url"] == f"http://127.0.0.1:{web.server_port}/document", observed
                     assert "model-secret" not in json.dumps(observed) and "search-secret" not in json.dumps(observed), observed
             for _, headers in web_calls:
                 assert not ({key.lower() for key in headers} & {"cookie", "authorization", "proxy-authorization", "referer"}), headers
-            print("Ion fetch and provider-first search→fetch: default/read-only/Code Mode/exclusion, capture-failure truth, native profile/auth, Exa/DeepSeek/Brave and persisted sources: OK")
+            print("Ion fetch and search→fetch: default/read-only/Code Mode/exclusion, capture-failure truth, separate model/search auth, Exa/DeepSeek/Brave and persisted sources: OK")
     finally:
         for server in (web, provider):
             server.shutdown()
