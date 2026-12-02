@@ -121,6 +121,15 @@ impl Control {
             reply.operation == finished.operation,
             "binding operation identity mismatch"
         );
+        if matches!(
+            &finished.result,
+            Ok(BindingResult::SessionCreated { .. }
+                | BindingResult::SessionCloned { .. }
+                | BindingResult::SessionForked { .. }
+                | BindingResult::SessionSwitched { .. })
+        ) {
+            self.entries.invalidate();
+        }
         let result = finished.result.map(|result| match result {
             BindingResult::ResourcesReloaded => json!({"skills":self.host.resources().skills().count(),"prompts":self.host.resources().templates().count()}),
             BindingResult::ModelSelected { adjusted_reasoning } => {

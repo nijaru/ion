@@ -6,7 +6,11 @@ use rusqlite::Connection;
 
 use crate::operation::{Executor, OperationError, OperationFailure, OperationOwner};
 
-use super::{RequestKey, RequestReceipt, Session, SessionError, SessionStatus, SessionView};
+use super::reconciliation::PageStart;
+use super::{
+    JournalBookmark, JournalCut, JournalPage, RequestKey, RequestReceipt, Session, SessionError,
+    SessionStatus, SessionView,
+};
 
 /// A serial lane for blocking Session operations on Tokio's blocking pool.
 ///
@@ -149,6 +153,30 @@ impl SessionReader {
             session: session.clone(),
             owner: session.storage.register_access(Access::ReadOnly)?,
         })
+    }
+
+    /// Capture an acknowledged journal cut, then read its first append-order
+    /// page. Start after `since`, or at the beginning if no bookmark is given.
+    /// A bookmark is valid only for the same Session and journal incarnation.
+    pub async fn read_entries(
+        &self,
+        since: Option<JournalBookmark>,
+    ) -> Result<JournalPage, SessionError> {
+        self.run(move |session| session.read_journal_page(PageStart::New(since)))
+            .await
+    }
+
+    /// Read after `after` up to the original cut, even if more entries have
+    /// since committed. The caller may resume after the last entry it actually
+    /// consumed, without consuming the entire previous page. Zero starts at
+    /// the beginning; any nonzero anchor must exist in the cut.
+    pub async fn continue_entries(
+        &self,
+        cut: JournalCut,
+        after: u64,
+    ) -> Result<JournalPage, SessionError> {
+        self.run(move |session| session.read_journal_page(PageStart::Continue(cut, after)))
+            .await
     }
 
     pub async fn view(&self) -> Result<SessionView, SessionError> {

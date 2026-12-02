@@ -334,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix="ion-code-mode-") as temporary:
             if ended["progress_complete"]:
                 assert len([record for record in records if record["type"] == "child_tool_finished" and record["output"]["cancelled"]]) == 2, records
             else:
-                assert any(record["type"] == "publication_gap" and record["resync"] == "inspect" for record in records), records
+                assert any(record["type"] == "publication_gap" and record["resync"] == "get_entries" for record in records), records
             # EOF joins before publication, which may omit provisional events.
             # Durable observations and independently dead processes are required.
             saved = json.loads(run(env, rpc_work, "--session", admission["session"], "inspect").stdout)

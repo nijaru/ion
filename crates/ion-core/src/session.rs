@@ -53,6 +53,8 @@ pub use presentation::{
 mod projection;
 mod prompt_recall;
 pub use prompt_recall::MAX_RECALL_PROMPT_BYTES;
+mod reconciliation;
+pub use reconciliation::{JournalBookmark, JournalCut, JournalPage};
 mod records;
 mod recovery;
 #[cfg(test)]
@@ -1614,22 +1616,8 @@ impl Session {
         expected: u64,
     ) -> Result<Header, SessionError> {
         let header = read_header(snapshot)?;
-        // Separate scalar subqueries let SQLite seek either end. A row at
-        // zero is not an empty journal.
-        let (first, last): (Option<i64>, Option<i64>) = snapshot.query_row(
-            "SELECT (SELECT MIN(seq) FROM entries), (SELECT MAX(seq) FROM entries)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let revision = match (first, last) {
-            (None, None) => 0,
-            (Some(1), Some(last)) if last > 0 => last as u64,
-            _ => return Err(SessionError::InvalidHistory),
-        };
-        if header.id != self.id()
-            || header.provider_session_id != self.provider_session_id()
-            || revision != expected
-        {
+        store::check_read_frontier(snapshot, expected)?;
+        if header.id != self.id() || header.provider_session_id != self.provider_session_id() {
             return Err(SessionError::InvalidHistory);
         }
         Ok(header)
@@ -2294,6 +2282,10 @@ pub enum SessionError {
     CompletionTargetMismatch,
     #[error("context changed since this preview; inspect history again")]
     StaleContextPosition,
+    #[error("journal bookmark is for a different journal or past the acknowledged revision")]
+    InvalidJournalBookmark,
+    #[error("journal continuation does not match its acknowledged cut")]
+    InvalidJournalContinuation,
     #[error(
         "saved Session model changed during binding preparation; reopen it to use the current model"
     )]

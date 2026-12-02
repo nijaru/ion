@@ -30,7 +30,7 @@ impl Control {
         self.unacknowledged_stops = 0;
     }
     fn gap_record(&self) -> Value {
-        json!({"type":"publication_gap","skipped_at_least":self.gap.unwrap_or(0),"commands_not_admitted":self.refused,"stop_requests_without_reply":self.unacknowledged_stops,"resync":"inspect","provisional":if self.gap.is_some() || self.suppress_activity { "discard_until_settlement" } else { "unchanged" }})
+        json!({"type":"publication_gap","skipped_at_least":self.gap.unwrap_or(0),"commands_not_admitted":self.refused,"stop_requests_without_reply":self.unacknowledged_stops,"resync":"get_entries","provisional":if self.gap.is_some() || self.suppress_activity { "discard_until_settlement" } else { "unchanged" }})
     }
 
     /// All encoding is synchronous: once borrowed next() yields a reliable

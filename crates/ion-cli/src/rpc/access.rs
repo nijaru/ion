@@ -29,6 +29,7 @@ fn available_models(services: &ion_app::Host, current: &ion_ai::ModelRef) -> Res
 pub(super) enum AccessData {
     Json(Value),
     Encoded(Vec<u8>),
+    Entries(Box<entries::PageReply>),
     Request(Box<ion_app::RequestPlan>, RpcMetadata, u64),
 }
 pub(super) struct AccessReply {
@@ -68,6 +69,7 @@ impl Control {
         match command {
             "submit_request" => self.queue_request(value, id, credit)?,
             "get_request" => self.queue_request_read(value, id, credit)?,
+            "get_entries" => self.queue_entries(value, id, credit)?,
             "get_context" => {
                 let reader = self.host.session().reader()?;
                 let reply_id = id.clone();
@@ -191,6 +193,10 @@ impl Control {
                 return Some((crate::publication::Record::Encoded(bytes), credit));
             }
             Ok(AccessData::Json(value)) => Ok(value),
+            Ok(AccessData::Entries(page)) => match self.entries.accept(*page) {
+                Ok(bytes) => return Some((crate::publication::Record::Encoded(bytes), credit)),
+                Err(error) => Err(error),
+            },
             Ok(AccessData::Request(plan, metadata, epoch)) => {
                 if let Some(receipt) = plan.existing() {
                     return Some((
@@ -235,6 +241,11 @@ impl Control {
         Some((
             match result {
                 Ok(value) => success(id, command, value),
+                Err(error) if command == "get_entries" => {
+                    // Never echo unbounded storage/codec diagnostics in this lane.
+                    let text = format!("{error:#}").chars().take(512).collect::<String>();
+                    failure(id, command, &text)
+                }
                 Err(error) => failure(id, command, &format!("{error:#}")),
             }
             .into(),

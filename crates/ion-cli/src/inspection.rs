@@ -337,28 +337,40 @@ where
     serializer.collect_seq(items.iter().map(OmitImages))
 }
 
+#[derive(Serialize)]
+struct PositionedEntry<'a> {
+    entry: u64,
+    #[serde(flatten)]
+    fact: OmitImages<'a, SessionEntry>,
+}
+
+fn positioned(entry: u64, fact: &SessionEntry) -> PositionedEntry<'_> {
+    PositionedEntry {
+        entry,
+        fact: OmitImages(fact),
+    }
+}
+
 fn inspect_entries<S: Serializer>(
     entries: &[SessionEntry],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    #[derive(Serialize)]
-    struct PositionedEntry<'a> {
-        entry: usize,
-        #[serde(flatten)]
-        fact: OmitImages<'a, SessionEntry>,
-    }
-
     // SessionView retains every committed entry in journal order, even when
     // its selected model context omits part of the journal.
     serializer.collect_seq(
         entries
             .iter()
             .enumerate()
-            .map(|(index, fact)| PositionedEntry {
-                entry: index + 1,
-                fact: OmitImages(fact),
-            }),
+            .map(|(index, fact)| positioned(index as u64 + 1, fact)),
     )
+}
+
+pub(crate) fn write_entry(
+    entry: u64,
+    fact: &SessionEntry,
+    output: impl Write,
+) -> serde_json::Result<()> {
+    serde_json::to_writer(output, &positioned(entry, fact))
 }
 
 pub(crate) fn to_value(view: &SessionView) -> anyhow::Result<serde_json::Value> {

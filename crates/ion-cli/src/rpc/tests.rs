@@ -131,6 +131,54 @@ async fn invoke(control: &mut Control, value: Value) -> Option<Value> {
         }
     }
 }
+#[tokio::test]
+async fn old_entry_page_cannot_publish_after_binding_replacement() {
+    use futures_util::StreamExt;
+
+    let mut fixture = Fixture::new();
+    let mut control = fixture.take();
+    let session = control.session_id();
+    let credits = ReplyCredits::new(1);
+    assert!(
+        control
+            .command(
+                json!({"type":"get_entries","id":"old-cut"}),
+                credits.acquire().unwrap()
+            )
+            .is_none()
+    );
+    let pending = control.accesses.next().await.unwrap();
+    assert!(
+        credits.acquire().is_none(),
+        "the unread page still owns its credit"
+    );
+    let replacement = invoke(&mut control, json!({"type":"new_session"}))
+        .await
+        .unwrap();
+    assert_eq!(replacement["success"], true);
+    assert_ne!(control.session_id(), session);
+    let (record, _) = control.finish_access(pending, true).unwrap();
+    let failed = records(&crate::publication::encode(record).unwrap())
+        .pop()
+        .unwrap();
+    assert_eq!(failed["id"], "old-cut");
+    assert_eq!(failed["success"], false);
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("binding changed"),
+        "{failed}"
+    );
+    assert!(failed.get("data").is_none());
+    let report = control.host.shutdown().await;
+    assert!(
+        report.cleanup_errors.is_empty(),
+        "{:?}",
+        report.cleanup_errors
+    );
+}
+
 async fn started_shell(control: &mut Control, root: &std::path::Path) {
     let ready = root.join("ready");
     let command = format!("printf ready > '{}'; sleep 30", ready.display());

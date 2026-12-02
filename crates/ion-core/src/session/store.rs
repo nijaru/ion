@@ -399,6 +399,117 @@ pub(super) fn read_entries_through(
     Ok(entries)
 }
 
+const PAGE_ROWS: i64 = 128;
+const PAGE_BYTES: usize = 256 * 1024;
+
+/// Owned encoded rows from one checked SQLite cut. They can be decoded after
+/// the snapshot or Store guard is dropped.
+pub(super) struct EncodedPage {
+    after: u64,
+    rows: Vec<(i64, Vec<u8>)>,
+}
+
+impl EncodedPage {
+    pub(super) fn decode(self) -> Result<Vec<SessionEntry>, SessionError> {
+        let mut expected = self.after;
+        self.rows
+            .into_iter()
+            .map(|(sequence, body)| {
+                expected = expected
+                    .checked_add(1)
+                    .ok_or(SessionError::InvalidHistory)?;
+                journal::EncodedRecord {
+                    sequence,
+                    body: &body,
+                }
+                .decode(expected)
+            })
+            .collect()
+    }
+}
+
+/// The caller holds one read snapshot or the pathless Store lock throughout.
+pub(super) fn read_encoded_page(
+    connection: &Connection,
+    after: u64,
+    through: u64,
+) -> Result<EncodedPage, SessionError> {
+    let start = i64::try_from(after).map_err(|_| SessionError::InvalidHistory)?;
+    let through = i64::try_from(through).map_err(|_| SessionError::InvalidHistory)?;
+    if start > through {
+        return Err(SessionError::InvalidHistory);
+    }
+    check_entry_anchor(connection, start)?;
+    if through != start {
+        check_entry_anchor(connection, through)?;
+    }
+    let mut page = EncodedPage {
+        after,
+        rows: Vec::new(),
+    };
+    if start == through {
+        return Ok(page);
+    }
+
+    // SQLite can get a BLOB's length from its record header. Admit rows by
+    // length before selecting any bodies, so even the row that stops this
+    // page (or a corrupt oversized record) need not load its payload.
+    let end = {
+        let mut statement = connection.prepare(
+            "SELECT seq, CASE WHEN typeof(body) = 'blob' THEN length(body) END
+             FROM entries WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT ?3",
+        )?;
+        let mut rows = statement.query(params![start, through, PAGE_ROWS])?;
+        let mut end = start;
+        let mut bytes = 0;
+        for _ in 0..PAGE_ROWS {
+            let next = end.checked_add(1).ok_or(SessionError::InvalidHistory)?;
+            let row = rows.next()?.ok_or(SessionError::InvalidHistory)?;
+            if row.get::<_, i64>(0)? != next {
+                return Err(SessionError::InvalidHistory);
+            }
+            let size = row
+                .get::<_, Option<i64>>(1)?
+                .ok_or(SessionError::InvalidHistory)?;
+            let size = usize::try_from(size).map_err(|_| SessionError::InvalidHistory)?;
+            if end != start && size > PAGE_BYTES - bytes {
+                break;
+            }
+            if size > journal::MAX_ENTRY_BYTES {
+                return Err(SessionError::EntryTooLarge);
+            }
+            end = next;
+            bytes += size;
+            if bytes >= PAGE_BYTES || end == through {
+                break;
+            }
+        }
+        end
+    };
+
+    let mut statement = connection
+        .prepare("SELECT seq, body FROM entries WHERE seq > ?1 AND seq <= ?2 ORDER BY seq")?;
+    let mut rows = statement.query(params![start, end])?;
+    while let Some(row) = rows.next()? {
+        let record = encoded_record(row)?;
+        page.rows.push((record.sequence, record.body.to_vec()));
+    }
+    Ok(page)
+}
+
+fn check_entry_anchor(connection: &Connection, seq: i64) -> Result<(), SessionError> {
+    if seq != 0
+        && !connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE seq = ?1)",
+            [seq],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(SessionError::InvalidHistory);
+    }
+    Ok(())
+}
+
 pub(super) fn shell_settlement(
     connection: &Connection,
     admission: u64,
@@ -437,6 +548,28 @@ fn encoded_record<'row>(
             .as_blob()
             .map_err(|_| SessionError::InvalidHistory)?,
     })
+}
+
+pub(super) fn check_read_frontier(
+    snapshot: &Connection,
+    expected: u64,
+) -> Result<(), SessionError> {
+    // Separate scalar subqueries let SQLite seek either end. A row at
+    // zero is not an empty journal.
+    let (first, last): (Option<i64>, Option<i64>) = snapshot.query_row(
+        "SELECT (SELECT MIN(seq) FROM entries), (SELECT MAX(seq) FROM entries)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let revision = match (first, last) {
+        (None, None) => 0,
+        (Some(1), Some(last)) if last > 0 => last as u64,
+        _ => return Err(SessionError::InvalidHistory),
+    };
+    if revision != expected {
+        return Err(SessionError::InvalidHistory);
+    }
+    Ok(())
 }
 
 pub(super) fn read_header(connection: &Connection) -> Result<Header, SessionError> {

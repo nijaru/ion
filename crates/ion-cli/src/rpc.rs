@@ -18,6 +18,7 @@ mod access;
 mod attachments;
 mod bindings;
 mod connection;
+mod entries;
 mod input;
 mod lifecycle;
 mod questions;
@@ -69,6 +70,7 @@ struct Control {
     unacknowledged_stops: u64,
     accesses: futures_util::stream::FuturesUnordered<access::AccessFuture>,
     binding_reply: Option<bindings::BindingReply>,
+    entries: entries::Walk,
     request_epoch: u64,
 }
 impl Control {
@@ -86,6 +88,7 @@ impl Control {
             unacknowledged_stops: 0,
             accesses: futures_util::stream::FuturesUnordered::new(),
             binding_reply: None,
+            entries: entries::Walk::default(),
             request_epoch: 0,
         }
     }
@@ -137,6 +140,19 @@ impl Control {
                 Ok(()) => None,
                 Err(error) => Some((failure(id, command, &format!("{error:#}")), credit)),
             };
+        }
+        // The frame budget includes the echoed, JSON-escaped correlation ID.
+        // Do not echo an ID that this command could not include in its reply.
+        if command == "get_entries"
+            && id
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.len() > entries::ID_BYTES)
+        {
+            return Some((
+                failure(None, command, "get_entries id exceeds 1024 UTF-8 bytes"),
+                credit,
+            ));
         }
         match self.defer_command(&value, id.clone(), command, credit.clone()) {
             Ok(true) => return None,
@@ -317,7 +333,7 @@ pub async fn run(
     let mut output = Output::new(writer);
     // No effects have started, but even initial publication errors go through
     // the connection's shared shutdown path.
-    if let Err(error) = output.enqueue(json!({"type":"ready","session":control.session_id(),"cwd":control.host.session().cwd(),"persisted":control.host.session().is_persisted(),"publication":{"reply_slots":connection::REPLY_SLOTS,"inspection_slots":1,"overflow":"commands_not_admitted","abort":"always_stops_reply_may_gap","progress":"gap_resync_inspect"}})) {
+    if let Err(error) = output.enqueue(json!({"type":"ready","session":control.session_id(),"cwd":control.host.session().cwd(),"persisted":control.host.session().is_persisted(),"publication":{"reply_slots":connection::REPLY_SLOTS,"inspection_slots":1,"overflow":"commands_not_admitted","abort":"always_stops_reply_may_gap","progress":"gap_resync_get_entries","entry_frame_bytes":entries::FRAME_BYTES}})) {
         return connection::startup_failure(&mut control, error).await;
     }
     connection::connection(

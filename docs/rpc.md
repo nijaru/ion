@@ -110,6 +110,38 @@ as `ion inspect`. `get_state` is a separate, cheap view of the live controller
 and basic journal status; its `busy` field is not a recovery disposition.
 Neither read restarts unfinished work.
 
+Use `get_entries` to reconcile a publication gap without reading the entire
+Session into one reply:
+
+```json
+{"type":"get_entries","id":"start"}
+{"type":"get_entries","id":"page","cursor":"TOKEN_FROM_NEXT"}
+{"type":"get_entries","id":"refresh","since":{"session":"UUID","journal":"UUID","entry":42}}
+```
+
+Every successful reply includes a fixed `position` (Session, inclusive
+journal `revision`, selected `head_entry`), `unfinished` at that cut,
+`entries` in physical journal order (including inactive paths and compaction
+facts), a `bookmark`, and `next`. Entries have the same positioned shape and
+image omissions as `inspect.entries`. With no `since`, the walk starts before
+entry 1. A bookmark starts strictly after its last complete entry, including
+after reopening the same saved journal. It must belong to the current journal.
+
+When `next` is not null, pass it as `cursor` without `since`. Later writes
+do not extend that cut. To see those writes, finish the walk, then start a fresh
+cut with the latest applied bookmark. Only one walk may be open per connection.
+A new walk or a successful Session replacement invalidates its cursor. If a
+continuation is lost, restart from the last complete bookmark.
+
+A reply fits in 256 KiB, including the JSON envelope and LF. A fact too large
+to fit by itself is sent across successive replies as `fragment` with an empty
+`entries` array. For one `entry`, decode and concatenate the base64 `data` at
+each byte `offset` through `total`, then parse the resulting UTF-8 JSON fact.
+The bookmark does not advance past that fact until its final fragment. IDs
+on this command are limited to 1024 UTF-8 bytes. Like `inspect`, these reads
+do not accept input, change context or authorize replay. Use `get_request`
+for the acceptance and settlement of a keyed input.
+
 ## Backpressure and shutdown
 
 Keep reading stdout while submitting commands. Publication and admission are bounded. A `publication_gap` requires reconciliation with current state and committed history; do not assume that every submitted command received custody or that missing progress means no effect occurred. See [`rpc/connection.rs`](../crates/ion-cli/src/rpc/connection.rs) for the current capacity and gap fields.

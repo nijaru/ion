@@ -159,7 +159,7 @@ impl PreparedNavigation<'_> {
 }
 
 impl Session {
-    fn position(&self, store: &Store) -> ContextPosition {
+    pub(super) fn position(&self, store: &Store) -> ContextPosition {
         ContextPosition {
             session: self.id(),
             revision: store.working.state.sequence,
