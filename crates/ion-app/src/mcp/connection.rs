@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{
-    ChangeHandler, Client, McpHttpProtocolVersion, McpServer,
+    ChangeHandler, Client, McpDiagnostics, McpHttpProtocolVersion, McpServer,
     framing::{BoundedLineReader, MAX_MCP_MESSAGE_BYTES},
     http::OwnedHttpClient,
     http_config, launch,
@@ -53,6 +53,7 @@ impl Connection {
         cwd: &Path,
         handler: ChangeHandler,
         stop: tokio_util::sync::CancellationToken,
+        diagnostics: McpDiagnostics,
     ) -> Result<Self> {
         let (initialized, owned) = match definition {
             McpServer::Stdio(server) => {
@@ -60,7 +61,7 @@ impl Connection {
                     .await
                     .with_context(|| format!("cannot prepare MCP server {name}"))?;
                 anyhow::ensure!(!stop.is_cancelled(), "MCP startup cancelled");
-                let diagnostics = stderr::Destination::create()
+                let diagnostics = stderr::Destination::create(diagnostics)
                     .with_context(|| format!("cannot create MCP server {name} stderr capture"))?;
                 command
                     .stdin(Stdio::piped())

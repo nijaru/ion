@@ -621,18 +621,25 @@ impl OutputCapture {
             // Acquisition has stopped, but every started storage operation
             // must settle. EOF remains true even if the artifact cannot finish.
             if let Some(writer) = writer {
-                let result = match SpillFile::open(label).await {
-                    Ok((mut path, file)) => writer
-                        .finish_with_copy_async(state.complete, file)
-                        .await
-                        .map(|(receipt, copy)| {
-                            state.spill = copy.map(|()| path.0.take());
-                            receipt
-                        }),
-                    Err(error) => {
-                        state.spill = Err(error);
-                        writer.finish_async(state.complete).await
+                let result = if sink
+                    .as_ref()
+                    .is_some_and(ion_core::ArtifactSink::supports_disk_copy)
+                {
+                    match SpillFile::open(label).await {
+                        Ok((mut path, file)) => writer
+                            .finish_with_copy_async(state.complete, file)
+                            .await
+                            .map(|(receipt, copy)| {
+                                state.spill = copy.map(|()| path.0.take());
+                                receipt
+                            }),
+                        Err(error) => {
+                            state.spill = Err(error);
+                            writer.finish_async(state.complete).await
+                        }
                     }
+                } else {
+                    writer.finish_async(state.complete).await
                 };
                 match result {
                     Ok(artifact) => state.artifact = Some(artifact),

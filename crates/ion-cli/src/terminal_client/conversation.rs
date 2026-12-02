@@ -150,7 +150,7 @@ mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Scope {
-    path: PathBuf,
+    path: Option<PathBuf>,
     session: uuid::Uuid,
     selection: u64,
 }
@@ -275,8 +275,7 @@ impl Conversation {
 
     pub(super) fn checkpoint(&self, session: &Session) -> Option<PresentationCursor> {
         let scope = self.scope.as_ref()?;
-        if scope.session == session.id() && session.file_path().is_ok_and(|path| scope.path == path)
-        {
+        if scope.session == session.id() && session.file_path().ok() == scope.path.as_deref() {
             self.checkpoint.map(|(cursor, _)| cursor)
         } else {
             None
@@ -431,12 +430,12 @@ impl Conversation {
 
     #[cfg(test)]
     pub(super) fn reconcile(&mut self, session: &Session, view: &SessionView) -> Change {
-        self.reconcile_prepared(session.file_path().unwrap(), Prepared::new(view))
+        self.reconcile_prepared(session.file_path().ok(), Prepared::new(view))
     }
 
     pub(super) fn reconcile_prepared(
         &mut self,
-        path: &std::path::Path,
+        path: Option<&std::path::Path>,
         prepared: Prepared,
     ) -> Change {
         let Prepared {
@@ -450,7 +449,7 @@ impl Conversation {
             checkpoint,
         } = prepared;
         let scope = Scope {
-            path: path.to_path_buf(),
+            path: path.map(std::path::Path::to_path_buf),
             session,
             selection,
         };

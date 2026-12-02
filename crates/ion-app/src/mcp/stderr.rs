@@ -1,4 +1,4 @@
-//! A bounded private diagnostic artifact, drained independently of protocol IO.
+//! Bounded private diagnostics, drained independently of protocol IO.
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -18,16 +18,26 @@ use tokio_util::sync::CancellationToken;
 
 const PREFIX_BYTES: usize = 64 * 1024;
 
+/// Where owned stdio MCP peers' bounded stderr diagnostics are kept.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum McpDiagnostics {
+    /// Keep nonempty captures in private temporary files, even after shutdown.
+    RetainedFile,
+    /// Keep the prefix in memory only; publish counts, not the diagnostic bytes.
+    Memory,
+}
+
 #[derive(Default)]
 struct State {
     total: u64,
     retained: usize,
+    prefix: Vec<u8>,
     eof: bool,
     error: Option<String>,
 }
 
 pub(super) struct Log {
-    path: PathBuf,
+    path: Option<PathBuf>,
     state: Mutex<State>,
 }
 
@@ -38,14 +48,19 @@ impl Log {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (state.total > 0 || state.error.is_some()).then(|| {
-            json!({
-                "path": self.path,
+            let mut snapshot = json!({
                 "total_bytes": state.total,
                 "retained_bytes": state.retained,
                 "omitted_bytes": state.total.saturating_sub(state.retained as u64),
                 "eof": state.eof,
                 "capture_error": state.error,
-            })
+            });
+            if let Some(path) = &self.path {
+                snapshot["path"] = json!(path);
+            } else {
+                snapshot["retention"] = json!("memory");
+            }
+            snapshot
         })
     }
 
@@ -55,9 +70,12 @@ impl Log {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (state.total > 0 || state.error.is_some()).then(|| {
+            let location = match &self.path {
+                Some(path) => path.to_string_lossy(),
+                None => "in memory".into(),
+            };
             format!(
-                "MCP server {name} stderr: {} ({} retained of {} read bytes{})",
-                self.path.display(),
+                "MCP server {name} stderr: {location} ({} retained of {} read bytes{})",
                 state.retained,
                 state.total,
                 state
@@ -84,20 +102,29 @@ impl Drop for Log {
             .state
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.total == 0 && state.error.is_none() {
-            let _ = fs::remove_file(&self.path);
+        if state.total == 0
+            && state.error.is_none()
+            && let Some(path) = &self.path
+        {
+            let _ = fs::remove_file(path);
         }
     }
 }
 
 /// Before spawn this removes an unused file; after spawn nonempty artifacts remain.
 pub(super) struct Destination {
-    file: Option<File>,
-    path: PathBuf,
+    file: Option<(File, PathBuf)>,
 }
 
 impl Destination {
-    pub fn create() -> io::Result<Self> {
+    pub fn create(retention: McpDiagnostics) -> io::Result<Self> {
+        match retention {
+            McpDiagnostics::Memory => Ok(Self { file: None }),
+            McpDiagnostics::RetainedFile => Self::create_file(),
+        }
+    }
+
+    fn create_file() -> io::Result<Self> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|error| {
             io::Error::other(format!("cannot name MCP stderr capture: {error}"))
@@ -113,16 +140,17 @@ impl Destination {
             .mode(0o600)
             .open(&path)?;
         Ok(Self {
-            file: Some(file),
-            path,
+            file: Some((file, path)),
         })
     }
 
     pub fn start(mut self, reader: ChildStderr) -> Capture {
-        let file =
-            tokio::fs::File::from_std(self.file.take().expect("unused diagnostic destination"));
+        let (file, path) = match self.file.take() {
+            Some((file, path)) => (Some(tokio::fs::File::from_std(file)), Some(path)),
+            None => (None, None),
+        };
         let log = Arc::new(Log {
-            path: self.path.clone(),
+            path,
             state: Mutex::new(State::default()),
         });
         let stop = CancellationToken::new();
@@ -138,8 +166,8 @@ impl Destination {
 
 impl Drop for Destination {
     fn drop(&mut self) {
-        if self.file.is_some() {
-            let _ = fs::remove_file(&self.path);
+        if let Some((_, path)) = &self.file {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -191,7 +219,7 @@ impl Drop for Capture {
 
 async fn drain(
     mut reader: ChildStderr,
-    mut file: tokio::fs::File,
+    mut file: Option<tokio::fs::File>,
     log: Arc<Log>,
     stop: CancellationToken,
 ) {
@@ -224,9 +252,18 @@ async fn drain(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.total = state.total.saturating_add(count as u64);
+            if file.is_none() {
+                let keep = count.min(PREFIX_BYTES - state.prefix.len());
+                state.prefix.extend_from_slice(&bytes[..keep]);
+                state.retained = state.prefix.len();
+                continue;
+            }
         }
         let keep = count.min(PREFIX_BYTES - retained);
-        if writable && keep > 0 {
+        if writable
+            && keep > 0
+            && let Some(file) = &mut file
+        {
             let written = async {
                 file.write_all(&bytes[..keep]).await?;
                 file.flush().await

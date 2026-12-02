@@ -157,6 +157,10 @@ pub(super) fn resume(
     ui: &mut Frontend,
     args: &str,
 ) -> Result<()> {
+    anyhow::ensure!(
+        runtime.session().is_persisted(),
+        "cannot reopen a saved Session in a nonpersistent invocation"
+    );
     if args.is_empty() {
         let catalog = runtime.catalog().clone();
         let current = runtime.session().id().to_string();

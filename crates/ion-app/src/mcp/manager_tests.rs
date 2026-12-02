@@ -22,6 +22,7 @@ async fn shutdown_preserves_unpublished_cleanup_errors_separately_from_operation
                 )]
                 .into(),
                 definition_digest: String::new(),
+                retention: McpDiagnostics::RetainedFile,
                 workspace: crate::workspace_identity::WorkspaceIdentity::capture(
                     &std::env::current_dir().unwrap(),
                 )

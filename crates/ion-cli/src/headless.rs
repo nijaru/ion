@@ -40,7 +40,7 @@ pub(super) async fn run(
         let mut stderr = Output::new(stderr);
         if json_output {
             stdout.enqueue(
-                json!({"type":"session","id":control.session_id(),"cwd":control.session().cwd()}),
+                json!({"type":"session","id":control.session_id(),"cwd":control.session().cwd(),"persisted":control.session().is_persisted()}),
             )?;
         } else {
             stderr.enqueue(format!("[session: {}]", control.session_id()))?;

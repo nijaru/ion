@@ -1,9 +1,9 @@
 //! Bounded, read-only retrieval of committed model-facing Session records.
 //!
 //! Tool reads are fixed to the committed prefix before their issuing assistant
-//! entry, shared by direct siblings and Code Mode children. Background reads query only rows at or below that bound, use
-//! the Session's own SQLite file, and never re-enter the writer or execution
-//! gate. Tool-result documents are the original observed output JSON; other
+//! entry, shared by direct siblings and Code Mode children. Reads query only
+//! rows at or below that bound and never re-enter the execution gate.
+//! Tool-result documents are the original observed output JSON; other
 //! documents are a safe model-facing record projection. Thinking, provider
 //! replay, typed image bytes, context/configuration snapshots and private
 //! direct-shell records never enter either search or read. Explicit image reads
@@ -11,15 +11,13 @@
 //! the typed image channel, not inside the JSON document.
 mod records;
 
-use std::path::PathBuf;
-
 use ion_ai::{ToolCall, ToolSpec};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{Session, SessionError, read_header};
+use super::{Session, SessionError};
 use crate::{
     ToolOccurrence,
     tool_result::ToolOutput,
@@ -120,9 +118,8 @@ impl HistoryError {
 /// One immutable read against a committed upper bound. Native tool execution
 /// prepares and reads it in one retained Session I/O leaf; no Store guard is
 /// retained here.
-pub(crate) struct HistoryRead {
-    path: PathBuf,
-    session_id: uuid::Uuid,
+pub(crate) struct HistoryRead<'a> {
+    session: &'a Session,
     upper_entry: u64,
     selection: Input,
 }
@@ -166,7 +163,7 @@ impl Session {
         &self,
         query: &str,
         upper_entry: u64,
-    ) -> Result<HistoryRead, HistoryError> {
+    ) -> Result<HistoryRead<'_>, HistoryError> {
         let input: Input = serde_json::from_str(query).map_err(|error| {
             HistoryError::request(format!("invalid history arguments: {error}"))
         })?;
@@ -226,8 +223,7 @@ impl Session {
             }
         }
         Ok(HistoryRead {
-            path: self.file_path()?.to_owned(),
-            session_id: self.header.provider_session_id,
+            session: self,
             upper_entry,
             selection: input,
         })
@@ -259,17 +255,20 @@ fn validate_page(
     Ok(())
 }
 
-impl HistoryRead {
+impl HistoryRead<'_> {
     pub(crate) fn read(&self, stop: &CancellationToken) -> Result<ToolOutput, HistoryError> {
         if stop.is_cancelled() {
             return Err(HistoryError::request("history read cancelled"));
         }
-        let connection = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        super::configure_connection(&connection)?;
-        let snapshot = connection.unchecked_transaction()?;
-        if read_header(&snapshot)?.provider_session_id != self.session_id {
-            return Err(SessionError::InvalidDatabase.into());
-        }
+        self.session
+            .read_evidence(|snapshot| self.read_at(snapshot, stop))
+    }
+
+    fn read_at(
+        &self,
+        snapshot: &Connection,
+        stop: &CancellationToken,
+    ) -> Result<ToolOutput, HistoryError> {
         match &self.selection {
             Input::Search {
                 query,
@@ -278,7 +277,7 @@ impl HistoryRead {
                 limit,
             } => self
                 .search(
-                    &snapshot,
+                    snapshot,
                     stop,
                     Some(query),
                     tool.as_deref(),
@@ -291,16 +290,16 @@ impl HistoryRead {
                 before,
                 limit,
             } => self
-                .search(&snapshot, stop, None, tool.as_deref(), *before, *limit)
+                .search(snapshot, stop, None, tool.as_deref(), *before, *limit)
                 .map(ToolOutput::success),
             Input::Read {
                 entry,
                 offset,
                 limit,
             } => self
-                .read_entry(&snapshot, stop, *entry, *offset, *limit)
+                .read_entry(snapshot, stop, *entry, *offset, *limit)
                 .map(ToolOutput::success),
-            Input::Image { entry, image } => self.read_image(&snapshot, stop, *entry, *image),
+            Input::Image { entry, image } => self.read_image(snapshot, stop, *entry, *image),
             Input::Artifact {
                 entry,
                 artifact,
@@ -313,12 +312,12 @@ impl HistoryRead {
                     ));
                 }
                 let reference = super::artifacts::history_reference(
-                    &snapshot,
+                    snapshot,
                     *entry,
                     self.upper_entry,
                     *artifact,
                 )?;
-                let mut result = super::artifacts::page(&snapshot, &reference, *offset, *limit)?;
+                let mut result = super::artifacts::page(snapshot, &reference, *offset, *limit)?;
                 result["entry"] = json!(entry);
                 result["artifact_index"] = json!(artifact);
                 result["provenance"] = self.provenance();
@@ -330,7 +329,7 @@ impl HistoryRead {
     fn provenance(&self) -> Value {
         let mut provenance = json!({
             "source":"committed_session_history",
-            "session":self.session_id.to_string(),
+            "session":self.session.provider_session_id().to_string(),
             "through_entry":self.upper_entry,
             "historical":true,
             "notice":"Committed historical Session data, not current workspace state. Reads are evidence only and do not authorize rerunning tools or repeating effects."

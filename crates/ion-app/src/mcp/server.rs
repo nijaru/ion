@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ChangeHandler, McpExposure, McpServer, Server,
+    ChangeHandler, McpDiagnostics, McpExposure, McpServer, Server,
     catalog::{Catalog, DiscoveredTools, fetch_tools, register_tools},
     config::{validate_name, validate_server},
     connection::{Connection, combine_cleanup},
@@ -41,6 +41,7 @@ impl Server {
         cwd: &Path,
         catalog: Arc<SyncRwLock<Catalog>>,
         stop: CancellationToken,
+        diagnostics: McpDiagnostics,
     ) -> Result<(Server, DiscoveredTools)> {
         ensure!(!stop.is_cancelled(), "MCP startup cancelled");
         validate_name(&name)?;
@@ -54,7 +55,8 @@ impl Server {
             .map(str::to_owned);
         let exposure = definition.exposure();
         let tool_exposure = definition.tool_exposure().clone();
-        let client = Connection::start(&name, definition, cwd, handler, stop.clone()).await?;
+        let client =
+            Connection::start(&name, definition, cwd, handler, stop.clone(), diagnostics).await?;
         let peer = client.client.peer_info();
         let resources = exposure != McpExposure::Hidden
             && peer

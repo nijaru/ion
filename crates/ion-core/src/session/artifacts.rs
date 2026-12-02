@@ -14,6 +14,21 @@ use sha2::{Digest, Sha256};
 use super::{Session, SessionError};
 
 const CHUNK_BYTES: usize = 256 * 1024;
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(super) const MEMORY_CAPTURE_BUDGET: usize = 16 * 1024 * 1024;
+const ROW_OVERHEAD: usize = 512;
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(super) fn retained_cost(connection: &Connection) -> Result<usize, SessionError> {
+    let cost: i64 = connection.query_row(
+        "SELECT (SELECT coalesce(sum(length(body) + ?1), 0) FROM artifact_chunks)
+                + (SELECT coalesce(sum(length(CAST(label AS BLOB)) + length(source)
+                    + coalesce(length(receipt), 0) + ?1), 0) FROM artifacts)",
+        [ROW_OVERHEAD as i64],
+        |row| row.get(0),
+    )?;
+    usize::try_from(cost).map_err(|_| SessionError::ArtifactStorageFull)
+}
 pub(crate) const PAGE_BYTES: usize = 16 * 1024;
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -97,25 +112,31 @@ impl Session {
         let connection = open_export_source(path.as_ref())?;
         let snapshot = connection.unchecked_transaction()?;
         super::read_header(&snapshot)?;
-        // A bounded-memory journal scan avoids a second index to maintain.
-        // The UUID string only prefilters candidates; only a typed committed
-        // result can vouch for the capture, never arbitrary JSON or a receipt.
-        let mut candidates =
-            snapshot.prepare("SELECT seq FROM entries WHERE instr(body, ?1) > 0")?;
-        let mut rows = candidates.query([id.to_string().as_bytes()])?;
-        while let Some(row) = rows.next()? {
-            let entry =
-                u64::try_from(row.get::<_, i64>(0)?).map_err(|_| SessionError::InvalidHistory)?;
-            let result = super::read_entry(&snapshot, entry)?;
-            if let Some(reference) = references(&result)
-                .iter()
-                .find(|reference| reference.id == id)
-            {
-                stream_capture(&snapshot, reference, &mut output)?;
-                return Ok(reference.clone());
-            }
+        let reference = committed_reference(&snapshot, id)?;
+        stream_capture(&snapshot, &reference, &mut output)?;
+        Ok(reference)
+    }
+
+    /// Explicitly export a committed observation from this live Session.
+    /// In-memory captures are bounded, so release the Store before calling
+    /// caller-provided output; saved captures stream from a separate cut.
+    pub fn export_live_artifact(
+        &self,
+        id: uuid::Uuid,
+        mut output: impl Write,
+    ) -> Result<ArtifactRef, SessionError> {
+        if let Ok(path) = self.file_path() {
+            return Self::export_artifact(path, id, output);
         }
-        Err(SessionError::ArtifactNotReferenced(id))
+        let (reference, bytes) = {
+            let store = self.lock_store()?;
+            let reference = committed_reference(&store.connection, id)?;
+            let mut bytes = Vec::new();
+            stream_capture(&store.connection, &reference, &mut bytes)?;
+            (reference, bytes)
+        };
+        output.write_all(&bytes)?;
+        Ok(reference)
     }
 
     // Read through a separate snapshot, without holding the writer mutex.
@@ -147,6 +168,28 @@ impl Session {
         let store = self.lock_store()?;
         read_page(&store.connection, reference, offset, limit)
     }
+}
+
+fn committed_reference(
+    connection: &Connection,
+    id: uuid::Uuid,
+) -> Result<ArtifactRef, SessionError> {
+    // A UUID string only prefilters candidates. Only a typed committed
+    // result can vouch for a capture, never arbitrary JSON or a receipt.
+    let mut candidates = connection.prepare("SELECT seq FROM entries WHERE instr(body, ?1) > 0")?;
+    let mut rows = candidates.query([id.to_string().as_bytes()])?;
+    while let Some(row) = rows.next()? {
+        let entry =
+            u64::try_from(row.get::<_, i64>(0)?).map_err(|_| SessionError::InvalidHistory)?;
+        let result = super::read_entry(connection, entry)?;
+        if let Some(reference) = references(&result)
+            .iter()
+            .find(|reference| reference.id == id)
+        {
+            return Ok(reference.clone());
+        }
+    }
+    Err(SessionError::ArtifactNotReferenced(id))
 }
 
 fn open_export_source(path: &std::path::Path) -> Result<Connection, SessionError> {
@@ -181,6 +224,11 @@ fn chunk_checksum(id: uuid::Uuid, offset: u64, bytes: &[u8]) -> String {
 }
 
 impl ArtifactSink {
+    /// Whether a convenience copy outside the journal may be retained.
+    pub fn supports_disk_copy(&self) -> bool {
+        self.0.is_persisted()
+    }
+
     pub(crate) fn for_tool(mut self, origin: crate::ToolOrigin) -> Self {
         self.1 = Some(CaptureOrigin::Tool(origin));
         self
@@ -234,7 +282,14 @@ impl ArtifactSink {
         let mut store = self.0.lock_store()?;
         let source = serde_json::to_vec(&self.1)?;
         let sql_offset = i64::try_from(offset).map_err(|_| SessionError::InvalidArtifactRange)?;
-        store.transaction(|tx, _| {
+        let mut cost = bytes.len().saturating_add(ROW_OVERHEAD);
+        if offset == 0 {
+            cost = cost
+                .saturating_add(ROW_OVERHEAD)
+                .saturating_add(label.len())
+                .saturating_add(source.len());
+        }
+        store.artifact_transaction(cost, |tx, _| {
             tx.execute(
                 "INSERT OR IGNORE INTO artifacts(id,label,source) VALUES (?1,?2,?3)",
                 params![id.to_string(), label, source],
@@ -327,7 +382,14 @@ impl ArtifactWriter {
         let mut store = self.sink.0.lock_store().map_err(io::Error::other)?;
         let receipt = serde_json::to_vec(&reference).map_err(io_error)?;
         let source = serde_json::to_vec(&self.sink.1).map_err(io_error)?;
-        store.transaction(|tx, _| {
+        let mut cost = receipt.len();
+        if reference.bytes == 0 {
+            cost = cost
+                .saturating_add(ROW_OVERHEAD)
+                .saturating_add(reference.label.len())
+                .saturating_add(source.len());
+        }
+        store.artifact_transaction(cost, |tx, _| {
             let changed = tx.execute("INSERT INTO artifacts(id, receipt,label,source) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET receipt=excluded.receipt WHERE artifacts.receipt IS NULL AND artifacts.label=excluded.label AND artifacts.source=excluded.source",
                 params![reference.id.to_string(), receipt, reference.label, source])?;
             if changed != 1 {
@@ -490,7 +552,7 @@ pub(super) fn references(entry: &super::SessionEntry) -> &[ArtifactRef] {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(super) fn copy(
     source: &Connection,
     target: &Connection,

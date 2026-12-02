@@ -83,6 +83,7 @@ impl Subagent {
                     chatgpt: parent.chatgpt.clone(),
                     external_tools: parent.external_tools.clone(),
                     mcp: parent.mcp.clone(),
+                    persistent_session: true,
                     code_mode: parent.code_mode,
                     selection: parent.selection.clone(),
                     role: CodingRole::Subagent,

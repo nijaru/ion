@@ -14,7 +14,7 @@ use super::{Session, SessionError, execute};
 use crate::ToolOccurrence;
 
 struct Fixture {
-    root: std::path::PathBuf,
+    root: Option<std::path::PathBuf>,
     session: Arc<Session>,
     call: ToolCall,
     parent: ToolOccurrence,
@@ -25,6 +25,10 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("ion-history-io-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let session = Arc::new(Session::create(root.join("session.sqlite"), Some(&root)).unwrap());
+        Self::with_session(session, Some(root))
+    }
+
+    fn with_session(session: Arc<Session>, root: Option<std::path::PathBuf>) -> Self {
         let (turn, _) = session
             .begin_turn(
                 "COMMITTED_EVIDENCE".into(),
@@ -63,7 +67,9 @@ impl Fixture {
 
     fn cleanup(self) {
         drop(self.session);
-        std::fs::remove_dir_all(self.root).unwrap();
+        if let Some(root) = self.root {
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }
 
@@ -112,7 +118,15 @@ impl Drop for StoreHold {
 
 #[tokio::test(flavor = "current_thread")]
 async fn store_selection_delay_keeps_executor_responsive_and_issuing_prefix_fixed() {
-    let fixture = Fixture::new();
+    store_selection_delay(Fixture::new()).await;
+    store_selection_delay(Fixture::with_session(
+        Arc::new(Session::in_memory(None).unwrap()),
+        None,
+    ))
+    .await;
+}
+
+async fn store_selection_delay(fixture: Fixture) {
     // These later rows must not advance the issuing assistant's read prefix.
     fixture
         .session
@@ -136,6 +150,7 @@ async fn store_selection_delay_keeps_executor_responsive_and_issuing_prefix_fixe
         output.value["provenance"]["through_entry"],
         fixture.parent.assistant_entry - 1
     );
+    assert_eq!(output.value["scanned_entries"], 1);
     let entries = output.value["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert!(
@@ -298,7 +313,7 @@ async fn abandoned_actual_history_read_retains_writer_lease_and_shutdown_joins_i
             .await
             .unwrap();
             drop(reopened);
-            std::fs::remove_dir_all(root).unwrap();
+            std::fs::remove_dir_all(root.unwrap()).unwrap();
         } else {
             assert!(
                 tokio::time::timeout(Duration::from_millis(20), fixture.session.shutdown())

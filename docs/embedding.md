@@ -100,9 +100,18 @@ Use `setup.into_control()` when the application is shared: shutdown stops only t
 Use `control.begin_close()` and join its retained handle when the client no longer needs the live binding. A standalone close returns after SQLite closes and releases the writer lease. Drop live Session, reader and I/O handles first; a passive `SessionHistory` receipt handle can stay alive. For a shared application, the outer owner still joins its retirement scope after shutting down all controls and transferred work. Clients that need final live reads can first use borrowed `shutdown()`, then close. Cancelling a borrowed wait does not abandon native work.
 
 
+## In-memory Sessions
+
+Use `SessionTarget::InMemory` for a native application binding, or
+`Session::in_memory` / `Session::in_memory_bound` with a restricted Core
+host. `SessionReader` reads the live journal and can reconcile request keys
+until the Session closes. There is no file-backed `SessionHistory` for it.
+For an in-memory coding Session with workspace MCP, prepare the workspace
+with `McpDiagnostics::Memory` before opening the Session.
+
 ## Keyed wakeups
 
-A single-Session application can use `SessionControl<()>::submit_with_wake` for scheduled work. Bind the Agent with `with_recovery_scope`, authorize the request key, and supply a callback that acknowledges the durable wakeup only after recording its target and scheduling it. Ion calls the callback before accepting new work. Redelivery of a committed key returns its receipt without changing the wakeup.
+A single-Session application with a saved journal can use `SessionControl<()>::submit_with_wake` for scheduled work. Bind the Agent with `with_recovery_scope`, authorize the request key, and supply a callback that acknowledges the durable wakeup only after recording its target and scheduling it. Ion calls the callback before accepting new work. Redelivery of a committed key returns its receipt without changing the wakeup.
 
 On a valid alarm, pass its `WakeTarget` and a rearm callback to `recover_from_wake`. Ion continues only the unfinished Turn owned by that key. It rearms before resuming or reporting that the current instance already owns the work. `Quiescent` means there is no work for that target; an alarm never creates an input. `Refused` preserves whether continuation was rejected or its commit is uncertain. Inspect uncertain outcomes before proceeding.
 

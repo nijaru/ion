@@ -893,7 +893,7 @@ impl Session {
     ) -> Result<Self, SessionError> {
         let seed = store::StoreSeed::prepare(entries)?;
         let header = Header::new(uuid::Uuid::new_v4(), cwd)?;
-        let store = seed.initialize_in_memory(&header)?;
+        let store = seed.initialize_in_memory(&header, |_| Ok(()))?;
         Ok(Self::from_store(store, header, None, executor))
     }
 
@@ -988,6 +988,32 @@ impl Session {
     /// Session. The source and target still share the live working directory.
     pub fn fork_to(&self, path: impl AsRef<Path>, point: ForkPoint) -> Result<Self, SessionError> {
         self.copy_at(path.as_ref(), Some(point))
+    }
+
+    /// Copy an in-memory Session without creating a saved database. A selected
+    /// boundary limits the prefix and its referenced artifacts, like a fork.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn copy_in_memory(&self, point: Option<ForkPoint>) -> Result<Self, SessionError> {
+        if self.is_persisted() {
+            return Err(SessionError::MemorySessionRequired);
+        }
+        let store = self.lock_store()?;
+        let revision = store.working.state.sequence;
+        let boundary = point
+            .map(|point| ForkBoundary::locate(&store.working.context_index, point))
+            .transpose()?;
+        let entries = copy_entries(&store.connection, revision, boundary.as_ref())?;
+        let seed = store::StoreSeed::prepare(&entries)?;
+        let header = Header::new(uuid::Uuid::new_v4(), self.cwd())?;
+        let destination = seed.initialize_in_memory(&header, |tx| {
+            artifacts::copy(&store.connection, tx, &entries)
+        })?;
+        Ok(Self::from_store(
+            destination,
+            header,
+            None,
+            Executor::default(),
+        ))
     }
 
     fn copy_at(&self, path: &Path, point: Option<ForkPoint>) -> Result<Self, SessionError> {
@@ -1616,6 +1642,31 @@ impl Session {
         Ok(connection)
     }
 
+    // Select from the hot index and materialize from the same committed cut.
+    // Only internal projections belong here: a pathless read holds the Store
+    // through materialization. The file path releases it as soon as WAL is pinned.
+    fn read_committed<S, T>(
+        &self,
+        select: impl FnOnce(&Store, &Header) -> Result<S, SessionError>,
+        materialize: impl FnOnce(&Connection, S) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        if !self.is_persisted() {
+            let store = self.lock_store()?;
+            let header = read_header(&store.connection)?;
+            let selection = select(&store, &header)?;
+            return materialize(&store.connection, selection);
+        }
+        let connection = self.open_file_reader()?;
+        let (snapshot, selection) = {
+            let store = self.lock_store()?;
+            let snapshot = connection.unchecked_transaction()?;
+            let header = self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
+            let selection = select(&store, &header)?;
+            (snapshot, selection)
+        };
+        materialize(&snapshot, selection)
+    }
+
     pub fn view(&self) -> Result<SessionView, SessionError> {
         let (mut view, sequence) = if self.is_persisted() {
             let connection = self.open_file_reader()?;
@@ -2047,21 +2098,12 @@ struct CopyCut<'a> {
 
 impl CopyCut<'_> {
     fn materialize(self, path: &Path, cwd: Option<&Path>) -> Result<Session, SessionError> {
-        let entries = match &self.boundary {
-            Some(boundary) => {
-                let mut entries = boundary.read_prefix(&self.snapshot)?;
-                if let Some(model) = boundary.before_model(&self.snapshot)? {
-                    entries.push(SessionEntry::ModelSelected { model });
-                }
-                entries
-            }
-            None => read_entries_through(&self.snapshot, self.revision)?,
-        };
+        let entries = copy_entries(&self.snapshot, self.revision, self.boundary.as_ref())?;
         Session::create_initial(
             path,
             cwd,
             uuid::Uuid::new_v4(),
-            &without_delivery_keys(entries),
+            &entries,
             Some(ArtifactSource::Pinned(&self.snapshot)),
         )
     }
@@ -2125,6 +2167,23 @@ impl ForkBoundary {
         }
         Ok(entries)
     }
+}
+
+fn copy_entries(
+    connection: &Connection,
+    revision: u64,
+    boundary: Option<&ForkBoundary>,
+) -> Result<Vec<SessionEntry>, SessionError> {
+    let entries = if let Some(boundary) = boundary {
+        let mut entries = boundary.read_prefix(connection)?;
+        if let Some(model) = boundary.before_model(connection)? {
+            entries.push(SessionEntry::ModelSelected { model });
+        }
+        entries
+    } else {
+        read_entries_through(connection, revision)?
+    };
+    Ok(without_delivery_keys(entries))
 }
 
 fn without_delivery_keys(mut entries: Vec<SessionEntry>) -> Vec<SessionEntry> {
@@ -2239,6 +2298,10 @@ pub enum SessionError {
         "saved Session model changed during binding preparation; reopen it to use the current model"
     )]
     StaleBindingModel,
+    #[error("in-memory Session capture limit reached; full bytes were not retained")]
+    ArtifactStorageFull,
+    #[error("this operation requires an in-memory Session")]
+    MemorySessionRequired,
     #[error("context selection must use a committed, complete call/result boundary")]
     InvalidContextPoint,
     #[error("authority scope must be nonblank, at most 1024 bytes, without control characters")]

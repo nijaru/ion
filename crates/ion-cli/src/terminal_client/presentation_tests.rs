@@ -601,14 +601,14 @@ fn reopen_publishes_every_selected_turn_and_shell_once() {
                 None,
             )
         };
-        conversation.reconcile_prepared(path, prepare());
+        conversation.reconcile_prepared(Some(path), prepare());
         let pending = conversation.segments(conversation::Rows::Pending);
         assert_eq!(pending.len(), items.len());
         for (segment, expected) in pending.iter().zip(&items) {
             assert!(matches!(segment, conversation::Segment::Item(item) if *item == expected));
         }
         conversation::fixtures::publish(&mut conversation);
-        conversation.reconcile_prepared(path, prepare());
+        conversation.reconcile_prepared(Some(path), prepare());
         assert!(
             conversation
                 .segments(conversation::Rows::Pending)

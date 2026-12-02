@@ -232,7 +232,7 @@ fn label(id: uuid::Uuid, name: Option<String>) -> String {
 struct Read {
     session: uuid::Uuid,
     generation: u64,
-    path: PathBuf,
+    path: Option<PathBuf>,
     future: ReadFuture,
     source: Option<EditorDraft>,
     projection_revision: Option<u64>,
@@ -428,7 +428,7 @@ impl SessionIo {
         self.read = Some(Read {
             session: session.id(),
             generation: self.generation,
-            path: session.file_path()?.to_owned(),
+            path: session.file_path().ok().map(std::path::Path::to_owned),
             future: Box::pin(future),
             source: None,
             projection_revision: None,
@@ -757,7 +757,7 @@ pub(super) fn apply(
                 source,
                 super::recovery::Origin {
                     session: read.session,
-                    path: Some(read.path),
+                    path: read.path,
                 },
                 cause,
             );
@@ -777,7 +777,7 @@ pub(super) fn apply(
                 return Ok(None);
             }
             let unfinished = history.unfinished;
-            ui.apply_history(&read.path, *history);
+            ui.apply_history(read.path.as_deref(), *history);
             if let Some(work) = unfinished
                 && !runtime.is_busy()
             {
@@ -935,7 +935,7 @@ pub(super) fn apply(
                         source,
                         super::recovery::Origin {
                             session: read.session,
-                            path: Some(read.path),
+                            path: read.path,
                         },
                         format!("File operation failed: {error:#}"),
                     );
@@ -1020,7 +1020,7 @@ pub(super) fn cleanup(ui: &mut Frontend, finished: ReadFinished, outcome: &mut R
             source,
             super::recovery::Origin {
                 session: read.session,
-                path: Some(read.path),
+                path: read.path,
             },
             cause,
         );
@@ -1078,7 +1078,7 @@ impl Frontend {
         }
     }
 
-    pub(super) fn apply_history(&mut self, path: &std::path::Path, history: History) {
+    pub(super) fn apply_history(&mut self, path: Option<&std::path::Path>, history: History) {
         let History {
             projection,
             prompts,
@@ -1129,6 +1129,6 @@ impl Frontend {
 
     #[cfg(test)]
     pub(super) fn load_history(&mut self, session: &Session, view: &SessionView) {
-        self.apply_history(session.file_path().unwrap(), History::prepare(view.clone()));
+        self.apply_history(session.file_path().ok(), History::prepare(view.clone()));
     }
 }

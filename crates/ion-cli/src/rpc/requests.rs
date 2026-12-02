@@ -38,12 +38,21 @@ impl Control {
     ) -> Result<()> {
         fields(value, &["type", "id", "key"])?;
         let key = request_key(value)?;
-        let history = self.host.session().history()?;
-        self.queue_access(id, "get_request", credit, async move {
-            Ok(AccessData::Json(
-                json!({"receipt":history.request_receipt(&key).await?}),
-            ))
-        });
+        if self.host.session().is_persisted() {
+            let history = self.host.session().history()?;
+            self.queue_access(id, "get_request", credit, async move {
+                Ok(AccessData::Json(
+                    json!({"receipt":history.request_receipt(&key).await?}),
+                ))
+            });
+        } else {
+            let reader = self.host.session().reader()?;
+            self.queue_access(id, "get_request", credit, async move {
+                Ok(AccessData::Json(
+                    json!({"receipt":reader.request_receipt(&key).await?}),
+                ))
+            });
+        }
         Ok(())
     }
 

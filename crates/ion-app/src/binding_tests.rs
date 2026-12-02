@@ -388,7 +388,12 @@ async fn cross_workspace_resume_rebinds_catalog_model_resources_and_cold_mcp() -
     let entries_a = first.view()?.entries;
     let entries_b = target.view()?.entries;
     let mut application = crate::CodingApplication::new(host.clone(), None);
-    application.configure_workspace_mcp(&a, CancellationToken::new(), false)?;
+    application.configure_workspace_mcp(
+        &a,
+        CancellationToken::new(),
+        crate::McpDiagnostics::RetainedFile,
+        false,
+    )?;
     let alpha_tools = application
         .mcp_tools()
         .context("missing initial MCP definitions")?;

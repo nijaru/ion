@@ -88,12 +88,23 @@ impl<'a> StoreSeed<'a> {
         })
     }
 
-    pub fn initialize_in_memory(self, header: &Header) -> Result<Store, SessionError> {
+    pub fn initialize_in_memory(
+        self,
+        header: &Header,
+        install_artifacts: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SessionError>,
+    ) -> Result<Store, SessionError> {
         let connection = Connection::open_in_memory()?;
         configure_connection(&connection)?;
         // Keep SQLite's transient tables and indexes in memory as well.
         connection.pragma_update(None, "temp_store", "MEMORY")?;
-        self.initialize(connection, header, |_| Ok(()))
+        let mut store = self.initialize(connection, header, install_artifacts)?;
+        let cost = artifacts::retained_cost(&store.connection)?;
+        store.volatile_artifact_budget = Some(
+            artifacts::MEMORY_CAPTURE_BUDGET
+                .checked_sub(cost)
+                .ok_or(SessionError::ArtifactStorageFull)?,
+        );
+        Ok(store)
     }
 
     pub fn initialize(
@@ -129,6 +140,7 @@ pub(super) struct Store {
     pub(super) connection: Connection,
     faulted: bool,
     pub(super) working: WorkingJournal,
+    volatile_artifact_budget: Option<usize>,
 }
 
 impl Store {
@@ -160,6 +172,7 @@ impl Store {
             connection,
             faulted: false,
             working: WorkingJournal::open(identity, projection),
+            volatile_artifact_budget: None,
         }
     }
 
@@ -182,6 +195,24 @@ impl Store {
             identity.verify(header.identity())?;
             write(tx, header)
         })
+    }
+
+    pub(super) fn artifact_transaction<T>(
+        &mut self,
+        cost: usize,
+        write: impl FnOnce(&rusqlite::Transaction<'_>, Header) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        let remaining = self
+            .volatile_artifact_budget
+            .map(|remaining| {
+                remaining
+                    .checked_sub(cost)
+                    .ok_or(SessionError::ArtifactStorageFull)
+            })
+            .transpose()?;
+        let result = self.transaction(write)?;
+        self.volatile_artifact_budget = remaining;
+        Ok(result)
     }
 
     fn transaction_with_header<T>(

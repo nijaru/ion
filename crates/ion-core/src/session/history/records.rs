@@ -75,7 +75,7 @@ const PREVIEW_COLUMNS: &str = r#"
     length(CAST(document AS BLOB))
 "#;
 
-impl HistoryRead {
+impl HistoryRead<'_> {
     pub(super) fn read_entry(
         &self,
         connection: &Connection,

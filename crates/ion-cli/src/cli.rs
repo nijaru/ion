@@ -24,6 +24,7 @@ pub(crate) struct Invocation {
     pub session: Option<PathBuf>,
     pub continue_session: bool,
     pub resume_session: bool,
+    pub no_session: bool,
     pub model: Option<ModelPattern>,
     pub chatgpt: Option<PlanSelection>,
     pub model_scope: Option<Vec<String>>,
@@ -338,6 +339,8 @@ fn options() -> Vec<Arg> {
             .value_name("DIR").help("Working directory (defaults to the current directory)"),
         Arg::new("session").long("session").value_parser(clap::value_parser!(PathBuf))
             .value_name("PATH_OR_ID").help("Open a saved Session; new work starts fresh by default"),
+        Arg::new("no_session").long("no-session").action(ArgAction::SetTrue)
+            .help("Keep this Session only in memory"),
         Arg::new("continue_session").short('c').long("continue").action(ArgAction::SetTrue)
             .help("Continue the most recently active Session in this directory"),
         Arg::new("resume_session").short('r').long("resume").action(ArgAction::SetTrue)
@@ -405,6 +408,7 @@ fn applicable(command: &str, option: &str) -> bool {
                 )
         }
         "session" | "continue_session" => coding || saved,
+        "no_session" => coding,
         "resume_session" => matches!(command, "chat" | "run") || saved,
         "provider" | "model" | "reasoning" | "chatgpt" => coding || command == "compact",
         "models"
@@ -567,6 +571,11 @@ fn normalize(mut matches: ArgMatches, terminal_stdio: bool) -> Result<Invocation
         !resume_session || session.is_none() && !continue_session,
         "--resume conflicts with --session and --continue"
     );
+    let no_session = one(&mut levels, "no_session")?.unwrap_or(false);
+    ensure!(
+        !no_session || session.is_none() && !continue_session && !resume_session,
+        "--no-session conflicts with --session, --continue and --resume"
+    );
     let json = one(&mut levels, "json")?.unwrap_or(false);
     ensure!(
         !resume_session || !json,
@@ -628,6 +637,7 @@ fn normalize(mut matches: ArgMatches, terminal_stdio: bool) -> Result<Invocation
         session,
         continue_session,
         resume_session,
+        no_session,
         model,
         chatgpt,
         model_scope,

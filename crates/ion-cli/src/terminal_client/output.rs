@@ -30,12 +30,12 @@ pub(super) fn start(ui: &mut Frontend, session: &Arc<Session>) -> Result<()> {
     let cwd = ui.cwd.clone();
     let io = session.io()?;
     ui.session_io.start_file_write(session, async move {
-        io.run(move |session| Ok(save(session.file_path()?, &cwd, &captures)))
+        io.run(move |session| Ok(save(session, &cwd, &captures)))
             .await?
     })
 }
 
-fn save(session: &Path, cwd: &Path, captures: &[ArtifactRef]) -> Result<ReadOutput> {
+fn save(session: &Session, cwd: &Path, captures: &[ArtifactRef]) -> Result<ReadOutput> {
     let name = format!(
         "ion-output-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..12]
@@ -58,7 +58,7 @@ fn save(session: &Path, cwd: &Path, captures: &[ArtifactRef]) -> Result<ReadOutp
                 .create_new(true)
                 .mode(0o600)
                 .open(folder.join(format!("{label}-{index}.bin")))?;
-            let receipt = Session::export_artifact(session, capture.id, &mut file)?;
+            let receipt = session.export_live_artifact(capture.id, &mut file)?;
             file.flush()?;
             incomplete |= !receipt.complete;
         }

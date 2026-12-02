@@ -2,6 +2,8 @@
 //! writer nor a durable work queue: all lanes use the existing Session Store.
 use std::sync::{Arc, Mutex};
 
+use rusqlite::Connection;
+
 use crate::operation::{Executor, OperationError, OperationFailure, OperationOwner};
 
 use super::{RequestKey, RequestReceipt, Session, SessionError, SessionStatus, SessionView};
@@ -295,6 +297,16 @@ impl SessionReader {
             .await
     }
 
+    /// Read committed acceptance and closure from the live journal, including
+    /// for a pathless Session. Unlike `SessionHistory`, this retains the Session.
+    pub async fn request_receipt(
+        &self,
+        key: &RequestKey,
+    ) -> Result<Option<RequestReceipt>, SessionError> {
+        let key = key.clone();
+        self.run(move |session| session.request_receipt(&key)).await
+    }
+
     pub async fn reconcile_request(
         &self,
         key: &RequestKey,
@@ -317,6 +329,29 @@ impl SessionReader {
             .storage
             .run(&self.owner, Access::ReadOnly, move || work(&session))
             .await
+    }
+}
+
+impl Session {
+    // Evidence queries carry immutable row coordinates or an explicit upper
+    // bound selected at preparation. Appends between preparation and this read
+    // must not expand that selection. Only internal SQL/projection runs here.
+    pub(super) fn read_evidence<T, E: From<SessionError>>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if !self.is_persisted() {
+            let store = self.lock_store()?;
+            return read(&store.connection);
+        }
+        let connection = self.open_file_reader()?;
+        let snapshot = connection
+            .unchecked_transaction()
+            .map_err(SessionError::from)?;
+        if super::read_header(&snapshot)?.provider_session_id != self.provider_session_id() {
+            return Err(SessionError::InvalidDatabase.into());
+        }
+        read(&snapshot)
     }
 }
 

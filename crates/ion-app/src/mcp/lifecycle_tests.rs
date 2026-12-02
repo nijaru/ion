@@ -179,6 +179,7 @@ async fn shutdown_reaps_root_while_protocol_send_is_backpressured() {
         &root,
         ChangeHandler(Arc::new(AtomicU64::new(0))),
         CancellationToken::new(),
+        McpDiagnostics::RetainedFile,
     )
     .await
     .unwrap();
@@ -213,10 +214,44 @@ async fn shutdown_reaps_root_while_protocol_send_is_backpressured() {
 
 #[tokio::test]
 async fn stderr_is_bounded_private_and_drained_without_blocking_tool_results() {
-    use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("ion-mcp-stderr-{}", uuid::Uuid::now_v7()));
-    fs::create_dir(&root).unwrap();
-    let config = McpConfig::new(&root);
+    check_stderr_flood(&root, None).await;
+}
+
+#[tokio::test]
+async fn memory_stderr_drains_without_creating_a_capture_file() {
+    // Isolate TMPDIR for Ion itself, not just for the MCP child. Don't mutate
+    // the test runner's environment or scan a directory shared by other tests.
+    const CHILD: &str = "ION_TEST_MCP_MEMORY_STDERR_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let captures = std::env::temp_dir();
+        let workspace = captures.parent().unwrap().join("workspace");
+        check_stderr_flood(&workspace, Some(&captures)).await;
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("ion-mcp-memory-{}", uuid::Uuid::now_v7()));
+    let captures = root.join("captures");
+    fs::create_dir_all(&captures).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::memory_stderr_drains_without_creating_a_capture_file"),
+        ])
+        .env(CHILD, "1")
+        .env("TMPDIR", &captures)
+        .output()
+        .await;
+    fs::remove_dir_all(root).unwrap();
+    let child = child.unwrap();
+    assert!(child.status.success(), "{child:?}");
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+}
+
+async fn check_stderr_flood(root: &std::path::Path, memory_captures: Option<&std::path::Path>) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(root).unwrap();
+    let config = McpConfig::new(root);
     config
         .add(
             "owned",
@@ -232,10 +267,22 @@ async fn stderr_is_bounded_private_and_drained_without_blocking_tool_results() {
             }),
         )
         .unwrap();
-    let startup = McpTools::start(&config, &root, tokio_util::sync::CancellationToken::new())
-        .wait_for_all()
-        .await;
-    let source = startup.tools.unwrap();
+    let stop = CancellationToken::new();
+    let startup = if memory_captures.is_some() {
+        let memory = McpTools::prepare(&config, root, stop.clone(), McpDiagnostics::Memory);
+        let retained = McpTools::prepare(&config, root, stop, McpDiagnostics::RetainedFile);
+        assert!(
+            !memory
+                .tools
+                .as_ref()
+                .unwrap()
+                .same_scope(&retained.tools.unwrap())
+        );
+        memory
+    } else {
+        McpTools::start(&config, root, stop)
+    };
+    let source = startup.wait_for_all().await.tools.unwrap();
     let tools = ion_core::ToolSet::new([source.clone() as Arc<dyn ToolSource>]);
     let call = ion_ai::ToolCall {
         id: "logs".into(),
@@ -250,6 +297,8 @@ async fn stderr_is_bounded_private_and_drained_without_blocking_tool_results() {
             CancellationToken::new(),
         ))
         .await;
+    let has_live_capture =
+        memory_captures.is_some_and(|dir| fs::read_dir(dir).unwrap().next().is_some());
     source.shutdown().await.unwrap();
     let log = source.servers()[0]
         .stderr
@@ -257,25 +306,47 @@ async fn stderr_is_bounded_private_and_drained_without_blocking_tool_results() {
         .unwrap()
         .snapshot()
         .unwrap();
-    let path = std::path::Path::new(log["path"].as_str().unwrap());
-    let captured = fs::read(path).unwrap();
-    let mode = fs::metadata(path).unwrap().permissions().mode();
-    fs::remove_file(path).unwrap();
+    let live = &output.value["server_stderr"]["owned"];
+    if let Some(dir) = memory_captures {
+        assert!(!has_live_capture, "memory mode created a live file");
+        assert!(fs::read_dir(dir).unwrap().next().is_none());
+        assert_eq!(live["retention"], "memory", "{output:?}");
+        assert_eq!(log["retention"], "memory");
+        assert!(live.get("path").is_none());
+        assert!(log.get("path").is_none());
+        let pid = fs::read_to_string(root.join("pid")).unwrap();
+        let process = Command::new("ps")
+            .args(["-p", &pid, "-o", "pid="])
+            .output()
+            .await
+            .unwrap();
+        assert!(process.stderr.is_empty(), "ps failed: {process:?}");
+        assert!(
+            process.stdout.is_empty(),
+            "memory-mode root {pid} was not reaped"
+        );
+    } else {
+        let path = std::path::Path::new(log["path"].as_str().unwrap());
+        let captured = fs::read(path).unwrap();
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        fs::remove_file(path).unwrap();
+        assert!(live["path"].is_string(), "{output:?}");
+        assert_eq!(captured.len(), 64 * 1024);
+        assert!(captured.starts_with(b"LOG_PREFIX\n\x1b[2J"));
+        assert_eq!(mode & 0o777, 0o600);
+    }
     fs::remove_dir_all(root).unwrap();
     assert!(!output.is_error, "{output:?}");
     assert_eq!(output.value["content"], "logging completed");
-    assert!(
-        output.value["server_stderr"]["owned"]["path"].is_string(),
-        "{output:?}"
-    );
-    assert_eq!(captured.len(), 64 * 1024);
-    assert!(captured.starts_with(b"LOG_PREFIX\n\x1b[2J"));
-    assert_eq!(mode & 0o777, 0o600);
     assert_eq!(
         log["total_bytes"],
         1024 * 1024 + b"LOG_PREFIX\n\x1b[2J".len()
     );
     assert_eq!(log["retained_bytes"], 64 * 1024);
+    assert_eq!(
+        log["omitted_bytes"],
+        1024 * 1024 + b"LOG_PREFIX\n\x1b[2J".len() - 64 * 1024
+    );
     assert_eq!(log["eof"], true);
     assert!(log["capture_error"].is_null());
 }

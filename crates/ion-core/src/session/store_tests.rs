@@ -41,7 +41,7 @@ fn seed_append_and_reopen_use_only_the_acquired_connection() {
     }];
     let mut working = store::StoreSeed::prepare(&initial)
         .unwrap()
-        .initialize_in_memory(&header)
+        .initialize_in_memory(&header, |_| Ok(()))
         .unwrap();
     let key = RequestKey::new("connection".into(), "once".into()).unwrap();
     let input = Message::user_input("accepted once".into(), []);

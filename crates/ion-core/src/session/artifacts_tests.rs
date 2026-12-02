@@ -565,6 +565,13 @@ fn failed_copy_removes_only_its_new_database_and_preserves_lock_identity() {
 #[test]
 fn current_child_artifacts_are_scoped_and_bad_offsets_are_request_errors() {
     let (root, _, session) = fixture();
+    current_child_artifacts(&session);
+    drop(session);
+    fs::remove_dir_all(root).unwrap();
+    current_child_artifacts(&Arc::new(Session::in_memory(None).unwrap()));
+}
+
+fn current_child_artifacts(session: &Arc<Session>) {
     let (turn, _) = session.begin_turn("compose".into(), model()).unwrap();
     session
         .record_assistant(
@@ -650,8 +657,6 @@ fn current_child_artifacts_are_scoped_and_bad_offsets_are_request_errors() {
         session.prepare_code_inspection(&query(0), sibling).is_err(),
         "a sibling cannot use current-child authority"
     );
-    drop(session);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -776,9 +781,14 @@ fn shared_shell_typed_images_remain_durable_but_not_model_or_history_text() {
 
 #[tokio::test]
 async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
-    use crate::{ToolActivityKind, ToolOutcome, ToolResultProjection, ToolSettlement};
-
     let (root, path, session) = fixture();
+    tool_capture_page_cut(session, Some(&path)).await;
+    fs::remove_dir_all(root).unwrap();
+    tool_capture_page_cut(Arc::new(Session::in_memory(None).unwrap()), None).await;
+}
+
+async fn tool_capture_page_cut(session: Arc<Session>, path: Option<&Path>) {
+    use crate::{ToolActivityKind, ToolOutcome, ToolResultProjection, ToolSettlement};
     let (turn, _) = session.begin_turn("capture".into(), model()).unwrap();
     let calls = ["command", "sibling"];
     session
@@ -841,6 +851,10 @@ async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
     let sink = session.artifact_sink();
     let stdout = sink.capture("stdout", &payload).unwrap();
     let stderr = sink.start("stderr").unwrap().finish(false).unwrap();
+    assert!(matches!(
+        session.export_live_artifact(stdout.id, Vec::new()),
+        Err(SessionError::ArtifactNotReferenced(id)) if id == stdout.id
+    ));
     session
         .record_tool_settlement_with_context(
             turn,
@@ -859,6 +873,25 @@ async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
             None,
         )
         .unwrap();
+    let mut exported = Vec::new();
+    assert_eq!(
+        session
+            .export_live_artifact(stdout.id, &mut exported)
+            .unwrap(),
+        stdout
+    );
+    assert_eq!(exported, payload);
+    if !session.is_persisted() {
+        let copy = session.copy_in_memory(None).unwrap();
+        assert_ne!(session.id(), copy.id());
+        assert!(!copy.is_persisted());
+        exported.clear();
+        assert_eq!(
+            copy.export_live_artifact(stdout.id, &mut exported).unwrap(),
+            stdout
+        );
+        assert_eq!(exported, payload);
+    }
     let pinned = reader
         .tool_evidence(None, target())
         .await
@@ -888,23 +921,26 @@ async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
         .unwrap()
         .unwrap()
         .cursor;
-    let connection = Connection::open(&path).unwrap();
-    let sibling_body: Vec<u8> = connection
-        .query_row(
-            "SELECT body FROM entries WHERE seq=?1",
-            [sibling_result],
-            |row| row.get(0),
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE entries SET body=?1 WHERE seq=?2",
-            params![
-                br#"{"kind":"invalid_sibling_fixture"}"#.as_slice(),
-                sibling_result
-            ],
-        )
-        .unwrap();
+    let damaged_sibling = path.map(|path| {
+        let connection = Connection::open(path).unwrap();
+        let sibling_body: Vec<u8> = connection
+            .query_row(
+                "SELECT body FROM entries WHERE seq=?1",
+                [sibling_result],
+                |row| row.get(0),
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE entries SET body=?1 WHERE seq=?2",
+                params![
+                    br#"{"kind":"invalid_sibling_fixture"}"#.as_slice(),
+                    sibling_result
+                ],
+            )
+            .unwrap();
+        (connection, sibling_body)
+    });
 
     assert!(matches!(
         reader.tool_capture_page(before, occurrence, 0, 0).await,
@@ -968,44 +1004,53 @@ async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
         Err(SessionError::InvalidArtifactRange)
     ));
 
-    connection
-        .execute(
-            "UPDATE artifact_chunks SET checksum='wrong' WHERE artifact=?1 AND byte_offset=0",
-            [stdout.id.to_string()],
-        )
-        .unwrap();
-    assert!(matches!(
-        reader.tool_capture_page(pinned, occurrence, 0, 0).await,
-        Err(SessionError::CorruptArtifact {
-            reason: "chunk checksum mismatch",
-            ..
-        })
-    ));
-    connection
-        .execute(
-            "DELETE FROM artifact_chunks WHERE artifact=?1 AND byte_offset=0",
-            [stdout.id.to_string()],
-        )
-        .unwrap();
-    assert!(matches!(
-        reader.tool_capture_page(pinned, occurrence, 0, 0).await,
-        Err(SessionError::CorruptArtifact {
-            reason: "missing bytes in the requested range",
-            ..
-        })
-    ));
-    connection
-        .execute(
-            "UPDATE artifacts SET receipt=NULL WHERE id=?1",
-            [stdout.id.to_string()],
-        )
-        .unwrap();
-    assert!(
-        matches!(reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+    if let Some((connection, sibling_body)) = damaged_sibling {
+        connection
+            .execute(
+                "UPDATE artifact_chunks SET checksum='wrong' WHERE artifact=?1 AND byte_offset=0",
+                [stdout.id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+            Err(SessionError::CorruptArtifact {
+                reason: "chunk checksum mismatch",
+                ..
+            })
+        ));
+        connection
+            .execute(
+                "DELETE FROM artifact_chunks WHERE artifact=?1 AND byte_offset=0",
+                [stdout.id.to_string()],
+            )
+            .unwrap();
+        assert!(matches!(
+            reader.tool_capture_page(pinned, occurrence, 0, 0).await,
+            Err(SessionError::CorruptArtifact {
+                reason: "missing bytes in the requested range",
+                ..
+            })
+        ));
+        connection
+            .execute(
+                "UPDATE artifacts SET receipt=NULL WHERE id=?1",
+                [stdout.id.to_string()],
+            )
+            .unwrap();
+        assert!(
+            matches!(reader.tool_capture_page(pinned, occurrence, 0, 0).await,
         Err(SessionError::ArtifactUnavailable(id)) if id == stdout.id)
-    );
+        );
 
-    let other = Arc::new(Session::create(root.join("other.sqlite"), Some(&root)).unwrap());
+        connection
+            .execute(
+                "UPDATE entries SET body=?1 WHERE seq=?2",
+                params![sibling_body, sibling_result],
+            )
+            .unwrap();
+    }
+
+    let other = Arc::new(Session::in_memory(None).unwrap());
     assert!(matches!(
         other
             .reader()
@@ -1014,12 +1059,6 @@ async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
             .await,
         Err(SessionError::StaleToolEvidence)
     ));
-    connection
-        .execute(
-            "UPDATE entries SET body=?1 WHERE seq=?2",
-            params![sibling_body, sibling_result],
-        )
-        .unwrap();
     for head in [0, selected] {
         session
             .prepare_navigation(session.context_position().unwrap(), head)
@@ -1031,7 +1070,4 @@ async fn tool_capture_pages_stay_at_the_committed_occurrence_and_cut() {
             Err(SessionError::StaleToolEvidence)
         ));
     }
-
-    drop((connection, sink, reader, session, other));
-    fs::remove_dir_all(root).unwrap();
 }

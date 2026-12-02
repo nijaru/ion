@@ -503,7 +503,12 @@ pub(super) fn handle_builtin(
         }
         Builtin::Session => {
             let io = runtime.session().io()?;
-            let path = runtime.session().file_path()?.to_owned();
+            let path = runtime
+                .session()
+                .file_path()
+                .ok()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| format!("{} (in memory)", runtime.session_id()));
             let agent = runtime.agent().clone();
             let instructions = runtime.instructions().to_owned();
             ui.session_io.start(runtime.session(), async move {
@@ -515,7 +520,7 @@ pub(super) fn handle_builtin(
                 });
                 Ok(super::session_io::ReadOutput::SessionInfo(format!(
                     "Session {} · {} turn(s) · {}{}\n{}\n{}",
-                    path.display(),
+                    path,
                     usage.turns,
                     usage.name.as_deref().unwrap_or("unnamed"),
                     summary,

@@ -140,6 +140,14 @@ fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
     );
     assert!(!operation.fence().is_finished());
     let committed = session.view().unwrap();
+    let reader = session.reader().unwrap();
+    let presentation = session.presentation(None).unwrap();
+    assert_eq!(presentation.prompts, ["run once"]);
+    assert!(matches!(
+        presentation.unfinished,
+        Some(UnfinishedWork::Turn { turn: 1, .. })
+    ));
+    assert!(presentation.checkpoint.is_none());
     assert_eq!(
         session.request_receipt(&request.key).unwrap(),
         Some(submitted.receipt.clone())
@@ -176,10 +184,52 @@ fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
     ));
     assert_eq!(effect.0.load(Ordering::SeqCst), 1);
     executor.complete(session.shutdown()).unwrap();
-    let settled = executor.complete(session.reader().unwrap().view()).unwrap();
     assert_eq!(
-        settled.last_end,
-        Some((duplicate.receipt.turn, TurnEndReason::Completed))
+        executor
+            .complete(reader.request_receipt(&request.key))
+            .unwrap(),
+        Some(duplicate.receipt.clone())
+    );
+    assert_eq!(
+        executor
+            .complete(reader.last_completed_answer())
+            .unwrap()
+            .as_deref(),
+        Some("done")
+    );
+    let observed = session.clone();
+    let checkpoint = executor
+        .complete(reader.map_presentation(None, move |presentation| {
+            assert!(observed.store().try_lock().is_ok());
+            assert!(presentation.unfinished.is_none());
+            presentation.checkpoint.unwrap()
+        }))
+        .unwrap();
+    executor
+        .complete(
+            reader.map_presentation(Some(checkpoint), move |presentation| {
+                assert_eq!(presentation.after, Some(checkpoint));
+                assert!(presentation.transcript.items.is_empty());
+            }),
+        )
+        .unwrap();
+    let observed = session.clone();
+    assert_eq!(
+        executor
+            .complete(
+                reader.fold_committed_tools(0, move |count, number, activity| {
+                    assert!(observed.store().try_lock().is_ok());
+                    assert_eq!(number.get(), 1);
+                    assert_eq!(activity.call_id, "once");
+                    assert_eq!(
+                        activity.result.as_ref().unwrap().value,
+                        serde_json::json!({"calls": 1})
+                    );
+                    *count += 1;
+                })
+            )
+            .unwrap(),
+        1
     );
 }
 

@@ -317,7 +317,7 @@ pub async fn run(
     let mut output = Output::new(writer);
     // No effects have started, but even initial publication errors go through
     // the connection's shared shutdown path.
-    if let Err(error) = output.enqueue(json!({"type":"ready","session":control.session_id(),"cwd":control.host.session().cwd(),"publication":{"reply_slots":connection::REPLY_SLOTS,"inspection_slots":1,"overflow":"commands_not_admitted","abort":"always_stops_reply_may_gap","progress":"gap_resync_inspect"}})) {
+    if let Err(error) = output.enqueue(json!({"type":"ready","session":control.session_id(),"cwd":control.host.session().cwd(),"persisted":control.host.session().is_persisted(),"publication":{"reply_slots":connection::REPLY_SLOTS,"inspection_slots":1,"overflow":"commands_not_admitted","abort":"always_stops_reply_may_gap","progress":"gap_resync_inspect"}})) {
         return connection::startup_failure(&mut control, error).await;
     }
     connection::connection(

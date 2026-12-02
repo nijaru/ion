@@ -445,6 +445,9 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let cwd = cli.cwd.unwrap_or(std::env::current_dir()?).canonicalize()?;
             ensure!(cwd.is_dir(), "working directory is not a directory");
             let catalog = host.sessions(Some(cwd.clone()));
+            let (path, requested_id) = if cli.no_session {
+                (None, None)
+            } else {
             let (path, requested_id) = if cli.resume_session {
                 let Some((path, id)) =
                     terminal_client::choose_session(catalog.clone(), &keys, &themes, &terminated).await?
@@ -473,8 +476,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             } else {
                 (catalog.new_path()?, None)
             };
+            (Some(path), requested_id)
+            };
             ensure!(!stop.is_cancelled(), "application startup interrupted");
-            let saved = requested_id.is_some() || path.is_file();
+            let saved = requested_id.is_some() || path.as_ref().is_some_and(|path| path.is_file());
+            let saved_path = || path.as_deref().context("this command requires a saved Session");
             let check_identity = |actual| -> Result<()> {
                 ensure!(requested_id.is_none_or(|wanted| wanted == actual),
                     "saved Session changed since it was selected; reopen the picker or resolve its ID again");
@@ -491,7 +497,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             match &action {
                 Action::Usage => {
                     ensure!(saved, "session does not exist");
-                    let (metadata, usage) = Session::inspect_usage(&path)?;
+                    let (metadata, usage) = Session::inspect_usage(saved_path()?)?;
                     check_identity(metadata.id)?;
                     check_cwd(metadata.cwd.as_deref())?;
                     print_stdout(format_args!(
@@ -503,7 +509,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 }
                 Action::Turns => {
                     ensure!(saved, "session does not exist");
-                    let (metadata, turns) = Session::inspect_turns(&path, preview_input)?;
+                    let (metadata, turns) = Session::inspect_turns(saved_path()?, preview_input)?;
                     check_identity(metadata.id)?;
                     check_cwd(metadata.cwd.as_deref())?;
                     for turn in turns {
@@ -518,7 +524,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 }
                 Action::Inspect | Action::Export { .. } => {
                     ensure!(saved, "session does not exist");
-                    let view = Session::inspect(&path)?;
+                    let view = Session::inspect(saved_path()?)?;
                     check_identity(view.id)?;
                     check_cwd(view.cwd.as_deref())?;
                     if let Action::Export { path: output } = &action {
@@ -553,11 +559,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             // writer. Other launches still preflight before trying the lease.
             let acquire_early = passive_candidate || matches!(action, Action::Clone | Action::Fork { .. });
             let metadata = (saved && !acquire_early)
-                .then(|| Session::inspect_metadata(&path)).transpose()?;
+                .then(|| Ok::<_, anyhow::Error>(Session::inspect_metadata(saved_path()?)?)).transpose()?;
             let location = if let Some(metadata) = &metadata {
                 Some((metadata.id, metadata.cwd.clone()))
             } else if saved {
-                Some(Session::inspect_location(&path)?)
+                Some(Session::inspect_location(saved_path()?)?)
             } else {
                 None
             };
@@ -567,7 +573,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             }
             let mut opened = if let Some((id, actual)) = &location && acquire_early {
                 let mut acquisition = ion_app::SessionTarget::Open {
-                    path: path.clone(),
+                    path: saved_path()?.to_owned(),
                     expected_id: Some(*id),
                 }.prepare(actual.clone(), stop.child_token());
                 let session = acquisition.join().await?;
@@ -812,15 +818,17 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 validate_launch_size(&ion_ai::Message::user_input(instructions.clone(), []))?;
             }
             ensure!(!stop.is_cancelled(), "application startup interrupted");
-            let target = match (opened, &location) {
-                (Some(session), _) => ion_app::SessionTarget::Acquired(session),
-                (None, Some((id, _))) if automatic_model => ion_app::SessionTarget::OpenAtModel {
+            let target = match (opened, path, &location) {
+                (Some(session), _, _) => ion_app::SessionTarget::Acquired(session),
+                (None, Some(path), Some((id, _))) if automatic_model => ion_app::SessionTarget::OpenAtModel {
                     path,
                     expected_id: *id,
                     expected_model: previous,
                 },
-                (None, Some((id, _))) => ion_app::SessionTarget::Open { path, expected_id: Some(*id) },
-                (None, None) => ion_app::SessionTarget::Create(path),
+                (None, Some(path), Some((id, _))) => ion_app::SessionTarget::Open { path, expected_id: Some(*id) },
+                (None, Some(path), None) => ion_app::SessionTarget::Create(path),
+                (None, None, None) => ion_app::SessionTarget::InMemory,
+                (None, None, Some(_)) => bail!("missing saved Session path"),
             };
             // Preserve preflight's default SIGINT disposition, then keep one
             // stream through MCP startup, writer acquisition and the client.
@@ -829,7 +837,9 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let startup = if matches!(client, Client::Headless(headless::Request::Compact(_), _)) {
                 Vec::new()
             } else {
-                application.configure_workspace_mcp(session_cwd, stop.clone(), !passive_reopen)?
+                application.configure_workspace_mcp(session_cwd, stop.clone(),
+                    if cli.no_session { ion_app::McpDiagnostics::Memory } else { ion_app::McpDiagnostics::RetainedFile },
+                    !passive_reopen)?
             };
             let mut interrupted = stop.is_cancelled();
             let mut handed_off = false;

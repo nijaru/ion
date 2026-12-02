@@ -45,6 +45,7 @@ use catalog::Catalog;
 #[cfg(test)]
 use catalog::exposed_tool_name;
 use connection::Connection;
+pub use stderr::McpDiagnostics;
 pub use values::McpValue;
 
 #[cfg(test)]

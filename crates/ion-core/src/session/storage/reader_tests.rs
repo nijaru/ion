@@ -146,6 +146,10 @@ async fn completed_shutdown_allows_typed_reads_but_never_reopens_write_lanes() {
     assert_eq!(status.entries, 1);
     let history = session.history().unwrap();
     let receipt = history.request_receipt(&key).await.unwrap().unwrap();
+    assert_eq!(
+        reader.request_receipt(&key).await.unwrap(),
+        Some(receipt.clone())
+    );
     assert_eq!(receipt.session, session.id());
     assert_eq!(receipt.turn, 1);
     assert_eq!(

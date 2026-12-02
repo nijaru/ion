@@ -13,6 +13,13 @@ When idle, `switch_session` accepts a full Session UUID, a current-workspace ID 
 
 If the configured default route was removed, `new_session` can keep the current configured model. In that case the reply names the bound `model` and the removed `unavailable_default`. It does not update the default setting.
 
+With [`--no-session`](sessions.md#work-without-saving-a-session), the JSONL
+`session` record and RPC `ready` and `get_state` carry `persisted: false`
+(`true` for saved Sessions). Live `get_request` still reconciles committed
+acceptance and closure, but the key cannot be recovered across process exit.
+`switch_session` is refused; `new_session`, `clone_session` and `fork` stay
+in memory and do not carry delivery keys into the new Session.
+
 ## One-shot JSONL result
 
 After a locally queued `ion --json run` batch joins and closes, `run_end`

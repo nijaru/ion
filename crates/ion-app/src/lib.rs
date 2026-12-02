@@ -94,7 +94,7 @@ pub use delegation::{
 };
 pub use local_tools::LocalTools;
 pub use mcp::{
-    McpConfig, McpExposure, McpHttpProtocolVersion, McpHttpServer, McpReconnect,
+    McpConfig, McpDiagnostics, McpExposure, McpHttpProtocolVersion, McpHttpServer, McpReconnect,
     McpReconnectReport, McpServer, McpServerSnapshot, McpServerStatus, McpStartup, McpStdioServer,
     McpToolCounts, McpTools, McpValue,
 };
@@ -223,6 +223,7 @@ impl Host {
         &self,
         cwd: &Path,
         stop: tokio_util::sync::CancellationToken,
+        retention: McpDiagnostics,
     ) -> McpStartup {
         let config = match self.mcp_config_for(cwd) {
             Ok(config) => config,
@@ -233,7 +234,7 @@ impl Host {
                 };
             }
         };
-        McpTools::prepare(&config, cwd, stop)
+        McpTools::prepare(&config, cwd, stop, retention)
     }
 
     /// Bind a selected HTTP route to a complete caller-owned tool set. This

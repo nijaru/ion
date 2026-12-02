@@ -2,10 +2,9 @@
 use std::{
     collections::BTreeMap,
     ops::Bound::{Excluded, Unbounded},
-    path::PathBuf,
 };
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -87,10 +86,9 @@ fn page_limit() -> usize {
 }
 
 /// A bounded set of immutable, committed row coordinates. The gateway owns
-/// its read task; no Session lock or execution authority enters that task.
-pub(crate) struct CodeInspection {
-    path: PathBuf,
-    session_id: uuid::Uuid,
+/// its read task; preparation does not carry a Store guard into that read.
+pub(crate) struct CodeInspection<'a> {
+    session: &'a Session,
     selection: Selection,
 }
 enum Selection {
@@ -123,7 +121,7 @@ impl Session {
         &self,
         query: &str,
         issuer: ToolOccurrence,
-    ) -> Result<CodeInspection, InspectionError> {
+    ) -> Result<CodeInspection<'_>, InspectionError> {
         let query: Query = serde_json::from_str(query).map_err(|error| {
             InspectionError::Request(format!("invalid inspection query: {error}"))
         })?;
@@ -216,8 +214,7 @@ impl Session {
             }
         };
         Ok(CodeInspection {
-            path: self.file_path()?.to_owned(),
-            session_id: self.header.provider_session_id,
+            session: self,
             selection,
         })
     }
@@ -274,21 +271,16 @@ fn committed_child(
         .ok_or_else(|| InspectionError::Request("child has no committed observation".into()))
 }
 
-impl CodeInspection {
+impl CodeInspection<'_> {
     pub(crate) fn read(self) -> Result<Value, InspectionError> {
-        // WAL readers do not hold the writer/state mutex through filesystem
-        // waits or maximum-record decoding. Pin one read snapshot and reject a
-        // replaced database rather than consulting another Session's rows.
-        let connection = Connection::open_with_flags(self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(SessionError::from)?;
-        super::configure_connection(&connection)?;
-        let snapshot = connection
-            .unchecked_transaction()
-            .map_err(SessionError::from)?;
-        if super::read_header(&snapshot)?.provider_session_id != self.session_id {
-            return Err(SessionError::InvalidDatabase.into());
-        }
-        match self.selection {
+        self.session
+            .read_evidence(|snapshot| self.selection.read(snapshot))
+    }
+}
+
+impl Selection {
+    fn read(self, snapshot: &Connection) -> Result<Value, InspectionError> {
+        match self {
             Selection::Artifact {
                 entry,
                 artifact,
@@ -296,13 +288,13 @@ impl CodeInspection {
                 limit,
             } => {
                 let reference = super::artifacts::observation_reference(
-                    &snapshot,
+                    snapshot,
                     entry,
                     "$.data.outcome.output.artifacts",
                     artifact,
                 )?
                 .ok_or_else(|| InspectionError::Request("unknown artifact index".into()))?;
-                super::artifacts::page(&snapshot, &reference, offset, limit).map_err(|error| {
+                super::artifacts::page(snapshot, &reference, offset, limit).map_err(|error| {
                     match error {
                         SessionError::InvalidArtifactRange => {
                             InspectionError::Request(error.to_string())
@@ -325,7 +317,7 @@ impl CodeInspection {
             } => {
                 let summaries = rows
                     .into_iter()
-                    .map(|(child, records)| summary(&snapshot, child, &records, true))
+                    .map(|(child, records)| summary(snapshot, child, &records, true))
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(json!({"parent":parent,"children":summaries,"next_after":next_after}))
             }
@@ -336,7 +328,7 @@ impl CodeInspection {
                 offset,
                 limit,
             } => {
-                let mut result = summary(&snapshot, child, &records, false)?;
+                let mut result = summary(snapshot, child, &records, false)?;
                 if result["state"] != "observed" {
                     return Ok(result);
                 }

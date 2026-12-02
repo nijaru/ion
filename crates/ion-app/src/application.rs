@@ -195,6 +195,7 @@ pub struct CodingApplication {
     chatgpt: Option<ChatGptModel>,
     external_tools: Option<Arc<dyn ToolSource>>,
     mcp: CodingMcp,
+    persistent_session: bool,
     code_mode: bool,
     selection: SelectionPolicy,
     role: CodingRole,
@@ -256,6 +257,7 @@ impl CodingApplication {
             chatgpt: None,
             external_tools,
             mcp: CodingMcp::Disabled,
+            persistent_session: true,
             code_mode: false,
             selection: SelectionPolicy::Explicit(ToolSelection::all()),
             role: CodingRole::Main(owner),
@@ -281,6 +283,7 @@ impl CodingApplication {
         &mut self,
         cwd: &Path,
         stop: CancellationToken,
+        retention: crate::McpDiagnostics,
         start_connections: bool,
     ) -> Result<Vec<String>> {
         let owner = self
@@ -288,9 +291,11 @@ impl CodingApplication {
             .context("workspace MCP requires application ownership")?;
         anyhow::ensure!(!stop.is_cancelled(), "workspace MCP preparation stopped");
         let workspace = crate::workspace_identity::WorkspaceIdentity::capture(cwd)?;
-        let startup = self
-            .host
-            .prepare_external_tools(workspace.path(), owner.background().work_stop());
+        let startup = self.host.prepare_external_tools(
+            workspace.path(),
+            owner.background().work_stop(),
+            retention,
+        );
         workspace.check()?;
         anyhow::ensure!(!stop.is_cancelled(), "workspace MCP preparation stopped");
         let scope = startup
@@ -392,14 +397,18 @@ impl CodingApplication {
                 }
                 target => target,
             };
-            let (application, runtime) =
-                application.setup_runtime(&cwd, &selected, questions.clone())?;
+            let (application, runtime) = application.setup_runtime(
+                &cwd,
+                &selected,
+                questions.clone(),
+                target.is_persisted(),
+            )?;
             if let Some(reasoning) = options.reasoning {
                 runtime.agent.validate_reasoning(reasoning)?;
             }
             anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
             let (session, reasoning) = match target {
-                SessionTarget::Create(path) => {
+                target @ (SessionTarget::Create(_) | SessionTarget::InMemory) => {
                     let reasoning = match options.reasoning {
                         Some(explicit) => explicit,
                         None => runtime
@@ -407,8 +416,7 @@ impl CodingApplication {
                             .fit_reasoning(application.default_reasoning()?.unwrap_or_default())?,
                     };
                     anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
-                    let session = Session::create_bound(
-                        path,
+                    let session = target.create_bound(
                         Some(&cwd),
                         selection,
                         runtime.agent.model().clone(),
@@ -461,7 +469,12 @@ impl CodingApplication {
             .cwd()
             .context("coding requires a working directory")?;
         let catalog = self.host.sessions(Some(cwd.to_path_buf()));
-        let (recipe, runtime) = self.setup_runtime(cwd, &selected.into(), questions.clone())?;
+        let (recipe, runtime) = self.setup_runtime(
+            cwd,
+            &selected.into(),
+            questions.clone(),
+            session.is_persisted(),
+        )?;
         SessionSetup::from_prepared(
             session,
             catalog,
@@ -478,8 +491,17 @@ impl CodingApplication {
         cwd: &Path,
         selected: &CodingModel,
         questions: Option<Arc<QuestionCustody>>,
+        persistent_session: bool,
     ) -> Result<(Self, ApplicationRuntime)> {
         let mut recipe = self.clone();
+        recipe.persistent_session = persistent_session;
+        anyhow::ensure!(
+            persistent_session
+                || recipe.mcp.manager().is_none_or(
+                    |manager| manager.diagnostics_retention() == crate::McpDiagnostics::Memory
+                ),
+            "an in-memory Session requires memory-only MCP diagnostics"
+        );
         recipe.chatgpt = match selected {
             CodingModel::ChatGpt(model) => Some(model.clone()),
             CodingModel::Configured(_) | CodingModel::Unavailable(_) => None,
@@ -562,7 +584,9 @@ impl CodingApplication {
             self.processes.clone(),
             environment.clone(),
         )?));
-        if let CodingRole::Main(owner) = &self.role {
+        if self.persistent_session
+            && let CodingRole::Main(owner) = &self.role
+        {
             sources.push(Arc::new(subagent::Subagent::new(
                 self,
                 cwd,
@@ -640,7 +664,7 @@ impl Application for CodingApplication {
         let mut recipe = self.clone();
         anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
         let diagnostics = if matches!(self.mcp, CodingMcp::Workspace(_)) {
-            recipe.configure_workspace_mcp(cwd, stop, false)?
+            recipe.configure_workspace_mcp(cwd, stop, crate::McpDiagnostics::RetainedFile, false)?
         } else {
             Vec::new()
         };

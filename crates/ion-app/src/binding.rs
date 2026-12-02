@@ -20,6 +20,8 @@ use crate::{
 /// from an earlier retained acquisition. Creating a Session requires preflight.
 pub enum SessionTarget {
     Create(PathBuf),
+    /// A native journal retained only by this process, with no catalog entry.
+    InMemory,
     Open {
         path: PathBuf,
         expected_id: Option<uuid::Uuid>,
@@ -37,6 +39,30 @@ pub enum SessionTarget {
 }
 
 impl SessionTarget {
+    pub(crate) fn is_persisted(&self) -> bool {
+        match self {
+            Self::InMemory => false,
+            Self::Acquired(session) => session.is_persisted(),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn create_bound(
+        self,
+        cwd: Option<&Path>,
+        selection: ion_core::ToolSelection,
+        model: ModelRef,
+        reasoning: Reasoning,
+    ) -> Result<Session> {
+        match self {
+            Self::Create(path) => Ok(Session::create_bound(
+                path, cwd, selection, model, reasoning,
+            )?),
+            Self::InMemory => Ok(Session::in_memory_bound(cwd, selection, model, reasoning)?),
+            _ => anyhow::bail!("only a fresh Session target can be seeded"),
+        }
+    }
+
     /// Acquire on a retained blocking worker. A caller can inspect the opened
     /// Session and transfer it into setup without replaying the journal again.
     pub fn prepare(
@@ -54,6 +80,7 @@ impl SessionTarget {
     pub(crate) fn acquire(self, cwd: Option<&Path>) -> Result<Arc<Session>> {
         let (session, expected_id) = match self {
             Self::Create(path) => (Arc::new(Session::create(path, cwd)?), None),
+            Self::InMemory => (Arc::new(Session::in_memory(cwd)?), None),
             Self::Open { path, expected_id } => (Arc::new(Session::open(path)?), expected_id),
             Self::OpenAtModel {
                 path,
@@ -663,13 +690,16 @@ impl BindingSource {
                     .agent
                     .fit_reasoning(self.application.default_reasoning()?.unwrap_or_default())?;
                 check_stop(&stop)?;
-                let path = self.catalog.new_path()?;
+                let target = if self.session.is_persisted() {
+                    SessionTarget::Create(self.catalog.new_path()?)
+                } else {
+                    SessionTarget::InMemory
+                };
                 let mut selection = prepared.runtime.agent.tool_selection().clone();
                 if let Some(saved) = self.session.tool_selection() {
                     selection = selection.narrowed_by(saved);
                 }
-                let session = Arc::new(Session::create_bound(
-                    path,
+                let session = Arc::new(target.create_bound(
                     self.session.cwd(),
                     selection,
                     prepared.runtime.agent.model().clone(),
@@ -692,8 +722,11 @@ impl BindingSource {
                     runtime: self.runtime.clone(),
                 };
                 check_stop(&stop)?;
-                let path = self.catalog.new_path()?;
-                let session = Arc::new(self.session.clone_to(path)?);
+                let session = Arc::new(if self.session.is_persisted() {
+                    self.session.clone_to(self.catalog.new_path()?)?
+                } else {
+                    self.session.copy_in_memory(None)?
+                });
                 let session_id = session.id().to_string();
                 Ok(BindingDelta {
                     prepared: PreparedChange::Replacement(session, prepared),
@@ -705,8 +738,11 @@ impl BindingSource {
                 let (model, _) = self.session.fork_preferences(point)?;
                 let prepared = self.prepare(self.session.cwd(), Some(&model))?;
                 check_stop(&stop)?;
-                let path = self.catalog.new_path()?;
-                let session = Arc::new(self.session.fork_to(path, point)?);
+                let session = Arc::new(if self.session.is_persisted() {
+                    self.session.fork_to(self.catalog.new_path()?, point)?
+                } else {
+                    self.session.copy_in_memory(Some(point))?
+                });
                 let session_id = session.id().to_string();
                 Ok(BindingDelta {
                     prepared: PreparedChange::Replacement(session, prepared),
@@ -727,6 +763,10 @@ impl BindingSource {
                 })
             }
             BindingChange::SwitchSession { path, expected_id } => {
+                ensure!(
+                    self.session.is_persisted(),
+                    "cannot reopen a saved Session in a nonpersistent invocation"
+                );
                 self.session.ensure_idle()?;
                 let (path, expected_id) = if expected_id.is_some() {
                     (path, expected_id)

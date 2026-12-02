@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    McpConfig, McpExposure, McpServer, Server,
+    McpConfig, McpDiagnostics, McpExposure, McpServer, Server,
     catalog::{Catalog, fetch_tools, publish_tools, register_tools},
     connection::{self, combine_cleanup},
     conversion,
@@ -36,6 +36,7 @@ mod tests;
 pub struct McpTools {
     definitions: std::collections::BTreeMap<String, McpServer>,
     definition_digest: String,
+    retention: McpDiagnostics,
     workspace: crate::workspace_identity::WorkspaceIdentity,
     state: SyncRwLock<ManagerState>,
     catalog: Arc<SyncRwLock<Catalog>>,
@@ -204,13 +205,18 @@ impl McpTools {
     /// Admit the trusted definitions and start their owned connection workers.
     /// A host that starts a manager must shut it down and join before exit.
     pub fn start(config: &McpConfig, cwd: &Path, stop: CancellationToken) -> McpStartup {
-        let startup = Self::prepare(config, cwd, stop);
+        let startup = Self::prepare(config, cwd, stop, McpDiagnostics::RetainedFile);
         startup.start_connections();
         startup
     }
 
     /// Admit definitions without launching processes or opening connections.
-    pub(crate) fn prepare(config: &McpConfig, cwd: &Path, stop: CancellationToken) -> McpStartup {
+    pub(crate) fn prepare(
+        config: &McpConfig,
+        cwd: &Path,
+        stop: CancellationToken,
+        retention: McpDiagnostics,
+    ) -> McpStartup {
         let workspace = match crate::workspace_identity::WorkspaceIdentity::capture(cwd) {
             Ok(workspace) => workspace,
             Err(error) => {
@@ -248,6 +254,7 @@ impl McpTools {
                     definitions,
                     // Exposure patterns have an order, unlike map equality.
                     definition_digest: crate::config_file::content_digest(&bytes),
+                    retention,
                     workspace,
                     state: SyncRwLock::new(ManagerState::default()),
                     catalog: Arc::new(SyncRwLock::new(Catalog::new())),
@@ -266,7 +273,9 @@ impl McpTools {
     }
 
     pub(crate) fn same_scope(&self, other: &Self) -> bool {
-        self.workspace == other.workspace && self.definition_digest == other.definition_digest
+        self.workspace == other.workspace
+            && self.definition_digest == other.definition_digest
+            && self.retention == other.retention
     }
 
     pub(crate) fn same_workspace(&self, other: &Self) -> bool {
@@ -282,6 +291,10 @@ impl McpTools {
             "MCP definitions belong to another workspace"
         );
         self.workspace.check()
+    }
+
+    pub(crate) fn diagnostics_retention(&self) -> McpDiagnostics {
+        self.retention
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -469,6 +482,7 @@ impl McpTools {
             self.workspace.path(),
             self.catalog.clone(),
             stop.clone(),
+            self.retention,
         )
         .await?;
         let server = Arc::new(server);

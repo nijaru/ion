@@ -51,6 +51,25 @@ This is neither a liveness check nor a guarantee about which effects ran.
 A Turn with no currently missing results can still contain an earlier unknown
 outcome. None of these values authorize replay.
 
+## Work without saving a Session
+
+Pass `--no-session` to `ion chat`, `ion run` or `ion rpc` to keep the
+Session in memory. Turns, inspection and history work until the process
+exits. A new Session, clone or fork stays in memory. You cannot combine
+this flag with `--session`, `--resume` or `--continue`, or switch to a
+saved Session from inside the invocation.
+
+Ion does not create a Session database, automatic shell capture files or
+stdio MCP stderr files in this mode. Shell previews remain available when
+the in-memory raw capture budget runs out; Ion reports the capture error.
+Managed delegation is unavailable because it requires a saved parent.
+RPC request keys deduplicate only within the live Session. The JSONL
+`session` record and RPC `ready` and `get_state` report `persisted: false`.
+
+This is a storage option, not a sandbox or a privacy promise. Tools can
+still change workspace files and perform external effects. Your model
+provider still receives requests. Explicit exports still write files.
+
 ## Saved input and attachments
 
 Attach UTF-8 text files or pictures with `ion run @notes.md @screenshot.png 'Explain this'`, or `/file PATH` in chat. Use `--image PATH` when the operand must be an image. These requests need a [configured model](../README.md#set-up-a-model) with image support when applicable.

@@ -171,25 +171,10 @@ impl Session {
     /// Turn completed anywhere in this journal cut. The closure need not be
     /// on the selected path. Read only the chosen assistant record.
     pub fn last_completed_answer(&self) -> Result<Option<String>, SessionError> {
-        if self.journal().file.is_none() {
-            let store = self.lock_store()?;
-            return read_completed_answer(
-                &store.connection,
-                store.working.context_index.last_completed_answer(),
-            );
-        }
-
-        let connection = self.open_file_reader()?;
-        let (snapshot, target) = {
-            let store = self.lock_store()?;
-            let snapshot = connection.unchecked_transaction()?;
-            self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
-            (
-                snapshot,
-                store.working.context_index.last_completed_answer(),
-            )
-        };
-        read_completed_answer(&snapshot, target)
+        self.read_committed(
+            |store, _| Ok(store.working.context_index.last_completed_answer()),
+            read_completed_answer,
+        )
     }
 
     /// Read one bounded page of committed history; `None` means the cursor's
@@ -200,99 +185,103 @@ impl Session {
         &self,
         before: Option<TranscriptCursor>,
     ) -> Result<Option<TranscriptPage>, SessionError> {
-        let connection = self.open_file_reader()?;
-        let (snapshot, cursor, bundles) = {
-            let store = self.lock_store()?;
-            let index = &store.working.context_index;
-            let cursor = before.unwrap_or_else(|| TranscriptCursor {
-                session: self.id(),
-                selection: index.selection,
-                cut: store.working.state.sequence,
-                root: index.display_head(),
-            });
-            if cursor.session != self.id()
-                || cursor.selection != index.selection
-                || cursor.cut > store.working.state.sequence
-            {
-                return Ok(None);
-            }
-            let snapshot = connection.unchecked_transaction()?;
-            self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
-            let mut bundles = Vec::new();
-            let mut root = cursor.root;
-            let mut available = PAGE_RECORDS;
-            while root != 0 && available != 0 {
-                let dependents = index.display_bundle(root, cursor.cut);
-                let mut records = Vec::new();
-                // An empty list marks an indivisible bundle above the count
-                // limit. Do not copy a potentially huge list out of the index.
-                let count = if dependents.len() >= PAGE_RECORDS {
-                    1
-                } else {
-                    1 + dependents.len()
-                };
-                if count > available {
-                    break;
-                }
-                if dependents.len() < PAGE_RECORDS {
-                    records.push(root);
-                    records.extend(dependents.iter().map(|fact| fact.entry));
-                }
-                available -= count;
-                let parent = index.display_parent(root);
-                bundles.push(DisplayBundle {
-                    root,
-                    parent,
-                    records,
-                    first_tool: index.first_tool_number(root),
+        self.read_committed(
+            |store, _| {
+                let index = &store.working.context_index;
+                let cursor = before.unwrap_or_else(|| TranscriptCursor {
+                    session: self.id(),
+                    selection: index.selection,
+                    cut: store.working.state.sequence,
+                    root: index.display_head(),
                 });
-                root = parent;
-            }
-            (snapshot, cursor, bundles)
-        };
-        let mut budget = PAGE_BYTES;
-        let mut older = cursor.root;
-        let mut projected = Vec::new();
-        let mut tool_starts = BTreeMap::new();
-        let mut size = snapshot.prepare_cached("SELECT length(body) FROM entries WHERE seq=?1")?;
-        for bundle in bundles {
-            let mut bytes = 0usize;
-            for &record in &bundle.records {
-                bytes = bytes.saturating_add(encoded_len(&mut size, record)?);
-                if bytes > PAGE_BYTES {
-                    break;
+                if cursor.session != self.id()
+                    || cursor.selection != index.selection
+                    || cursor.cut > store.working.state.sequence
+                {
+                    return Ok(None);
                 }
-            }
-            let items = if bundle.records.is_empty() || bytes > PAGE_BYTES {
-                vec![TranscriptItem::Oversized {
-                    source: TranscriptSource {
-                        entry: bundle.root,
-                        part: 0,
-                    },
-                }]
-            } else {
-                if bytes > budget {
-                    break;
+                let mut bundles = Vec::new();
+                let mut root = cursor.root;
+                let mut available = PAGE_RECORDS;
+                while root != 0 && available != 0 {
+                    let dependents = index.display_bundle(root, cursor.cut);
+                    let mut records = Vec::new();
+                    // An empty list marks an indivisible bundle above the count
+                    // limit. Do not copy a potentially huge list out of the index.
+                    let count = if dependents.len() >= PAGE_RECORDS {
+                        1
+                    } else {
+                        1 + dependents.len()
+                    };
+                    if count > available {
+                        break;
+                    }
+                    if dependents.len() < PAGE_RECORDS {
+                        records.push(root);
+                        records.extend(dependents.iter().map(|fact| fact.entry));
+                    }
+                    available -= count;
+                    let parent = index.display_parent(root);
+                    bundles.push(DisplayBundle {
+                        root,
+                        parent,
+                        records,
+                        first_tool: index.first_tool_number(root),
+                    });
+                    root = parent;
                 }
-                budget -= bytes;
-                read_display_bundle(&snapshot, bundle.records)?.items
-            };
-            older = bundle.parent;
-            if let Some(first) = bundle.first_tool {
-                tool_starts.insert(bundle.root, first);
-            }
-            projected.extend(items.into_iter().rev());
-        }
-        projected.reverse();
-        Ok(Some(TranscriptPage {
-            cursor,
-            projection: TranscriptProjection { items: projected },
-            tool_starts,
-            older: (older != 0).then_some(TranscriptCursor {
-                root: older,
-                ..cursor
-            }),
-        }))
+                Ok(Some((cursor, bundles)))
+            },
+            |snapshot, selection| {
+                let Some((cursor, bundles)) = selection else {
+                    return Ok(None);
+                };
+                let mut budget = PAGE_BYTES;
+                let mut older = cursor.root;
+                let mut projected = Vec::new();
+                let mut tool_starts = BTreeMap::new();
+                let mut size =
+                    snapshot.prepare_cached("SELECT length(body) FROM entries WHERE seq=?1")?;
+                for bundle in bundles {
+                    let mut bytes = 0usize;
+                    for &record in &bundle.records {
+                        bytes = bytes.saturating_add(encoded_len(&mut size, record)?);
+                        if bytes > PAGE_BYTES {
+                            break;
+                        }
+                    }
+                    let items = if bundle.records.is_empty() || bytes > PAGE_BYTES {
+                        vec![TranscriptItem::Oversized {
+                            source: TranscriptSource {
+                                entry: bundle.root,
+                                part: 0,
+                            },
+                        }]
+                    } else {
+                        if bytes > budget {
+                            break;
+                        }
+                        budget -= bytes;
+                        read_display_bundle(snapshot, bundle.records)?.items
+                    };
+                    older = bundle.parent;
+                    if let Some(first) = bundle.first_tool {
+                        tool_starts.insert(bundle.root, first);
+                    }
+                    projected.extend(items.into_iter().rev());
+                }
+                projected.reverse();
+                Ok(Some(TranscriptPage {
+                    cursor,
+                    projection: TranscriptProjection { items: projected },
+                    tool_starts,
+                    older: (older != 0).then_some(TranscriptCursor {
+                        root: older,
+                        ..cursor
+                    }),
+                }))
+            },
+        )
     }
 
     /// Expand one source omitted by a transcript page. This uses the same
@@ -303,43 +292,44 @@ impl Session {
         page: TranscriptCursor,
         source: TranscriptSource,
     ) -> Result<Option<TranscriptProjection>, SessionError> {
-        let connection = self.open_file_reader()?;
-        let (snapshot, records) = {
-            let store = self.lock_store()?;
-            let index = &store.working.context_index;
-            if page.session != self.id()
-                || page.selection != index.selection
-                || page.cut > store.working.state.sequence
-                || source.entry == 0
-            {
-                return Ok(None);
-            }
-            // A page can contain at most this many roots. Never traverse an
-            // arbitrary prefix in response to a source supplied by a reader.
-            let mut root = page.root;
-            for _ in 1..PAGE_RECORDS {
-                if root <= source.entry {
-                    break;
+        self.read_committed(
+            |store, _| {
+                let index = &store.working.context_index;
+                if page.session != self.id()
+                    || page.selection != index.selection
+                    || page.cut > store.working.state.sequence
+                    || source.entry == 0
+                {
+                    return Ok(None);
                 }
-                root = index.display_parent(root);
-            }
-            if root != source.entry {
-                return Ok(None);
-            }
-            let dependents = index.display_bundle(root, page.cut);
-            if dependents.len() >= EVIDENCE_RECORDS {
-                return Err(SessionError::EntryTooLarge);
-            }
-            let snapshot = connection.unchecked_transaction()?;
-            self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
-            (
-                snapshot,
-                std::iter::once(root)
-                    .chain(dependents.iter().map(|fact| fact.entry))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        Ok(Some(read_bounded_evidence(&snapshot, records)?))
+                // A page can contain at most this many roots. Never traverse an
+                // arbitrary prefix in response to a source supplied by a reader.
+                let mut root = page.root;
+                for _ in 1..PAGE_RECORDS {
+                    if root <= source.entry {
+                        break;
+                    }
+                    root = index.display_parent(root);
+                }
+                if root != source.entry {
+                    return Ok(None);
+                }
+                let dependents = index.display_bundle(root, page.cut);
+                if dependents.len() >= EVIDENCE_RECORDS {
+                    return Err(SessionError::EntryTooLarge);
+                }
+                Ok(Some(
+                    std::iter::once(root)
+                        .chain(dependents.iter().map(|fact| fact.entry))
+                        .collect::<Vec<_>>(),
+                ))
+            },
+            |snapshot, records| {
+                records
+                    .map(|records| read_bounded_evidence(snapshot, records))
+                    .transpose()
+            },
+        )
     }
 
     /// Read one top-level tool (including its children), using global numbering
@@ -349,63 +339,68 @@ impl Session {
         cursor: Option<ToolEvidenceCursor>,
         target: ToolEvidenceTarget,
     ) -> Result<Option<ToolEvidence>, SessionError> {
-        let connection = self.open_file_reader()?;
-        let (snapshot, cursor, number, total, occurrence, records) = {
-            let store = self.lock_store()?;
-            let index = &store.working.context_index;
-            let cursor = cursor.unwrap_or_else(|| ToolEvidenceCursor {
-                session: self.id(),
-                selection: index.selection,
-                cut: store.working.state.sequence,
-                head: index.tool_head(),
-            });
-            if !cursor.is_current(self.id(), index.selection, store.working.state.sequence) {
-                return Ok(None);
-            }
-            let total = index.tool_count(cursor.head);
-            let number = match target {
-                ToolEvidenceTarget::Latest => NonZeroUsize::new(total),
-                ToolEvidenceTarget::Number(number) => Some(number),
-                ToolEvidenceTarget::Occurrence(occurrence) => index
-                    .tool_number(cursor.head, occurrence)
-                    .and_then(NonZeroUsize::new),
-            };
-            let Some(number) = number else {
-                return Ok(None);
-            };
-            let Some(occurrence) = index.tool_at(cursor.head, number.get()) else {
-                return Ok(None);
-            };
-            let mut records = vec![occurrence.assistant_entry];
-            for fact in index
-                .display_bundle(occurrence.assistant_entry, cursor.cut)
-                .iter()
-                .filter(|fact| fact.ordinal == Some(occurrence.ordinal))
-            {
-                if records.len() == EVIDENCE_RECORDS {
-                    return Err(SessionError::EntryTooLarge);
+        self.read_committed(
+            |store, _| {
+                let index = &store.working.context_index;
+                let cursor = cursor.unwrap_or_else(|| ToolEvidenceCursor {
+                    session: self.id(),
+                    selection: index.selection,
+                    cut: store.working.state.sequence,
+                    head: index.tool_head(),
+                });
+                if !cursor.is_current(self.id(), index.selection, store.working.state.sequence) {
+                    return Ok(None);
                 }
-                records.push(fact.entry);
-            }
-            let snapshot = connection.unchecked_transaction()?;
-            self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
-            (snapshot, cursor, number, total, occurrence, records)
-        };
-        let activity = read_bounded_evidence(&snapshot, records)?
-            .items
-            .into_iter()
-            .flat_map(|item| match item {
-                TranscriptItem::ActivityGroup(group) => group.activities.into_iter(),
-                _ => Vec::new().into_iter(),
-            })
-            .find(|activity| activity.identity == TranscriptActivityIdentity::Tool(occurrence))
-            .ok_or(SessionError::InvalidHistory)?;
-        Ok(Some(ToolEvidence {
-            cursor,
-            number,
-            total,
-            activity,
-        }))
+                let total = index.tool_count(cursor.head);
+                let number = match target {
+                    ToolEvidenceTarget::Latest => NonZeroUsize::new(total),
+                    ToolEvidenceTarget::Number(number) => Some(number),
+                    ToolEvidenceTarget::Occurrence(occurrence) => index
+                        .tool_number(cursor.head, occurrence)
+                        .and_then(NonZeroUsize::new),
+                };
+                let Some(number) = number else {
+                    return Ok(None);
+                };
+                let Some(occurrence) = index.tool_at(cursor.head, number.get()) else {
+                    return Ok(None);
+                };
+                let mut records = vec![occurrence.assistant_entry];
+                for fact in index
+                    .display_bundle(occurrence.assistant_entry, cursor.cut)
+                    .iter()
+                    .filter(|fact| fact.ordinal == Some(occurrence.ordinal))
+                {
+                    if records.len() == EVIDENCE_RECORDS {
+                        return Err(SessionError::EntryTooLarge);
+                    }
+                    records.push(fact.entry);
+                }
+                Ok(Some((cursor, number, total, occurrence, records)))
+            },
+            |snapshot, selection| {
+                let Some((cursor, number, total, occurrence, records)) = selection else {
+                    return Ok(None);
+                };
+                let activity = read_bounded_evidence(snapshot, records)?
+                    .items
+                    .into_iter()
+                    .flat_map(|item| match item {
+                        TranscriptItem::ActivityGroup(group) => group.activities.into_iter(),
+                        _ => Vec::new().into_iter(),
+                    })
+                    .find(|activity| {
+                        activity.identity == TranscriptActivityIdentity::Tool(occurrence)
+                    })
+                    .ok_or(SessionError::InvalidHistory)?;
+                Ok(Some(ToolEvidence {
+                    cursor,
+                    number,
+                    total,
+                    activity,
+                }))
+            },
+        )
     }
 
     pub(super) fn tool_capture_page(
@@ -415,72 +410,72 @@ impl Session {
         index: usize,
         offset: u64,
     ) -> Result<ToolCapturePage, SessionError> {
-        let connection = self.open_file_reader()?;
-        let (snapshot, result_entry) = {
-            let store = self.lock_store()?;
-            let tools = &store.working.context_index;
-            let revision = store.working.state.sequence;
-            if !cursor.is_current(self.id(), tools.selection, revision) {
-                return Err(SessionError::StaleToolEvidence);
-            }
-            if tools.tool_number(cursor.head, occurrence).is_none() {
-                return Err(SessionError::ToolCaptureNotObserved);
-            }
-            let result_entry =
-                tools.tool_batch(occurrence.assistant_entry).results[occurrence.ordinal];
-            if result_entry == 0 || result_entry > cursor.cut {
-                return Err(SessionError::ToolCaptureNotObserved);
-            }
-            let snapshot = connection.unchecked_transaction()?;
-            self.check_read_snapshot(&snapshot, revision)?;
-            (snapshot, result_entry)
-        };
-        let SessionEntry::Assistant {
-            turn,
-            message,
-            tool_activities,
-            ..
-        } = read_entry(&snapshot, occurrence.assistant_entry)?
-        else {
-            return Err(SessionError::InvalidHistory);
-        };
-        let call = message
-            .content
-            .iter()
-            .filter_map(|part| match part {
-                Content::ToolCall(call) => Some(call),
-                _ => None,
-            })
-            .nth(occurrence.ordinal)
-            .ok_or(SessionError::InvalidHistory)?;
-        let activity = tool_activities
-            .get(occurrence.ordinal)
-            .filter(|activity| activity.call_id == call.id)
-            .ok_or(SessionError::InvalidHistory)?;
-        if activity.activity.kind != crate::ToolActivityKind::Command {
-            return Err(SessionError::ToolCaptureNotObserved);
-        }
-        let SessionEntry::ToolResult {
-            turn: recorded,
-            result,
-        } = read_entry(&snapshot, result_entry)?
-        else {
-            return Err(SessionError::InvalidHistory);
-        };
-        if recorded != turn || result.call_id != call.id || result.name != call.name {
-            return Err(SessionError::InvalidHistory);
-        }
-        let crate::ToolOutcome::Observed { output, .. } = result.outcome else {
-            return Err(SessionError::ToolCaptureNotObserved);
-        };
-        let retained = output.artifacts.len();
-        let capture = output
-            .artifacts
-            .into_iter()
-            .nth(index)
-            .ok_or(SessionError::ToolCaptureOutOfRange { index, retained })?;
-        let page = artifacts::read_page(&snapshot, &capture, offset, artifacts::PAGE_BYTES)?;
-        Ok(ToolCapturePage { capture, page })
+        self.read_committed(
+            |store, _| {
+                let tools = &store.working.context_index;
+                let revision = store.working.state.sequence;
+                if !cursor.is_current(self.id(), tools.selection, revision) {
+                    return Err(SessionError::StaleToolEvidence);
+                }
+                if tools.tool_number(cursor.head, occurrence).is_none() {
+                    return Err(SessionError::ToolCaptureNotObserved);
+                }
+                let result_entry =
+                    tools.tool_batch(occurrence.assistant_entry).results[occurrence.ordinal];
+                if result_entry == 0 || result_entry > cursor.cut {
+                    return Err(SessionError::ToolCaptureNotObserved);
+                }
+                Ok(result_entry)
+            },
+            |snapshot, result_entry| {
+                let SessionEntry::Assistant {
+                    turn,
+                    message,
+                    tool_activities,
+                    ..
+                } = read_entry(snapshot, occurrence.assistant_entry)?
+                else {
+                    return Err(SessionError::InvalidHistory);
+                };
+                let call = message
+                    .content
+                    .iter()
+                    .filter_map(|part| match part {
+                        Content::ToolCall(call) => Some(call),
+                        _ => None,
+                    })
+                    .nth(occurrence.ordinal)
+                    .ok_or(SessionError::InvalidHistory)?;
+                let activity = tool_activities
+                    .get(occurrence.ordinal)
+                    .filter(|activity| activity.call_id == call.id)
+                    .ok_or(SessionError::InvalidHistory)?;
+                if activity.activity.kind != crate::ToolActivityKind::Command {
+                    return Err(SessionError::ToolCaptureNotObserved);
+                }
+                let SessionEntry::ToolResult {
+                    turn: recorded,
+                    result,
+                } = read_entry(snapshot, result_entry)?
+                else {
+                    return Err(SessionError::InvalidHistory);
+                };
+                if recorded != turn || result.call_id != call.id || result.name != call.name {
+                    return Err(SessionError::InvalidHistory);
+                }
+                let crate::ToolOutcome::Observed { output, .. } = result.outcome else {
+                    return Err(SessionError::ToolCaptureNotObserved);
+                };
+                let retained = output.artifacts.len();
+                let capture = output
+                    .artifacts
+                    .into_iter()
+                    .nth(index)
+                    .ok_or(SessionError::ToolCaptureOutOfRange { index, retained })?;
+                let page = artifacts::read_page(snapshot, &capture, offset, artifacts::PAGE_BYTES)?;
+                Ok(ToolCapturePage { capture, page })
+            },
+        )
     }
 
     /// Visit top-level tool summaries and saved results, newest first, at one
@@ -491,13 +486,27 @@ impl Session {
         &self,
         mut visit: impl FnMut(NonZeroUsize, &TranscriptActivity),
     ) -> Result<(), SessionError> {
-        let connection = self.open_file_reader()?;
+        let connection = self
+            .is_persisted()
+            .then(|| self.open_file_reader())
+            .transpose()?;
         let (snapshot, cut, mut head) = {
             let store = self.lock_store()?;
             let cut = store.working.state.sequence;
-            let snapshot = connection.unchecked_transaction()?;
-            self.check_read_snapshot(&snapshot, cut)?;
+            let snapshot = if let Some(connection) = &connection {
+                let snapshot = connection.unchecked_transaction()?;
+                self.check_read_snapshot(&snapshot, cut)?;
+                Some(snapshot)
+            } else {
+                None
+            };
             (snapshot, cut, store.working.context_index.tool_head())
+        };
+        // Pathless rows at or below the captured cut cannot change. Borrow
+        // the Store for each row, never while calling the visitor.
+        let read = |entry| match &snapshot {
+            Some(snapshot) => read_entry(snapshot, entry),
+            None => read_entry(&self.lock_store()?.connection, entry),
         };
         while head != 0 {
             // Batch links and already-committed results are immutable. An
@@ -515,7 +524,7 @@ impl Session {
                 tool_activities,
                 termination,
                 ..
-            } = read_entry(&snapshot, head)?
+            } = read(head)?
             else {
                 return Err(SessionError::InvalidHistory);
             };
@@ -543,7 +552,7 @@ impl Session {
                     &termination,
                 );
                 if entry != 0 && entry <= cut {
-                    match read_entry(&snapshot, entry)? {
+                    match read(entry)? {
                         SessionEntry::ToolResult {
                             turn: recorded,
                             result,
@@ -617,114 +626,114 @@ impl Session {
         &self,
         after: Option<PresentationCursor>,
     ) -> Result<SessionPresentation, SessionError> {
-        let connection = self.open_file_reader()?;
-        let (
-            snapshot,
-            header,
-            revision,
-            selection,
-            head_entry,
-            reasoning,
-            unfinished,
-            usage,
-            selected,
-            after,
-            checkpoint,
-            prompts,
-        ) = {
-            let store = self.lock_store()?;
-            let snapshot = connection.unchecked_transaction()?;
-            let header = self.check_read_snapshot(&snapshot, store.working.state.sequence)?;
-            let revision = store.working.state.sequence;
-            let index = &store.working.context_index;
-            let state = &store.working.state;
-            let unfinished = match state.unfinished() {
-                Some(UnfinishedWork::Turn {
-                    turn,
-                    pending_tools,
-                }) => {
-                    let pending_tools = if let Some(tools) = pending_tools {
-                        let first = index
-                            .tool_number(index.tool_head(), tools.first)
-                            .and_then(NonZeroUsize::new)
-                            .ok_or(SessionError::InvalidHistory)?;
-                        Some(PendingToolEvidence {
-                            count: tools.count,
-                            first,
-                        })
-                    } else {
-                        None
-                    };
+        self.read_committed(
+            |store, header| {
+                let revision = store.working.state.sequence;
+                let index = &store.working.context_index;
+                let state = &store.working.state;
+                let unfinished = match state.unfinished() {
                     Some(UnfinishedWork::Turn {
                         turn,
                         pending_tools,
-                    })
-                }
-                Some(UnfinishedWork::Shell { admission_entry }) => {
-                    Some(UnfinishedWork::Shell { admission_entry })
-                }
-                None => None,
-            };
-            let after = after.filter(|cut| {
-                cut.session == header.id
-                    && cut.selection == index.selection
-                    && cut.revision <= revision
-            });
-            let (after, selected) = match after.and_then(|cut| index.transcript_after(cut.through))
-            {
-                Some(selected) => (after, selected),
-                None => (
-                    None,
+                    }) => {
+                        let pending_tools = if let Some(tools) = pending_tools {
+                            let first = index
+                                .tool_number(index.tool_head(), tools.first)
+                                .and_then(NonZeroUsize::new)
+                                .ok_or(SessionError::InvalidHistory)?;
+                            Some(PendingToolEvidence {
+                                count: tools.count,
+                                first,
+                            })
+                        } else {
+                            None
+                        };
+                        Some(UnfinishedWork::Turn {
+                            turn,
+                            pending_tools,
+                        })
+                    }
+                    Some(UnfinishedWork::Shell { admission_entry }) => {
+                        Some(UnfinishedWork::Shell { admission_entry })
+                    }
+                    None => None,
+                };
+                let after = after.filter(|cut| {
+                    cut.session == header.id
+                        && cut.selection == index.selection
+                        && cut.revision <= revision
+                });
+                let (after, selected) =
+                    match after.and_then(|cut| index.transcript_after(cut.through)) {
+                        Some(selected) => (after, selected),
+                        None => (
+                            None,
+                            index
+                                .transcript_after(0)
+                                .expect("root terminates every ancestry"),
+                        ),
+                    };
+                let checkpoint = if unfinished.is_some() {
+                    None
+                } else {
                     index
-                        .transcript_after(0)
-                        .expect("root terminates every ancestry"),
-                ),
-            };
-            let checkpoint = if unfinished.is_some() {
-                None
-            } else {
-                index
-                    .transcript_checkpoint()
-                    .map(|through| PresentationCursor {
-                        session: header.id,
-                        selection: index.selection,
-                        revision,
-                        through,
-                    })
-            };
-            (
-                snapshot,
-                header,
+                        .transcript_checkpoint()
+                        .map(|through| PresentationCursor {
+                            session: header.id,
+                            selection: index.selection,
+                            revision,
+                            through,
+                        })
+                };
+                Ok((
+                    header.id,
+                    header.name.clone(),
+                    revision,
+                    index.selection,
+                    index.head(),
+                    store.working.state.reasoning,
+                    unfinished,
+                    index.usage.total(),
+                    selected,
+                    after,
+                    checkpoint,
+                    index.prompt_recall.snapshot(),
+                ))
+            },
+            |snapshot,
+             (
+                id,
+                name,
                 revision,
-                index.selection,
-                index.head(),
-                store.working.state.reasoning,
+                selection,
+                head_entry,
+                reasoning,
                 unfinished,
-                index.usage.total(),
+                usage,
                 selected,
                 after,
                 checkpoint,
-                index.prompt_recall.snapshot(),
-            )
-        };
-        let transcript = TranscriptProjection::from_selected(
-            selected
-                .into_iter()
-                .map(|entry| Ok::<_, SessionError>((entry, read_entry(&snapshot, entry)?))),
-        )?;
-        Ok(SessionPresentation {
-            id: header.id,
-            revision,
-            selection,
-            head_entry,
-            name: header.name,
-            reasoning,
-            unfinished,
-            after,
-            checkpoint,
-            transcript,
-            prompts,
-            usage,
-        })
+                prompts,
+            )| {
+                let transcript =
+                    TranscriptProjection::from_selected(selected.into_iter().map(|entry| {
+                        Ok::<_, SessionError>((entry, read_entry(snapshot, entry)?))
+                    }))?;
+                Ok(SessionPresentation {
+                    id,
+                    revision,
+                    selection,
+                    head_entry,
+                    name,
+                    reasoning,
+                    unfinished,
+                    after,
+                    checkpoint,
+                    transcript,
+                    prompts,
+                    usage,
+                })
+            },
+        )
     }
 }

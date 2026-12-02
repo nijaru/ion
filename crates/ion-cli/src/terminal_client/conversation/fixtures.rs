@@ -4,7 +4,7 @@ use super::*;
 pub(in crate::terminal_client) fn document(projection: TranscriptProjection) -> Conversation {
     let mut conversation = Conversation {
         scope: Some(Scope {
-            path: "fixture.session".into(),
+            path: Some("fixture.session".into()),
             session: uuid::Uuid::nil(),
             selection: 0,
         }),

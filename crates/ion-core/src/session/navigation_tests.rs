@@ -629,8 +629,14 @@ fn terminal_snapshot_streams_selected_facts_but_keeps_global_recall_and_usage() 
 
 #[test]
 fn transcript_pages_remain_on_their_committed_cut_until_selection_changes() {
-    use crate::TranscriptItem;
     let (root, path, session) = fixture();
+    transcript_page_cut(session, Some(&path));
+    fs::remove_dir_all(root).unwrap();
+    transcript_page_cut(Session::in_memory(None).unwrap(), None);
+}
+
+fn transcript_page_cut(mut session: Session, path: Option<&Path>) {
+    use crate::TranscriptItem;
     finish(&session, "ancestor", "answer");
     let ancestor = session.context_position().unwrap().head_entry;
     finish(&session, "abandoned", "old branch");
@@ -696,16 +702,18 @@ fn transcript_pages_remain_on_their_committed_cut_until_selection_changes() {
     let after = first.projection.items.first().unwrap().source().unwrap();
     assert!(before.entry < after.entry);
     assert!(older.projection.items.iter().all(|item| !matches!(item, TranscriptItem::User(message) if message.parts.iter().any(|part| matches!(part, crate::TranscriptPart::Text(text) if text == "abandoned")))));
-    drop(session);
-    let session = Session::open(&path).unwrap();
-    assert_eq!(
-        session
-            .transcript_page(Some(first.cursor))
-            .unwrap()
-            .unwrap()
-            .projection,
-        first.projection
-    );
+    if let Some(path) = path {
+        drop(session);
+        session = Session::open(path).unwrap();
+        assert_eq!(
+            session
+                .transcript_page(Some(first.cursor))
+                .unwrap()
+                .unwrap()
+                .projection,
+            first.projection
+        );
+    }
     select(&session, ancestor);
     assert!(session.transcript_page(Some(cursor)).unwrap().is_none());
     assert!(
@@ -714,8 +722,6 @@ fn transcript_pages_remain_on_their_committed_cut_until_selection_changes() {
             .unwrap()
             .is_none()
     );
-    drop(session);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

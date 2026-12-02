@@ -107,6 +107,8 @@ jobs:
         run: python3 scripts/smoke_rpc_questions.py
       - name: RPC durable request admission and process-loss smoke
         run: python3 scripts/smoke_rpc_requests.py
+      - name: Nonpersistent CLI, RPC and terminal smoke
+        run: python3 -B scripts/smoke_no_session.py
       - name: RPC direct-shell authority and recovery smoke
         run: python3 scripts/smoke_rpc_shell.py
       - name: Operator tool veto smoke

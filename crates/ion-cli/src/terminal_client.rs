@@ -618,7 +618,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
     }
     if outcome.is_ok() {
         let refreshed: Result<()> = async {
-            let path = runtime.session().file_path()?;
+            let path = runtime.session().file_path().ok();
             let history = session_io::final_history(
                 runtime.session(),
                 ui.conversation.checkpoint(runtime.session()),

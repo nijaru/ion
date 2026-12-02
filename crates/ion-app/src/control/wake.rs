@@ -43,6 +43,10 @@ impl SessionControl<()> {
         input: Message,
         arm: impl FnOnce(WakeTarget) -> F,
     ) -> Result<RequestAdmission<()>> {
+        ensure!(
+            self.session().is_persisted(),
+            "scheduled wakeup requires a saved Session"
+        );
         let plan = self.prepare_request(key.clone(), input).await?;
         if let Some(receipt) = plan.existing() {
             return Ok(RequestAdmission::Existing {
@@ -81,6 +85,10 @@ impl SessionControl<()> {
         target: WakeTarget,
         arm: impl FnOnce(WakeTarget) -> F,
     ) -> Result<WakeRecovery> {
+        ensure!(
+            self.session().is_persisted(),
+            "scheduled wakeup requires a saved Session"
+        );
         ensure!(
             target.session == self.session().id(),
             "wakeup belongs to another Session"
