@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{
     ArtifactSource, SessionEntry, SessionError, artifacts,
-    store::{FORMAT_VERSION, Header, Store, StoreSeed, configure_connection, read_header},
+    store::{Header, Store, StoreSeed, configure_connection, read_header},
 };
 
 /// Native location and writer lease. Ownership moves with the live journal,
@@ -48,10 +48,7 @@ impl OpenedStore {
     ) -> Result<Self, SessionError> {
         // Validate and encode the prefix before reserving a path or touching disk.
         let seed = StoreSeed::prepare(entries)?;
-        let cwd = cwd.map(Path::canonicalize).transpose()?;
-        if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
-            return Err(SessionError::InvalidWorkingDirectory);
-        }
+        let header = Header::new(id, cwd)?;
         let filename = path.file_name().ok_or(SessionError::InvalidPath)?;
         let parent = path
             .parent()
@@ -67,14 +64,6 @@ impl OpenedStore {
         let connection = Connection::open(&path)?;
         configure_connection(&connection)?;
         prepare_writer(&connection)?;
-        let header = Header {
-            version: FORMAT_VERSION,
-            // Random prefixes remain useful as catalog selectors and short UI labels.
-            id,
-            provider_session_id: uuid::Uuid::now_v7(),
-            cwd,
-            name: None,
-        };
         let store = seed.initialize(connection, &header, |tx| {
             match artifact_source {
                 Some(ArtifactSource::Pinned(source)) => artifacts::copy(source, tx, entries)?,

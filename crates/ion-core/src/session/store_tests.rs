@@ -39,11 +39,9 @@ fn seed_append_and_reopen_use_only_the_acquired_connection() {
     let initial = [SessionEntry::ModelSelected {
         model: model("fixture"),
     }];
-    let connection = Connection::open_in_memory().unwrap();
-    configure_connection(&connection).unwrap();
     let mut working = store::StoreSeed::prepare(&initial)
         .unwrap()
-        .initialize(connection, &header, |_| Ok(()))
+        .initialize_in_memory(&header)
         .unwrap();
     let key = RequestKey::new("connection".into(), "once".into()).unwrap();
     let input = Message::user_input("accepted once".into(), []);

@@ -1,4 +1,4 @@
-//! The single durable authority for a Session and its execution facts.
+//! The single journal authority for a Session and its execution facts.
 //! SQLite commits related events atomically before any external effect runs.
 use std::{
     borrow::Borrow,
@@ -9,7 +9,7 @@ use std::{
 #[cfg(test)]
 use std::{fs, time::Duration};
 
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 use crate::operation::Executor;
 use crate::operation::{IdleSession, Operation, OperationError, OperationFailure, OperationOwner};
 use crate::tool_set::{ToolActivity, ToolSelection};
@@ -845,7 +845,8 @@ impl Session {
         cwd: Option<&Path>,
         selection: ToolSelection,
     ) -> Result<Self, SessionError> {
-        Self::create_configured(path.as_ref(), cwd, selection, None)
+        let entries = Self::initial_entries(selection, None);
+        Self::create_initial(path.as_ref(), cwd, uuid::Uuid::new_v4(), &entries, None)
     }
 
     /// Create a Session with its already validated model and reasoning. The
@@ -857,15 +858,49 @@ impl Session {
         model: ModelRef,
         reasoning: Reasoning,
     ) -> Result<Self, SessionError> {
-        Self::create_configured(path.as_ref(), cwd, selection, Some((model, reasoning)))
+        let entries = Self::initial_entries(selection, Some((model, reasoning)));
+        Self::create_initial(path.as_ref(), cwd, uuid::Uuid::new_v4(), &entries, None)
     }
 
-    fn create_configured(
-        path: &Path,
+    /// Create a native Session whose journal lives only in this process. An
+    /// explicit `cwd` must be an existing directory and is canonicalized; `None`
+    /// leaves the workspace unspecified. Receipts and recovery checkpoints
+    /// are only available while the Session is retained, including through
+    /// read-only lanes after shutdown. This does not restrict tool effects.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn in_memory(cwd: Option<&Path>) -> Result<Self, SessionError> {
+        Self::in_memory_initial(cwd, &[], Executor::default())
+    }
+
+    /// Create an in-memory Session with the same initial model, reasoning and
+    /// tool restriction as [`Self::create_bound`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn in_memory_bound(
         cwd: Option<&Path>,
         selection: ToolSelection,
-        binding: Option<(ModelRef, Reasoning)>,
+        model: ModelRef,
+        reasoning: Reasoning,
     ) -> Result<Self, SessionError> {
+        let entries = Self::initial_entries(selection, Some((model, reasoning)));
+        Self::in_memory_initial(cwd, &entries, Executor::default())
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    fn in_memory_initial(
+        cwd: Option<&Path>,
+        entries: &[SessionEntry],
+        executor: Executor,
+    ) -> Result<Self, SessionError> {
+        let seed = store::StoreSeed::prepare(entries)?;
+        let header = Header::new(uuid::Uuid::new_v4(), cwd)?;
+        let store = seed.initialize_in_memory(&header)?;
+        Ok(Self::from_store(store, header, None, executor))
+    }
+
+    fn initial_entries(
+        selection: ToolSelection,
+        binding: Option<(ModelRef, Reasoning)>,
+    ) -> Vec<SessionEntry> {
         let mut entries = Vec::new();
         if selection.is_filtered() {
             entries.push(SessionEntry::ToolSelection { selection });
@@ -876,7 +911,7 @@ impl Session {
                 entries.push(SessionEntry::ReasoningSelected { reasoning });
             }
         }
-        Self::create_initial(path, cwd, uuid::Uuid::new_v4(), &entries, None)
+        entries
     }
 
     pub fn tool_selection(&self) -> Option<&ToolSelection> {
@@ -924,7 +959,7 @@ impl Session {
         Self::from_store(opened.store, opened.header, Some(opened.file), executor)
     }
 
-    #[cfg(any(unix, test))]
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn from_store(
         store: Store,
         header: Header,
@@ -1139,6 +1174,12 @@ impl Session {
     pub fn id(&self) -> uuid::Uuid {
         self.header.id
     }
+
+    /// Whether this Session is backed by a file journal.
+    pub fn is_persisted(&self) -> bool {
+        self.journal().file.is_some()
+    }
+
     /// Location of the native journal, for operations that require a file.
     pub fn file_path(&self) -> Result<&Path, SessionError> {
         self.journal()
@@ -1576,7 +1617,7 @@ impl Session {
     }
 
     pub fn view(&self) -> Result<SessionView, SessionError> {
-        let (mut view, sequence) = if self.journal().file.is_some() {
+        let (mut view, sequence) = if self.is_persisted() {
             let connection = self.open_file_reader()?;
             let (snapshot, mut view, sequence) = self.pin_view(&connection)?;
             view.entries = read_entries(&snapshot)?;

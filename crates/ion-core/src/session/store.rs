@@ -1,4 +1,4 @@
-//! The Session's durable SQLite store: prepare a candidate, commit, then publish it.
+//! The Session's SQLite store: prepare a candidate, commit, then publish it.
 //! The Store holds derived in-memory projections beside the authoritative journal.
 
 use std::{path::PathBuf, time::Duration};
@@ -11,7 +11,7 @@ use super::{
     journal::{self, CommittedAppend, JournalIdentity, PreparedAppend, WorkingJournal},
     projection::ProjectionMode,
 };
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 use super::{journal::encode_entry, projection::project};
 
 pub(super) const FORMAT_VERSION: u32 = 19;
@@ -27,6 +27,22 @@ pub(super) struct Header {
 }
 
 impl Header {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pub(super) fn new(id: uuid::Uuid, cwd: Option<&std::path::Path>) -> Result<Self, SessionError> {
+        let cwd = cwd.map(std::path::Path::canonicalize).transpose()?;
+        if cwd.as_ref().is_some_and(|cwd| !cwd.is_dir()) {
+            return Err(SessionError::InvalidWorkingDirectory);
+        }
+        Ok(Self {
+            version: FORMAT_VERSION,
+            // Random prefixes remain useful as catalog selectors and short UI labels.
+            id,
+            provider_session_id: uuid::Uuid::now_v7(),
+            cwd,
+            name: None,
+        })
+    }
+
     pub(super) fn decode(encoded: &[u8]) -> Result<Self, SessionError> {
         // Reject obsolete formats before interpreting the current payload.
         // Never invent an affinity identity when opening old data.
@@ -51,14 +67,14 @@ impl Header {
 
 /// A checked journal prefix, ready to install in a newly acquired SQLite connection.
 /// File creation, leases and WAL policy belong to the connection owner.
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(super) struct StoreSeed<'a> {
     entries: &'a [SessionEntry],
     projection: HistoryProjection,
     encoded: Vec<Vec<u8>>,
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 impl<'a> StoreSeed<'a> {
     pub fn prepare(entries: &'a [SessionEntry]) -> Result<Self, SessionError> {
         let projection = project(entries.iter().map(Ok), ProjectionMode::Working, &|entry| {
@@ -70,6 +86,14 @@ impl<'a> StoreSeed<'a> {
             projection,
             encoded,
         })
+    }
+
+    pub fn initialize_in_memory(self, header: &Header) -> Result<Store, SessionError> {
+        let connection = Connection::open_in_memory()?;
+        configure_connection(&connection)?;
+        // Keep SQLite's transient tables and indexes in memory as well.
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        self.initialize(connection, header, |_| Ok(()))
     }
 
     pub fn initialize(
@@ -126,7 +150,7 @@ impl Store {
         ))
     }
 
-    #[cfg(any(unix, test))]
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn from_projection(
         connection: Connection,
         identity: JournalIdentity,
@@ -225,7 +249,7 @@ impl Store {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn write_transaction<T>(
     connection: &mut Connection,
     write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, SessionError>,
@@ -400,7 +424,7 @@ pub(super) fn configure_connection(connection: &Connection) -> Result<(), Sessio
     Ok(())
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(super) fn initialize_schema(connection: &Connection) -> Result<(), SessionError> {
     connection.execute_batch("CREATE TABLE session (id INTEGER PRIMARY KEY CHECK(id=1), header BLOB NOT NULL); CREATE TABLE entries (seq INTEGER PRIMARY KEY, body BLOB NOT NULL);
 CREATE UNIQUE INDEX request_keys ON entries(json_extract(body, '$.data.request.scope'), json_extract(body, '$.data.request.id')) WHERE json_extract(body, '$.kind') = 'turn_started' AND json_extract(body, '$.data.request') IS NOT NULL;

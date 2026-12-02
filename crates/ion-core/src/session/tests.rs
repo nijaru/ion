@@ -15,6 +15,29 @@ fn test_execution() -> ModelExecution {
 }
 
 #[test]
+fn in_memory_journal_has_no_sqlite_backing_files() {
+    let session = Session::in_memory(None).unwrap();
+    assert_eq!(session.cwd(), None);
+    assert!(session.view().unwrap().entries.is_empty());
+    assert!(!session.is_persisted());
+    let store = session.lock_store().unwrap();
+    let connection = &store.connection;
+    assert_eq!(connection.path(), Some(""));
+    assert_eq!(
+        connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "memory"
+    );
+    assert_eq!(
+        connection
+            .query_row("PRAGMA temp_store", [], |row| row.get::<_, u32>(0))
+            .unwrap(),
+        2 // SQLITE_TEMP_STORE = MEMORY
+    );
+}
+
+#[test]
 fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
     use crate::{
         ToolDefinition, ToolExecutor, ToolInvocation, ToolOutput, ToolRegistration, ToolSource,
@@ -52,25 +75,7 @@ fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
     }
 
     let executor = Arc::new(ManualExecutor::default());
-    let header = Header {
-        version: FORMAT_VERSION,
-        id: uuid::Uuid::new_v4(),
-        provider_session_id: uuid::Uuid::now_v7(),
-        cwd: None,
-        name: None,
-    };
-    let connection = Connection::open_in_memory().unwrap();
-    configure_connection(&connection).unwrap();
-    let journal = store::StoreSeed::prepare(&[])
-        .unwrap()
-        .initialize(connection, &header, |_| Ok(()))
-        .unwrap();
-    let session = Arc::new(Session::from_store(
-        journal,
-        header,
-        None,
-        executor.executor(),
-    ));
+    let session = Arc::new(Session::in_memory_initial(None, &[], executor.executor()).unwrap());
     assert!(matches!(
         session.file_path(),
         Err(SessionError::FileLocationRequired)
@@ -106,11 +111,13 @@ fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
         response(vec![Content::Text("done".into())]),
     ]));
     let effect = Arc::new(CountEffect::default());
+    let authority = AuthorityScope::new("fixture/authority-v1").unwrap();
     let agent = crate::Agent::new(
         provider.clone(),
         effect.clone(),
         test_execution().route.logical,
-    );
+    )
+    .with_recovery_scope(authority.clone());
     let request = SubmissionRequest {
         key: RequestKey::new("fixture".into(), "delivery".into()).unwrap(),
         input: message(Role::User, "run once"),
@@ -145,6 +152,17 @@ fn keyed_turn_and_storage_lanes_run_without_a_file_or_tokio_runtime() {
         session.reserve_idle(),
         Err(SessionError::OperationActive)
     ));
+    let recovery = session.recovery_for_request(&request.key).unwrap().unwrap();
+    assert_eq!(recovery.authority, authority);
+    assert_eq!(
+        recovery.point,
+        RecoveryPoint {
+            session: session.id(),
+            turn: submitted.receipt.turn,
+            checkpoint: committed.entries.len() as u64,
+        }
+    );
+    assert_eq!(session.recovery_state().unwrap(), Some(recovery));
 
     assert_eq!(executor.complete(operation).unwrap(), "done");
     let duplicate = executor.complete(submit()).unwrap();
