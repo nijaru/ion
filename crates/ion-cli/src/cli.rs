@@ -144,6 +144,15 @@ pub(crate) enum Action {
     Sessions,
     /// List skills and prompt templates available in the working directory.
     Resources,
+    /// Install a local bundle of skills and prompt templates.
+    Install { source: PathBuf },
+    /// List installed resource bundles.
+    List,
+    /// Replace an installed resource bundle after validating the new contents.
+    Update { source: PathBuf },
+    /// Remove an installed resource bundle.
+    #[command(visible_alias = "uninstall")]
+    Remove { source: PathBuf },
     /// Submit ordered prompts as separate Turns and print the last answer.
     Run {
         #[command(flatten)]
@@ -383,7 +392,16 @@ fn applicable(command: &str, option: &str) -> bool {
                 || saved
                 || matches!(
                     command,
-                    "sessions" | "resources" | "commands" | "trust" | "untrust" | "mcp" | "doctor"
+                    "sessions"
+                        | "resources"
+                        | "install"
+                        | "update"
+                        | "remove"
+                        | "commands"
+                        | "trust"
+                        | "untrust"
+                        | "mcp"
+                        | "doctor"
                 )
         }
         "session" | "continue_session" => coding || saved,

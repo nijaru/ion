@@ -125,6 +125,41 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         }
         Action::Chatgpt { action } => chatgpt::run(&host, action).await,
         Action::Doctor => doctor::run(&host, &configured_cwd(cli.cwd)?),
+        Action::Install { source } => {
+            let packages = ion_app::ResourcePackages::new(host.config_root());
+            report_package(
+                "Installed",
+                packages.install(&configured_cwd(cli.cwd)?.join(source))?,
+            )
+        }
+        Action::Update { source } => {
+            let packages = ion_app::ResourcePackages::new(host.config_root());
+            report_package(
+                "Selected",
+                packages.update(&configured_cwd(cli.cwd)?.join(source))?,
+            )
+        }
+        Action::Remove { source } => {
+            let packages = ion_app::ResourcePackages::new(host.config_root());
+            report_package(
+                "Removed",
+                packages.remove(&configured_cwd(cli.cwd)?.join(source))?,
+            )
+        }
+        Action::List => {
+            let packages = ion_app::ResourcePackages::new(host.config_root()).list()?;
+            if packages.is_empty() {
+                return print_stdout(format_args!("No packages installed."));
+            }
+            for package in packages {
+                print_stdout(format_args!(
+                    "{}\t{}",
+                    metadata_field(&package.source().to_string_lossy()),
+                    package.digest(),
+                ))?;
+            }
+            Ok(())
+        }
         Action::Models { query } => {
             let query = query.unwrap_or_default().to_ascii_lowercase();
             for choice in models.choices(credentials)? {
@@ -970,6 +1005,14 @@ async fn run_cli(cli: Invocation) -> Result<()> {
 
 // Keep each lock inside synchronous publication, never across client awaits.
 // A failed confirmation does not roll back an already-applied host effect.
+fn report_package(verb: &str, package: ion_app::ResourcePackage) -> Result<()> {
+    print_stdout(format_args!(
+        "{verb} {}\t{}",
+        metadata_field(&package.source().to_string_lossy()),
+        package.digest(),
+    ))
+}
+
 fn print_stdout(arguments: std::fmt::Arguments<'_>) -> Result<()> {
     writeln!(io::stdout().lock(), "{arguments}").context("cannot write CLI stdout")
 }

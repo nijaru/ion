@@ -30,6 +30,8 @@ pub struct ResourceDiagnostic {
     pub message: String,
 }
 
+mod packages;
+pub use packages::{ResourcePackage, ResourcePackages};
 mod skills;
 pub use skills::Skill;
 
@@ -38,6 +40,7 @@ pub struct Resources {
     skills: BTreeMap<String, Skill>,
     templates: BTreeMap<String, PromptTemplate>,
     diagnostics: Vec<ResourceDiagnostic>,
+    _package_leases: Vec<std::fs::File>,
 }
 
 impl Resources {
@@ -48,6 +51,7 @@ impl Resources {
             skills: BTreeMap::new(),
             templates: BTreeMap::new(),
             diagnostics: Vec::new(),
+            _package_leases: Vec::new(),
         }
     }
 
@@ -81,7 +85,22 @@ impl Resources {
                 settings.prompt_paths()?,
             )?;
         }
-        Self::load_selected(cwd, config_root, home, &selection)
+        let installed = ResourcePackages::new(config_root).installed(
+            selection.skills.include_defaults,
+            selection.prompt_templates.include_defaults,
+        )?;
+        if selection.skills.include_defaults {
+            selection.skills.configured.extend(installed.skills);
+        }
+        if selection.prompt_templates.include_defaults {
+            selection
+                .prompt_templates
+                .configured
+                .extend(installed.prompts);
+        }
+        let mut resources = Self::load_selected(cwd, config_root, home, &selection)?;
+        resources._package_leases = installed.leases;
+        Ok(resources)
     }
 
     fn load_selected(
@@ -131,6 +150,7 @@ impl Resources {
             skills,
             templates,
             diagnostics: project.diagnostics,
+            _package_leases: Vec::new(),
         };
         resources.diagnostics.extend(diagnostics);
         resources.diagnostics.extend(template_diagnostics);

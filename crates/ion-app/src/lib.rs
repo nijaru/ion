@@ -117,8 +117,8 @@ pub use question::{
 };
 pub use question_tool::QuestionTools;
 pub use resources::{
-    ProjectResourceApproval, PromptTemplate, ResourceDiagnostic, ResourcePaths, ResourceSelection,
-    Resources, Skill, SystemPrompts,
+    ProjectResourceApproval, PromptTemplate, ResourceDiagnostic, ResourcePackage, ResourcePackages,
+    ResourcePaths, ResourceSelection, Resources, Skill, SystemPrompts,
 };
 pub use search_tools::{SearchBackend, SearchFallback, SearchRoute, SearchSettings, SearchTools};
 pub use session_catalog::{SessionCatalog, SessionSummary};

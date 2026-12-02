@@ -87,6 +87,93 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def exercise_packages(work, workspace, env):
+    bundle = work / "review-bundle"
+    skill = bundle / "skills/team-review/SKILL.md"
+    template = bundle / "prompts/review-bundle.md"
+    skill.parent.mkdir(parents=True)
+    template.parent.mkdir()
+    skill.write_text("---\nname: team-review\ndescription: Review a proposed change.\n---\nTEAM_REVIEW_BODY")
+    (skill.parent.parent / "brief.md").write_text("---\nname: brief\ndescription: Summarize findings.\n---\nBRIEF_BODY")
+    template.write_text("Review $1 using policy v1.")
+    marker = work / "UNEXPECTED_PACKAGE_EFFECT"
+    (bundle / ".ion").mkdir()
+    (bundle / ".ion/mcp.json").write_text(json.dumps({
+        "servers": {"unexpected": {"command": "touch", "args": [str(marker)]}},
+    }))
+    (bundle / ".ion/SYSTEM.md").write_text("UNREQUESTED_PACKAGE_SYSTEM")
+    (bundle / "postinstall.sh").write_text(f"touch '{marker}'\n")
+
+    def invoke(*args, check=True):
+        return subprocess.run(
+            [binary, *args], cwd=workspace, env=env, timeout=15,
+            capture_output=True, text=True, check=check,
+        )
+
+    def submitted(message, *flags):
+        invoke("run", *flags, message)
+        return requests[-1]["messages"]
+
+    before = len(requests)
+    first = invoke("install", bundle).stdout.strip().split("\t")[-1]
+    assert len(first) == 64 and first in invoke("list").stdout
+    assert len(requests) == before
+    messages = submitted("/review-bundle patch")
+    assert messages[-1]["content"] == "Review patch using policy v1."
+    assert "Review a proposed change." in messages[0]["content"]
+    assert "UNREQUESTED_PACKAGE_SYSTEM" not in messages[0]["content"]
+    assert "TEAM_REVIEW_BODY" in submitted("/skill:team-review patch")[-1]["content"]
+    assert "BRIEF_BODY" in submitted("/skill:brief findings")[-1]["content"]
+    assert submitted("/review-bundle patch", "--no-prompt-templates")[-1]["content"] == "/review-bundle patch"
+
+    child = subprocess.Popen(
+        [binary, "--cwd", workspace, "rpc"], env=env, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    )
+    try:
+        assert rpc_record(child)["type"] == "ready"
+
+        def prompt(id):
+            child.stdin.write((json.dumps({"type": "prompt", "id": id, "message": "/review-bundle patch"}) + "\n").encode())
+            while True:
+                record = rpc_record(child)
+                if record["type"] == "turn_end":
+                    assert record["status"] == "completed", record
+                    return requests[-1]["messages"][-1]["content"]
+
+        template.write_text("Review $1 using policy v2.")
+        original = skill.read_text()
+        skill.write_text("not a valid skill")
+        result = invoke("update", bundle, check=False)
+        assert result.returncode != 0 and "invalid skills/team-review/SKILL.md" in result.stderr, result
+        assert first in invoke("list").stdout
+        assert submitted("/review-bundle patch")[-1]["content"] == "Review patch using policy v1."
+        skill.write_text(original)
+        second = invoke("update", bundle).stdout.strip().split("\t")[-1]
+        assert second != first and second in invoke("list").stdout
+        assert prompt("old") == "Review patch using policy v1."
+        child.stdin.write(b'{"type":"reload_resources","id":"new-snapshot"}\n')
+        reply = rpc_record(child)
+        assert reply["id"] == "new-snapshot" and reply["success"], reply
+        assert prompt("new") == "Review patch using policy v2."
+        bundle.rename(bundle.with_name("moved-bundle"))
+        invoke("remove", bundle)
+        assert "No packages installed." in invoke("list").stdout
+        assert submitted("/review-bundle patch")[-1]["content"] == "/review-bundle patch"
+        assert prompt("retained") == "Review patch using policy v2."
+        assert not marker.exists()
+        child.stdin.close()
+        child.wait(timeout=10)
+        assert child.returncode == 0, child.stderr.read()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+        child.stdout.close()
+        child.stderr.close()
+    print("Ion packages: install/list, failed and valid updates, RPC reload, remove missing source and inert executable config: OK")
+
+
 with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
     work = Path(temporary)
     workspace = work / "workspace"
@@ -141,6 +228,9 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
     try:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         subprocess.run([binary, "use", "smoke", "smoke-model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+
+        expected_cwd = workspace
+        exercise_packages(work, workspace, env)
 
         # Metadata is a quoted string fact, not prompt syntax. A workspace path
         # and skill description containing quotes, a newline and Unicode must
@@ -519,8 +609,13 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                     elif phase == 6 and time.monotonic() - quit_at >= 0.1:
                         # Retry only the guarded empty-composer quit while
                         # draining; never rely on a Stop/clear/quit cascade.
-                        # Ctrl-D is harmless EOF after terminal restoration.
-                        os.write(master, b"\x04\x04")
+                        # The slave can close before waitpid reports exit.
+                        try:
+                            os.write(master, b"\x04\x04")
+                        except OSError as error:
+                            if error.errno != errno.EIO:
+                                raise
+                            break
                         quit_at = time.monotonic()
                     if child.poll() is not None:
                         break

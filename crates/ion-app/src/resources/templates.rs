@@ -162,7 +162,7 @@ impl Loader {
     }
 }
 
-fn load_template(
+pub(super) fn load_template(
     path: &Path,
     approval: Option<&ProjectResourceApproval>,
 ) -> Result<PromptTemplate> {

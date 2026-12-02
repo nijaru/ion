@@ -89,6 +89,34 @@ Run `/reload` to pick up path additions and removals without restarting. The
 `--no-skills` and `--no-prompt-templates` flags skip the respective default and
 configured sources. Explicit `--skill` and `--prompt-template` paths still work.
 
+## Install a resource bundle
+
+Install a local directory containing Markdown skills (`skills/NAME/SKILL.md`
+or `skills/NAME.md`) or prompt templates (`prompts/NAME.md`). For example, after cloning a team's bundle:
+
+```sh
+ion install ./review-bundle
+ion list
+ion resources
+ion update ./review-bundle
+ion remove ./review-bundle
+```
+
+`ion list` shows the installed bundle's absolute source path and selected
+digest. Use that path to update from another working directory or to remove a
+bundle after deleting its source.
+
+Ion copies those Markdown files into your Ion home. It does not load package
+scripts, MCP or command manifests, auxiliary files, or system prompts. Editing
+or pulling changes in the source does not affect Ion until `ion update`
+validates and selects a new snapshot. A failed validation leaves the old
+version selected. Start a new client or use `/reload` to pick up changes;
+already bound clients retain their selected version until reload or close.
+If a snapshot is still in use when removed, the next package change after
+those clients close can clean it up.
+Installed bundles are searched after loose resources and respect
+`--no-skills` and `--no-prompt-templates`.
+
 ## Use shared project resources
 
 After reviewing a checkout's prompt resources, run `ion --approve-project-resources`
