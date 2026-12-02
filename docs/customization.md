@@ -33,7 +33,9 @@ Repeat `--header-env` for additional headers. Pass variable names, not secret
 values. Ion saves the names on this model's route and reads the values before
 sending a request. Missing or invalid values stop the request. Ion manages
 `Authorization`, `Host`, and other protocol headers itself. Extra headers require
-HTTPS or direct loopback HTTP, and Ion does not follow redirects.
+HTTPS or direct loopback HTTP, and Ion does not follow redirects. For routes
+with extra headers, Ion reports the failure type and HTTP status without
+displaying the gateway's error text, which could echo those header values.
 
 Use `--chat-token-field max_completion_tokens` for a gateway that expects the
 newer field. If omitted, the wire keeps its default. Built-in catalog routes

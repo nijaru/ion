@@ -115,6 +115,23 @@ def smoke(root, source, requests, sink, unintended):
     assert [path for path, *_ in requests].count("/redirect/chat/completions") == 1
     assert not unintended, "redirect or proxy received a request"
 
+    for kind, expected, category in (
+        ("http", "HTTP 403", "Permission"),
+        ("problem", "HTTP 403", "Permission"),
+        ("json", "instead of a stream", "InvalidRequest"),
+        ("sse", "provider stream failed", "Permission"),
+        ("sse-eof", "provider stream failed", "Permission"),
+    ):
+        configure(f"/echo/{kind}/chat/completions", *common)
+        output = ion("--json", "--no-tools", "run", "Reject this request", fail=expected)
+        assert "gateway error details withheld" in output, output
+        records = (json.loads(line) for line in output.splitlines() if line.startswith("{"))
+        session = next(record["id"] for record in records if record["type"] == "session")
+        inspected = json.loads(ion("--session", session, "inspect"))
+        assert inspected["last_end"] == [1, {"failed": f"provider: {category}"}], inspected["last_end"]
+        assert inspected["unfinished"] is None
+    assert not unintended
+
     ion("use", "another-gateway", "same-host", *wire)
     assert "GATEWAY_OK" in ion(*model_run)
     _, headers, body = requests[-1]
@@ -132,10 +149,20 @@ if __name__ == "__main__":
         def respond(path):
             if path.startswith("/redirect/"):
                 return 307, {"Location": sink + "/should-not-receive"}, b"redirect refused"
+            if path.startswith("/echo/"):
+                message = f"denied tenant {TENANT}; authorization {KEY}"
+                envelope = json.dumps({"error": {"code": 403, "message": message}}).encode()
+                kind = path.split("/")[2]
+                if kind in ("sse", "sse-eof"):
+                    suffix = b"\n\n" if kind == "sse" else b""
+                    return 200, {"Content-Type": "text/event-stream"}, b"data: " + envelope + suffix
+                if kind == "problem":
+                    return 403, {"Content-Type": "application/problem+json"}, json.dumps({"detail": message}).encode()
+                return 403 if kind == "http" else 200, {"Content-Type": "application/json"}, envelope
             payload = (b'data: {"choices":[{"index":0,"delta":{"content":"GATEWAY_OK"},"finish_reason":"stop"}]}\n\n'
                        b'data: [DONE]\n\n')
             return 200, {"Content-Type": "text/event-stream"}, payload
 
         with listener(respond) as (source, requests), tempfile.TemporaryDirectory(prefix="ion-gateway-") as tmp:
             smoke(Path(tmp).resolve(), source, requests, sink, unintended)
-    print("Custom gateway: saved header references, exact token fields, route isolation, and no redirect or proxy dispatch: OK")
+    print("Custom gateway: saved header references, exact token fields, route isolation, and secret-free failure output: OK")

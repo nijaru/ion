@@ -484,6 +484,12 @@ impl ModelService for HttpModelService {
                 body["cache_control"] = json!({"type":"ephemeral"});
             }
             let gateway_headers = self.gateway_headers()?;
+            // These routes can carry arbitrary sensitive header values or a
+            // trusted embedder's response. Classify errors from the original
+            // envelope, but never publish its prose or a truncated echo.
+            let details = ResponseDetails {
+                disclose: gateway_headers.is_empty() && self.dispatch.is_none(),
+            };
             let credential = self.credential_header().await?;
             let gemini_credential = (self.wire == HttpWire::GeminiGenerateContent)
                 .then(|| credential.clone())
@@ -527,7 +533,8 @@ impl ModelService for HttpModelService {
             let is_problem =
                 mime.is_some_and(|mime| mime.eq_ignore_ascii_case("application/problem+json"));
             let retry_after_ms = parse_retry_after(response.headers());
-            let gemini_diagnostics = GeminiDiagnostics::new(gemini_credential, retry_after_ms);
+            let gemini_diagnostics =
+                GeminiDiagnostics::new(gemini_credential, retry_after_ms, details.disclose);
             let success = response.status().is_success();
             if !success || is_json {
                 let status = response.status().as_u16();
@@ -546,7 +553,7 @@ impl ModelService for HttpModelService {
                 }
                 let problem = value
                     .as_ref()
-                    .filter(|_| is_problem)
+                    .filter(|_| details.disclose && is_problem)
                     .and_then(problem_detail);
                 if success {
                     if let Some(failure) = body_failure {
@@ -555,6 +562,11 @@ impl ModelService for HttpModelService {
                     // A gateway can return a JSON error envelope despite 2xx.
                     // Preserve bounded diagnostics, not arbitrary response data
                     // or retry/recovery semantics inferred from a success status.
+                    if !details.disclose {
+                        return Err(invalid(&format!(
+                            "provider returned JSON instead of a stream (HTTP {status}); gateway error details withheld"
+                        )));
+                    }
                     let detail = if is_problem {
                         problem
                     } else {
@@ -572,6 +584,7 @@ impl ModelService for HttpModelService {
                 let provider_error = value.as_ref().filter(|_| !is_problem);
                 let kind = classify_status_error(status, provider_error);
                 let detail = provider_error
+                    .filter(|_| details.disclose)
                     .and_then(provider_error_detail_value)
                     .or(problem)
                     .or_else(|| {
@@ -585,6 +598,9 @@ impl ModelService for HttpModelService {
                     || format!("provider returned HTTP {status}"),
                     |detail| format!("provider returned HTTP {status}: {detail}"),
                 );
+                if !details.disclose {
+                    message.push_str("; gateway error details withheld");
+                }
                 // Headers are authoritative even if the optional diagnostic
                 // body fails. In particular, a 401 must not turn retryable.
                 if let Some(failure) = body_failure {
@@ -652,40 +668,68 @@ impl ModelService for HttpModelService {
                         }
                         if !has_sse_event_boundary(&frame) { continue; }
                         frame_ended_with_cr = byte == b'\r';
-                        let events = decode_stream_frame(&frame, &mut decoder, &output, wire, &mut budget)?;
+                        let events = decode_stream_frame(&frame, &mut decoder, &output, wire, &mut budget)
+                            .map_err(|failure| details.stream_failure(failure))?;
                         frame.clear();
                         let failure = decoder.take_error();
                         for event in events {
-                            let event = normalize_capacity(event, wire, context_window_tokens);
+                            let event = details.event(normalize_capacity(event, wire, context_window_tokens));
                             let terminal = matches!(event, ModelStreamEvent::Completed(_));
                             yield event;
                             if terminal { return; }
                         }
-                        if let Some(failure) = failure { Err(failure)?; }
+                        if let Some(failure) = failure { Err(details.stream_failure(failure))?; }
                     }
                 }
                 // For provider compatibility, accept a final frame without a
                 // trailing blank line. Some Chat Completions servers also close after finish_reason rather
                 // than sending a separate [DONE] sentinel.
                 if !frame.is_empty() {
-                    let events = decode_stream_frame(&frame, &mut decoder, &output, wire, &mut budget)?;
+                    let events = decode_stream_frame(&frame, &mut decoder, &output, wire, &mut budget)
+                        .map_err(|failure| details.stream_failure(failure))?;
                     let failure = decoder.take_error();
                     for event in events {
-                        let event = normalize_capacity(event, wire, context_window_tokens);
+                        let event = details.event(normalize_capacity(event, wire, context_window_tokens));
                         let terminal = matches!(event, ModelStreamEvent::Completed(_));
                         yield event;
                         if terminal { return; }
                     }
-                    if let Some(failure) = failure { Err(failure)?; }
+                    if let Some(failure) = failure { Err(details.stream_failure(failure))?; }
                 }
                 if wire.is_chat() {
-                    yield normalize_capacity(ModelStreamEvent::Completed(decoder.complete(&output)?), wire, context_window_tokens);
+                    let response = decoder.complete(&output).map_err(|failure| details.stream_failure(failure))?;
+                    yield details.event(normalize_capacity(ModelStreamEvent::Completed(response), wire, context_window_tokens));
                     return;
                 }
                 Err(transport("provider stream ended before completion"))?;
             });
             Ok(stream)
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ResponseDetails {
+    disclose: bool,
+}
+
+impl ResponseDetails {
+    fn stream_failure(self, mut failure: ProviderError) -> ProviderError {
+        if !self.disclose {
+            failure.message = "provider stream failed; gateway error details withheld".into();
+        }
+        failure
+    }
+
+    fn event(self, mut event: ModelStreamEvent) -> ModelStreamEvent {
+        if !self.disclose
+            && let ModelStreamEvent::Completed(response) = &mut event
+            && let ResponseTermination::Incomplete(IncompleteReason::Other(reason)) =
+                &mut response.termination
+        {
+            *reason = "gateway incomplete-response details withheld".into();
+        }
+        event
     }
 }
 

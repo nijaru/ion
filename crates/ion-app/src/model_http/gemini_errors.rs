@@ -13,13 +13,19 @@ const MAX_DIAGNOSTIC_CHARS: usize = 500;
 pub(super) struct GeminiDiagnostics {
     credential: Option<HeaderValue>,
     retry_after_ms: Option<u64>,
+    omit_detail: bool,
 }
 
 impl GeminiDiagnostics {
-    pub(super) fn new(credential: Option<HeaderValue>, retry_after_ms: Option<u64>) -> Self {
+    pub(super) fn new(
+        credential: Option<HeaderValue>,
+        retry_after_ms: Option<u64>,
+        disclose: bool,
+    ) -> Self {
         Self {
             credential,
             retry_after_ms,
+            omit_detail: !disclose,
         }
     }
 
@@ -102,6 +108,10 @@ impl GeminiDiagnostics {
         reason: Option<&str>,
         description: Option<&str>,
     ) {
+        if self.omit_detail {
+            message.push_str("; gateway error details withheld");
+            return;
+        }
         let key = self
             .credential
             .as_ref()

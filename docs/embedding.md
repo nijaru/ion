@@ -98,7 +98,9 @@ Build that client with redirects and retries disabled
 use a proxy that would receive plaintext credentials. Your adapter is trusted:
 it must not reroute the request or detach work when the future or response is
 dropped. An adapter failure before response headers is an unknown dispatch;
-Ion does not retry it or fall back to its native client.
+Ion does not retry it or fall back to its native client. If the adapter returns
+an HTTP response, Ion reports its failure type without publishing upstream
+error text that could echo credentials.
 
 The binding is not saved. Rebind it explicitly when opening from a new host,
 when the route changes, or when using another workspace. A managed subagent
