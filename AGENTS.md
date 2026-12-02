@@ -6,11 +6,12 @@
 - This is unreleased v0. Replace obsolete APIs with their callers rather than
   adding compatibility shims.
 - On resumed or planned work, read the active implementation plan and accepted
-  design. Advance the first unfinished workflow milestone in dependency order.
-  If the plan is unavailable, report the gap rather than inventing a milestone.
-- Match stock Pi for equivalent coding interactions and public tool contracts.
-  Depart only for a concrete user or engineering benefit. Idiomatic Rust is
-  about how Ion implements the workflow, not a reason to change the interface.
+  design. Advance the selected fix for an everyday workflow, not the first
+  unchecked historical item. If the plan is unavailable, report the gap.
+- Aim for correct, complete everyday coding comparable to Pi across terminal,
+  headless and Rust clients. Prefer stock Pi conventions for equivalent work;
+  depart for a concrete benefit. Judge a change by what works at the real
+  entry point, not feature counts, drop-in compatibility or an adoption trial.
 - Before changing a workflow or a runtime, Session, tool, or client contract,
   follow the [Ion implementation skill](.agents/skills/ion-reference-implementation/SKILL.md).
 

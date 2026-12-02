@@ -7,10 +7,10 @@ description: Use when designing, changing, or reviewing an Ion coding workflow o
 
 ## Before editing
 
-- Read the current milestone in the active plan and the relevant design. Name
-  the ordinary task that should work when the milestone is done, what blocks
-  it now, and which boundary owns the fix. If the design is wrong, update it
-  before editing. Don't substitute an isolated check for a milestone.
+- Read the selected slice in the active plan and the relevant design. Name the
+  ordinary task, trace what can go wrong in source, and fix it where Ion
+  decides the outcome. Prefer repairing the shared path to adding a feature
+  or having each client compensate. If the design is wrong, update it first.
 - Read stock Pi's implementation and tests at a pinned revision for the
   equivalent workflow. Match user and model conventions, including tool names,
   unless a concrete benefit is worth the switching cost. Existing Ion behavior
@@ -24,7 +24,7 @@ description: Use when designing, changing, or reviewing an Ion coding workflow o
 
 ## During implementation
 
-- Deliver the end-to-end capability in the active milestone, not a feature
+- Deliver the selected workflow improvement, not a feature
   checklist. Fix known mismatches and correctness gaps as part of that
   workflow; don't require a live repro for a difference already clear in
   source. Preserve original evidence and enforce authority during upgrades.
@@ -46,8 +46,8 @@ description: Use when designing, changing, or reviewing an Ion coding workflow o
   interaction, exercise the built client in a terminal.
 - Before handoff, update the existing plan with what a user can now do, what
   blocked or remained unfinished, the verified revision, and the next ordered
-  step. Tests verify the behavior; passing a test is not itself parity. Keep
-  source inspection, offline tests, live checks, and sustained use distinct.
+  step. Say what source inspection and tests establish and what they don't.
+  No comparative evaluation or period of sustained use is required.
 - For a new or widened runtime dependency, explain why it's needed and review
   the resolved feature and lockfile diff on the affected hosts. Keep native,
   hosted, and test dependencies in their respective paths. Never pull in a
