@@ -1849,7 +1849,7 @@ fn compaction_preserves_active_inputs_without_changing_the_prefix_at_turn_end() 
         .record_inputs(
             turn,
             vec![steering.clone()],
-            vec![crate::CompletionNotice {
+            vec![crate::CompletionNotice::Subagent {
                 source_session: session.id(),
                 run: uuid::Uuid::now_v7(),
                 child_session: uuid::Uuid::now_v7(),
@@ -1962,7 +1962,7 @@ fn historical_compaction_does_not_reconstruct_new_prefix_pins() {
         .record_inputs(
             turn,
             Vec::new(),
-            vec![crate::CompletionNotice {
+            vec![crate::CompletionNotice::Subagent {
                 source_session: session.id(),
                 run: uuid::Uuid::now_v7(),
                 child_session: uuid::Uuid::now_v7(),
@@ -3510,7 +3510,7 @@ fn compaction_keeps_oversized_recent_tool_batch_when_older_cut_exists() {
         .record_inputs(
             current_turn,
             Vec::new(),
-            vec![crate::CompletionNotice {
+            vec![crate::CompletionNotice::Subagent {
                 source_session: session.id(),
                 run: uuid::Uuid::now_v7(),
                 child_session: uuid::Uuid::now_v7(),

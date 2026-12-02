@@ -31,7 +31,7 @@ async fn prompt_recall_excludes_automated_work_readiness() {
     view.entries.push(turn(
         2,
         "automated input",
-        vec![ion_core::CompletionNotice {
+        vec![ion_core::CompletionNotice::Subagent {
             source_session: session,
             run: uuid::Uuid::nil(),
             child_session: uuid::Uuid::nil(),

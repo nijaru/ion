@@ -319,7 +319,7 @@ async fn automated_admission_classifies_owned_claims_and_preserves_first_withdra
             .reserve(0, None, CompletionDelivery::Wake)
             .unwrap();
         let receipt = permit.receipt();
-        permit.offer(CompletionNotice {
+        permit.offer(CompletionNotice::Subagent {
             source_session: uuid::Uuid::now_v7(),
             run: uuid::Uuid::now_v7(),
             child_session: uuid::Uuid::now_v7(),
@@ -740,7 +740,7 @@ async fn every_generation_entry_owns_its_stop_scope_and_inherits_parent_stop() {
                     let permit = completions
                         .reserve(0, None, CompletionDelivery::Wake)
                         .unwrap();
-                    permit.offer(CompletionNotice {
+                    permit.offer(CompletionNotice::Subagent {
                         source_session: uuid::Uuid::now_v7(),
                         run: uuid::Uuid::now_v7(),
                         child_session: uuid::Uuid::now_v7(),

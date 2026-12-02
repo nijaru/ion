@@ -467,7 +467,7 @@ impl BackgroundOwner {
                         {
                             offers.push((
                                 permit.clone(),
-                                ion_core::CompletionNotice {
+                                ion_core::CompletionNotice::Subagent {
                                     source_session: run.receipt.record.site.session,
                                     run: run.receipt.record.run,
                                     child_session: run.receipt.record.child,

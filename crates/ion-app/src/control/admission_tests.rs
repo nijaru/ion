@@ -470,7 +470,7 @@ async fn abandoned_automated_admission_is_joined_on_stop_without_resubmitting() 
             .unwrap()
             .reserve()
             .unwrap();
-        permit.offer(ion_core::CompletionNotice {
+        permit.offer(ion_core::CompletionNotice::Subagent {
             source_session: uuid::Uuid::now_v7(),
             run: uuid::Uuid::now_v7(),
             child_session: uuid::Uuid::now_v7(),

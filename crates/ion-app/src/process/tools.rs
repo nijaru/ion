@@ -35,6 +35,7 @@ pub struct ProcessTools {
     cwd: PathBuf,
     owner: Arc<ProcessOwner>,
     environment: Arc<crate::CommandEnvironment>,
+    completions: Option<Arc<crate::completion::CompletionRegistry>>,
 }
 
 impl ProcessTools {
@@ -55,7 +56,29 @@ impl ProcessTools {
             cwd,
             owner,
             environment,
+            completions: None,
         })
+    }
+
+    pub(crate) fn with_completions(
+        mut self,
+        completions: Arc<crate::completion::CompletionRegistry>,
+    ) -> Self {
+        self.completions = Some(completions);
+        self
+    }
+
+    fn reserve_completion(
+        &self,
+        origin: ToolOrigin,
+    ) -> anyhow::Result<Arc<ion_core::CompletionPermit>> {
+        let registry = self.completions.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("process notification requires a receiving coding Session")
+        })?;
+        let target = registry.parent_target(origin)?.ok_or_else(|| {
+            anyhow::anyhow!("process notification requires a receiving coding Session")
+        })?;
+        Ok(Arc::new(target.reserve()?))
     }
 }
 
@@ -66,9 +89,9 @@ impl ToolSource for ProcessTools {
                 result_schema: None,
                 spec: ion_ai::ToolSpec {
                     name: "process".into(),
-                    description: "Start and control a program with host permissions. start returns a Session-scoped UUID after spawn, not readiness. Programs can outlive a Turn but are not durable; child Session handles do not transfer to the parent. Pipe (default) has separate stdout/stderr and supports eof. PTY merges output into terminal, supports screen and resize, and uses terminal input such as Ctrl-D rather than eof. read pages a rolling output window: pass next_offset as offset per stream, until caught up to total_bytes. complete means EOF observed, not no gaps; check gap_bytes and capture_error. write reports actual delivery, which can be partial; a human attachment blocks writes and resize. wait observes exit without killing the program, even on timeout. close requests a process-group stop and joins; detached descendants may survive. acknowledge frees a joined slot.".into(),
+                    description: "Start and control a program with host permissions. start returns a Session-scoped UUID after spawn, not readiness. Programs can outlive a Turn but are not durable; child Session handles do not transfer to the parent. Set notify:true to request a completion notice under the receiving Session's policy after the program and capture join; do not poll while waiting for a wake. Pipe (default) has separate stdout/stderr and supports eof. PTY merges output into terminal, supports screen and resize, and uses terminal input such as Ctrl-D rather than eof. read pages a rolling output window: pass next_offset as offset per stream, until caught up to total_bytes. complete means EOF observed, not no gaps; check gap_bytes and capture_error. write reports actual delivery, which can be partial; a human attachment blocks writes and resize. wait observes exit without killing the program, even on timeout. close requests a process-group stop and joins; detached descendants may survive. acknowledge frees a joined slot.".into(),
                     input_schema: json!({"type":"object","oneOf":[
-                        {"type":"object","additionalProperties":false,"required":["action","command"],"properties":{"action":{"const":"start"},"command":{"type":"string","minLength":1,"maxLength":65536},"backend":{"enum":["pipe","pty"]},"rows":{"type":"integer","minimum":1,"maximum":200},"columns":{"type":"integer","minimum":1,"maximum":400}}},
+                        {"type":"object","additionalProperties":false,"required":["action","command"],"properties":{"action":{"const":"start"},"command":{"type":"string","minLength":1,"maxLength":65536},"backend":{"enum":["pipe","pty"]},"notify":{"type":"boolean","default":false},"rows":{"type":"integer","minimum":1,"maximum":200},"columns":{"type":"integer","minimum":1,"maximum":400}}},
                         {"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"const":"list"}}},
                         {"type":"object","additionalProperties":false,"required":["action","id"],"properties":{"action":{"const":"inspect"},"id":{"type":"string","format":"uuid"}}},
                         {"type":"object","additionalProperties":false,"required":["action","id"],"properties":{"action":{"const":"wait"},"id":{"type":"string","format":"uuid"},"timeout_ms":{"type":"integer","minimum":1,"maximum":MAX_WAIT_MS,"default":DEFAULT_WAIT_MS}}},
@@ -101,15 +124,7 @@ impl ToolExecutor for ProcessTools {
             };
             let stop = invocation.stop().clone();
             match action {
-                Action::Start {
-                    command,
-                    backend,
-                    rows,
-                    columns,
-                } => {
-                    self.start(origin, command, backend, rows, columns, stop)
-                        .await
-                }
+                Action::Start(start) => self.start(origin, start, stop).await,
                 Action::List => self.list(origin).await,
                 Action::Inspect { id } => match self.owner.scoped(origin, &self.cwd, id).await {
                     Ok(entry) => success(entry.state, entry.gate, json!({})),
@@ -176,15 +191,14 @@ impl ToolExecutor for ProcessTools {
 }
 
 impl ProcessTools {
-    async fn start(
-        &self,
-        origin: ToolOrigin,
-        command: String,
-        backend: Option<Backend>,
-        rows: Option<u16>,
-        columns: Option<u16>,
-        stop: CancellationToken,
-    ) -> ToolOutput {
+    async fn start(&self, origin: ToolOrigin, start: Start, stop: CancellationToken) -> ToolOutput {
+        let Start {
+            command,
+            backend,
+            rows,
+            columns,
+            notify,
+        } = start;
         let backend = backend.unwrap_or(Backend::Pipe);
         let dimensions = match backend {
             Backend::Pipe => {
@@ -207,6 +221,14 @@ impl ProcessTools {
         if stop.is_cancelled() {
             return error("cancelled before process start");
         }
+        let completion = if notify {
+            match self.reserve_completion(origin) {
+                Ok(permit) => Some(permit),
+                Err(failure) => return error(failure.to_string()),
+            }
+        } else {
+            None
+        };
         let id = Uuid::now_v7();
         let state = Arc::new(ProcessState::new(
             id,
@@ -233,12 +255,23 @@ impl ProcessTools {
                 stop.clone(),
                 self.owner.stop.clone(),
             ));
+            let handle = match &completion {
+                Some(permit) => JoinGate::observe(
+                    handle,
+                    state.clone(),
+                    origin.session(),
+                    permit.clone(),
+                    self.owner.stop.clone(),
+                ),
+                None => handle,
+            };
             let gate = Arc::new(JoinGate::new(state.clone(), handle));
             let entry = Entry {
                 session: origin.session(),
                 cwd: self.cwd.clone(),
                 state: state.clone(),
                 gate: gate.clone(),
+                completion,
             };
             entries.insert(id, entry);
             gate
@@ -612,6 +645,9 @@ impl ProcessTools {
             Ok(entry) => entry,
             Err(failure) => return error(failure),
         };
+        if let Some(completion) = &entry.completion {
+            completion.withdraw();
+        }
         entry.state.stop.cancel();
         let cancelled = tokio::select! {
             biased;
@@ -638,17 +674,22 @@ impl ProcessTools {
     }
 
     async fn acknowledge(&self, origin: ToolOrigin, id: Uuid) -> ToolOutput {
-        let mut entries = self.owner.entries.lock().await;
-        let Some(entry) = entries.get(&id) else {
-            return error(unavailable());
+        let entry = match self.owner.scoped(origin, &self.cwd, id).await {
+            Ok(entry) => entry,
+            Err(failure) => return error(failure),
         };
-        if entry.session != origin.session() || entry.cwd != self.cwd {
-            return error(unavailable());
-        }
-        if !entry.gate.is_joined() {
+        if !entry.state.status().joined {
             return error("process is not joined; wait or close before acknowledging");
         }
-        entries.remove(&id);
+        if let Some(completion) = &entry.completion {
+            completion.acknowledge();
+        }
+        // Automatic observation may still be returning from its one offer.
+        // Join the retained wrapper before removing its registry entry.
+        let _ = entry.gate.join().await;
+        if self.owner.entries.lock().await.remove(&id).is_none() {
+            return error(unavailable());
+        }
         success_value(json!({"id": id, "acknowledged": true}))
     }
 }
@@ -766,17 +807,23 @@ fn cancellation_output(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    command: String,
+    #[serde(default, deserialize_with = "present_input")]
+    backend: Option<Backend>,
+    #[serde(default, deserialize_with = "present_input")]
+    rows: Option<u16>,
+    #[serde(default, deserialize_with = "present_input")]
+    columns: Option<u16>,
+    #[serde(default)]
+    notify: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    Start {
-        command: String,
-        #[serde(default, deserialize_with = "present_input")]
-        backend: Option<Backend>,
-        #[serde(default, deserialize_with = "present_input")]
-        rows: Option<u16>,
-        #[serde(default, deserialize_with = "present_input")]
-        columns: Option<u16>,
-    },
+    Start(Start),
     List,
     Inspect {
         id: Uuid,

@@ -95,9 +95,11 @@ pub(super) async fn run(
     let mut poll_control = true;
     let mut parent_result = None;
     let result = loop {
+        let readiness = control.completion_changes();
         if parent_result.is_some()
             && !poll_control
             && !control.is_busy()
+            && !readiness.has_pending_wake()
             && !background.as_ref().is_some_and(|owner| owner.has_work())
         {
             let result = parent_result.take().expect("settled parent");
@@ -111,7 +113,6 @@ pub(super) async fn run(
                 None => result,
             };
         }
-        let readiness = control.completion_changes();
         tokio::select! {
             _ = readiness.changed(completion_revision) => {
                 completion_revision = readiness.revision();

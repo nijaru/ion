@@ -579,11 +579,15 @@ impl CodingApplication {
                 &search_settings,
             )?));
         }
-        sources.push(Arc::new(crate::ProcessTools::with_environment(
+        let mut processes = crate::ProcessTools::with_environment(
             cwd,
             self.processes.clone(),
             environment.clone(),
-        )?));
+        )?;
+        if let CodingRole::Main(owner) = &self.role {
+            processes = processes.with_completions(owner.completions().clone());
+        }
+        sources.push(Arc::new(processes));
         if self.persistent_session
             && let CodingRole::Main(owner) = &self.role
         {

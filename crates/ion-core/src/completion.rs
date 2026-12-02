@@ -46,12 +46,50 @@ impl std::fmt::Display for CompletionDelivery {
     }
 }
 
-/// Coordinates only: readiness is neither report disclosure nor execution authority.
+/// Readiness identifies retained evidence; it does not disclose output or
+/// grant execution authority. Preserve the existing child journal shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompletionNotice {
-    pub source_session: Uuid,
-    pub run: Uuid,
-    pub child_session: Uuid,
+#[serde(untagged, deny_unknown_fields)]
+pub enum CompletionNotice {
+    Subagent {
+        source_session: Uuid,
+        run: Uuid,
+        child_session: Uuid,
+    },
+    Process {
+        source_session: Uuid,
+        process: Uuid,
+        exit: ProcessExit,
+        supervision_failed: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProcessExit {
+    Code { code: i32 },
+    Signal { signal: i32 },
+    Unknown,
+}
+
+impl std::fmt::Display for ProcessExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code { code } => write!(f, "exit code {code}"),
+            Self::Signal { signal } => write!(f, "signal {signal}"),
+            Self::Unknown => f.write_str("exit status unknown"),
+        }
+    }
+}
+
+impl CompletionNotice {
+    pub fn source_session(&self) -> Uuid {
+        match self {
+            Self::Subagent { source_session, .. } | Self::Process { source_session, .. } => {
+                *source_session
+            }
+        }
+    }
 }
 
 pub(crate) fn notice_message(notices: &[CompletionNotice]) -> Message {
@@ -60,11 +98,34 @@ pub(crate) fn notice_message(notices: &[CompletionNotice]) -> Message {
     );
     for notice in notices {
         use std::fmt::Write;
-        writeln!(
-            text,
-            "Source Session {}; run {}; child Session {}.",
-            notice.source_session, notice.run, notice.child_session
-        )
+        match notice {
+            CompletionNotice::Subagent {
+                source_session,
+                run,
+                child_session,
+            } => {
+                writeln!(
+                    text,
+                    "Source Session {source_session}; run {run}; child Session {child_session}."
+                )
+            }
+            CompletionNotice::Process {
+                source_session,
+                process,
+                exit,
+                supervision_failed,
+            } => {
+                let quality = if *supervision_failed {
+                    "; supervision failed"
+                } else {
+                    ""
+                };
+                writeln!(
+                    text,
+                    "Source Session {source_session}; process {process}; {exit}{quality}."
+                )
+            }
+        }
         .expect("formatting into a String cannot fail");
     }
     Message {
@@ -154,6 +215,14 @@ impl CompletionSignal {
     }
     pub async fn changed(&self, previous: u64) -> u64 {
         self.0.changed(previous).await
+    }
+    /// True while a current wake grant is waiting for its producer or for
+    /// admission. One-shot hosts can stay alive without treating it as runnable.
+    pub fn has_pending_wake(&self) -> bool {
+        lock(&self.0.state)
+            .slots
+            .values()
+            .any(|slot| slot.delivery == CompletionDelivery::Wake && slot.withdrawal.is_none())
     }
 }
 impl CompletionInbox {

@@ -45,6 +45,8 @@ jobs:
         run: python3 scripts/smoke_subagent.py
       - name: Receiver-owned managed completion smoke
         run: python3 scripts/smoke_completion.py
+      - name: Managed process wakes its idle Session
+        run: python3 -B scripts/smoke_process_wake.py
       - name: Coding child route and reasoning smoke
         run: python3 scripts/smoke_subagent_routing.py
       - name: Bounded coding child wait-any smoke

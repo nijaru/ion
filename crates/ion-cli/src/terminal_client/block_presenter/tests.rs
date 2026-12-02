@@ -1666,13 +1666,13 @@ fn idle_fullscreen_keeps_the_continuous_tail_and_repeated_notice_reading_points(
 #[test]
 fn readiness_retains_offsets_in_its_semantic_message_after_remeasurement() {
     let notices = (1..=100)
-        .map(|index| ion_core::CompletionNotice {
+        .map(|index| ion_core::CompletionNotice::Subagent {
             source_session: uuid::Uuid::from_u128(index),
             run: uuid::Uuid::nil(),
             child_session: uuid::Uuid::nil(),
         })
         .collect::<Vec<_>>();
-    let marker = format!("Source {}", notices[90].source_session);
+    let marker = format!("Source {}", notices[90].source_session());
     let text = crate::transcript_render::readiness_text(1, &notices);
     let byte = text.find(&marker).unwrap();
     let source = TranscriptSource { entry: 1, part: 0 };

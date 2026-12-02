@@ -70,6 +70,7 @@ struct Entry {
     cwd: PathBuf,
     state: Arc<ProcessState>,
     gate: Arc<JoinGate>,
+    completion: Option<Arc<ion_core::CompletionPermit>>,
 }
 
 struct JoinGate {
@@ -90,6 +91,51 @@ impl JoinGate {
         }
     }
 
+    fn observe(
+        mut driver: JoinHandle<Result<(), String>>,
+        process: Arc<ProcessState>,
+        source_session: Uuid,
+        permit: Arc<ion_core::CompletionPermit>,
+        owner_stop: CancellationToken,
+    ) -> JoinHandle<Result<(), String>> {
+        // The retained handle now joins both the native driver and publication.
+        // No Session or writer is held by the observer.
+        tokio::spawn(async move {
+            let result = Self::join_driver(&mut driver).await;
+            process.mark_joined(result.as_ref().err().cloned());
+            let status = process.status();
+            if status.started && !owner_stop.is_cancelled() && !process.stop.is_cancelled() {
+                let exit = match status.exit {
+                    Some(driver::Exit {
+                        exit_code: Some(code),
+                        ..
+                    }) => ion_core::ProcessExit::Code { code },
+                    Some(driver::Exit {
+                        signal: Some(signal),
+                        ..
+                    }) => ion_core::ProcessExit::Signal { signal },
+                    _ => ion_core::ProcessExit::Unknown,
+                };
+                permit.offer(ion_core::CompletionNotice::Process {
+                    source_session,
+                    process: process.id,
+                    exit,
+                    supervision_failed: result.is_err(),
+                });
+            } else {
+                permit.withdraw();
+            }
+            result
+        })
+    }
+
+    async fn join_driver(handle: &mut JoinHandle<Result<(), String>>) -> Result<(), String> {
+        match handle.await {
+            Ok(result) => result,
+            Err(error) => Err(format!("process supervision task failed: {error}")),
+        }
+    }
+
     /// Cancellation-safe single-flight join. A dropped wait drops only the
     /// mutex guard; the retained handle and eventual result stay in the gate.
     async fn join(&self) -> Result<(), String> {
@@ -98,10 +144,7 @@ impl JoinGate {
             return result.clone();
         }
         let result = match &mut *state {
-            JoinState::Running(handle) => match handle.await {
-                Ok(result) => result,
-                Err(error) => Err(format!("process supervision task failed: {error}")),
-            },
+            JoinState::Running(handle) => Self::join_driver(handle).await,
             JoinState::Joined(result) => return result.clone(),
         };
         self.process.mark_joined(result.as_ref().err().cloned());
@@ -174,6 +217,9 @@ impl ProcessOwner {
             .map(|(id, entry)| (*id, entry.clone()))
             .collect::<Vec<_>>();
         for (_, entry) in &entries {
+            if let Some(completion) = &entry.completion {
+                completion.withdraw();
+            }
             entry.state.stop.cancel();
         }
         let mut failures = Vec::new();

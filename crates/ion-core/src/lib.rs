@@ -80,7 +80,7 @@ pub use clock::TokioClock;
 pub use clock::{Clock, MonotonicTime};
 pub use completion::{
     CompletionDelivery, CompletionInbox, CompletionNotice, CompletionPermit, CompletionReceipt,
-    CompletionRevocation, CompletionSignal, CompletionStatus,
+    CompletionRevocation, CompletionSignal, CompletionStatus, ProcessExit,
 };
 pub use operation::{IdleSession, Operation, OperationError, OperationFence};
 

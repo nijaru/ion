@@ -8,6 +8,30 @@ For example:
 
 The default backend is `pipe`, with separate stdout and stderr. Choose `pty` for programs that need a controlling terminal or human input. A successful start means the shell spawned, not that a server is ready; ask the agent to check its output or readiness endpoint.
 
+## Continue when a program ends
+
+Enable wake delivery with `ion --completion-delivery wake chat`, or enter
+`/settings completion wake` in chat. Then ask, for example:
+
+> Start the tests in the background with `process` and `notify: true`. Stop
+> here until they finish. When they do, inspect the failure and fix it.
+
+The agent sets `notify: true` on the managed `process` start, directly or
+from Code Mode. It does not need to poll or keep its Turn open. The notice
+arrives after the process and its output capture settle, whether it succeeds
+or fails. The agent can use `inspect` and `read` with that handle. Plain
+`bash` still waits for its result; appending `&` does not register a wake.
+
+The default `inbox` policy offers the notice on the next model request.
+`continue` may offer it at a request boundary in the starting Turn.
+`wake` can start a new Turn when the Session is idle. An `ion run` invocation
+with wake enabled waits for watched jobs before exiting; unwatched programs
+do not keep it open. Stop, changing the binding or policy, closing the process,
+or acknowledging it withdraws a pending notice. None of these erases an
+observation already committed.
+A notice cannot restart Ion after exit or revive a process handle from saved
+history.
+
 ## Attach and detach
 
 In terminal chat, enter:

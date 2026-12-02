@@ -5,7 +5,7 @@ use ion_core::{
 };
 
 fn notice() -> CompletionNotice {
-    CompletionNotice {
+    CompletionNotice::Subagent {
         source_session: uuid::Uuid::now_v7(),
         run: uuid::Uuid::now_v7(),
         child_session: uuid::Uuid::now_v7(),
@@ -41,7 +41,7 @@ async fn authorized_peer_wakes_idle_without_fabricating_client_input_or_metadata
     assert!(matches!(fixture.control.next().await, ControlUpdate::Idle));
     let data = notice();
     assert_ne!(
-        data.source_session,
+        data.source_session(),
         fixture.control.session().id(),
         "peer, not a parent-only target"
     );

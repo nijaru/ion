@@ -2314,7 +2314,7 @@ async fn completion_modes_preserve_natural_requests_and_typed_idle_turns() {
         let completions = CompletionInbox::new(session.id());
         let permit = Arc::new(completions.reserve(0, Some(1), mode).unwrap());
         let receipt = permit.receipt();
-        let notice = CompletionNotice {
+        let notice = CompletionNotice::Subagent {
             source_session: uuid::Uuid::now_v7(),
             run: uuid::Uuid::now_v7(),
             child_session: uuid::Uuid::now_v7(),
@@ -2397,7 +2397,7 @@ async fn completion_modes_preserve_natural_requests_and_typed_idle_turns() {
         .unwrap();
     let completions = CompletionInbox::new(session.id());
     let permit = completions.reserve(1, Some(1), Mode::Wake).unwrap();
-    permit.offer(CompletionNotice {
+    permit.offer(CompletionNotice::Subagent {
         source_session: uuid::Uuid::now_v7(),
         run: uuid::Uuid::now_v7(),
         child_session: uuid::Uuid::now_v7(),
@@ -2789,7 +2789,7 @@ async fn committed_sources_cover_reused_calls_and_atomic_steering_readiness() {
     let permit = completions
         .reserve(0, Some(1), CompletionDelivery::Continue)
         .unwrap();
-    let notice = CompletionNotice {
+    let notice = CompletionNotice::Subagent {
         source_session: uuid::Uuid::now_v7(),
         run: uuid::Uuid::now_v7(),
         child_session: uuid::Uuid::now_v7(),

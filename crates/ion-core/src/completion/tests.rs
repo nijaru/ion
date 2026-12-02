@@ -19,12 +19,57 @@ impl Drop for TestDir {
 }
 
 fn notice() -> CompletionNotice {
-    CompletionNotice {
+    CompletionNotice::Subagent {
         source_session: Uuid::now_v7(),
         run: Uuid::now_v7(),
         child_session: Uuid::now_v7(),
     }
 }
+#[test]
+fn notice_wire_preserves_child_coordinates_and_separates_process_exit() {
+    let child = notice();
+    let CompletionNotice::Subagent {
+        source_session,
+        run,
+        child_session,
+    } = child
+    else {
+        unreachable!("fixture constructs a subagent notice")
+    };
+    let child = CompletionNotice::Subagent {
+        source_session,
+        run,
+        child_session,
+    };
+    assert_eq!(
+        serde_json::to_value(&child).unwrap(),
+        serde_json::json!({
+            "source_session":source_session, "run":run, "child_session":child_session
+        })
+    );
+
+    let process = Uuid::now_v7();
+    let settled = CompletionNotice::Process {
+        source_session,
+        process,
+        exit: ProcessExit::Code { code: 7 },
+        supervision_failed: false,
+    };
+    let wire = serde_json::to_value(&settled).unwrap();
+    assert_eq!(wire["exit"], serde_json::json!({"kind":"code","code":7}));
+    assert_eq!(
+        serde_json::from_value::<CompletionNotice>(wire.clone()).unwrap(),
+        settled
+    );
+    assert_eq!(
+        serde_json::from_value::<CompletionNotice>(serde_json::to_value(&child).unwrap()).unwrap(),
+        child
+    );
+    let mut ambiguous = wire;
+    ambiguous["child_session"] = serde_json::json!(child_session);
+    assert!(serde_json::from_value::<CompletionNotice>(ambiguous).is_err());
+}
+
 fn model() -> ion_ai::ModelRef {
     ion_ai::ModelRef {
         provider: "test".into(),

@@ -139,6 +139,61 @@ async fn until_file(path: &Path, expected: &str) {
 }
 
 #[tokio::test]
+async fn explicitly_closing_a_watched_process_withdraws_its_wake() {
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    let session = Arc::new(Session::in_memory(Some(&cwd)).unwrap());
+    let owner = Arc::new(ProcessOwner::new(2).unwrap());
+    let registry = Arc::new(crate::completion::CompletionRegistry::default());
+    let receiver = crate::completion::CompletionReceiver::new(session.id());
+    receiver.set_policy(ion_core::CompletionDelivery::Wake);
+    registry.register(Uuid::new_v4(), &receiver);
+    let tools = Arc::new(
+        ProcessTools::new(&cwd, owner.clone())
+            .unwrap()
+            .with_completions(registry),
+    );
+    let starter = agent(
+        model(turn(
+            vec![call(
+                "start",
+                json!({
+                    "action": "start", "command": "exec sleep 30", "notify": true,
+                }),
+            )],
+            "started",
+        )),
+        tools.clone(),
+    );
+    submit(&starter, &session, "start").await.unwrap();
+    let id = started_id(&process_outputs(&session)[0]);
+    let receipt = owner.entries.lock().await[&id]
+        .completion
+        .as_ref()
+        .unwrap()
+        .receipt();
+    assert_eq!(receipt.snapshot(), ion_core::CompletionStatus::Waiting);
+
+    let closer = agent(
+        model(turn(
+            vec![call("close", json!({"action":"close","id":id}))],
+            "closed",
+        )),
+        tools,
+    );
+    submit(&closer, &session, "close").await.unwrap();
+    owner.join_shutdown().await.unwrap();
+    assert_eq!(process_outputs(&session)[1]["joined"], true);
+    assert_eq!(
+        receipt.snapshot(),
+        ion_core::CompletionStatus::Revoked {
+            reason: ion_core::CompletionRevocation::Withdrawn,
+        }
+    );
+    assert!(!receiver.inbox().has_wake());
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn pipe_and_pty_keep_the_starting_environment_across_binding_replacement() {
     for backend in ["pipe", "pty"] {
         let root = std::env::temp_dir().join(format!("ion-process-env-{}", Uuid::now_v7()));

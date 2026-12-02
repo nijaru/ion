@@ -70,7 +70,11 @@ async fn joined_child_can_wake_a_peer_without_parent_input_or_coding_authority()
         "peer delivery must not wake the parent"
     );
     assert!(peer_session.view().unwrap().entries.iter().any(|entry| matches!(entry,
-        SessionEntry::TurnStarted { completion, .. } if completion.len() == 1 && completion[0].source_session == source.session.id() && completion[0].run == run.receipt.record.run && completion[0].child_session == run.receipt.record.child
+        SessionEntry::TurnStarted { completion, .. } if completion.as_slice() == [ion_core::CompletionNotice::Subagent {
+            source_session: source.session.id(),
+            run: run.receipt.record.run,
+            child_session: run.receipt.record.child,
+        }]
     )));
     assert_eq!(
         owner.snapshot().runs[0].completion,

@@ -156,6 +156,10 @@ impl ProcessState {
 
     pub(super) fn mark_joined(&self, failure: Option<String>) {
         let mut status = self.lock_status();
+        // An automatically observed process has already joined its driver.
+        if status.joined {
+            return;
+        }
         status.joined = true;
         if let Some(failure) = failure {
             status.supervision_error = Some(match status.supervision_error.take() {

@@ -359,11 +359,34 @@ pub(super) fn readiness_text(turn: u64, notices: &[ion_core::CompletionNotice]) 
     );
     for notice in notices {
         use std::fmt::Write;
-        write!(
-            text,
-            "\nSource {} · run {} · child {}",
-            notice.source_session, notice.run, notice.child_session
-        )
+        match notice {
+            ion_core::CompletionNotice::Subagent {
+                source_session,
+                run,
+                child_session,
+            } => {
+                write!(
+                    text,
+                    "\nSource {source_session} · run {run} · child {child_session}"
+                )
+            }
+            ion_core::CompletionNotice::Process {
+                source_session,
+                process,
+                exit,
+                supervision_failed,
+            } => {
+                let quality = if *supervision_failed {
+                    " · supervision failed"
+                } else {
+                    ""
+                };
+                write!(
+                    text,
+                    "\nSource {source_session} · process {process} · {exit}{quality}"
+                )
+            }
+        }
         .expect("String write");
     }
     text
