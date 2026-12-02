@@ -64,7 +64,11 @@ impl UserSettings {
     }
 
     fn read(path: &Path) -> Result<Self> {
-        let settings = match crate::file_io::read_bounded(path, MAX_BYTES) {
+        Self::from_read(path, crate::file_io::read_bounded(path, MAX_BYTES))
+    }
+
+    fn from_read(path: &Path, read: io::Result<Vec<u8>>) -> Result<Self> {
+        let settings = match read {
             Ok(bytes) => Self { bytes },
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(error) => {
@@ -189,7 +193,11 @@ impl UserSettings {
             .mode(0o700)
             .create(root)?;
         let mutation = crate::file_io::FileMutation::try_open(&root.join("settings.json"))?;
-        let fresh = Self::read(mutation.path())?;
+        let read = mutation.read_bounded(MAX_BYTES);
+        let create = read
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        let fresh = Self::from_read(mutation.path(), read)?;
         let mut document: serde_json::Value = fresh.decode("user")?;
         document
             .as_object_mut()
@@ -201,17 +209,12 @@ impl UserSettings {
             bytes.len() <= MAX_BYTES,
             "settings.json exceeds its byte bound"
         );
-        let permissions = match std::fs::metadata(mutation.path()) {
-            Ok(metadata) => {
-                mutation.ensure_writable()?;
-                metadata.permissions()
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                std::fs::Permissions::from_mode(0o600)
-            }
-            Err(error) => return Err(error.into()),
+        let publication = if create {
+            mutation.create(&bytes, Some(std::fs::Permissions::from_mode(0o600)))
+        } else {
+            mutation.replace(&bytes, Some(mutation.replacement_permissions()?))
         };
-        match mutation.replace(&bytes, Some(permissions)) {
+        match publication {
             Ok(()) => Ok(None),
             Err(error)
                 if error

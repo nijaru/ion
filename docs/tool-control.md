@@ -39,6 +39,9 @@ A `write` that creates a file will not overwrite a target that appears while
 Ion is preparing it. If the target appears, Ion reports the collision; read
 that file before deciding whether to replace it. For an existing file, use
 `base_digest` from `read`, or request an intentional `unconditional` write.
+If a parent directory is moved during an edit or write, Ion never redirects
+prepared content to the directory that replaced it. If Ion reports that it
+published the file but could not confirm its path, inspect before retrying.
 
 The `edit` tool uses Pi's `edits: [{ oldText, newText }]` shape. Replace the previous `old_text` and `new_text` keys in prompts or Code Mode scripts; those keys are not accepted for new calls. Saved calls keep their original arguments. Each entry matches the original file, not the result of an earlier replacement in the batch. Pass the optional `base_digest` from `read` if the edit depends on that exact snapshot.
 

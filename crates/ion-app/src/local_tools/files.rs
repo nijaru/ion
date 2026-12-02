@@ -1,6 +1,5 @@
 //! Native file validation, reads and coordinated exact replacements.
 use std::{
-    fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
@@ -207,13 +206,14 @@ pub(super) fn edit(
     if let Some(output) = check_instructions(cwd, mutation.path(), instructions, stop) {
         return output;
     }
-    let bytes = match crate::file_io::read_bounded(mutation.path(), MAX_FILE_BYTES) {
+    let bytes = match mutation.read_bounded(MAX_FILE_BYTES) {
         Ok(bytes) => bytes,
         Err(e) => return error(format!("edit {}: {e}", input.path)),
     };
-    if let Err(e) = mutation.ensure_writable() {
-        return error(format!("edit {}: {e}", input.path));
-    }
+    let permissions = match mutation.replacement_permissions() {
+        Ok(permissions) => permissions,
+        Err(e) => return error(format!("edit {}: {e}", input.path)),
+    };
     let actual = hex_digest(&bytes);
     if input.base_digest.is_some_and(|expected| expected != actual) {
         return error("base_digest does not match current file; read again before changing it");
@@ -229,10 +229,6 @@ pub(super) fn edit(
     if replacement.len() > MAX_FILE_BYTES {
         return error("edited file exceeds 8 MiB");
     }
-    let permissions = match fs::metadata(mutation.path()) {
-        Ok(meta) => meta.permissions(),
-        Err(e) => return error(e.to_string()),
-    };
     let diff = crate::edit_diff::capture(&input.path, &text, &replacement);
     match mutation.replace(replacement.as_bytes(), Some(permissions)) {
         Ok(()) => success(
@@ -273,11 +269,10 @@ pub(super) fn write(
     if let Some(output) = check_instructions(cwd, mutation.path(), instructions, stop) {
         return output;
     }
-    let previous = match fs::metadata(mutation.path()) {
-        Ok(meta) if meta.is_file() => Some(meta.permissions()),
-        Ok(_) => return error("write target is not a regular file"),
+    let previous = match mutation.replacement_permissions() {
+        Ok(permissions) => Some(permissions),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return error(e.to_string()),
+        Err(e) => return error(format!("write {}: {e}", input.path)),
     };
     let created = previous.is_none();
     if !created && input.base_digest.is_none() && !input.unconditional {
@@ -288,7 +283,7 @@ pub(super) fn write(
     let mut previous_bytes = None;
     let mut diff_omitted = None;
     if !created {
-        match crate::file_io::read_bounded(mutation.path(), MAX_FILE_BYTES) {
+        match mutation.read_bounded(MAX_FILE_BYTES) {
             Ok(bytes) => {
                 if let Some(expected) = &input.base_digest
                     && expected != &hex_digest(&bytes)
@@ -309,11 +304,6 @@ pub(super) fn write(
     } else if input.base_digest.is_some() {
         return error("guarded write requires an existing file");
     }
-    if previous.is_some()
-        && let Err(e) = mutation.ensure_writable()
-    {
-        return error(format!("write {}: {e}", input.path));
-    }
     let diff = if created {
         Some(crate::edit_diff::capture(&input.path, "", &input.content))
     } else {
@@ -333,7 +323,7 @@ pub(super) fn write(
         }
     };
     let publication = if created {
-        mutation.create(input.content.as_bytes())
+        mutation.create(input.content.as_bytes(), None)
     } else {
         mutation.replace(input.content.as_bytes(), previous)
     };
@@ -612,7 +602,7 @@ fn replace_text_preserving_format(source: &str, edits: &[TextEdit]) -> Result<St
 mod tests {
     use super::*;
     use crate::LocalTools;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn scoped_mutations_revalidate_rules_and_keep_the_prepared_physical_target() {

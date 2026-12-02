@@ -1,22 +1,22 @@
 //! Verified regular-file reads and coordinated native file replacement.
 use std::{
-    fs::{self, File, OpenOptions, Permissions, TryLockError},
+    ffi::OsStr,
+    fs::{self, File, Permissions, TryLockError},
     io::{self, Read, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, thiserror::Error)]
 #[error("file published, but syncing its directory failed: {0}")]
 pub(crate) struct PublicationSyncError(io::Error);
 
-/// Serializes cooperating Ion mutations, not external editors or shell writes.
-/// A fresh parent-directory descriptor survives target-inode replacement and
-/// coordinates separate instances/processes without leaving lock files behind.
+/// All file I/O for a mutation uses its locked directory, not a new lookup
+/// of the directory's path. The lock only coordinates other Ion writers.
 pub(crate) struct FileMutation<'a> {
     target: PathBuf,
     parent: File,
@@ -65,17 +65,13 @@ impl<'a> FileMutation<'a> {
             }
             Err(error) => return Err(error),
         };
-        let parent = File::open(
+        let parent = File::from(open(
             target
                 .parent()
                 .ok_or_else(|| io::Error::other("no parent"))?,
-        )?;
-        if !parent.metadata()?.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "file parent is not a directory",
-            ));
-        }
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
         loop {
             // Parent creation above can itself be an observed effect. Stop
             // prevents target mutation, not a claim of filesystem rollback.
@@ -95,32 +91,67 @@ impl<'a> FileMutation<'a> {
             }
         }
         check_before_publish(stop)?;
-        Ok(Self {
+        let mutation = Self {
             target,
             parent,
             stop,
-        })
+        };
+        mutation.check_parent()?;
+        Ok(mutation)
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.target
     }
 
-    pub(crate) fn ensure_writable(&self) -> io::Result<()> {
-        // Atomic rename must not bypass the target's effective write access.
-        let file = File::from(open(
-            &self.target,
-            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("not a regular file"));
-        }
-        Ok(())
+    fn leaf(&self) -> &OsStr {
+        self.target.file_name().expect("validated target name")
     }
 
-    pub(crate) fn create(&self, content: &[u8]) -> io::Result<()> {
-        self.publish(content, None, publish_new)
+    fn check_parent(&self) -> io::Result<()> {
+        let held = self.parent.metadata()?;
+        let path = self.target.parent().expect("validated parent");
+        match fs::symlink_metadata(path) {
+            Ok(named)
+                if named.is_dir() && (named.dev(), named.ino()) == (held.dev(), held.ino()) =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(io::Error::other("file parent directory changed")),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn open_leaf(&self, access: OFlags) -> io::Result<File> {
+        // Follow stable symlinks during initial path resolution, not a new
+        // symlink installed in the canonical leaf after locking the directory.
+        Ok(File::from(openat(
+            &self.parent,
+            self.leaf(),
+            access | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?))
+    }
+
+    pub(crate) fn read_bounded(&self, limit: usize) -> io::Result<Vec<u8>> {
+        read_bounded_file(self.open_leaf(OFlags::RDONLY)?, limit)
+    }
+
+    pub(crate) fn replacement_permissions(&self) -> io::Result<Permissions> {
+        // Atomic rename must not bypass the target's effective write access.
+        let metadata = self.open_leaf(OFlags::WRONLY)?.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        Ok(metadata.permissions())
+    }
+
+    pub(crate) fn create(
+        &self,
+        content: &[u8],
+        permissions: Option<Permissions>,
+    ) -> io::Result<()> {
+        self.publish(content, permissions, true, File::sync_all)
     }
 
     pub(crate) fn replace(
@@ -128,30 +159,26 @@ impl<'a> FileMutation<'a> {
         content: &[u8],
         permissions: Option<Permissions>,
     ) -> io::Result<()> {
-        self.publish(content, permissions, |from, to| fs::rename(from, to))
+        self.publish(content, permissions, false, File::sync_all)
     }
 
     fn publish(
         &self,
         content: &[u8],
         permissions: Option<Permissions>,
-        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+        create_only: bool,
+        sync_parent: impl FnOnce(&File) -> io::Result<()>,
     ) -> io::Result<()> {
         check_before_publish(self.stop)?;
-        let temporary = self
-            .target
-            .parent()
-            .expect("validated parent")
-            .join(format!(
-                ".ion-{}-{}.tmp",
-                std::process::id(),
-                uuid::Uuid::now_v7()
-            ));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        let result = (|| {
+        self.check_parent()?;
+        let temporary = format!(".ion-{}-{}.tmp", std::process::id(), uuid::Uuid::now_v7());
+        let mut file = File::from(openat(
+            &self.parent,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
+        )?);
+        let staged = (|| {
             if let Some(permissions) = permissions {
                 file.set_permissions(permissions)?;
             }
@@ -159,19 +186,30 @@ impl<'a> FileMutation<'a> {
             file.sync_all()?;
             #[cfg(test)]
             publish_test_hook::run(&self.target);
+            self.check_parent()?;
             check_before_publish(self.stop)?;
-            publish(&temporary, &self.target)?;
-            // Once published, finish durability even if stop arrives: report
-            // the actual effect rather than implying it was cancelled away.
-            self.parent
-                .sync_all()
-                .map_err(|error| io::Error::new(error.kind(), PublicationSyncError(error)))?;
-            Ok(())
+            if create_only {
+                publish_new(&self.parent, temporary.as_str(), self.leaf())
+            } else {
+                Ok(renameat(
+                    &self.parent,
+                    temporary.as_str(),
+                    &self.parent,
+                    self.leaf(),
+                )?)
+            }
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
+        if staged.is_err() {
+            let _ = unlinkat(&self.parent, temporary.as_str(), AtFlags::empty());
+            return staged;
         }
-        result
+        // Once published, finish durability even if stop arrives. Neither a
+        // moved path nor a failed directory sync means the rename was undone.
+        sync_parent(&self.parent)
+            .map_err(|error| io::Error::new(error.kind(), PublicationSyncError(error)))?;
+        self.check_parent().map_err(|error| {
+            io::Error::other(format!("file published in the original directory, but its path could not be confirmed: {error}"))
+        })
     }
 }
 
@@ -181,13 +219,19 @@ impl<'a> FileMutation<'a> {
     target_os = "linux",
     target_os = "redox"
 ))]
-fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
+fn publish_new(parent: &File, from: &str, to: &OsStr) -> io::Result<()> {
+    use rustix::fs::{RenameFlags, renameat_with};
 
     // Only the atomic publish can establish that this was a creation.
     // Do not fall back to an overwriting rename, even on filesystems that
     // cannot implement NOREPLACE.
-    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+    Ok(renameat_with(
+        parent,
+        from,
+        parent,
+        to,
+        RenameFlags::NOREPLACE,
+    )?)
 }
 
 #[cfg(not(any(
@@ -196,7 +240,7 @@ fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     target_os = "linux",
     target_os = "redox"
 )))]
-fn publish_new(_from: &Path, _to: &Path) -> io::Result<()> {
+fn publish_new(_parent: &File, _from: &str, _to: &OsStr) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "atomic create-only file publication is unavailable on this host",
@@ -209,21 +253,21 @@ pub(crate) mod publish_test_hook {
     use std::sync::Mutex;
 
     type Hook = (PathBuf, Box<dyn FnOnce() + Send>);
-    static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+    static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 
     pub(crate) fn set(target: PathBuf, action: impl FnOnce() + Send + 'static) {
-        let old = HOOK.lock().unwrap().replace((target, Box::new(action)));
-        assert!(old.is_none(), "publication test hook already set");
+        let mut hooks = HOOKS.lock().unwrap();
+        assert!(hooks.iter().all(|(path, _)| *path != target));
+        hooks.push((target, Box::new(action)));
     }
 
     pub(super) fn run(target: &Path) {
         let action = {
-            let mut hook = HOOK.lock().unwrap();
-            if hook.as_ref().is_some_and(|(path, _)| path == target) {
-                hook.take().map(|(_, action)| action)
-            } else {
-                None
-            }
+            let mut hooks = HOOKS.lock().unwrap();
+            hooks
+                .iter()
+                .position(|(path, _)| path == target)
+                .map(|index| hooks.swap_remove(index).1)
         };
         if let Some(action) = action {
             action();
@@ -323,15 +367,64 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let target = root.join("settings.json");
         fs::write(&target, "old").unwrap();
-        let mut mutation = FileMutation::try_open(&target).unwrap();
-        // Fault the sync boundary with a non-syncable descriptor. The target
-        // path and rename are real; no production fault switch is needed.
-        mutation.parent = File::open("/dev/null").unwrap();
-        let error = mutation.replace(b"new", None).unwrap_err();
+        let mutation = FileMutation::try_open(&target).unwrap();
+        // Keep the real directory for staging and publication; only sync fails.
+        let error = mutation
+            .publish(b"new", None, false, |_| File::open("/dev/null")?.sync_all())
+            .unwrap_err();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert!(error.get_ref().unwrap().is::<PublicationSyncError>());
         assert!(error.to_string().contains("file published"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn moved_parent_is_not_retargeted_before_or_after_publish() {
+        for after in [false, true] {
+            let root =
+                std::env::temp_dir().join(format!("ion-moved-parent-{}", uuid::Uuid::now_v7()));
+            let parent = root.join("current");
+            let moved = root.join("original");
+            fs::create_dir_all(&parent).unwrap();
+            let target = parent.join("file");
+            fs::write(&target, "before").unwrap();
+            let mutation = FileMutation::try_open(&target).unwrap();
+            let swap = {
+                let (parent, moved) = (parent.clone(), moved.clone());
+                move || {
+                    fs::rename(&parent, &moved).unwrap();
+                    fs::create_dir(&parent).unwrap();
+                    fs::write(parent.join("file"), "another directory").unwrap();
+                }
+            };
+            let error = if after {
+                mutation.publish(b"after", None, false, |_| {
+                    swap();
+                    assert_eq!(mutation.read_bounded(32).unwrap(), b"after");
+                    mutation.parent.sync_all()
+                })
+            } else {
+                publish_test_hook::set(mutation.path().to_owned(), swap);
+                mutation.replace(b"after", None)
+            }
+            .unwrap_err();
+            assert_eq!(fs::read(&target).unwrap(), b"another directory");
+            let expected = if after { "after" } else { "before" };
+            assert_eq!(fs::read(moved.join("file")).unwrap(), expected.as_bytes());
+            assert_eq!(
+                fs::read_dir(&moved).unwrap().count(),
+                1,
+                "staged file leaked after move"
+            );
+            assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+            assert_eq!(
+                error.to_string().contains("file published"),
+                after,
+                "{error}"
+            );
+            assert!(error.to_string().contains("parent directory changed"));
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
