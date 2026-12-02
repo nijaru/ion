@@ -164,6 +164,91 @@ def exercise_unicode_resume(workspace, env, target, mode, session_id):
         os.close(master)
 
 
+def exercise_saved_view():
+    with tempfile.TemporaryDirectory(prefix="ion-saved-view-") as temporary:
+        work = Path(temporary)
+        home = work / "ion"
+        env = {**os.environ, "HOME": str(work / "home"), "ION_HOME": str(home), "TERM": "xterm-256color"}
+        subprocess.run([binary, "use", "fixture", "offline", "--endpoint", "http://127.0.0.1:1/v1",
+                        "--wire", "chat-completions"], cwd=work, env=env, check=True, capture_output=True)
+        settings = home / "settings.json"
+        footer = {"primary": ["model", "help"], "secondary": []}
+        settings.write_text(json.dumps({"footer": footer}))
+        saved = work / "saved.sqlite"
+
+        def chat(path, mode=None, configure=False):
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+
+            def attach():
+                os.setsid()
+                fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+            args = [binary, "--cwd", work, "--session", path]
+            if mode:
+                args += ["--tui-mode", mode]
+            child = subprocess.Popen([*args, "chat"], env=env, stdin=slave, stdout=slave,
+                                     stderr=slave, preexec_fn=attach)
+            os.close(slave)
+            cursor = CursorReplies()
+            output = bytearray()
+
+            def collect():
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError as error:
+                        if error.errno == errno.EIO:
+                            return
+                        raise
+                    output.extend(data)
+                    for reply in cursor.feed(data):
+                        os.write(master, reply)
+
+            def wait(predicate):
+                deadline = time.monotonic() + 8
+                while not predicate():
+                    assert child.poll() is None and time.monotonic() < deadline, output[-2500:]
+                    collect()
+
+            try:
+                wait(lambda: program_ready(output) and "›".encode() in output)
+                assert (b"\x1b[?1049h" in output) == (not configure and mode != "inline"), output[-2500:]
+                if configure:
+                    output.clear()
+                    os.write(master, b"/tui fullscreen\r")
+                    wait(lambda: b"\x1b[?1049h" in output and b"Fullscreen TUI" in output)
+                    output.clear()
+                    os.write(master, b"\x14")
+                    wait(lambda: b"Thinking: Shown" in output)
+                else:
+                    os.write(master, b"/settings\r")
+                    wait(lambda: b"Thinking: Shown" in output)
+                    output.clear()
+                    os.write(master, b"\x1b")
+                    wait(lambda: "›".encode() in output)
+                os.write(master, b"/quit\r")
+                deadline = time.monotonic() + 8
+                while child.poll() is None:
+                    assert time.monotonic() < deadline, output[-2500:]
+                    collect()
+                assert child.returncode == 0, output[-2500:]
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+                os.close(master)
+
+        chat(saved, configure=True)
+        preferences = settings.read_bytes()
+        assert json.loads(preferences) == {"footer": footer, "tui_mode": "fullscreen", "thinking_visibility": "visible"}
+        chat(work / "fresh.sqlite")
+        chat(saved, mode="inline")
+        chat(saved)
+        assert settings.read_bytes() == preferences, "a launch rewrote saved preferences"
+    print("Ion terminal: saved view and thinking survive fresh launch/reopen; CLI overrides are transient: OK")
+
+
 def exercise_file_discovery():
     """Hold a real traversal read; input and settlement must not wait for it."""
     with tempfile.TemporaryDirectory(prefix="ion-file-discovery-") as temporary:
@@ -897,6 +982,7 @@ def exercise_active_band():
             server.terminate()
             server.wait(timeout=5)
 
+exercise_saved_view()
 exercise_file_discovery()
 exercise_active_band()
 

@@ -179,7 +179,7 @@ impl Frontend {
                 PickerItem {
                     label: format!("Tool output: {}", self.output_detail.label()),
                     detail: Some("Set how much tool output appears in chat".into()),
-                    value: PickerValue::Setting(self.next_tool_output()),
+                    value: PickerValue::Setting(Setting::Output(self.next_tool_output())),
                 },
                 PickerItem {
                     label: format!("Thinking: {}", self.thinking_visibility.label()),
@@ -200,16 +200,21 @@ impl Frontend {
         });
     }
 
-    pub(super) fn set_tui_mode(&mut self, mode: super::TuiMode) {
+    pub(super) fn set_tui_mode(&mut self, mode: super::TuiMode) -> Result<Option<String>> {
+        let warning = match &self.config_root {
+            Some(root) => ion_app::user_settings::UserSettings::save_tui_mode(root, mode)?,
+            None => None,
+        };
         self.mode = mode;
         self.view.follow_end();
+        Ok(warning)
     }
 
-    fn next_tool_output(&self) -> Setting {
-        Setting::Output(match self.output_detail {
+    fn next_tool_output(&self) -> OutputDetail {
+        match self.output_detail {
             OutputDetail::Compact => OutputDetail::Expanded,
             OutputDetail::Expanded => OutputDetail::Compact,
-        })
+        }
     }
 
     fn next_thinking(&self) -> Setting {
@@ -220,31 +225,51 @@ impl Frontend {
     }
 
     pub(super) fn toggle_tool_output(&mut self) {
-        self.apply_setting(self.next_tool_output());
+        self.set_tool_output(self.next_tool_output());
+    }
+
+    fn set_tool_output(&mut self, value: OutputDetail) {
+        self.output_detail = value;
+        self.status = format!("Tool output: {}", value.label());
+        if self.mode == super::TuiMode::Inline && !self.dedicated_pane {
+            self.status.push_str(" · native history unchanged");
+        }
     }
 
     pub(super) fn toggle_thinking(&mut self) {
-        self.apply_setting(self.next_thinking());
+        if let Err(error) = self.apply_setting(self.next_thinking()) {
+            self.status = format!("{error:#}");
+        }
     }
 
-    pub(super) fn apply_setting(&mut self, setting: Setting) {
+    pub(super) fn apply_setting(&mut self, setting: Setting) -> Result<()> {
         let shared_inline = self.mode == super::TuiMode::Inline && !self.dedicated_pane;
         match setting {
-            Setting::Output(value) => {
-                self.output_detail = value;
-                self.status = format!("Tool output: {}", value.label());
-                if shared_inline {
-                    self.status.push_str(" · native history unchanged");
-                }
-            }
+            Setting::Output(value) => self.set_tool_output(value),
             Setting::Thinking(value) => {
+                let warning = match &self.config_root {
+                    Some(root) => {
+                        ion_app::user_settings::UserSettings::save_thinking_visibility(root, value)?
+                    }
+                    None => None,
+                };
                 self.thinking_visibility = value;
-                self.status = format!("Thinking: {} · presentation only", value.label());
-                if shared_inline {
-                    self.status.push_str("; native history unchanged");
-                }
+                self.status = match warning {
+                    Some(warning) => format!(
+                        "Thinking: {} · {warning}; crash durability uncertain",
+                        value.label()
+                    ),
+                    None => {
+                        let mut status = format!("Thinking: {} · presentation only", value.label());
+                        if shared_inline {
+                            status.push_str("; native history unchanged");
+                        }
+                        status
+                    }
+                };
             }
         }
+        Ok(())
     }
 
     pub(super) fn output_settings(
@@ -269,8 +294,7 @@ impl Frontend {
                 "use /settings theme, /settings compact|expanded, /settings thinking show|hide or /settings completion inbox|continue|wake"
             ),
         };
-        self.apply_setting(setting);
-        Ok(())
+        self.apply_setting(setting)
     }
 }
 

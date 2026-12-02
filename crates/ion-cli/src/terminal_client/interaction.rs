@@ -282,7 +282,9 @@ pub(super) async fn apply_picker(
         return Ok(());
     }
     if let PickerValue::Setting(setting) = value {
-        ui.apply_setting(setting);
+        if let Err(error) = ui.apply_setting(setting) {
+            ui.status = format!("{error:#}");
+        }
         ui.open_settings(runtime.completion_delivery());
         return Ok(());
     }

@@ -127,10 +127,22 @@ impl ProgramStatusState {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum TuiMode {
     #[default]
     #[value(alias = "regular")]
+    #[serde(alias = "regular")]
     Inline,
     Fullscreen,
 }
@@ -182,6 +194,7 @@ struct Frontend {
     termination: CancellationToken,
     question: Option<QuestionModal>,
     cwd: PathBuf,
+    config_root: Option<PathBuf>,
     session_label: String,
     // Selected preference from accepted History, not an active Turn's controls.
     reasoning_preference: Option<ion_ai::Reasoning>,
@@ -198,7 +211,7 @@ pub struct ChatInit {
     pub startup_diagnostics: Vec<String>,
     pub initial_prompts: Vec<String>,
     pub passive_reopen: bool,
-    pub tui_mode: TuiMode,
+    pub tui_mode: Option<TuiMode>,
     pub dedicated_pane: bool,
     pub(crate) keys: KeyBindings,
     pub(crate) themes: crate::themes::Themes,
@@ -221,8 +234,8 @@ pub async fn chat(init: ChatInit) -> Result<()> {
             ..Editor::default()
         },
         termination: init.termination,
-        mode: init.tui_mode,
         dedicated_pane: init.dedicated_pane,
+        config_root: Some(init.services.config_root().to_owned()),
         keys: init.keys,
         themes: init.themes,
         model_billing: runtime.model_billing().cloned(),
@@ -237,7 +250,13 @@ pub async fn chat(init: ChatInit) -> Result<()> {
     let mut screen_owner = None;
     let mut outcome = async {
         // All fallible terminal setup shares the control's shutdown boundary.
-        ui.footer = orientation::Footer::load(init.services.config_root())?;
+        let settings = ion_app::user_settings::UserSettings::load(init.services.config_root())?;
+        ui.footer = orientation::Footer::from_settings(&settings)?;
+        ui.mode = match init.tui_mode {
+            Some(mode) => mode,
+            None => settings.tui_mode()?.unwrap_or_default(),
+        };
+        ui.thinking_visibility = settings.thinking_visibility()?.unwrap_or_default();
         let questions = runtime
             .attach_question_responder()
             .context("attach the terminal question consumer")?;

@@ -1757,7 +1757,7 @@ fn output_detail_and_viewport_are_independent() {
     use crate::tool_output::OutputDetail;
     let mut ui = Frontend::default();
     for mode in [TuiMode::Inline, TuiMode::Fullscreen] {
-        ui.set_tui_mode(mode);
+        ui.set_tui_mode(mode).unwrap();
         ui.output_settings("expanded", ion_core::CompletionDelivery::Inbox)
             .unwrap();
         assert_eq!(ui.output_detail, OutputDetail::Expanded);
@@ -2047,7 +2047,7 @@ fn settings_cycle_only_rendered_choices_and_keep_search_and_draft() {
         else {
             panic!("rendered settings can cycle");
         };
-        ui.apply_setting(setting);
+        ui.apply_setting(setting).unwrap();
         ui.open_settings(ion_core::CompletionDelivery::Inbox);
         assert!(ui.pickers.active().is_some());
         assert!(
@@ -2066,7 +2066,7 @@ fn settings_cycle_only_rendered_choices_and_keep_search_and_draft() {
     else {
         panic!("filtered setting is selectable");
     };
-    ui.apply_setting(setting);
+    ui.apply_setting(setting).unwrap();
     ui.open_settings(ion_core::CompletionDelivery::Inbox);
     assert_eq!(ui.pickers.active().unwrap().query, "Thinking");
     assert_eq!(

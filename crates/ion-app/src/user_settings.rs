@@ -35,12 +35,16 @@ struct Sections<
     V: Default,
     T: Default = IgnoredAny,
     F: Default = IgnoredAny,
+    M: Default = IgnoredAny,
+    H: Default = IgnoredAny,
 > {
     shell: S,
     search: Q,
     tool_veto: V,
     theme: T,
     footer: F,
+    tui_mode: M,
+    thinking_visibility: H,
     #[serde(rename = "skills")]
     _skills: IgnoredAny,
     #[serde(rename = "prompts")]
@@ -103,6 +107,30 @@ impl UserSettings {
             .footer)
     }
 
+    /// Decode terminal layout mode preference only for terminal clients.
+    pub fn tui_mode<M: DeserializeOwned>(&self) -> Result<Option<M>> {
+        Ok(self
+            .decode::<Sections<IgnoredAny, IgnoredAny, IgnoredAny, IgnoredAny, IgnoredAny, Option<M>>>(
+                "tui_mode",
+            )?
+            .tui_mode)
+    }
+
+    /// Decode thinking block visibility preference only for terminal clients.
+    pub fn thinking_visibility<H: DeserializeOwned>(&self) -> Result<Option<H>> {
+        Ok(self
+            .decode::<Sections<
+                IgnoredAny,
+                IgnoredAny,
+                IgnoredAny,
+                IgnoredAny,
+                IgnoredAny,
+                IgnoredAny,
+                Option<H>,
+            >>("thinking_visibility")?
+            .thinking_visibility)
+    }
+
     pub(crate) fn skill_paths(&self) -> Result<Vec<std::path::PathBuf>> {
         Ok(self
             .decode::<ResourceSources<_, IgnoredAny>>("skills")?
@@ -120,6 +148,41 @@ impl UserSettings {
     /// Success means the preference was published. An optional warning reports
     /// that directory sync failed afterward, so crash durability is uncertain.
     pub fn save_theme(root: &Path, theme: &str) -> Result<Option<String>> {
+        Self::save_field(
+            root,
+            "theme",
+            serde_json::Value::String(theme.into()),
+            "save theme preference",
+        )
+    }
+
+    pub fn save_tui_mode<M: serde::Serialize>(root: &Path, mode: M) -> Result<Option<String>> {
+        Self::save_field(
+            root,
+            "tui_mode",
+            serde_json::to_value(mode)?,
+            "save TUI mode preference",
+        )
+    }
+
+    pub fn save_thinking_visibility<H: serde::Serialize>(
+        root: &Path,
+        visibility: H,
+    ) -> Result<Option<String>> {
+        Self::save_field(
+            root,
+            "thinking_visibility",
+            serde_json::to_value(visibility)?,
+            "save thinking visibility preference",
+        )
+    }
+
+    fn save_field(
+        root: &Path,
+        key: &str,
+        value: serde_json::Value,
+        context: &'static str,
+    ) -> Result<Option<String>> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -131,7 +194,7 @@ impl UserSettings {
         document
             .as_object_mut()
             .expect("validated settings object")
-            .insert("theme".into(), serde_json::Value::String(theme.into()));
+            .insert(key.into(), value);
         let mut bytes = serde_json::to_vec_pretty(&document)?;
         bytes.push(b'\n');
         anyhow::ensure!(
@@ -157,7 +220,7 @@ impl UserSettings {
             {
                 Ok(Some(error.to_string()))
             }
-            Err(error) => Err(error).context("save theme preference"),
+            Err(error) => Err(error).context(context),
         }
     }
 

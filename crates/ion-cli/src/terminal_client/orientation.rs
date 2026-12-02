@@ -59,7 +59,13 @@ impl Footer {
     }
 
     pub(super) fn load(root: &std::path::Path) -> anyhow::Result<Self> {
-        let footer: Self = ion_app::user_settings::UserSettings::load(root)?.footer()?;
+        Self::from_settings(&ion_app::user_settings::UserSettings::load(root)?)
+    }
+
+    pub(super) fn from_settings(
+        settings: &ion_app::user_settings::UserSettings,
+    ) -> anyhow::Result<Self> {
+        let footer: Self = settings.footer()?;
         let mut seen = Vec::new();
         for field in footer.primary.iter().chain(&footer.secondary) {
             anyhow::ensure!(!seen.contains(field), "footer fields must not be repeated");

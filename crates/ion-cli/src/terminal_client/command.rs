@@ -420,16 +420,26 @@ pub(super) fn handle_builtin(
                 ui.mode.label()
             )),
             "inline" | "regular" => {
-                ui.set_tui_mode(TuiMode::Inline);
-                ui.status = "Inline TUI · native terminal scrollback".into();
+                let warning = ui.set_tui_mode(TuiMode::Inline)?;
+                ui.status = match warning {
+                    Some(warning) => {
+                        format!("Inline TUI · {warning}; crash durability uncertain")
+                    }
+                    None => "Inline TUI · native terminal scrollback".into(),
+                };
             }
             "fullscreen" => {
-                ui.set_tui_mode(TuiMode::Fullscreen);
-                ui.status = format!(
-                    "Fullscreen TUI · {} / {} or mouse wheel scrolls",
-                    ui.keys.label(crate::keybindings::KeyAction::PageUp),
-                    ui.keys.label(crate::keybindings::KeyAction::PageDown)
-                );
+                let warning = ui.set_tui_mode(TuiMode::Fullscreen)?;
+                ui.status = match warning {
+                    Some(warning) => {
+                        format!("Fullscreen TUI · {warning}; crash durability uncertain")
+                    }
+                    None => format!(
+                        "Fullscreen TUI · {} / {} or mouse wheel scrolls",
+                        ui.keys.label(crate::keybindings::KeyAction::PageUp),
+                        ui.keys.label(crate::keybindings::KeyAction::PageDown)
+                    ),
+                };
             }
             _ => anyhow::bail!("use /tui inline or /tui fullscreen"),
         },

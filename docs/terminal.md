@@ -78,6 +78,10 @@ Only the original input receipt can resolve quarantined input: a matching commit
 
 Unsaved recovery sources and receipt fences are lost when the process exits. Save anything needed before quitting; Ion does not persist or automatically retry this quarantine. Shutdown still joins owned work, including a started recovery save.
 
+## Save your terminal view
+
+`/tui inline` and `/tui fullscreen` change the current layout and save it for future launches. `--tui-mode` takes precedence for that launch only. Ctrl-T and `/settings thinking show|hide` save whether thinking text is visible; they do not change how much reasoning the model uses. These are operator preferences, not Session settings. In shared inline chat, existing native scrollback stays as it was.
+
 ## Browse the transcript
 
 Press Alt-T in the composer to browse committed transcript pages. Use Up and Down, Page Up and Page Down, or the mouse wheel; keep scrolling at a page edge to load more. End returns to the latest committed page. Streaming output stays in the chat. In fullscreen chat or in the transcript browser, Ctrl-Up and Ctrl-Down jump between messages. Ctrl-Shift-Up and Ctrl-Shift-Down do the same. Ctrl-End returns to the tail in fullscreen chat or to the latest committed page in the browser.
