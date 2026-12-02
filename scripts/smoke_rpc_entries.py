@@ -137,15 +137,19 @@ def exercise(persisted):
         # lanes are over capacity. Abort must still get its own reply.
         rpc.send("get_entries", id=escaped_id, since=anchor)
         assert select.select([rpc.child.stdout], [], [], 15)[0]
-        for i in range(80):
+        states, inspections = 80, 5
+        for i in range(states):
             rpc.send("get_state", id=f"state-{i}")
-        for i in range(5):
+        for i in range(inspections):
             rpc.send("get_context", id=f"inspect-{i}")
         rpc.send("abort")
         seen = set()
+        accounted = 0
         deadline = time.monotonic() + 15
-        while seen != {"page", "gap", "abort"}:
-            assert time.monotonic() < deadline, seen
+        # Abort has a reserved lane, so its reply is not a barrier for reads
+        # accepted before it. Account for every probe before sending more work.
+        while seen != {"page", "gap", "abort"} or accounted < states + inspections:
+            assert time.monotonic() < deadline, (seen, accounted)
             record = rpc.read()
             if record.get("id") == escaped_id:
                 assert record["success"], record.get("error")
@@ -155,10 +159,14 @@ def exercise(persisted):
                 seen.add("page")
             if record["type"] == "publication_gap":
                 assert record["resync"] == "get_entries" and record["commands_not_admitted"] > 0, record
+                accounted += record["commands_not_admitted"]
                 seen.add("gap")
+            if record["type"] == "response" and record.get("id", "").startswith(("state-", "inspect-")):
+                accounted += 1
             if record.get("id") == "abort":
                 assert record["success"], record
                 seen.add("abort")
+        assert accounted == states + inspections
         # A refused switch leaves the current continuation valid.
         assert rpc.command("switch_session", success=False, session="no-such-session.sqlite")
         # Create an append between pages, including a new selected head.
