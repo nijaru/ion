@@ -119,10 +119,23 @@ impl<'a> FileMutation<'a> {
         Ok(())
     }
 
+    pub(crate) fn create(&self, content: &[u8]) -> io::Result<()> {
+        self.publish(content, None, publish_new)
+    }
+
     pub(crate) fn replace(
         &self,
         content: &[u8],
         permissions: Option<Permissions>,
+    ) -> io::Result<()> {
+        self.publish(content, permissions, |from, to| fs::rename(from, to))
+    }
+
+    fn publish(
+        &self,
+        content: &[u8],
+        permissions: Option<Permissions>,
+        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
         check_before_publish(self.stop)?;
         let temporary = self
@@ -134,19 +147,21 @@ impl<'a> FileMutation<'a> {
                 std::process::id(),
                 uuid::Uuid::now_v7()
             ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
         let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
             if let Some(permissions) = permissions {
                 file.set_permissions(permissions)?;
             }
             file.write_all(content)?;
             file.sync_all()?;
+            #[cfg(test)]
+            publish_test_hook::run(&self.target);
             check_before_publish(self.stop)?;
-            fs::rename(&temporary, &self.target)?;
-            // Once renamed, finish publication even if stop arrives: report
+            publish(&temporary, &self.target)?;
+            // Once published, finish durability even if stop arrives: report
             // the actual effect rather than implying it was cancelled away.
             self.parent
                 .sync_all()
@@ -157,6 +172,62 @@ impl<'a> FileMutation<'a> {
             let _ = fs::remove_file(temporary);
         }
         result
+    }
+}
+
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "linux",
+    target_os = "redox"
+))]
+fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    // Only the atomic publish can establish that this was a creation.
+    // Do not fall back to an overwriting rename, even on filesystems that
+    // cannot implement NOREPLACE.
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+}
+
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "linux",
+    target_os = "redox"
+)))]
+fn publish_new(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic create-only file publication is unavailable on this host",
+    ))
+}
+
+#[cfg(test)]
+pub(crate) mod publish_test_hook {
+    use super::*;
+    use std::sync::Mutex;
+
+    type Hook = (PathBuf, Box<dyn FnOnce() + Send>);
+    static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+
+    pub(crate) fn set(target: PathBuf, action: impl FnOnce() + Send + 'static) {
+        let old = HOOK.lock().unwrap().replace((target, Box::new(action)));
+        assert!(old.is_none(), "publication test hook already set");
+    }
+
+    pub(super) fn run(target: &Path) {
+        let action = {
+            let mut hook = HOOK.lock().unwrap();
+            if hook.as_ref().is_some_and(|(path, _)| path == target) {
+                hook.take().map(|(_, action)| action)
+            } else {
+                None
+            }
+        };
+        if let Some(action) = action {
+            action();
+        }
     }
 }
 

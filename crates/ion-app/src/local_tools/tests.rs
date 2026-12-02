@@ -714,6 +714,100 @@ fn queued_file_work_keeps_async_polling_live_and_cancels_before_effects() {
 }
 
 #[tokio::test]
+async fn create_only_write_records_a_collision_without_overwriting_the_other_writer() {
+    use ion_ai::{
+        Content, Message, ModelRef, ModelResponse, ModelStreamEvent, ResponseTermination, Role,
+        Script, ScriptedModelService, Usage,
+    };
+    use ion_core::{Agent, Session, SessionEntry, ToolOutcome};
+
+    let root = std::env::temp_dir().join(format!("ion-create-only-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let target = root.join("new.txt");
+    let external_path = target.clone();
+    crate::file_io::publish_test_hook::set(target.clone(), move || {
+        // A non-cooperating writer does not take Ion's advisory directory lock.
+        std::io::Write::write_all(
+            &mut fs::File::create_new(external_path).unwrap(),
+            b"external bytes\n",
+        )
+        .unwrap();
+    });
+    let response = |part| {
+        Script::Stream(vec![ModelStreamEvent::Completed(ModelResponse {
+            message: Message {
+                role: Role::Assistant,
+                content: vec![part],
+                provider_replay: None,
+            },
+            usage: Usage::unknown(),
+            termination: ResponseTermination::Completed,
+            returned_model: None,
+        })])
+    };
+    let model = Arc::new(ScriptedModelService::new([
+        response(Content::ToolCall(ToolCall {
+            id: "create".into(),
+            name: "write".into(),
+            arguments: json!({"path":"new.txt", "content":"ion bytes\n"}),
+            raw_arguments: None,
+        })),
+        response(Content::Text("Done".into())),
+    ]));
+    let agent = Agent::new(
+        model,
+        Arc::new(LocalTools::new(&root).unwrap()),
+        ModelRef {
+            provider: "test".into(),
+            model: "test".into(),
+        },
+    );
+    let path = root.join("session.sqlite");
+    let session = Arc::new(Session::create(&path, Some(&root)).unwrap());
+    let settled = agent
+        .submit(
+            session.clone(),
+            "Create new.txt".into(),
+            String::new(),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+    drop(session);
+    let view = Session::inspect(&path).unwrap();
+    let results = view
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            SessionEntry::ToolResult { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 1);
+    let ToolOutcome::Observed { output, .. } = &results[0].outcome else {
+        panic!("collision was not retained as an observed result");
+    };
+    assert!(output.is_error && output.value.get("created").is_none());
+    assert!(
+        output.value["error"]
+            .as_str()
+            .unwrap()
+            .contains("did not replace")
+    );
+    assert_eq!(fs::read(target).unwrap(), b"external bytes\n");
+    assert!(fs::read_dir(&root).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".ion-")
+    }));
+    assert_eq!(settled.unwrap(), "Done");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn turn_cancellation_waits_for_native_tool_settlement_with_or_without_warming() {
     use ion_ai::{
         Content, Message, ModelRef, ModelResponse, ModelStreamEvent, ResponseTermination, Role,

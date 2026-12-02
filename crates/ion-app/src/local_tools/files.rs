@@ -332,7 +332,12 @@ pub(super) fn write(
             None => None,
         }
     };
-    match mutation.replace(input.content.as_bytes(), previous) {
+    let publication = if created {
+        mutation.create(input.content.as_bytes())
+    } else {
+        mutation.replace(input.content.as_bytes(), previous)
+    };
+    match publication {
         Ok(()) => {
             let mut value = json!({"path": input.path, "created": created, "bytes": input.content.len(), "new_digest": hex_digest(input.content.as_bytes())});
             if let Some(diff) = diff {
@@ -343,6 +348,9 @@ pub(super) fn write(
             }
             success(value)
         }
+        Err(e) if created && e.kind() == std::io::ErrorKind::AlreadyExists => error(
+            "write target appeared before publication; Ion did not replace it. Read the file before attempting a replacement",
+        ),
         Err(e) => error(format!("write failed: {e}")),
     }
 }
