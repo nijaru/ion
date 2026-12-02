@@ -682,12 +682,12 @@ def check_owned_cleanup():
         subprocess.run([binary, "use", "offline", "model", "--endpoint", "http://127.0.0.1:1/v1/chat/completions", "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         cases = [
             ("exit", "ready", ["rpc"], None),
-            ("preflight", "ready", ["--reasoning", "budget:128", "rpc"], "exact reasoning-token budgets"),
+            ("preflight", "ready", ["--thinking", "budget:128", "rpc"], "exact reasoning-token budgets"),
             ("input-preflight", "ready", ["--approve-project-resources", "run", "/probe 'unfinished"], "quote"),
             ("init-fault", "init-error", ["rpc"], "initialization failed"),
             ("listing-fault", "list-error", ["rpc"], "tool listing failed"),
             ("diagnostic-io", "ready", ["rpc"], None),
-            ("preflight-io", "ready", ["--reasoning", "budget:128", "rpc"], None),
+            ("preflight-io", "ready", ["--thinking", "budget:128", "rpc"], None),
         ]
         config_path = work / "ion/mcp.json"
         for name, mode, args, error in cases:

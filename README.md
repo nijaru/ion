@@ -48,7 +48,7 @@ If you already serve Inkling 2 Mini with a local Chat Completions endpoint, regi
 ```sh
 ion use local inkling-2-mini --wire chat-completions \
   --endpoint http://127.0.0.1:8080/v1/chat/completions \
-  --context-window 16384 --max-output-tokens 2048
+  --chat-token-field max_tokens --context-window 16384 --max-output-tokens 2048
 ```
 
 Use the model ID, URL, and token limits of your running server. `ion use` saves the route; it does not start the server. For a gateway that requires extra headers or a different output-limit field, see [custom gateways](docs/customization.md#custom-gateways).

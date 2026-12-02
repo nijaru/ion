@@ -258,7 +258,7 @@ with tempfile.TemporaryDirectory(prefix="ion-gemini-") as temporary:
             assert f"ok\tmodel\t{selected} " in doctor.stdout, doctor.stdout
 
         use("/ok")
-        child = subprocess.Popen(command("ok", "--reasoning", "xhigh", "run", "Write both files"),
+        child = subprocess.Popen(command("ok", "--thinking", "xhigh", "run", "Write both files"),
                                  env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = queue.Queue()
         published = []
@@ -357,10 +357,10 @@ for line in sys.stdin:
         (work / "ion/mcp.json").unlink()
 
         use("/high", ARGON)
-        high = subprocess.run(command("high", "--reasoning", "high", "run", "Use high effort"),
+        high = subprocess.run(command("high", "--thinking", "high", "run", "Use high effort"),
                               env=env, text=True, capture_output=True, check=True, timeout=20)
         assert "ARGON_HIGH" in high.stdout and len(requests["/high"]) == 1
-        refused = subprocess.run(command("high", "--reasoning", "xhigh", "run", "Do not send"),
+        refused = subprocess.run(command("high", "--thinking", "xhigh", "run", "Do not send"),
                                  env=env, text=True, capture_output=True, timeout=20)
         assert refused.returncode != 0 and "does not support xhigh" in refused.stderr, refused
         assert len(requests["/high"]) == 1
@@ -407,7 +407,7 @@ for line in sys.stdin:
             assert not (workspace / "forbidden.txt").exists(), route
 
         use("/off")
-        refused = subprocess.run(command("off", "--reasoning", "off", "run", "Do not send"),
+        refused = subprocess.run(command("off", "--thinking", "off", "run", "Do not send"),
                                  env=env, text=True, capture_output=True, timeout=20)
         assert refused.returncode != 0 and "does not support this reasoning" in refused.stderr, refused
         assert "/off" not in requests

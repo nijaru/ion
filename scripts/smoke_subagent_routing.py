@@ -167,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix="ion-subagent-routing-") as temporary:
             configure("smoke", "parent", endpoint + "/parent/v1", "PARENT_TOKEN")
             before = set(Path(env["ION_HOME"]).rglob("*.sqlite"))
             start = len(requests)
-            options = ["--reasoning", "high", "--tools", "read,write,subagent,code_mode"]
+            options = ["--thinking", "high", "--tools", "read,write,subagent,code_mode"]
             if current["fork"]:
                 run(*options, "run", "SEED")
                 parent = (set(Path(env["ION_HOME"]).rglob("*.sqlite")) - before).pop()

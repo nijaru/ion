@@ -376,7 +376,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         project_settings.unlink()
         baseline = len(requests)
         for command in ("/check Rust", "/skill:audit src/lib.rs"):
-            result = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "--reasoning", "low", "run", command], env=env, check=True, capture_output=True, text=True)
+            result = subprocess.run([binary, "--cwd", workspace, "--approve-project-resources", "--thinking", "low", "run", command], env=env, check=True, capture_output=True, text=True)
             assert result.stdout.strip() == "RESOURCE_OK", result
         assert len(requests) == baseline + 2, requests
         assert all(request["reasoning_effort"] == "low" for request in requests[baseline:]), requests
@@ -648,7 +648,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                         phase = 30
                     elif phase == 30 and b"broken.md" in current and b"invalid YAML frontmatter" in current:
                         checkpoint = len(output)
-                        os.write(master, b"/reasoning high\r")
+                        os.write(master, b"/thinking high\r")
                         phase = 31
                     elif phase == 31 and b"Generation effort selected" in current and program_ready(output):
                         checkpoint = len(output)

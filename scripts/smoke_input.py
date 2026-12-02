@@ -706,7 +706,7 @@ def exercise_reasoning_default(work, base_env, endpoint):
 
         def choose(terminal, effort, key):
             painted = lambda: painted_text(terminal.lifecycle_output)
-            terminal.send("/reasoning\r")
+            terminal.send("/thinking\r")
             terminal.wait(lambda: "Generation effort ·" in painted())
             terminal.send(effort)
             terminal.wait(lambda: "1 match(es)" in painted() and f"› {effort}" in painted())
@@ -749,11 +749,11 @@ def exercise_reasoning_default(work, base_env, endpoint):
             expected = json.loads(original)
             expected["default_reasoning"] = "Medium"
             assert json.loads(settings.read_bytes()) == expected
-            terminal.send("/reasoning\r")
+            terminal.send("/thinking\r")
             terminal.wait_ready(lambda: "medium (current) (saved default)" in painted())
             terminal.send(b"\x1b")
             terminal.wait_ready(lambda: "Generation effort ·" not in painted())
-            terminal.send("/reasoning low\r")
+            terminal.send("/thinking low\r")
             terminal.wait_ready(lambda: "reasoning low · /help" in painted())
             terminal.send("/new\r")
             terminal.wait_ready(lambda: "Started a new session" in painted() and "reasoning medium · /help" in painted())
@@ -773,11 +773,11 @@ def exercise_reasoning_default(work, base_env, endpoint):
             terminal.close()
         assert run("--session", database, "inspect").stdout == saved and len(requests) == before
         prior = set(home.rglob("*.sqlite"))
-        refused = run("--reasoning", "high", "--model", "simple/plain", "run", "NO_ADMISSION", check=False)
+        refused = run("--thinking", "high", "--model", "simple/plain", "run", "NO_ADMISSION", check=False)
         assert refused.returncode == 1 and b"needs reasoning replay" in refused.stderr, refused
         assert len(requests) == before and set(home.rglob("*.sqlite")) == prior
         run("run", "FROM_DEFAULT_EFFORT")
-        run("--reasoning", "high", "run", "FROM_EXPLICIT_EFFORT")
+        run("--thinking", "high", "run", "FROM_EXPLICIT_EFFORT")
         assert len(requests) == before + 2
         for request, prompt, effort in zip(requests[before:], ("FROM_DEFAULT_EFFORT", "FROM_EXPLICIT_EFFORT"), ("medium", "high")):
             assert user_text(request) == prompt and request["model"] == "thinking" and request["reasoning_effort"] == effort, request
@@ -838,7 +838,7 @@ def exercise_switch_effort(work, base_env, endpoint):
         run("use", "simple", "plain", "--endpoint", endpoint, "--wire", "llama-cpp-no-thinking")
         run("use", "effort", "thinking", "--endpoint", endpoint, "--wire", "chat-completions")
         before = len(requests)
-        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "--reasoning", "high", "chat"])
+        terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "--thinking", "high", "chat"])
         try:
             painted = lambda: painted_text(terminal.lifecycle_output)
             terminal.wait_ready(lambda: "custom · effort/thinking · reasoning high" in painted())
@@ -866,7 +866,7 @@ def exercise_switch_effort(work, base_env, endpoint):
         assert len(requests) == before + 1 and user_text(requests[-1]) == "left_KEPT_right"
         assert requests[-1]["model"] == "plain" and requests[-1]["chat_template_kwargs"] == {"enable_thinking": False}
         settled = run("--session", database, "inspect").stdout
-        refused = run("--session", database, "--reasoning", "high", "run", "NO_ADMISSION", check=False)
+        refused = run("--session", database, "--thinking", "high", "run", "NO_ADMISSION", check=False)
         assert refused.returncode == 1 and b"needs reasoning replay" in refused.stderr, refused
         assert run("--session", database, "inspect").stdout == settled and len(requests) == before + 1
         terminal = Terminal(cwd, env, mode, ["--session", database, "--tui-mode", mode, "chat"])
@@ -892,7 +892,7 @@ def exercise_stale_reasoning(work, env, endpoint):
 
     route = ("use", "local-fixture", "fixture", "--endpoint", endpoint, "--wire")
     run(*route, "chat-completions")
-    run("--reasoning", "high", "run", "SEED_REASONING")
+    run("--thinking", "high", "run", "SEED_REASONING")
     assert requests[-1]["reasoning_effort"] == "high"
     database, = home.rglob("*.sqlite")
     saved = run("--session", database, "inspect").stdout
@@ -911,7 +911,7 @@ def exercise_stale_reasoning(work, env, endpoint):
         terminal.wait(lambda: "› NEVER_ADMIT" in painted_text(terminal.lifecycle_output))
         assert run("--session", database, "inspect").stdout == saved and len(requests) == before
         terminal.output.clear()
-        terminal.send(b"\x15/reasoning\r")
+        terminal.send(b"\x15/thinking\r")
         terminal.wait(lambda: "Generation effort" in painted_text(terminal.lifecycle_output)
                       and "Use this route's default" in painted_text(terminal.lifecycle_output))
         assert run("--session", database, "inspect").stdout == saved and len(requests) == before
@@ -1935,7 +1935,7 @@ def exercise_orientation(work, env, endpoint):
             terminal.wait_ready(lambda: "Session " + header["id"][:8] in terminal.text())
             for preference in ("high", "low", "default"):
                 terminal.output.clear()
-                terminal.send(f"/reasoning {preference}\r")
+                terminal.send(f"/thinking {preference}\r")
                 terminal.wait_ready(lambda: f"custom · smoke/smoke-model · reasoning {preference} · /help" in terminal.text()
                                     and re.search(r"context ~[0-9]+/\?", terminal.text()))
             terminal.output.clear()
@@ -2199,7 +2199,7 @@ def exercise_configuration(work, base_env, endpoint):
             terminal.send("\x1b")
             terminal.paint()
             terminal.output.clear()
-            terminal.send("/reasoning\r")
+            terminal.send("/thinking\r")
             terminal.wait_ready(lambda: "Generation effort ·" in terminal.text())
             terminal.send("high")
             terminal.paint()
@@ -2236,7 +2236,7 @@ def exercise_configuration(work, base_env, endpoint):
             terminal.output.clear()
             terminal.send(b"\x1b[112;6u")
             terminal.wait_ready(lambda: "Selected smoke/smoke-model" in terminal.text())
-            terminal.send("/reasoning high\r")
+            terminal.send("/thinking high\r")
             terminal.wait_ready(lambda: "custom · smoke/smoke-model · reasoning high · /help" in terminal.text())
             # Saved ordered preferences change the rotation, not the active
             # binding, reasoning, default or unsent editor. Missing-key and bad

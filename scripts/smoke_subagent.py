@@ -505,7 +505,7 @@ os.write(2, b'MERGED_STDERR\\n')
             prompt = "PARENT_COMPOSED" if composed else "PARENT_DIRECT"
             if not composed:
                 (Path(env["ION_HOME"]) / "settings.json").write_text(json.dumps({"shell":{"setup":"export ION_ENV_MARKER=captured"}}))
-            records = [json.loads(line) for line in command(env, workspace, "--reasoning", "low" if composed else "high", *(["--code-mode"] if composed else []), "--json", "run", prompt).stdout.splitlines()]
+            records = [json.loads(line) for line in command(env, workspace, "--thinking", "low" if composed else "high", *(["--code-mode"] if composed else []), "--json", "run", prompt).stdout.splitlines()]
             result = next(record["output"] for record in records if record["type"] == "tool_finished")
             if composed:
                 result = result["result"]
@@ -545,9 +545,9 @@ os.write(2, b'MERGED_STDERR\\n')
         # Fork shares only the settled prefix; execution preferences remain current.
         configure(env, endpoint)
         before = {path for path, _header, _entries in histories()}
-        command(env, workspace, "--reasoning", "low", "run", "SEED")
+        command(env, workspace, "--thinking", "low", "run", "SEED")
         parent_path = ({path for path, _header, _entries in histories()} - before).pop()
-        command(env, workspace, "--session", str(parent_path), "--reasoning", "high", "run", "PARENT_FORK")
+        command(env, workspace, "--session", str(parent_path), "--thinking", "high", "run", "PARENT_FORK")
         entries = facts(parent_path)[1]
         link = next(entry["data"]["record"] for entry in entries if entry["kind"] == "delegation_admitted")
         assert link["spec"]["target"] == {"type":"fork","directory":str(Path(link["path"]).parent),"point":{"before_turn":2}}

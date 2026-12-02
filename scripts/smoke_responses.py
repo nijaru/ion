@@ -444,12 +444,12 @@ with tempfile.TemporaryDirectory(prefix="ion-responses-") as temporary:
         effort_endpoint = "/effort/v1/responses"
         refused = subprocess.run(
             [binary, "--cwd", workspace, "--session", work / "invalid-effort.sqlite",
-             "--reasoning", "off", "run", "Do not admit this input"],
+             "--thinking", "off", "run", "Do not admit this input"],
             env=env, capture_output=True, text=True, timeout=20,
         )
         assert refused.returncode != 0 and "cannot disable reasoning" in refused.stderr, refused
         assert effort_endpoint not in requests and not (work / "invalid-effort.sqlite").exists()
-        for args in (("--reasoning", "xhigh"), ("--reasoning", "max"), ()):
+        for args in (("--thinking", "xhigh"), ("--thinking", "max"), ()):
             records = submit("effort", "Use the selected effort", *args)
             assert (records[-1]["type"], records[-1]["status"]) == ("run_end", "completed"), records
         assert len(requests[effort_endpoint]) == 3

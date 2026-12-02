@@ -519,7 +519,7 @@ async fn detailed_help_and_binding_orientation_are_presentation_not_input() {
             .to_string()
             .contains("Roadmap")
     );
-    for topic in ["model", "/reasoning", "keys"] {
+    for topic in ["model", "/thinking", "keys"] {
         let expected = notice_rows(
             &Builtin::help_for(topic, &KeyBindings::default()).unwrap(),
             79,

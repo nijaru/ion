@@ -334,6 +334,23 @@ fn resume_is_an_explicit_terminal_chooser_not_a_session_operand() {
 }
 
 #[test]
+fn pi_thinking_flag_selects_effort_for_coding_and_compaction() {
+    for verb in ["chat", "run", "rpc", "compact"] {
+        for args in [
+            ["ion", "--thinking", "high", verb],
+            ["ion", verb, "--thinking", "high"],
+        ] {
+            assert_eq!(
+                parse(&args, true).unwrap().reasoning,
+                Some(Reasoning::High),
+                "{args:?}"
+            );
+        }
+    }
+    assert!(parse(&["ion", "chat", "--reasoning", "high"], true).is_err());
+}
+
+#[test]
 fn version_reports_package_version_without_an_invocation() {
     for flag in ["--version", "-v"] {
         let error = command().try_get_matches_from(["ion", flag]).unwrap_err();
@@ -351,7 +368,7 @@ fn scopes_reject_unused_options_in_both_positions_and_help_matches() {
         ("auth", "--model", "openai/gpt-5.4"),
         ("models", "--session", "saved"),
         ("use", "--cwd", "/tmp"),
-        ("sessions", "--reasoning", "high"),
+        ("sessions", "--thinking", "high"),
         ("inspect", "--code-mode", ""),
         ("usage", "--model", "openai/gpt-5.4"),
         ("rpc", "--image", "photo.png"),

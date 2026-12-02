@@ -369,14 +369,14 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         run(binary, env, "use", "smoke", "claude-opus-5-5", "--endpoint", reasoning_endpoint, "--wire", "anthropic-messages")
         adaptive = run(
             binary, env, "--json", "--cwd", workspace, "--session", work / "adaptive.sqlite",
-            "--reasoning", "high", "run", "Adaptive effort check",
+            "--thinking", "high", "run", "Adaptive effort check",
         )
         assert (adaptive[-1]["type"], adaptive[-1]["status"]) == ("run_end", "completed"), adaptive
         assert reasoning_requests[-1]["thinking"] == {"type": "adaptive"}, reasoning_requests[-1]
         assert reasoning_requests[-1]["output_config"] == {"effort": "high"}, reasoning_requests[-1]
         before_refusal = len(reasoning_requests)
         refused = subprocess.run(
-            [binary, "--cwd", workspace, "--session", work / "refused.sqlite", "--reasoning", "off", "run", "Must refuse"],
+            [binary, "--cwd", workspace, "--session", work / "refused.sqlite", "--thinking", "off", "run", "Must refuse"],
             env=env, check=False, capture_output=True, text=True, timeout=20,
         )
         assert refused.returncode != 0, refused.stdout
@@ -385,7 +385,7 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
         run(binary, env, "use", "smoke", "claude-fable-5-2", "--endpoint", reasoning_endpoint, "--wire", "anthropic-messages")
         fable = work / "fable-effort.sqlite"
         for effort in ("xhigh", "max", None):
-            args = ("--reasoning", effort) if effort else ()
+            args = ("--thinking", effort) if effort else ()
             result = run(binary, env, "--json", "--cwd", workspace, "--session", fable,
                          *args, "run", "Continue with the selected effort")
             assert (result[-1]["type"], result[-1]["status"]) == ("run_end", "completed"), result
@@ -401,26 +401,26 @@ with tempfile.TemporaryDirectory(prefix="ion-anthropic-") as temporary:
 
         run(binary, env, "use", "smoke", "claude-haiku-5-5", "--endpoint", reasoning_endpoint, "--wire", "anthropic-messages")
         run(binary, env, "--cwd", workspace, "--session", work / "haiku-off.sqlite",
-            "--reasoning", "off", "run", "Disable thinking on a toggleable model")
+            "--thinking", "off", "run", "Disable thinking on a toggleable model")
         assert reasoning_requests[-1]["thinking"] == {"type": "disabled"}
         assert "output_config" not in reasoning_requests[-1]
 
         run(binary, env, "use", "smoke", "claude-opus-4-6", "--endpoint", reasoning_endpoint, "--wire", "anthropic-messages")
         before_refusal = len(reasoning_requests)
         refused = subprocess.run(
-            [binary, "--cwd", workspace, "--session", work / "no-xhigh.sqlite", "--reasoning", "xhigh", "run", "Must refuse"],
+            [binary, "--cwd", workspace, "--session", work / "no-xhigh.sqlite", "--thinking", "xhigh", "run", "Must refuse"],
             env=env, check=False, capture_output=True, text=True, timeout=20,
         )
         assert refused.returncode != 0 and "xhigh reasoning is not verified" in refused.stderr, refused
         assert len(reasoning_requests) == before_refusal
         run(binary, env, "--cwd", workspace, "--session", work / "opus-max.sqlite",
-            "--reasoning", "max", "run", "Use the supported high effort")
+            "--thinking", "max", "run", "Use the supported high effort")
         assert reasoning_requests[-1]["output_config"] == {"effort": "max"}
 
         run(binary, env, "use", "smoke", "claude-haiku-4-5-20251001", "--endpoint", reasoning_endpoint, "--wire", "anthropic-messages")
         budget = run(
             binary, env, "--json", "--cwd", workspace, "--session", work / "budget.sqlite",
-            "--reasoning", "low", "run", "Budget effort check",
+            "--thinking", "low", "run", "Budget effort check",
         )
         assert (budget[-1]["type"], budget[-1]["status"]) == ("run_end", "completed"), budget
         assert reasoning_requests[-1]["thinking"] == {"type": "enabled", "budget_tokens": 2048}, reasoning_requests[-1]
