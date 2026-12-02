@@ -7,25 +7,27 @@ description: Use when designing, changing, or reviewing an Ion coding workflow o
 
 ## Before editing
 
-- Read the active slice and the relevant accepted design, when available. Name
-  the user-visible failure or invariant, the owning boundary, and what the
-  slice will replace. If the change departs from the accepted design, settle
-  the new contract and its trade-off before editing. Do not turn a design
-  review into an unrequested eval or parity sweep.
-- For a behavior comparison, inspect the relevant reference implementation and
-  tests at an exact commit or release source revision. Start with stock Pi for
-  coding interaction, Pi Durable for hosted recovery, and fx for transcript
-  presentation. Use Codex or another reference for a named question. Do not
-  infer behavior from a README, an old agent summary, or a different edition.
-- Record the reference revision and relevant path or test in the work record.
-  State what Ion should match or why it should differ. If no reference applies,
-  say what Ion contract decides the change. If source is unavailable, mark the
-  comparison unverified; do not claim parity.
+- Read the current milestone in the active plan and the relevant design. Name
+  the ordinary task that should work when the milestone is done, what blocks
+  it now, and which boundary owns the fix. If the design is wrong, update it
+  before editing. Don't substitute an isolated check for a milestone.
+- Read stock Pi's implementation and tests at a pinned revision for the
+  equivalent workflow. Match user and model conventions, including tool names,
+  unless a concrete benefit is worth the switching cost. Existing Ion behavior
+  is not itself a reason. Fix an unjustified mismatch at its owner instead of
+  teaching users a workaround. Keep Ion's implementation idiomatic Rust.
+- Use other references for named problems: e.g. fx for transcript presentation,
+  Pi Durable or Infinity for external waits, Strands for embedding, and AX for
+  runtime enforcement. Record the reference path, revision, and any justified
+  departure in the active plan. If source is unavailable, mark the comparison
+  unverified.
 
 ## During implementation
 
-- Pick fixes from actual coding friction or correctness problems, not missing
-  upstream features.
+- Deliver the end-to-end capability in the active milestone, not a feature
+  checklist. Fix known mismatches and correctness gaps as part of that
+  workflow; don't require a live repro for a difference already clear in
+  source. Preserve original evidence and enforce authority during upgrades.
 - Trace the affected clients to the owner of the fact or effect. A queued
   input is not a durable acceptance, provisional output is not history, and a
   stop request is not joined completion. Preserve these distinctions through
@@ -42,10 +44,10 @@ description: Use when designing, changing, or reviewing an Ion coding workflow o
   transmitted request, filesystem effect, committed Session fact, or terminal
   behavior. Prefer observable synchronization over timing sleeps. For native
   interaction, exercise the built client in a terminal.
-- Before handoff, update the active slice with the decision and any unfinished
-  verification. Keep source inspection, offline tests, live provider checks,
-  and sustained use distinct. Do not claim a milestone or parity based on a
-  narrower check.
+- Before handoff, update the existing plan with what a user can now do, what
+  blocked or remained unfinished, the verified revision, and the next ordered
+  step. Tests verify the behavior; passing a test is not itself parity. Keep
+  source inspection, offline tests, live checks, and sustained use distinct.
 - For a new or widened runtime dependency, explain why it's needed and review
   the resolved feature and lockfile diff on the affected hosts. Keep native,
   hosted, and test dependencies in their respective paths. Never pull in a
