@@ -74,4 +74,5 @@ Programs belong to the live application owner, invoking Session and captured wor
 
 Commands run with your host permissions, not in a sandbox. Stopping a process group is not containment of daemonized descendants and does not undo effects. Input writes report acknowledged bytes and may be partial or cancelled; an incomplete paste cannot be rolled back or safely replayed automatically.
 
-Output capture is a rolling 64 KiB window per stream, not a complete durable log. PTY attachment uses a bounded text screen projection with cursor and input-mode metadata, not transparent forwarding of every terminal feature or style. Keep important logs in files and inspect gaps, exit state and capture completeness separately.
+Output capture is a rolling 64 KiB window per stream, not a complete durable log. PTY attachment uses a bounded text screen projection with cursor and input-mode metadata, not transparent forwarding of every terminal feature or style. For a complete test log, start a command such as `make test >test.log 2>&1`.
+Read that file after the process joins, and check the exit status separately.
