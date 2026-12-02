@@ -57,7 +57,7 @@ impl Sandbox {
         let endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
         success(self.call(&[
             "use",
-            "openai",
+            "fixture-fallback",
             "offline-default",
             "--endpoint",
             &endpoint,
