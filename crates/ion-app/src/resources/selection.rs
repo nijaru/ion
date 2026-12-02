@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-/// Independently select skill and prompt-template sources for a Host recipe.
+/// Select skills, templates and system prompts for a coding Host.
 #[derive(Debug, Clone, Default)]
 pub struct ResourceSelection {
     pub skills: ResourcePaths,
     pub prompt_templates: ResourcePaths,
+    pub system_prompts: super::SystemPrompts,
 }
 
 /// Default discovery plus ordered explicit files/directories for one resource kind.

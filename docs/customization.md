@@ -15,6 +15,22 @@ model input. Known skills and templates expand into prompts. Built-in controls
 and explicit `/command:NAME` invocations keep their command behavior; an invalid
 `/command:NAME` reports an error instead of becoming a prompt.
 
+## Customize the system prompt
+
+Put `SYSTEM.md` in `~/.ion` (or `$ION_HOME`) to replace the built-in coding preamble. Put `APPEND_SYSTEM.md` there to add guidance. Either file can be used independently. Replacing the preamble keeps the working directory, applicable `AGENTS.md` instructions, and skill discovery.
+
+For one invocation, pass text or an existing file path:
+
+```sh
+ion --system-prompt ./review-system.md \
+    --append-system-prompt 'Focus on the behavior that changed.' \
+    --append-system-prompt ./review-checklist.md
+```
+
+`--system-prompt` overrides `SYSTEM.md`. Explicit additions replace `APPEND_SYSTEM.md` and appear in flag order. Relative file paths are selected from the launch directory (or `--cwd`) and stay anchored when a saved Session is opened. The combined custom prompt is limited to 64 KiB, and selected files must be regular, nonblank UTF-8 files.
+
+Use `/reload` in chat or `reload_resources` over RPC to read file changes. A failed reload keeps the current resource snapshot. These settings affect future requests; they do not rewrite committed history. Prompt options do not grant tools or execution authority. Ion does not automatically use project `.ion/SYSTEM.md` or `.ion/APPEND_SYSTEM.md`; select reviewed repository files explicitly.
+
 ## Configure the terminal footer
 
 Set `footer` in `~/.ion/settings.json` (or `$ION_HOME/settings.json`) and run `/reload` in chat:

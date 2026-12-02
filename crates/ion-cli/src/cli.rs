@@ -31,6 +31,8 @@ pub(crate) struct Invocation {
     pub image: Vec<PathBuf>,
     pub skills: Vec<PathBuf>,
     pub no_skills: bool,
+    pub system_prompt: Option<String>,
+    pub append_system_prompts: Vec<String>,
     pub prompt_templates: Vec<PathBuf>,
     pub no_prompt_templates: bool,
     pub tui_mode: TuiMode,
@@ -343,6 +345,10 @@ fn options() -> Vec<Arg> {
         Arg::new("image").long("image").action(ArgAction::Append)
             .value_parser(clap::value_parser!(PathBuf)).value_name("PATH")
             .help("Attach an image to the first prompt (repeatable)"),
+        Arg::new("system_prompt").long("system-prompt").value_name("TEXT_OR_FILE")
+            .help("Replace the coding preamble with text or an existing UTF-8 file"),
+        Arg::new("append_system_prompt").long("append-system-prompt").action(ArgAction::Append)
+            .value_name("TEXT_OR_FILE").help("Append text or an existing UTF-8 file to the coding prompt (repeatable)"),
         Arg::new("skills").long("skill").action(ArgAction::Append)
             .value_parser(clap::value_parser!(PathBuf)).value_name("PATH")
             .help("Add a skill Markdown file or directory (repeatable)"),
@@ -388,9 +394,12 @@ fn applicable(command: &str, option: &str) -> bool {
         | "no_tools"
         | "read_only" => coding,
         "image" => matches!(command, "run" | "chat"),
-        "skills" | "no_skills" | "prompt_templates" | "no_prompt_templates" => {
-            coding || matches!(command, "resources" | "doctor" | "compact")
-        }
+        "skills"
+        | "no_skills"
+        | "prompt_templates"
+        | "no_prompt_templates"
+        | "system_prompt"
+        | "append_system_prompt" => coding || matches!(command, "resources" | "doctor" | "compact"),
         "json" => command == "run",
         "tui_mode" | "dedicated_pane" | "use_theme" => command == "chat",
         _ => false,
@@ -604,6 +613,8 @@ fn normalize(mut matches: ArgMatches, terminal_stdio: bool) -> Result<Invocation
         image: many(&mut levels, "image"),
         skills: many(&mut levels, "skills"),
         no_skills: one(&mut levels, "no_skills")?.unwrap_or(false),
+        system_prompt: one(&mut levels, "system_prompt")?,
+        append_system_prompts: many(&mut levels, "append_system_prompt"),
         prompt_templates: many(&mut levels, "prompt_templates"),
         no_prompt_templates: one(&mut levels, "no_prompt_templates")?.unwrap_or(false),
         tui_mode: one(&mut levels, "tui_mode")?.unwrap_or(TuiMode::Inline),

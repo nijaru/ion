@@ -154,11 +154,22 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
             "---\nname: quoted\ndescription: " + json.dumps(description, ensure_ascii=False) + "\n---\nQUOTED_BODY_MARKER\n"
         )
         expected_cwd = quoted_workspace
+        default_system = Path(env["ION_HOME"]) / "SYSTEM.md"
+        default_append = default_system.with_name("APPEND_SYSTEM.md")
+        default_system.write_text("\ufeffOPERATOR_SYSTEM_DEFAULT\n")
+        default_append.write_text("OPERATOR_APPEND_DEFAULT\n")
+        (quoted_workspace / ".ion").mkdir()
+        (quoted_workspace / ".ion/SYSTEM.md").write_text("UNAPPROVED_PROJECT_PREAMBLE")
         quoted_listing = subprocess.run([binary, "--cwd", quoted_workspace, "resources"], env=env, check=True, capture_output=True, text=True)
         assert "skill\tquoted\t" in quoted_listing.stdout
         quoted_run = subprocess.run([binary, "--cwd", quoted_workspace, "run", "/skill:quoted src/lib.rs"], env=env, check=True, capture_output=True, text=True)
         assert quoted_run.stdout.strip() == "RESOURCE_OK", quoted_run
         discovery = requests[-1]["messages"][0]["content"]
+        assert discovery.startswith("OPERATOR_SYSTEM_DEFAULT\n")
+        assert "OPERATOR_APPEND_DEFAULT" in discovery
+        assert "UNAPPROVED_PROJECT_PREAMBLE" not in discovery and "You are Ion," not in discovery
+        default_system.unlink()
+        default_append.unlink()
         quoted_path = str((quoted_skill / "SKILL.md").resolve())
         # Decode the advertised fact line rather than matching rendered text.
         line = next(line for line in discovery.splitlines() if line.startswith("- quoted: "))
@@ -280,7 +291,16 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
         default_only = prompts / "default-only.md"
         default_only.write_text("MUST_STAY_UNSELECTED")
         rpc_templates = [*template_flags, "--prompt-template", str(prompts / "check.md"), "--prompt-template", str(prompts / "amplify.md")]
-        child = subprocess.Popen([binary, "--cwd", workspace, *selected_flags, *rpc_templates, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        system_file = workspace / "review-system.md"
+        system_file.write_text("SYSTEM_BEFORE_RELOAD")
+        append_file = workspace / "review-addendum.md"
+        append_file.write_text("APPEND_FROM_FILE")
+        default_append.write_text("IGNORED_WHEN_EXPLICIT")
+        child = subprocess.Popen([
+            binary, "--cwd", workspace, *selected_flags, *rpc_templates,
+            "--system-prompt", system_file.name, "--append-system-prompt", "APPEND_FIRST",
+            "rpc", "--append-system-prompt", append_file.name,
+        ], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         try:
             assert rpc_record(child)["type"] == "ready"
             child.stdin.write(b'{"type":"list_resources","id":"selected"}\n')
@@ -289,9 +309,14 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
             assert {p["name"] for p in selected["data"]["prompts"]} == {"amplify", "check", "extra-template", "request"}, selected
             selected_file.write_text(selected_source.replace("Selected vocabulary.", "Reloaded vocabulary."))
             chosen_template.write_text("RELOADED_TEMPLATE $1; scope ${2:-all}.")
+            system_file.write_text("SYSTEM_AFTER_RELOAD")
             child.stdin.write(b'{"type":"reload_resources","id":"reload"}\n')
             reloaded = rpc_record(child)
             assert reloaded["success"] and reloaded["data"]["skills"] == 2 and reloaded["data"]["prompts"] == 4, reloaded
+            system_file.unlink()
+            child.stdin.write(b'{"type":"reload_resources","id":"missing-system"}\n')
+            failed_reload = rpc_record(child)
+            assert not failed_reload["success"] and system_file.name in failed_reload["error"], failed_reload
             child.stdin.write((json.dumps({"type": "prompt", "id": "oversized", "message": "/amplify " + "x" * 4000}) + "\n").encode())
             denied = rpc_record(child)
             assert denied["type"] == "response" and denied["id"] == "oversized" and not denied["success"], denied
@@ -304,8 +329,11 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                     assert record["status"] == "completed", record
                     break
             assert requests[-1]["messages"][-1]["content"].strip() == "RELOADED_TEMPLATE RPC_recovery; scope all."
-            assert "Reloaded vocabulary." in requests[-1]["messages"][0]["content"], requests[-1]
-            assert "Selected vocabulary." not in requests[-1]["messages"][0]["content"], requests[-1]
+            instructions = requests[-1]["messages"][0]["content"]
+            assert instructions.startswith("SYSTEM_AFTER_RELOAD\n\nAPPEND_FIRST\n\nAPPEND_FROM_FILE")
+            assert "IGNORED_WHEN_EXPLICIT" not in instructions and "You are Ion," not in instructions
+            assert "PROJECT_MARKER" in instructions and "Reloaded vocabulary." in instructions, instructions
+            assert "Selected vocabulary." not in instructions, instructions
             assert len(requests) == before_refusal + 1 and admitted_turns(work / "ion") == before_turns + 1
             child.stdin.close()
             child.wait(timeout=10)
@@ -318,6 +346,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
             child.stderr.close()
             if not child.stdin.closed:
                 child.stdin.close()
+        default_append.unlink()
         default_only.unlink()
         before_refusal = len(requests)
         # A valid resource input still works after the refusal, with its own
@@ -343,6 +372,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
             old_rule = f"GLOBAL_{mode}_OLD"
             new_rule = f"GLOBAL_{mode}_NEW"
             global_rule.write_text(old_rule + "\n")
+            default_append.write_text("TERMINAL_ADDENDUM_BEFORE")
             settings.write_text(json.dumps({"skills": ["~/team-skills/before"]}))
             master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
@@ -411,6 +441,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                             (live_prompts / "late.md").write_text("A later prompt.\n")
                         (live_prompts / "broken.md").write_text("---\ndescription: [unclosed\n---\n")
                         global_rule.write_text(new_rule + "\n")
+                        default_append.write_text("TERMINAL_ADDENDUM_AFTER")
                         # Relative settings paths are based at ION_HOME, not
                         # the workspace. The inline CLI's opt-out still wins.
                         settings.write_text(json.dumps({
@@ -471,6 +502,8 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                 reloaded = requests[before + 1]["messages"][0]["content"]
                 assert old_rule in original and new_rule not in original, original
                 assert new_rule in reloaded and old_rule not in reloaded, reloaded
+                assert "TERMINAL_ADDENDUM_BEFORE" in original and "TERMINAL_ADDENDUM_AFTER" not in original
+                assert "TERMINAL_ADDENDUM_AFTER" in reloaded and "TERMINAL_ADDENDUM_BEFORE" not in reloaded
                 assert "Configured vocabulary before." in original and "Configured vocabulary after." not in original
                 assert "Configured vocabulary after." in reloaded and "Configured vocabulary before." not in reloaded
                 (live_prompts / "broken.md").unlink()
@@ -480,6 +513,7 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                     child.wait()
                 os.close(master)
         settings.unlink()
+        default_append.unlink()
         for mode in ("inline", "fullscreen"):
             for steer in (False, True):
                 master, slave = pty.openpty()

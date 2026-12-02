@@ -124,6 +124,7 @@ mod tests {
         let selection = ResourceSelection {
             skills: ResourcePaths::new(&root, false, vec![root.join("skills")]).unwrap(),
             prompt_templates: ResourcePaths::new(&root, false, vec![root.join("prompts")]).unwrap(),
+            ..ResourceSelection::default()
         };
         let resources = Resources::load(&root, &root.join("config"), &selection).unwrap();
         fs::remove_dir_all(&root).unwrap();

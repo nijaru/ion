@@ -93,6 +93,8 @@ async fn run_cli(cli: Invocation) -> Result<()> {
         || !cli.skills.is_empty()
         || cli.no_prompt_templates
         || !cli.prompt_templates.is_empty()
+        || cli.system_prompt.is_some()
+        || !cli.append_system_prompts.is_empty()
     {
         let cwd = configured_cwd(cli.cwd.clone())?;
         host = host.with_resource_selection(ion_app::ResourceSelection {
@@ -101,6 +103,11 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 &cwd,
                 !cli.no_prompt_templates,
                 cli.prompt_templates,
+            )?,
+            system_prompts: ion_app::SystemPrompts::resolve(
+                &cwd,
+                cli.system_prompt,
+                cli.append_system_prompts,
             )?,
         });
     }

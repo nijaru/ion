@@ -118,6 +118,7 @@ pub use question::{
 pub use question_tool::QuestionTools;
 pub use resources::{
     PromptTemplate, ResourceDiagnostic, ResourcePaths, ResourceSelection, Resources, Skill,
+    SystemPrompts,
 };
 pub use search_tools::{SearchBackend, SearchFallback, SearchRoute, SearchSettings, SearchTools};
 pub use session_catalog::{SessionCatalog, SessionSummary};

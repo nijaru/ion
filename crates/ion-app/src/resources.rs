@@ -15,6 +15,10 @@ pub use templates::PromptTemplate;
 mod selection;
 pub use selection::{ResourcePaths, ResourceSelection};
 
+mod system_prompts;
+pub(crate) use system_prompts::LoadedSystemPrompts;
+pub use system_prompts::SystemPrompts;
+
 const MAX_RESOURCE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -86,7 +90,8 @@ impl Resources {
         let cwd = cwd
             .canonicalize()
             .with_context(|| format!("cannot resolve {}", cwd.display()))?;
-        let project = project_instructions::load(&cwd, config_root)?;
+        let prompts = selection.system_prompts.load(config_root)?;
+        let project = project_instructions::load(&cwd, config_root, prompts)?;
         let (skills, diagnostics) = skills::discover(&cwd, config_root, home, &selection.skills);
         let (templates, template_diagnostics) =
             templates::discover(&cwd, config_root, &selection.prompt_templates);

@@ -140,6 +140,7 @@ fn host_selection_keeps_anchored_paths_across_workspaces_and_refreshes_content()
         skills: ResourcePaths::new(&first, false, vec![PathBuf::from("chosen.md")]).unwrap(),
         prompt_templates: ResourcePaths::new(&first, false, vec![PathBuf::from("request.md")])
             .unwrap(),
+        ..ResourceSelection::default()
     };
     let host =
         Host::new(root.join("config"), root.join("state")).with_resource_selection(selection);
