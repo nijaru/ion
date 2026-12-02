@@ -756,7 +756,13 @@ with tempfile.TemporaryDirectory(prefix="ion-resources-") as temporary:
                                 quit_at = time.monotonic()
                                 phase = 5
                         elif phase == 5 and time.monotonic() - quit_at >= 0.1:
-                            os.write(master, b"\x04\x04")
+                            # The slave may close before waitpid reports exit.
+                            try:
+                                os.write(master, b"\x04\x04")
+                            except OSError as error:
+                                if error.errno != errno.EIO:
+                                    raise
+                                break
                             quit_at = time.monotonic()
                         if child.poll() is not None:
                             break
