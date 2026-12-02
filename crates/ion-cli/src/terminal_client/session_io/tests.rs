@@ -542,6 +542,72 @@ async fn file_worker_failure_keeps_unknown_source_without_overwriting_refresh_fa
 }
 
 #[tokio::test]
+async fn resume_parks_and_restores_literal_caret_and_attachments_per_session() -> Result<()> {
+    let mut fixture = Fixture::new();
+    let mut ui = Frontend::default();
+    ui.refresh_session(fixture.control.session())?;
+    let a = fixture.control.session().file_path()?.to_owned();
+    let model = fixture.control.agent().model().clone();
+    fixture.control.session().select_model(model.clone())?;
+    let b_cwd = fixture.root.join("second-workspace");
+    std::fs::create_dir(&b_cwd)?;
+    let b = b_cwd.join("second.sqlite");
+    let target = Session::create_bound(
+        &b,
+        Some(&b_cwd),
+        ion_core::ToolSelection::all(),
+        model,
+        ion_ai::Reasoning::default(),
+    )?;
+    let b = target.file_path()?.to_owned();
+    drop(target);
+    let a_path = fixture.root.join("from-alpha.txt");
+    let b_path = b_cwd.join("from-beta.txt");
+    ui.editor.draft = "draft 🦀 one".into();
+    ui.editor.cursor = "draft ".len();
+    ui.editor.attach(AttachmentSource::File(a_path.clone()));
+    let switch = |path| BindingChange::SwitchSession {
+        path,
+        expected_id: None,
+    };
+    start_binding(
+        &mut fixture.control,
+        &mut ui,
+        switch(b_cwd.join("missing.sqlite")),
+        None,
+    )?;
+    finish_binding(&mut fixture.control, &mut ui).await;
+    assert_eq!(ui.editor.draft, "draft 🦀 one");
+    assert_eq!(ui.editor.cursor, "draft ".len());
+    assert!(
+        matches!(ui.editor.attachments.as_slice(), [AttachmentSource::File(path)] if path == &a_path)
+    );
+    start_binding(&mut fixture.control, &mut ui, switch(b.clone()), None)?;
+    finish_binding(&mut fixture.control, &mut ui).await;
+    assert_eq!(ui.cwd, b_cwd.canonicalize()?);
+    assert!(ui.editor.draft.is_empty() && ui.editor.attachments.is_empty());
+    ui.editor.draft = "other draft".into();
+    ui.editor.cursor = "other".len();
+    ui.editor.attach(AttachmentSource::File(b_path.clone()));
+    start_binding(&mut fixture.control, &mut ui, switch(a), None)?;
+    finish_binding(&mut fixture.control, &mut ui).await;
+    assert_eq!(ui.editor.draft, "draft 🦀 one");
+    assert_eq!(ui.editor.cursor, "draft ".len());
+    assert!(
+        matches!(ui.editor.attachments.as_slice(), [AttachmentSource::File(path)] if path == &a_path)
+    );
+    start_binding(&mut fixture.control, &mut ui, switch(b), None)?;
+    finish_binding(&mut fixture.control, &mut ui).await;
+    assert_eq!(ui.editor.draft, "other draft");
+    assert_eq!(ui.editor.cursor, "other".len());
+    assert!(
+        matches!(ui.editor.attachments.as_slice(), [AttachmentSource::File(path)] if path == &b_path)
+    );
+    fixture.control.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn binding_changes_filesystem_scope_before_history_even_when_refresh_fails() {
     let mut fixture = Fixture::new();
     let mut ui = Frontend::default();

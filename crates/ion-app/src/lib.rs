@@ -53,6 +53,7 @@ mod tool_veto;
 mod user_commands;
 pub mod user_settings;
 mod web_tools;
+mod workspace_identity;
 
 use std::{
     path::{Path, PathBuf},
@@ -64,7 +65,7 @@ use ion_core::{Agent, AgentLimits, Clock, PromptCacheWarmingPolicy, TokioClock, 
 
 pub use application::{
     Application, ApplicationOwner, ApplicationRuntime, CodingApplication, CodingModel,
-    ModelBilling, PreparedShell, ShellOutputObserver, UserShell,
+    ModelBilling, PreparedShell, ShellOutputObserver, UserShell, WorkspaceRecipe,
 };
 pub use auth::{CredentialStatus, CredentialStore};
 pub use binding::{

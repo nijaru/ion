@@ -44,7 +44,7 @@ commands! {
     Tree => (Sessions, "tree", "[ENTRY]", "Jump to a message; preserve alternatives and current files"),
     Fork => (Sessions, "fork", "[TURN]", "Fork before a Turn and restore its input"),
     ForkAfter => (Sessions, "fork-after", "[TURN]", "Fork after a Turn"),
-    Resume => (Sessions, "resume", "[ID]", "Choose a saved Session"),
+    Resume => (Sessions, "resume", "[ID | PATH]", "Choose a saved Session and workspace"),
     Session => (Sessions, "session", "", "Show Session, context and recorded token usage"),
     Name => (Sessions, "name", "[NAME]", "Show or change the Session name"),
     Model => (Models, "model", "[MODEL]", "Choose a known model by identity or ID/name substring"),

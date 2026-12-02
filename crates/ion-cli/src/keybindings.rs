@@ -67,7 +67,8 @@ actions! {
     InspectOutput, "app.tools.inspect", COMPOSER | DETAILS | HISTORY | FIND, ["alt+o"], "Inspect output, inspect the current transcript position, or close inspection";
     FollowUp, "app.message.followUp", COMPOSER, ["alt+enter"], "Queue a follow-up while busy; submit normally when idle";
     Dequeue, "app.message.dequeue", COMPOSER, ["alt+up"], "Withdraw queued steering and follow-ups; cycle returned drafts";
-    Scope, "tui.select.toggleScope", PICKER, ["tab"], "Toggle model shortlist/all routes or launch Session folder scope";
+    Scope, "tui.select.toggleScope", PICKER, ["tab"], "Toggle model shortlist/all routes or Session folder scope";
+    Resume, "app.session.resume", COMPOSER, [], "Resume a saved Session";
     NamedSessions, "app.session.toggleNamedFilter", PICKER, ["ctrl+n"], "Toggle named Sessions only";
     Submit, "tui.input.submit", EDIT, ["enter"], "Submit composer or custom answer";
     NewLine, "tui.input.newLine", EDIT, ["shift+enter", "ctrl+enter", "ctrl+j"], "Insert newline";

@@ -1,5 +1,5 @@
 //! Owned inspection and binding completions, polled by the terminal's input pump.
-use std::{future::Future, num::NonZeroUsize, path::PathBuf, pin::Pin};
+use std::{collections::BTreeMap, future::Future, num::NonZeroUsize, path::PathBuf, pin::Pin};
 
 use anyhow::{Context, Result};
 use ion_app::{BindingChange, BindingFinished, BindingOperationId, BindingResult, SessionControl};
@@ -7,7 +7,10 @@ use ion_app::{BindingChange, BindingFinished, BindingOperationId, BindingResult,
 use ion_core::SessionView;
 use ion_core::{PresentationCursor, Session, SessionPresentation, UnfinishedWork};
 
-use super::{EditorDraft, Frontend, conversation};
+use super::{Editor, EditorDraft, Frontend, conversation};
+
+const MAX_PARKED_DRAFTS: usize = 8;
+type DraftSession = (uuid::Uuid, Option<PathBuf>);
 
 #[cfg(test)]
 mod tests;
@@ -280,6 +283,7 @@ pub(super) struct SessionIo {
     pub(super) refresh_error: Option<String>,
     pub(super) binding: Option<Binding>,
     restore: Option<ion_ai::Message>,
+    parked_editors: BTreeMap<DraftSession, Editor>,
 }
 
 impl SessionIo {
@@ -522,6 +526,20 @@ pub(super) fn start_binding(
         "Wait for the binding operation"
     );
     let origin = super::recovery::Origin::capture(runtime.session());
+    if let BindingChange::SwitchSession { path, expected_id } = &change
+        && ui.session_io.parked_editors.len() >= MAX_PARKED_DRAFTS
+    {
+        let existing = expected_id.is_some_and(|id| {
+            ui.session_io
+                .parked_editors
+                .contains_key(&(id, Some(path.clone())))
+                || id == origin.session && origin.path.as_ref() == Some(path)
+        });
+        anyhow::ensure!(
+            existing,
+            "Too many parked drafts; resume a Session with a parked draft and finish it first"
+        );
+    }
     let operation = runtime.start_binding(change)?;
     // Invalidate in-flight reads even for same-Session context/model changes.
     ui.session_io.generation += 1;
@@ -602,8 +620,14 @@ pub(super) fn binding_finished(
     ui.session_io.request_refresh();
     match finished.result {
         Ok(result) => {
+            if matches!(&result, BindingResult::SessionSwitched { .. }) {
+                ui.provider_usage = super::provider_usage::UsageStatus::new(true);
+            }
             let mut default_store = None;
             if let Some(pending) = pending {
+                if matches!(&result, BindingResult::SessionSwitched { .. }) {
+                    ui.exchange_session_editor(&pending.origin, control.session());
+                }
                 default_store = pending.default_store;
                 ui.session_io.restore = pending.restore;
                 if let Some(presentation) = pending.presentation {
@@ -673,7 +697,12 @@ pub(super) fn binding_finished(
                 BindingResult::ContextNavigated(_) => {
                     "Context selected; alternatives retained; workspace files unchanged".into()
                 }
-                BindingResult::SessionSwitched => "Session resumed".into(),
+                BindingResult::SessionSwitched { diagnostics } => {
+                    for diagnostic in diagnostics {
+                        ui.note(format!("[mcp: {diagnostic}]"));
+                    }
+                    "Session resumed".into()
+                }
             };
         }
         Err(error) => {
@@ -1012,6 +1041,30 @@ pub(super) async fn final_history(
 }
 
 impl Frontend {
+    fn exchange_session_editor(&mut self, origin: &super::recovery::Origin, session: &Session) {
+        let from = (origin.session, origin.path.clone());
+        let to = (
+            session.id(),
+            session.file_path().ok().map(std::path::Path::to_path_buf),
+        );
+        if from == to {
+            return;
+        }
+        let next = self
+            .session_io
+            .parked_editors
+            .remove(&to)
+            .unwrap_or_default();
+        let mut old = std::mem::replace(&mut self.editor, next);
+        old.restore_browsed_draft();
+        old.reset_edit_baseline();
+        old.completion.clear();
+        old.prompt_history = Default::default();
+        if !old.draft.is_empty() || !old.attachments.is_empty() || !old.recovered.is_empty() {
+            self.session_io.parked_editors.insert(from, old);
+        }
+    }
+
     pub(super) fn start_history_refresh(&mut self, runtime: &SessionControl<EditorDraft>) {
         if self.conversation.live().is_none()
             && let Err(error) = self.session_io.start_refresh(

@@ -333,3 +333,146 @@ async fn replacement_restores_model_and_keeps_old_binding_on_preflight_failure()
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn cross_workspace_resume_rebinds_catalog_model_resources_and_cold_mcp() -> Result<()> {
+    let base = std::env::temp_dir().join(format!("ion-switch-workspace-{}", uuid::Uuid::now_v7()));
+    let a = base.join("alpha");
+    let b = base.join("beta");
+    for (path, marker) in [(&a, "ALPHA"), (&b, "BETA")] {
+        fs::create_dir_all(path.join(".git"))?;
+        fs::create_dir_all(path.join(".ion"))?;
+        fs::write(path.join("AGENTS.md"), format!("WORKSPACE_{marker}"))?;
+        fs::write(path.join(".ion/SYSTEM.md"), format!("APPROVAL_{marker}"))?;
+    }
+    let a = a.canonicalize()?;
+    let b = b.canonicalize()?;
+    let host = Arc::new(
+        Host::new(base.join("config"), base.join("state")).with_resource_selection(
+            crate::ResourceSelection {
+                project: Some(crate::ProjectResourceApproval::new(&a)?),
+                ..Default::default()
+            },
+        ),
+    );
+    for (path, name) in [(&a, "alpha"), (&b, "beta")] {
+        let marker = path.join("unexpected-start");
+        fs::write(
+            path.join(".ion/mcp.json"),
+            serde_json::to_vec(&serde_json::json!({"servers": {
+                name: { "command": "touch", "args": [marker] }
+            }}))?,
+        )?;
+        host.mcp_config_for(path)?.trust_project()?;
+    }
+    let alpha = host.models().save_default(&route("one"))?;
+    let beta = host.models().save_default(&route("two"))?;
+    let path_a = host.sessions(Some(a.clone())).new_path()?;
+    let path_b = host.sessions(Some(b.clone())).new_path()?;
+    let first = Arc::new(Session::create_bound(
+        &path_a,
+        Some(&a),
+        ion_core::ToolSelection::all(),
+        alpha.identity(),
+        Reasoning::High,
+    )?);
+    let target = Session::create_bound(
+        &path_b,
+        Some(&b),
+        ion_core::ToolSelection::all(),
+        beta.identity(),
+        Reasoning::Low,
+    )?;
+    let id_a = first.id();
+    let id_b = target.id();
+    let entries_a = first.view()?.entries;
+    let entries_b = target.view()?.entries;
+    let mut application = crate::CodingApplication::new(host.clone(), None);
+    application.configure_workspace_mcp(&a, CancellationToken::new(), false)?;
+    let alpha_tools = application
+        .mcp_tools()
+        .context("missing initial MCP definitions")?;
+    // A detached child's recipe and Agent both retain the actual scope lease.
+    let child_recipe = application.clone();
+    let mut control = application
+        .setup(first, alpha, None, None, host.resources(&a)?)?
+        .into_application_control::<()>();
+    drop(application);
+    assert!(control.instructions().contains("APPROVAL_ALPHA"));
+    assert!(
+        control.switch_session(path_b.clone()).await.is_err(),
+        "exclusive target writer is still held"
+    );
+    assert_eq!(control.session().id(), id_a);
+    drop(target);
+    control.switch_session(id_b.to_string().into()).await?;
+    assert_eq!(control.session().id(), id_b);
+    assert_eq!(control.session().cwd(), Some(b.as_path()));
+    assert_eq!(control.catalog().cwd(), Some(b.as_path()));
+    assert_eq!(control.agent().model(), &beta.identity());
+    assert_eq!(control.session().reasoning()?, Reasoning::Low);
+    assert!(control.instructions().contains("WORKSPACE_BETA"));
+    assert!(!control.instructions().contains("APPROVAL_BETA"));
+    assert!(!control.instructions().contains("WORKSPACE_ALPHA"));
+    let managers = control
+        .mcp_servers()
+        .context("missing destination MCP definitions")?;
+    assert_eq!(managers.len(), 1);
+    assert_eq!(managers[0].name, "beta");
+    assert_eq!(control.session().view()?.entries, entries_b);
+    assert!(!a.join("unexpected-start").exists() && !b.join("unexpected-start").exists());
+    control.new_session().await?;
+    assert_eq!(control.session().cwd(), Some(b.as_path()));
+    assert!(
+        control
+            .catalog()
+            .is_managed_path(control.session().file_path()?)
+    );
+    let beta_tools = control
+        .setup
+        .mcp_tools()
+        .context("missing destination MCP scope")?;
+    let mut beta_changes = beta_tools.changes();
+    let config = a.join(".ion/mcp.json");
+    let original = fs::read(&config)?;
+    fs::write(
+        &config,
+        b"{\"servers\":{\"alpha\":{\"command\":\"touch\",\"description\":\"changed\"}}}",
+    )?;
+    host.mcp_config_for(&a)?.trust_project()?;
+    let error = control
+        .switch_session(id_a.to_string().into())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("prior MCP environment"),
+        "{error:#}"
+    );
+    assert_eq!(control.session().cwd(), Some(b.as_path()));
+    fs::write(&config, original)?;
+    host.mcp_config_for(&a)?.trust_project()?;
+    control.switch_session(id_a.to_string().into()).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !beta_tools.is_closed() {
+            beta_changes.changed().await.unwrap();
+        }
+    })
+    .await?;
+    control.owner().unwrap().reap_mcp().await?;
+    assert_eq!(control.session().view()?.entries, entries_a);
+    assert_eq!(control.session().cwd(), Some(a.as_path()));
+    assert_eq!(control.session().reasoning()?, Reasoning::High);
+    assert!(control.instructions().contains("APPROVAL_ALPHA"));
+    // A child can keep the original manager alive. Returning to an unchanged
+    // definition must not create another peer or reconnect it automatically.
+    assert!(Arc::ptr_eq(
+        &alpha_tools,
+        &control.setup.mcp_tools().unwrap()
+    ));
+    assert!(!a.join("unexpected-start").exists() && !b.join("unexpected-start").exists());
+    control.begin_close().join().await?;
+    assert!(alpha_tools.is_closed());
+    drop(child_recipe);
+    fs::remove_dir_all(base)?;
+    Ok(())
+}

@@ -19,7 +19,11 @@ ion --session UUID   # reopen a particular Session
 
 In chat, `/name Fix parser tests` names the current Session. `/resume` opens the saved-Session browser; search by name, opening or latest prompt preview, ID or directory. Quoted phrases and multiple search terms are supported. The browser marks the current Session and shows the full ID and recorded model in its details. Follow the displayed controls to filter named Sessions or cancel without switching.
 
-The startup picker (`ion -r`) uses the controlling terminal even if stdin is redirected. It still requires terminal output. The live `/resume` browser stays in the current working directory. To choose a Session from another directory, start with `ion -r` and use its all-folders control. `/session` shows the current Session and context details; `/new` starts a new conversation. If the default route was removed but the current model is still configured, `/new` keeps the current model without changing the default.
+Press Tab in either picker to switch between the current folder and all folders. In an idle chat, select a Session from another folder to adopt its saved workspace and model without starting tools or sending a request. You can also type `/resume ID` or `/resume PATH`. If the target cannot open, your current Session stays bound. Ion does not carry project-resource approval to a different checkout.
+
+An unsent draft, its caret and attachments stay with the Session you leave. Ion restores them when you return in the same process. To open the picker without replacing the draft, bind `app.session.resume` in `keybindings.json`. Parked drafts are not saved on exit.
+
+The startup picker (`ion -r`) uses the controlling terminal even if stdin is redirected; it still needs terminal output. In chat, `/session` shows details and `/new` starts a conversation in the current workspace. If the default route was removed but the current model is still configured, `/new` keeps the current model without changing the default.
 
 After an interruption, inspect unknown effects before asking to repeat a mutation. Send a new message to continue: it starts a distinct Turn under the current runtime, not a replay of the interrupted Turn. The previous Turn is recorded as interrupted, with missing results marked unknown rather than rerun.
 

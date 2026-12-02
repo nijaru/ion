@@ -354,6 +354,9 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                 update = runtime.next(), if poll_control => {
                     poll_control = !matches!(update, ion_app::ControlUpdate::Idle);
                     program.observe(&update);
+                    if matches!(&update, ion_app::ControlUpdate::BindingFinished(finished) if matches!(&finished.result, Ok(ion_app::BindingResult::SessionSwitched { .. }))) {
+                        mcp_changes = runtime.mcp_changes();
+                    }
                     let _visible_settlement_error = activity::apply(&mut ui, &runtime, update)?;
                     continue;
                 },
@@ -1369,6 +1372,7 @@ impl Frontend {
             Some(KeyAction::Copy) => Action::Command(CommandInput::Shortcut(Builtin::Copy)),
             Some(KeyAction::External) => Action::Command(CommandInput::Shortcut(Builtin::Editor)),
             Some(KeyAction::Model) => Action::Command(CommandInput::Shortcut(Builtin::Model)),
+            Some(KeyAction::Resume) => Action::Command(CommandInput::Shortcut(Builtin::Resume)),
             Some(KeyAction::CycleReasoning) => Action::Command(CommandInput::CycleReasoning),
             Some(KeyAction::ModelForward) => Action::Command(CommandInput::CycleModel(
                 ion_app::ModelCycleDirection::Forward,

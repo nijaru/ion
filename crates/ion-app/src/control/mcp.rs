@@ -33,6 +33,10 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                 owner.ensure_open()?;
             }
             ensure!(!self.closed, "session control is closed");
+            ensure!(
+                !self.binding_running(),
+                "wait for the current binding change before reconnecting MCP"
+            );
             let tools = self
                 .setup
                 .mcp_tools()

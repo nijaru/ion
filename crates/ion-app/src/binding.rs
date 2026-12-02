@@ -157,7 +157,9 @@ pub enum BindingResult {
         session_id: String,
     },
     ContextNavigated(ContextPosition),
-    SessionSwitched,
+    SessionSwitched {
+        diagnostics: Vec<String>,
+    },
 }
 
 /// The sole bounded result slot, consumed by SDK join or ControlUpdate delivery.
@@ -231,6 +233,14 @@ enum PreparedChange {
     Runtime(ApplicationRuntime, CommandCatalog),
     Preference,
     Replacement(Arc<Session>, PreparedBinding),
+    Switch(Box<PreparedSwitch>),
+}
+
+struct PreparedSwitch {
+    session: Arc<Session>,
+    expected_model: Option<ModelRef>,
+    prepared: PreparedBinding,
+    workspace: Option<(Arc<dyn Application>, SessionCatalog)>,
 }
 
 pub(crate) struct BindingLaunch {
@@ -459,6 +469,16 @@ fn check_switch_identity(expected: Option<uuid::Uuid>, session: &Session) -> Res
     Ok(())
 }
 
+fn validate_workspace_owner(current: &dyn Application, next: &dyn Application) -> Result<()> {
+    let same = match (current.owner(), next.owner()) {
+        (None, None) => true,
+        (Some(current), Some(next)) => Arc::ptr_eq(&current, &next),
+        _ => false,
+    };
+    ensure!(same, "workspace recipe changed the application owner");
+    Ok(())
+}
+
 fn check_stop(stop: &CancellationToken) -> Result<()> {
     ensure!(!stop.is_cancelled(), "binding preparation stopped");
     Ok(())
@@ -466,15 +486,20 @@ fn check_stop(stop: &CancellationToken) -> Result<()> {
 
 impl BindingSource {
     fn prepare(&self, cwd: Option<&Path>, model: Option<&ModelRef>) -> Result<PreparedBinding> {
-        let resources = self.application.resources(cwd)?;
-        let commands = self.application.commands(cwd)?;
+        self.prepare_with(self.application.as_ref(), cwd, model)
+    }
+
+    fn prepare_with(
+        &self,
+        application: &dyn Application,
+        cwd: Option<&Path>,
+        model: Option<&ModelRef>,
+    ) -> Result<PreparedBinding> {
+        let resources = application.resources(cwd)?;
+        let commands = application.commands(cwd)?;
         let runtime = match model {
-            Some(model) => self
-                .application
-                .restore_runtime(cwd, model, self.questions.clone())?,
-            None => self
-                .application
-                .runtime(cwd, None, self.questions.clone())?,
+            Some(model) => application.restore_runtime(cwd, model, self.questions.clone())?,
+            None => application.runtime(cwd, None, self.questions.clone())?,
         };
         validate_model(&runtime, model)?;
         Ok(PreparedBinding {
@@ -553,6 +578,14 @@ impl BindingSource {
             }
             BindingChange::SelectPlanModel(plan) => work
                 .launch(move |stop| self.select_model(plan.identity().clone(), Some(plan), stop)),
+            BindingChange::SwitchSession { .. } => work.launch(move |stop| async move {
+                if let Some(owner) = self.application.owner() {
+                    owner.reap_mcp().await?;
+                }
+                Preparation::start_blocking(stop.child_token(), move |stop| self.run(change, stop))
+                    .join()
+                    .await
+            }),
             _ => work.launch_blocking(move |stop| self.run(change, stop)),
         }
     }
@@ -694,11 +727,11 @@ impl BindingSource {
                 })
             }
             BindingChange::SwitchSession { path, expected_id } => {
-                let _idle = self.session.reserve_idle()?;
+                self.session.ensure_idle()?;
                 let (path, expected_id) = if expected_id.is_some() {
                     (path, expected_id)
                 } else {
-                    self.catalog.resolve_explicit(path)?
+                    self.catalog.resolve_launch(path, &stop)?
                 };
                 let path = fs::canonicalize(path)?;
                 if self
@@ -715,8 +748,33 @@ impl BindingSource {
                             "saved Session changed since it was selected; reopen the picker"
                         );
                     }
-                    return self.reload(&stop, BindingResult::SessionSwitched);
+                    return self.reload(
+                        &stop,
+                        BindingResult::SessionSwitched {
+                            diagnostics: Vec::new(),
+                        },
+                    );
                 }
+                let (id, cwd) = Session::inspect_location(&path)?;
+                ensure!(
+                    expected_id.is_none_or(|expected| id == expected),
+                    "saved Session changed since it was selected; reopen the picker"
+                );
+                let changes_workspace = cwd.as_deref() != self.session.cwd();
+                let destination = if changes_workspace {
+                    let cwd = cwd
+                        .as_deref()
+                        .context("cannot resume a workspace-free Session in coding chat")?;
+                    let workspace = crate::workspace_identity::WorkspaceIdentity::capture(cwd)?;
+                    ensure!(
+                        workspace.path() == cwd,
+                        "saved working directory no longer identifies the same workspace"
+                    );
+                    Some(workspace)
+                } else {
+                    None
+                };
+                check_stop(&stop)?;
                 let session = match self
                     .background
                     .as_ref()
@@ -725,25 +783,65 @@ impl BindingSource {
                     Some(parent) => parent,
                     None => Arc::new(Session::open(path)?),
                 };
-                check_switch_identity(expected_id, &session)?;
-                let target_idle = session.reserve_idle()?;
+                check_switch_identity(Some(id), &session)?;
                 ensure!(
-                    session.cwd() == self.session.cwd(),
-                    "session belongs to another working directory"
+                    session.cwd() == cwd.as_deref(),
+                    "saved Session working directory changed during preparation"
                 );
-                let model = session.model_preference()?;
-                let prepared = self.prepare(session.cwd(), model.as_ref())?;
+                let model = {
+                    let _idle = session.reserve_idle()?;
+                    session.model_preference()?
+                };
+                let (prepared, workspace, diagnostics) = if let Some(workspace) = destination {
+                    ensure!(
+                        model.is_some(),
+                        "saved Session has no model; reopen it explicitly with a model before switching"
+                    );
+                    let recipe = self
+                        .application
+                        .workspace_recipe(workspace.path(), stop.child_token())?;
+                    validate_workspace_owner(
+                        self.application.as_ref(),
+                        recipe.application.as_ref(),
+                    )?;
+                    let prepared = self.prepare_with(
+                        recipe.application.as_ref(),
+                        Some(workspace.path()),
+                        model.as_ref(),
+                    )?;
+                    workspace.check()?;
+                    (
+                        prepared,
+                        Some((
+                            recipe.application,
+                            self.catalog.in_workspace(Some(workspace.path().to_owned())),
+                        )),
+                        recipe.diagnostics,
+                    )
+                } else {
+                    (
+                        self.prepare(session.cwd(), model.as_ref())?,
+                        None,
+                        Vec::new(),
+                    )
+                };
                 check_stop(&stop)?;
-                drop(target_idle);
                 Ok(BindingDelta {
-                    prepared: PreparedChange::Replacement(session, prepared),
-                    result: BindingResult::SessionSwitched,
+                    prepared: PreparedChange::Switch(Box::new(PreparedSwitch {
+                        session,
+                        expected_model: model,
+                        prepared,
+                        workspace,
+                    })),
+                    result: BindingResult::SessionSwitched { diagnostics },
                 })
             }
         };
         let delta = delta?;
-        if let PreparedChange::Replacement(session, _) = &delta.prepared {
-            self.retirements.register(session)?;
+        match &delta.prepared {
+            PreparedChange::Replacement(session, _) => self.retirements.register(session)?,
+            PreparedChange::Switch(switch) => self.retirements.register(&switch.session)?,
+            _ => {}
         }
         Ok(delta)
     }
@@ -884,7 +982,10 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         let binding = self.binding.as_ref().expect("retained binding worker");
         let operation = binding.operation();
         let stop_requested = binding.is_stopped();
-        let result = result.map(|delta| {
+        let result = result.and_then(|delta| {
+            if matches!(&delta.result, BindingResult::SessionSwitched { .. }) {
+                ensure!(!stop_requested, "binding preparation stopped");
+            }
             match delta.prepared {
                 PreparedChange::Resources(resources, commands) => {
                     self.completions.invalidate_binding();
@@ -902,8 +1003,25 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                     }
                 }
                 PreparedChange::Replacement(session, prepared) => self.publish(session, prepared),
+                PreparedChange::Switch(switch) => {
+                    let PreparedSwitch {
+                        session,
+                        expected_model,
+                        prepared,
+                        workspace,
+                    } = *switch;
+                    let old = self.setup.session.clone();
+                    let target = session.clone();
+                    let _old = old.reserve_idle()?;
+                    let _new = target.reserve_idle_at_model(expected_model.as_ref())?;
+                    if let Some((application, catalog)) = workspace {
+                        self.setup.application = application;
+                        self.setup.catalog = catalog;
+                    }
+                    self.publish(session, prepared);
+                }
             }
-            delta.result
+            Ok(delta.result)
         });
         self.binding = Some(BindingWork::Finished(BindingFinished {
             operation,

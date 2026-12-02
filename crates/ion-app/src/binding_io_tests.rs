@@ -47,6 +47,47 @@ async fn switch_refuses_a_replaced_catalog_selection_without_changing_binding() 
     control.shutdown().await;
 }
 
+#[tokio::test]
+async fn stopped_or_stale_prepared_switch_does_not_replace_the_binding() {
+    let fixture = Fixture::new();
+    let mut control = fixture.setup().into_control::<()>();
+    let current = control.session().clone();
+    for (index, stop) in [true, false].into_iter().enumerate() {
+        let target_path = fixture.root.0.join(format!("prepared-{index}.sqlite"));
+        let target = Session::create(&target_path, None).unwrap();
+        let id = target.id();
+        drop(target);
+        let operation = control
+            .start_binding(BindingChange::SwitchSession {
+                path: target_path,
+                expected_id: Some(id),
+            })
+            .unwrap();
+        let work = control.binding.as_mut().unwrap();
+        let delta = work.join().await.unwrap();
+        if stop {
+            work.request_stop();
+        } else {
+            let PreparedChange::Switch(switch) = &delta.prepared else {
+                panic!("expected a prepared switch")
+            };
+            switch.session.select_model(model("different")).unwrap();
+        }
+        control.finish_binding(Ok(delta));
+        let finished = control.join_binding(operation).await.unwrap();
+        assert_eq!(finished.stop_requested, stop);
+        let error = finished.result.unwrap_err();
+        let expected = if stop {
+            "binding preparation stopped"
+        } else {
+            "saved Session model changed"
+        };
+        assert!(error.to_string().contains(expected), "{error:#}");
+        assert!(Arc::ptr_eq(control.session(), &current));
+    }
+    control.shutdown().await;
+}
+
 #[test]
 fn switch_rejects_followups_before_native_idle_reservation_and_until_result_taken() {
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -38,6 +38,10 @@ impl SessionCatalog {
         Self { root, cwd }
     }
 
+    pub(crate) fn in_workspace(&self, cwd: Option<PathBuf>) -> Self {
+        Self::new(self.root.clone(), cwd)
+    }
+
     /// Concrete workspace directory; inspecting it creates no files.
     pub(crate) fn directory(&self) -> PathBuf {
         let key = self.cwd.as_ref().map_or_else(
@@ -223,16 +227,20 @@ impl SessionCatalog {
     }
 
     pub fn resolve_explicit(&self, value: PathBuf) -> Result<(PathBuf, Option<uuid::Uuid>)> {
-        if is_session_path(&value) {
-            Ok((value, None))
+        let path = self
+            .cwd
+            .as_ref()
+            .map_or_else(|| value.clone(), |cwd| cwd.join(&value));
+        if path.exists() || value.components().count() > 1 || value.extension().is_some() {
+            Ok((path, None))
         } else {
             let saved = self.by_id(&value.to_string_lossy())?;
             Ok((saved.path, Some(saved.id)))
         }
     }
 
-    /// Startup can bind the saved workspace. Unlike in-session switching, it
-    /// allows a full UUID across workspaces; prefixes remain local. An exact
+    /// Resolve a passive selection before binding a saved workspace. Full UUIDs
+    /// work across workspaces; prefixes remain local. An exact
     /// lookup reads only headers; the opener must validate history and check
     /// the returned identity before using it.
     pub fn resolve_launch(
@@ -271,10 +279,6 @@ impl SessionCatalog {
             .map(|path| (path, Some(id)))
             .context("session ID was not found")
     }
-}
-
-fn is_session_path(value: &Path) -> bool {
-    value.exists() || value.components().count() > 1 || value.extension().is_some()
 }
 
 fn paths_in(directory: &Path, stop: Option<&CancellationToken>) -> Result<Option<Vec<PathBuf>>> {

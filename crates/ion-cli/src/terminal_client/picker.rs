@@ -150,8 +150,7 @@ impl Picker {
     }
 }
 
-/// Startup can choose a workspace before admission; a live binding stays in its
-/// captured workspace. Do not offer cross-directory choices it cannot publish.
+/// Startup and an idle live binding can choose a saved workspace.
 #[derive(Clone)]
 pub(super) enum SessionBrowser {
     Launch,
@@ -341,9 +340,7 @@ impl Pickers {
                 },
             ));
         }
-        if let Some(request) = &self.sessions
-            && matches!(request.browser, SessionBrowser::Launch)
-        {
+        if let Some(request) = &self.sessions {
             controls.push_str(&format!(
                 " · {}: {}",
                 keys.hint(KeyAction::Scope),
@@ -650,9 +647,7 @@ impl Pickers {
 
     fn load_sessions(&mut self, request: SessionRequest, query: String, named_only: bool) {
         self.open(Picker {
-            title: if matches!(request.browser, SessionBrowser::Active(_)) {
-                "Resume session"
-            } else if request.all_workspaces {
+            title: if request.all_workspaces {
                 "Resume session · all folders"
             } else {
                 "Resume session · current folder"
@@ -792,18 +787,13 @@ impl Pickers {
                     );
                 }
                 self.invalidate_visibility();
-                if empty && matches!(request.browser, SessionBrowser::Active(_)) {
-                    self.close();
-                    Some("No saved Sessions for this working directory".into())
-                } else {
-                    empty.then(|| {
-                        if request.all_workspaces {
-                            "No saved coding Sessions".into()
-                        } else {
-                            "No saved Sessions for this working directory".into()
-                        }
-                    })
-                }
+                empty.then(|| {
+                    if request.all_workspaces {
+                        "No saved coding Sessions".into()
+                    } else {
+                        "No saved Sessions for this working directory".into()
+                    }
+                })
             }
             Ok(PickerOutput::Files { .. } | PickerOutput::Sessions(_)) => None,
         };
@@ -966,7 +956,6 @@ impl Pickers {
         }
         if action == Some(KeyAction::Scope)
             && let Some(mut request) = self.sessions.clone()
-            && matches!(request.browser, SessionBrowser::Launch)
         {
             request.all_workspaces = !request.all_workspaces;
             let query = self

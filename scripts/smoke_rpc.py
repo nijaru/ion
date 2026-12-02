@@ -702,6 +702,32 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-") as temporary:
         assert until(child, lambda r: r["type"] == "turn_end")[-1]["status"] == "completed"
         assert requests[-1]["model"] == "alt-model", requests[-1]
         assert requests[-1]["max_completion_tokens"] == 1024, requests[-1]
+
+        # The RPC process stays live while the workspace, model, resource
+        # grant and attachment scope change together. No work is replayed.
+        sibling = work / "second workspace"
+        sibling.mkdir()
+        (sibling / "AGENTS.md").write_text("SAVED_SECOND_WORKSPACE\n")
+        (sibling / "scoped-note.md").write_text("SECOND_WORKSPACE_ATTACHMENT\n")
+        subprocess.run([binary, "--cwd", sibling, "run", "SEED_SECOND_WORKSPACE"], env=env, check=True, capture_output=True)
+        listed = subprocess.run([binary, "--cwd", sibling, "sessions"], env=env, check=True, capture_output=True, text=True)
+        target = listed.stdout.strip().split("\t", 1)[0]
+        count = len(requests)
+        (sibling / ".ion/prompts").mkdir(parents=True)
+        (sibling / ".ion/prompts/alien.md").write_text("UNAPPROVED_DESTINATION_TEMPLATE")
+        send(child, {"id": "other-workspace", "type": "switch_session", "session": target})
+        other = read_response(child)
+        assert other["success"] and other["data"]["session"] == target, other
+        assert other["data"]["model"]["provider"] == "rpc-smoke" and len(requests) == count, other
+        send(child, {"id": "other-workspace-prompt", "type": "prompt", "message": "/alien", "attachments": [{"type": "file", "path": "scoped-note.md"}]})
+        assert until(child, lambda r: r["type"] == "turn_end")[-1]["status"] == "completed"
+        model_messages = json.dumps(requests[-1]["messages"])
+        assert all(text in model_messages for text in ("SAVED_SECOND_WORKSPACE", "SECOND_WORKSPACE_ATTACHMENT", "SEED_SECOND_WORKSPACE", "/alien")), model_messages
+        assert "UNAPPROVED_DESTINATION_TEMPLATE" not in model_messages and "Switched session" not in model_messages, model_messages
+        send(child, {"id": "original-workspace", "type": "switch_session", "session": session})
+        original = read_response(child)
+        assert original["success"] and original["data"]["session"] == session, original
+        assert original["data"]["model"]["provider"] == "rpc-alt" and len(requests) == count + 1, original
         child.stdin.close()
         assert child.wait(timeout=8) == 0, child.stderr.read()
         reopened = subprocess.Popen([binary, "--cwd", workspace, "--session", session, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)

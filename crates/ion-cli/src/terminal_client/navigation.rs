@@ -164,15 +164,29 @@ pub(super) fn resume(
             .open_sessions(catalog, super::picker::SessionBrowser::Active(current));
     } else {
         let catalog = runtime.catalog().clone();
-        let id = args.to_owned();
+        let value = if args.starts_with('"') {
+            serde_json::from_str::<String>(args)
+                .context("invalid JSON-quoted Session path")?
+                .into()
+        } else {
+            std::path::PathBuf::from(args)
+        };
         let io = runtime.session().io()?;
+        let stop = ui.termination.child_token();
         ui.session_io
             .start_binding_read(runtime.session(), async move {
-                let saved = io.run(move |_| Ok(catalog.by_id(&id))).await??;
-                Ok(super::session_io::ReadOutput::Switch {
-                    path: saved.path,
-                    id: saved.id,
+                io.run(move |_| {
+                    Ok((|| {
+                        let (path, id) = catalog.resolve_launch(value, &stop)?;
+                        let path = path.canonicalize()?;
+                        let id = match id {
+                            Some(id) => id,
+                            None => ion_core::Session::inspect_id(&path)?,
+                        };
+                        Ok(super::session_io::ReadOutput::Switch { path, id })
+                    })())
                 })
+                .await?
             })?;
     }
     Ok(())

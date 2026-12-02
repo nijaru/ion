@@ -21,7 +21,11 @@ async fn shutdown_preserves_unpublished_cleanup_errors_separately_from_operation
                     }),
                 )]
                 .into(),
-                cwd: Default::default(),
+                definition_digest: String::new(),
+                workspace: crate::workspace_identity::WorkspaceIdentity::capture(
+                    &std::env::current_dir().unwrap(),
+                )
+                .unwrap(),
                 state: Default::default(),
                 catalog: Arc::new(SyncRwLock::new(Catalog::new())),
                 refresh_gate: Mutex::new(()),

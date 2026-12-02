@@ -37,6 +37,11 @@ pub trait Application: Send + Sync {
     fn mcp_tools(&self) -> Option<Arc<crate::McpTools>> {
         None
     }
+    /// Prepare a replacement recipe for a different workspace without
+    /// starting tools or contacting the model. The application owner stays put.
+    fn workspace_recipe(&self, _cwd: &Path, _stop: CancellationToken) -> Result<WorkspaceRecipe> {
+        anyhow::bail!("this application does not support switching workspaces")
+    }
     fn runtime(
         &self,
         cwd: Option<&Path>,
@@ -74,6 +79,12 @@ pub trait Application: Send + Sync {
     fn owner(&self) -> Option<Arc<ApplicationOwner>> {
         None
     }
+}
+
+/// Passive preparation of an application recipe for one saved workspace.
+pub struct WorkspaceRecipe {
+    pub application: Arc<dyn Application>,
+    pub diagnostics: Vec<String>,
 }
 
 /// Explicit authority for direct user shell commands, separate from model tools.
@@ -183,7 +194,7 @@ pub struct CodingApplication {
     // Reuse already-resolved launch authority only for this exact identity.
     chatgpt: Option<ChatGptModel>,
     external_tools: Option<Arc<dyn ToolSource>>,
-    mcp_tools: Option<Arc<crate::McpTools>>,
+    mcp: CodingMcp,
     code_mode: bool,
     selection: SelectionPolicy,
     role: CodingRole,
@@ -192,6 +203,31 @@ pub struct CodingApplication {
     search_settings: Option<Arc<crate::SearchSettings>>,
     tool_veto: Option<Arc<crate::ToolVetoSettings>>,
     session_retirements: crate::SessionRetirements,
+}
+
+#[derive(Clone)]
+enum CodingMcp {
+    Disabled,
+    Fixed(Arc<crate::McpTools>),
+    Workspace(Option<Arc<owner::WorkspaceMcp>>),
+}
+
+impl CodingMcp {
+    fn manager(&self) -> Option<&Arc<crate::McpTools>> {
+        match self {
+            Self::Disabled => None,
+            Self::Fixed(tools) => Some(tools),
+            Self::Workspace(tools) => tools.as_ref().map(|scope| scope.tools()),
+        }
+    }
+
+    fn tool_source(&self) -> Option<Arc<dyn ToolSource>> {
+        match self {
+            Self::Disabled | Self::Workspace(None) => None,
+            Self::Fixed(tools) => Some(tools.clone()),
+            Self::Workspace(Some(scope)) => Some(scope.clone()),
+        }
+    }
 }
 
 const READ_ONLY_TOOLS: &[&str] = &[
@@ -219,7 +255,7 @@ impl CodingApplication {
             host,
             chatgpt: None,
             external_tools,
-            mcp_tools: None,
+            mcp: CodingMcp::Disabled,
             code_mode: false,
             selection: SelectionPolicy::Explicit(ToolSelection::all()),
             role: CodingRole::Main(owner),
@@ -234,8 +270,45 @@ impl CodingApplication {
     /// Install shared MCP access and explicit user management authority.
     /// Managed children share access, not this management grant.
     pub fn with_mcp_tools(mut self, tools: Arc<crate::McpTools>) -> Self {
-        self.mcp_tools = Some(tools);
+        self.mcp = CodingMcp::Fixed(tools);
         self
+    }
+
+    /// Capture the Host's trusted MCP definitions for the workspace. With
+    /// `start_connections` false this is entirely passive. Definitions follow
+    /// future workspace replacements; lifetime belongs to the application.
+    pub fn configure_workspace_mcp(
+        &mut self,
+        cwd: &Path,
+        stop: CancellationToken,
+        start_connections: bool,
+    ) -> Result<Vec<String>> {
+        let owner = self
+            .owner()
+            .context("workspace MCP requires application ownership")?;
+        anyhow::ensure!(!stop.is_cancelled(), "workspace MCP preparation stopped");
+        let workspace = crate::workspace_identity::WorkspaceIdentity::capture(cwd)?;
+        let startup = self
+            .host
+            .prepare_external_tools(workspace.path(), owner.background().work_stop());
+        workspace.check()?;
+        anyhow::ensure!(!stop.is_cancelled(), "workspace MCP preparation stopped");
+        let scope = startup
+            .tools
+            .map(|tools| {
+                tools.validate_workspace(&workspace)?;
+                owner.own_mcp(tools)
+            })
+            .transpose()?;
+        let startup = crate::McpStartup {
+            tools: scope.as_ref().map(|scope| scope.tools().clone()),
+            diagnostics: startup.diagnostics,
+        };
+        self.mcp = CodingMcp::Workspace(scope);
+        if start_connections {
+            startup.start_connections();
+        }
+        Ok(startup.diagnostics)
     }
 
     /// Supply the complete command environment for a service/library binding.
@@ -437,6 +510,8 @@ impl CodingApplication {
         selected: &CodingModel,
         questions: Option<Arc<QuestionCustody>>,
     ) -> Result<ApplicationRuntime> {
+        let workspace = crate::workspace_identity::WorkspaceIdentity::capture(cwd)?;
+        let cwd = workspace.path();
         let settings = if self.command_environment.is_none() {
             crate::user_settings::UserSettings::load(self.host.config_root())?
         } else {
@@ -462,9 +537,17 @@ impl CodingApplication {
                 crate::ToolVeto::new(cwd, settings.clone(), environment.clone()).map(Arc::new)
             })
             .transpose()?;
+        if let Some(tools) = self.mcp.manager() {
+            tools.validate_workspace(&workspace)?;
+        }
         let native = Arc::new(
             LocalTools::with_environment(cwd, environment.clone())?.with_project_instructions(),
         );
+        anyhow::ensure!(
+            native.workspace_path() == workspace.path(),
+            "native tools resolved a different workspace"
+        );
+        workspace.check()?;
         let mut sources: Vec<Arc<dyn ToolSource>> =
             vec![native.clone(), Arc::new(crate::WebTools::new()?)];
         if let CodingModel::Configured(selected) = selected {
@@ -494,11 +577,7 @@ impl CodingApplication {
         if let Some(questions) = questions {
             sources.push(Arc::new(crate::QuestionTools::new(questions)));
         }
-        sources.extend(
-            self.mcp_tools
-                .iter()
-                .map(|tools| tools.clone() as Arc<dyn ToolSource>),
-        );
+        sources.extend(self.mcp.tool_source());
         sources.extend(self.external_tools.iter().cloned());
         let tools = ion_core::ToolSet::new(sources)
             .with_selection(self.tool_selection(ask_available))
@@ -551,12 +630,32 @@ impl CodingApplication {
 }
 
 impl Application for CodingApplication {
+    fn workspace_recipe(&self, cwd: &Path, stop: CancellationToken) -> Result<WorkspaceRecipe> {
+        anyhow::ensure!(
+            matches!(self.role, CodingRole::Main(_))
+                && self.external_tools.is_none()
+                && !matches!(self.mcp, CodingMcp::Fixed(_)),
+            "this coding application's injected tools are scoped to the original workspace"
+        );
+        let mut recipe = self.clone();
+        anyhow::ensure!(!stop.is_cancelled(), "binding preparation stopped");
+        let diagnostics = if matches!(self.mcp, CodingMcp::Workspace(_)) {
+            recipe.configure_workspace_mcp(cwd, stop, false)?
+        } else {
+            Vec::new()
+        };
+        Ok(WorkspaceRecipe {
+            application: Arc::new(recipe),
+            diagnostics,
+        })
+    }
+
     fn session_retirements(&self) -> Option<crate::SessionRetirements> {
         Some(self.session_retirements.clone())
     }
     fn mcp_tools(&self) -> Option<Arc<crate::McpTools>> {
         match self.role {
-            CodingRole::Main(_) => self.mcp_tools.clone(),
+            CodingRole::Main(_) => self.mcp.manager().cloned(),
             CodingRole::Subagent => None,
         }
     }

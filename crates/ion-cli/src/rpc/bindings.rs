@@ -140,7 +140,14 @@ impl Control {
                 }
                 data
             }
-            BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } | BindingResult::SessionSwitched => json!({"session":self.session_id(),"model":self.host.agent().model()}),
+            BindingResult::SessionCloned { .. } | BindingResult::SessionForked { .. } => json!({"session":self.session_id(),"model":self.host.agent().model()}),
+            BindingResult::SessionSwitched { diagnostics } => {
+                let mut data = json!({"session":self.session_id(),"model":self.host.agent().model()});
+                if !diagnostics.is_empty() {
+                    data["diagnostics"] = json!(diagnostics);
+                }
+                data
+            }
         });
         if output.is_healthy() {
             output.enqueue_reliable(

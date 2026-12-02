@@ -34,6 +34,10 @@ impl Frontend {
 }
 
 pub(super) fn start_clipboard_paste(ui: &mut Frontend, agent: &Arc<Agent>) {
+    if ui.session_io.binding.is_some() {
+        ui.status = "Wait for the Session change before reading the clipboard".into();
+        return;
+    }
     if ui.clipboard_job.is_some() {
         ui.status = "Clipboard acquisition is already in progress".into();
         return;

@@ -2484,6 +2484,36 @@ def exercise_resume(work, base_env, endpoint):
         assert {path: path.read_bytes() for path in paths} == snapshots, "filtering changed Session facts"
         assert len(requests) == before_requests and (home / "models.json").read_bytes() == defaults
 
+        # An already-running terminal switches workspaces, not only its
+        # history. The remapped resume action leaves an edited draft in custody.
+        with closing(sqlite3.connect(by_cwd[a.resolve()])) as connection:
+            alpha_id = json.loads(connection.execute("SELECT header FROM session WHERE id=1").fetchone()[0])["id"]
+        keymap.write_text(json.dumps({"app.session.resume": "alt+r"}))
+        terminal = Terminal(a, env, mode, ["--session", by_cwd[a.resolve()], "--tui-mode", mode, "chat"])
+        try:
+            terminal.wait_ready(lambda: "resume-saved/saved-model" in terminal.text())
+            terminal.send("PARKED_RESUME_ALPHA")
+            terminal.send(b"\x1br")
+            terminal.wait(lambda: "Resume session" in terminal.text())
+            terminal.output.clear()
+            terminal.send(b"\tRESUME_BETA")
+            terminal.wait(lambda: selected(terminal))
+            terminal.output.clear()
+            terminal.send(b"\r")
+            terminal.wait_ready(lambda: "Session resumed" in terminal.text())
+            terminal.output.clear()
+            terminal.send(f"/resume {alpha_id}\r")
+            terminal.wait_ready(lambda: "Session resumed" in terminal.text() and "PARKED_RESUME_ALPHA" in terminal.text())
+            terminal.send(b"\x03")
+            terminal.wait(lambda: "Draft cleared" in terminal.text())
+            terminal.finish()
+            assert termios.tcgetattr(terminal.master) == terminal.original_modes
+        finally:
+            terminal.close()
+            keymap.unlink()
+        assert {path: path.read_bytes() for path in paths} == snapshots, "live resume changed Session facts"
+        assert len(requests) == before_requests and (home / "models.json").read_bytes() == defaults
+
         # Preserve a filtered query AND named-only mode across scope changes;
         # browsing/cancel never opens a Session or picks a model.
         terminal = Terminal(a, env, mode, ["-r", "--tui-mode", mode])
@@ -2680,7 +2710,7 @@ def exercise_resume(work, base_env, endpoint):
         assert (home / "models.json").read_bytes() == defaults
         assert len(requests) == before_requests + 1 and not unexpected_connections
         requests.clear()
-        print(f"Resume {mode}: empty/cancel, scoped search, cross-workspace reopen, model/history/default, cwd fence and terminal restoration: OK", flush=True)
+        print(f"Resume {mode}: scoped search, live workspace switch and parked draft, passive reopen, model/cwd fences and terminal restoration: OK", flush=True)
 
 
 def exercise_onboarding(work, base_env, endpoint):

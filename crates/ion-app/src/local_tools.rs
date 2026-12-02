@@ -53,6 +53,10 @@ impl LocalTools {
         })
     }
 
+    pub(crate) fn workspace_path(&self) -> &Path {
+        &self.cwd
+    }
+
     /// Opt in to coding instruction discovery from explicit native file targets.
     /// Plain LocalTools and application-owned Resources inherit no ambient rules.
     pub fn with_project_instructions(mut self) -> Self {

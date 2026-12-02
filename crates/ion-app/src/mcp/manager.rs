@@ -35,7 +35,8 @@ mod tests;
 
 pub struct McpTools {
     definitions: std::collections::BTreeMap<String, McpServer>,
-    cwd: std::path::PathBuf,
+    definition_digest: String,
+    workspace: crate::workspace_identity::WorkspaceIdentity,
     state: SyncRwLock<ManagerState>,
     catalog: Arc<SyncRwLock<Catalog>>,
     refresh_gate: Mutex<()>,
@@ -210,7 +211,16 @@ impl McpTools {
 
     /// Admit definitions without launching processes or opening connections.
     pub(crate) fn prepare(config: &McpConfig, cwd: &Path, stop: CancellationToken) -> McpStartup {
-        let (saved, diagnostics) = match config.load_startup() {
+        let workspace = match crate::workspace_identity::WorkspaceIdentity::capture(cwd) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                return McpStartup {
+                    diagnostics: vec![format!("{error:#}")],
+                    ..McpStartup::default()
+                };
+            }
+        };
+        let (saved, mut diagnostics) = match config.load_startup() {
             Ok(saved) => saved,
             Err(error) => {
                 return McpStartup {
@@ -219,23 +229,63 @@ impl McpTools {
                 };
             }
         };
+        if let Err(error) = workspace.check() {
+            diagnostics.push(format!("{error:#}"));
+            return McpStartup {
+                tools: None,
+                diagnostics,
+            };
+        }
         let definitions: std::collections::BTreeMap<_, _> = saved
             .into_iter()
             .filter(|(_, definition)| definition.enabled())
             .collect();
-        let tools = (!definitions.is_empty() && !stop.is_cancelled()).then(|| {
-            Arc::new(Self {
-                definitions,
-                cwd: cwd.to_owned(),
-                state: SyncRwLock::new(ManagerState::default()),
-                catalog: Arc::new(SyncRwLock::new(Catalog::new())),
-                refresh_gate: Mutex::new(()),
-                closing: CancellationToken::new(),
-                startup_stop: stop,
-                changes: watch::Sender::new(()),
-            })
-        });
+        let tools = if definitions.is_empty() || stop.is_cancelled() {
+            None
+        } else {
+            match serde_json::to_vec(&definitions) {
+                Ok(bytes) => Some(Arc::new(Self {
+                    definitions,
+                    // Exposure patterns have an order, unlike map equality.
+                    definition_digest: crate::config_file::content_digest(&bytes),
+                    workspace,
+                    state: SyncRwLock::new(ManagerState::default()),
+                    catalog: Arc::new(SyncRwLock::new(Catalog::new())),
+                    refresh_gate: Mutex::new(()),
+                    closing: CancellationToken::new(),
+                    startup_stop: stop,
+                    changes: watch::Sender::new(()),
+                })),
+                Err(_) => {
+                    diagnostics.push("cannot snapshot MCP definitions".into());
+                    None
+                }
+            }
+        };
         McpStartup { tools, diagnostics }
+    }
+
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        self.workspace == other.workspace && self.definition_digest == other.definition_digest
+    }
+
+    pub(crate) fn same_workspace(&self, other: &Self) -> bool {
+        self.workspace.path() == other.workspace.path()
+    }
+
+    pub(crate) fn validate_workspace(
+        &self,
+        workspace: &crate::workspace_identity::WorkspaceIdentity,
+    ) -> Result<()> {
+        ensure!(
+            self.workspace == *workspace,
+            "MCP definitions belong to another workspace"
+        );
+        self.workspace.check()
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closing.is_cancelled()
     }
 
     fn start_initial(self: &Arc<Self>) {
@@ -411,10 +461,12 @@ impl McpTools {
                 .await
                 .map_err(connection::mark_cleanup_failure)?;
         }
+        let workspace = self.workspace.clone();
+        tokio::task::spawn_blocking(move || workspace.check()).await??;
         let (server, discovered) = Server::connect(
             name.to_owned(),
             definition,
-            &self.cwd,
+            self.workspace.path(),
             self.catalog.clone(),
             stop.clone(),
         )

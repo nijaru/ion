@@ -1237,6 +1237,25 @@ impl Session {
         self.operations.try_lock().map_err(SessionError::from)
     }
 
+    /// Fence publication of a passively prepared binding against a model
+    /// change through a shared Session. This only samples in-memory state
+    /// and refuses contended storage rather than blocking a client pump.
+    pub fn reserve_idle_at_model(
+        &self,
+        expected: Option<&ModelRef>,
+    ) -> Result<IdleSession<'_>, SessionError> {
+        let idle = self.reserve_idle()?;
+        let store = self.store().try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => SessionError::OperationActive,
+            std::sync::TryLockError::Poisoned(_) => SessionError::Poisoned,
+        })?;
+        store.ensure_healthy()?;
+        if store.working.state.last_model.as_ref() != expected {
+            return Err(SessionError::StaleBindingModel);
+        }
+        Ok(idle)
+    }
+
     /// Create an independent serial lane for blocking Session storage work.
     /// Shutdown closes lane admission, including on already-created lanes.
     pub fn io(self: &Arc<Self>) -> Result<SessionIo, SessionError> {
@@ -2175,6 +2194,10 @@ pub enum SessionError {
     CompletionTargetMismatch,
     #[error("context changed since this preview; inspect history again")]
     StaleContextPosition,
+    #[error(
+        "saved Session model changed during binding preparation; reopen it to use the current model"
+    )]
+    StaleBindingModel,
     #[error("context selection must use a committed, complete call/result boundary")]
     InvalidContextPoint,
     #[error("authority scope must be nonblank, at most 1024 bytes, without control characters")]

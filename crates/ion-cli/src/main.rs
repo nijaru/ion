@@ -827,24 +827,17 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
             let mut application = application.expect("non-coding commands returned before runtime setup");
             let startup = if matches!(client, Client::Headless(headless::Request::Compact(_), _)) {
-                ion_app::McpStartup::default()
+                Vec::new()
             } else {
-                host.prepare_external_tools(session_cwd, stop.clone())
+                application.configure_workspace_mcp(session_cwd, stop.clone(), !passive_reopen)?
             };
-            if !passive_reopen {
-                startup.start_connections();
-            }
             let mut interrupted = stop.is_cancelled();
-            let external_mcp = startup.tools;
             let mut handed_off = false;
             // Terminal and bidirectional RPC own a live question responder.
             // One-shot headless, compaction and managed children have no answer
             // channel and therefore no declared question tool.
             let questions = matches!(&client, Client::Terminal { .. } | Client::Rpc)
                 .then(ion_app::QuestionCustody::new);
-            if let Some(tools) = &external_mcp {
-                application = application.with_mcp_tools(tools.clone());
-            }
             let mut retirements = Some(application
                 .session_retirements()
                 .expect("coding resource scope"));
@@ -853,7 +846,6 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let result = async {
                 ensure!(!interrupted, "MCP startup interrupted");
                 let mut startup_diagnostics = startup
-                    .diagnostics
                     .into_iter()
                     .map(|diagnostic| format!("[mcp: {}]", metadata_field(&diagnostic)))
                     .collect::<Vec<_>>();
@@ -865,6 +857,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     resources,
                     stop.child_token(),
                 );
+                drop(application);
                 let prepared = tokio::select! {
                     biased;
                     _ = termination::requested(&mut interrupt, &terminated) => {
@@ -961,7 +954,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             } else {
                 result
             };
-            let result = if let Some(retirements) = retirements {
+            if let Some(retirements) = retirements {
                 match (result, retirements.join().await) {
                     (result, Ok(())) => result,
                     (Ok(()), Err(error)) => Err(error.into()),
@@ -971,17 +964,6 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 }
             } else {
                 result
-            };
-            let cleanup = match external_mcp {
-                Some(tools) => tools.shutdown().await,
-                None => Ok(()),
-            };
-            match (result, cleanup) {
-                (result, Ok(())) => result,
-                (Ok(()), Err(error)) => Err(error),
-                (Err(error), Err(cleanup)) => {
-                    Err(error.context(format!("MCP cleanup also failed: {cleanup:#}")))
-                }
             }
             }.await
             };
