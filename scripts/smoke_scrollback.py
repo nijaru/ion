@@ -166,8 +166,8 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
             history = tmux("capture-pane", "-p", "-t", "ion", "-S", "-")
             for marker in ("INPUT_ONCE", "NARRATIVE_ONCE", "FINAL_ONCE", "-observed data", "+UPDATED_SNAPSHOT"):
                 assert history.count(marker) == 1, f"{marker} was republished or lost:\n{history}"
-            assert history.count("1 earlier stdout lines · /tools") == 1, f"shared scrollback lost the preview disclosure:\n{history}"
-            assert history.count("COMMAND_OUTPUT_ONCE") == 1, f"command tail was lost or duplicated:\n{history}"
+            assert history.count("output folded") == 1, f"shared scrollback lost the folded command:\n{history}"
+            assert "COMMAND_OUTPUT_ONCE" not in history, f"successful output escaped its fold:\n{history}"
             assert "Working" not in history, f"mutable operation chrome leaked into history:\n{history}"
             assert "THINK_1" not in history and "THINK_2" not in history, "hidden thinking was published retroactively"
             assert "SIGNATURE_PRIVATE" not in history and "ENCRYPTED_PRIVATE" not in history, "opaque reasoning leaked"
