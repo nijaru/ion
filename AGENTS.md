@@ -5,15 +5,13 @@
   replay.
 - This is unreleased v0. Replace obsolete APIs with their callers rather than
   adding compatibility shims.
-- On resumed or planned work, read the active implementation plan and accepted
-  design. Advance the selected fix for an everyday workflow, not the first
-  unchecked historical item. If the plan is unavailable, report the gap.
-- Aim for correct, complete everyday coding comparable to Pi across terminal,
-  headless and Rust clients. Prefer stock Pi conventions for equivalent work;
-  depart for a concrete benefit. Judge a change by what works at the real
-  entry point, not feature counts, drop-in compatibility or an adoption trial.
-- Before changing a workflow or a runtime, Session, tool, or client contract,
-  follow the [Ion implementation skill](.agents/skills/ion-reference-implementation/SKILL.md).
+- Aim to be competitive with stock Pi for everyday terminal and headless
+  coding and offer a first-class Rust embedding. Prefer stock Pi conventions
+  for equivalent work; depart for a concrete benefit.
+- Follow the [Ion implementation skill](.agents/skills/ion-reference-implementation/SKILL.md)
+  when resuming, selecting, changing, or assessing a workflow. The active plan
+  and accepted design govern work selection and completion, not the latest patch
+  or green CI alone. If the plan is unavailable, report the gap.
 
 ## Checks
 

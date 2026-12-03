@@ -1,26 +1,29 @@
 ---
 name: ion-reference-implementation
-description: Use when designing, changing, or reviewing an Ion coding workflow or runtime, Session, tool, terminal, or client protocol contract.
+description: Use when selecting, changing, or assessing an Ion workflow or runtime, Session, tool, terminal, or client contract, including on resume.
 ---
 
 # Ion behavior changes
 
-## Before editing
+## Select the work
 
-- Read the selected slice in the active plan and the relevant design. Name the
-  ordinary task, trace what can go wrong in source, and fix it where Ion
-  decides the outcome. Prefer repairing the shared path to adding a feature
-  or having each client compensate. If the design is wrong, update it first.
-- Read stock Pi's implementation and tests at a pinned revision for the
-  equivalent workflow. Match user and model conventions, including tool names,
-  unless a concrete benefit is worth the switching cost. Existing Ion behavior
-  is not itself a reason. Fix an unjustified mismatch at its owner instead of
-  teaching users a workaround. Keep Ion's implementation idiomatic Rust.
-- Use other references for named problems: e.g. fx for transcript presentation,
-  Pi Durable or Infinity for external waits, Strands for embedding, and AX for
-  runtime enforcement. Record the reference path, revision, and any justified
-  departure in the active plan. If source is unavailable, mark the comparison
-  unverified.
+- On fresh start, resume, or compaction, read the top of the active plan and
+  the relevant accepted design. Use the current workflow status and next
+  action, not a historical handoff or the newest completed slice. If evidence
+  is missing, establish it before choosing a fix or claiming completion.
+- Open the pinned stock Pi implementation and test for the equivalent
+  workflow before choosing behavior. If source doesn't settle the interaction,
+  exercise the actual reference build. Record the revision, paths, observation,
+  and any justified departure in the plan. Mark unavailable evidence as
+  unverified. Match Pi's user and model conventions by default, not its ABI.
+- Use other references only for named questions: fx for terminal behavior
+  and built-binary checks, Codex for automation contracts, Strands for external
+  Rust caller ergonomics, Pi Durable or Infinity for hosted waits. Review a
+  material workflow or public contract change from the caller's point of view
+  before implementing it. Don't change architecture to match a reference.
+- Select the largest demonstrated everyday blocker, with custody and authority
+  failures first. Name the entry point and independent result that will prove
+  it fixed. Repair it at the shared owner rather than patching each client.
 
 ## During implementation
 
@@ -44,10 +47,18 @@ description: Use when designing, changing, or reviewing an Ion coding workflow o
   transmitted request, filesystem effect, committed Session fact, or terminal
   behavior. Prefer observable synchronization over timing sleeps. For native
   interaction, exercise the built client in a terminal.
-- Before handoff, update the existing plan with what a user can now do, what
-  blocked or remained unfinished, the verified revision, and the next ordered
-  step. Say what source inspection and tests establish and what they don't.
-  No comparative evaluation or period of sustained use is required.
+- Before handoff, update the plan's workflow status and next action. Record
+  what changed, what the built Ion verified, and what was actually compared
+  against the reference, with exact revisions. If the observed failure was
+  deterministic, keep a focused regression test where it adds coverage.
+- A scripted provider verifies harness mechanics, not unscripted coding.
+  For a model-driven comparison, use the same approved route and effort where
+  possible, equivalent inputs, and an independent result. Inspect what reached
+  the model before blaming the harness or the model. Don't run live without
+  approval. Don't infer product completion from a patch or one matched task;
+  use the accepted workflow criteria and keep unverified claims open.
+- After a few related fixes, reassess the whole ordinary workflow and reorder
+  the remaining work. Don't require a leaderboard, ABI clone, or adoption trial.
 - For a new or widened runtime dependency, explain why it's needed and review
   the resolved feature and lockfile diff on the affected hosts. Keep native,
   hosted, and test dependencies in their respective paths. Never pull in a
