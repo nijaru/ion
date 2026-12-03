@@ -227,11 +227,12 @@ async fn custom_dispatch_is_scoped_once_and_never_falls_back() -> Result<()> {
             .with_gateway_transport(&cwd, &catalog, dispatch.clone())
             .is_err()
     );
-    let app = CodingApplication::new(host.clone(), None).with_gateway_transport(
-        &cwd,
-        &selected,
-        dispatch.clone(),
-    )?;
+    let app = CodingApplication::new(host.clone(), None)
+        .with_tool_selection(ion_core::ToolSelection::include([
+            "subagent".into(),
+            "write".into(),
+        ]))
+        .with_gateway_transport(&cwd, &selected, dispatch.clone())?;
     assert!(
         app.runtime(Some(&other), Some(&selected.identity()), None)
             .is_err()
