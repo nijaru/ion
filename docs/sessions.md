@@ -133,7 +133,12 @@ The estimate uses the current model, instructions and loaded tools, excluding dr
 
 Use `/compact [instructions]` in chat or `ion --continue compact 'summary focus'` from the CLI to request a model-backed summary. Compaction summarizes bounded excerpts and retains the raw log; it does not roll back effects or delete retained captures.
 
-Automatic compaction for extra output room is best-effort: a provider failure or unusable summary produces a warning and leaves context intact, so a request that still fits can continue with a smaller output budget. Manual compaction and compaction required to fit a request remain strict. Cancellation and storage/accounting failures still stop work.
+Automatic compaction for extra reply room can summarize older context, but
+it won't replace the latest active tool results with a summary while they
+still fit. The model can continue with a smaller reply budget. A provider
+failure or unusable optional summary produces a warning and leaves context
+intact. Manual compaction and compaction required to fit a request remain
+strict. Cancellation and storage/accounting failures still stop work.
 
 If the provider rejects the compacted request as too long before producing output, Ion can make one further recovery pass. It summarizes more settled history without folding the latest active tool call and results. If there is no earlier cut to make, or the provider still rejects the request, the Turn fails without rerunning tools.
 

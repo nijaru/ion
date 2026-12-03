@@ -25,6 +25,9 @@ length_requests = []
 length_reply = "The parser keeps the original offset. 🦀\nNext, the error path "
 optional_requests = []
 optional_history = "h" * 36000
+reserve_requests = []
+reserve_stdout = "compiler notes\n" * 800
+reserve_diagnostic = "parser.rs:17: expected an unchanged offset\n"
 result_window_requests = []
 result_diagnostic = "FAIL parser expected an untouched byte offset, saw byte 191"
 result_log = "".join(
@@ -73,6 +76,19 @@ class Handler(BaseHTTPRequestHandler):
             elif body["model"] == "result-window-model":
                 result_window_requests.append(body)
                 self.result_window_step(body, event)
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            elif body["model"] == "reserve-model":
+                reserve_requests.append(body)
+                if not body.get("tools"):
+                    # A valid but lossy summary cannot substitute for the fresh error.
+                    event({"content": "The parser test failed."}, "stop")
+                elif len(reserve_requests) == 1:
+                    event({"tool_calls": [{"index": 0, "id": "parser-test", "type": "function", "function": {
+                        "name": "bash", "arguments": json.dumps({"command": "printf ran >> test-ran; cat stdout.log; cat stderr.log >&2; exit 1"})}}]},
+                          "tool_calls", {"prompt_tokens": 3500, "completion_tokens": 50})
+                else:
+                    event({"content": "PARSER_FAILURE_OBSERVED"}, "stop")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif body["model"] == "optional-model":
@@ -499,6 +515,44 @@ def exercise_optional_compaction(work, endpoint):
     print("Ion optional compaction failure, clamped coding effects, accounting and reopening: OK")
 
 
+def exercise_active_result_reserve(work, endpoint):
+    workspace = work / "active-result-reserve"
+    workspace.mkdir()
+    database = workspace / "session.sqlite"
+    (workspace / "stdout.log").write_text(reserve_stdout)
+    (workspace / "stderr.log").write_text(reserve_diagnostic)
+    env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
+    env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"))
+
+    def invoke(*args):
+        result = subprocess.run([binary, *args], env=env, cwd=workspace, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return result.stdout
+
+    invoke("use", "fixture", "reserve-model", "--endpoint", endpoint, "--wire", "chat-completions",
+           "--context-window", "8192", "--max-output-tokens", "512")
+    reply = invoke("--session", database, "run", "Run the parser test and check its failure.")
+    assert reply == "PARSER_FAILURE_OBSERVED\n", reply
+    assert len(reserve_requests) == 2, "optional reserve compaction replaced the active test output"
+    continuation = reserve_requests[-1]
+    assert continuation["tools"] and 0 < continuation["max_completion_tokens"] < 512
+    wire = continuation["messages"][-1]
+    assert (wire["role"], wire["tool_call_id"]) == ("tool", "parser-test"), wire.keys()
+    test = json.loads(wire["content"])
+    assert test["is_error"] and test["result"]["exit_code"] == 1
+    assert test["result"]["stdout"] == reserve_stdout and test["result"]["stderr"] == reserve_diagnostic
+
+    before = entries(database)
+    [observed] = [entry["data"]["result"]["outcome"] for entry in before if entry["kind"] == "tool_result"]
+    assert observed["state"] == "observed" and observed["output"]["value"] == test["result"]
+    assert not any(entry["kind"] == "compacted" for entry in before)
+    assert json.loads(invoke("--session", database, "inspect"))["entries"] == before
+    assert entries(database) == before and len(reserve_requests) == 2
+    assert (workspace / "test-ran").read_text() == "ran"
+    print("Ion active tool result: exact failed-test diagnostic reaches model with a smaller reply budget: OK")
+
+
 def exercise_result_window(work, endpoint):
     workspace = work / "test-window"
     workspace.mkdir()
@@ -545,6 +599,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         subprocess.run([binary, "use", "headless-smoke", "model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         exercise_result_window(work, endpoint)
+        exercise_active_result_reserve(work, endpoint)
         exercise_optional_compaction(work, endpoint)
         exercise_refusals(work, env)
         exercise_output_limit(work, env)

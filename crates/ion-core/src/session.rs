@@ -306,6 +306,8 @@ impl SessionView {
 #[derive(Clone, Copy)]
 pub(crate) enum CompactionRetention {
     RecentBytes(usize),
+    /// Make optional room for output without summarizing the current tool batch.
+    ReserveOutput(usize),
     /// The provider refused the already compacted context. Summarize any
     /// remaining settled prefix without folding the latest active tool batch.
     LatestActiveBatch,

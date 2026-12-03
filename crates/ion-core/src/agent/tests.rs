@@ -4900,7 +4900,8 @@ async fn output_pressure_preserves_an_active_signed_prefix() {
                 returned_model: None,
             },
         )])];
-        if !bound {
+        let must_compact = !bound && byte_limit.is_some();
+        if must_compact {
             responses.push(response(vec![Content::Text(
                 "File contents summarized.".into(),
             )]));
@@ -4930,7 +4931,10 @@ async fn output_pressure_preserves_an_active_signed_prefix() {
         }
         let requests = scripts.requests();
         let view = session.view().unwrap();
-        assert_eq!(view.usage().compaction.observations, usize::from(!bound));
+        assert_eq!(
+            view.usage().compaction.observations,
+            usize::from(must_compact)
+        );
         assert_eq!(
             view.entries
                 .iter()
@@ -4946,16 +4950,17 @@ async fn output_pressure_preserves_an_active_signed_prefix() {
                 "an unissuable signed prefix must not be summarized or dispatched"
             );
             assert!(view.entries.iter().any(|entry| matches!(entry, SessionEntry::Assistant { message, .. } if message.provider_replay.as_ref() == Some(&replay))));
-        } else if bound {
+        } else if must_compact {
+            assert_eq!(requests.len(), 3);
+            assert_eq!(continuation.controls.max_output_tokens, 2500);
+        } else {
             assert_eq!(requests.len(), 2);
             assert!(continuation.controls.max_output_tokens < 2500);
             assert_eq!(
                 continuation.messages[1].provider_replay.as_ref(),
                 Some(&replay)
             );
-        } else {
-            assert_eq!(requests.len(), 3);
-            assert_eq!(continuation.controls.max_output_tokens, 2500);
+            assert_eq!(continuation.messages.last().unwrap().role, Role::Tool);
         }
         drop((agent, session));
         let reopened = Session::open(root.join("session.sqlite")).unwrap();
@@ -4973,9 +4978,15 @@ async fn optional_compaction_counts_retained_inputs_when_testing_shrinkage() {
     let session = Arc::new(Session::create(root.join("session.sqlite"), Some(&root)).unwrap());
     let input = format!(
         "Recover evidence without modifications. {}",
-        "x".repeat(7500)
+        "x".repeat(4000)
     );
     let scripts = Arc::new(ScriptedModelService::new([
+        response(vec![Content::ToolCall(ToolCall {
+            id: "first-read".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path":"evidence.txt"}),
+            raw_arguments: None,
+        })]),
         Script::Stream(vec![ModelStreamEvent::Completed(ModelResponse {
             message: Message {
                 role: Role::Assistant,
@@ -5015,12 +5026,17 @@ async fn optional_compaction_counts_retained_inputs_when_testing_shrinkage() {
         "evidence recovered"
     );
     let requests = scripts.requests();
-    assert_eq!(requests.len(), 3);
-    assert!(requests[1].tools.is_empty());
-    assert!(!requests[2].tools.is_empty());
-    assert!(requests[2].controls.max_output_tokens < 2500);
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].tools.is_empty());
+    let summary_input = serde_json::to_string(&requests[2].messages).unwrap();
+    assert!(summary_input.contains(&input) && summary_input.contains("first-read"));
+    assert!(!summary_input.contains("read-evidence"));
+    let continuation = &requests[3];
+    assert!(!continuation.tools.is_empty());
+    assert!(continuation.controls.max_output_tokens < 2500);
+    assert_eq!(continuation.messages.last().unwrap().role, Role::Tool);
     assert_eq!(
-        requests[2]
+        continuation
             .messages
             .iter()
             .filter(|message| **message == user_text(input.clone()))

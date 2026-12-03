@@ -137,7 +137,8 @@ impl<'a> RequestCycle<'a> {
             let output_budget = plan.output_budget();
             let required = output_budget.is_none();
             let keep_bytes = plan.keep_bytes();
-            // Required and optional compaction share the same measured target.
+            // Optional compaction shares the measured target but must not
+            // trade away the latest tool evidence for more reply room.
             // A size-bounded partial cut may still need the remaining prefix;
             // a complete cut must not trigger a redundant optional summary.
             if !prefix_bound
@@ -145,23 +146,23 @@ impl<'a> RequestCycle<'a> {
                     || (!reserve_handled
                         && output_budget.is_some_and(|budget| budget < plan.output_reserve())))
             {
+                let (retention, mode) = if required {
+                    (
+                        CompactionRetention::RecentBytes(keep_bytes),
+                        CompactionMode::Required,
+                    )
+                } else {
+                    (
+                        CompactionRetention::ReserveOutput(keep_bytes),
+                        CompactionMode::Optional,
+                    )
+                };
                 // Every outcome rebuilds or exits. Do not retain this unused
                 // request while the summary builds another context view.
                 drop(plan);
                 match self
                     .agent
-                    .compact_inner(
-                        None,
-                        self.io,
-                        self.stop,
-                        CompactionRetention::RecentBytes(keep_bytes),
-                        if required {
-                            CompactionMode::Required
-                        } else {
-                            CompactionMode::Optional
-                        },
-                        observe,
-                    )
+                    .compact_inner(None, self.io, self.stop, retention, mode, observe)
                     .await
                 {
                     Ok(Some(chunked)) => {

@@ -208,6 +208,8 @@ impl Session {
                         .iter()
                         .any(|part| matches!(part, Content::ToolCall(_)))
             })
+            // A returned cut is strictly after the previous compaction, so
+            // it can safely cap the recent-bytes search below.
             .map(|call| {
                 store
                     .working
@@ -223,7 +225,14 @@ impl Session {
                 Some(Some(cut)) => cut,
                 None => latest,
             },
-            CompactionRetention::RecentBytes(keep_bytes) => {
+            CompactionRetention::RecentBytes(keep_bytes)
+            | CompactionRetention::ReserveOutput(keep_bytes) => {
+                let reserve = matches!(retention, CompactionRetention::ReserveOutput(_));
+                let latest = match before_active_batch {
+                    Some(Some(cut)) if reserve || keep_bytes > 0 => cut,
+                    Some(None) if reserve => return Ok(CompactionPlanning::NothingToCompact),
+                    _ => latest,
+                };
                 let summary_bytes = store
                     .working
                     .state
@@ -243,7 +252,7 @@ impl Session {
                 }
                 let mut through = None;
                 let mut suffix = projected.iter().rev().peekable();
-                for &boundary in store.working.settled.range((previous + 1)..).rev() {
+                for &boundary in store.working.settled.range((previous + 1)..=latest).rev() {
                     while let Some(record) = suffix.next_if(|record| record.entry > boundary) {
                         if store
                             .working
@@ -262,21 +271,15 @@ impl Session {
                         through = Some(boundary);
                     }
                 }
-                let through = through.unwrap_or(latest);
-                // Prefer retaining the latest active call and results when
-                // earlier history can be compacted instead.
-                match before_active_batch.flatten() {
-                    Some(cut) if keep_bytes > 0 => through.min(cut),
-                    _ => through,
-                }
+                through.unwrap_or(latest)
             }
         };
         let first_removable = match retention {
             CompactionRetention::RecentBytes(_) => 0,
-            CompactionRetention::LatestActiveBatch => {
-                // A settled coordinate (for example TurnEnded) can advance
-                // without removing a message. The retry needs an actual cut
-                // in model context, not another summary of the same prefix.
+            CompactionRetention::LatestActiveBatch | CompactionRetention::ReserveOutput(_) => {
+                // A settled coordinate can advance without reclaiming any
+                // context. An output-reserve or retry cut must remove a message,
+                // not summarize the same prefix or paraphrase active input.
                 let Some(record) = projected
                     .iter()
                     .take_while(|record| record.entry <= suffix_target)
