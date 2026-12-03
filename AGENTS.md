@@ -5,13 +5,15 @@
   replay.
 - This is unreleased v0. Replace obsolete APIs with their callers rather than
   adding compatibility shims.
-- Aim to be competitive with stock Pi for everyday terminal and headless
-  coding and offer a first-class Rust embedding. Prefer stock Pi conventions
-  for equivalent work; depart for a concrete benefit.
+- Ion is not complete until its everyday coding workflows match stock Pi
+  within the agreed scope and its Rust embedding works. Match observable
+  behavior and usability, not Pi's internals or ABI. Use Pi by default;
+  justify departures with a concrete benefit.
 - Follow the [Ion implementation skill](.agents/skills/ion-reference-implementation/SKILL.md)
-  when resuming, selecting, changing, or assessing a workflow. The active plan
-  and accepted design govern work selection and completion, not the latest patch
-  or green CI alone. If the plan is unavailable, report the gap.
+  when resuming, selecting, changing, or assessing a workflow. Read the active
+  plan and accepted design. Keep unverified in-scope behavior open: green CI or
+  a successful task is progress, not completion. If the plan is unavailable,
+  report the gap.
 
 ## Checks
 
