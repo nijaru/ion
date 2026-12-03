@@ -4,13 +4,15 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
 };
 
-use serde_json::{Value, json};
+use ion_core::ToolOutput;
+use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::files::{MAX_FILE_BYTES, hex_digest};
 
 pub(super) const MAX_LINES: usize = 2000;
 pub(super) const MAX_BYTES: usize = 64 * 1024;
+const MAX_MODEL_PAGE: usize = 50 * 1024;
 
 #[derive(Clone, Copy)]
 pub(super) enum Range {
@@ -52,6 +54,7 @@ pub(super) fn read(
         Range::Lines { offset, .. } => {
             value["start_line"] = json!(offset);
             value["next_line"] = json!(page.next_offset);
+            value["line_start_byte"] = json!(page.start_byte);
         }
         Range::Bytes { offset, .. } => {
             value["start_byte"] = json!(offset);
@@ -61,8 +64,87 @@ pub(super) fn read(
     Ok(value)
 }
 
+/// Project from the observed bytes, never by reopening the path. Keep the
+/// digest and scoped snapshot intact even when only a prefix can be delivered.
+pub(super) fn model_page(output: &ToolOutput, budget: usize) -> Option<Map<String, Value>> {
+    if output.is_error || !output.images.is_empty() || !output.artifacts.is_empty() {
+        return None;
+    }
+    let value = output.value.as_object()?;
+    let content = value.get("content")?.as_str()?;
+    let mut page: Map<_, _> = value
+        .iter()
+        .map(|(key, field)| {
+            (
+                key.clone(),
+                if key == "content" {
+                    json!("")
+                } else {
+                    field.clone()
+                },
+            )
+        })
+        .collect();
+    let mut end = fitting_prefix(content, &page, budget)?;
+    if end == 0 || end == content.len() {
+        return None;
+    }
+    page.insert("has_more".into(), json!(true));
+    if let Some(start_line) = value.get("start_line").and_then(Value::as_u64)
+        && let Some(newline) = content[..end].rfind('\n')
+    {
+        end = newline + 1;
+        let lines = content[..end].bytes().filter(|&byte| byte == b'\n').count() as u64;
+        page.insert("next_line".into(), json!(start_line.checked_add(lines)?));
+    } else {
+        // Byte ranges stay byte ranges. A first line too wide for this view
+        // switches to bytes so the next call cannot get stuck on that line.
+        let start = if let Some(start) = value.get("start_byte") {
+            start.as_u64()?
+        } else {
+            let start = page.remove("line_start_byte")?.as_u64()?;
+            page.remove("start_line");
+            page.remove("next_line");
+            page.insert("start_byte".into(), json!(start));
+            // Reserve enough digits for any resulting next_byte.
+            page.insert(
+                "next_byte".into(),
+                json!(start.checked_add(content.len() as u64)?),
+            );
+            end = fitting_prefix(&content[..end], &page, budget)?;
+            start
+        };
+        page.insert("next_byte".into(), json!(start.checked_add(end as u64)?));
+    }
+    if end == 0 {
+        return None;
+    }
+    page.insert("content".into(), json!(&content[..end]));
+    Some(page)
+}
+
+fn fitting_prefix(content: &str, page: &Map<String, Value>, budget: usize) -> Option<usize> {
+    // `page` contains an empty JSON string; count just the added bytes.
+    let mut left = budget
+        .checked_sub(serde_json::to_vec(page).ok()?.len())?
+        .min(MAX_MODEL_PAGE);
+    for (offset, ch) in content.char_indices() {
+        let bytes = match ch {
+            '"' | '\\' | '\u{08}' | '\u{0c}' | '\n' | '\r' | '\t' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        let Some(remaining) = left.checked_sub(bytes) else {
+            return Some(offset);
+        };
+        left = remaining;
+    }
+    Some(content.len())
+}
+
 struct Page {
     content: String,
+    start_byte: u64,
     next_offset: u64,
     has_more: bool,
 }
@@ -111,6 +193,7 @@ fn select_bytes(
     bytes.truncate(count);
     Ok(Page {
         content: String::from_utf8(bytes).map_err(|e| e.to_string())?,
+        start_byte: offset,
         next_offset: offset
             .checked_add(count as u64)
             .ok_or("byte offset overflow")?,
@@ -170,6 +253,7 @@ fn select_lines(
         .map_err(|_| "read range is not UTF-8; use bash for binary data")?;
     Ok(Page {
         content,
+        start_byte,
         next_offset: current,
         has_more,
     })
@@ -209,6 +293,42 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn a_long_model_read_resumes_at_an_absolute_utf8_byte_offset() {
+        let before = "é\r\n";
+        let content = "🦀\"\\\t\u{001f}".repeat(100) + "\n";
+        let text = format!("{before}{content}");
+        let stop = CancellationToken::new();
+        let observed = select_lines(&mut text.as_bytes(), 2, MAX_LINES, &stop).unwrap();
+        let scope = json!({"text": "keep exact scope", "digest": "abc"});
+        let output = ToolOutput::success(json!({
+            "path": "test.txt", "content": observed.content, "has_more": observed.has_more,
+            "file_bytes": text.len(), "base_digest": "observed", "start_line": 2,
+            "line_start_byte": observed.start_byte, "next_line": observed.next_offset,
+            "project_instructions": scope,
+        }));
+        assert!(model_page(&output, 8192).is_none());
+        assert!(
+            model_page(&output, 128).is_none(),
+            "do not discard scoped metadata"
+        );
+        let page = model_page(&output, 413).unwrap();
+        let head = page["content"].as_str().unwrap();
+        assert!(!head.is_empty() && content.starts_with(head));
+        assert_eq!(page["project_instructions"], scope);
+        assert_eq!(page["base_digest"], "observed");
+        assert_eq!(page["start_byte"], before.len());
+        assert!(!page.contains_key("next_line"));
+        assert_eq!(page["has_more"], true);
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 413);
+        let offset = page["next_byte"].as_u64().unwrap();
+        assert_eq!(offset as usize, before.len() + head.len());
+        let rest = select_bytes(&mut Cursor::new(&text), offset, MAX_BYTES, &stop).unwrap();
+        assert_eq!(format!("{head}{}", rest.content), content);
+        assert!(!rest.has_more);
+        assert_eq!(output.value["content"], content);
+    }
+
+    #[test]
     fn ranges_match_lf_records_without_phantom_trailing_lines() {
         for text in ["", "\n\n\n", "last", "last\n", "\u{feff}α\r\n\n🦀last"] {
             let lines: Vec<_> = text.split_inclusive('\n').collect();
@@ -223,6 +343,7 @@ mod tests {
                         let page = result.unwrap();
                         let end = (offset - 1 + limit).min(lines.len());
                         assert_eq!(page.content, lines[offset - 1..end].concat());
+                        assert_eq!(page.start_byte as usize, lines[..offset - 1].concat().len());
                         assert_eq!(page.next_offset, end as u64 + 1);
                         assert_eq!(page.has_more, end < lines.len());
                     }

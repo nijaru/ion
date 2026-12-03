@@ -189,6 +189,8 @@ pub enum ToolResultProjection {
     Text(ToolModelText),
     /// Redact display-only fields while retaining the rest of the observation.
     WithoutFields(Vec<String>),
+    /// A bounded structured page with continuation supplied by the executor.
+    Page(serde_json::Map<String, Value>),
 }
 
 /// An executor's proposed model view of a separately observed result.
@@ -197,6 +199,9 @@ pub enum ToolModelOutput {
     Text(ToolModelText),
     /// The named top-level fields belong in evidence, not model context.
     WithoutFields(&'static [&'static str]),
+    /// Structured model page of a successful, text-only observation. The
+    /// executor owns the cursor and preserves any metadata needed to continue.
+    Page(serde_json::Map<String, Value>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,22 +251,35 @@ impl ToolOutput {
         if !limits.image_input && !self.images.is_empty() {
             return Ok(ToolResultProjection::ImagesUnsupported);
         }
+        let fields = match model_output {
+            Some(ToolModelOutput::Text(text))
+                if self.images.is_empty()
+                    && encoded_len(&text.text)? <= limits.model_tool_output_budget() =>
+            {
+                return Ok(ToolResultProjection::Text(text));
+            }
+            Some(ToolModelOutput::Page(page))
+                if !self.is_error
+                    && self.images.is_empty()
+                    && self.artifacts.is_empty()
+                    && encoded_len(&page)? <= limits.model_tool_output_budget() =>
+            {
+                return Ok(ToolResultProjection::Page(page));
+            }
+            Some(ToolModelOutput::WithoutFields(fields)) => Some(fields),
+            _ => None,
+        };
         let mut projection = ToolResultProjection::Observed;
         // Do not discard typed images or artifact evidence with a field filter.
         let bytes = if self.images.is_empty()
             && self.artifacts.is_empty()
-            && let Some(ToolModelOutput::WithoutFields(fields)) = &model_output
+            && let Some(fields) = fields
             && let Some(value) = without_fields(&self.value, fields)
         {
             projection = ToolResultProjection::WithoutFields(
                 fields.iter().map(|s| (*s).to_owned()).collect(),
             );
             encoded_len(&(&value, &self.images))?
-        } else if self.images.is_empty()
-            && let Some(ToolModelOutput::Text(text)) = model_output
-            && encoded_len(&text.text)? <= limits.model_tool_output_budget()
-        {
-            return Ok(ToolResultProjection::Text(text));
         } else if self.artifacts.is_empty() {
             encoded_len(&(&self.value, &self.images))?
         } else {
@@ -315,6 +333,7 @@ impl ToolResultProjection {
                 Some("Result not shared with model: exceeds context window")
             }
             Self::Excerpt(_) => Some("Model received a bounded excerpt of this result"),
+            Self::Page(_) => Some("Model received a partial page; original retained"),
             Self::Text(text) if text.truncated => {
                 Some("Model received an output tail; original retained")
             }
@@ -326,6 +345,9 @@ impl ToolResultProjection {
         use serde_json::json;
         if let Self::WithoutFields(fields) = self {
             return without_fields(&output.value, fields);
+        }
+        if let Self::Page(page) = self {
+            return Some(Value::Object(page.clone()));
         }
         if let Self::Text(text) = self {
             return Some(if text.truncated {
@@ -346,7 +368,7 @@ impl ToolResultProjection {
 
     fn model_notice(&self, entry: u64) -> Option<String> {
         match self {
-            Self::Observed | Self::Text(_) | Self::WithoutFields(_) => None,
+            Self::Observed | Self::Text(_) | Self::WithoutFields(_) | Self::Page(_) => None,
             Self::ImagesUnsupported => Some(format!(
                 "The observed tool output includes images unsupported by this route and was withheld from model context. Committed Session entry {entry} retains its original output. Withholding does not undo effects or authorize rerunning the tool."
             )),
@@ -418,6 +440,43 @@ mod tests {
                 .model_projection(limits, Some(ToolModelOutput::Text(diagnostic.clone())))
                 .unwrap(),
             ToolResultProjection::Text(diagnostic)
+        );
+    }
+
+    #[test]
+    fn structured_pages_are_bounded_and_do_not_replace_observed_failures() {
+        let mut output = ToolOutput::success(serde_json::json!({"content": "x".repeat(20_000)}));
+        let limits = AgentLimits {
+            context_window_tokens: Some(4096),
+            ..AgentLimits::default()
+        };
+        let propose = |content: String| {
+            Some(ToolModelOutput::Page(serde_json::Map::from_iter([
+                ("content".into(), Value::String(content)),
+                ("next_line".into(), Value::from(7)),
+            ])))
+        };
+        assert_eq!(
+            output
+                .model_projection(limits, propose("\\".repeat(3000)))
+                .unwrap(),
+            ToolResultProjection::ContextWindowExceeded,
+        );
+        let projection = output
+            .model_projection(limits, propose("page".into()))
+            .unwrap();
+        assert_eq!(
+            projection.model_value(&output, 1),
+            Some(serde_json::json!({
+                "content":"page", "next_line":7,
+            }))
+        );
+        output.is_error = true;
+        assert_eq!(
+            output
+                .model_projection(limits, propose("page".into()))
+                .unwrap(),
+            ToolResultProjection::ContextWindowExceeded,
         );
     }
 

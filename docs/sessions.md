@@ -157,9 +157,12 @@ For native `bash`, the model sees combined output in pipe-read order, capped
 at the last 2,000 lines or 50 KiB, with a smaller byte budget for small model
 windows. Failure status accompanies the output. A truncated reply points to
 the Session entry, where the original observation and available captures are
-kept. Successful native edits and writes send a short receipt to the model;
-the recorded diff stays in the Session and tool inspector. A result still
-too large for the context window gets a notice pointing to the entry.
+kept. Native reads page file text at 50 KiB, or less on small model windows.
+If `has_more` is true, continue using `next_line` as `offset` or
+`next_byte` as `byte_offset`. The Session keeps the original read result.
+Successful native edits and writes send a short receipt to the model; the
+recorded diff stays in the Session and tool inspector. A result still too
+large for the context window gets a notice pointing to the entry.
 Reopening doesn't change what the model saw. When allowed, use `history` with
 `{"action":"read","entry":N,"limit":1024}` and follow `next_offset`. Omitting
 output does not undo the effect or authorize repeating it.

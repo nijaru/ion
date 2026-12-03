@@ -2,6 +2,7 @@
 
 import array
 import fcntl
+import hashlib
 import json
 import os
 import select
@@ -28,6 +29,9 @@ optional_history = "h" * 36000
 reserve_requests = []
 reserve_stdout = "compiler notes\n" * 800
 reserve_diagnostic = "parser.rs:17: expected an unchanged offset\n"
+read_window_requests = []
+read_window_lines = [f'const route_{i:03} = "é🦀"; // Preserve this record\r\n' for i in range(720)]
+read_window_source = "".join(read_window_lines)
 edit_window_requests = []
 edit_window_source = "".join(c * 4700 + "\n" for c in "abc") + "routing = off\n" + "".join(c * 4700 + "\n" for c in "def")
 edit_window_updated = edit_window_source.replace("routing = off", "routing = on")
@@ -75,6 +79,11 @@ class Handler(BaseHTTPRequestHandler):
                     event({"content": length_reply}, "length", {"prompt_tokens": 90, "completion_tokens": 11})
                 else:
                     event({"content": "REVIEW_CONTINUED"}, "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            elif body["model"] == "read-window-model":
+                read_window_requests.append(body)
+                self.read_window_step(body, event)
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif body["model"] == "edit-window-model":
@@ -176,6 +185,43 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def read_window_step(self, body, event):
+        assert body.get("tools"), "a source page forced compaction"
+        step = len(read_window_requests)
+        path = "pkg/routes.js"
+
+        def read(identity, **selectors):
+            event({"tool_calls": [{"index": 0, "id": identity, "type": "function", "function": {
+                "name": "read", "arguments": json.dumps(dict(path=path, **selectors))}}]}, "tool_calls")
+
+        if step == 1:
+            read("first-page")
+            return
+        results = {m["tool_call_id"]: json.loads(m["content"])
+                   for m in body["messages"] if m["role"] == "tool"}
+        assert not results["first-page"]["is_error"]
+        page = results["first-page"]["result"]
+        offset = page["next_line"]
+        assert page["path"] == path and page["start_line"] == 1 and page["has_more"]
+        assert 1 < offset < len(read_window_lines)
+        assert page["content"] == "".join(read_window_lines[:offset - 1])
+        assert page["file_bytes"] == len(read_window_source.encode())
+        assert page["base_digest"] == hashlib.sha256(read_window_source.encode()).hexdigest()
+        assert "KEEP_ROUTE_RECORDS" in page["project_instructions"]["text"]
+        assert len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode()) <= 8192
+        if step == 2:
+            read("continue-page", offset=offset, limit=2)
+        else:
+            assert step in (3, 4), step
+            following = results["continue-page"]["result"]
+            assert not results["continue-page"]["is_error"]
+            assert following["start_line"] == offset and following["next_line"] == offset + 2
+            assert following["content"] == "".join(read_window_lines[offset - 1:offset + 1])
+            assert following["base_digest"] == page["base_digest"]
+            original_wire = read_window_requests[1]["messages"][-1]["content"]
+            assert results["first-page"] == json.loads(original_wire)
+            event({"content": "READ_PAGE_OK" if step == 3 else "READ_PAGE_REOPEN_OK"}, "stop")
 
     def edit_window_step(self, body, event):
         assert body.get("tools"), "a UI-only edit patch forced compaction"
@@ -632,6 +678,42 @@ def exercise_result_window(work, endpoint):
     print("Ion oversized test result: inline diagnostic, exact saved output after reopen, no replay: OK")
 
 
+def exercise_read_window(work, endpoint):
+    workspace = work / "read-window"
+    target = workspace / "pkg"
+    target.mkdir(parents=True)
+    (target / "routes.js").write_bytes(read_window_source.encode())
+    (target / "AGENTS.md").write_text("KEEP_ROUTE_RECORDS: keep routing records exact.\n")
+    env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
+    env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"))
+    database = workspace / "session.sqlite"
+
+    def invoke(*args):
+        result = subprocess.run([binary, *args], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, (result.stdout[-2000:], result.stderr)
+        return result.stdout
+
+    invoke("use", "fixture", "read-window-model", "--endpoint", endpoint, "--wire", "chat-completions",
+           "--context-window", "8192", "--max-output-tokens", "512")
+    assert invoke("--session", database, "run", "Inspect the routing records.") == "READ_PAGE_OK\n"
+    before = entries(database)
+    first, following = [fact["data"]["result"]["outcome"] for fact in before if fact["kind"] == "tool_result"]
+    raw = first["output"]["value"]
+    assert raw["content"] == read_window_source and not raw["has_more"]
+    page = json.loads(read_window_requests[1]["messages"][-1]["content"])["result"]
+    assert first["projection"] == {"page": page}
+    assert raw["project_instructions"] == page["project_instructions"]
+    assert following["projection"] == "observed", "a fitting read was paged"
+    assert json.loads(invoke("--session", database, "inspect"))["entries"] == before
+    assert entries(database) == before and len(read_window_requests) == 3
+    assert invoke("--session", database, "run", "Confirm the saved pages; do not read again.") == "READ_PAGE_REOPEN_OK\n"
+    after = entries(database)
+    assert after[:len(before)] == before and len(read_window_requests) == 4
+    assert not any(fact["kind"] in ("tool_result", "compacted") for fact in after[len(before):])
+    print("Ion large source read: exact bounded page, advancing cursor, and retained original after reopen: OK")
+
+
 def exercise_edit_window(work, endpoint):
     workspace = work / "edit-window"
     target = workspace / "pkg"
@@ -673,6 +755,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         subprocess.run([binary, "use", "headless-smoke", "model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         exercise_result_window(work, endpoint)
+        exercise_read_window(work, endpoint)
         exercise_edit_window(work, endpoint)
         exercise_active_result_reserve(work, endpoint)
         exercise_optional_compaction(work, endpoint)
