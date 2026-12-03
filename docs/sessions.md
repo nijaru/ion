@@ -157,9 +157,10 @@ For native `bash`, the model sees combined output in pipe-read order, capped
 at the last 2,000 lines or 50 KiB, with a smaller byte budget for small model
 windows. Failure status accompanies the output. A truncated reply points to
 the Session entry, where the original observation and available captures are
-kept. Other tools whose result alone would fill the context window get a
-notice pointing to the entry instead of the full result. Reopening doesn't
-change what the model saw. When allowed, use `history` with
+kept. Successful native edits and writes send a short receipt to the model;
+the recorded diff stays in the Session and tool inspector. A result still
+too large for the context window gets a notice pointing to the entry.
+Reopening doesn't change what the model saw. When allowed, use `history` with
 `{"action":"read","entry":N,"limit":1024}` and follow `next_offset`. Omitting
 output does not undo the effect or authorize repeating it.
 

@@ -145,7 +145,7 @@ impl ToolSettlement {
     pub(crate) fn message(&self, entry: u64, display: bool) -> Message {
         let mut output = if let ToolOutcome::Observed { output, projection } = &self.outcome
             && !display
-            && let Some(value) = projection.model_value(entry)
+            && let Some(value) = projection.model_value(output, entry)
         {
             ToolOutput {
                 artifacts: Vec::new(),
@@ -187,6 +187,16 @@ pub enum ToolResultProjection {
     Excerpt(Value),
     /// Text supplied and bounded by the executor, checked before settlement.
     Text(ToolModelText),
+    /// Redact display-only fields while retaining the rest of the observation.
+    WithoutFields(Vec<String>),
+}
+
+/// An executor's proposed model view of a separately observed result.
+#[derive(Clone, Debug)]
+pub enum ToolModelOutput {
+    Text(ToolModelText),
+    /// The named top-level fields belong in evidence, not model context.
+    WithoutFields(&'static [&'static str]),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,7 +206,7 @@ pub struct ToolModelText {
 }
 
 impl AgentLimits {
-    pub(crate) fn model_tool_text_budget(self) -> usize {
+    pub(crate) fn model_tool_output_budget(self) -> usize {
         // At the cold estimate of three bytes per token, this leaves two
         // thirds of a known window for instructions, history and the reply.
         // Executors can impose a smaller presentation cap.
@@ -231,20 +241,28 @@ impl ToolOutput {
     pub(crate) fn model_projection(
         &self,
         limits: AgentLimits,
-        model_text: Option<ToolModelText>,
+        model_output: Option<ToolModelOutput>,
     ) -> Result<ToolResultProjection, serde_json::Error> {
         if !limits.image_input && !self.images.is_empty() {
             return Ok(ToolResultProjection::ImagesUnsupported);
         }
-        if self.images.is_empty()
-            && let Some(text) = model_text
-            && encoded_len(&text.text)? <= limits.model_tool_text_budget()
+        let mut projection = ToolResultProjection::Observed;
+        // Do not discard typed images or artifact evidence with a field filter.
+        let bytes = if self.images.is_empty()
+            && self.artifacts.is_empty()
+            && let Some(ToolModelOutput::WithoutFields(fields)) = &model_output
+            && let Some(value) = without_fields(&self.value, fields)
+        {
+            projection = ToolResultProjection::WithoutFields(
+                fields.iter().map(|s| (*s).to_owned()).collect(),
+            );
+            encoded_len(&(&value, &self.images))?
+        } else if self.images.is_empty()
+            && let Some(ToolModelOutput::Text(text)) = model_output
+            && encoded_len(&text.text)? <= limits.model_tool_output_budget()
         {
             return Ok(ToolResultProjection::Text(text));
-        }
-        // ImageContent validates at construction/deserialization. It is not an
-        // arbitrary base64 string requiring another tolerant validation branch.
-        let bytes = if self.artifacts.is_empty() {
+        } else if self.artifacts.is_empty() {
             encoded_len(&(&self.value, &self.images))?
         } else {
             encoded_len(&(
@@ -269,8 +287,19 @@ impl ToolOutput {
         {
             return Ok(ToolResultProjection::ContextWindowExceeded);
         }
-        Ok(ToolResultProjection::Observed)
+        Ok(projection)
     }
+}
+
+fn without_fields(value: &Value, fields: &[impl AsRef<str>]) -> Option<Value> {
+    let entries = value.as_object()?;
+    Some(Value::Object(
+        entries
+            .iter()
+            .filter(|(key, _)| !fields.iter().any(|field| field.as_ref() == *key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    ))
 }
 
 impl ToolResultProjection {
@@ -289,12 +318,15 @@ impl ToolResultProjection {
             Self::Text(text) if text.truncated => {
                 Some("Model received an output tail; original retained")
             }
-            Self::Text(_) => None,
+            Self::Text(_) | Self::WithoutFields(_) => None,
         }
     }
 
-    fn model_value(&self, entry: u64) -> Option<Value> {
+    fn model_value(&self, output: &ToolOutput, entry: u64) -> Option<Value> {
         use serde_json::json;
+        if let Self::WithoutFields(fields) = self {
+            return without_fields(&output.value, fields);
+        }
         if let Self::Text(text) = self {
             return Some(if text.truncated {
                 json!({"output":text.text,"entry":entry,"notice":RESULT_RETRIEVAL})
@@ -314,7 +346,7 @@ impl ToolResultProjection {
 
     fn model_notice(&self, entry: u64) -> Option<String> {
         match self {
-            Self::Observed | Self::Text(_) => None,
+            Self::Observed | Self::Text(_) | Self::WithoutFields(_) => None,
             Self::ImagesUnsupported => Some(format!(
                 "The observed tool output includes images unsupported by this route and was withheld from model context. Committed Session entry {entry} retains its original output. Withholding does not undo effects or authorize rerunning the tool."
             )),
@@ -372,7 +404,9 @@ mod tests {
             truncated: true,
         };
         assert_eq!(
-            output.model_projection(limits, Some(too_large)).unwrap(),
+            output
+                .model_projection(limits, Some(ToolModelOutput::Text(too_large)))
+                .unwrap(),
             ToolResultProjection::ContextWindowExceeded
         );
         let diagnostic = ToolModelText {
@@ -381,9 +415,39 @@ mod tests {
         };
         assert_eq!(
             output
-                .model_projection(limits, Some(diagnostic.clone()))
+                .model_projection(limits, Some(ToolModelOutput::Text(diagnostic.clone())))
                 .unwrap(),
             ToolResultProjection::Text(diagnostic)
+        );
+    }
+
+    #[test]
+    fn display_only_fields_do_not_count_against_the_model_window() {
+        let value =
+            serde_json::json!({"path":"large.txt","new_digest":"saved","diff":"x".repeat(30_000)});
+        let output = ToolOutput::success(value.clone());
+        let limits = AgentLimits {
+            context_window_tokens: Some(4096),
+            ..AgentLimits::default()
+        };
+        let select = || Some(ToolModelOutput::WithoutFields(&["diff"]));
+        assert_eq!(
+            output.model_projection(limits, None).unwrap(),
+            ToolResultProjection::ContextWindowExceeded
+        );
+        let projection = output.model_projection(limits, select()).unwrap();
+        assert_eq!(
+            projection.model_value(&output, 1),
+            Some(serde_json::json!({"path":"large.txt","new_digest":"saved"}))
+        );
+        assert_eq!(output.value, value);
+        // Field selection cannot let an otherwise too large receipt through.
+        let large_receipt = ToolOutput::success(
+            serde_json::json!({"diff":"patch","project_instructions":"a".repeat(30_000)}),
+        );
+        assert_eq!(
+            large_receipt.model_projection(limits, select()).unwrap(),
+            ToolResultProjection::ContextWindowExceeded
         );
     }
 

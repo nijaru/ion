@@ -233,14 +233,22 @@ impl ToolExecutor for LocalExecutor {
     fn execute_for_model<'a>(
         &'a self,
         invocation: ion_core::ToolInvocation<'a>,
-        text_budget: usize,
-    ) -> BoxFuture<'a, (ToolOutput, Option<ion_core::ToolModelText>)> {
+        output_budget: usize,
+    ) -> BoxFuture<'a, (ToolOutput, Option<ion_core::ToolModelOutput>)> {
+        use ion_core::ToolModelOutput;
         Box::pin(async move {
             if matches!(self.operation, LocalOperation::Shell) {
-                self.shell(invocation, Some(text_budget)).await
-            } else {
-                (self.execute(invocation).await, None)
+                let (output, tail) = self.shell(invocation, Some(output_budget)).await;
+                return (output, tail.map(ToolModelOutput::Text));
             }
+            let output = self.execute(invocation).await;
+            // The patch is for inspection. Keep the actual result metadata,
+            // including the exact scoped snapshot, in the next model request.
+            let view = (!output.is_error
+                && matches!(self.operation, LocalOperation::Edit | LocalOperation::Write)
+                && output.value.get("diff").is_some())
+            .then_some(ToolModelOutput::WithoutFields(&["diff"]));
+            (output, view)
         })
     }
 

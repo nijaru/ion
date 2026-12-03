@@ -464,6 +464,11 @@ def qualify(client):
             wire = wire_results[result["call_id"]]
             if result["name"] == "bash":
                 assert outcome["projection"] == {"text": {"text": wire["result"], "truncated": False}}
+            elif result["name"] == "edit":
+                assert outcome["projection"] == {"without_fields": ["diff"]}, result
+                value = output["value"]
+                assert "+    return a + b" in value["diff"]["text"], result
+                assert {key: field for key, field in value.items() if key != "diff"} == wire["result"]
             else:
                 assert output["value"] == wire["result"], result
             assert output["is_error"] == wire["is_error"], result

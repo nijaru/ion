@@ -61,7 +61,7 @@ impl OrderedBatch {
         let session = io.session();
         let clock = agent.clock.as_ref();
         let catalog = self.plan.catalog();
-        let text_budget = agent.limits.model_tool_text_budget();
+        let output_budget = agent.limits.model_tool_output_budget();
         let mut activate_tools: Vec<ion_ai::ToolSpec> = Vec::new();
         for (index, call) in self.calls.iter().enumerate() {
             if stop.is_cancelled() {
@@ -84,7 +84,7 @@ impl OrderedBatch {
             let (progress, preview) = tokio::sync::watch::channel(Default::default());
             let invocation = invocation
                 .with_output_progress(progress)
-                .with_model_text_budget(text_budget)
+                .with_model_output_budget(output_budget)
                 .with_model_messages(&self.plan.request().messages)
                 .with_artifact_sink(session.artifact_sink());
             let tool = Box::pin(async {
@@ -153,10 +153,10 @@ impl OrderedBatch {
                 }
                 ToolExecution::Observed {
                     output,
-                    model_text,
+                    model_output,
                     activate,
                 } => {
-                    let projection = output.model_projection(agent.limits, model_text)?;
+                    let projection = output.model_projection(agent.limits, model_output)?;
                     (
                         crate::ToolOutcome::Observed { output, projection },
                         activate,

@@ -127,8 +127,8 @@ pub use composition::{
     CodeResult, CodeRuntime, CodeTask,
 };
 pub use tool_result::{
-    ToolEffectState, ToolModelText, ToolOutcome, ToolOutput, ToolResultProjection, ToolResultView,
-    ToolSettlement,
+    ToolEffectState, ToolModelOutput, ToolModelText, ToolOutcome, ToolOutput, ToolResultProjection,
+    ToolResultView, ToolSettlement,
 };
 
 pub use transcript::{

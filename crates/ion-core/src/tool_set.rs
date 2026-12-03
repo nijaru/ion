@@ -86,7 +86,7 @@ impl ToolDefinition {
 pub(crate) enum ToolExecution {
     Observed {
         output: ToolOutput,
-        model_text: Option<crate::ToolModelText>,
+        model_output: Option<crate::ToolModelOutput>,
         /// Deferred capabilities to add to the next request's declared loadout.
         activate: Vec<ToolSpec>,
     },
@@ -99,7 +99,7 @@ impl ToolExecution {
     pub(crate) fn output(output: ToolOutput) -> Self {
         Self::Observed {
             output,
-            model_text: None,
+            model_output: None,
             activate: Vec::new(),
         }
     }
@@ -161,14 +161,14 @@ pub trait ToolExecutor: Send + Sync {
     /// establish settlement or undo unobserved external effects.
     fn execute<'a>(&'a self, invocation: crate::ToolInvocation<'a>) -> BoxFuture<'a, ToolOutput>;
 
-    /// Execute a direct model call once. An executor can return text for the
-    /// model separately from its observation. The JSON-encoded text must fit
-    /// within the supplied byte budget. Other callers use `execute`.
+    /// Execute a direct model call once. An executor can propose a smaller
+    /// view separately from the observation. Any replacement text must fit
+    /// the supplied JSON-encoded byte budget. Other callers use `execute`.
     fn execute_for_model<'a>(
         &'a self,
         invocation: crate::ToolInvocation<'a>,
-        _text_budget: usize,
-    ) -> BoxFuture<'a, (ToolOutput, Option<crate::ToolModelText>)> {
+        _output_budget: usize,
+    ) -> BoxFuture<'a, (ToolOutput, Option<crate::ToolModelOutput>)> {
         Box::pin(async move { (self.execute(invocation).await, None) })
     }
 }
@@ -869,12 +869,12 @@ impl ToolCatalog {
                         };
                     }
                     let invocation = invocation.with_tool_selection(&self.selection);
-                    if let Some(budget) = invocation.model_text_budget() {
-                        let (output, model_text) =
+                    if let Some(budget) = invocation.model_output_budget() {
+                        let (output, model_output) =
                             executor.execute_for_model(invocation, budget).await;
                         ToolExecution::Observed {
                             output,
-                            model_text,
+                            model_output,
                             activate: Vec::new(),
                         }
                     } else {
@@ -1006,7 +1006,7 @@ impl ToolCatalog {
                 images: Vec::new(),
                 is_error: false,
             },
-            model_text: None,
+            model_output: None,
             activate,
         }
     }
