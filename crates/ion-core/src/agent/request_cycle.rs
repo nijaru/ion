@@ -7,7 +7,9 @@ use crate::{
     session::{CompactionRetention, SessionError},
     tool_set::ToolCatalog,
 };
-use ion_ai::{IncompleteReason, ModelResponse, ModelRouteReason, ResponseTermination};
+use ion_ai::{
+    Content, IncompleteReason, ModelResponse, ModelRouteReason, ResponseTermination, Role,
+};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +25,19 @@ fn optional_compaction_failure(error: &AgentError) -> Option<String> {
         AgentError::IncompleteModelResponse => Some("incomplete summary response".into()),
         _ => None,
     }
+}
+
+fn usable_public_reply(response: &ModelResponse) -> bool {
+    let message = &response.message;
+    message.role == Role::Assistant
+        && message
+            .content
+            .iter()
+            .all(|part| matches!(part, Content::Text(_) | Content::Thinking(_)))
+        && message
+            .content
+            .iter()
+            .any(|part| matches!(part, Content::Text(text) if !text.trim().is_empty()))
 }
 
 pub(super) struct RequestCycle<'a> {
@@ -219,24 +234,29 @@ impl<'a> RequestCycle<'a> {
                 _ => None,
             };
             if !prefix_bound && let Some(retention) = recovery_retention {
-                match self
-                    .agent
-                    .compact_inner(
-                        None,
-                        self.io,
-                        self.stop,
-                        retention,
-                        CompactionMode::Required,
-                        observe,
-                    )
-                    .await
+                let recovery = self.compact_recovery(retention, observe).await;
+                let skipped = if recoverable_length
+                    && !self.stop.is_cancelled()
+                    && attempt.outcome.as_ref().is_ok_and(usable_public_reply)
                 {
-                    Ok(None) => {}
-                    Err(error @ AgentError::Session(_)) => return Err(error),
-                    recovery => {
-                        // Failed streams were accounted by generation. A completed
-                        // response is discarded only if recovery replaces it (or
-                        // fails); otherwise the Turn still owns its disposition.
+                    recovery
+                        .as_ref()
+                        .err()
+                        .and_then(optional_compaction_failure)
+                } else {
+                    None
+                };
+                match (recovery, skipped) {
+                    (_, Some(reason)) => {
+                        // A failed speculative summary must not displace the original
+                        // public reply. The Turn can still commit it as incomplete.
+                        observe(AgentEvent::ContextCompactionSkipped { reason });
+                    }
+                    (Ok(false), None) => {}
+                    (Err(error @ AgentError::Session(_)), None) => return Err(error),
+                    (recovery, None) => {
+                        // This attempt won't reach the Turn. Failed streams
+                        // were accounted by generation; account finished ones here.
                         if let Some(observed) = &attempt.usage {
                             let execution = observed.execution.clone();
                             let usage = observed.usage;
@@ -250,25 +270,7 @@ impl<'a> RequestCycle<'a> {
                                 })
                                 .await?;
                         }
-                        let mut chunked = recovery?.unwrap_or(false);
-                        // Finish the bounded cuts before issuing a recovery
-                        // request. Every successful cut advances the committed
-                        // boundary through settled history; no model/tool step
-                        // can add new settled history inside this loop.
-                        while chunked {
-                            chunked = self
-                                .agent
-                                .compact_inner(
-                                    None,
-                                    self.io,
-                                    self.stop,
-                                    retention,
-                                    CompactionMode::Required,
-                                    observe,
-                                )
-                                .await?
-                                .unwrap_or(false);
-                        }
+                        recovery?;
                         recovery_cut = Some(retention);
                         if recoverable_length {
                             self.length_recovery_attempted = true;
@@ -285,5 +287,36 @@ impl<'a> RequestCycle<'a> {
                 started,
             });
         }
+    }
+
+    async fn compact_recovery<F>(
+        &self,
+        retention: CompactionRetention,
+        observe: &mut F,
+    ) -> Result<bool, AgentError>
+    where
+        F: FnMut(AgentEvent) + Send,
+    {
+        let mut changed = false;
+        // Each chunk advances the committed cut through settled history. No
+        // coding request or tool step can extend that history inside this loop.
+        while let Some(more) = self
+            .agent
+            .compact_inner(
+                None,
+                self.io,
+                self.stop,
+                retention,
+                CompactionMode::Required,
+                observe,
+            )
+            .await?
+        {
+            changed = true;
+            if !more {
+                break;
+            }
+        }
+        Ok(changed)
     }
 }

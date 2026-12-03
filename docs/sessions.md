@@ -139,9 +139,10 @@ If the provider rejects the compacted request as too long before producing outpu
 
 If the answer hits the model's output token limit, Ion saves the public text
 that made it through, provided that response had no tool calls. The Turn still
-fails, and headless runs exit nonzero. Reopen the Session and ask to continue
-from the saved text. This does not save provisional text from a cancelled or
-disconnected stream.
+fails, and headless runs exit nonzero. If an attempted recovery summary fails
+to generate a usable result, the original text is still available. Ask to
+continue from it in the same Session, even after reopening. This does not
+save provisional text from a cancelled or disconnected stream.
 
 ## Retained evidence and captures
 

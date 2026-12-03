@@ -48,11 +48,17 @@ class Handler(BaseHTTPRequestHandler):
             group_prompt = next((str(message["content"]) for message in body["messages"] if message["role"] == "user" and "GROUP_TIMEOUT" in str(message["content"])), None)
             refusal_prompt = next((str(message["content"]) for message in reversed(body["messages"])
                                    if message["role"] == "user" and str(message["content"]).startswith("CHAT_REFUSAL_")), None)
-            if prompt == "REVIEW_AT_OUTPUT_LIMIT" or prompt == "CONTINUE_THE_REVIEW":
+            length_summary = not body.get("tools") and "LENGTH_RECOVERY_SEED" in prompt
+            if length_summary or prompt in ("LENGTH_RECOVERY_SEED", "REVIEW_AT_OUTPUT_LIMIT", "CONTINUE_THE_REVIEW"):
                 length_requests.append(body)
-                if prompt == "REVIEW_AT_OUTPUT_LIMIT":
+                if length_summary:
+                    event({"content": "UNUSABLE_RECOVERY_SUMMARY"}, "length",
+                          {"prompt_tokens": 80, "completion_tokens": 10})
+                elif prompt == "LENGTH_RECOVERY_SEED":
+                    event({"content": "Earlier review findings."}, "stop")
+                elif prompt == "REVIEW_AT_OUTPUT_LIMIT":
                     event({"reasoning_content": "not part of the partial answer"})
-                    event({"content": length_reply}, "length")
+                    event({"content": length_reply}, "length", {"prompt_tokens": 90, "completion_tokens": 11})
                 else:
                     event({"content": "REVIEW_CONTINUED"}, "stop")
                 self.wfile.write(b"data: [DONE]\n\n")
@@ -337,17 +343,26 @@ def exercise_refusals(work, env):
     print("Ion headless refusal output, continuation, and response admission: OK")
 
 
-def exercise_output_limit(work, env):
-    workspace = work / "output-limit"
+def exercise_output_limit(work, env, recovery=False):
+    workspace = work / f"output-limit-{recovery}"
     workspace.mkdir()
+    length_requests.clear()
 
     def ion(*args):
         return subprocess.run([binary, "--cwd", workspace, *args], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=15)
 
-    failed = ion("--json", "run", "REVIEW_AT_OUTPUT_LIMIT")
+    if recovery:
+        seed = ion("run", "LENGTH_RECOVERY_SEED")
+        assert seed.returncode == 0, seed
+    expected_requests = 3 if recovery else 1
+    failed = ion(*(["--continue"] if recovery else []), "--json", "run", "REVIEW_AT_OUTPUT_LIMIT")
     events = [json.loads(line) for line in failed.stdout.splitlines()]
-    assert failed.returncode == 1 and len(length_requests) == 1, failed
+    assert failed.returncode == 1 and len(length_requests) == expected_requests, failed
+    if recovery:
+        assert not length_requests[-1].get("tools"), "expected a tool-free recovery summary"
+        assert not any(event["type"] in ("response_restarted", "context_compacted") for event in events), events
+        assert [e["reason"] for e in events if e["type"] == "context_compaction_skipped"] == ["invalid summary: model output limit reached"], events
     assert events[-1]["type"] == "run_end" and events[-1]["status"] == "failed", events[-1]
     assert not any(event["type"] in ("final", "tool_started") for event in events), events
     reply, ended = [event for event in events if event["type"] in ("assistant_committed", "turn_ended")]
@@ -361,18 +376,20 @@ def exercise_output_limit(work, env):
     saved_message = assistant["data"]["message"]
     assert saved_message["content"] == [{"Text": length_reply}] and not saved_message.get("provider_replay"), saved_message
     assert end["kind"] == "turn_ended" and end["data"]["reason"] == {"failed": "output_limit_reached"}, end
-    assert not any(entry["kind"] in ("tool_result", "uncommitted_usage") for entry in before), before
+    assert not any(entry["kind"] in ("tool_result", "compacted") for entry in before), before
+    assert [entry["data"]["purpose"] for entry in before if entry["kind"] == "uncommitted_usage"] == (["compaction"] if recovery else []), before
+    assert assistant["data"]["usage"]["output_tokens"] == 11, assistant
     passive = ion("--session", database, "inspect")
     assert passive.returncode == 0 and json.loads(passive.stdout)["entries"] == before, passive
-    assert len(length_requests) == 1, "passive inspection contacted the provider"
+    assert len(length_requests) == expected_requests, "passive inspection contacted the provider"
 
     resumed = ion("--session", database, "run", "CONTINUE_THE_REVIEW")
     assert resumed.returncode == 0 and resumed.stdout == "REVIEW_CONTINUED\n", resumed
-    assert len(length_requests) == 2, length_requests
-    partial = [m for m in length_requests[-1]["messages"] if m["role"] == "assistant"]
-    assert len(partial) == 1 and partial[0]["content"] == length_reply, partial
+    assert len(length_requests) == expected_requests + 1, length_requests
+    partial = [m["content"] for m in length_requests[-1]["messages"] if m["role"] == "assistant"]
+    assert partial == (["Earlier review findings."] if recovery else []) + [length_reply], partial
     assert entries(database)[:len(before)] == before, "continuation rewrote the incomplete response"
-    print("Ion output limit: nonzero exit, committed public prefix and next-Turn context without replay: OK")
+    print(f"Ion output limit (recovery summary attempted: {recovery}): failed Turn, usable prefix and next-Turn context without replay: OK")
 
 
 def exercise_optional_compaction(work, endpoint):
@@ -444,6 +461,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         exercise_optional_compaction(work, endpoint)
         exercise_refusals(work, env)
         exercise_output_limit(work, env)
+        exercise_output_limit(work, env, recovery=True)
         exercise_final_retirement(work, env)
         burst_workspace = work / "burst"
         burst_workspace.mkdir()
