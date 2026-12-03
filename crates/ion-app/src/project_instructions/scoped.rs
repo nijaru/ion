@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{load_sources, shadowed_main_agents};
+use super::{load_sources, shadowed_main_file};
 
 #[derive(Clone, Copy)]
 pub(crate) enum TargetKind {
@@ -52,8 +52,8 @@ pub(crate) fn load_scoped(
             .parent()
             .context("instruction target has no parent")?,
     };
-    let shadowed = shadowed_main_agents(directory);
-    let standing_shadowed = shadowed_main_agents(cwd);
+    let shadowed = shadowed_main_file(directory);
+    let standing_shadowed = shadowed_main_file(cwd);
     let mut sources = Vec::new();
     for ancestor in directory.ancestors() {
         ensure!(
@@ -62,22 +62,23 @@ pub(crate) fn load_scoped(
         );
         // These sources belong to the captured standing resources; changes to
         // them take effect at resource reload, not midway through admitted work.
-        let path = ancestor.join("AGENTS.md");
-        if cwd.starts_with(ancestor) && standing_shadowed.as_ref() != Some(&path) {
+        if cwd.starts_with(ancestor)
+            && standing_shadowed.as_deref().and_then(Path::parent) != Some(ancestor)
+        {
             continue;
         }
-        if shadowed.as_ref() != Some(&path) {
-            sources.push((path, "Project"));
+        if shadowed.as_deref().and_then(Path::parent) != Some(ancestor) {
+            sources.push(ancestor);
         }
     }
     let mut prefix = String::new();
     if let Some(main) = shadowed {
         prefix = format!(
-            "\nFor this target's linked worktree, the main-checkout project source {} is shadowed by the worktree's AGENTS.md, not inherited alongside it.\n",
+            "\nFor this target's linked worktree, the main-checkout project source {} is shadowed by the worktree's copy, not inherited alongside it.\n",
             serde_json::to_string(&main)?
         );
     }
-    let instructions = load_sources(prefix, sources)?;
+    let instructions = load_sources(prefix, sources, None)?;
     ensure!(
         !stop.is_cancelled(),
         "cancelled during instruction discovery"

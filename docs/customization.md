@@ -43,7 +43,9 @@ cannot be overridden with these flags.
 
 ## Customize the system prompt
 
-Put `SYSTEM.md` in `~/.ion` (or `$ION_HOME`) to replace the built-in coding preamble. Put `APPEND_SYSTEM.md` there to add guidance. Either file can be used independently. Replacing the preamble keeps the working directory, applicable `AGENTS.md` instructions, and skill discovery.
+Put `SYSTEM.md` in `~/.ion` (or `$ION_HOME`) to replace the built-in coding preamble. Put `APPEND_SYSTEM.md` there to add guidance. Either file can be used independently. Replacing the preamble keeps the working directory, project instructions, and skill discovery.
+
+Ion uses the first readable instruction file in each directory: `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, then `CLAUDE.MD`. An empty override suppresses other candidates in that directory. User instructions from the Ion config directory come first, followed by workspace ancestors from broadest to narrowest. Native file tools report additional instructions for their targets. These files guide the model; they do not grant executable resource access.
 
 For one invocation, pass text or an existing file path:
 

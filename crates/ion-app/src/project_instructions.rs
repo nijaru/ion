@@ -11,6 +11,14 @@ use crate::resources::{LoadedSystemPrompts, ResourceDiagnostic};
 const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_CONTEXT_BYTES: usize = 128 * 1024;
 const MAX_OMISSION_BYTES: usize = 8 * 1024;
+// Per-directory precedence from stock Pi's loadContextFileFromDir.
+const CANDIDATES: &[&str] = &[
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "AGENTS.MD",
+    "CLAUDE.md",
+    "CLAUDE.MD",
+];
 
 mod scoped;
 pub(crate) use scoped::{ScopedInstructions, TargetKind, load_scoped};
@@ -28,7 +36,7 @@ pub(crate) fn load(
     let cwd = cwd
         .canonicalize()
         .with_context(|| format!("cannot resolve working directory {}", cwd.display()))?;
-    let shadowed_main_file = shadowed_main_agents(&cwd);
+    let shadowed = shadowed_main_file(&cwd);
     const DEFAULT_PREAMBLE: &str = "You are Ion, a local coding agent. Complete the user's task through inspection, changes, native verification and a truthful report. Tools act in the live working directory with the host user's permissions, not an implicit sandbox. Preserve unrelated work and respect the requested scope.\n\
 \n\
 Tool use:\n\
@@ -50,26 +58,51 @@ Verify changed behavior with the project's relevant checks. Report changes, veri
     // without allowing quotes or newlines to create instruction lines.
     let cwd_literal = serde_json::to_string(&cwd).context("cannot encode working directory")?;
     instructions.push_str(&format!("\nCurrent working directory: {cwd_literal}\n"));
-    let global = std::path::absolute(config_root.join("AGENTS.md"))?;
-    let global_identity = global.canonicalize().ok();
+    let global = std::path::absolute(config_root)?;
     let project = cwd
         .ancestors()
-        .map(|directory| directory.join("AGENTS.md"))
-        .filter(|path| {
-            shadowed_main_file.as_ref() != Some(path)
-                && !global_identity
-                    .as_ref()
-                    .is_some_and(|identity| path.canonicalize().ok().as_ref() == Some(identity))
-        })
-        .map(|path| (path, "Project"));
-    load_sources(instructions, project.chain([(global, "User")]))
+        .filter(|directory| shadowed.as_deref().and_then(Path::parent) != Some(*directory));
+    load_sources(instructions, project, Some(&global))
 }
 
-/// Select whole sources closest-first, then render them in inheritance order.
+struct InstructionFile {
+    path: PathBuf,
+    text: String,
+}
+
+fn select_source(
+    directory: &Path,
+    diagnostics: &mut Vec<ResourceDiagnostic>,
+) -> Option<InstructionFile> {
+    for name in CANDIDATES {
+        let path = directory.join(name);
+        let loaded = match crate::file_io::read_bounded(&path, MAX_FILE_BYTES) {
+            Ok(bytes) => String::from_utf8(bytes).context("instruction file is not UTF-8"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => Err(error.into()),
+        };
+        match loaded {
+            Ok(mut text) => {
+                if text.starts_with('\u{feff}') {
+                    text.drain(..'\u{feff}'.len_utf8());
+                }
+                return Some(InstructionFile { path, text });
+            }
+            Err(error) => diagnostics.push(ResourceDiagnostic {
+                path,
+                message: format!("instruction file omitted: {error:#}"),
+            }),
+        }
+    }
+    None
+}
+
+/// Budget whole sources closest-first, then render them in inheritance order.
 /// Shared by standing resources and the live, target-scoped tool observations.
-fn load_sources(
+fn load_sources<'a>(
     mut instructions: String,
-    sources: impl IntoIterator<Item = (PathBuf, &'static str)>,
+    project: impl IntoIterator<Item = &'a Path>,
+    config_root: Option<&Path>,
 ) -> Result<ProjectInstructions> {
     ensure!(
         instructions.len() <= MAX_CONTEXT_BYTES - MAX_OMISSION_BYTES,
@@ -78,38 +111,43 @@ fn load_sources(
     let mut remaining = MAX_CONTEXT_BYTES - MAX_OMISSION_BYTES - instructions.len();
     let mut selected = Vec::new();
     let mut diagnostics = Vec::new();
-    for (path, kind) in sources {
-        let loaded = (|| -> Result<Option<String>> {
-            let bytes = match crate::file_io::read_bounded(&path, MAX_FILE_BYTES) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error.into()),
-            };
-            let text = String::from_utf8(bytes).context("instruction file is not UTF-8")?;
-            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            if text.trim().is_empty() {
-                return Ok(None);
-            }
-            let path_literal = serde_json::to_string(&path)?;
-            Ok(Some(format!(
-                "\n{kind} instructions from {path_literal}:\n{text}\n"
-            )))
-        })();
-        match loaded {
-            Ok(Some(block)) if block.len() <= remaining => {
-                remaining -= block.len();
-                selected.push(block);
-            }
-            Ok(Some(_)) => diagnostics.push(ResourceDiagnostic {
+    // Keep the user's selected source in the user layer even if the same
+    // physical file also appears on the workspace's ancestor path.
+    let user = config_root.and_then(|root| select_source(root, &mut diagnostics));
+    let user_identity = user
+        .as_ref()
+        .and_then(|source| source.path.canonicalize().ok());
+    let mut push = |InstructionFile { path, text }: InstructionFile,
+                    kind,
+                    diagnostics: &mut Vec<ResourceDiagnostic>|
+     -> Result<()> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let path_literal = serde_json::to_string(&path)?;
+        let block = format!("\n{kind} instructions from {path_literal}:\n{text}\n");
+        if block.len() <= remaining {
+            remaining -= block.len();
+            selected.push(block);
+        } else {
+            diagnostics.push(ResourceDiagnostic {
                 path,
                 message: "instruction file omitted: combined 128 KiB context limit; closer files take priority".into(),
-            }),
-            Ok(None) => {}
-            Err(error) => diagnostics.push(ResourceDiagnostic {
-                path,
-                message: format!("instruction file omitted: {error:#}"),
-            }),
+            });
         }
+        Ok(())
+    };
+    for directory in project {
+        if let Some(source) = select_source(directory, &mut diagnostics)
+            && !user_identity
+                .as_ref()
+                .is_some_and(|identity| source.path.canonicalize().ok().as_ref() == Some(identity))
+        {
+            push(source, "Project", &mut diagnostics)?;
+        }
+    }
+    if let Some(source) = user {
+        push(source, "User", &mut diagnostics)?;
     }
     for block in selected.into_iter().rev() {
         instructions.push_str(&block);
@@ -149,12 +187,12 @@ fn append_omissions(text: &mut String, diagnostics: &[ResourceDiagnostic]) -> Re
     Ok(())
 }
 
-/// A nested linked worktree and its main checkout are one repository scope.
-/// Keep the worktree's file when both copies are on the ancestor path.
-fn shadowed_main_agents(cwd: &Path) -> Option<PathBuf> {
+/// A nested linked worktree shadows the main checkout only when both select
+/// the same filename, as in stock Pi. Don't fall back to another main file.
+fn shadowed_main_file(cwd: &Path) -> Option<PathBuf> {
     let worktree_root = cwd
         .ancestors()
-        .find(|directory| directory.join(".git").is_file())?;
+        .find(|directory| directory.join(".git").exists())?;
     let git_file = String::from_utf8(
         crate::file_io::read_bounded(&worktree_root.join(".git"), 64 * 1024).ok()?,
     )
@@ -170,11 +208,12 @@ fn shadowed_main_agents(cwd: &Path) -> Option<PathBuf> {
     if main_root.join(".git").canonicalize().ok()? != common_dir
         || worktree_root == main_root
         || !worktree_root.starts_with(main_root)
-        || !worktree_root.join("AGENTS.md").is_file()
     {
         return None;
     }
-    Some(main_root.join("AGENTS.md"))
+    let worktree = select_source(worktree_root, &mut Vec::new())?;
+    let main = select_source(main_root, &mut Vec::new())?;
+    (worktree.path.file_name() == main.path.file_name()).then_some(main.path)
 }
 
 #[cfg(test)]
@@ -240,6 +279,71 @@ mod tests {
         assert!(text.contains("NESTED_WORKTREE_MARKER"));
         assert!(text.contains("is shadowed"));
         assert!(!text.contains("MAIN_CHECKOUT_MARKER"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn different_worktree_filename_keeps_main_checkout_instructions() {
+        let (base, nested) = fixture();
+        let main = base.join("main");
+        fs::write(nested.join("CLAUDE.md"), "WORKTREE_CLAUDE\n").unwrap();
+        let read = || {
+            load(
+                &nested.join("src"),
+                &base.join("config"),
+                LoadedSystemPrompts::default(),
+            )
+            .unwrap()
+            .text
+        };
+        let instructions = read();
+        assert!(instructions.contains("MAIN_CHECKOUT_MARKER"));
+        assert!(instructions.contains("WORKTREE_CLAUDE"));
+
+        fs::remove_file(main.join("AGENTS.md")).unwrap();
+        fs::write(main.join("CLAUDE.md"), "MAIN_CLAUDE\n").unwrap();
+        let instructions = read();
+        assert!(!instructions.contains("MAIN_CLAUDE"));
+        assert!(instructions.contains("WORKTREE_CLAUDE"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn candidates_skip_non_files_and_report_invalid_data_but_empty_is_selected() {
+        let (base, nested) = fixture();
+        let override_file = nested.join("AGENTS.override.md");
+        let fallback = nested.join("CLAUDE.MD");
+        fs::create_dir(&override_file).unwrap();
+        fs::write(nested.join("AGENTS.md"), vec![b'x'; MAX_FILE_BYTES + 1]).unwrap();
+        fs::write(&fallback, "FALLBACK_RULE\n").unwrap();
+        let read = || {
+            load(
+                &nested.join("src"),
+                &base.join("config"),
+                LoadedSystemPrompts::default(),
+            )
+            .unwrap()
+        };
+        let instructions = read();
+        assert!(instructions.text.contains("FALLBACK_RULE"));
+        assert!(
+            instructions
+                .diagnostics
+                .iter()
+                .any(|item| item.path == override_file)
+        );
+        assert!(
+            instructions
+                .diagnostics
+                .iter()
+                .any(|item| item.path == nested.join("AGENTS.md"))
+        );
+
+        fs::remove_dir(&override_file).unwrap();
+        fs::write(&override_file, "\u{feff}\n").unwrap();
+        let instructions = read();
+        assert!(!instructions.text.contains("FALLBACK_RULE"));
+        assert!(instructions.diagnostics.is_empty());
         fs::remove_dir_all(base).unwrap();
     }
 

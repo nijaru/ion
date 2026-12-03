@@ -29,6 +29,9 @@ SOURCE_MODE = 0o751
 SOURCE_PATH = "~/calculator.py"
 HOME_RULES = "HOME_SCOPE_RULE: Preserve the calculator's executable mode and verify the workspace tests.\n"
 LITERAL_TRAP = "This literal tilde directory is not the user's home.\n"
+USER_RULES = "USER_DEFAULT_RULE: Run the relevant checks."
+WORKSPACE_RULES = "WORKSPACE_OVERRIDE_RULE: Use the calculator tests in this workspace."
+MASKED_RULES = "MASKED_WORKSPACE_RULE: This source must not reach the model."
 TEST = """import unittest
 from calculator import add
 
@@ -77,6 +80,10 @@ class Provider(BaseHTTPRequestHandler):
                 names = {tool["function"]["name"] for tool in body["tools"]}
                 assert names == {"read", "edit", "write", "bash", "tool_search"}, names
                 assert body["messages"][-1]["role"] == "user", body["messages"][-1]
+                system = body["messages"][0]["content"]
+                assert USER_RULES in system and WORKSPACE_RULES in system, system
+                assert system.index(USER_RULES) < system.index(WORKSPACE_RULES), system
+                assert MASKED_RULES not in system and HOME_RULES not in system, system
                 # Valid-looking arguments are still unsafe when the response
                 # hits its output limit. Neither mutation may be dispatched.
                 self.send_calls([
@@ -298,7 +305,12 @@ def qualify(client):
         source_path = home / "calculator.py"
         source_path.write_text(SOURCE)
         source_path.chmod(SOURCE_MODE)
-        (home / "AGENTS.md").write_text(HOME_RULES)
+        (home / "CLAUDE.md").write_text(HOME_RULES)
+        (workspace / "AGENTS.md").write_text(MASKED_RULES)
+        (workspace / "AGENTS.override.md").write_text(WORKSPACE_RULES)
+        config = root / "ion"
+        config.mkdir()
+        (config / "CLAUDE.md").write_text(USER_RULES)
         literal = workspace / "~"
         literal.mkdir()
         (literal / "calculator.py").write_text(LITERAL_TRAP)
@@ -417,10 +429,10 @@ def qualify(client):
         assert executable.stdout == "5\n" and executable.stderr == "", executable
 
         assert (workspace / "test_calculator.py").read_text() == TEST
-        assert {path.name for path in workspace.iterdir()} == {"~", "test_calculator.py"}
+        assert {path.name for path in workspace.iterdir()} == {"~", "test_calculator.py", "AGENTS.md", "AGENTS.override.md"}
         assert (literal / "calculator.py").read_text() == LITERAL_TRAP
         assert {path.name for path in literal.iterdir()} == {"calculator.py"}
-        assert {path.name for path in home.iterdir()} == {"AGENTS.md", "calculator.py"}
+        assert {path.name for path in home.iterdir()} == {"CLAUDE.md", "calculator.py"}
         view = inspect_session(workspace, env, session)
         assert view["id"] == first_view["id"], (view["id"], first_view["id"])
         assert view["entries"][:len(first_view["entries"])] == first_view["entries"]
