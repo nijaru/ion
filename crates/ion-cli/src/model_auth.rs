@@ -10,7 +10,11 @@ pub(crate) fn source(status: &CredentialStatus) -> String {
 }
 
 pub(crate) fn choice_label(choice: &ModelChoice) -> String {
-    let source = source(&choice.credential);
+    let source = if choice.is_ready() && choice.credential == CredentialStatus::Missing {
+        "no key needed".into()
+    } else {
+        source(&choice.credential)
+    };
     if choice.selected.is_custom() {
         format!("custom · {source}")
     } else {

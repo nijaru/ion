@@ -296,7 +296,7 @@ async fn model_inventory_and_saved_key_refusal_use_local_auth_metadata() {
         ("openai/gpt-6.2-sol", "env: OPENAI_API_KEY"),
         ("anthropic/claude-fable-5-2", "saved key"),
         ("google/gemini-4-neon", "no key"),
-        ("local/keyless", "custom · no key"),
+        ("local/keyless", "custom · no key needed"),
         ("local-keyed/keyed", "custom · env: ION_TEST_CUSTOM_KEY"),
     ] {
         assert!(

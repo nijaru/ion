@@ -52,12 +52,15 @@ impl Pickers {
                 PickerItem {
                     label: format!("{}/{}{current}{default}", identity.provider, identity.model),
                     detail: Some(crate::model_auth::choice_label(&choice)),
-                    value: PickerValue::Model(identity),
+                    value: PickerValue::Model {
+                        route: identity,
+                        ready: choice.is_ready(),
+                    },
                 }
             })
             .collect();
         let selected = items.iter().position(
-            |item| matches!(&item.value, PickerValue::Model(model) if Some(model) == current),
+            |item| matches!(&item.value, PickerValue::Model { route, .. } if Some(route) == current),
         );
         let mut picker = Picker {
             title,
@@ -109,6 +112,79 @@ mod tests {
     use super::*;
     use crate::presentation_style::Theme;
     use ion_app::{CredentialStatus, ModelChoice, ModelStore};
+
+    #[test]
+    fn model_picker_bounds_visible_rows_and_mutes_unavailable_routes() {
+        let route = ModelRef {
+            provider: "openai".into(),
+            model: "gpt-6.2-sol".into(),
+        };
+        let template = ModelStore::new(std::path::PathBuf::new())
+            .resolve_identity(&route)
+            .unwrap();
+        let all = (0..24)
+            .map(|i| {
+                let mut selected = template.clone();
+                selected.model = format!("model-{i:02}");
+                ModelChoice {
+                    selected,
+                    label: "Fixture model",
+                    credential: if i == 2 {
+                        CredentialStatus::Environment("OPENAI_API_KEY".into())
+                    } else {
+                        CredentialStatus::Missing
+                    },
+                }
+            })
+            .collect();
+        let mut picker = Pickers::default();
+        let theme = Theme::fixed(true);
+        picker.apply_models(
+            ModelChoices {
+                all,
+                preferred: None,
+                default: None,
+            },
+            None,
+            "Choose model",
+        );
+        let rows = picker.painted_rows(90, 30, &theme);
+        let matches = |text: &str| {
+            rows.iter()
+                .find(|row| row.to_string().contains(text))
+                .unwrap()
+        };
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.to_string().contains("openai/model-"))
+                .count(),
+            10
+        );
+        assert_eq!(
+            matches("model-00").style,
+            theme.style(crate::presentation_style::Role::Selected)
+        );
+        assert_eq!(
+            matches("model-01").style,
+            theme.style(crate::presentation_style::Role::Secondary)
+        );
+        assert_eq!(
+            matches("model-02").style,
+            theme.style(crate::presentation_style::Role::Text)
+        );
+        // First paint may happen without any answer to terminal color queries.
+        let fallback = picker.painted_rows(90, 30, &Theme::default());
+        let unavailable = fallback
+            .iter()
+            .find(|row| row.to_string().contains("model-01"))
+            .unwrap();
+        assert!(
+            unavailable
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::DIM)
+        );
+    }
 
     #[test]
     fn auth_survives_a_narrow_picker_without_displacing_the_selection() {

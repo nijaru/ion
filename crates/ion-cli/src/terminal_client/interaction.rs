@@ -359,7 +359,10 @@ pub(super) async fn apply_picker(
             },
             None,
         ),
-        PickerValue::Model(model) => super::configuration::select_model(
+        PickerValue::AddProvider | PickerValue::ProviderModels(_) => {
+            anyhow::bail!("startup model setup choice reached a live Session")
+        }
+        PickerValue::Model { route: model, .. } => super::configuration::select_model(
             runtime,
             ui,
             services.clone(),

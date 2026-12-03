@@ -160,6 +160,14 @@ impl TuiMode {
 
 use activity::ActiveOperation;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Welcome {
+    #[default]
+    None,
+    ModelSetup,
+    Chat,
+}
+
 #[derive(Default)]
 struct Frontend {
     keys: KeyBindings,
@@ -174,6 +182,7 @@ struct Frontend {
     theme_picker: Option<theme_selection::ThemePicker>,
     mode: TuiMode,
     dedicated_pane: bool,
+    welcome: Welcome,
     output_detail: crate::tool_output::OutputDetail,
     inline_disclosure: Option<(
         crate::tool_output::OutputDetail,
@@ -238,6 +247,11 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         },
         termination: init.termination,
         dedicated_pane: init.dedicated_pane,
+        welcome: if init.passive_reopen {
+            Welcome::None
+        } else {
+            Welcome::Chat
+        },
         config_root: Some(init.services.config_root().to_owned()),
         keys: init.keys,
         themes: init.themes,

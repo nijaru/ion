@@ -214,7 +214,10 @@ fn model_search_prefers_exact_names_and_ranks_abbreviations_within_scope() {
             .map(|name| PickerItem {
                 label: format!("fixture/{name}"),
                 detail: None,
-                value: PickerValue::Model(identity(name)),
+                value: PickerValue::Model {
+                    route: identity(name),
+                    ready: true,
+                },
             })
             .collect(),
     };
@@ -242,7 +245,10 @@ fn scoped_model_matches_deduplicate_routes_and_keep_preference_order() {
             .map(|model| PickerItem {
                 label: format!("fixture/{model}"),
                 detail: None,
-                value: PickerValue::Model(identity(model)),
+                value: PickerValue::Model {
+                    route: identity(model),
+                    ready: true,
+                },
             })
             .collect(),
     };
@@ -276,7 +282,7 @@ fn scoped_model_matches_deduplicate_routes_and_keep_preference_order() {
     pickers.painted_rows(100, 10, &Theme::default());
     pickers.key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE), &keys);
     assert!(
-        matches!(pickers.selected_value(), Some(PickerValue::Model(model)) if model == &identity("first")),
+        matches!(pickers.selected_value(), Some(PickerValue::Model { route: model, .. }) if model == &identity("first")),
         "deduplication must retain the selected identity, not its disappearing duplicate row index"
     );
     assert!(

@@ -1922,7 +1922,7 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
         .open_models(&fixture.host, None, "Choose Session model")
         .unwrap();
     assert!(
-        matches!(startup.selected_value(), Some(PickerValue::Model(model)) if model.model == "second"),
+        matches!(startup.selected_value(), Some(PickerValue::Model { route: model, .. }) if model.model == "second"),
         "startup without a current route starts at the first preference, not catalogue index zero"
     );
     let current = ModelRef {
@@ -1933,7 +1933,7 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
         .open_models(&fixture.host, Some(&current), "Choose model")
         .unwrap();
     assert!(
-        matches!(startup.selected_value(), Some(PickerValue::Model(model)) if model == &current)
+        matches!(startup.selected_value(), Some(PickerValue::Model { route: model, .. }) if model == &current)
     );
     let mut ui = Frontend {
         editor: Editor {
@@ -1965,19 +1965,19 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
     );
     assert!(text.find("shortlist/second").unwrap() < text.find("shortlist/first").unwrap());
     assert!(text.find("deepseek/deepseek-flash").unwrap() < text.find("ChatGPT plan").unwrap());
-    assert!(text.contains("custom · no key"), "{text}");
+    assert!(text.contains("custom · no key needed"), "{text}");
     assert!(
         !text.contains("fixture/fixture"),
         "out-of-scope current model must not widen the list"
     );
     ui.key(KeyEvent::new(KeyCode::Down, Modifiers::NONE), None, None);
     assert!(
-        matches!(ui.pickers.selected_value(), Some(PickerValue::Model(model)) if model.model == "first")
+        matches!(ui.pickers.selected_value(), Some(PickerValue::Model { route: model, .. }) if model.model == "first")
     );
     painted_dock_rows(&mut ui, None, 120, 20);
     ui.key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE), None, None);
     assert!(
-        matches!(ui.pickers.selected_value(), Some(PickerValue::Model(model)) if model.model == "first")
+        matches!(ui.pickers.selected_value(), Some(PickerValue::Model { route: model, .. }) if model.model == "first")
     );
     assert!(
         matches!(
@@ -1989,7 +1989,7 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
     ui.pickers.insert("fixture/");
     painted_dock_rows(&mut ui, None, 120, 20);
     assert!(
-        matches!(ui.pickers.selected_value(), Some(PickerValue::Model(model)) if model.provider == "fixture")
+        matches!(ui.pickers.selected_value(), Some(PickerValue::Model { route: model, .. }) if model.provider == "fixture")
     );
     ui.key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE), None, None);
     assert_eq!(ui.pickers.active().unwrap().query, "fixture/");
@@ -2014,7 +2014,7 @@ async fn model_picker_scope_keeps_order_query_draft_and_visible_selection_author
     painted_dock_rows(&mut ui, None, 120, 20);
     assert!(
         matches!(ui.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE), None, None),
-        Action::Pick(PickerValue::Model(model)) if model.provider == "fixture")
+        Action::Pick(PickerValue::Model { route: model, .. }) if model.provider == "fixture")
     );
     assert!(ui.pickers.active().is_none());
     assert_eq!(
@@ -2281,7 +2281,7 @@ async fn reasoning_choices_use_adapter_support_and_preselect_current() {
         .unwrap();
     let picker = pickers.active().unwrap();
     assert!(
-        matches!(&picker.items[picker.selected].value, PickerValue::Model(value) if value == fixture.control.agent().model())
+        matches!(&picker.items[picker.selected].value, PickerValue::Model { route: value, .. } if value == fixture.control.agent().model())
     );
     fixture.control.shutdown().await;
 }

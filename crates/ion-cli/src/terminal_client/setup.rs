@@ -9,7 +9,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Frontend, PickerValue, ProgramStatusState, draw, invalidate_resized_input, login_in_terminal,
-    new_inline_screen, picker::PickerItem, plan::PlanRequest, release_surface, suspend_terminal,
+    new_inline_screen,
+    picker::{Picker, PickerItem},
+    plan::PlanRequest,
+    release_surface, suspend_terminal,
 };
 
 pub enum SetupSelection {
@@ -56,7 +59,8 @@ pub async fn setup_model(
     let mut ui = Frontend {
         keys: keys.clone(),
         themes: themes.clone(),
-        status: notice.unwrap_or_else(|| "Select a model · type to filter".into()),
+        status: notice.unwrap_or_default(),
+        welcome: super::Welcome::ModelSetup,
         termination: termination.clone(),
         ..Frontend::default()
     };
@@ -204,6 +208,78 @@ async fn credential_missing(
     .context("join startup credential inspection")?
 }
 
+#[derive(Default)]
+enum SetupPage {
+    #[default]
+    Start,
+    Providers,
+    Provider(String),
+}
+
+fn show_choices(
+    ui: &mut Frontend,
+    mut choices: ion_app::ModelChoices,
+    page: &SetupPage,
+    save_default: bool,
+    allow_plan: bool,
+) {
+    let title = if save_default {
+        "Choose default model"
+    } else {
+        "Choose Session model"
+    };
+    let has_missing = choices.all.iter().any(|choice| !choice.is_ready());
+    if let SetupPage::Provider(provider) = page {
+        choices
+            .all
+            .retain(|choice| &choice.selected.provider == provider);
+        // Choosing a provider is explicit, independent of any rotation.
+        choices.preferred = None;
+        ui.pickers.apply_models(choices, None, title);
+    } else if matches!(page, SetupPage::Start)
+        && choices.all.iter().any(ion_app::ModelChoice::is_ready)
+    {
+        choices.all.retain(ion_app::ModelChoice::is_ready);
+        ui.pickers.apply_models(choices, None, title);
+        if has_missing {
+            ui.pickers.append_item(PickerItem {
+                label: "Connect a provider".into(),
+                detail: Some("Choose an API provider to set up".into()),
+                value: PickerValue::AddProvider,
+            });
+        }
+    } else {
+        let mut providers = choices
+            .all
+            .into_iter()
+            .filter(|choice| !choice.is_ready())
+            .map(|choice| choice.selected.provider)
+            .collect::<Vec<_>>();
+        providers.sort_unstable();
+        providers.dedup();
+        ui.pickers.open(Picker {
+            title: "Connect a model provider",
+            query: String::new(),
+            selected: 0,
+            items: providers
+                .into_iter()
+                .map(|provider| PickerItem {
+                    label: provider.clone(),
+                    detail: Some("Choose a model, then enter an API key".into()),
+                    value: PickerValue::ProviderModels(provider),
+                })
+                .collect(),
+        });
+    }
+    if allow_plan && !matches!(page, SetupPage::Provider(_)) {
+        ui.pickers.append_item(PickerItem {
+            label: "ChatGPT plan".into(),
+            detail: Some("Sign in or choose a ChatGPT plan model for this Session".into()),
+            value: PickerValue::Plan(PlanRequest::SetupAccounts),
+        });
+    }
+}
+
 async fn run(
     host: &std::sync::Arc<Host>,
     mut selected: Option<Selection>,
@@ -215,6 +291,7 @@ async fn run(
 ) -> Result<Option<CodingModel>> {
     let mut program = ProgramStatusState::default();
     let mut inside_plan = false;
+    let mut page = SetupPage::default();
     loop {
         anyhow::ensure!(
             !ui.termination.is_cancelled(),
@@ -268,7 +345,8 @@ async fn run(
                     return Ok(Some(selection.into()));
                 }
                 Err(error) => {
-                    ui.status = format!("{error:#} · choose a model to retry");
+                    ui.status = format!("{error:#} · choose a provider or model to retry");
+                    page = SetupPage::Start;
                 }
             }
         }
@@ -280,22 +358,7 @@ async fn run(
             })
             .await
             .context("join startup model discovery")??;
-            ui.pickers.apply_models(
-                choices,
-                None,
-                if choose_default {
-                    "Choose default model"
-                } else {
-                    "Choose Session model"
-                },
-            );
-            if allow_plan {
-                ui.pickers.append_item(PickerItem {
-                    label: "ChatGPT plan".into(),
-                    detail: Some("Sign in or choose a ChatGPT plan model for this Session".into()),
-                    value: PickerValue::Plan(PlanRequest::SetupAccounts),
-                });
-            }
+            show_choices(ui, choices, &page, choose_default, allow_plan);
         }
         program.blocked_auth = ui.pickers.account_busy();
         program.publish(terminal, false)?;
@@ -325,7 +388,15 @@ async fn run(
                 suspend_terminal(terminal, screen, ui, &mut program).await?;
             }
             InputEvent::Key(key) => match ui.pickers.key(key, &ui.keys) {
-                Some(PickerValue::Model(model)) => {
+                Some(PickerValue::AddProvider) => {
+                    page = SetupPage::Providers;
+                    ui.status.clear();
+                }
+                Some(PickerValue::ProviderModels(provider)) => {
+                    page = SetupPage::Provider(provider);
+                    ui.status.clear();
+                }
+                Some(PickerValue::Model { route: model, .. }) => {
                     let host = host.clone();
                     selected = Some(
                         tokio::task::spawn_blocking(move || host.models().resolve_identity(&model))
@@ -341,7 +412,10 @@ async fn run(
                 Some(PickerValue::PlanModel(models, slug, _)) => {
                     return Ok(Some(CodingModel::ChatGpt(models.bind(&slug)?)));
                 }
-                _ if ui.pickers.active().is_none() && !inside_plan => return Ok(None),
+                _ if ui.pickers.active().is_none() && !inside_plan => match page {
+                    SetupPage::Start => return Ok(None),
+                    _ => page = SetupPage::Start,
+                },
                 _ => {}
             },
             InputEvent::Paste(text) => {

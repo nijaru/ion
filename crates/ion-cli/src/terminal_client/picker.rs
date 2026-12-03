@@ -31,7 +31,12 @@ pub(super) enum PickerValue {
         id: uuid::Uuid,
         search: SessionSearch,
     },
-    Model(ModelRef),
+    Model {
+        route: ModelRef,
+        ready: bool,
+    },
+    AddProvider,
+    ProviderModels(String),
     DefaultModel(ModelRef),
     ScopeRow,
     SaveModelScope(ScopeSave),
@@ -104,7 +109,7 @@ impl Picker {
             .enumerate()
             .filter_map(|(index, item)| {
                 let matching = match &item.value {
-                    PickerValue::Model(model) if !named_only => {
+                    PickerValue::Model { route: model, .. } if !named_only => {
                         return model_match_rank(model_query, model, &item.label)
                             .map(|rank| (index, rank));
                     }
@@ -133,13 +138,15 @@ impl Picker {
         if let Some(models) = models {
             // The scope orders configured models; the account route is a
             // separate explicit action, not part of that rotation.
-            let plan_actions = matching
-                .iter()
-                .copied()
-                .filter(|&(index, _)| matches!(&self.items[index].value, PickerValue::Plan(_)));
+            let plan_actions = matching.iter().copied().filter(|&(index, _)| {
+                matches!(
+                    &self.items[index].value,
+                    PickerValue::Plan(_) | PickerValue::AddProvider
+                )
+            });
             matching = models.iter().filter_map(|identity| {
                 matching.iter().copied().find(|&(index, _)| {
-                    matches!(&self.items[index].value, PickerValue::Model(model) if model == identity)
+                    matches!(&self.items[index].value, PickerValue::Model { route, .. } if route == identity)
                 })
             }).chain(plan_actions).collect();
         }
@@ -294,7 +301,7 @@ impl Pickers {
         if self.save_model_default
             && matches!(
                 self.selected_value(),
-                Some(PickerValue::Model(_) | PickerValue::PlanModel(..))
+                Some(PickerValue::Model { .. } | PickerValue::PlanModel(..))
             )
         {
             controls.push_str(&format!(
@@ -441,7 +448,7 @@ impl Pickers {
         let mut separate_model_badge = false;
         if let Some((detail, is_model)) = matching.get(picker.selected).and_then(|index| {
             let item = &picker.items[*index];
-            if matches!(item.value, PickerValue::Model(_)) {
+            if matches!(item.value, PickerValue::Model { .. }) {
                 models::selected_detail(item, width.saturating_sub(2)).map(|detail| (detail, true))
             } else {
                 item.detail.as_deref().map(|detail| (detail, false))
@@ -461,7 +468,24 @@ impl Pickers {
             }
         }
         let visible = height.saturating_sub(rows.len());
-        let start = picker.selected.saturating_sub(visible.saturating_sub(1));
+        let (start, visible) = if matches!(
+            picker.items.first().map(|item| &item.value),
+            Some(PickerValue::Model { .. } | PickerValue::PlanModel(..))
+        ) {
+            // Like Pi, keep a compact model list with nearby choices on
+            // both sides of the active row where the terminal permits.
+            let visible = visible.min(10);
+            let start = picker
+                .selected
+                .saturating_sub(visible / 2)
+                .min(matching.len().saturating_sub(visible));
+            (start, visible)
+        } else {
+            (
+                picker.selected.saturating_sub(visible.saturating_sub(1)),
+                visible,
+            )
+        };
         let mut selected_visible = false;
         let list_top = rows.len();
         for (index, item) in matching.iter().enumerate().skip(start).take(visible) {
@@ -475,7 +499,7 @@ impl Pickers {
             let (row, candidate_visible) = if width > prefix_width {
                 let item = &picker.items[*item];
                 let room = width - prefix_width;
-                let (label, omitted) = if matches!(item.value, PickerValue::Model(_))
+                let (label, omitted) = if matches!(item.value, PickerValue::Model { .. })
                     && !(selected && separate_model_badge)
                 {
                     models::fit_item(item, room)
@@ -489,10 +513,24 @@ impl Pickers {
                 (marker.to_string(), false)
             };
             selected_visible |= selected && candidate_visible;
-            rows.push(Line::styled(
-                row,
-                theme.style(if selected { Role::Selected } else { Role::Text }),
-            ));
+            let style = if selected {
+                theme.style(Role::Selected)
+            } else if matches!(
+                picker.items[*item].value,
+                PickerValue::Model { ready: false, .. }
+            ) {
+                let muted = theme.style(Role::Secondary);
+                if muted == theme.style(Role::Text) {
+                    // The terminal hasn't supplied colors. Faint applies only
+                    // to this unavailable, unselected option, not key hints.
+                    muted.add_modifier(ratatui::style::Modifier::DIM)
+                } else {
+                    muted
+                }
+            } else {
+                theme.style(Role::Text)
+            };
+            rows.push(Line::styled(row, style));
         }
         let candidate = selected_visible.then(|| {
             self.visibility.prepare(PickerCandidate::of(
@@ -936,7 +974,7 @@ impl Pickers {
         }
         if action == Some(KeyAction::Scope) {
             let selected = self.selected_value().and_then(|value| match value {
-                PickerValue::Model(model) => Some(model.clone()),
+                PickerValue::Model { route, .. } => Some(route.clone()),
                 _ => None,
             });
             if let Some(models) = &mut self.models {
@@ -947,7 +985,7 @@ impl Pickers {
                     .iter()
                     .position(|index| {
                         matches!(&picker.items[*index].value,
-                        PickerValue::Model(model) if Some(model) == selected.as_ref())
+                        PickerValue::Model { route, .. } if Some(route) == selected.as_ref())
                     })
                     .unwrap_or(0);
                 self.invalidate_visibility();
@@ -1040,7 +1078,7 @@ impl Pickers {
                         (KeyAction::ReasoningSave, PickerValue::Reasoning(reasoning)) => {
                             PickerValue::DefaultReasoning(*reasoning)
                         }
-                        (KeyAction::ScopeSave, PickerValue::Model(model)) => {
+                        (KeyAction::ScopeSave, PickerValue::Model { route: model, .. }) => {
                             PickerValue::DefaultModel(model.clone())
                         }
                         (KeyAction::ScopeSave, PickerValue::PlanModel(models, slug, _)) => {

@@ -13,6 +13,17 @@ use crate::presentation_style::Role;
 use crate::terminal_completion::CompletionFrame;
 use crate::terminal_input::input_window;
 
+fn welcome(ui: &Frontend, width: usize) -> Line<'static> {
+    let text = match ui.welcome {
+        super::Welcome::ModelSetup => concat!("Ion v", env!("CARGO_PKG_VERSION"), " · Model setup"),
+        _ => concat!("Ion v", env!("CARGO_PKG_VERSION"), " · /help for commands"),
+    };
+    Line::styled(
+        crate::display_text::fit_line(text, width),
+        ui.themes.theme().style(Role::Heading),
+    )
+}
+
 fn activity_border(ui: &Frontend, operation: ActiveOperation, width: usize) -> Line<'static> {
     const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
     let spinner = FRAMES[ui.spinner_frame % FRAMES.len()];
@@ -406,6 +417,14 @@ impl Dock {
             };
             rows.push(Line::styled(text.clone(), ui.themes.theme().style(role)));
         }
+        let show_welcome = ui.welcome == super::Welcome::Chat
+            && operation.is_none()
+            && !ui.conversation.has_published_prefix()
+            && ui.conversation.live().is_none()
+            && body_rows >= 2;
+        if show_welcome {
+            rows.insert(0, welcome(ui, width));
+        }
         rows.extend(top);
         let composer_top = rows.len();
         for text in composer.lines {
@@ -418,7 +437,7 @@ impl Dock {
             composer.cursor_col.min(width - 1) as u16,
         ));
         Self {
-            body_rows,
+            body_rows: body_rows - usize::from(show_welcome),
             rows,
             cursor,
             paint: DockPaint::new(
@@ -447,7 +466,10 @@ impl Dock {
         let reserve = usize::from(!confirming && height > query.lines.len());
         let controls = ui.pickers.controls(&ui.keys, width);
         let status = visible_status(ui, operation, width);
-        let metadata_budget = height.saturating_sub(query.lines.len() + reserve);
+        let header = usize::from(
+            ui.welcome == super::Welcome::ModelSetup && height >= query.lines.len() + 4,
+        );
+        let metadata_budget = height.saturating_sub(query.lines.len() + reserve + header);
         let metadata: Vec<_> = if confirming {
             status
                 .into_iter()
@@ -463,10 +485,13 @@ impl Dock {
         };
         let frame = ui.pickers.rows(
             width,
-            height.saturating_sub(query.lines.len() + metadata.len()),
+            height.saturating_sub(query.lines.len() + metadata.len() + header),
             ui.themes.theme(),
         );
         let mut rows = frame.rows;
+        if header != 0 {
+            rows.insert(0, welcome(ui, width));
+        }
         for text in metadata {
             rows.push(Line::styled(
                 crate::display_text::fit_line(&text, width),

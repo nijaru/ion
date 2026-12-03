@@ -300,7 +300,7 @@ def exercise_startup(choice):
             if choice == "Session":
                 args.append("--resume")
             terminal.send(shlex.join([*args, "chat"]) + "\n")
-            title = b"Resume session" if choice == "Session" else b"Choose default model"
+            title = b"Resume session" if choice == "Session" else b"Connect a model provider"
             terminal.until(lambda: title in terminal.output)
             job = os.tcgetpgrp(master)
             assert job != shell.pid and job > 0, "chooser is not a distinct foreground job"

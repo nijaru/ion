@@ -1104,11 +1104,11 @@ Path(__file__).with_name('callback-port').write_text(str(redirect.port) + '\\n')
         first_env = dict(env, ION_HOME=str(first_home))
         terminal = Terminal(cwd, first_env, mode, ["--tui-mode", mode])
         try:
-            enter_plan(terminal, "Choose default model")
+            enter_plan(terminal, "Connect a model provider")
             terminal.wait_ready(lambda: "Sign in to ChatGPT" in painted_text(terminal.lifecycle_output))
             assert not (first_home / "chatgpt").exists()
             cancel_browser(terminal, launched, first_env)
-            terminal.wait_ready(lambda: "Choose default model" in painted_text(terminal.lifecycle_output))
+            terminal.wait_ready(lambda: "Connect a model provider" in painted_text(terminal.lifecycle_output))
             terminal.send(b"\x1b")
             terminal.wait_exit()
             assert termios.tcgetattr(terminal.master) == terminal.original_modes
@@ -2786,7 +2786,7 @@ def exercise_resume(work, base_env, endpoint):
                     terminal.send(b"\r")
                 else:
                     terminal.send(b"\x03")
-                    terminal.wait(lambda: "choose a model to retry" in terminal.text())
+                    terminal.wait(lambda: "choose a provider or model to retry" in terminal.text())
                     terminal.send("resume-saved/saved-model")
                     terminal.paint()
                     terminal.output.clear()
@@ -2814,6 +2814,22 @@ def exercise_resume(work, base_env, endpoint):
         assert len(requests) == before_requests + 1 and not unexpected_connections
         requests.clear()
         print(f"Resume {mode}: scoped search, live workspace switch and parked draft, passive reopen, model/cwd fences and terminal restoration: OK", flush=True)
+
+
+def choose_startup_api_model(terminal):
+    terminal.wait_ready(lambda: "Connect a model provider" in terminal.text())
+    first_frame = terminal.text()
+    assert "Ion v" in first_frame and "ChatGPT plan" in first_frame, first_frame
+    assert "no key" not in first_frame and "openai/" not in first_frame, first_frame
+    terminal.send("openai")
+    terminal.paint()
+    terminal.send(b"\r")
+    terminal.wait_ready(lambda: "Choose default model" in painted_text(terminal.lifecycle_output))
+    frame = painted_text(terminal.lifecycle_output)
+    assert "openai/gpt-5.4-mini" in frame and "no key" in frame, frame
+    assert "anthropic/" not in frame and "deepseek/" not in frame, frame
+    terminal.send("openai/gpt-5.4-mini")
+    terminal.paint()
 
 
 def exercise_onboarding(work, base_env, endpoint):
@@ -2845,10 +2861,9 @@ def exercise_onboarding(work, base_env, endpoint):
                         terminal.wait(lambda: "startup-only API key:" in terminal.text())
                         terminal.send("SIGNAL_SECRET_DISPOSABLE")
                     else:
-                        terminal.wait(lambda: "Choose default model" in terminal.text())
+                        terminal.wait(lambda: "Connect a model provider" in terminal.text())
                         if stage == "secret":
-                            terminal.send("openai/gpt-5.4-mini")
-                            terminal.paint()
+                            choose_startup_api_model(terminal)
                             terminal.send(b"\r")
                             terminal.wait(lambda: "openai API key:" in terminal.text())
                             terminal.send("SIGNAL_SECRET_DISPOSABLE")
@@ -2866,15 +2881,13 @@ def exercise_onboarding(work, base_env, endpoint):
         assert result.returncode == 1 and b"no model selected" in result.stderr
         terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, "NEVER_SUBMIT_CANCELLED_SETUP"])
         try:
-            terminal.wait(lambda: "Choose default model" in terminal.text())
+            choose_startup_api_model(terminal)
             assert not list(home.rglob("*.sqlite")), "setup allocated a Session"
-            terminal.send("openai/gpt-5.4-mini")
-            terminal.paint()
             terminal.send(b"\rPRE_READ_DISPOSABLE\r")
             terminal.wait(lambda: "openai API key:" in terminal.text())
             assert not termios.tcgetattr(terminal.master)[3] & (termios.ECHO | termios.ECHONL)
             terminal.send(b"CANCELLED_DISPOSABLE\x03PROMPT_DISPOSABLE\r")
-            terminal.wait(lambda: "choose a model to retry" in terminal.text())
+            terminal.wait(lambda: "choose a provider or model to retry" in terminal.text())
             assert "DISPOSABLE" not in terminal.text(), "setup credential leaked"
             assert not list(home.rglob("*.sqlite")), "cancelled login allocated a Session"
             assert not (home / "models.json").exists(), "cancelled choice changed the default"
@@ -2891,9 +2904,7 @@ def exercise_onboarding(work, base_env, endpoint):
         # Startup must not issue any model request or admit credential type-ahead.
         terminal = Terminal(cwd, env, mode)
         try:
-            terminal.wait(lambda: "Choose default model" in terminal.text())
-            terminal.send("openai/gpt-5.4-mini")
-            terminal.paint()
+            choose_startup_api_model(terminal)
             terminal.send(b"\r")
             terminal.wait(lambda: "openai API key:" in terminal.text())
             terminal.output.clear()
@@ -2952,6 +2963,9 @@ def exercise_onboarding(work, base_env, endpoint):
         terminal = Terminal(cwd, env, mode, ["--tui-mode", mode, prompt])
         try:
             terminal.wait(lambda: "Choose default model" in terminal.text())
+            frame = terminal.text()
+            assert "Ion v" in frame and "local/fixture · custom · no key needed" in frame, frame
+            assert "Connect a provider" in frame and "openai/" not in frame, frame
             terminal.send("local/fixture")
             terminal.paint()
             terminal.output.clear()
