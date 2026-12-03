@@ -330,7 +330,7 @@ fn measure_images(messages: &[Message]) -> ImageMeasurement {
     measure_images_from_bytes(&bytes)
 }
 
-fn bytes_to_tokens(bytes: usize) -> u64 {
+pub(crate) fn bytes_to_tokens(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX).div_ceil(3)
 }
 

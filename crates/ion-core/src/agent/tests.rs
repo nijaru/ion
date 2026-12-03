@@ -1745,11 +1745,23 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
             .unwrap()
             .len();
         assert_eq!(
-            output.model_projection(true, bytes).unwrap(),
+            output
+                .model_projection(AgentLimits {
+                    image_input: true,
+                    max_request_bytes: bytes,
+                    ..AgentLimits::default()
+                })
+                .unwrap(),
             crate::ToolResultProjection::Observed,
         );
         assert_eq!(
-            output.model_projection(true, bytes - 1).unwrap(),
+            output
+                .model_projection(AgentLimits {
+                    image_input: true,
+                    max_request_bytes: bytes - 1,
+                    ..AgentLimits::default()
+                })
+                .unwrap(),
             crate::ToolResultProjection::RequestLimitExceeded,
         );
         let root = std::env::temp_dir().join(format!("ion-result-views-{}", uuid::Uuid::now_v7()));
@@ -1802,7 +1814,7 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
         assert!(model_result.images.is_empty());
         assert_eq!(
             model_result.result["output_withheld"],
-            serde_json::to_value(output.model_projection(false, 4_096).unwrap()).unwrap()
+            serde_json::to_value(output.model_projection(agent.limits).unwrap()).unwrap()
         );
         assert!(model_result.result.get("notice").is_some());
         assert!(model_result.result.get("error").is_none());

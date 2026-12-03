@@ -25,6 +25,13 @@ length_requests = []
 length_reply = "The parser keeps the original offset. 🦀\nNext, the error path "
 optional_requests = []
 optional_history = "h" * 36000
+result_window_requests = []
+result_diagnostic = "FAIL parser expected an untouched byte offset, saw byte 191"
+result_log = "".join(
+    result_diagnostic + "\n" if index == 500
+    else f"{index:04d} observed parser integration cleanup and position\n"
+    for index in range(1000)
+)
 json_pressure_started = threading.Event()
 final_pressure_started = threading.Event()
 
@@ -61,6 +68,11 @@ class Handler(BaseHTTPRequestHandler):
                     event({"content": length_reply}, "length", {"prompt_tokens": 90, "completion_tokens": 11})
                 else:
                     event({"content": "REVIEW_CONTINUED"}, "stop")
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            elif body["model"] == "result-window-model":
+                result_window_requests.append(body)
+                self.result_window_step(body, event)
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif body["model"] == "optional-model":
@@ -139,6 +151,45 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def result_window_step(self, body, event):
+        step = len(result_window_requests) - 1
+        if not body.get("tools"):
+            # A failing auxiliary summary used to end the Turn before the
+            # model could see an honest result or inspect the saved output.
+            assert result_diagnostic not in json.dumps(body), body
+            event({"content": "TRUNCATED_AUXILIARY_SUMMARY"}, "length")
+            return
+
+        def call(identity, name, **arguments):
+            event({"tool_calls": [{"index": 0, "id": identity, "type": "function",
+                                   "function": {"name": name, "arguments": json.dumps(arguments)}}]},
+                  "tool_calls")
+
+        if step == 0:
+            call("test", "bash", command="printf ran >> test-ran; cat test.log; exit 1")
+            return
+
+        results = {message["tool_call_id"]: json.loads(message["content"])
+                   for message in body["messages"] if message["role"] == "tool"}
+        test = results["test"]
+        assert test["is_error"] and test["result"]["output_withheld"] == "context_window_exceeded", test
+        assert "stdout" not in test["result"] and "history" in test["result"]["notice"], test
+        if step == 1:
+            event({"content": "TEST_FAILED_RETAINED"}, "stop")
+        elif step == 2:
+            call("load-history", "tool_search", query="history", limit=1)
+        elif step == 3:
+            assert [tool["name"] for tool in results["load-history"]["result"]["loaded"]] == ["history"]
+            # The fixture knows the approximate diagnostic position from the
+            # original file. Fetch a small page around it including JSON framing.
+            call("diagnostic", "history", action="read", entry=test["result"]["entry"],
+                 offset=result_log.index(result_diagnostic), limit=2048)
+        else:
+            assert step == 4, step
+            page = results["diagnostic"]
+            assert not page["is_error"] and result_diagnostic in page["result"]["entry"]["content"], page
+            event({"content": result_diagnostic}, "stop")
 
     def log_message(self, *_args):
         pass
@@ -448,6 +499,41 @@ def exercise_optional_compaction(work, endpoint):
     print("Ion optional compaction failure, clamped coding effects, accounting and reopening: OK")
 
 
+def exercise_result_window(work, endpoint):
+    workspace = work / "test-window"
+    workspace.mkdir()
+    database = workspace / "session.sqlite"
+    (workspace / "test.log").write_text(result_log)
+    env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
+    env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"))
+
+    def invoke(*args):
+        result = subprocess.run([binary, *args], env=env, cwd=workspace, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return result.stdout
+
+    invoke("use", "fixture", "result-window-model", "--endpoint", endpoint, "--wire", "chat-completions",
+           "--context-window", "8192", "--max-output-tokens", "512")
+    assert invoke("--session", database, "run", "Run the parser integration test.") == "TEST_FAILED_RETAINED\n"
+    assert len(result_window_requests) == 2, "the oversized test result triggered a summary"
+    before = json.loads(invoke("--session", database, "inspect"))["entries"]
+    result = next(entry for entry in before if entry["kind"] == "tool_result")
+    observed = result["data"]["result"]["outcome"]
+    assert observed["state"] == "observed" and observed["projection"] == "context_window_exceeded", observed
+    assert observed["output"]["value"]["stdout"] == result_log and observed["output"]["value"]["exit_code"] == 1
+    assert json.loads(result_window_requests[1]["messages"][-1]["content"])["result"]["entry"] == result["entry"]
+    assert len(result_window_requests) == 2, "passive inspection generated"
+    reply = invoke("--session", database, "run", "Read the saved diagnostic near row 500 without retesting.")
+    assert reply == result_diagnostic + "\n"
+    after = json.loads(invoke("--session", database, "inspect"))["entries"]
+    assert after[:len(before)] == before
+    assert len(result_window_requests) == 5 and all(request.get("tools") for request in result_window_requests)
+    assert not any(entry["kind"] == "compacted" for entry in after)
+    assert (workspace / "test-ran").read_text() == "ran"
+    print("Ion oversized test result: continued without summary, paged saved diagnostic after reopen, no replay: OK")
+
+
 with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
     work = Path(temporary)
     env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
@@ -458,6 +544,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
     try:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         subprocess.run([binary, "use", "headless-smoke", "model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
+        exercise_result_window(work, endpoint)
         exercise_optional_compaction(work, endpoint)
         exercise_refusals(work, env)
         exercise_output_limit(work, env)

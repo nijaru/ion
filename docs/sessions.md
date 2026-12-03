@@ -148,6 +148,8 @@ save provisional text from a cancelled or disconnected stream.
 
 Original result envelopes and retained captures remain in the Session's SQLite database after compaction. Native command overflow/raw bytes, omitted web snapshots (converted text, not raw HTML), and retained MCP responses/resources use typed artifact receipts. Capture completeness is separate from command or server success. Partial, unfinished and unclaimed captures are retained conservatively, not automatically deleted or replayed.
 
+If a single text tool result is estimated to fill the configured context window, Ion sends the result status and an entry number instead of the full output. The original output remains available in Session inspection. When allowed, the model can read a small page with `history`, using `{"action":"read","entry":N,"limit":1024}` and following `next_offset`. Withholding output does not undo a tool effect or mean it should be repeated.
+
 The coding `history` tool searches recorded evidence without rerunning effects. It can retrieve committed child outcomes after task removal or reopening; see [delegation recovery](delegation.md#lifetime-and-recovery). Search/read JSON omits thinking, provider replay, configuration, private `!!` shell records and typed image bytes.
 
 ### Read an artifact

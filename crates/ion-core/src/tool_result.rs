@@ -5,7 +5,7 @@ use ion_ai::{Content, Message, Role, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json_size::encoded_len;
+use crate::{AgentLimits, json_size::encoded_len, request::calibration::bytes_to_tokens};
 
 const ARTIFACT_RETRIEVAL: &str = "Retained Session bytes. Use history action artifact with this result entry and zero-based artifact index; Code Mode children use inspectSaved kind artifact. Offsets and next_offset are raw bytes; data_bytes is this page's original raw byte count, not JS string or encoded length; page encoding is utf8 for readable text or base64 for other bytes. Consume the final page's data before treating null next_offset as EOF; follow nonnull next_offset.";
 
@@ -146,9 +146,14 @@ impl ToolSettlement {
             && !display
             && let Some(notice) = projection.model_notice(entry)
         {
+            let value = if *projection == ToolResultProjection::ContextWindowExceeded {
+                serde_json::json!({"output_withheld":projection,"entry":entry,"notice":notice})
+            } else {
+                serde_json::json!({"output_withheld":projection,"notice":notice})
+            };
             ToolOutput {
                 artifacts: Vec::new(),
-                value: serde_json::json!({"output_withheld":projection,"notice":notice}),
+                value,
                 images: Vec::new(),
                 is_error: output.is_error,
             }
@@ -181,6 +186,7 @@ pub enum ToolResultProjection {
     Observed,
     ImagesUnsupported,
     RequestLimitExceeded,
+    ContextWindowExceeded,
 }
 
 impl ToolOutput {
@@ -206,10 +212,9 @@ impl ToolOutput {
 
     pub(crate) fn model_projection(
         &self,
-        image_input: bool,
-        max_request_bytes: usize,
+        limits: AgentLimits,
     ) -> Result<ToolResultProjection, serde_json::Error> {
-        if !image_input && !self.images.is_empty() {
+        if !limits.image_input && !self.images.is_empty() {
             return Ok(ToolResultProjection::ImagesUnsupported);
         }
         // ImageContent validates at construction/deserialization. It is not an
@@ -227,8 +232,18 @@ impl ToolOutput {
                 &self.images,
             ))?
         };
-        if bytes > max_request_bytes {
+        if bytes > limits.max_request_bytes {
             return Ok(ToolResultProjection::RequestLimitExceeded);
+        }
+        // For an appended text-only result, both fallback and calibrated
+        // planning charge its neutral bytes at the same rate. If the result
+        // alone uses the window, no history cut can make the full result fit.
+        if self.images.is_empty()
+            && limits
+                .context_window_tokens
+                .is_some_and(|window| bytes_to_tokens(bytes) >= u64::from(window))
+        {
+            return Ok(ToolResultProjection::ContextWindowExceeded);
         }
         Ok(ToolResultProjection::Observed)
     }
@@ -243,6 +258,9 @@ impl ToolResultProjection {
             Self::RequestLimitExceeded => {
                 Some("Result not shared with model: exceeds request limit")
             }
+            Self::ContextWindowExceeded => {
+                Some("Result not shared with model: exceeds context window")
+            }
         }
     }
 
@@ -255,6 +273,9 @@ impl ToolResultProjection {
             Self::RequestLimitExceeded => Some(format!(
                 "The observed tool output exceeds this route's request bound and was withheld from model context. Committed Session entry {entry} retains its original output. Withholding does not undo effects or authorize rerunning the tool."
             )),
+            Self::ContextWindowExceeded => Some(format!(
+                "The observed output was withheld because its estimated size alone fills the configured context window. Committed Session entry {entry} retains the original output and outcome. If available, use history action read with this entry and a small limit, or inspect it outside the model. Do not rerun an effect to recover its output."
+            )),
         }
     }
 }
@@ -262,6 +283,28 @@ impl ToolResultProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_result_must_consume_the_whole_estimated_window_to_be_withheld() {
+        let output = ToolOutput::success(serde_json::json!({"text": "x".repeat(4096)}));
+        let bytes = encoded_len(&(&output.value, &output.images)).unwrap();
+        let tokens = u32::try_from(bytes_to_tokens(bytes)).unwrap();
+        for (window, expected) in [
+            (None, ToolResultProjection::Observed),
+            (Some(tokens + 1), ToolResultProjection::Observed),
+            (Some(tokens), ToolResultProjection::ContextWindowExceeded),
+        ] {
+            assert_eq!(
+                output
+                    .model_projection(AgentLimits {
+                        context_window_tokens: window,
+                        ..AgentLimits::default()
+                    })
+                    .unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn composed_evidence_borrows_the_observed_output() {
