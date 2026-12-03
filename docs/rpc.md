@@ -79,6 +79,26 @@ fi
 
 Use the same `ION_HOME` for inspection and return `$ion_status` from your wrapper if it should propagate Ion's exit code. A missing record does not establish that nothing committed. `--continue` selects the latest Session in the directory, which might not be the one that ran this batch. Inspect committed history before resubmitting anything with an unknown disposition.
 
+## Submit and recover an RPC request
+
+For an ordinary interactive caller, send `prompt` and distinguish its acceptance reply from `turn_end`. For text automation that must recover across a lost connection, save the Session ID from `ready.session` and a caller-chosen request key before submitting:
+
+```json
+{"type":"submit_request","id":"submit-1","key":{"scope":"build-client","id":"review-42"},"message":"Read the test failures and explain the first one."}
+```
+
+The outer `id` matches a reply on this connection. The key identifies this input in the saved Session. A `started` reply contains a committed `receipt.turn`; keep reading stdout for `turn_end` with that Turn number. It reports `completed`, `cancelled`, or `failed`, with the final text on success. To stop active work, send `abort`, then wait for the Turn's settlement. The abort reply only acknowledges the cancellation request.
+
+If the connection is lost, reopen with `ion --session ID rpc` after the original process has exited and ask for the same key:
+
+```json
+{"type":"get_request","id":"check-1","key":{"scope":"build-client","id":"review-42"}}
+```
+
+A receipt proves acceptance even when `end` is null. Recover the answer or inspect partial effects with [`get_entries`](#committed-inspection). Resubmitting the same key and exact text in that Session returns `existing` for an accepted request, not another Turn. Reusing the key with different text is refused. Don't turn a missing reply or an unfinished receipt into a new request with a new key.
+
+`submit_request` takes literal text only. Use `prompt` for attachments and prompt expansion.
+
 ## RPC input and attachments
 
 Commands are JSON objects with a `type` and optional string `id` for reply correlation. For example:
