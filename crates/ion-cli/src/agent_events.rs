@@ -157,6 +157,7 @@ pub(super) fn diagnostic(event: &AgentEvent) -> Option<String> {
             let mut text = output_diagnostic(&format!("{label}: {name}"), &evidence.output);
             if let Some(notice) = evidence
                 .projection
+                .as_ref()
                 .and_then(ion_core::ToolResultProjection::notice)
             {
                 text.push_str(&format!("\n[tool: {name}] {notice}"));

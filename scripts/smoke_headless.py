@@ -30,6 +30,7 @@ reserve_stdout = "compiler notes\n" * 800
 reserve_diagnostic = "parser.rs:17: expected an unchanged offset\n"
 result_window_requests = []
 result_diagnostic = "FAIL parser expected an untouched byte offset, saw byte 191"
+result_stderr = "parser.rs:17: integration test failed\n"
 result_log = "".join(
     result_diagnostic + "\n" if index == 500
     else f"{index:04d} observed parser integration cleanup and position\n"
@@ -170,12 +171,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def result_window_step(self, body, event):
         step = len(result_window_requests) - 1
-        if not body.get("tools"):
-            # A failing auxiliary summary used to end the Turn before the
-            # model could see an honest result or inspect the saved output.
-            assert result_diagnostic not in json.dumps(body), body
-            event({"content": "TRUNCATED_AUXILIARY_SUMMARY"}, "length")
-            return
+        assert body.get("tools"), "oversized Bash output triggered compaction"
 
         def call(identity, name, **arguments):
             event({"tool_calls": [{"index": 0, "id": identity, "type": "function",
@@ -183,16 +179,23 @@ class Handler(BaseHTTPRequestHandler):
                   "tool_calls")
 
         if step == 0:
-            call("test", "bash", command="printf ran >> test-ran; cat test.log; exit 1")
+            call("test", "bash", command="printf ran >> test-ran; cat test.log; cat test.stderr >&2; exit 1")
             return
 
         results = {message["tool_call_id"]: json.loads(message["content"])
                    for message in body["messages"] if message["role"] == "tool"}
         test = results["test"]
-        assert test["is_error"] and test["result"]["output_withheld"] == "context_window_exceeded", test
-        assert "stdout" not in test["result"] and "history" in test["result"]["notice"], test
+        excerpt = test["result"]["output_excerpt"]
+        assert test["is_error"] and excerpt["exit_code"] == 1 and excerpt["signal"] is None, test
+        assert not excerpt["cancelled"] and not excerpt["timed_out"], test
+        assert excerpt["stderr"] == result_stderr and "history" in test["result"]["notice"], test
+        assert "middle of output omitted" in excerpt["stdout"] and result_diagnostic not in excerpt["stdout"], test
+        assert len(json.dumps(excerpt, ensure_ascii=False, separators=(",", ":")).encode()) <= 1536
+        if step > 1:
+            original_wire = result_window_requests[1]["messages"][-1]["content"]
+            assert json.loads(original_wire) == test, "reopen changed the model-facing excerpt"
         if step == 1:
-            event({"content": "TEST_FAILED_RETAINED"}, "stop")
+            event({"content": result_stderr.rstrip()}, "stop")
         elif step == 2:
             call("load-history", "tool_search", query="history", limit=1)
         elif step == 3:
@@ -558,6 +561,7 @@ def exercise_result_window(work, endpoint):
     workspace.mkdir()
     database = workspace / "session.sqlite"
     (workspace / "test.log").write_text(result_log)
+    (workspace / "test.stderr").write_text(result_stderr)
     env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
     env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"))
 
@@ -569,14 +573,16 @@ def exercise_result_window(work, endpoint):
 
     invoke("use", "fixture", "result-window-model", "--endpoint", endpoint, "--wire", "chat-completions",
            "--context-window", "8192", "--max-output-tokens", "512")
-    assert invoke("--session", database, "run", "Run the parser integration test.") == "TEST_FAILED_RETAINED\n"
+    assert invoke("--session", database, "run", "Run the parser integration test.") == result_stderr
     assert len(result_window_requests) == 2, "the oversized test result triggered a summary"
     before = json.loads(invoke("--session", database, "inspect"))["entries"]
     result = next(entry for entry in before if entry["kind"] == "tool_result")
     observed = result["data"]["result"]["outcome"]
-    assert observed["state"] == "observed" and observed["projection"] == "context_window_exceeded", observed
-    assert observed["output"]["value"]["stdout"] == result_log and observed["output"]["value"]["exit_code"] == 1
-    assert json.loads(result_window_requests[1]["messages"][-1]["content"])["result"]["entry"] == result["entry"]
+    assert observed["state"] == "observed"
+    value = observed["output"]["value"]
+    assert value["stdout"] == result_log and value["stderr"] == result_stderr and value["exit_code"] == 1
+    wire = json.loads(result_window_requests[1]["messages"][-1]["content"])["result"]
+    assert wire["entry"] == result["entry"] and observed["projection"] == {"excerpt": wire["output_excerpt"]}
     assert len(result_window_requests) == 2, "passive inspection generated"
     reply = invoke("--session", database, "run", "Read the saved diagnostic near row 500 without retesting.")
     assert reply == result_diagnostic + "\n"
@@ -585,7 +591,7 @@ def exercise_result_window(work, endpoint):
     assert len(result_window_requests) == 5 and all(request.get("tools") for request in result_window_requests)
     assert not any(entry["kind"] == "compacted" for entry in after)
     assert (workspace / "test-ran").read_text() == "ran"
-    print("Ion oversized test result: continued without summary, paged saved diagnostic after reopen, no replay: OK")
+    print("Ion oversized test result: inline diagnostic, exact saved output after reopen, no replay: OK")
 
 
 with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:

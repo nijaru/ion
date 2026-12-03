@@ -187,6 +187,13 @@ async fn file_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static)
 }
 
 impl ToolExecutor for LocalExecutor {
+    fn model_excerpt(&self, output: &ToolOutput, max_bytes: usize) -> Option<Value> {
+        match self.operation {
+            LocalOperation::Shell => command::model_excerpt(output, max_bytes),
+            _ => None,
+        }
+    }
+
     fn execute<'a>(
         &'a self,
         invocation: ion_core::ToolInvocation<'a>,

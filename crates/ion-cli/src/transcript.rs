@@ -193,6 +193,7 @@ fn tool_evidence(doc: &mut impl Document, mut heading: String, evidence: ToolRes
     doc.heading(&heading);
     if let Some(notice) = evidence
         .projection
+        .as_ref()
         .and_then(ion_core::ToolResultProjection::notice)
     {
         doc.literal(notice);

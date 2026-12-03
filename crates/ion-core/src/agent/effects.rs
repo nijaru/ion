@@ -150,7 +150,9 @@ impl OrderedBatch {
                     (crate::ToolOutcome::NotDispatched { reason }, Vec::new())
                 }
                 ToolExecution::Observed { output, activate } => {
-                    let projection = output.model_projection(agent.limits)?;
+                    let projection = output.model_projection(agent.limits, |max_bytes| {
+                        catalog.model_excerpt(call, &output, max_bytes)
+                    })?;
                     (
                         crate::ToolOutcome::Observed { output, projection },
                         activate,

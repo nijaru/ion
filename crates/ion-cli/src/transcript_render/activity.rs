@@ -553,6 +553,7 @@ fn model_result_notice(activity: &TranscriptActivity) -> Option<&'static str> {
     activity.result.as_ref().and_then(|result| {
         result
             .projection
+            .as_ref()
             .and_then(ion_core::ToolResultProjection::notice)
     })
 }

@@ -115,7 +115,7 @@ pub(crate) fn summary(activity: &TranscriptActivity) -> String {
     if activity
         .result
         .as_ref()
-        .and_then(|result| result.projection)
+        .and_then(|result| result.projection.as_ref())
         .and_then(ion_core::ToolResultProjection::notice)
         .is_some()
     {

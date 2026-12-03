@@ -331,6 +331,7 @@ impl Document {
         if let Some(result) = &activity.result {
             if let Some(notice) = result
                 .projection
+                .as_ref()
                 .and_then(ion_core::ToolResultProjection::notice)
             {
                 self.generated(key, Field::ResultNotice, notice, width);

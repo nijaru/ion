@@ -1004,7 +1004,7 @@ pub(crate) mod tests {
                 state: ActivityState::Rejected,
                 result: Some(ion_core::ActivityResult {
                     artifacts: Vec::new(),
-                    projection: evidence.projection,
+                    projection: evidence.projection.clone(),
                     value: output.value.clone(),
                     image_mime_types: Vec::new(),
                     is_error: output.is_error,

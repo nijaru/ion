@@ -805,6 +805,7 @@ fn append_activity(text: &mut String, number: &str, activity: &TranscriptActivit
     if let Some(result) = &activity.result {
         if let Some(notice) = result
             .projection
+            .as_ref()
             .and_then(ion_core::ToolResultProjection::notice)
         {
             push_field(text, notice);

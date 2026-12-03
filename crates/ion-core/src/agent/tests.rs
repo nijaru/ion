@@ -1746,21 +1746,27 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
             .len();
         assert_eq!(
             output
-                .model_projection(AgentLimits {
-                    image_input: true,
-                    max_request_bytes: bytes,
-                    ..AgentLimits::default()
-                })
+                .model_projection(
+                    AgentLimits {
+                        image_input: true,
+                        max_request_bytes: bytes,
+                        ..AgentLimits::default()
+                    },
+                    |_| None
+                )
                 .unwrap(),
             crate::ToolResultProjection::Observed,
         );
         assert_eq!(
             output
-                .model_projection(AgentLimits {
-                    image_input: true,
-                    max_request_bytes: bytes - 1,
-                    ..AgentLimits::default()
-                })
+                .model_projection(
+                    AgentLimits {
+                        image_input: true,
+                        max_request_bytes: bytes - 1,
+                        ..AgentLimits::default()
+                    },
+                    |_| None
+                )
                 .unwrap(),
             crate::ToolResultProjection::RequestLimitExceeded,
         );
@@ -1814,7 +1820,7 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
         assert!(model_result.images.is_empty());
         assert_eq!(
             model_result.result["output_withheld"],
-            serde_json::to_value(output.model_projection(agent.limits).unwrap()).unwrap()
+            serde_json::to_value(output.model_projection(agent.limits, |_| None).unwrap()).unwrap()
         );
         assert!(model_result.result.get("notice").is_some());
         assert!(model_result.result.get("error").is_none());
@@ -1872,6 +1878,7 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
                 .as_ref()
                 .unwrap()
                 .projection
+                .as_ref()
                 .and_then(crate::ToolResultProjection::notice)
                 .is_some()
         );

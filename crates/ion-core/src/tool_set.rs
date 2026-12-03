@@ -158,6 +158,14 @@ pub trait ToolExecutor: Send + Sync {
     /// The Turn awaits this future through cancellation; dropping it cannot
     /// establish settlement or undo unobserved external effects.
     fn execute<'a>(&'a self, invocation: crate::ToolInvocation<'a>) -> BoxFuture<'a, ToolOutput>;
+
+    /// Optional model-facing excerpt of this executor's observed text result
+    /// when the full result alone would fill the context window. Return an
+    /// excerpt within the supplied encoded JSON byte budget, or None. Do not
+    /// perform I/O, repeat effects, or change the observation.
+    fn model_excerpt(&self, _output: &ToolOutput, _max_bytes: usize) -> Option<Value> {
+        None
+    }
 }
 
 /// An inseparable definition and executable identity, published for a future
@@ -718,6 +726,19 @@ impl ToolCatalog {
             .is_some_and(|entry| {
                 matches!(entry.route, ToolRoute::Search | ToolRoute::Composition(..))
             })
+    }
+
+    pub(crate) fn model_excerpt(
+        &self,
+        call: &ToolCall,
+        output: &ToolOutput,
+        max_bytes: usize,
+    ) -> Option<Value> {
+        let entry = self.positions.get(&call.name).map(|&i| &self.entries[i])?;
+        let ToolRoute::Executor(executor) = &entry.route else {
+            return None;
+        };
+        executor.model_excerpt(output, max_bytes)
     }
 
     pub fn activity(&self, call: &ToolCall) -> ToolActivity {
