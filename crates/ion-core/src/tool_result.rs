@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::{AgentLimits, json_size::encoded_len, request::calibration::bytes_to_tokens};
 
-const MAX_MODEL_EXCERPT_BYTES: usize = 1536;
 const RESULT_RETRIEVAL: &str = "The original observation is saved. If available, use history action read with this entry and a small limit. Do not rerun a tool just to recover its output.";
 const ARTIFACT_RETRIEVAL: &str = "Retained Session bytes. Use history action artifact with this result entry and zero-based artifact index; Code Mode children use inspectSaved kind artifact. Offsets and next_offset are raw bytes; data_bytes is this page's original raw byte count, not JS string or encoded length; page encoding is utf8 for readable text or base64 for other bytes. Consume the final page's data before treating null next_offset as EOF; follow nonnull next_offset.";
 
@@ -184,8 +183,28 @@ pub enum ToolResultProjection {
     ImagesUnsupported,
     RequestLimitExceeded,
     ContextWindowExceeded,
-    /// An executor-supplied projection, checked and committed with the result.
+    /// An earlier persisted model view. Do not regenerate it on reopen.
     Excerpt(Value),
+    /// Text supplied and bounded by the executor, checked before settlement.
+    Text(ToolModelText),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolModelText {
+    pub text: String,
+    pub truncated: bool,
+}
+
+impl AgentLimits {
+    pub(crate) fn model_tool_text_budget(self) -> usize {
+        // At the cold estimate of three bytes per token, this leaves two
+        // thirds of a known window for instructions, history and the reply.
+        // Executors can impose a smaller presentation cap.
+        (self.max_request_bytes / 2).min(
+            self.context_window_tokens
+                .map_or(usize::MAX, |window| window as usize),
+        )
+    }
 }
 
 impl ToolOutput {
@@ -212,10 +231,16 @@ impl ToolOutput {
     pub(crate) fn model_projection(
         &self,
         limits: AgentLimits,
-        excerpt: impl FnOnce(usize) -> Option<Value>,
+        model_text: Option<ToolModelText>,
     ) -> Result<ToolResultProjection, serde_json::Error> {
         if !limits.image_input && !self.images.is_empty() {
             return Ok(ToolResultProjection::ImagesUnsupported);
+        }
+        if self.images.is_empty()
+            && let Some(text) = model_text
+            && encoded_len(&text.text)? <= limits.model_tool_text_budget()
+        {
+            return Ok(ToolResultProjection::Text(text));
         }
         // ImageContent validates at construction/deserialization. It is not an
         // arbitrary base64 string requiring another tolerant validation branch.
@@ -242,16 +267,6 @@ impl ToolOutput {
             && let Some(window) = limits.context_window_tokens
             && bytes_to_tokens(bytes) >= u64::from(window)
         {
-            // Excerpts are a small fraction of the window even on small routes.
-            // Keep headroom for the notice and ordinary request framing.
-            let budget = MAX_MODEL_EXCERPT_BYTES
-                .min(window as usize / 4)
-                .min(limits.max_request_bytes / 4);
-            if let Some(value) = excerpt(budget)
-                && encoded_len(&value)? <= budget
-            {
-                return Ok(ToolResultProjection::Excerpt(value));
-            }
             return Ok(ToolResultProjection::ContextWindowExceeded);
         }
         Ok(ToolResultProjection::Observed)
@@ -271,11 +286,22 @@ impl ToolResultProjection {
                 Some("Result not shared with model: exceeds context window")
             }
             Self::Excerpt(_) => Some("Model received a bounded excerpt of this result"),
+            Self::Text(text) if text.truncated => {
+                Some("Model received an output tail; original retained")
+            }
+            Self::Text(_) => None,
         }
     }
 
     fn model_value(&self, entry: u64) -> Option<Value> {
         use serde_json::json;
+        if let Self::Text(text) = self {
+            return Some(if text.truncated {
+                json!({"output":text.text,"entry":entry,"notice":RESULT_RETRIEVAL})
+            } else {
+                json!(text.text)
+            });
+        }
         let notice = self.model_notice(entry)?;
         Some(match self {
             Self::Excerpt(value) => json!({"output_excerpt":value,"entry":entry,"notice":notice}),
@@ -288,7 +314,7 @@ impl ToolResultProjection {
 
     fn model_notice(&self, entry: u64) -> Option<String> {
         match self {
-            Self::Observed => None,
+            Self::Observed | Self::Text(_) => None,
             Self::ImagesUnsupported => Some(format!(
                 "The observed tool output includes images unsupported by this route and was withheld from model context. Committed Session entry {entry} retains its original output. Withholding does not undo effects or authorize rerunning the tool."
             )),
@@ -326,7 +352,7 @@ mod tests {
                             context_window_tokens: window,
                             ..AgentLimits::default()
                         },
-                        |_| None,
+                        None,
                     )
                     .unwrap(),
                 expected
@@ -335,31 +361,29 @@ mod tests {
     }
 
     #[test]
-    fn only_bounded_excerpts_replace_the_oversize_notice() {
+    fn model_text_has_a_separate_encoded_bound() {
         let output = ToolOutput::success(serde_json::json!({"text": "x".repeat(20_000)}));
         let limits = AgentLimits {
             context_window_tokens: Some(4096),
             ..AgentLimits::default()
         };
+        let too_large = ToolModelText {
+            text: "x".repeat(4096),
+            truncated: true,
+        };
         assert_eq!(
-            output
-                .model_projection(limits, |budget| Some(Value::String("x".repeat(budget))))
-                .unwrap(),
+            output.model_projection(limits, Some(too_large)).unwrap(),
             ToolResultProjection::ContextWindowExceeded
         );
+        let diagnostic = ToolModelText {
+            text: "diagnostic".into(),
+            truncated: true,
+        };
         assert_eq!(
             output
-                .model_projection(limits, |_| Some(serde_json::json!({"text":"diagnostic"})))
+                .model_projection(limits, Some(diagnostic.clone()))
                 .unwrap(),
-            ToolResultProjection::Excerpt(serde_json::json!({"text":"diagnostic"}))
-        );
-        assert_eq!(
-            ToolOutput::success(Value::Null)
-                .model_projection(limits, |_| panic!(
-                    "normal text must not ask for an excerpt"
-                ))
-                .unwrap(),
-            ToolResultProjection::Observed
+            ToolResultProjection::Text(diagnostic)
         );
     }
 

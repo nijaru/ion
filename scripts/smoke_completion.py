@@ -184,9 +184,10 @@ class Fixture:
                         step = fixture.compaction_step
                         if step in ("second", "reject"):
                             output = json.loads(messages[-1]["content"])
-                            assert not output["is_error"] and output["result"]["output"]["exit_code"] == 0, "large-output command failed"
-                            artifact = output["result"]["artifacts"][0]
-                            assert artifact["bytes"] == 70000 and artifact["complete"], artifact
+                            tail = output["result"]["output"]
+                            assert not output["is_error"] and 0 < len(tail) < 70000, "large-output command failed"
+                            assert set(tail) == ({"A"} if step == "second" else {"B"})
+                            assert "entry" in output["result"] and "history" in output["result"]["notice"]
                         if step in ("first", "second"):
                             marker = "A" if step == "first" else "B"
                             command = "python3 -c " + shlex.quote(f"import sys; sys.stdout.write('{marker}' * 70000)")
@@ -345,6 +346,11 @@ def smoke():
                 assert len(cuts) == 1 and cuts[0]["through_entry"] >= coordinate, cuts
                 assert coordinate in cuts[0]["retained_inputs"], "readiness retention was not durable"
                 assert fixture.compaction_step == "done"
+                bash_results = [entry["data"]["result"]["outcome"]["output"] for entry in entries
+                                if entry["kind"] == "tool_result" and entry["data"]["result"]["name"] == "bash"]
+                captures = [artifact for result in bash_results for artifact in result["artifacts"]]
+                assert len(captures) == 2
+                assert all(artifact["bytes"] == 70000 and artifact["complete"] for artifact in captures), captures
             job = rpc.job()
             assert job["joined"] and job["completion"]["state"] == "offered", "offer must not acknowledge the report"
             fixture.effect(case)

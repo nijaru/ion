@@ -86,6 +86,7 @@ impl ToolDefinition {
 pub(crate) enum ToolExecution {
     Observed {
         output: ToolOutput,
+        model_text: Option<crate::ToolModelText>,
         /// Deferred capabilities to add to the next request's declared loadout.
         activate: Vec<ToolSpec>,
     },
@@ -98,6 +99,7 @@ impl ToolExecution {
     pub(crate) fn output(output: ToolOutput) -> Self {
         Self::Observed {
             output,
+            model_text: None,
             activate: Vec::new(),
         }
     }
@@ -159,12 +161,15 @@ pub trait ToolExecutor: Send + Sync {
     /// establish settlement or undo unobserved external effects.
     fn execute<'a>(&'a self, invocation: crate::ToolInvocation<'a>) -> BoxFuture<'a, ToolOutput>;
 
-    /// Optional model-facing excerpt of this executor's observed text result
-    /// when the full result alone would fill the context window. Return an
-    /// excerpt within the supplied encoded JSON byte budget, or None. Do not
-    /// perform I/O, repeat effects, or change the observation.
-    fn model_excerpt(&self, _output: &ToolOutput, _max_bytes: usize) -> Option<Value> {
-        None
+    /// Execute a direct model call once. An executor can return text for the
+    /// model separately from its observation. The JSON-encoded text must fit
+    /// within the supplied byte budget. Other callers use `execute`.
+    fn execute_for_model<'a>(
+        &'a self,
+        invocation: crate::ToolInvocation<'a>,
+        _text_budget: usize,
+    ) -> BoxFuture<'a, (ToolOutput, Option<crate::ToolModelText>)> {
+        Box::pin(async move { (self.execute(invocation).await, None) })
     }
 }
 
@@ -728,19 +733,6 @@ impl ToolCatalog {
             })
     }
 
-    pub(crate) fn model_excerpt(
-        &self,
-        call: &ToolCall,
-        output: &ToolOutput,
-        max_bytes: usize,
-    ) -> Option<Value> {
-        let entry = self.positions.get(&call.name).map(|&i| &self.entries[i])?;
-        let ToolRoute::Executor(executor) = &entry.route else {
-            return None;
-        };
-        executor.model_excerpt(output, max_bytes)
-    }
-
     pub fn activity(&self, call: &ToolCall) -> ToolActivity {
         self.definition(&call.name).map_or_else(
             || ToolActivity::external(&call.name),
@@ -877,7 +869,17 @@ impl ToolCatalog {
                         };
                     }
                     let invocation = invocation.with_tool_selection(&self.selection);
-                    ToolExecution::output(executor.execute(invocation).await)
+                    if let Some(budget) = invocation.model_text_budget() {
+                        let (output, model_text) =
+                            executor.execute_for_model(invocation, budget).await;
+                        ToolExecution::Observed {
+                            output,
+                            model_text,
+                            activate: Vec::new(),
+                        }
+                    } else {
+                        ToolExecution::output(executor.execute(invocation).await)
+                    }
                 }))
             }
             ToolRoute::Composition(runtime, limits) => ToolDispatch::Composition(runtime, *limits),
@@ -1004,6 +1006,7 @@ impl ToolCatalog {
                 images: Vec::new(),
                 is_error: false,
             },
+            model_text: None,
             activate,
         }
     }
@@ -1292,7 +1295,10 @@ mod tests {
         else {
             panic!("tool search cannot select the composition gateway");
         };
-        let ToolExecution::Observed { output, activate } = execution.await else {
+        let ToolExecution::Observed {
+            output, activate, ..
+        } = execution.await
+        else {
             panic!("search was rejected")
         };
         assert!(!output.is_error);

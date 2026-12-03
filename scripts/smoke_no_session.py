@@ -53,18 +53,17 @@ class Handler(BaseHTTPRequestHandler):
                     call = ("bash", {"command": "grep -qx changed-line note.txt && python3 -B -c 'import sys; sys.stdout.buffer.write(b\"MEMORY_BEGIN\" + b\"a\" * 80000 + bytes([255]) + b\"MEMORY_END\")'"})
                 else:
                     assert tool["tool_call_id"] == "bash", tool
-                    assert "MEMORY_BEGIN" in tool["content"] and "MEMORY_END" in tool["content"], tool
-                    assert "stdout_file" not in tool["content"], tool
+                    view = json.loads(tool["content"])["result"]
+                    assert "MEMORY_BEGIN" not in view["output"] and "MEMORY_END" in view["output"]
+                    assert "entry" in view and "stdout_file" not in view
         elif user == "MEMORY_OVER_BUDGET":
             if messages[-1]["role"] == "user":
                 call = ("bash", {"command": "python3 -B -c 'print(\"BEGIN_QUOTA\" + \"z\" * (17 * 1024 * 1024) + \"END_QUOTA\")'"})
             else:
                 assert messages[-1]["tool_call_id"] == "bash"
                 result = json.loads(messages[-1]["content"])["result"]
-                assert "BEGIN_QUOTA" in result["stdout"] and "END_QUOTA" in result["stdout"]
-                assert result["stdout_complete"] and result["stdout_truncated"] and result["stdout_omitted_bytes"] > 16 * 1024 * 1024
-                assert result["stdout_artifact"] is None and "capture limit" in result["stdout_artifact_error"], result["stdout_artifact_error"]
-                assert "stdout_file" not in result
+                assert "BEGIN_QUOTA" not in result["output"] and "END_QUOTA" in result["output"]
+                assert "entry" in result and "stdout_file" not in result
         elif user == "MEMORY_FOLLOWUP":
             assert any(message.get("content") == "MEMORY_HEADLESS" for message in messages), messages
         else:
@@ -166,6 +165,7 @@ for line in sys.stdin:
             results = [entry["data"]["result"] for entry in view["entries"] if entry["kind"] == "tool_result"]
             output = next(result for result in results if result["call_id"] == "bash")["outcome"]["output"]
             assert output["artifacts"][0]["bytes"] > 80000 and "stdout_file" not in output["value"], output
+            assert "MEMORY_BEGIN" in output["value"]["stdout"] and "MEMORY_END" in output["value"]["stdout"]
             receipt = call("get_request", key=key)["receipt"]
             assert receipt["end"] == "completed", receipt
             repeat = call("submit_request", key=key, message="MEMORY_CODING")
@@ -197,8 +197,14 @@ for line in sys.stdin:
         assert end["type"] == "run_end" and len(end["inputs"]) == 2, end
         assert all(item["status"] == "completed" for item in end["inputs"]), end
         assert not run("sessions").stdout and run("--session", session["id"], "inspect", check=False).returncode
-        overflow = run("--no-session", "run", "MEMORY_OVER_BUDGET")
-        assert "DONE_MEMORY_OVER_BUDGET" in overflow.stdout, overflow
+        overflow = run("--no-session", "--json", "run", "MEMORY_OVER_BUDGET")
+        records = [json.loads(line) for line in overflow.stdout.splitlines()]
+        assert any(event["type"] == "final" and event["text"] == "DONE_MEMORY_OVER_BUDGET" for event in records)
+        result = next(event["output"] for event in records if event["type"] == "tool_finished")
+        assert "BEGIN_QUOTA" in result["stdout"] and "END_QUOTA" in result["stdout"]
+        assert result["stdout_complete"] and result["stdout_truncated"] and result["stdout_omitted_bytes"] > 16 * 1024 * 1024
+        assert result["stdout_artifact"] is None and "capture limit" in result["stdout_artifact_error"]
+        assert "stdout_file" not in result
         no_storage()
         for mode in ("inline", "fullscreen"):
             master, slave = pty.openpty()

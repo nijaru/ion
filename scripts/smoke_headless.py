@@ -86,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
                     event({"content": "The parser test failed."}, "stop")
                 elif len(reserve_requests) == 1:
                     event({"tool_calls": [{"index": 0, "id": "parser-test", "type": "function", "function": {
-                        "name": "bash", "arguments": json.dumps({"command": "printf ran >> test-ran; cat stdout.log; cat stderr.log >&2; exit 1"})}}]},
+                        "name": "bash", "arguments": json.dumps({"command": "printf ran >> test-ran; cat stdout.log stderr.log; exit 1"})}}]},
                           "tool_calls", {"prompt_tokens": 3500, "completion_tokens": 50})
                 else:
                     event({"content": "PARSER_FAILURE_OBSERVED"}, "stop")
@@ -179,18 +179,17 @@ class Handler(BaseHTTPRequestHandler):
                   "tool_calls")
 
         if step == 0:
-            call("test", "bash", command="printf ran >> test-ran; cat test.log; cat test.stderr >&2; exit 1")
+            call("test", "bash", command="printf ran >> test-ran; cat test.log test.stderr; exit 1")
             return
 
         results = {message["tool_call_id"]: json.loads(message["content"])
                    for message in body["messages"] if message["role"] == "tool"}
         test = results["test"]
-        excerpt = test["result"]["output_excerpt"]
-        assert test["is_error"] and excerpt["exit_code"] == 1 and excerpt["signal"] is None, test
-        assert not excerpt["cancelled"] and not excerpt["timed_out"], test
-        assert excerpt["stderr"] == result_stderr and "history" in test["result"]["notice"], test
-        assert "middle of output omitted" in excerpt["stdout"] and result_diagnostic not in excerpt["stdout"], test
-        assert len(json.dumps(excerpt, ensure_ascii=False, separators=(",", ":")).encode()) <= 1536
+        excerpt = test["result"]["output"]
+        assert test["is_error"] and excerpt.endswith("Command exited with code 1"), test
+        assert result_stderr in excerpt and "history" in test["result"]["notice"], test
+        assert result_diagnostic not in excerpt and "0999 observed" in excerpt, test
+        assert len(json.dumps(excerpt, ensure_ascii=False, separators=(",", ":")).encode()) <= 8192
         if step > 1:
             original_wire = result_window_requests[1]["messages"][-1]["content"]
             assert json.loads(original_wire) == test, "reopen changed the model-facing excerpt"
@@ -539,21 +538,23 @@ def exercise_active_result_reserve(work, endpoint):
     assert reply == "PARSER_FAILURE_OBSERVED\n", reply
     assert len(reserve_requests) == 2, "optional reserve compaction replaced the active test output"
     continuation = reserve_requests[-1]
-    assert continuation["tools"] and 0 < continuation["max_completion_tokens"] < 512
+    assert continuation["tools"] and continuation["max_completion_tokens"] == 512
     wire = continuation["messages"][-1]
     assert (wire["role"], wire["tool_call_id"]) == ("tool", "parser-test"), wire.keys()
     test = json.loads(wire["content"])
-    assert test["is_error"] and test["result"]["exit_code"] == 1
-    assert test["result"]["stdout"] == reserve_stdout and test["result"]["stderr"] == reserve_diagnostic
+    assert test["is_error"] and test["result"]["output"].endswith("Command exited with code 1")
+    assert reserve_diagnostic in test["result"]["output"]
+    assert len(test["result"]["output"]) < len(reserve_stdout)
 
     before = entries(database)
     [observed] = [entry["data"]["result"]["outcome"] for entry in before if entry["kind"] == "tool_result"]
-    assert observed["state"] == "observed" and observed["output"]["value"] == test["result"]
+    assert observed["state"] == "observed" and observed["output"]["value"]["exit_code"] == 1
+    assert observed["output"]["value"]["stdout"] == reserve_stdout + reserve_diagnostic
     assert not any(entry["kind"] == "compacted" for entry in before)
     assert json.loads(invoke("--session", database, "inspect"))["entries"] == before
     assert entries(database) == before and len(reserve_requests) == 2
     assert (workspace / "test-ran").read_text() == "ran"
-    print("Ion active tool result: exact failed-test diagnostic reaches model with a smaller reply budget: OK")
+    print("Ion active tool result: bounded failed-test tail reaches model without needing compaction: OK")
 
 
 def exercise_result_window(work, endpoint):
@@ -580,9 +581,10 @@ def exercise_result_window(work, endpoint):
     observed = result["data"]["result"]["outcome"]
     assert observed["state"] == "observed"
     value = observed["output"]["value"]
-    assert value["stdout"] == result_log and value["stderr"] == result_stderr and value["exit_code"] == 1
+    assert value["stdout"] == result_log + result_stderr and value["stderr"] == "" and value["exit_code"] == 1
     wire = json.loads(result_window_requests[1]["messages"][-1]["content"])["result"]
-    assert wire["entry"] == result["entry"] and observed["projection"] == {"excerpt": wire["output_excerpt"]}
+    assert wire["entry"] == result["entry"]
+    assert observed["projection"] == {"text": {"text": wire["output"], "truncated": True}}
     assert len(result_window_requests) == 2, "passive inspection generated"
     reply = invoke("--session", database, "run", "Read the saved diagnostic near row 500 without retesting.")
     assert reply == result_diagnostic + "\n"

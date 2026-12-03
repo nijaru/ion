@@ -117,11 +117,9 @@ class Provider(BaseHTTPRequestHandler):
                 envelope = json.loads(tool_messages[-1]["content"])
                 assert envelope["is_error"] is True, envelope
                 result = envelope["result"]
-                assert result["exit_code"] == 1 and result["signal"] is None, result
-                assert not result["cancelled"] and not result["timed_out"], result
-                assert result["wait_error"] is None, result
-                assert "Ran 3 tests" in result["stderr"] and "FAILED (failures=2)" in result["stderr"], result
-                assert "test_positive" in result["stderr"] and "test_negative" in result["stderr"], result
+                assert result.endswith("Command exited with code 1"), result
+                assert "Ran 3 tests" in result and "FAILED (failures=2)" in result, result
+                assert "test_positive" in result and "test_negative" in result, result
                 reads = {message["tool_call_id"]: json.loads(message["content"]) for message in tool_messages[2:4]}
                 observed_source = reads["read-source"]["result"]
                 calls = [
@@ -161,9 +159,8 @@ class Provider(BaseHTTPRequestHandler):
                 assert tool_messages[-1]["tool_call_id"] == "run-tests", tool_messages[-1]
                 envelope = json.loads(tool_messages[-1]["content"])
                 assert envelope["is_error"] is False, envelope
-                assert envelope["result"]["exit_code"] == 0, envelope
-                assert "Ran 3 tests" in envelope["result"]["stderr"] and "OK" in envelope["result"]["stderr"], envelope
-                assert envelope["result"]["stdout"] == "5\n", envelope
+                result = envelope["result"]
+                assert "Ran 3 tests" in result and "OK" in result and "5\n" in result, result
                 self.send_final("CODING_SMOKE_OK")
             elif count == 6:
                 assert [message["content"] for message in body["messages"] if message["role"] == "user"] == [PROMPT, FOLLOWUP], body
@@ -438,11 +435,18 @@ def qualify(client):
         assert [result["outcome"]["state"] for result in results] == ["not_dispatched"] * 2 + ["observed"] * 5, results
         wire_results = {message["tool_call_id"]: json.loads(message["content"]) for message in requests[-1]["messages"] if message["role"] == "tool"}
         for result in results[2:]:
-            output = result["outcome"]["output"]
-            assert output["value"] == wire_results[result["call_id"]]["result"], result
-            assert output["is_error"] == wire_results[result["call_id"]]["is_error"], result
-        assert results[4]["outcome"]["output"]["is_error"] is True, results[4]
-        assert results[-1]["outcome"]["output"]["is_error"] is False, results[-1]
+            outcome = result["outcome"]
+            output = outcome["output"]
+            wire = wire_results[result["call_id"]]
+            if result["name"] == "bash":
+                assert outcome["projection"] == {"text": {"text": wire["result"], "truncated": False}}
+            else:
+                assert output["value"] == wire["result"], result
+            assert output["is_error"] == wire["is_error"], result
+        failed = results[4]["outcome"]["output"]
+        passed = results[-1]["outcome"]["output"]
+        assert failed["is_error"] and failed["value"]["exit_code"] == 1, failed
+        assert not passed["is_error"] and passed["value"]["exit_code"] == 0, passed
         assert results[-1]["outcome"]["output"]["value"]["stdout"] == "5\n", results[-1]
         assistants = [entry["data"] for entry in view["entries"] if entry["kind"] == "assistant"]
         calls = {part["ToolCall"]["id"]: part["ToolCall"]

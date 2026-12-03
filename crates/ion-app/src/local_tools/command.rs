@@ -15,6 +15,8 @@ use super::{ToolOutput, error};
 use crate::ShellOutputObserver;
 use ion_core::OutputStream;
 
+mod model_tail;
+
 /// Raw bytes retained per stream in the bounded preview.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const OUTPUT_HEAD_BYTES: usize = 8 * 1024;
@@ -208,53 +210,36 @@ pub(super) async fn run(
     }
 }
 
-/// Derive a compact view of this module's own observed command result.
-pub(super) fn model_excerpt(output: &ToolOutput, max_bytes: usize) -> Option<Value> {
-    let observation = output.value.as_object()?;
-    let stdout = observation.get("stdout")?.as_str()?;
-    let stderr = observation.get("stderr")?.as_str()?;
-    let mut value = json!({
-        "exit_code": observation.get("exit_code")?,
-        "signal": observation.get("signal")?,
-        "wait_error": observation.get("wait_error")?,
-        "cancelled": observation.get("cancelled")?,
-        "timed_out": observation.get("timed_out")?,
-        "stdout": "",
-        "stderr": "",
-    });
-    let overhead = serde_json::to_vec(&value).ok()?.len();
-    let mut budget = max_bytes.checked_sub(overhead)?;
-    // Favor the useful stream without letting a highly escaped excerpt
-    // overrun its serialized budget. The full observation stays unchanged.
-    while budget >= 64 {
-        let secondary = budget / 4;
-        let (out, err) = if output.is_error && !stderr.is_empty() {
-            let out = stdout.len().min(secondary);
-            (out, budget - out)
-        } else {
-            let err = stderr.len().min(secondary);
-            (budget - err, err)
-        };
-        value["stdout"] = json!(excerpt_stream(stdout, out));
-        value["stderr"] = json!(excerpt_stream(stderr, err));
-        if serde_json::to_vec(&value).ok()?.len() <= max_bytes {
-            return Some(value);
-        }
-        budget /= 2;
-    }
-    None
-}
+/// Capture the model's bounded combined tail as the pipes are read, alongside
+/// the separate Session observation. Neither consumes the other's records.
+pub(super) async fn run_for_model(
+    environment: &crate::CommandEnvironment,
+    cwd: &Path,
+    args: &Value,
+    stop: CancellationToken,
+    artifacts: Option<ion_core::ArtifactSink>,
+    progress: Option<ShellOutputObserver>,
+    text_budget: usize,
+) -> (ToolOutput, Option<ion_core::ToolModelText>) {
+    use std::sync::{Arc, Mutex};
 
-fn excerpt_stream(text: &str, limit: usize) -> Cow<'_, str> {
-    if text.len() <= limit {
-        return Cow::Borrowed(text);
-    }
-    let Some(payload) = limit.checked_sub(OUTPUT_GAP.len()) else {
-        return Cow::Borrowed("");
-    };
-    let head = text.floor_char_boundary(payload / 2);
-    let tail = text.ceil_char_boundary(text.len() - (payload - head));
-    Cow::Owned(format!("{}{OUTPUT_GAP}{}", &text[..head], &text[tail..]))
+    let tail = Arc::new(Mutex::new(model_tail::Tail::new(text_budget)));
+    let collect: ShellOutputObserver = Arc::new({
+        let tail = tail.clone();
+        move |stream, chunk| {
+            tail.lock().unwrap().append(chunk);
+            if let Some(progress) = &progress {
+                progress(stream, chunk);
+            }
+        }
+    });
+    let output = run(environment, cwd, args, stop, artifacts, Some(collect)).await;
+    let tail = Arc::into_inner(tail)
+        .expect("native output observers joined before settlement")
+        .into_inner()
+        .unwrap();
+    let model_text = tail.finish(&output);
+    (output, model_text)
 }
 
 /// Observe without reaping so one-shot owners can terminate a reserved group.
@@ -763,29 +748,6 @@ mod tests {
     use ion_ai::ToolCall;
     use ion_core::{ToolCatalog, ToolSet, ToolSource};
     use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
-
-    #[test]
-    fn model_excerpt_favors_failure_diagnostics_within_the_encoded_bound() {
-        let stdout = format!("head 🦀{}🦀 tail", "\u{0007}".repeat(2000));
-        let stderr = "parser.rs:17: wrong offset 🦀";
-        let observation = json!({
-            "stdout":stdout,"stderr":stderr,"cancelled":false,"timed_out":false,
-            "signal":null,"wait_error":null,"exit_code":3
-        });
-        let output = ToolOutput {
-            is_error: true,
-            ..ToolOutput::success(observation.clone())
-        };
-        let excerpt = model_excerpt(&output, 1024).unwrap();
-        assert_eq!(excerpt["stderr"], stderr);
-        assert_eq!(excerpt["exit_code"], 3);
-        let text = excerpt["stdout"].as_str().unwrap();
-        assert!(text.starts_with("head 🦀") && text.ends_with("🦀 tail"));
-        assert!(text.contains(OUTPUT_GAP));
-        assert!(serde_json::to_vec(&excerpt).unwrap().len() <= 1024);
-        assert_eq!(output.value, observation);
-        assert_eq!(model_excerpt(&output, 80), None);
-    }
 
     fn tools(cwd: &Path) -> ToolCatalog {
         ToolSet::new([Arc::new(crate::LocalTools::new(cwd).unwrap()) as Arc<dyn ToolSource>])

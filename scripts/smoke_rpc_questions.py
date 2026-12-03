@@ -72,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                         assert decision["answers"] == expected_answers, decision
                     else:
                         assert decision == {"status": "cancelled", "reason": "user_cancelled"}, decision
-                    assert observed["dependent-1"]["exit_code"] == 0, observed
+                    assert observed["dependent-1"] == "(no output)", observed
                     delta, finish = {"content": "QUESTION_FLOW_OK"}, "stop"
             payload = {"id": "questions", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
             encoded = b"data: " + json.dumps(payload).encode() + b"\n\ndata: [DONE]\n\n"

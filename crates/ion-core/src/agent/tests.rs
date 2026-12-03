@@ -1752,7 +1752,7 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
                         max_request_bytes: bytes,
                         ..AgentLimits::default()
                     },
-                    |_| None
+                    None
                 )
                 .unwrap(),
             crate::ToolResultProjection::Observed,
@@ -1765,7 +1765,7 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
                         max_request_bytes: bytes - 1,
                         ..AgentLimits::default()
                     },
-                    |_| None
+                    None
                 )
                 .unwrap(),
             crate::ToolResultProjection::RequestLimitExceeded,
@@ -1820,7 +1820,7 @@ async fn model_result_limits_preserve_observed_effects_and_inspection() {
         assert!(model_result.images.is_empty());
         assert_eq!(
             model_result.result["output_withheld"],
-            serde_json::to_value(output.model_projection(agent.limits, |_| None).unwrap()).unwrap()
+            serde_json::to_value(output.model_projection(agent.limits, None).unwrap()).unwrap()
         );
         assert!(model_result.result.get("notice").is_some());
         assert!(model_result.result.get("error").is_none());

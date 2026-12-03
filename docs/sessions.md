@@ -153,14 +153,15 @@ save provisional text from a cancelled or disconnected stream.
 
 Original result envelopes and retained captures remain in the Session's SQLite database after compaction. Native command overflow/raw bytes, omitted web snapshots (converted text, not raw HTML), and retained MCP responses/resources use typed artifact receipts. Capture completeness is separate from command or server success. Partial, unfinished and unclaimed captures are retained conservatively, not automatically deleted or replayed.
 
-If a single text tool result would fill the configured context window, Ion
-sends a bounded view instead of the full output. For native `bash`, the
-model gets the observed exit status and short excerpts, with more room for
-stderr on failure. Other tools without an excerpt get a notice. The view
-points to the original Session entry and is unchanged on reopen. When
-allowed, the model can page the retained result with `history`, using
-`{"action":"read","entry":N,"limit":1024}` and following `next_offset`.
-Omitting output does not undo the effect or authorize repeating it.
+For native `bash`, the model sees combined output in pipe-read order, capped
+at the last 2,000 lines or 50 KiB, with a smaller byte budget for small model
+windows. Failure status accompanies the output. A truncated reply points to
+the Session entry, where the original observation and available captures are
+kept. Other tools whose result alone would fill the context window get a
+notice pointing to the entry instead of the full result. Reopening doesn't
+change what the model saw. When allowed, use `history` with
+`{"action":"read","entry":N,"limit":1024}` and follow `next_offset`. Omitting
+output does not undo the effect or authorize repeating it.
 
 The coding `history` tool searches recorded evidence without rerunning effects. It can retrieve committed child outcomes after task removal or reopening; see [delegation recovery](delegation.md#lifetime-and-recovery). Search/read JSON omits thinking, provider replay, configuration, private `!!` shell records and typed image bytes.
 

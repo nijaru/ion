@@ -186,39 +186,76 @@ async fn file_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static)
         })
 }
 
-impl ToolExecutor for LocalExecutor {
-    fn model_excerpt(&self, output: &ToolOutput, max_bytes: usize) -> Option<Value> {
-        match self.operation {
-            LocalOperation::Shell => command::model_excerpt(output, max_bytes),
-            _ => None,
+impl LocalExecutor {
+    async fn shell(
+        &self,
+        invocation: ion_core::ToolInvocation<'_>,
+        text_budget: Option<usize>,
+    ) -> (ToolOutput, Option<ion_core::ToolModelText>) {
+        let args = &invocation.call().arguments;
+        let stop = invocation.stop().clone();
+        let artifacts = invocation.artifact_sink().cloned();
+        let progress = invocation.output_progress().map(|report| {
+            let observe: crate::ShellOutputObserver =
+                Arc::new(move |stream, bytes| report.append(stream, bytes));
+            observe
+        });
+        match text_budget {
+            Some(budget) => {
+                command::run_for_model(
+                    &self.tools.environment,
+                    &self.tools.cwd,
+                    args,
+                    stop,
+                    artifacts,
+                    progress,
+                    budget,
+                )
+                .await
+            }
+            None => (
+                command::run(
+                    &self.tools.environment,
+                    &self.tools.cwd,
+                    args,
+                    stop,
+                    artifacts,
+                    progress,
+                )
+                .await,
+                None,
+            ),
         }
+    }
+}
+
+impl ToolExecutor for LocalExecutor {
+    fn execute_for_model<'a>(
+        &'a self,
+        invocation: ion_core::ToolInvocation<'a>,
+        text_budget: usize,
+    ) -> BoxFuture<'a, (ToolOutput, Option<ion_core::ToolModelText>)> {
+        Box::pin(async move {
+            if matches!(self.operation, LocalOperation::Shell) {
+                self.shell(invocation, Some(text_budget)).await
+            } else {
+                (self.execute(invocation).await, None)
+            }
+        })
     }
 
     fn execute<'a>(
         &'a self,
         invocation: ion_core::ToolInvocation<'a>,
     ) -> BoxFuture<'a, ToolOutput> {
+        if matches!(self.operation, LocalOperation::Shell) {
+            return Box::pin(async move { self.shell(invocation, None).await.0 });
+        }
         let call = invocation.call();
         let stop = invocation.stop().clone();
         Box::pin(async move {
             if stop.is_cancelled() {
                 return error("cancelled before tool start");
-            }
-            if matches!(self.operation, LocalOperation::Shell) {
-                let progress = invocation.output_progress().map(|report| {
-                    let observe: crate::ShellOutputObserver =
-                        Arc::new(move |stream, bytes| report.append(stream, bytes));
-                    observe
-                });
-                return command::run(
-                    &self.tools.environment,
-                    &self.tools.cwd,
-                    &call.arguments,
-                    stop,
-                    invocation.artifact_sink().cloned(),
-                    progress,
-                )
-                .await;
             }
             // Keep the admitted call unchanged. Both instruction review and I/O
             // consume this one prepared path from the captured Host environment.
@@ -378,7 +415,7 @@ fn specs() -> Vec<ToolSpec> {
         ToolSpec { name: "grep".into(), description: "Search UTF-8 text in one file or recursively. Returns matching lines or snippets with line numbers and byte offsets for read. For root_kind=file, read root itself; otherwise resolve each match path relative to root. Uses find's traversal rules. If searched_files is 0, no text files were searched: check path and glob. If exhaustive is false, check omissions before concluding there are no matches.".into(), input_schema: json!({"type":"object","additionalProperties":false,"required":["pattern"],"properties":{"pattern":{"type":"string","minLength":1,"maxLength":4096,"description":"Regex, or literal text when literal=true."},"path":{"type":"string","description":format!("File or directory to search (default: current directory). {path_description}")},"glob":{"type":"string","minLength":1,"maxLength":4096,"description":"Optional file glob. A basename glob (e.g. '*.rs') matches at any depth. A glob with '/' is relative to the search root: for path='crates', use 'ion-app/**/*.rs', not 'crates/ion-app/**/*.rs'."},"ignore_case":{"type":"boolean","description":"Case-insensitive matching (default false)."},"literal":{"type":"boolean","description":"Treat pattern as literal text instead of a regex (default false)."},"context":{"type":"integer","minimum":0,"maximum":discovery::MAX_GREP_CONTEXT,"description":"Number of lines before and after each match (default 0), returned in the match's context array."},"limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Maximum matching lines (default 100)."}}}) },
         ToolSpec { name: "edit".into(), description: "Read the target first, then replace text in one UTF-8 file. Exact text wins; on a miss, complete lines may match ignoring trailing spaces and tabs. Each oldText must match once in the original file and edits must not overlap. Use base_digest only when the edit depends on the whole-file snapshot. Returns a bounded unified diff.".into(), input_schema: json!({"type":"object","additionalProperties":false,"required":["path","edits"],"properties":{"path":{"type":"string","description":path_description},"edits":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["oldText","newText"],"properties":{"oldText":{"type":"string","minLength":1},"newText":{"type":"string"}}}},"base_digest":{"type":"string","description":"Optional whole-file digest returned by read. Rejects any change since that read."}}}) },
         ToolSpec { name: "write".into(), description: "Create or replace a UTF-8 file, creating missing parents. For replacement, read the complete file and supply base_digest to reject stale writes; never reconstruct a file from a partial read. Use unconditional=true only for intentional unread replacement. Returns new_digest and a bounded diff when available.".into(), input_schema: json!({"type":"object","additionalProperties":false,"required":["path","content"],"properties":{"path":{"type":"string","description":path_description},"content":{"type":"string"},"base_digest":{"type":"string","description":"Complete-file digest returned by read; required for replacement unless unconditional is true."},"unconditional":{"type":"boolean","description":"Only for intentional unguarded replacement; do not use after a read."}}}) },
-        ToolSpec { name: BASH_TOOL_NAME.into(), description: "Run Bash (or POSIX sh if unavailable) in the working directory with host permissions, not in a sandbox. Returns the direct command exit and a UTF-8 preview of stdout and stderr (up to 64 KiB of raw bytes per stream). Longer streams show the beginning and end with an omission marker. When present, stdout_file and stderr_file point to the retained bytes in temporary files. Capture flags distinguish missing bytes and lossy decoding from command failure. When artifacts are retained, direct replies put command fields under output beside entry and artifacts. Use history action artifact with that entry and the stdout_artifact or stderr_artifact index instead of rerunning the command.".into(), input_schema: json!({"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"},"timeout":{"type":"number","exclusiveMinimum":0,"maximum":command::MAX_TIMEOUT_SECONDS,"description":"Positive timeout in seconds, optionally fractional. Omit for no timeout."}}}) },
+        ToolSpec { name: BASH_TOOL_NAME.into(), description: "Run Bash (or POSIX sh if unavailable) in the working directory with host permissions, not in a sandbox. Returns stdout and stderr together with the command's exit status on failure. Output is limited to the last 2,000 lines or 50 KiB (less for small context windows). A truncated reply gives a Session entry for retrieving the original output with history, when available.".into(), input_schema: json!({"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"},"timeout":{"type":"number","exclusiveMinimum":0,"maximum":command::MAX_TIMEOUT_SECONDS,"description":"Positive timeout in seconds, optionally fractional. Omit for no timeout."}}}) },
     ]
 }
 

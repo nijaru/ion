@@ -175,6 +175,7 @@ pub struct ToolInvocation<'a> {
     tool_selection: Option<&'a crate::ToolSelection>,
     artifacts: Option<crate::ArtifactSink>,
     progress: Option<ToolOutputProgress>,
+    model_text_budget: Option<usize>,
 }
 
 impl<'a> ToolInvocation<'a> {
@@ -192,6 +193,7 @@ impl<'a> ToolInvocation<'a> {
             tool_selection: None,
             artifacts: None,
             progress: None,
+            model_text_budget: None,
         }
     }
 
@@ -215,6 +217,15 @@ impl<'a> ToolInvocation<'a> {
     pub(crate) fn with_model_messages(mut self, messages: &'a [Message]) -> Self {
         self.model_messages = messages;
         self
+    }
+
+    pub(crate) fn with_model_text_budget(mut self, budget: usize) -> Self {
+        self.model_text_budget = Some(budget);
+        self
+    }
+
+    pub(crate) fn model_text_budget(&self) -> Option<usize> {
+        self.model_text_budget
     }
 
     pub(crate) fn with_tool_selection(mut self, selection: &'a crate::ToolSelection) -> Self {
@@ -326,6 +337,7 @@ impl<'a> ToolInvocation<'a> {
                 tool_selection: None,
                 artifacts: None,
                 progress: None,
+                model_text_budget: None,
                 origin: Some(ToolOrigin {
                     session,
                     turn,

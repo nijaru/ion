@@ -273,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
             envelope = json.loads(output["output"])
             assert isinstance(envelope["is_error"], bool)
             payload = envelope["result"]
-            if "artifacts" in payload:
+            if isinstance(payload, dict) and "artifacts" in payload:
                 assert "entry" in payload
                 payload = payload["output"]
             return envelope["is_error"], payload
@@ -281,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             name, arguments = "bash", dict(command=coding["command"], timeout=5)
         elif step == 2:
             failed, output = result(1)
-            assert failed and output["exit_code"] == 1 and "CODING_CHECK_FAILED" in output["stdout"]
+            assert failed and "CODING_CHECK_FAILED" in output and output.endswith("Command exited with code 1")
             assert coding["counter"].read_text() == "0\n"
             name, arguments = "read", dict(path="answer.py")
         elif step in (3, 5):
@@ -309,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
             name, arguments = "bash", dict(command=coding["command"], timeout=5)
         else:
             failed, output = result(6)
-            assert not failed and output["exit_code"] == 0 and "CODING_CHECK_PASSED" in output["stdout"]
+            assert not failed and "CODING_CHECK_PASSED" in output
             assert coding["counter"].read_text() == "0\n2\n"
             return finish([message("msg_coding_final", "REPAIR_VERIFIED")])
         invocation = call(arguments, name=name)
@@ -351,9 +351,7 @@ class Handler(BaseHTTPRequestHandler):
                        for line in part["text"].splitlines() if line.startswith("{")]
             results = [part["ToolResult"] for record in records for part in record["content"] if "ToolResult" in part]
             assert len(results) == 1 and results[0]["call_id"] == "call_overflow_seed" and not results[0]["is_error"]
-            observed = results[0]["result"]["Full"]
-            observed = observed.get("output", observed)
-            assert observed["exit_code"] == 0 and observed["stdout"] == "PRESSURE_EFFECT_OBSERVED\n"
+            assert results[0]["result"]["Full"] == "PRESSURE_EFFECT_OBSERVED\n"
             return finish([message("msg_overflow_summary", "PRESSURE_RECOVERY_SUMMARY: the counter already ran once.")])
         recovered_input = json.dumps(body["input"])
         assert "OVERFLOW_CIPHER" not in recovered_input
