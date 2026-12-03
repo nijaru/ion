@@ -127,7 +127,7 @@ pub use resources::{
     ResourcePaths, ResourceSelection, Resources, Skill, SystemPrompts,
 };
 pub use search_tools::{SearchBackend, SearchFallback, SearchRoute, SearchSettings, SearchTools};
-pub use session_catalog::{SessionCatalog, SessionSummary};
+pub use session_catalog::{SessionBrowseEntry, SessionCatalog, SessionSummary};
 pub use tool_veto::{ToolVeto, ToolVetoSettings};
 pub use user_commands::{CommandCatalog, CommandConfig, CommandOrigin, UserCommand};
 pub use web_tools::WebTools;

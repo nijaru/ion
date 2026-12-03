@@ -1122,6 +1122,34 @@ impl Session {
         Self::inspect_report(path.as_ref(), |_| {}, Some(stop))
     }
 
+    /// Visit committed conversation text during one read-only validation pass.
+    /// Only plain text from accepted prompts, steering and assistant messages
+    /// is visited. The callback must only project data: the journal may still
+    /// fail validation or be cancelled before this function returns.
+    pub fn inspect_conversation_until(
+        path: impl AsRef<Path>,
+        mut visit_text: impl FnMut(&str),
+        stop: &CancellationToken,
+    ) -> Result<SessionMetadata, SessionError> {
+        Self::inspect_report(
+            path.as_ref(),
+            |entry| {
+                let message = match entry {
+                    SessionEntry::TurnStarted { input, .. }
+                    | SessionEntry::Steering { input, .. }
+                    | SessionEntry::Assistant { message: input, .. } => input,
+                    _ => return,
+                };
+                for part in &message.content {
+                    if let Content::Text(text) = part {
+                        visit_text(text);
+                    }
+                }
+            },
+            Some(stop),
+        )
+    }
+
     /// Validate one saved cut and account for all recorded routes and purposes
     /// without acquiring write ownership or retaining the raw history.
     pub fn inspect_usage(

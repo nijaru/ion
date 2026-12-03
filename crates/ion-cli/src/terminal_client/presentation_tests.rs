@@ -1567,21 +1567,24 @@ fn session_picker_detail_never_hides_the_selected_row() {
         selected: 2,
         items: navigation::session_items(
             (0..3)
-                .map(|index| ion_app::SessionSummary {
-                    id: format!("019abc{index:02}-f012-4567-89ab-cdef01234567")
-                        .parse()
-                        .unwrap(),
-                    path: PathBuf::from(format!("/session-{index}")),
-                    cwd: None,
-                    name: Some("saved task".into()),
-                    preview: Some("saved prompt".into()),
-                    latest_prompt: None,
-                    model: Some(ion_ai::ModelRef {
-                        provider: "smoke".into(),
-                        model: "model".into(),
-                    }),
-                    turns: index + 1,
-                    updated: std::time::UNIX_EPOCH,
+                .map(|index| ion_app::SessionBrowseEntry {
+                    summary: ion_app::SessionSummary {
+                        id: format!("019abc{index:02}-f012-4567-89ab-cdef01234567")
+                            .parse()
+                            .unwrap(),
+                        path: PathBuf::from(format!("/session-{index}")),
+                        cwd: None,
+                        name: Some("saved task".into()),
+                        preview: Some("saved prompt".into()),
+                        latest_prompt: None,
+                        model: Some(ion_ai::ModelRef {
+                            provider: "smoke".into(),
+                            model: "model".into(),
+                        }),
+                        turns: index + 1,
+                        updated: std::time::UNIX_EPOCH,
+                    },
+                    conversation: String::new(),
                 })
                 .collect(),
             Some("019abc02-f012-4567-89ab-cdef01234567"),

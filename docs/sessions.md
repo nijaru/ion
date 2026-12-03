@@ -17,7 +17,7 @@ ion sessions         # list saved Sessions
 ion --session UUID   # reopen a particular Session
 ```
 
-In chat, `/name Fix parser tests` names the current Session. `/resume` opens the saved-Session browser; search by name, opening or latest prompt preview, ID or directory. Quoted phrases and multiple search terms are supported. The browser marks the current Session and shows the full ID and recorded model in its details. Follow the displayed controls to filter named Sessions or cancel without switching.
+In chat, `/name Fix parser tests` names the current Session. Use `/resume` to search by name, ID, directory, or words from any saved prompt or assistant reply. Quotes match a phrase, even across line breaks. Search does not include reasoning or tool payloads. The browser marks the current Session and shows the full ID and recorded model in its details. Follow the displayed controls to filter named Sessions or cancel without switching.
 
 Press Tab in either picker to switch between the current folder and all folders. In an idle chat, select a Session from another folder to adopt its saved workspace and model without starting tools or sending a request. You can also type `/resume ID` or `/resume PATH`. If the target cannot open, your current Session stays bound. Ion does not carry project-resource approval to a different checkout.
 

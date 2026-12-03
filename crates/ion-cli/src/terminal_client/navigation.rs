@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use ion_ai::Message;
-use ion_app::{SessionControl, SessionSummary};
+use ion_app::{SessionBrowseEntry, SessionControl, SessionSummary};
 use ion_core::{ForkPoint, TurnEndReason, TurnSummary};
 
 use super::session_search::MessageSearch;
@@ -307,7 +307,7 @@ fn fork_item(item: TurnSummary, after: bool) -> Option<PickerItem> {
 }
 
 pub(super) fn session_items(
-    sessions: Vec<SessionSummary>,
+    sessions: Vec<SessionBrowseEntry>,
     current_id: Option<&str>,
     show_cwd: bool,
     now: SystemTime,
@@ -315,25 +315,30 @@ pub(super) fn session_items(
     let current_id = current_id.and_then(|id| id.parse::<uuid::Uuid>().ok());
     sessions
         .into_iter()
-        .map(|session| {
-            let is_current = current_id == Some(session.id);
-            let mut label = session_label(&session, is_current);
-            let mut detail = session_detail(&session, is_current, now);
-            if show_cwd && let Some(cwd) = &session.cwd {
-                let cwd = plain(&cwd.display().to_string());
-                label.push_str(&format!("  {cwd}"));
-                detail.push_str(&format!("\nfolder {cwd}"));
-            }
-            PickerItem {
-                label,
-                detail: Some(detail),
-                value: PickerValue::Session {
-                    search: super::session_search::SessionSearch::new(&session),
-                    path: session.path,
-                    id: session.id,
-                },
-            }
-        })
+        .map(
+            |SessionBrowseEntry {
+                 summary: session,
+                 conversation,
+             }| {
+                let is_current = current_id == Some(session.id);
+                let mut label = session_label(&session, is_current);
+                let mut detail = session_detail(&session, is_current, now);
+                if show_cwd && let Some(cwd) = &session.cwd {
+                    let cwd = plain(&cwd.display().to_string());
+                    label.push_str(&format!("  {cwd}"));
+                    detail.push_str(&format!("\nfolder {cwd}"));
+                }
+                PickerItem {
+                    label,
+                    detail: Some(detail),
+                    value: PickerValue::Session {
+                        search: super::session_search::SessionSearch::new(&session, conversation),
+                        path: session.path,
+                        id: session.id,
+                    },
+                }
+            },
+        )
         .collect()
 }
 
@@ -575,7 +580,10 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let recent = now - Duration::from_secs(125);
         let item = session_items(
-            vec![summary("Named\u{1b}[31m task", None, recent)],
+            vec![SessionBrowseEntry {
+                summary: summary("Named\u{1b}[31m task", None, recent),
+                conversation: String::new(),
+            }],
             Some("019abcde-f012-3456-789a-bcdef0123456"),
             false,
             now,

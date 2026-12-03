@@ -8,10 +8,11 @@ pub(super) struct SessionSearch {
     id: String,
     preview: String,
     latest_prompt: String,
+    conversation: String,
 }
 
 impl SessionSearch {
-    pub fn new(session: &SessionSummary) -> Self {
+    pub fn new(session: &SessionSummary, conversation: String) -> Self {
         Self {
             name: session.name.as_deref().unwrap_or_default().to_lowercase(),
             cwd: session
@@ -30,6 +31,7 @@ impl SessionSearch {
                 .as_deref()
                 .unwrap_or_default()
                 .to_lowercase(),
+            conversation,
         }
     }
 
@@ -120,10 +122,14 @@ impl SessionQuery {
                 fields.iter().any(|field| field.contains(word))
                     || fuzzy(word, &session.name)
                     || fuzzy(word, &session.cwd)
+                    || session.conversation.contains(word)
             }
-            Token::Phrase(phrase) => fields
-                .iter()
-                .any(|field| normalize_whitespace(field).contains(phrase)),
+            Token::Phrase(phrase) => {
+                fields
+                    .iter()
+                    .any(|field| normalize_whitespace(field).contains(phrase))
+                    || session.conversation.contains(phrase)
+            }
         })
     }
 }

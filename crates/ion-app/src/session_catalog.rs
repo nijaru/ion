@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use ion_ai::ModelRef;
-use ion_core::{Session, SessionInputPreview};
+use ion_core::{Session, SessionError, SessionInputPreview, SessionMetadata};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +31,14 @@ pub struct SessionSummary {
     pub model: Option<ModelRef>,
     pub turns: usize,
     pub updated: SystemTime,
+}
+
+/// A passive resume candidate and its picker-lifetime search projection.
+#[derive(Debug)]
+pub struct SessionBrowseEntry {
+    pub summary: SessionSummary,
+    /// Lowercase committed conversation text with normalized whitespace.
+    pub conversation: String,
 }
 
 impl SessionCatalog {
@@ -98,17 +106,50 @@ impl SessionCatalog {
         let Some(paths) = self.paths_until(Some(stop))? else {
             return Ok(None);
         };
-        self.scan_paths(paths, false, stop)
+        let sessions = self.scan_paths(paths, false, stop, |path| {
+            Ok((Session::inspect_metadata_until(path, stop)?, ()))
+        })?;
+        Ok(sessions.map(|rows| rows.into_iter().map(|(summary, ())| summary).collect()))
     }
 
-    /// Read coding Sessions across workspace namespaces, excluding workspace-free
-    /// applications and nested managed children. This never changes the catalog's
-    /// namespace or grants authority to execute in a discovered directory.
-    pub fn scan_all(&self, stop: &CancellationToken) -> Result<Option<Vec<SessionSummary>>> {
-        let Some(paths) = self.workspace_paths(stop)? else {
-            return Ok(None);
+    /// Discover searchable resume candidates without opening a writer. All
+    /// workspaces excludes workspace-free apps and nested managed children;
+    /// discovery itself does not grant authority to enter any workspace.
+    pub fn browse(
+        &self,
+        all_workspaces: bool,
+        stop: &CancellationToken,
+    ) -> Result<Option<Vec<SessionBrowseEntry>>> {
+        let paths = if all_workspaces {
+            self.workspace_paths(stop)?
+        } else {
+            self.paths_until(Some(stop))?
         };
-        self.scan_paths(paths, true, stop)
+        let Some(paths) = paths else { return Ok(None) };
+        let sessions = self.scan_paths(paths, all_workspaces, stop, |path| {
+            let mut conversation = String::new();
+            let metadata = Session::inspect_conversation_until(
+                path,
+                |text| {
+                    for word in text.to_lowercase().split_whitespace() {
+                        if !conversation.is_empty() {
+                            conversation.push(' ');
+                        }
+                        conversation.push_str(word);
+                    }
+                },
+                stop,
+            )?;
+            Ok((metadata, conversation))
+        })?;
+        Ok(sessions.map(|rows| {
+            rows.into_iter()
+                .map(|(summary, conversation)| SessionBrowseEntry {
+                    summary,
+                    conversation,
+                })
+                .collect()
+        }))
     }
 
     fn workspace_paths(&self, stop: &CancellationToken) -> Result<Option<Vec<PathBuf>>> {
@@ -144,28 +185,32 @@ impl SessionCatalog {
         Ok(Some(paths))
     }
 
-    fn scan_paths(
+    fn scan_paths<T>(
         &self,
         paths: Vec<PathBuf>,
         all_workspaces: bool,
         stop: &CancellationToken,
-    ) -> Result<Option<Vec<SessionSummary>>> {
+        mut inspect: impl FnMut(&Path) -> Result<(SessionMetadata, T), SessionError>,
+    ) -> Result<Option<Vec<(SessionSummary, T)>>> {
         let mut sessions = Vec::new();
         for path in paths {
             if stop.is_cancelled() {
                 return Ok(None);
             }
-            match self.summary(path, all_workspaces, Some(stop)) {
-                Ok(Some(summary)) => sessions.push(summary),
-                Ok(None) => {}
-                Err(ion_core::SessionError::InspectionCancelled) => return Ok(None),
+            match inspect(&path) {
+                Ok((metadata, data)) => {
+                    if let Some(summary) = self.scoped_summary(path, metadata, all_workspaces) {
+                        sessions.push((summary, data));
+                    }
+                }
+                Err(SessionError::InspectionCancelled) => return Ok(None),
                 Err(_) => {} // Damaged and incomplete databases are not discoverable.
             }
         }
         if stop.is_cancelled() {
             return Ok(None);
         }
-        sessions.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+        sessions.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
         Ok((!stop.is_cancelled()).then_some(sessions))
     }
 
@@ -178,20 +223,21 @@ impl SessionCatalog {
         paths_in(&self.directory(), stop)
     }
 
-    fn summary(
+    fn local_summary(&self, path: PathBuf) -> Result<Option<SessionSummary>, SessionError> {
+        let view = Session::inspect_metadata(&path)?;
+        Ok(self.scoped_summary(path, view, false))
+    }
+
+    fn scoped_summary(
         &self,
         path: PathBuf,
+        view: SessionMetadata,
         all_workspaces: bool,
-        stop: Option<&CancellationToken>,
-    ) -> Result<Option<SessionSummary>, ion_core::SessionError> {
-        let view = match stop {
-            Some(stop) => Session::inspect_metadata_until(&path, stop)?,
-            None => Session::inspect_metadata(&path)?,
-        };
+    ) -> Option<SessionSummary> {
         if (all_workspaces && view.cwd.is_none()) || (!all_workspaces && view.cwd != self.cwd) {
-            return Ok(None);
+            return None;
         }
-        Ok(summary(path, view))
+        summary(path, view)
     }
 
     pub fn latest(&self) -> Result<SessionSummary> {
@@ -203,7 +249,7 @@ impl SessionCatalog {
         recent.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
         recent
             .into_iter()
-            .find_map(|(path, _)| self.summary(path, false, None).ok().flatten())
+            .find_map(|(path, _)| self.local_summary(path).ok().flatten())
             .context("no saved session for this directory")
     }
 
@@ -217,7 +263,7 @@ impl SessionCatalog {
             .filter(|path| {
                 Session::inspect_id(path).is_ok_and(|identity| identity.to_string().starts_with(id))
             })
-            .filter_map(|path| self.summary(path, false, None).ok().flatten())
+            .filter_map(|path| self.local_summary(path).ok().flatten())
             .filter(|summary| summary.id.to_string().starts_with(id));
         let first = matches.next().context("session ID was not found")?;
         if matches.next().is_some() {
@@ -315,7 +361,7 @@ fn paths_in(directory: &Path, stop: Option<&CancellationToken>) -> Result<Option
     Ok(Some(paths))
 }
 
-fn summary(path: PathBuf, view: ion_core::SessionMetadata) -> Option<SessionSummary> {
+fn summary(path: PathBuf, view: SessionMetadata) -> Option<SessionSummary> {
     let updated = modified(&path).ok()?;
     let plain = |text: &str| {
         text.chars()
@@ -640,34 +686,37 @@ mod tests {
         assert_eq!(catalog.list().unwrap().len(), 1);
         assert_eq!(workspace_free.list().unwrap().len(), 1);
         let all = catalog
-            .scan_all(&CancellationToken::new())
+            .browse(true, &CancellationToken::new())
             .unwrap()
             .unwrap();
         assert_eq!(all.len(), 2);
-        assert!(all.iter().any(|item| item.cwd == catalog.cwd));
-        assert!(all.iter().any(|item| item.cwd == other.cwd));
+        assert!(all.iter().any(|item| item.summary.cwd == catalog.cwd));
+        assert!(all.iter().any(|item| item.summary.cwd == other.cwd));
+        assert!(
+            all.iter()
+                .all(|item| item.conversation.contains("saved prompt"))
+        );
         for (path, before) in saved {
             assert_eq!(Session::inspect(&path).unwrap().entries, before);
         }
         let stop = CancellationToken::new();
         stop.cancel();
-        assert!(catalog.scan_all(&stop).unwrap().is_none());
+        assert!(catalog.browse(true, &stop).unwrap().is_none());
         let missing = SessionCatalog::new(root.join("absent"), None);
-        assert_eq!(
+        assert!(
             missing
-                .scan_all(&CancellationToken::new())
+                .browse(true, &CancellationToken::new())
                 .unwrap()
                 .unwrap()
-                .len(),
-            0
+                .is_empty()
         );
-        assert!(missing.scan_all(&stop).unwrap().is_none());
+        assert!(missing.browse(true, &stop).unwrap().is_none());
         assert!(!root.join("absent").exists());
         let broken = root.join("broken");
         fs::write(&broken, b"not a directory").unwrap();
         assert!(
             SessionCatalog::new(broken, None)
-                .scan_all(&CancellationToken::new())
+                .browse(true, &CancellationToken::new())
                 .is_err()
         );
         fs::remove_dir_all(root).unwrap();

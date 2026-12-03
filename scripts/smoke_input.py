@@ -73,6 +73,13 @@ class Handler(BaseHTTPRequestHandler):
                 "index": 0, "id": "copy-read", "type": "function",
                 "function": {"name": "read", "arguments": '{"path":"fixture.txt"}'},
             }]}
+        if prompt == "RESUME_MIDDLE_PROMPT":
+            if body["messages"][-1]["role"] == "user":
+                delta = {"tool_calls": [{"index": 0, "id": "resume-read", "type": "function",
+                                         "function": {"name": "read", "arguments": '{"path":"fixture.txt"}'}}]}
+            else:
+                assert "PRIVATE_RESUME_TOOL_BYTES" in user_text(body), body
+                delta = {"content": "Decided on a violet\n  ledger for the new format."}
         if prompt == "MCP_DEFERRED_ORDINARY":
             assert not any(t["function"]["name"].startswith("mcp__") for t in body["tools"]), body
         if prompt in ("MCP_DEFERRED_DISCOVERY", "MCP_DIRECT_READY"):
@@ -2505,6 +2512,9 @@ def exercise_resume(work, base_env, endpoint):
                         "--wire", "chat-completions"], env=env, capture_output=True, check=True)
         for cwd, prompt in ((a, "RESUME_ALPHA"), (b, "RESUME_BETA")):
             subprocess.run([binary, "--cwd", cwd, "-p", prompt], env=env, capture_output=True, check=True)
+        (b / "fixture.txt").write_text("PRIVATE_RESUME_TOOL_BYTES\n")
+        for prompt in ("RESUME_MIDDLE_PROMPT", "RESUME_BETA_LATEST"):
+            subprocess.run([binary, "--cwd", b, "-c", "-p", prompt], env=env, capture_output=True, check=True)
         paths = set(home.rglob("*.sqlite"))
         assert len(paths) == 2
         # Passive inspection with a startup browser has no coding owner, but it
@@ -2599,8 +2609,16 @@ def exercise_resume(work, base_env, endpoint):
             terminal.send(b"\x1br")
             terminal.wait(lambda: "Resume session" in terminal.text())
             terminal.output.clear()
-            terminal.send(b"\tRESUME_BETA")
-            terminal.wait(lambda: selected(terminal))
+            terminal.send(b"\t")
+            # Passively opening older Alpha must not move it ahead of Beta.
+            terminal.wait(lambda: "2 match(es)" in terminal.text() and selected(terminal))
+            terminal.output.clear()
+            terminal.send("PRIVATE_RESUME_TOOL_BYTES")
+            terminal.wait(lambda: "PRIVATE_RESUME_TOOL_BYTES" in terminal.text() and "0 match(es)" in terminal.text())
+            terminal.output.clear()
+            query = 'RESUME_MIDDLE_PROMPT "violet ledger"'
+            terminal.send("\x15" + query)
+            terminal.wait(lambda: query in terminal.text() and selected(terminal))
             terminal.output.clear()
             terminal.send(b"\r")
             terminal.wait_ready(lambda: "Session resumed" in terminal.text())
@@ -2647,12 +2665,13 @@ def exercise_resume(work, base_env, endpoint):
         terminal = Terminal(a, env, mode, ["--resume", "--tui-mode", mode], redirected_stdin=True)
         try:
             terminal.wait(lambda: "RESUME_ALPHA" in terminal.text())
-            terminal.send("RESUME_BETA\t")
+            terminal.send('"Violet Ledger"\t')
             terminal.wait(lambda: selected(terminal))
             terminal.paint()
             terminal.output.clear()
             terminal.send(b"\r")
             terminal.wait_ready(lambda: "resume-saved/saved-model" in terminal.text())
+            assert {path: path.read_bytes() for path in paths} == snapshots, "startup resume changed Session facts"
             assert "default-model" not in terminal.text()
             assert len(requests) == before_requests
             terminal.send("RESUME_CHECK_BETA\r")
@@ -2669,7 +2688,8 @@ def exercise_resume(work, base_env, endpoint):
         views = [json.loads(subprocess.run([binary, "--session", path, "inspect"], env=env,
                                           capture_output=True, check=True).stdout) for path in paths]
         target, = [view for view in views if view["cwd"] == str(b.resolve())]
-        assert sum(entry["kind"] == "turn_ended" for entry in target["entries"]) == 2
+        assert sum(entry["kind"] == "turn_ended" for entry in target["entries"]) == 4
+        assert "PRIVATE_RESUME_TOOL_BYTES" in json.dumps(target["entries"]), "missing retained read evidence"
         assert set(home.rglob("*.sqlite")) == paths
         assert (home / "models.json").read_bytes() == defaults
 
@@ -2813,7 +2833,7 @@ def exercise_resume(work, base_env, endpoint):
         assert (home / "models.json").read_bytes() == defaults
         assert len(requests) == before_requests + 1 and not unexpected_connections
         requests.clear()
-        print(f"Resume {mode}: scoped search, live workspace switch and parked draft, passive reopen, model/cwd fences and terminal restoration: OK", flush=True)
+        print(f"Resume {mode}: recent order, conversation search, passive workspace switch, parked draft, model/cwd fences and terminal restoration: OK", flush=True)
 
 
 def choose_startup_api_model(terminal):

@@ -15,7 +15,7 @@ use crate::keybindings::KeyBindings;
 use crate::terminal_completion::FileScope;
 use anyhow::{Context, Result};
 use ion_ai::ModelRef;
-use ion_app::{SessionCatalog, SessionSummary};
+use ion_app::{SessionBrowseEntry, SessionCatalog};
 use ion_terminal::KeyEvent;
 #[cfg(test)]
 use ion_terminal::{KeyCode, Modifiers};
@@ -197,7 +197,7 @@ struct PickerJob {
 pub(super) enum PickerOutput {
     Cancelled,
     Files { paths: Vec<String>, limited: bool },
-    Sessions(Vec<SessionSummary>),
+    Sessions(Vec<SessionBrowseEntry>),
     AccountPicker(Box<Picker>, Option<String>),
     AccountNotice(String),
 }
@@ -736,14 +736,11 @@ impl Pickers {
                 let catalog = sessions.catalog.clone();
                 let all_workspaces = sessions.all_workspaces;
                 tokio::task::spawn_blocking(move || {
-                    let result = if all_workspaces {
-                        catalog.scan_all(&worker_stop)
-                    } else {
-                        catalog.scan(&worker_stop)
-                    };
-                    result.map(|sessions| {
-                        sessions.map_or(PickerOutput::Cancelled, PickerOutput::Sessions)
-                    })
+                    catalog
+                        .browse(all_workspaces, &worker_stop)
+                        .map(|sessions| {
+                            sessions.map_or(PickerOutput::Cancelled, PickerOutput::Sessions)
+                        })
                 })
             }
         };

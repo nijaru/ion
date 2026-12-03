@@ -136,16 +136,19 @@ fn files(path: &str) -> Result<PickerOutput> {
 }
 
 fn sessions(path: &str) -> Result<PickerOutput> {
-    Ok(PickerOutput::Sessions(vec![SessionSummary {
-        id: "019abcde-f012-3456-789a-bcdef0123456".parse().unwrap(),
-        path: path.into(),
-        cwd: Some("/workspace".into()),
-        name: Some("saved task".into()),
-        preview: Some("saved prompt".into()),
-        latest_prompt: None,
-        model: None,
-        turns: 2,
-        updated: UNIX_EPOCH,
+    Ok(PickerOutput::Sessions(vec![SessionBrowseEntry {
+        summary: ion_app::SessionSummary {
+            id: "019abcde-f012-3456-789a-bcdef0123456".parse().unwrap(),
+            path: path.into(),
+            cwd: Some("/workspace".into()),
+            name: Some("saved task".into()),
+            preview: Some("saved prompt".into()),
+            latest_prompt: None,
+            model: None,
+            turns: 2,
+            updated: UNIX_EPOCH,
+        },
+        conversation: String::new(),
     }]))
 }
 
@@ -656,6 +659,7 @@ fn session_search_matches_independent_metadata_fields_not_painted_labels() {
             "/work/AlphaProject",
             "needle haystack",
             Some("Normalize slug case"),
+            "need old orchid notes later confirmed violet ledger",
         ),
         (
             "11111111-1111-4111-8111-abcdef012345",
@@ -663,6 +667,7 @@ fn session_search_matches_independent_metadata_fields_not_painted_labels() {
             "/work/Other",
             "B e t a",
             None,
+            "unrelated",
         ),
         (
             "22222222-2222-4222-8222-987654321abc",
@@ -670,20 +675,26 @@ fn session_search_matches_independent_metadata_fields_not_painted_labels() {
             "/work/café",
             "tab\tline\nend",
             None,
+            "",
         ),
     ]
     .into_iter()
-    .map(|(id, name, cwd, preview, latest_prompt)| SessionSummary {
-        id: id.parse().unwrap(),
-        path: id.into(),
-        name: name.map(str::to_owned),
-        cwd: Some(cwd.into()),
-        preview: Some(preview.into()),
-        latest_prompt: latest_prompt.map(str::to_owned),
-        model: None,
-        turns: 1,
-        updated: UNIX_EPOCH,
-    })
+    .map(
+        |(id, name, cwd, preview, latest_prompt, conversation)| SessionBrowseEntry {
+            summary: ion_app::SessionSummary {
+                id: id.parse().unwrap(),
+                path: id.into(),
+                name: name.map(str::to_owned),
+                cwd: Some(cwd.into()),
+                preview: Some(preview.into()),
+                latest_prompt: latest_prompt.map(str::to_owned),
+                model: None,
+                turns: 1,
+                updated: UNIX_EPOCH,
+            },
+            conversation: conversation.into(),
+        },
+    )
     .collect();
     let mut picker = Picker {
         title: "Resume session",
@@ -704,7 +715,9 @@ fn session_search_matches_independent_metadata_fields_not_painted_labels() {
         ("\"beta needle\"", vec![]),
         ("\"needle    haystack\"", vec![0]),
         ("needle \"slug case\"", vec![0]),
-        ("beta", vec![0]), // Preview characters do not acquire fuzzy matching.
+        ("orchid \"ViOLET ledger\"", vec![0]),
+        ("ochnot", vec![]), // Conversation is literal, not fuzzy.
+        ("beta", vec![0]),  // Preview characters do not acquire fuzzy matching.
         ("[current]", vec![]),
         ("needle missing", vec![]),
         ("\"beta", vec![]),
@@ -736,17 +749,20 @@ async fn named_sessions_filter_metadata_without_rescanning_or_accepting_stale_ro
         ("/blank", Some(" \t")),
     ]
     .into_iter()
-    .map(|(path, name)| SessionSummary {
-        id: uuid::Uuid::new_v4(),
-        path: path.into(),
-        cwd: Some("/workspace".into()),
-        name: name.map(str::to_owned),
-        // A preview mentioning names must not make an unnamed Session named.
-        preview: Some("saved named prompt".into()),
-        latest_prompt: None,
-        model: None,
-        turns: 1,
-        updated: UNIX_EPOCH,
+    .map(|(path, name)| SessionBrowseEntry {
+        summary: ion_app::SessionSummary {
+            id: uuid::Uuid::new_v4(),
+            path: path.into(),
+            cwd: Some("/workspace".into()),
+            name: name.map(str::to_owned),
+            // A preview mentioning names must not make an unnamed Session named.
+            preview: Some("saved named prompt".into()),
+            latest_prompt: None,
+            model: None,
+            turns: 1,
+            updated: UNIX_EPOCH,
+        },
+        conversation: String::new(),
     })
     .collect();
     let (mut pickers, release) = held_job(
