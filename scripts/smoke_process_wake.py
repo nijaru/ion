@@ -339,7 +339,12 @@ exit 7'''
             result = fact["result"]
             observed = result["outcome"]
             assert observed["state"] == "observed" and observed["output"]["is_error"] is False, result
-            assert observed["output"]["value"] == self.results[result["call_id"]], result
+            value = observed["output"]["value"]
+            if result["name"] == "write":
+                assert observed["projection"] == {"without_fields": ["diff"]}, result
+                assert "+exit=7\n+PROCESS_STDOUT:" in value["diff"]["text"], result
+                value = {key: field for key, field in value.items() if key != "diff"}
+            assert value == self.results[result["call_id"]], result
         assert [record["turn"] for record in rpc.records if record["type"] == "automated_turn_started"] == [2]
         assert [record["turn"] for record in rpc.records if record["type"] == "turn_end"] == [1, 2]
         assert self.requests == 6 and not self.failures, (self.requests, self.failures)
