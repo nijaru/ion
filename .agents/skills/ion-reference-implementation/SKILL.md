@@ -12,10 +12,11 @@ description: Use when selecting, changing, or assessing an Ion workflow or runti
   action, not a historical handoff or the newest completed slice. If evidence
   is missing, establish it before choosing a fix or claiming completion.
 - Open the pinned stock Pi implementation and test for the equivalent
-  workflow before choosing behavior. If source doesn't settle the interaction,
-  exercise the actual reference build. Record the revision, paths, observation,
-  and any justified departure in the plan. Mark unavailable evidence as
-  unverified. Match Pi's user and model conventions by default, not its ABI.
+  workflow before choosing behavior. Source and tests are normally enough.
+  Run the reference build only for an open question such as rendering or
+  interaction timing. Record the revision, paths, observation, and any
+  justified departure in the plan. Mark unavailable evidence as unverified.
+  Match Pi's user and model conventions by default, not its ABI.
 - Use other references only for named questions: fx for terminal behavior
   and built-binary checks, Codex for automation contracts, Strands for external
   Rust caller ergonomics, Pi Durable or Infinity for hosted waits. Review a
@@ -52,11 +53,11 @@ description: Use when selecting, changing, or assessing an Ion workflow or runti
   against the reference, with exact revisions. If the observed failure was
   deterministic, keep a focused regression test where it adds coverage.
 - A scripted provider verifies harness mechanics, not unscripted coding.
-  For a model-driven comparison, use the same approved route and effort where
-  possible, equivalent inputs, and an independent result. Inspect what reached
-  the model before blaming the harness or the model. Don't run live without
-  approval. Don't infer product completion from a patch or one matched task;
-  use the accepted workflow criteria and keep unverified claims open.
+  When an unresolved difference calls for a model-driven comparison, use
+  equivalent inputs and the same approved route and effort where possible.
+  Inspect what reached the model before blaming the harness or the model.
+  Don't run live without approval. Don't infer product completion from a
+  patch or one task; use the accepted criteria and keep unverified claims open.
 - After a few related fixes, reassess the whole ordinary workflow and reorder
   the remaining work. Don't require a leaderboard, ABI clone, or adoption trial.
 - For a new or widened runtime dependency, explain why it's needed and review
