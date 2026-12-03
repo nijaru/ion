@@ -554,12 +554,7 @@ fn disclosure_hints_point_to_recorded_tools() {
         std::path::Path::new("/workspace"),
     );
     let published = rows(&items, 160, &options);
-    for label in [
-        "read outputs folded",
-        "earlier stdout lines",
-        "stdout truncated",
-        "more diff",
-    ] {
+    for label in ["read outputs folded", "stdout truncated", "more diff"] {
         let notice = published
             .iter()
             .find(|row| row.to_string().contains(label))
@@ -1249,7 +1244,19 @@ fn nested_wrapping_keeps_sibling_rails_for_actions_and_details() {
             activities: vec![parent],
         })],
     };
-    let rows = plain_rows(&projection, 24);
+    let rows: Vec<_> = rows(
+        &projection.items,
+        24,
+        &RenderOptions::new(
+            OutputDetail::Expanded,
+            &Theme::default(),
+            ThinkingVisibility::Hidden,
+            std::path::Path::new("/workspace"),
+        ),
+    )
+    .iter()
+    .map(ToString::to_string)
+    .collect();
     let first = rows
         .iter()
         .position(|row| row.starts_with("  ├ Ran"))
@@ -1752,10 +1759,14 @@ fn grouped_tools_are_hierarchical_and_mutations_are_visually_distinct() {
     }
     assert!(rendered.contains("├ Read src/a.rs, src/b.rs, src/c.rs"));
     assert!(rendered.contains("├ Edited src/parser.rs · 2 replacements"));
-    assert!(rendered.contains("└ Ran cargo test"));
-    assert!(rendered.contains("  └ stdout"));
-    assert!(rendered.contains("running 148 tests"));
-    assert!(rendered.contains("test result: ok. 148 passed"));
+    assert!(
+        rendered.ends_with("└ Ran cargo test · output folded"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("stdout") && !rendered.contains("148 tests"),
+        "{rendered}"
+    );
     let expanded = rows(
         &projection.items,
         100,

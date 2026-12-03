@@ -122,6 +122,7 @@ struct DisplayActivity {
     summary: String,
     changes: Option<crate::edit_diff::LineChanges>,
     detail: Option<String>,
+    output_folded: bool,
     source: std::ops::Range<usize>,
     observation: bool,
     state: ActivityState,
@@ -541,6 +542,7 @@ fn coalesced_observation(
         kind,
         summary,
         detail: None,
+        output_folded: false,
         source,
         observation: true,
         state: ActivityState::Completed,
@@ -620,6 +622,7 @@ fn display_activity(
             summary: crate::tool_output::delegation::summary(activity),
             changes: None,
             detail: None,
+            output_folded: false,
             source: index..index + 1,
             observation: false,
             state: activity.state,
@@ -699,6 +702,8 @@ fn display_activity(
         summary,
         changes: crate::edit_diff::recorded(activity).and_then(|diff| diff.changes),
         detail,
+        output_folded: options.detail == OutputDetail::Compact
+            && crate::tool_output::has_folded_command_output(activity),
         source: index..index + 1,
         observation,
         state: activity.state,
@@ -901,7 +906,13 @@ fn push_activity(
         } else {
             width
         };
-        source = fit_mapped(source, available).0;
+        let suffix = Line::styled(" · output folded", theme.style(Role::Secondary));
+        if item.output_folded && suffix.width() <= available / 2 {
+            source = fit_mapped(source, available - suffix.width()).0;
+            source.append(&MappedLine::generated(suffix, 0));
+        } else {
+            source = fit_mapped(source, available).0;
+        }
         prefix
     } else {
         continuation

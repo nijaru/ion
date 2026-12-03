@@ -151,11 +151,9 @@ fn compact_command_header_is_shared_by_fullscreen_and_native_publication() {
     let mut view = ConversationView::default();
     let width = 30;
     let primary = presenter.publication(&document, width, Rows::Pending, &options);
-    assert_eq!(primary.len(), 3);
+    assert_eq!(primary.len(), 1);
     assert!(primary[0].to_string().starts_with("• Ran python3"));
     assert!(primary[0].to_string().ends_with('…'));
-    assert_eq!(primary[1].to_string(), "  └ stdout");
-    assert_eq!(primary[2].to_string(), "    check passed");
     assert_eq!(
         presenter.window(&document, &mut view, (width, 10), false, false, &options),
         primary

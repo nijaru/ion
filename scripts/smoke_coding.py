@@ -283,6 +283,18 @@ def terminal_turn(workspace, env, session_id, prompt, expected):
                 break
             assert not receipt.exists() and time.monotonic() < deadline, pane
             time.sleep(0.02)
+        if session_id is None:
+            # Wait for committed rows to replace the provisional command preview.
+            while "output folded" not in pane or "Working (Esc" in pane:
+                assert time.monotonic() < deadline, pane
+                pane = tmux("capture-pane", "-p", "-S", "-", "-t", "ion")
+                time.sleep(0.02)
+            assert "Exited 1" in pane and "FAILED (failures=2)" in pane, pane
+            assert "Edited ~/calculator.py" in pane, pane
+            settled = pane.splitlines()
+            success = next(i for i, line in enumerate(settled) if "output folded" in line)
+            assert settled[success].startswith("└ Ran PYTHONPATH"), pane
+            assert next(line for line in settled[success + 1:] if line.strip()) == expected, pane
         tmux("send-keys", "-t", "ion", "C-d", "C-d")
         deadline = time.monotonic() + 5
         while not receipt.exists() or not receipt.read_text():

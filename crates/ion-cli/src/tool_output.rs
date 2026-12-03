@@ -122,7 +122,7 @@ pub(crate) fn render_activity(
             prefix,
             width,
             detail,
-            if successful { 4 } else { 3 },
+            if successful { 0 } else { 3 },
             successful,
         );
     }
@@ -194,6 +194,19 @@ pub(crate) fn render_activity(
             Preview::Head(3),
         );
     }
+}
+
+pub(crate) fn has_folded_command_output(activity: &TranscriptActivity) -> bool {
+    activity.activity.kind == ToolActivityKind::Command
+        && activity.state == ActivityState::Completed
+        && activity.result.as_ref().is_some_and(|result| {
+            !result.is_error
+                && ["stdout", "stderr"].iter().any(|stream| {
+                    result.value[stream]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())
+                })
+        })
 }
 
 fn successful_read(activity: &TranscriptActivity) -> bool {
@@ -316,6 +329,7 @@ pub(crate) fn render_command(
     compact_lines: usize,
     successful: bool,
 ) {
+    let folded = compact_lines == 0 && detail.detail == OutputDetail::Compact;
     let failures_first = !successful && detail.detail == OutputDetail::Compact;
     let fields = if failures_first {
         [Field::Stderr, Field::Stdout]
@@ -326,7 +340,7 @@ pub(crate) fn render_command(
         let stream = field.label();
         let incomplete = output[format!("{stream}_complete")].as_bool() == Some(false);
         let truncated = output[format!("{stream}_truncated")].as_bool() == Some(true);
-        if let Some(text) = output[stream].as_str().filter(|text| !text.is_empty()) {
+        if !folded && let Some(text) = output[stream].as_str().filter(|text| !text.is_empty()) {
             note(rows, prefix, stream, width, detail.theme);
             render_text(
                 rows,
@@ -746,7 +760,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn command_previews_keep_short_stdout_and_bound_long_stderr() {
+    fn command_previews_fold_success_and_keep_failed_diagnostics() {
         let mut activity = TranscriptActivity {
             identity: ion_core::TranscriptActivityIdentity::Tool(ion_core::ToolOccurrence {
                 assistant_entry: 2,
@@ -771,11 +785,11 @@ pub(crate) mod tests {
             child_progress: None,
         };
         let theme = Theme::default();
-        for (state, mode, compact) in [
-            (ActivityState::Completed, OutputDetail::Compact, true),
-            (ActivityState::Completed, OutputDetail::Expanded, false),
-            (ActivityState::Failed, OutputDetail::Compact, true),
-            (ActivityState::TimedOut, OutputDetail::Compact, true),
+        for (state, mode) in [
+            (ActivityState::Completed, OutputDetail::Compact),
+            (ActivityState::Completed, OutputDetail::Expanded),
+            (ActivityState::Failed, OutputDetail::Compact),
+            (ActivityState::TimedOut, OutputDetail::Compact),
         ] {
             activity.state = state;
             activity.result.as_mut().unwrap().is_error = state != ActivityState::Completed;
@@ -797,40 +811,15 @@ pub(crate) mod tests {
                 .map(|row| row.line.to_string())
                 .collect::<Vec<_>>()
                 .join("\n");
-            assert!(text.contains("OBSERVED_STDOUT"), "{text}");
-            assert!(text.contains("OBSERVED_STDERR"), "{text}");
-            assert_eq!(
-                text.contains("1 earlier stderr lines"),
-                compact && state == ActivityState::Completed,
-                "{text}"
-            );
+            let folded = state == ActivityState::Completed && mode == OutputDetail::Compact;
+            assert_eq!(text.contains("OBSERVED_STDOUT"), !folded, "{text}");
+            assert_eq!(text.contains("OBSERVED_STDERR"), !folded, "{text}");
             assert_eq!(
                 text.contains("2 middle stderr lines"),
-                compact && state != ActivityState::Completed,
+                mode == OutputDetail::Compact && state != ActivityState::Completed,
                 "{text}"
             );
         }
-        activity.state = ActivityState::Completed;
-        let result = activity.result.as_mut().unwrap();
-        result.is_error = false;
-        result.value["stderr"] = json!("SHORT_WARNING\n");
-        let mut rows = vec![];
-        render_activity(
-            &mut rows,
-            &activity,
-            "",
-            100,
-            &RenderOptions::new(
-                OutputDetail::Compact,
-                &theme,
-                ThinkingVisibility::Hidden,
-                std::path::Path::new("/workspace"),
-            ),
-        );
-        assert!(
-            rows.iter()
-                .any(|row| row.line.to_string().contains("SHORT_WARNING"))
-        );
     }
 
     #[test]

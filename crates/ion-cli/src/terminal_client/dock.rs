@@ -419,7 +419,7 @@ impl Dock {
         }
         let show_welcome = ui.welcome == super::Welcome::Chat
             && operation.is_none()
-            && !ui.conversation.has_published_prefix()
+            && ui.conversation.items().next().is_none()
             && ui.conversation.live().is_none()
             && body_rows >= 2;
         if show_welcome {

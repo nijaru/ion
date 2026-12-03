@@ -112,7 +112,7 @@ Press Ctrl-O to expand tool output. In shared inline chat it opens a scrollable 
 
 Press Alt-O from the live composer to inspect the latest tool or finished manual shell run. When reading back in fullscreen chat, Alt-O inspects the visible position instead. A running manual shell’s live preview stays in chat. Press Esc or Alt-O to return to your draft and caret. Configure the shortcuts as `app.tools.expand`, `app.thinking.toggle`, and `app.tools.inspect`. If a custom key already uses one of these chords, rebind the conflicting action or disable it with `[]` in `keybindings.json`.
 
-Compact mode shows recent command output, with a longer preview for manual `!` and `!!` commands. It hides successful file contents, directory listings, and search matches while keeping result counts, partial ranges, capture warnings, and errors visible. Use `/tool N` for a specific result or `/tool all` for the conversation, including manual shell output.
+In compact mode, a completed successful tool command folds stdout and stderr into its command row. Failed commands still show a diagnostic preview; manual `!` and `!!` commands keep their output previews. Compact mode also hides successful file contents, directory listings, and search matches while keeping result counts, partial ranges, and capture warnings visible. Use Ctrl-O to expand or `/tool N` to inspect a specific result.
 
 Subagent rows show the child’s live phase and elapsed time when available. The **Provisional** preview disappears when the tool result commits. Settled rows show the recorded outcome and a report or error preview. Compact output shows up to one preview row and expanded output up to three. For a background transfer, use `/tasks` to see current progress or the retained result.
 
