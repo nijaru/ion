@@ -75,7 +75,7 @@ class Provider(BaseHTTPRequestHandler):
         try:
             if count == 0:
                 names = {tool["function"]["name"] for tool in body["tools"]}
-                assert {"read", "edit", "write", "bash", "subagent"} <= names, names
+                assert names == {"read", "edit", "write", "bash", "tool_search"}, names
                 assert body["messages"][-1]["role"] == "user", body["messages"][-1]
                 # Valid-looking arguments are still unsafe when the response
                 # hits its output limit. Neither mutation may be dispatched.
@@ -355,6 +355,10 @@ def qualify(client):
                     endpoint,
                     "--wire",
                     "chat-completions",
+                    "--context-window",
+                    "8192",
+                    "--max-output-tokens",
+                    "512",
                 ],
                 env=env,
                 check=True,

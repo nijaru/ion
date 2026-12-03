@@ -283,7 +283,7 @@ with tempfile.TemporaryDirectory(prefix="ion-file-io-") as temporary:
         for fixture in ("bom_direct", "bom_code"):
             requests.clear()
             (workspace / "bom.txt").write_bytes("\ufeffα = 1;\r\nunchanged\n".encode())
-            options = ["--code-mode"] if fixture == "bom_code" else []
+            options = ["--code-mode"] if fixture == "bom_code" else ["--tools", "read,grep,edit"]
             result = subprocess.run([binary, "--cwd", workspace, *options, "run", "Read and edit the exact BOM-prefixed first line."], env=env, capture_output=True, text=True, timeout=10)
             assert not failures, failures
             assert result.returncode == 0 and result.stdout.strip() == "BOM_ROUNDTRIP_COMPLETE", result

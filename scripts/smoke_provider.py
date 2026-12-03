@@ -21,7 +21,8 @@ steps = [
     ("bash", {"command": "cat data.txt created.txt"}),
 ]
 count = 0
-require_steering = os.environ.get("ION_SMOKE_STEERING") == "1"
+steering_ready = os.environ.get("ION_SMOKE_STEERING_READY")
+require_steering = steering_ready is not None
 partial_failure = os.environ.get("ION_SMOKE_PARTIAL_FAILURE") == "1"
 stream_error = os.environ.get("ION_SMOKE_STREAM_ERROR") == "1"
 salience = os.environ.get("ION_SMOKE_SALIENCE") == "1"
@@ -72,8 +73,7 @@ class Handler(BaseHTTPRequestHandler):
                 assert "tools" not in body
             else:
                 names = {tool["function"]["name"] for tool in body["tools"]}
-                default = {"read", "edit", "write", "bash", "process", "subagent", "history", "ls", "find", "grep", "web_fetch", "web_search"}
-                expected = default | ({"ask_user_question"} if questions or os.environ.get("ION_SMOKE_TERMINAL") == "1" else set())
+                expected = {"ask_user_question", "write"} if questions else {"read", "edit", "write", "bash", "tool_search"}
                 assert names == expected, (names, expected)
             if questions:
                 self.question_step(body)
@@ -107,7 +107,10 @@ class Handler(BaseHTTPRequestHandler):
                     delta["reasoning_content"] = f"THINKING_STEP_{count}"
                 finish = "tool_calls"
                 if count == 0 and require_steering:
-                    time.sleep(0.75)
+                    deadline = time.monotonic() + 15
+                    while not Path(steering_ready).exists():
+                        assert time.monotonic() < deadline, "terminal did not queue steering"
+                        time.sleep(0.02)
             elif count == 4:
                 assert body["messages"][-1]["role"] == "tool"
                 assert "sample data updated" in body["messages"][-1]["content"]

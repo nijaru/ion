@@ -51,7 +51,9 @@ def text(message):
 class Rpc:
     def __init__(self, fixture, policy, code_mode=False):
         self.fixture = fixture
-        options = ["--code-mode"] if code_mode else []
+        options = ["--tools", "subagent,bash,write,code_mode"]
+        if code_mode:
+            options.append("--code-mode")
         self.process = subprocess.Popen(fixture.command("--completion-delivery", policy, *options, "rpc"), env=fixture.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         fixture.processes.append(self.process)
         self.events, self.records, self.number = queue.Queue(), [], 0
@@ -398,7 +400,7 @@ def smoke():
 
         # Headless waits for authorized wakes, not just the original parent result.
         case = "WATCH_HEADLESS"
-        process = subprocess.Popen(fixture.command("--completion-delivery", "wake", "--json", "run", case), env=fixture.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen(fixture.command("--completion-delivery", "wake", "--tools", "subagent,bash,write", "--json", "run", case), env=fixture.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         fixture.processes.append(process)
         until(lambda: (fixture.workspace / ("CHILD_" + case + ".ready")).exists(), "headless child did not start")
         assert select.select([process.stdout], [], [], 5)[0], "headless did not publish its Session identity"

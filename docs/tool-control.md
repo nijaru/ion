@@ -11,7 +11,11 @@ ion --tools read,ls,find,grep,bash
 ion --exclude-tools bash,process
 ```
 
-The built-in `bash` tool takes `command` and an optional positive `timeout` in seconds, like Pi. Replace the former `exec` name in launch flags, and check any wildcard that used to match it. Use `timeout` instead of `timeout_ms` in tool arguments. Other names and `*` patterns can target optional tools that aren't loaded yet; use `/tools` in chat to check the current loadout.
+By default, Ion declares `read`, `bash`, `edit` and `write` for coding. `tool_search` loads other built-ins when needed, including `grep`, `history`, `process`, and `subagent` where available. Discovery affects the next model request, not the request that issued the search. A resumed Session can retain previously loaded tools if their definitions still match. Configured MCP and embedded tools keep their own exposure settings.
+
+Use `--tools` to declare a specific set up front, including optional built-ins. For example, `ion --tools read,bash,edit,write,process` adds managed processes to the usual coding tools. `--exclude-tools` removes matches from direct calls, discovery and Code Mode; it does not load other tools.
+
+The built-in `bash` tool takes `command` and an optional positive `timeout` in seconds, like Pi. Replace the former `exec` name in launch flags, and check any wildcard that used to match it. Use `timeout` instead of `timeout_ms` in tool arguments. Tool names and `*` patterns can target optional tools that aren't loaded yet.
 
 Use `--no-tools` to start with no model-visible tools, including MCP tools. Add `--tools` to select specific tools instead. For example, `ion --no-tools --tools read` exposes only `read`. Exclusions still win.
 

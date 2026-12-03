@@ -163,7 +163,8 @@ def exercise(mode, supported=True, panic=False, editor_fault=None, grapheme_mode
         child = None
         try:
             subprocess.run([BINARY, "use", "smoke", "fixture", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1", "--wire", "chat-completions"], env=env, capture_output=True, check=True)
-            args = [BINARY, "--cwd", work, "chat", "--tui-mode", mode]
+            args = [BINARY, "--cwd", work, "--tools", "read,write,edit,bash,ask_user_question",
+                    "chat", "--tui-mode", mode]
             if ambiguous_resize:
                 args.append("--dedicated-pane")
             child = subprocess.Popen(args, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_terminal)
@@ -383,7 +384,7 @@ def exercise(mode, supported=True, panic=False, editor_fault=None, grapheme_mode
                         ]}, envelope
                         os.write(master, b"\r")  # The original composer, never the hidden keystrokes.
                         until(lambda: len(requests) == 5)
-                        assert requests[-1]["messages"][-1]["content"] == "retained composer"
+                        assert requests[-1]["messages"][-1]["content"] == "retained composer", requests[-1]["messages"][-1]
                 if mode == "inline":
                     checkpoint = len(output)
                     os.write(master, b"/tool all\r" if editor_fault else b"\x1bo")

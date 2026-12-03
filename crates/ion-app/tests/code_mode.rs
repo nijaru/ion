@@ -293,7 +293,7 @@ async fn history_retrieves_compacted_evidence_through_direct_and_code_mode_route
     let session = root.session();
     let source = Arc::new(LocalTools::new(&root.0).unwrap());
     let tools = ToolSet::new([source as Arc<dyn ToolSource>])
-        .with_history()
+        .with_history(ion_core::ToolExposure::Direct)
         .with_code_mode(Arc::new(QuickJs), CodeLimits::default());
     let model = Arc::new(ScriptedModelService::new([
         response(vec![Content::ToolCall(ToolCall {

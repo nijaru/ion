@@ -268,7 +268,8 @@ class Fixture:
 
 class Rpc:
     def __init__(self, fixture):
-        self.process = subprocess.Popen([BINARY, "--cwd", fixture.workspace, "--completion-delivery", "inbox", "rpc"],
+        self.process = subprocess.Popen([BINARY, "--cwd", fixture.workspace, "--completion-delivery", "inbox",
+                                         "--tools", "subagent,write,mcp__*,tool_search", "rpc"],
                                         env=fixture.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.queue, self.records, self.number = queue.Queue(), [], 0
         def read():

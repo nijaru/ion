@@ -1749,7 +1749,9 @@ def exercise_tasks(work, env):
             cwd = work / f"tasks-{mode}-{stop}"
             cwd.mkdir()
             before_paths = set((Path(env["ION_HOME"]) / "sessions").rglob("*.sqlite"))
-            terminal = Terminal(cwd, env, mode)
+            terminal = Terminal(cwd, env, mode, [
+                "--cwd", cwd, "--tools", "read,bash,edit,write,subagent", "--tui-mode", mode, "chat",
+            ])
             pid = None
             try:
                 terminal.wait_ready(lambda: "›" in terminal.text())

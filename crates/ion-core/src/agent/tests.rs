@@ -3878,7 +3878,7 @@ async fn observer_panic_before_history_dispatch_records_no_effect() {
     ])]));
     let agent = Agent::with_tool_set(
         scripts.clone(),
-        Arc::new(ToolSet::new([]).with_history()),
+        Arc::new(ToolSet::new([]).with_history(crate::ToolExposure::Direct)),
         model(),
     );
     let result = agent
@@ -3949,8 +3949,8 @@ async fn history_batch_reads_exclude_the_issuing_request_and_sibling_results() {
         ]),
         response(vec![Content::Text("recovered".into())]),
     ]));
-    let tools =
-        ToolSet::new([Arc::new(TestTools::new(&root)) as Arc<dyn ToolSource>]).with_history();
+    let tools = ToolSet::new([Arc::new(TestTools::new(&root)) as Arc<dyn ToolSource>])
+        .with_history(crate::ToolExposure::Direct);
     let agent = Agent::with_tool_set(scripts.clone(), Arc::new(tools), model());
     agent
         .submit(

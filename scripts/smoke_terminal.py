@@ -387,9 +387,10 @@ with tempfile.TemporaryDirectory(prefix="ion-terminal-") as temporary:
         wrapper.write_text('#!/bin/sh\n/bin/cat > "$ION_SMOKE_CLIPBOARD"\n')
         wrapper.chmod(0o755)
     env = os.environ.copy()
-    env.update(ION_HOME=str(work / "ion"), XDG_CONFIG_HOME=str(work / "config"), XDG_STATE_HOME=str(work / "state"), TERM="xterm-256color", ION_SMOKE_STEERING="1", SSH_CONNECTION="ion-smoke", WAYLAND_DISPLAY="ion-smoke", ION_SMOKE_CLIPBOARD=str(copy_file), PATH=f"{copy_bin}:{env['PATH']}")
+    env.update(ION_HOME=str(work / "ion"), XDG_CONFIG_HOME=str(work / "config"), XDG_STATE_HOME=str(work / "state"), TERM="xterm-256color", SSH_CONNECTION="ion-smoke", WAYLAND_DISPLAY="ion-smoke", ION_SMOKE_CLIPBOARD=str(copy_file), PATH=f"{copy_bin}:{env['PATH']}")
     port_file, trace = work / "port", work / "requests"
-    server = subprocess.Popen([sys.executable, str(root / "scripts/smoke_provider.py"), str(port_file), str(trace)], env=env | {"ION_SMOKE_TERMINAL": "1", "ION_SMOKE_THINKING": "1"}, stderr=subprocess.PIPE)
+    steering_ready = work / "steering-ready"
+    server = subprocess.Popen([sys.executable, str(root / "scripts/smoke_provider.py"), str(port_file), str(trace)], env=env | {"ION_SMOKE_STEERING_READY": str(steering_ready), "ION_SMOKE_THINKING": "1"}, stderr=subprocess.PIPE)
     try:
         while not port_file.exists():
             assert time.monotonic() < deadline, "mock provider did not start"
@@ -465,12 +466,11 @@ with tempfile.TemporaryDirectory(prefix="ion-terminal-") as temporary:
                             and any(line == "Details closed" for line in rows)):
                         os.write(master, b"Also check that the updated file has two lines.\r")
                         sent_steering = True
-                if sent_steering and not sent_second:
-                    time.sleep(0.1)
-                    os.write(master, b"What did we finish previously?\x1b")
-                    time.sleep(0.02)
-                    os.write(master, b"[13;3u")
+                if sent_steering and not sent_second and b"Steering queued for the active turn" in output[active_start:]:
+                    os.write(master, b"What did we finish previously?\x1b[13;3u")
                     sent_second = True
+                if sent_second and b"Follow-up queued" in output[active_start:] and not steering_ready.exists():
+                    steering_ready.touch()
                 if sent_second and b"RESUMED" in output and not resized:
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 7, 24, 0, 0))
                     cursor.resize(7, 24)
@@ -827,7 +827,7 @@ def exercise_active_band():
         env = os.environ.copy()
         env.update(ION_HOME=str(work / "ion"), XDG_CONFIG_HOME=str(work / "config"), XDG_STATE_HOME=str(work / "state"), TERM="xterm-256color", ION_SMOKE_SALIENCE="1")
         port, trace = work / "port", work / "trace"
-        server = subprocess.Popen([sys.executable, str(root / "scripts/smoke_provider.py"), str(port), str(trace)], env=env | {"ION_SMOKE_TERMINAL": "1"}, stderr=subprocess.PIPE)
+        server = subprocess.Popen([sys.executable, str(root / "scripts/smoke_provider.py"), str(port), str(trace)], env=env, stderr=subprocess.PIPE)
         child = None
         master = None
         try:
@@ -848,8 +848,11 @@ def exercise_active_band():
             output = bytearray()
             cursor = CursorReplies()
             sent = repainted = checked = quit_sent = False
-            repaint_time = quit_time = 0
+            quit_time = 0
             completed = 0
+            running = [b"1 failed", b"1 running", b"2 queued", b"14 write", b"FAILURE_MARKER",
+                       b"Terminated by signal 15", b"Current activity", b"Running touch active.ready",
+                       b"LIVE_TEST_PROGRESS"]
             while time.monotonic() < end:
                 readable, _, _ = select.select([master], [], [], 0.03)
                 if readable:
@@ -876,13 +879,9 @@ def exercise_active_band():
                     output.clear()
                     fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
                     os.kill(child.pid, signal.SIGWINCH)
-                    repaint_time = time.monotonic()
                     repainted = True
-                if repainted and not checked and time.monotonic() - repaint_time > 0.4:
-                    for fact in [b"1 failed", b"1 running", b"2 queued", b"14 write", b"FAILURE_MARKER", b"Terminated by signal 15", b"Current activity", b"Running touch active.ready"]:
-                        assert fact in output, ("active normal band hid known work", fact, output)
+                if repainted and not checked and all(fact in output for fact in running):
                     assert b"SALIENCE_DONE" not in output and b"\x1b[?1049h" not in output
-                    assert b"LIVE_TEST_PROGRESS" in output, "running command output did not reach the terminal"
                     (work / "active.release").touch()
                     checked = True
                 if checked and b"SALIENCE_DONE" in output and not quit_sent:
@@ -906,7 +905,8 @@ def exercise_active_band():
             try:
                 status = child.wait(timeout=2)
             except subprocess.TimeoutExpired as error:
-                raise AssertionError(("active-band child did not exit", checked, quit_sent, completed, output[-2000:])) from error
+                missing = [fact for fact in running if fact not in output]
+                raise AssertionError(("active-band child did not exit", missing, checked, quit_sent, completed, output[-2000:])) from error
             assert checked and quit_sent and completed == 1 and status == 0, ("active-band child ended before qualification", status, output[-2000:])
             print("Ion active tree distinguishes running and queued calls and retains mutation/exception facts: OK")
         finally:
@@ -961,7 +961,7 @@ while not (root / "release").exists():
 draft.write_text("café 🦀\\n")
 ''')
                     client_env = env | {"VISUAL": shlex.join([sys.executable, str(helper)])}
-                child = subprocess.Popen([binary, "--cwd", workspace, "chat", "Ask the fixture question"], env=client_env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
+                child = subprocess.Popen([binary, "--cwd", workspace, "--tools", "ask_user_question,write", "chat", "Ask the fixture question"], env=client_env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=attach)
                 os.close(slave)
                 output = bytearray()
                 cursor = CursorReplies()

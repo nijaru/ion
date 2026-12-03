@@ -31,6 +31,31 @@ class Handler(BaseHTTPRequestHandler):
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         ]
         prompt = requests[-1]["messages"][-1]["content"]
+        if any(message["role"] == "user" and message["content"] == "DISCOVER_GREP"
+               for message in requests[-1]["messages"]):
+            names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+            last = requests[-1]["messages"][-1]
+            grep_arguments = {"path": ".", "glob": "loadout.txt", "pattern": "LOADOUT_NEEDLE"}
+            if last["role"] == "user":
+                assert "tool_search" in names and "grep" not in names, names
+                calls = [("load-grep", "tool_search", {"query": "grep", "limit": 1}),
+                         ("early-grep", "grep", grep_arguments)]
+            elif last["tool_call_id"] == "early-grep":
+                assert "grep" in names, names
+                loaded = json.loads(requests[-1]["messages"][-2]["content"])["result"]["loaded"]
+                assert [tool["name"] for tool in loaded] == ["grep"], loaded
+                assert "not declared for this request" in last["content"], last
+                calls = [("run-grep", "grep", grep_arguments)]
+            else:
+                assert last["tool_call_id"] == "run-grep" and "LOADOUT_NEEDLE" in last["content"], last
+                calls = []
+            if calls:
+                events[0]["choices"][0]["delta"] = {"tool_calls": [
+                    {"index": index, "id": identity, "type": "function",
+                     "function": {"name": name, "arguments": json.dumps(arguments)}}
+                    for index, (identity, name, arguments) in enumerate(calls)
+                ]}
+                events[-1]["choices"][0]["finish_reason"] = "tool_calls"
         if prompt == "GATEWAY_NAMESPACE_PROBE":
             gateway_has_auth.append("Authorization" in self.headers)
         if prompt == "BATCH_FAIL":
@@ -778,8 +803,30 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
             out, error = chooser.communicate(timeout=5)
         assert not out and b"--resume requires a terminal" in error and len(requests) == calls
 
-        restricted = root / "retained-tool-policy.sqlite"
+        small = root / "small-context.sqlite"
+        run("use", "small", "model", "--endpoint", endpoint, "--wire", "chat-completions",
+            "--context-window", "4096", "--max-output-tokens", "512")
+        before = len(requests)
+        result = run("--cwd", workspace, "--session", small, "run", "Where would you start a small parser change?")
+        assert result.stdout.strip() == b"CLI_OK" and len(requests) == before + 1, result
+        assert {tool["function"]["name"] for tool in requests[-1]["tools"]} == {
+            "read", "bash", "edit", "write", "tool_search",
+        }
+
         run("use", "retained", "model", "--endpoint", endpoint, "--wire", "chat-completions")
+        discovery = root / "discover.sqlite"
+        (workspace / "loadout.txt").write_text("LOADOUT_NEEDLE\n")
+        before = len(requests)
+        run("--cwd", workspace, "--session", discovery, "run", "DISCOVER_GREP")
+        assert len(requests) == before + 3
+        view = json.loads(run("--session", discovery, "inspect").stdout)
+        outcomes = [entry["data"]["result"]["outcome"] for entry in view["entries"]
+                    if entry["kind"] == "tool_result"]
+        assert [outcome["state"] for outcome in outcomes] == ["observed", "not_dispatched", "observed"]
+        assert any(match["path"] == "loadout.txt"
+                   for match in outcomes[-1]["output"]["value"]["matches"]), outcomes[-1]
+
+        restricted = root / "retained-tool-policy.sqlite"
         run("--cwd", workspace, "--session", restricted, "--read-only",
             "run", "Start with restricted tools")
         allowed = {tool["function"]["name"] for tool in requests[-1]["tools"]}
@@ -789,13 +836,16 @@ with tempfile.TemporaryDirectory(prefix="ion-cli-") as temporary:
         assert reopened_tools == allowed, reopened_tools
 
         canonical = root / "pi-tool-names.sqlite"
-        run("--cwd", workspace, "--session", canonical, "--tools", "read,edit,bash",
-            "run", "Use a Pi-style allowlist")
+        run("--cwd", workspace, "--session", canonical, "--tools", "read,edit,bash,grep",
+            "run", "Use an allowlist with an optional built-in")
         names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
-        assert names == {"read", "edit", "bash"}, names
+        assert names == {"read", "edit", "bash", "grep"}, names
+        run("--session", canonical, "--tools", "read,grep,process", "run", "Narrow the saved tools")
+        names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
+        assert names == {"read", "grep"}, names
         run("--session", canonical, "run", "Resume without tool flags")
         names = {tool["function"]["name"] for tool in requests[-1]["tools"]}
-        assert names == {"read", "edit", "bash"}, names
+        assert names == {"read", "edit", "bash", "grep"}, names
 
         no_tools = root / "no-tools.sqlite"
         run("--cwd", workspace, "--session", no_tools, "--no-tools",

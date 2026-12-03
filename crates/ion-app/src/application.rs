@@ -232,6 +232,29 @@ impl CodingMcp {
     }
 }
 
+/// Apply the coding preset only to its own static registrations, not to
+/// configured MCP or embedder tools (even if they use a built-in name).
+struct CodingBuiltins(Vec<Arc<dyn ToolSource>>);
+
+impl ToolSource for CodingBuiltins {
+    fn registrations(self: Arc<Self>) -> Vec<ion_core::ToolRegistration> {
+        self.0
+            .iter()
+            .flat_map(|source| source.clone().registrations())
+            .map(|mut registration| {
+                let definition = &mut registration.definition;
+                if !matches!(
+                    definition.spec.name.as_str(),
+                    "read" | "bash" | "edit" | "write"
+                ) {
+                    definition.exposure = ion_core::ToolExposure::Optional;
+                }
+                registration
+            })
+            .collect()
+    }
+}
+
 const READ_ONLY_TOOLS: &[&str] = &[
     "read",
     "ls",
@@ -619,10 +642,10 @@ impl CodingApplication {
             "native tools resolved a different workspace"
         );
         workspace.check()?;
-        let mut sources: Vec<Arc<dyn ToolSource>> =
+        let mut builtins: Vec<Arc<dyn ToolSource>> =
             vec![native.clone(), Arc::new(crate::WebTools::new()?)];
         if let CodingModel::Configured(selected) = selected {
-            sources.push(Arc::new(crate::SearchTools::coding(
+            builtins.push(Arc::new(crate::SearchTools::coding(
                 selected,
                 self.host.credentials(),
                 &search_settings,
@@ -636,11 +659,11 @@ impl CodingApplication {
         if let CodingRole::Main(owner) = &self.role {
             processes = processes.with_completions(owner.completions().clone());
         }
-        sources.push(Arc::new(processes));
+        builtins.push(Arc::new(processes));
         if self.persistent_session
             && let CodingRole::Main(owner) = &self.role
         {
-            sources.push(Arc::new(subagent::Subagent::new(
+            builtins.push(Arc::new(subagent::Subagent::new(
                 self,
                 cwd,
                 selected,
@@ -652,13 +675,14 @@ impl CodingApplication {
         }
         let ask_available = questions.is_some();
         if let Some(questions) = questions {
-            sources.push(Arc::new(crate::QuestionTools::new(questions)));
+            builtins.push(Arc::new(crate::QuestionTools::new(questions)));
         }
+        let mut sources: Vec<Arc<dyn ToolSource>> = vec![Arc::new(CodingBuiltins(builtins))];
         sources.extend(self.mcp.tool_source());
         sources.extend(self.external_tools.iter().cloned());
         let tools = ion_core::ToolSet::new(sources)
             .with_selection(self.tool_selection(ask_available))
-            .with_history();
+            .with_history(ion_core::ToolExposure::Optional);
         let tools = if self.code_mode {
             tools.with_code_mode(
                 Arc::new(crate::code_mode::QuickJs),

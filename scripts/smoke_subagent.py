@@ -43,8 +43,12 @@ def facts(path):
     return header, entries
 
 
+TASK_TOOLS = ("--tools", "read,bash,edit,write,process,subagent,history,code_mode,mcp__*")
+
+
 def command(env, workspace, *args):
-    return subprocess.run([binary, "--cwd", workspace, *args], env=env, check=True, capture_output=True, text=True, timeout=20)
+    tools = TASK_TOOLS if "run" in args and "--tools" not in args else ()
+    return subprocess.run([binary, "--cwd", workspace, *tools, *args], env=env, check=True, capture_output=True, text=True, timeout=20)
 
 
 def configure(env, endpoint):
@@ -72,7 +76,7 @@ def dead(pid):
 
 class Rpc:
     def __init__(self, env, workspace):
-        self.process = subprocess.Popen([binary, "--cwd", workspace, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen([binary, "--cwd", workspace, *TASK_TOOLS, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.queue = queue.Queue()
         self.records = []
         self.session_records = 0
@@ -456,7 +460,7 @@ os.write(2, b'MERGED_STDERR\\n')
         assert result["outcome"]["state"] == "observed" and not result["outcome"]["output"]["is_error"], result
         assert next(entry["data"]["reason"] for entry in entries if entry["kind"] == "turn_ended") == "completed"
         # Resource joining cannot wait for a reader of the final answer.
-        process = subprocess.Popen([binary, "--cwd", workspace, "run", "PROCESS_HEADLESS_BLOCKED"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen([binary, "--cwd", workspace, "--tools", "process", "run", "PROCESS_HEADLESS_BLOCKED"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(process)
         pid = marker_pid("PROCESS_HEADLESS_BLOCKED")
         until(lambda: dead(pid), "blocked headless output prevented managed-program stop/join")
@@ -639,7 +643,7 @@ os.write(2, b'MERGED_STDERR\\n')
         # ended still stops/joins children without rewriting that completed Turn.
         for tag, interrupt in [("BG_DRAIN", False), ("BG_INTERRUPT", True)]:
             before = {path for path, _header, _entries in histories()}
-            process = subprocess.Popen([binary, "--cwd", workspace, "run", "PARENT_" + tag], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            process = subprocess.Popen([binary, "--cwd", workspace, *TASK_TOOLS, "run", "PARENT_" + tag], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             processes.append(process)
             pid = marker_pid("CHILD_" + tag)
             def ended_parent():
@@ -687,7 +691,7 @@ os.write(2, b'MERGED_STDERR\\n')
 
         # EOF cleanup precedes blocked recovery publication. This pipe is not
         # read until the actual background PID has stopped; inspect is >128 KiB.
-        process = subprocess.Popen([binary, "--cwd", workspace, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen([binary, "--cwd", workspace, *TASK_TOOLS, "rpc"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(process)
         assert select.select([process.stdout], [], [], 8)[0]
         ready = json.loads(process.stdout.readline())
@@ -728,7 +732,7 @@ os.write(2, b'MERGED_STDERR\\n')
         # An application fault may cancel a still-active parent. Its command
         # closure is failed, not misclassified as an ordinary user cancellation.
         before = {path for path, _header, _entries in histories()}
-        process = subprocess.Popen([binary, "--cwd", workspace, "--json", "run", "PARENT_BG_FAULT_ACTIVE"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen([binary, "--cwd", workspace, *TASK_TOOLS, "--json", "run", "PARENT_BG_FAULT_ACTIVE"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(process)
         marker_pid("CHILD_BG_FAULT_ACTIVE")
         active = marker_pid("active")

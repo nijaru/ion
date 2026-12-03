@@ -24,6 +24,8 @@ pub enum ToolExposure {
     Direct,
     /// Callable by the harness but omitted from the default model loadout.
     Deferred,
+    /// Deferred unless covered by a positive application or Session allowlist.
+    Optional,
 }
 
 /// A standalone JSON Schema describing expected successful data at an object-key
@@ -67,6 +69,16 @@ impl ToolDefinition {
     pub fn deferred(mut self) -> Self {
         self.exposure = ToolExposure::Deferred;
         self
+    }
+
+    fn resolve_exposure(&mut self, selection: &ToolSelection) {
+        if self.exposure == ToolExposure::Optional {
+            self.exposure = if selection.has_inclusions() {
+                ToolExposure::Direct
+            } else {
+                ToolExposure::Deferred
+            };
+        }
     }
 }
 
@@ -122,7 +134,7 @@ fn tool_search_definition() -> ToolDefinition {
         result_schema: None,
         spec: ToolSpec {
             name: TOOL_SEARCH_NAME.into(),
-            description: "Search tools that are callable by the harness but not declared in this request. Matching tools are loaded into the next model request.".into(),
+            description: "Find more tools and load them for the next request. Use limit: 1 when looking for one tool.".into(),
             input_schema: serde_json::json!({
                 "type":"object",
                 "additionalProperties":false,
@@ -272,7 +284,7 @@ pub struct ToolSet {
     sources: Vec<Arc<dyn ToolSource>>,
     composition: Option<(Arc<dyn crate::CodeRuntime>, crate::CodeLimits)>,
     policy: Option<Arc<dyn crate::ToolPolicy>>,
-    history: bool,
+    history: Option<ToolExposure>,
     selection: ToolSelection,
     schemas: Arc<SchemaCache>,
 }
@@ -283,7 +295,7 @@ impl ToolSet {
             sources: sources.into_iter().collect(),
             composition: None,
             policy: None,
-            history: false,
+            history: None,
             selection: ToolSelection::all(),
             schemas: Arc::new(SchemaCache::default()),
         }
@@ -315,8 +327,8 @@ impl ToolSet {
 
     /// Opt in to Core's read-only committed-history tool. This is a coding
     /// preset choice, not ambient authority for every restricted application.
-    pub fn with_history(mut self) -> Self {
-        self.history = true;
+    pub fn with_history(mut self, exposure: ToolExposure) -> Self {
+        self.history = Some(exposure);
         self
     }
 
@@ -407,10 +419,12 @@ impl ToolSet {
                 }
             }
         }
-        if self.history {
-            let definition = crate::session::history::definition();
+        if let Some(exposure) = self.history {
+            let mut definition = crate::session::history::definition();
+            definition.exposure = exposure;
             let name = definition.spec.name.clone();
             if selection.allows(&name) {
+                definition.resolve_exposure(selection);
                 let (compiled, hit) = self.schemas.compile(&name, &definition.spec.input_schema);
                 any_miss |= !hit;
                 let routed = RoutedTool::with_schema(definition, ToolRoute::History, compiled);
@@ -440,11 +454,12 @@ impl ToolSet {
         let mut entries = Vec::new();
         let mut positions = HashMap::new();
         for source in sources {
-            for registration in source.clone().registrations() {
+            for mut registration in source.clone().registrations() {
                 let name = registration.definition.spec.name.clone();
                 if !selection.allows_registration(&name, registration.prior_selection_name) {
                     continue;
                 }
+                registration.definition.resolve_exposure(selection);
                 match positions.get(&name).copied() {
                     Some(index) => entries[index] = registration,
                     None => {
@@ -890,8 +905,14 @@ impl ToolCatalog {
             definition.exposure == ToolExposure::Deferred
                 && !self.declared.contains(&definition.spec.name)
         };
+        let exact = self
+            .callable_definition(input.query.trim())
+            .filter(|definition| limit == 1 && not_loaded(definition));
         let fresh;
-        let matches = if let Some(discovery) = &self.discovery {
+        let matches = if let Some(exact) = exact {
+            // A single, exact match in the issued catalog needs no new inventory.
+            vec![exact]
+        } else if let Some(discovery) = &self.discovery {
             for source in &discovery.pending {
                 tokio::select! {
                     biased;
@@ -906,16 +927,26 @@ impl ToolCatalog {
                 .into_iter()
                 .map(|registration| registration.definition)
                 .collect::<Vec<_>>();
+            // Pending sources can update their inventory, not replace the
+            // Session-owned history route or hide it from discovery.
+            let history = self
+                .callable_entries()
+                .find(|entry| matches!(entry.route, ToolRoute::History))
+                .map(|entry| &entry.definition);
             discovery::rank(
                 &query,
-                fresh.iter().filter(|definition| {
-                    not_loaded(definition)
-                        && discovery
-                            .schemas
-                            .compile(&definition.spec.name, &definition.spec.input_schema)
-                            .0
-                            .is_ok()
-                }),
+                fresh
+                    .iter()
+                    .filter(|definition| {
+                        history.is_none_or(|history| history.spec.name != definition.spec.name)
+                            && not_loaded(definition)
+                            && discovery
+                                .schemas
+                                .compile(&definition.spec.name, &definition.spec.input_schema)
+                                .0
+                                .is_ok()
+                    })
+                    .chain(history.filter(|definition| not_loaded(definition))),
                 limit,
             )
         } else {
@@ -1277,6 +1308,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn optional_history_can_be_discovered_with_pending_sources() {
+        let (inventory, receive) = tokio::sync::watch::channel(None);
+        let tools = ToolSet::new([Arc::new(PendingSource(receive)) as Arc<dyn ToolSource>])
+            .with_history(ToolExposure::Optional);
+        let catalog = tools.session_catalog(&[], None, true);
+        assert!(!catalog.is_declared("history"));
+        // An exact single match must not wait for an unrelated source.
+        let call = |query, limit| ToolCall {
+            id: "search".into(),
+            name: TOOL_SEARCH_NAME.into(),
+            arguments: json!({"query":query,"limit":limit}),
+            raw_arguments: None,
+        };
+        let exact = call("history", 1);
+        let stop = CancellationToken::new();
+        let mut search = Box::pin(catalog.search_deferred(&exact, &stop));
+        let std::task::Poll::Ready(ToolExecution::Observed { activate, .. }) =
+            futures_util::poll!(&mut search)
+        else {
+            panic!("exact discovery waited for another source");
+        };
+        let history = &catalog.definition("history").unwrap().spec;
+        assert_eq!(activate.as_slice(), std::slice::from_ref(history));
+
+        // Pending inventory can include a name collision, but cannot replace
+        // the Session-owned definition in discovery.
+        let mut shadow = Stub::new("history", "shadow history tool");
+        shadow.definition.exposure = ToolExposure::Deferred;
+        inventory.send_replace(Some(Arc::new(shadow)));
+        let search = catalog.search_deferred(&call("history", 2), &stop).await;
+        let ToolExecution::Observed { activate, .. } = search else {
+            panic!("expected an observed search");
+        };
+        assert_eq!(activate.as_slice(), std::slice::from_ref(history));
+    }
+
+    #[tokio::test]
     async fn late_discovery_persists_an_exact_spec_without_granting_a_route() {
         let (inventory, receive) = tokio::sync::watch::channel(None);
         let tools = ToolSet::new([Arc::new(PendingSource(receive)) as Arc<dyn ToolSource>]);
@@ -1443,13 +1511,15 @@ mod tests {
     async fn history_is_explicit_selected_and_never_resolves_an_untracked_session() {
         let plain = ToolSet::new([]).snapshot();
         assert!(plain.definition("history").is_none());
-        let catalog = ToolSet::new([]).with_history().snapshot();
+        let catalog = ToolSet::new([])
+            .with_history(ToolExposure::Direct)
+            .snapshot();
         assert!(catalog.is_declared("history"));
         // Guest-callable rather than an opaque intrinsic: Code Mode's frozen
         // namespace can retrieve history, while tool_search/code_mode stay out.
         assert!(!catalog.is_intrinsic("history"));
         let excluded = ToolSet::new([])
-            .with_history()
+            .with_history(ToolExposure::Direct)
             .with_selection(ToolSelection::include(["read".into()]))
             .snapshot();
         assert!(excluded.definition("history").is_none());

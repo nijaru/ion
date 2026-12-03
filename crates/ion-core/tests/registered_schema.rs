@@ -312,7 +312,7 @@ async fn invalid_intrinsic_arguments_never_ask_policy_or_enter_the_route() {
         response(vec![Content::Text("refused".into())]),
     ]));
     let tools = ToolSet::new([])
-        .with_history()
+        .with_history(ion_core::ToolExposure::Direct)
         .with_code_mode(Arc::new(NeverStart), ion_core::CodeLimits::default())
         .with_policy(policy.clone());
     Agent::with_tool_set(

@@ -404,7 +404,7 @@ def exercise_optional_compaction(work, endpoint):
         # The retained history fits with a positive, clamped output budget, but
         # consumes more than half the full coding application's available room.
         subprocess.run([binary, "use", "optional-fixture", "optional-model", "--endpoint", endpoint,
-                        "--wire", "chat-completions", "--context-window", "28000", "--max-output-tokens", "16000"],
+                        "--wire", "chat-completions", "--context-window", "22000", "--max-output-tokens", "16000"],
                        env=env, capture_output=True, check=True)
         optional_requests.clear()
         seed = subprocess.run([binary, "--cwd", workspace, "run", "SEED_OPTIONAL"], env=env,

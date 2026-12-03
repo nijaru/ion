@@ -63,7 +63,7 @@ class Provider(BaseHTTPRequestHandler):
             args = {"url": url + "/redirect", "max_bytes": 16}
             if step == 0:
                 names = {t["function"]["name"] for t in body["tools"]}
-                assert ("web_fetch" in names) == (prompt != "WEB_EXCLUDED"), names
+                assert ("web_fetch" in names) == (prompt in {"WEB_DIRECT", "WEB_READONLY"}), names
                 if prompt == "WEB_READONLY":
                     assert "bash" not in names and "write" not in names, names
                 if prompt in {"WEB_CODE", "WEB_EXCLUDED"}:
@@ -171,7 +171,7 @@ class Provider(BaseHTTPRequestHandler):
         excluded = prompt == "SEARCH_EXCLUDED_PARENT_PRIVATE_CONTEXT"
         if step == 0:
             names = {t["function"]["name"] for t in body["tools"]}
-            assert ("web_search" in names) == (not excluded), names
+            assert ("web_search" in names) == (not composed), names
             if prompt == "SEARCH_READONLY_PARENT_PRIVATE_CONTEXT":
                 assert "bash" not in names and "write" not in names, names
             if composed:
@@ -233,7 +233,7 @@ if __name__ == "__main__":
 
             subprocess.run([str(BINARY), "use", "fixture", "web", "--endpoint", f"http://127.0.0.1:{provider.server_port}/v1", "--wire", "chat-completions"],
                            env=env, capture_output=True, text=True, timeout=45, check=True)
-            for prompt, options in [("WEB_DIRECT", []), ("WEB_READONLY", ["--read-only"]), ("WEB_CODE", ["--code-mode"]), ("WEB_EXCLUDED", ["--code-mode", "--exclude-tools", "web_fetch"])]:
+            for prompt, options in [("WEB_DIRECT", ["--tools", "web_fetch,history"]), ("WEB_READONLY", ["--read-only"]), ("WEB_CODE", ["--code-mode"]), ("WEB_EXCLUDED", ["--code-mode", "--exclude-tools", "web_fetch"])]:
                 before = len(web_calls)
                 result = run(*options, "run", prompt)
                 assert result.stdout.strip() == "WEB_FETCH_OK", result
@@ -265,7 +265,7 @@ if __name__ == "__main__":
                 assert f"http://localhost:{web.server_port}/reference" in text,text
             capture_database = root / "capture.sqlite"
             before_web = len(web_calls)
-            captured = run("--session", str(capture_database), "run", "WEB_CAPTURE_FAILURE")
+            captured = run("--session", str(capture_database), "--tools", "web_fetch", "run", "WEB_CAPTURE_FAILURE")
             assert captured.stdout.strip() == "CAPTURE_FAILURE_REPORTED", captured
             assert len(web_calls) == before_web + 1 and steps["WEB_CAPTURE_FAILURE"] == 2
             view = json.loads(run("--session", str(capture_database), "inspect").stdout)
@@ -286,9 +286,9 @@ if __name__ == "__main__":
                 ("SEARCH_READONLY", "exa", ["--read-only"]),
                 ("SEARCH_CODE", "exa", ["--code-mode"]),
                 ("SEARCH_EXCLUDED", "exa", ["--code-mode", "--exclude-tools", "web_search"]),
-                ("SEARCH_EXA", "exa", []),
-                ("SEARCH_DEEPSEEK", "deepseek", []),
-                ("SEARCH_BRAVE", "brave", []),
+                ("SEARCH_EXA", "exa", ["--tools", "web_search,web_fetch"]),
+                ("SEARCH_DEEPSEEK", "deepseek", ["--tools", "web_search,web_fetch"]),
+                ("SEARCH_BRAVE", "brave", ["--tools", "web_search,web_fetch"]),
             ]
             for mode, backend, options in cases:
                 fallback = [{"provider": backend, "endpoint": f"http://127.0.0.1:{provider.server_port}/search/{backend}", "api_key_env": "SEARCH_TOKEN"}]

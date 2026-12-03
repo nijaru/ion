@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix="ion-rpc-questions-") as temporary:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         subprocess.run([binary, "use", "questions", "fixture", "--endpoint", endpoint, "--wire", "chat-completions", "--context-window", "1000000", "--max-output-tokens", "512"], env=env, check=True, capture_output=True)
 
-        def start(name, extra=()):
+        def start(name, extra=("--tools", "ask_user_question,bash")):
             cwd = work / name
             cwd.mkdir(exist_ok=True)
             client = Client(cwd, env, extra)

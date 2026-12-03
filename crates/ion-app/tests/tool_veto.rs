@@ -87,7 +87,7 @@ fn agent(
         Arc::new(Deferred),
     ];
     let tools = ToolSet::new(sources)
-        .with_history()
+        .with_history(ion_core::ToolExposure::Direct)
         .with_code_mode(Arc::new(QuickJs), CodeLimits::default())
         .with_policy(policy);
     (

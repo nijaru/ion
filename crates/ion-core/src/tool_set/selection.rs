@@ -82,6 +82,10 @@ impl ToolSelection {
         self
     }
 
+    pub(super) fn has_inclusions(&self) -> bool {
+        !self.current.include.is_empty() || !self.legacy.include.is_empty()
+    }
+
     pub fn is_filtered(&self) -> bool {
         !self.current.is_unrestricted() || !self.legacy.is_unrestricted()
     }

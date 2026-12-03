@@ -413,7 +413,7 @@ async fn image_retrieval_restores_a_compacted_user_attachment_to_the_model() {
     ]));
     let agent = Agent::with_tool_set(
         scripts.clone(),
-        Arc::new(ToolSet::new([]).with_history()),
+        Arc::new(ToolSet::new([]).with_history(crate::ToolExposure::Direct)),
         model(),
     )
     .with_limits(AgentLimits {
