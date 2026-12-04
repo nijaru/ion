@@ -4,9 +4,22 @@ use crate::{
     presentation_style::{Role, Theme},
     transcript_render::ThinkingVisibility,
 };
-use ion_core::{ActivityState, ArtifactRef, ToolActivityKind, TranscriptActivity};
+use ion_core::{
+    ActivityState, ArtifactRef, ToolActivityKind, ToolResultNotice, TranscriptActivity,
+};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
+
+pub(crate) fn model_result_notice(activity: &TranscriptActivity) -> Option<ToolResultNotice> {
+    activity.result.as_ref()?.projection.as_ref()?.notice()
+}
+
+pub(crate) fn compact_model_notice(notice: ToolResultNotice) -> &'static str {
+    match notice {
+        ToolResultNotice::Withheld(_) => "result not shared with model",
+        ToolResultNotice::Partial(_) => "partial result for model",
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum OutputDetail {

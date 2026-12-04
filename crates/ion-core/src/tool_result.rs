@@ -321,25 +321,41 @@ fn without_fields(value: &Value, fields: &[impl AsRef<str>]) -> Option<Value> {
     ))
 }
 
-impl ToolResultProjection {
-    /// Notice for human inspection; this is not a tool failure classification.
-    pub fn notice(&self) -> Option<&'static str> {
+/// A notice about the committed model view, not the tool's effect state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolResultNotice {
+    Withheld(&'static str),
+    Partial(&'static str),
+}
+
+impl ToolResultNotice {
+    pub fn message(self) -> &'static str {
         match self {
-            Self::Observed => None,
-            Self::ImagesUnsupported => Some("Image result not shared with this text-only model"),
+            Self::Withheld(message) | Self::Partial(message) => message,
+        }
+    }
+}
+
+impl ToolResultProjection {
+    pub fn notice(&self) -> Option<ToolResultNotice> {
+        use ToolResultNotice::{Partial, Withheld};
+        Some(match self {
+            Self::ImagesUnsupported => {
+                Withheld("Image result not shared with this text-only model")
+            }
             Self::RequestLimitExceeded => {
-                Some("Result not shared with model: exceeds request limit")
+                Withheld("Result not shared with model: exceeds request limit")
             }
             Self::ContextWindowExceeded => {
-                Some("Result not shared with model: exceeds context window")
+                Withheld("Result not shared with model: exceeds context window")
             }
-            Self::Excerpt(_) => Some("Model received a bounded excerpt of this result"),
-            Self::Page(_) => Some("Model received a partial page; original retained"),
+            Self::Excerpt(_) => Partial("Model view is a bounded excerpt of this result"),
+            Self::Page(_) => Partial("Model view is a partial page; original retained"),
             Self::Text(text) if text.truncated => {
-                Some("Model received an output tail; original retained")
+                Partial("Model view is an output tail; original retained")
             }
-            Self::Text(_) | Self::WithoutFields(_) => None,
-        }
+            Self::Observed | Self::Text(_) | Self::WithoutFields(_) => return None,
+        })
     }
 
     fn model_value(&self, output: &ToolOutput, entry: u64) -> Option<Value> {

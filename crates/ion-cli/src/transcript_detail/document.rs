@@ -334,7 +334,7 @@ impl Document {
                 .as_ref()
                 .and_then(ion_core::ToolResultProjection::notice)
             {
-                self.generated(key, Field::ResultNotice, notice, width);
+                self.generated(key, Field::ResultNotice, notice.message(), width);
             }
             if let Some(diff) = patch {
                 self.diff(key, &diff, width);

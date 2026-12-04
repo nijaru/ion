@@ -196,7 +196,7 @@ fn tool_evidence(doc: &mut impl Document, mut heading: String, evidence: ToolRes
         .as_ref()
         .and_then(ion_core::ToolResultProjection::notice)
     {
-        doc.literal(notice);
+        doc.literal(notice.message());
     }
     tool_output(doc, &evidence.output);
 }

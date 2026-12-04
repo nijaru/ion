@@ -112,14 +112,9 @@ pub(crate) fn summary(activity: &TranscriptActivity) -> String {
         label.push_str(" · ");
         label.push_str(action);
     }
-    if activity
-        .result
-        .as_ref()
-        .and_then(|result| result.projection.as_ref())
-        .and_then(ion_core::ToolResultProjection::notice)
-        .is_some()
-    {
-        label.push_str(" · result not shared with model");
+    if let Some(notice) = super::model_result_notice(activity) {
+        label.push_str(" · ");
+        label.push_str(super::compact_model_notice(notice));
     }
     label
 }

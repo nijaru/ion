@@ -3,10 +3,13 @@ use super::{ActivityRow, BlockLayout, ContentRoot, ThinkingVisibility, clean_inl
 use crate::{
     display_text::{Component, Field, MappedLine, Wrapping, fit_line, fit_mapped, wrap_mapped},
     presentation_style::{Role, Theme},
-    tool_output::{OutputDetail, RecordedExit, RenderOptions},
+    tool_output::{
+        OutputDetail, RecordedExit, RenderOptions, compact_model_notice, model_result_notice,
+    },
 };
 use ion_core::{
-    ActivityGroup, ActivityState, ToolActivityKind, TranscriptActivity, TranscriptItem,
+    ActivityGroup, ActivityState, ToolActivityKind, ToolResultNotice, TranscriptActivity,
+    TranscriptItem,
 };
 use ratatui::{
     style::Style,
@@ -96,7 +99,7 @@ pub(crate) fn attention(
                     activity_subject(activity, detail.cwd).unwrap_or_else(|| activity.name.clone());
                 let text = model_result_notice(activity).map_or_else(
                     || format!("! {} · {subject}", action_label(activity)),
-                    |notice| format!("! {notice} · {subject}"),
+                    |notice| format!("! {} · {subject}", notice.message()),
                 );
                 Some(Attention {
                     source: group.source,
@@ -126,7 +129,7 @@ struct DisplayActivity {
     source: std::ops::Range<usize>,
     observation: bool,
     state: ActivityState,
-    model_notice: Option<&'static str>,
+    model_notice: Option<ToolResultNotice>,
 }
 
 impl DisplayActivity {
@@ -411,10 +414,15 @@ fn group_header<'a>(activities: impl Iterator<Item = &'a TranscriptActivity>) ->
     let mut rejected = 0usize;
     let mut unknown = 0usize;
     let mut withheld = 0usize;
+    let mut partial = 0usize;
 
     for activity in activities {
         count += 1;
-        withheld += usize::from(model_result_notice(activity).is_some());
+        match model_result_notice(activity) {
+            Some(ToolResultNotice::Withheld(_)) => withheld += 1,
+            Some(ToolResultNotice::Partial(_)) => partial += 1,
+            None => {}
+        }
         // Count known non-dispatches only in the total and skipped buckets.
         if activity.state != ActivityState::Rejected {
             counts[kind_index(activity.activity.kind)] += 1;
@@ -444,6 +452,7 @@ fn group_header<'a>(activities: impl Iterator<Item = &'a TranscriptActivity>) ->
         (rejected, "skipped"),
         (unknown, "unknown"),
         (withheld, "not shared"),
+        (partial, "partial"),
     ] {
         if count > 0 {
             parts.push(format!("{count} {label}"));
@@ -551,15 +560,6 @@ fn coalesced_observation(
     }
 }
 
-fn model_result_notice(activity: &TranscriptActivity) -> Option<&'static str> {
-    activity.result.as_ref().and_then(|result| {
-        result
-            .projection
-            .as_ref()
-            .and_then(ion_core::ToolResultProjection::notice)
-    })
-}
-
 fn nested_exception(activity: &TranscriptActivity) -> Option<&TranscriptActivity> {
     let exceptional = |activity: &TranscriptActivity| {
         matches!(
@@ -652,8 +652,9 @@ fn display_activity(
         ));
     }
     let model_notice = model_result_notice(activity);
-    if model_notice.is_some() {
-        summary.push_str(" · result not shared with model");
+    if let Some(notice) = model_notice {
+        summary.push_str(" · ");
+        summary.push_str(compact_model_notice(notice));
     }
     if let Some(subject) = activity_subject(activity, cwd)
         && !subject.is_empty()

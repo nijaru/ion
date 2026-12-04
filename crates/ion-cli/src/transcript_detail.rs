@@ -808,7 +808,7 @@ fn append_activity(text: &mut String, number: &str, activity: &TranscriptActivit
             .as_ref()
             .and_then(ion_core::ToolResultProjection::notice)
         {
-            push_field(text, notice);
+            push_field(text, notice.message());
         }
         if let Some(diff) = crate::edit_diff::recorded(activity) {
             for (key, value) in diff.fields {

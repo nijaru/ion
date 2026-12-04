@@ -160,7 +160,7 @@ pub(super) fn diagnostic(event: &AgentEvent) -> Option<String> {
                 .as_ref()
                 .and_then(ion_core::ToolResultProjection::notice)
             {
-                text.push_str(&format!("\n[tool: {name}] {notice}"));
+                text.push_str(&format!("\n[tool: {name}] {}", notice.message()));
             }
             text
         }

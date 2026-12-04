@@ -1821,6 +1821,72 @@ fn withheld_result_notice_survives_long_subject_without_overflow() {
 }
 
 #[test]
+fn a_group_distinguishes_partial_model_views_from_withheld_observations() {
+    use ion_core::{ToolModelText, ToolResultProjection};
+    let cases = [
+        (
+            "pkg/page.txt",
+            ToolResultProjection::Page(serde_json::Map::new()),
+        ),
+        (
+            "pkg/tail.txt",
+            ToolResultProjection::Text(ToolModelText {
+                text: "tail".into(),
+                truncated: true,
+            }),
+        ),
+        (
+            "pkg/excerpt.txt",
+            ToolResultProjection::Excerpt(serde_json::json!("excerpt")),
+        ),
+        ("pkg/withheld.png", ToolResultProjection::ImagesUnsupported),
+        ("pkg/whole.txt", ToolResultProjection::Observed),
+    ];
+    let items = cases
+        .into_iter()
+        .map(|(path, projection)| {
+            let mut read = activity(
+                path,
+                ToolActivityKind::Read,
+                path,
+                ActivityState::Completed,
+                Some(serde_json::json!({"path": path, "content": "original"})),
+            );
+            read.result.as_mut().unwrap().projection = Some(projection);
+            read
+        })
+        .collect();
+    let history = TranscriptProjection {
+        items: vec![TranscriptItem::ActivityGroup(ActivityGroup {
+            thinking: Vec::new(),
+            source: ion_core::TranscriptSource { entry: 20, part: 0 },
+            turn: 1,
+            open: false,
+            activities: items,
+        })],
+    };
+    for rendered in [
+        plain_rows(&history, 100),
+        plain_window_rows(&history, 100, 16),
+    ] {
+        let rendered = rendered.join("\n");
+        assert!(rendered.contains("1 not shared · 3 partial"), "{rendered}");
+        assert_eq!(
+            rendered.matches("partial result for model").count(),
+            3,
+            "{rendered}"
+        );
+        assert_eq!(
+            rendered.matches("result not shared with model").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(rendered.contains("Read pkg/whole.txt"), "{rendered}");
+        assert!(!rendered.contains("failed"), "{rendered}");
+    }
+}
+
+#[test]
 fn command_exit_metadata_does_not_override_core_activity_state() {
     for (kind, state, expected) in [
         (ToolActivityKind::Command, ActivityState::Completed, "Ran"),
