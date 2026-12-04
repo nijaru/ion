@@ -266,7 +266,7 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
             RequestLaunch::Existing { receipt, metadata } => {
                 Ok(RequestAdmission::Existing { receipt, metadata })
             }
-            RequestLaunch::Pending(id) => self.wait_request(id).await,
+            RequestLaunch::Pending(id) => self.wait_launched_request(id).await,
         }
     }
 
@@ -361,26 +361,36 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         Ok(RequestLaunch::Pending(id))
     }
 
-    /// Wait only for this reliable decision; unrelated lifecycle updates remain
-    /// in their original order. Abandoning this wait leaves the decision retained.
-    pub async fn wait_request(
+    // The combined submit paths get this ID directly from launch and borrow
+    // the control until the decision is taken; there is no intervening consumer.
+    pub(super) async fn wait_launched_request(
         &mut self,
         id: InputId,
     ) -> Result<RequestAdmission<M>, Box<RejectedInput<M>>> {
+        self.wait_request(id)
+            .await
+            .expect("owned launch retains its decision")
+            .result
+    }
+
+    /// Claim a pending or retained keyed admission decision. Unrelated lifecycle
+    /// updates stay in order; dropping the wait leaves the decision retained.
+    /// `None` means there is no such local decision to claim (including after
+    /// another consumer took it), not that the request was never accepted.
+    pub async fn wait_request(&mut self, id: InputId) -> Option<RequestDecision<M>> {
         loop {
             let update = lock(&self.custody).take_matching(|update| {
                 matches!(update, ControlUpdate::RequestAdmission(decision) if decision.id == id)
             });
             if let Some(ControlUpdate::RequestAdmission(decision)) = update {
-                return decision.result;
+                return Some(decision);
             }
             let pending = self.admitting.as_ref().is_some_and(|admission| {
                 matches!(&admission.payload, AdmissionPayload::Request { id: pending, .. } if *pending == id)
             });
-            assert!(
-                pending,
-                "request decision already taken or identity is not pending"
-            );
+            if !pending {
+                return None;
+            }
             drop(self.drive(ActivityRetention::Retain).await);
         }
     }

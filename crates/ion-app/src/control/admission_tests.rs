@@ -153,6 +153,50 @@ async fn abandon_request(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn admission_lookup_distinguishes_missing_from_a_retained_decision() {
+    let (mut fixture, service) = gated_fixture(false);
+    let control = &mut fixture.control;
+    let plan = control.prepare_request(key(), message()).await.unwrap();
+    let RequestLaunch::Pending(id) = control
+        .launch_request(plan, meta("  original M 🦀\n"))
+        .unwrap()
+    else {
+        panic!("new key must pend");
+    };
+    tokio::time::timeout(Duration::from_secs(5), service.entered.notified())
+        .await
+        .unwrap();
+    assert!(futures_util::poll!(Box::pin(control.wait_request(id))).is_pending());
+    assert!(control.wait_request(InputId(identity())).await.is_none());
+    assert_eq!(service.model.calls.load(Ordering::SeqCst), 0);
+    assert!(!control.state().stop_requested);
+    service.release();
+    let decision = control.wait_request(id).await.unwrap();
+    assert_eq!(decision.id, id);
+    let RequestAdmission::Started {
+        id: accepted,
+        receipt,
+        ..
+    } = decision.result.unwrap()
+    else {
+        panic!("only the original admission should start");
+    };
+    assert_eq!(accepted, id);
+    assert_eq!(
+        control.session().request_receipt(&key()).unwrap(),
+        Some(receipt)
+    );
+    assert!(control.wait_request(id).await.is_none());
+    service.model.release();
+    let TurnResult::Settled(settled) = control.wait_turn(id).await.unwrap() else {
+        panic!("the admitted work must still settle");
+    };
+    assert_eq!(settled.accepted[0].metadata.literal, "  original M 🦀\n");
+    assert_eq!(service.model.calls.load(Ordering::SeqCst), 1);
+    assert!(control.shutdown().await.cleanup_errors.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn abandoned_keyed_wait_shutdown_delivers_positive_receipt_and_exact_metadata() {
     let (mut fixture, service) = gated_fixture(false);
     let mut observer = fixture.control.observe();

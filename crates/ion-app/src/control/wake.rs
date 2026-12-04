@@ -70,7 +70,7 @@ impl SessionControl<()> {
         .await
         .context("arm wakeup before admission")?;
         match self.launch_request(plan, ())? {
-            RequestLaunch::Pending(id) => Ok(self.wait_request(id).await?),
+            RequestLaunch::Pending(id) => Ok(self.wait_launched_request(id).await?),
             RequestLaunch::Existing { receipt, metadata } => {
                 Ok(RequestAdmission::Existing { receipt, metadata })
             }
