@@ -777,7 +777,10 @@ impl Pickers {
             .session_selection_moved
             .then(|| picker.matches(self.named_only, None))
             .and_then(|matching| matching.get(picker.selected).copied())
-            .map(|index| PickerCandidate::of(&picker.items[index]));
+            .and_then(|index| match &picker.items[index].value {
+                PickerValue::Session { id, path, .. } => Some((*id, path.clone())),
+                _ => None,
+            });
         picker.items.extend(session_items(
             sessions,
             match &request.browser {
@@ -791,11 +794,15 @@ impl Pickers {
             .items
             .sort_by(|a, b| b.session_rank().cmp(&a.session_rank()));
         picker.selected = selected
-            .and_then(|selected| {
+            .and_then(|(selected_id, selected_path)| {
                 picker
                     .matches(self.named_only, None)
                     .iter()
-                    .position(|&index| PickerCandidate::of(&picker.items[index]) == selected)
+                    .position(|&index| {
+                        matches!(&picker.items[index].value,
+                        PickerValue::Session { id, path, .. }
+                            if *id == selected_id && *path == selected_path)
+                    })
             })
             .unwrap_or(0);
         self.invalidate_visibility();
