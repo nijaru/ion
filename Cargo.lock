@@ -750,6 +750,16 @@ dependencies = [
 [[package]]
 name = "ion-proto"
 version = "0.0.0"
+dependencies = [
+ "ion-core",
+ "ion-runtime",
+ "ion-wire",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "ion-runtime"

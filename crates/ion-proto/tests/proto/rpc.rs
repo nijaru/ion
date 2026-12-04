@@ -1,0 +1,391 @@
+use std::io::ErrorKind;
+
+use ion_core::{Entry, Journal, Seq, SessionId, SqliteJournal, TurnOutcome};
+use ion_proto::rpc::{Command, Reply, Request, Response};
+use ion_runtime::{CloseMode, ToolOutput, fn_tool};
+
+use super::*;
+
+#[tokio::test]
+async fn admission_is_immediate_keyed_and_observable() {
+    let (provider, start, go) = gated(vec![say("done")]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    let req = Request {
+        id: Some("admit".into()),
+        cmd: Command::Submit {
+            key: Some(ion_core::RequestKey("key".into())),
+            text: "x\u{2028}y\u{2029}z".into(),
+            images: vec![],
+        },
+    };
+    let req = serde_json::to_value(req).unwrap();
+    client.send(req.clone()).await;
+    let reply: Reply = serde_json::from_value(client.reply("admit").await).unwrap();
+    let Response::Admitted {
+        turn,
+        existing: false,
+    } = reply.response
+    else {
+        panic!("{reply:?}")
+    };
+    started(&start).await;
+
+    let mut retry = req;
+    retry["id"] = json!("retry");
+    client.send(retry.clone()).await;
+    assert_eq!(
+        client.reply("retry").await,
+        json!({"id":"retry", "type":"admitted", "turn":turn, "existing":true})
+    );
+    retry["id"] = json!("conflict");
+    retry["text"] = json!("different");
+    client.send(retry).await;
+    assert_eq!(client.reply("conflict").await["type"], "error");
+
+    client.send(json!({"id":"status", "cmd":"status"})).await;
+    assert_eq!(client.reply("status").await["active_turn"], json!(turn));
+    client
+        .send(json!({"id":"entries", "cmd":"entries", "after":0, "limit":10}))
+        .await;
+    let entries = client.reply("entries").await;
+    assert_eq!(
+        entries["records"][0]["entry"]["input"]["parts"][0]["Text"],
+        "x\u{2028}y\u{2029}z"
+    );
+    go.add_permits(1);
+    client
+        .find(|m| m["type"] == "committed" && m["entry"]["kind"] == "assistant_committed")
+        .await;
+    let settled = client.find(|m| m["type"] == "turn_settled").await.0;
+    assert_eq!(settled["turn"], json!(turn));
+    assert_eq!(settled["outcome"], json!(TurnOutcome::Completed));
+    client
+        .send(json!({"id":"close", "cmd":"close", "mode":"stop_and_join"}))
+        .await;
+    assert_eq!(client.reply("close").await["type"], "closed");
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn steer_checks_turn_and_interrupt_joins() {
+    let (provider, start, _) = gated(vec![]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client
+        .send(json!({"id":"s", "cmd":"submit", "text":"start"}))
+        .await;
+    let turn = client.reply("s").await["turn"].as_u64().unwrap();
+    started(&start).await;
+    client
+        .send(json!({"id":"stale", "cmd":"steer", "turn":turn + 1, "text":"stale"}))
+        .await;
+    assert_eq!(client.reply("stale").await["type"], "error");
+    client
+        .send(json!({"id":"steer", "cmd":"steer", "turn":turn, "text":"next"}))
+        .await;
+    assert_eq!(client.reply("steer").await["type"], "steered");
+    client.send(json!({"id":"stop", "cmd":"interrupt"})).await;
+    let mut stopped = false;
+    loop {
+        let msg = client.recv().await.0;
+        if msg["type"] == "turn_settled" {
+            assert_eq!(msg["outcome"], json!(TurnOutcome::Stopped));
+            stopped = true;
+        }
+        if msg["id"] == "stop" {
+            assert_eq!(msg["cleanup_errors"], json!([]));
+            break;
+        }
+    }
+    if !stopped {
+        assert_eq!(
+            client.find(|m| m["type"] == "turn_settled").await.0["outcome"],
+            json!(TurnOutcome::Stopped)
+        );
+    }
+    client
+        .send(json!({"id":"stale", "cmd":"steer", "turn":turn, "text":"done"}))
+        .await;
+    assert_eq!(client.reply("stale").await["type"], "error");
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn file_entries_are_byte_bounded_and_resync_after_lag() {
+    let parts = (0..160).map(|i| call(&i.to_string())).collect();
+    let (provider, start, go) = gated(vec![response(StopReason::ToolUse, parts), say("done")]);
+    let tool = fn_tool(spec(), |_: Value, _| async { Ok(ToolOutput::default()) });
+    let rt = Runtime::builder(provider, model())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap();
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let session = rt.open_or_create(&path).await.unwrap();
+    let db = session.history().unwrap();
+    let (mut client, task) = rpc(session, 128);
+    client
+        .send(json!({"id":"s", "cmd":"submit", "text":"start"}))
+        .await;
+    assert_eq!(client.reply("s").await["type"], "admitted");
+    started(&start).await;
+    go.add_permits(2);
+    let rev = timeout(DEADLINE, async {
+        loop {
+            let head = db.head().unwrap();
+            if head.active.is_none() {
+                break head.rev;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let lag = client.find(|m| m["type"] == "lagged").await.0;
+    assert!(lag["dropped"].as_u64().unwrap() > 0);
+    let mut after = Seq(0);
+    let mut oversized = 0;
+    let mut count = 0;
+    while after < rev {
+        client
+            .send(json!({"id":"p", "cmd":"entries", "after":after, "limit":37, "max_bytes":850}))
+            .await;
+        let (mut msg, n) = client.find(|m| m["id"] == "p").await;
+        assert!(n <= 850, "serialized reply size {n}");
+        if msg["type"] == "error" {
+            assert_eq!(msg["code"], "entry_too_large");
+            assert_eq!(msg["blocked_seq"], after.0 + 1);
+            oversized += 1;
+            client
+                .send(json!({"id":"p", "cmd":"entries", "after":after, "limit":1}))
+                .await;
+            msg = client.reply("p").await;
+        }
+        let records: Vec<ion_core::Record> =
+            serde_json::from_value(msg["records"].clone()).unwrap();
+        assert!(!records.is_empty());
+        for rec in records {
+            assert_eq!(rec.seq.0, after.0 + 1);
+            after = rec.seq;
+            count += usize::from(matches!(rec.entry, Entry::ToolResult { .. }));
+        }
+        assert_eq!(msg["next_after"], json!(after));
+    }
+    assert_eq!(count, 160);
+    assert_eq!(oversized, 1);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn eof_and_broken_stdout_release_lease_with_a_turn_running() {
+    for broken in [false, true] {
+        let dir = Dir::new();
+        let path = dir.0.join("journal.db");
+        let (provider, start, _) = gated(vec![]);
+        let rt = Runtime::builder(provider, model()).build().unwrap();
+        let session = rt.open_or_create(&path).await.unwrap();
+        let (mut client, task) = rpc(session, 4096);
+        client
+            .send(json!({"id":"s", "cmd":"submit", "text":"start"}))
+            .await;
+        assert_eq!(client.reply("s").await["type"], "admitted");
+        started(&start).await;
+        assert!(SqliteJournal::open_existing(&path).is_err());
+        if broken {
+            let Client { rx, mut tx, .. } = client;
+            // A separate pair in the stall test exercises independent stream halves.
+            drop(rx);
+            tx.shutdown().await.unwrap();
+            drop(tx);
+        } else {
+            client.eof().await;
+        }
+        joined(task).await;
+        let db = SqliteJournal::open_existing(&path).unwrap();
+        assert!(db.head().unwrap().active.is_none());
+    }
+}
+
+#[tokio::test]
+async fn broken_stdout_with_stdin_still_open_stops_admission() {
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let (provider, start, _) = gated(vec![]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let session = rt.open_or_create(&path).await.unwrap();
+    let (mut tx, rx) = duplex(4096);
+    let (out, mut client_rx) = duplex(4096);
+    let task = tokio::spawn(ion_proto::rpc::serve(session, BufReader::new(rx), out));
+    write_json_line(&mut tx, &json!({"id":"s", "cmd":"submit", "text":"start"}))
+        .await
+        .unwrap();
+    started(&start).await;
+    client_rx.shutdown().await.unwrap();
+    drop(client_rx);
+    let _ = write_json_line(&mut tx, &json!({"id":"p", "cmd":"status"})).await;
+    joined(task).await;
+    let db = SqliteJournal::open_existing(&path).unwrap();
+    assert!(db.head().unwrap().active.is_none());
+    drop(tx);
+}
+
+#[tokio::test]
+async fn oversized_and_invalid_lines_are_rejected_and_reader_recovers() {
+    let rt = Runtime::builder(ScriptedProvider::default(), model())
+        .build()
+        .unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    let mut bad = vec![b'x'; MAX_LINE_BYTES + 1];
+    bad.extend_from_slice(b"\n{\r\n");
+    timeout(DEADLINE, client.tx.write_all(&bad))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(client.recv().await.0["code"], "frame_too_large");
+    assert_eq!(client.recv().await.0["code"], "invalid_request");
+    client.send(json!({"id":"status", "cmd":"status"})).await;
+    assert_eq!(client.reply("status").await["rev"], 0);
+    client.eof().await;
+    joined(task).await;
+
+    let mut rx = BufReader::with_capacity(2, &b"one\r\nabcdefg\ntwo\r"[..]);
+    let mut buf = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(
+            read_line_lf(&mut rx, &mut buf, 3).await.unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    assert_eq!(
+        read_line_lf(&mut rx, &mut buf, 4).await.unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+    assert!(buf.is_empty());
+    let mut rx = BufReader::with_capacity(2, &b"one\r\n"[..]);
+    assert_eq!(read_line_lf(&mut rx, &mut buf, 4).await.unwrap(), Some(3));
+    assert_eq!(&buf, b"one");
+}
+
+#[tokio::test]
+async fn resume_checks_generation_on_a_passive_journal() {
+    let rt = Runtime::builder(ScriptedProvider::new([say("recovered")]), model())
+        .build()
+        .unwrap();
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("recovery".into())).unwrap();
+    let head = db.head().unwrap();
+    let start = TurnMachine::step(
+        &head,
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("resume".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(start.plan.unwrap()).unwrap();
+    let active = db.head().unwrap().active.unwrap();
+    let generation = active.generation;
+    drop(db);
+    let (mut client, task) = rpc(rt.open_existing(&path).await.unwrap(), 4096);
+    client
+        .send(json!({"id":"bad", "cmd":"resume", "expected_generation":generation + 1}))
+        .await;
+    assert_eq!(client.reply("bad").await["type"], "error");
+    client
+        .send(json!({"id":"ok", "cmd":"resume", "expected_generation":generation}))
+        .await;
+    assert_eq!(client.reply("ok").await["turn"], json!(active.turn));
+    client
+        .send(
+            serde_json::to_value(Request {
+                id: Some("close".into()),
+                cmd: Command::Close {
+                    mode: Some(CloseMode::Drain),
+                },
+            })
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(client.reply("close").await["type"], "closed");
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn eof_releases_a_settled_lease_while_stdout_remains_stalled() {
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let rt = Runtime::builder(ScriptedProvider::new([say("done")]), model())
+        .build()
+        .unwrap();
+    let session = rt.open_or_create(&path).await.unwrap();
+    let db = session.history().unwrap();
+    let (mut tx, rx) = duplex(4096);
+    let (out, stalled) = duplex(1);
+    let task = tokio::spawn(ion_proto::rpc::serve(session, BufReader::new(rx), out));
+    write_json_line(
+        &mut tx,
+        &json!({"id":"sub", "cmd":"submit", "text":"start"}),
+    )
+    .await
+    .unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            let head = db.head().unwrap();
+            if head.rev.0 > 0 && head.active.is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    tx.shutdown().await.unwrap();
+    let next = timeout(DEADLINE, async {
+        loop {
+            if let Ok(next) = SqliteJournal::open_existing(&path) {
+                break next;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!task.is_finished());
+    assert!(next.head().unwrap().active.is_none());
+    drop(stalled);
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn stop_and_join_close_forwards_settlement_before_reply() {
+    let (provider, start, _) = gated(vec![]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client
+        .send(json!({"id":"s", "cmd":"submit", "text":"start"}))
+        .await;
+    let turn = client.reply("s").await["turn"].clone();
+    started(&start).await;
+    client
+        .send(json!({"id":"c", "cmd":"close", "mode":"stop_and_join"}))
+        .await;
+    let (msg, _) = client
+        .find(|m| m["type"] == "turn_settled" || m["id"] == "c")
+        .await;
+    assert_eq!(msg["outcome"], json!(TurnOutcome::Stopped));
+    assert_eq!(msg["turn"], turn);
+    assert_eq!(client.reply("c").await["type"], "closed");
+    joined(task).await;
+}

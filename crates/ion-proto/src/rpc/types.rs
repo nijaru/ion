@@ -1,0 +1,187 @@
+use ion_core::{Entry, LiveTail, Record, RequestKey, Seq, TurnId, TurnOutcome};
+use ion_runtime::CloseMode;
+use ion_wire::ImageData;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: Option<String>,
+    #[serde(flatten)]
+    pub cmd: Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    Submit {
+        key: Option<RequestKey>,
+        text: String,
+        #[serde(default)]
+        images: Vec<ImageData>,
+    },
+    Steer {
+        turn: TurnId,
+        key: Option<RequestKey>,
+        text: String,
+        #[serde(default)]
+        images: Vec<ImageData>,
+    },
+    Interrupt,
+    Resume {
+        expected_generation: u64,
+    },
+    Entries {
+        after: Seq,
+        limit: usize,
+        max_bytes: Option<usize>,
+    },
+    Status,
+    Close {
+        #[serde(with = "mode", default)]
+        mode: Option<CloseMode>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Admitted {
+        turn: TurnId,
+        existing: bool,
+    },
+    Steered {
+        turn: TurnId,
+        existing: bool,
+    },
+    Interrupted {
+        cleanup_errors: Vec<String>,
+    },
+    Resumed {
+        turn: Option<TurnId>,
+    },
+    Entries {
+        records: Vec<Record>,
+        next_after: Seq,
+        truncated_frame: bool,
+    },
+    Status {
+        rev: Seq,
+        active_turn: Option<TurnId>,
+    },
+    Closed {
+        cleanup_errors: Vec<String>,
+    },
+    Error {
+        code: ErrorCode,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked_seq: Option<Seq>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_bytes: Option<usize>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidRequest,
+    Runtime,
+    FrameTooLarge,
+    HistoryGap,
+    EntryTooLarge,
+    PageBudget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub id: Option<String>,
+    #[serde(flatten)]
+    pub response: Response,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Notification {
+    Committed {
+        seq: Seq,
+        entry: Entry,
+    },
+    Live {
+        #[serde(with = "live")]
+        live: LiveTail,
+    },
+    TurnSettled {
+        turn: TurnId,
+        outcome: TurnOutcome,
+    },
+    Lagged {
+        dropped: u64,
+    },
+}
+
+mod mode {
+    use ion_runtime::CloseMode;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Mode {
+        Drain,
+        StopAndJoin,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        mode: &Option<CloseMode>,
+        ser: S,
+    ) -> Result<S::Ok, S::Error> {
+        mode.map(|m| match m {
+            CloseMode::Drain => Mode::Drain,
+            CloseMode::StopAndJoin => Mode::StopAndJoin,
+        })
+        .serialize(ser)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<CloseMode>, D::Error> {
+        Ok(Option::<Mode>::deserialize(de)?.map(|m| match m {
+            Mode::Drain => CloseMode::Drain,
+            Mode::StopAndJoin => CloseMode::StopAndJoin,
+        }))
+    }
+}
+
+mod live {
+    use ion_core::LiveTail;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Tail<T, U> {
+        text: T,
+        reasoning: T,
+        active_tools: U,
+    }
+
+    pub(super) fn serialize<S: Serializer>(live: &LiveTail, ser: S) -> Result<S::Ok, S::Error> {
+        Tail {
+            text: live.text.as_str(),
+            reasoning: live.reasoning.as_str(),
+            active_tools: live.active_tools.as_slice(),
+        }
+        .serialize(ser)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<LiveTail, D::Error> {
+        let Tail {
+            text,
+            reasoning,
+            active_tools,
+        } = Tail::deserialize(de)?;
+        Ok(LiveTail {
+            text,
+            reasoning,
+            active_tools,
+        })
+    }
+}

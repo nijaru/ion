@@ -189,6 +189,10 @@ impl Owner {
         Ok((out, records))
     }
 
+    pub(super) fn status(&self) -> (Seq, Option<TurnId>) {
+        (self.index.rev, self.index.active)
+    }
+
     pub(super) fn summary(&self, turn: TurnId) -> Option<TurnSummary> {
         self.index.ended.get(&turn).cloned()
     }
@@ -248,6 +252,7 @@ fn id() -> SessionId {
 #[derive(Default)]
 struct Index {
     rev: Seq,
+    active: Option<TurnId>,
     context: Vec<Record>,
     compacted_at: Option<Seq>,
     ended: HashMap<TurnId, TurnSummary>,
@@ -273,6 +278,7 @@ impl Index {
     fn apply(&mut self, rec: &Record) {
         self.rev = rec.seq;
         match &rec.entry {
+            Entry::TurnStarted { turn, .. } => self.active = Some(*turn),
             Entry::AssistantCommitted { msg, usage, .. } => {
                 for part in &msg.parts {
                     if let ContentPart::Text(text) = part {
@@ -288,6 +294,7 @@ impl Index {
                 }
             }
             Entry::TurnEnded { turn, outcome, .. } => {
+                self.active = None;
                 self.ended.insert(
                     *turn,
                     TurnSummary {

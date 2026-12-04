@@ -1,0 +1,279 @@
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use tokio::io::AsyncWrite;
+
+use super::*;
+
+#[tokio::test]
+async fn method_direction_and_raw_id_round_trip() {
+    let script = Arc::new(ScriptedProvider::new([say("first"), say("second")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+
+    client
+        .send(json!({"jsonrpc":"2.0", "method":"session/prompt",
+        "params":{"sessionId":id,"prompt":[{"type":"text","text":"ignore"}]}}))
+        .await;
+    client
+        .send(
+            json!({"jsonrpc":"2.0", "id":null, "method":"session/cancel",
+        "params":{"sessionId":id}}),
+        )
+        .await;
+    let msg = client.recv().await.0;
+    assert_eq!(msg["error"]["code"], -32600);
+    assert!(msg.get("id").is_some_and(Value::is_null));
+    assert!(script.requests().is_empty());
+
+    for raw in [
+        "null",
+        "123456789012345678901234567890.123e+004",
+        r#""\u0061""#,
+    ] {
+        let params = json!({"sessionId":id,"prompt":[{"type":"text","text":"work"}]});
+        let req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{raw},\"method\":\"session/prompt\",\"params\":{params}}}\n"
+        );
+        client.tx.write_all(req.as_bytes()).await.unwrap();
+        let (msg, _) = client.find(|m| m.get("id").is_some()).await;
+        assert!(
+            std::str::from_utf8(&client.buf)
+                .unwrap()
+                .contains(&format!("\"id\":{raw},"))
+        );
+        if raw.starts_with('"') {
+            assert_eq!(msg["error"]["code"], -32000);
+        } else {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+        }
+    }
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn failed_load_keeps_prior_binding_and_releases_candidate() {
+    let dir = Dir::new();
+    let target = "ca";
+    let path = make_path(&dir, target);
+    let script = ScriptedProvider::new([
+        say(&"x".repeat(MAX_LINE_BYTES)),
+        say("first"),
+        say("still bound"),
+    ]);
+    let rt = Runtime::builder(script, model()).build().unwrap();
+    let bad = rt.open_or_create(&path).await.unwrap();
+    bad.prompt("large").await.unwrap();
+    bad.close().await.unwrap();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+
+    client.send(prompt("first", &id, "first")).await;
+    assert_eq!(
+        client.reply("first").await["result"]["stopReason"],
+        "end_turn"
+    );
+    client.send(load(&dir, id.clone())).await;
+    let msg = client
+        .find(|m| m["method"] == "session/update" || m["id"] == "load")
+        .await
+        .0;
+    assert_eq!(msg["params"]["sessionId"], id);
+    assert_eq!(client.reply("load").await["result"], json!({}));
+
+    let mut wrong_cwd = load(&dir, id.clone());
+    wrong_cwd["params"]["cwd"] = json!(dir.0.join("different"));
+    client.send(wrong_cwd).await;
+    assert_eq!(client.reply("load").await["error"]["code"], -32602);
+
+    client.send(load(&dir, json!("invalid/id"))).await;
+    assert_eq!(client.reply("load").await["error"]["code"], -32000);
+    client.send(load(&dir, json!(target))).await;
+    assert_eq!(client.reply("load").await["error"]["code"], -32000);
+    let _db = SqliteJournal::open_existing(&path).unwrap();
+    client.send(prompt("again", &id, "again")).await;
+    assert_eq!(
+        client.reply("again").await["result"]["stopReason"],
+        "end_turn"
+    );
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn blocked_replay_handles_cancel_and_eof() {
+    for eof in [false, true] {
+        let dir = Dir::new();
+        let target = "ca";
+        let path = make_path(&dir, target);
+        let rt = Runtime::builder(
+            ScriptedProvider::new((0..40).map(|_| say("saved"))),
+            model(),
+        )
+        .build()
+        .unwrap();
+        let saved = rt.open_or_create(&path).await.unwrap();
+        for _ in 0..40 {
+            saved.prompt("saved").await.unwrap();
+        }
+        saved.close().await.unwrap();
+        let (mut client, rx, tx) = Client::connect(512);
+        let (tx, stall) = tracked(tx);
+        let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+        init(&mut client).await;
+        let id = new(&mut client, &dir).await;
+        let active = dir.0.join(id.as_str().unwrap()).join("journal.db");
+
+        client.send(load(&dir, json!(target))).await;
+        started(&stall).await;
+        assert!(SqliteJournal::open_existing(&path).is_err());
+        if eof {
+            client.eof().await;
+        } else {
+            client.send(cancel(&json!(target))).await;
+        }
+        let _db = writer_released(&path).await;
+        if eof {
+            let _db = writer_released(&active).await;
+            drop(client);
+        } else {
+            assert!(SqliteJournal::open_existing(&active).is_err());
+            assert_eq!(
+                client.reply("load").await["error"]["message"],
+                "session load cancelled"
+            );
+            client.eof().await;
+        }
+        joined(task).await;
+    }
+}
+
+#[tokio::test]
+async fn blocked_prompt_cancels_before_stdout_resumes_and_sends_final_updates_first() {
+    let starts = Arc::new(Semaphore::new(0));
+    let exits = Arc::new(Semaphore::new(0));
+    let run = {
+        let (starts, exits) = (starts.clone(), exits.clone());
+        move |_: Value, ctx: ion_runtime::ToolContext| {
+            let (starts, exits) = (starts.clone(), exits.clone());
+            async move {
+                starts.add_permits(1);
+                ctx.cancel.cancelled().await;
+                exits.add_permits(1);
+                Err(ToolError::Cancelled)
+            }
+        }
+    };
+    let parts = (0..64).map(|i| call(&i.to_string())).collect();
+    let script = ScriptedProvider::new([response(StopReason::ToolUse, parts)]);
+    let rt = Runtime::builder(script, model())
+        .tools(vec![Arc::new(fn_tool(spec(), run))])
+        .build()
+        .unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(512);
+    let (tx, stall) = tracked(tx);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("p", &id, "work")).await;
+    started(&starts).await;
+    started(&stall).await;
+
+    client.send(cancel(&id)).await;
+    started(&exits).await;
+    let mut final_update = false;
+    loop {
+        let msg = client.recv().await.0;
+        if msg["id"] == "p" {
+            assert_eq!(msg["result"]["stopReason"], "cancelled");
+            break;
+        }
+        final_update |= msg["params"]["update"]["status"] == "failed";
+    }
+    assert!(final_update);
+    client.eof().await;
+    joined(task).await;
+}
+
+async fn new(client: &mut Client, dir: &Dir) -> Value {
+    client.send(req("new", "session/new", setup(dir))).await;
+    client.reply("new").await["result"]["sessionId"].clone()
+}
+
+fn load(dir: &Dir, id: Value) -> Value {
+    let mut params = setup(dir);
+    params["sessionId"] = id;
+    req("load", "session/load", params)
+}
+
+fn cancel(id: &Value) -> Value {
+    json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":id}})
+}
+
+fn make_path(dir: &Dir, id: &str) -> PathBuf {
+    let parent = dir.0.join(id);
+    std::fs::create_dir(&parent).unwrap();
+    parent.join("journal.db")
+}
+
+async fn writer_released(path: &std::path::Path) -> SqliteJournal {
+    timeout(Duration::from_secs(1), async {
+        loop {
+            if let Ok(db) = SqliteJournal::open_existing(path) {
+                return db;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+struct Tracked<W> {
+    out: W,
+    stall: Arc<Semaphore>,
+}
+
+fn tracked<W>(out: W) -> (Tracked<W>, Arc<Semaphore>) {
+    let stall = Arc::new(Semaphore::new(0));
+    (
+        Tracked {
+            out,
+            stall: stall.clone(),
+        },
+        stall,
+    )
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for Tracked<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let out = Pin::new(&mut self.out).poll_write(cx, buf);
+        if out.is_pending() {
+            self.stall.add_permits(1);
+        }
+        out
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.out).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.out).poll_shutdown(cx)
+    }
+}

@@ -1,1 +1,44 @@
 //! Stdio JSONL RPC and ACP adapters over Ion's session control plane.
+
+pub mod acp;
+pub mod framing;
+pub mod rpc;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Journal(#[from] ion_core::JournalError),
+    #[error(transparent)]
+    Runtime(#[from] ion_runtime::RuntimeError),
+    #[error("outgoing frame exceeds the byte limit")]
+    FrameTooLarge,
+    #[error("entry at sequence {0:?} exceeds the page byte limit")]
+    EntryTooLarge(ion_core::Seq),
+    #[error("max_bytes must be at least {0} for this entries request")]
+    PageBudget(usize),
+    #[error("outgoing queue is full")]
+    Backpressure,
+    #[error("committed history is unavailable at sequence {0}")]
+    HistoryGap(u64),
+}
+
+impl ProtoError {
+    fn disconnected(&self) -> bool {
+        matches!(self, Self::Io(err) if matches!(
+            err.kind(),
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        ))
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, ProtoError> + Send + 'static,
+) -> Result<T, ProtoError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(std::io::Error::other)?
+}

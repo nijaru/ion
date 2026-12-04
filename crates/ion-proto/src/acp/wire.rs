@@ -1,0 +1,238 @@
+use std::{io, path::PathBuf};
+
+use ion_wire::{ContentPart, ImageData, Message, Role};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::{Value, value::RawValue};
+use tokio::sync::mpsc;
+
+use crate::{
+    ProtoError,
+    framing::{MAX_LINE_BYTES, encode},
+};
+
+pub(super) type RpcId = Box<RawValue>;
+
+pub(super) enum Request {
+    Call(RpcId, Result<Call, Fault>),
+    Cancel(Target),
+    Invalid(Fault),
+    Ignore,
+}
+
+pub(super) enum Call {
+    Initialize(Initialize),
+    New(Setup),
+    Load(Load),
+    Prompt(Prompt),
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    jsonrpc: String,
+    method: String,
+    #[serde(default, deserialize_with = "present")]
+    id: Option<RpcId>,
+    params: Option<Box<RawValue>>,
+}
+
+fn present<'de, D: Deserializer<'de>>(de: D) -> Result<Option<RpcId>, D::Error> {
+    RpcId::deserialize(de).map(Some)
+}
+
+impl Request {
+    pub fn parse(buf: &[u8]) -> Self {
+        let raw: &RawValue = match serde_json::from_slice(buf) {
+            Ok(raw) => raw,
+            Err(err) => return Self::Invalid(Fault::parse(err)),
+        };
+        if !raw.get().starts_with('{') {
+            return Self::Invalid(Fault::invalid("expected a JSON-RPC object"));
+        }
+        let req: Envelope = match serde_json::from_str(raw.get()) {
+            Ok(req) => req,
+            Err(err) => return Self::Invalid(Fault::invalid(err)),
+        };
+        if req.jsonrpc != "2.0" {
+            return Self::Invalid(Fault::invalid("expected JSON-RPC 2.0"));
+        }
+        if let Some(id) = &req.id
+            && !matches!(
+                id.get().as_bytes().first(),
+                Some(b'"' | b'n' | b'-' | b'0'..=b'9')
+            )
+        {
+            return Self::Invalid(Fault::invalid("invalid request ID"));
+        }
+        let Envelope {
+            method, id, params, ..
+        } = req;
+        let Some(id) = id else {
+            return match method.as_str() {
+                "session/cancel" => params_as(params).map_or(Self::Ignore, Self::Cancel),
+                _ => Self::Ignore,
+            };
+        };
+        let call = match method.as_str() {
+            "initialize" => params_as(params).map(Call::Initialize),
+            "session/new" => params_as(params).map(Call::New),
+            "session/load" => params_as(params).map(Call::Load),
+            "session/prompt" => params_as(params).map(Call::Prompt),
+            "session/cancel" => Err(Fault::invalid("session/cancel must be a notification")),
+            _ => Err(Fault::method()),
+        };
+        Self::Call(id, call)
+    }
+}
+
+fn params_as<T: DeserializeOwned>(params: Option<Box<RawValue>>) -> Result<T, Fault> {
+    let raw = params
+        .as_deref()
+        .map(RawValue::get)
+        .filter(|s| s.starts_with('{'))
+        .ok_or_else(|| Fault::params("expected named params"))?;
+    serde_json::from_str(raw).map_err(Fault::params)
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Fault {
+    code: i32,
+    message: String,
+}
+
+impl Fault {
+    fn new(code: i32, msg: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: msg.into(),
+        }
+    }
+
+    pub fn parse(err: impl std::fmt::Display) -> Self {
+        Self::new(-32700, err.to_string())
+    }
+
+    fn invalid(err: impl std::fmt::Display) -> Self {
+        Self::new(-32600, err.to_string())
+    }
+
+    pub fn method() -> Self {
+        Self::new(-32601, "method not found")
+    }
+
+    pub fn params(err: impl std::fmt::Display) -> Self {
+        Self::new(-32602, err.to_string())
+    }
+
+    pub fn runtime(err: impl std::fmt::Display) -> Self {
+        Self::new(-32000, err.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Initialize {
+    pub protocol_version: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Setup {
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub mcp_servers: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Target {
+    pub session_id: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Load {
+    #[serde(flatten)]
+    pub target: Target,
+    #[serde(flatten)]
+    pub setup: Setup,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Prompt {
+    #[serde(flatten)]
+    pub target: Target,
+    prompt: Vec<Block>,
+}
+
+impl Prompt {
+    pub fn message(self) -> Message {
+        Message {
+            role: Role::User,
+            parts: self
+                .prompt
+                .into_iter()
+                .map(|block| match block {
+                    Block::Text { text } => ContentPart::Text(text),
+                    Block::Image { data, mime_type } => ContentPart::Image(ImageData {
+                        data_b64: data,
+                        media_type: mime_type,
+                    }),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Block {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+#[derive(Serialize)]
+struct Answer<'a> {
+    jsonrpc: &'static str,
+    id: Option<&'a RawValue>,
+    #[serde(flatten)]
+    body: Body,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Body {
+    Result(Value),
+    Error(Fault),
+}
+
+pub(super) async fn answer(
+    tx: &mpsc::Sender<Vec<u8>>,
+    id: Option<&RawValue>,
+    result: Result<Value, Fault>,
+) -> Result<(), ProtoError> {
+    send(
+        tx,
+        &Answer {
+            jsonrpc: "2.0",
+            id,
+            body: result.map_or_else(Body::Error, Body::Result),
+        },
+    )
+    .await
+}
+
+pub(super) async fn send(
+    tx: &mpsc::Sender<Vec<u8>>,
+    msg: &impl Serialize,
+) -> Result<(), ProtoError> {
+    let buf = encode(msg, MAX_LINE_BYTES)?;
+    tx.send(buf)
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    Ok(())
+}

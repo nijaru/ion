@@ -1,3 +1,4 @@
+mod control;
 mod drive;
 mod store;
 mod work;
@@ -6,7 +7,7 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use ion_core::{
     Authority, CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError,
-    RecoveryProof, RequestKey, TurnId, TurnMachine, TurnOutcome,
+    Record, RecoveryProof, RequestKey, Seq, TurnId, TurnMachine, TurnOutcome,
 };
 use ion_wire::{Message, Usage};
 use tokio::{
@@ -87,6 +88,14 @@ pub(crate) enum Command {
     Interrupt {
         tx: Reply<InterruptReport>,
     },
+    Status {
+        tx: Reply<(Seq, Option<TurnId>)>,
+    },
+    Page {
+        after: Seq,
+        limit: usize,
+        tx: Reply<Vec<Record>>,
+    },
     Close(CloseMode),
 }
 
@@ -165,119 +174,6 @@ impl SessionActor {
         }
         self.store.close().await?;
         Ok(self.report)
-    }
-
-    async fn drive(&mut self, rx: &mut mpsc::Receiver<Command>) -> Result<(), RuntimeError> {
-        let mut closing = false;
-        loop {
-            if self.cancel.is_none() && self.stop_hook.is_none() {
-                if !self.interrupts.is_empty() {
-                    let report = InterruptReport {
-                        cleanup_errors: self.report.cleanup_errors[self.cleanup_start..].to_vec(),
-                    };
-                    for tx in self.interrupts.drain(..) {
-                        let _ = tx.send(Ok(report.clone()));
-                    }
-                }
-                if closing {
-                    return Ok(());
-                }
-            }
-            tokio::select! {
-                biased;
-                cmd = rx.recv(), if !closing => {
-                    match cmd {
-                        Some(Command::Close(mode)) => {
-                            closing = true;
-                            rx.close();
-                            while rx.try_recv().is_ok() {}
-                            if mode == CloseMode::StopAndJoin && self.cancel.is_some() {
-                                self.stop().await?;
-                            }
-                        }
-                        Some(cmd) => self.handle(cmd).await?,
-                        None => {
-                            closing = true;
-                            if self.cancel.is_some() {
-                                self.stop().await?;
-                            }
-                        }
-                    }
-                }
-                out = async {
-                    match &mut self.stop_hook {
-                        Some(job) => job.await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    self.stop_hook = None;
-                    match out {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => self.report.cleanup_errors.push(err.to_string()),
-                        Err(err) => self.report.cleanup_errors.push(err.to_string()),
-                    }
-                }
-                out = async {
-                    match &mut self.work {
-                        Some(work) => (&mut work.join).await,
-                        None => std::future::pending().await,
-                    }
-                }, if self.stop_hook.is_none() => {
-                    self.work = None;
-                    self.complete(out.map_err(join_error)?).await?;
-                }
-                () = std::future::ready(()), if self.work.is_none() && self.stop_hook.is_none() && !self.calls.is_empty() => {
-                    self.dispatch().await?;
-                }
-            }
-        }
-    }
-
-    async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
-        let wall_ms = self.profile.clock.now_wall();
-        match cmd {
-            Command::Submit { key, input, tx } => {
-                let ev = Event::Submit {
-                    key: key.clone(),
-                    input,
-                    authority: self.authority.clone(),
-                    wall_ms,
-                };
-                reply(tx, self.admit(ev, key).await)?;
-            }
-            Command::Steer {
-                turn,
-                key,
-                input,
-                tx,
-            } => {
-                let ev = Event::Steer {
-                    turn,
-                    key: key.clone(),
-                    input,
-                    wall_ms,
-                };
-                reply(tx, self.admit(ev, key).await)?;
-            }
-            Command::Resume { proof, tx } => {
-                let out = self.resume(proof).await;
-                reply(tx, out)?;
-            }
-            Command::Wait { turn, tx } => {
-                let _ = tx.send(self.wait(turn).await);
-            }
-            Command::Interrupt { tx } => match self.stop().await {
-                Ok(true) => self.interrupts.push(tx),
-                Ok(false) => {
-                    let _ = tx.send(Ok(InterruptReport::default()));
-                }
-                Err(err) => reply(tx, Err(err))?,
-            },
-            Command::Close(_) => {
-                return Err(MachineError::InvalidEvent("unexpected close".into()).into());
-            }
-        }
-        Ok(())
     }
 
     async fn admit(

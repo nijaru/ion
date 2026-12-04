@@ -3,7 +3,9 @@ use std::{
     sync::Arc,
 };
 
-use ion_core::{Clock, ContextConfig, RecoveryProof, RequestKey, SqliteHistory, TurnId};
+use ion_core::{
+    Clock, ContextConfig, Record, RecoveryProof, RequestKey, Seq, SqliteHistory, TurnId,
+};
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -166,6 +168,18 @@ impl Session {
         })
     }
 
+    pub async fn status(&self) -> Result<(Seq, Option<TurnId>), RuntimeError> {
+        self.ask(|tx| Command::Status { tx }).await
+    }
+
+    pub async fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, RuntimeError> {
+        self.ask(|tx| Command::Page { after, limit, tx }).await
+    }
+
+    pub fn history_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     pub fn history(&self) -> Result<SqliteHistory, RuntimeError> {
         let path = self.path.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("history requires a file-backed session".into())
@@ -179,7 +193,27 @@ impl Session {
 
     pub async fn close_with(self, mode: CloseMode) -> Result<CloseReport, RuntimeError> {
         let _ = self.tx.send(Command::Close(mode)).await;
-        self.task.await.map_err(join_error)?
+        let report = self.task.await.map_err(join_error)?;
+        drop(self.tx);
+        report
+    }
+
+    /// Drain until the caller loses its connection, then stop and join the turn.
+    pub async fn drain_until(
+        self,
+        disconnected: impl Future<Output = ()>,
+    ) -> Result<CloseReport, RuntimeError> {
+        let tx = self.tx.clone();
+        let close = self.close_with(CloseMode::Drain);
+        tokio::pin!(close);
+        tokio::select! {
+            biased;
+            report = &mut close => report,
+            () = disconnected => {
+                let _ = tx.send(Command::Close(CloseMode::StopAndJoin)).await;
+                close.await
+            }
+        }
     }
 
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, RuntimeError> {

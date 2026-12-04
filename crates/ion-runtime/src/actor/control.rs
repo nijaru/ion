@@ -1,0 +1,131 @@
+use ion_core::{Event, MachineError};
+use tokio::sync::mpsc;
+
+use super::{CloseMode, Command, InterruptReport, SessionActor, join_error, reply};
+use crate::RuntimeError;
+
+impl SessionActor {
+    pub(super) async fn drive(
+        &mut self,
+        rx: &mut mpsc::Receiver<Command>,
+    ) -> Result<(), RuntimeError> {
+        let mut closing = false;
+        let mut stopping = false;
+        loop {
+            if self.cancel.is_none() && self.stop_hook.is_none() {
+                if !self.interrupts.is_empty() {
+                    let report = InterruptReport {
+                        cleanup_errors: self.report.cleanup_errors[self.cleanup_start..].to_vec(),
+                    };
+                    for tx in self.interrupts.drain(..) {
+                        let _ = tx.send(Ok(report.clone()));
+                    }
+                }
+                if closing {
+                    return Ok(());
+                }
+            }
+            tokio::select! {
+                biased;
+                cmd = rx.recv(), if !stopping => {
+                    match cmd {
+                        Some(Command::Close(CloseMode::Drain)) => closing = true,
+                        Some(Command::Close(CloseMode::StopAndJoin)) | None => {
+                            closing = true;
+                            stopping = true;
+                            rx.close();
+                            if self.cancel.is_some() {
+                                self.stop().await?;
+                            }
+                        }
+                        Some(cmd) if !closing => self.handle(cmd).await?,
+                        Some(_) => {}
+                    }
+                }
+                out = async {
+                    match &mut self.stop_hook {
+                        Some(job) => job.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.stop_hook = None;
+                    match out {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => self.report.cleanup_errors.push(err.to_string()),
+                        Err(err) => self.report.cleanup_errors.push(err.to_string()),
+                    }
+                }
+                out = async {
+                    match &mut self.work {
+                        Some(work) => (&mut work.join).await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.stop_hook.is_none() => {
+                    self.work = None;
+                    self.complete(out.map_err(join_error)?).await?;
+                }
+                () = std::future::ready(()), if self.work.is_none() && self.stop_hook.is_none() && !self.calls.is_empty() => {
+                    self.dispatch().await?;
+                }
+            }
+        }
+    }
+
+    async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
+        let wall_ms = self.profile.clock.now_wall();
+        match cmd {
+            Command::Submit { key, input, tx } => {
+                let ev = Event::Submit {
+                    key: key.clone(),
+                    input,
+                    authority: self.authority.clone(),
+                    wall_ms,
+                };
+                reply(tx, self.admit(ev, key).await)?;
+            }
+            Command::Steer {
+                turn,
+                key,
+                input,
+                tx,
+            } => {
+                let ev = Event::Steer {
+                    turn,
+                    key: key.clone(),
+                    input,
+                    wall_ms,
+                };
+                reply(tx, self.admit(ev, key).await)?;
+            }
+            Command::Resume { proof, tx } => {
+                let out = self.resume(proof).await;
+                reply(tx, out)?;
+            }
+            Command::Wait { turn, tx } => {
+                let _ = tx.send(self.wait(turn).await);
+            }
+            Command::Interrupt { tx } => match self.stop().await {
+                Ok(true) => self.interrupts.push(tx),
+                Ok(false) => {
+                    let _ = tx.send(Ok(InterruptReport::default()));
+                }
+                Err(err) => reply(tx, Err(err))?,
+            },
+            Command::Status { tx } => {
+                let out = self.store.call(|s| Ok(s.status())).await;
+                reply(tx, out)?;
+            }
+            Command::Page { after, limit, tx } => {
+                let out = self
+                    .store
+                    .call(move |s| Ok(s.journal().records_from(after, limit)?))
+                    .await;
+                reply(tx, out)?;
+            }
+            Command::Close(_) => {
+                return Err(MachineError::InvalidEvent("unexpected close".into()).into());
+            }
+        }
+        Ok(())
+    }
+}
