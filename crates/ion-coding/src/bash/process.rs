@@ -2,7 +2,7 @@ use std::{
     future::pending,
     io,
     os::unix::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     time::Duration,
 };
@@ -14,14 +14,17 @@ use nix::{
 };
 use tokio::{
     io::AsyncReadExt,
-    process::Command,
+    process::{Child, Command},
     time::{Instant, sleep_until},
 };
 
 use ion_runtime::{ToolContext, ToolError, ToolOutput};
 
 use super::{super::CAP, capture::Capture};
-use crate::ChildEnv;
+use crate::{
+    ChildEnv,
+    process_watch::{Exit, Watch},
+};
 
 pub(super) async fn run(
     command: String,
@@ -33,21 +36,28 @@ pub(super) async fn run(
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
+    match tokio::fs::metadata(&cwd).await {
+        Ok(meta) if meta.is_dir() => {}
+        Err(err)
+            if !matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Err(err.into());
+        }
+        _ => {
+            return Err(ToolError::Failed(format!(
+                "Working directory does not exist: {}",
+                cwd.display()
+            )));
+        }
+    }
     let cap = ctx.byte_budget.min(CAP);
     let mut capture = Capture::new(cap).await?;
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    env.apply(cmd.as_std_mut());
-    cmd.as_std_mut().process_group(0);
     let deadline = timeout
         .map(|n| {
             Instant::now()
@@ -55,12 +65,14 @@ pub(super) async fn run(
                 .ok_or_else(|| ToolError::InvalidArgs("timeout is too large".into()))
         })
         .transpose()?;
-    let mut child = cmd.spawn()?;
+    let mut child = spawn(&command, &cwd, env)?;
     let pid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .ok_or_else(|| ToolError::Cleanup("spawned process has no group id".into()))?;
-    let mut group = Group(Some(Pid::from_raw(pid)));
+    let pid = Pid::from_raw(pid);
+    let mut watch = Watch::new(pid);
+    let mut group = Group(Some(pid));
     let mut stdout = child
         .stdout
         .take()
@@ -75,52 +87,67 @@ pub(super) async fn run(
     let mut err_open = true;
     let mut reason = None;
     let mut reaped: Option<io::Result<ExitStatus>> = None;
-    let mut drained = None;
+    let mut idle = None;
+    let mut drain_limit = None;
+    let mut drained = true;
     let mut cleanup = None;
     let mut poll = tokio::time::interval(Duration::from_millis(10));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while reaped.is_none() || out_open || err_open {
         tokio::select! {
             () = ctx.cancel.cancelled(), if reason.is_none() && reaped.is_none() => {
-                reason = Some("Command cancelled.");
+                reason = Some("Command cancelled.".to_owned());
                 cleanup = group.kill().err();
                 if cleanup.is_some() {
                     let _ = child.start_kill();
                 }
             }
             () = at(deadline), if reason.is_none() && reaped.is_none() => {
-                reason = Some("Command timed out.");
+                reason = Some(format!("Command timed out after {}s.", timeout.map_or(0.0, |t| t.as_secs_f64())));
                 cleanup = group.kill().err();
                 if cleanup.is_some() {
                     let _ = child.start_kill();
                 }
             }
             _ = poll.tick(), if reaped.is_none() => {
-                let exited = match exited(pid) {
-                    Ok(exited) => exited,
+                let exit = match watch.poll(&mut child) {
+                    Ok(exit) => exit,
                     Err(err) => {
                         cleanup = Some(err.to_string());
-                        false
+                        Exit::Running
                     }
                 };
-                if exited || cleanup.is_some() {
-                    let err = group.kill().err().filter(|_| !exited || !only_exited_leader(pid));
+                if exit.exited() || cleanup.is_some() {
+                    if exit.reaped() {
+                        group.0 = None;
+                    }
+                    let err = group.kill_after_exit(exit.exited()).err();
                     group.0 = None;
-                    if err.is_some() || !exited {
+                    if err.is_some() || !exit.exited() {
                         let _ = child.start_kill();
                     }
                     cleanup = cleanup.or(err);
                     reaped = Some(child.wait().await);
-                    drained = Some(Instant::now() + Duration::from_secs(1));
+                    let now = Instant::now();
+                    drain_limit = Some(now + Duration::from_secs(1));
+                    idle = Some(now + Duration::from_millis(100));
                 }
             }
-            () = at(drained) => {
-                return Err(ToolError::Cleanup("process pipes remained open after group termination".into()));
+            () = at(drain_limit), if drain_limit.is_some() => {
+                drained = false;
+                break;
+            }
+            () = at(idle), if idle.is_some() => {
+                drained = false;
+                break;
             }
             n = stdout.read(&mut a), if out_open => {
                 match n {
                     Ok(0) => out_open = false,
                     Ok(n) if cleanup.is_none() => {
+                        if idle.is_some() {
+                            idle = Some(Instant::now() + Duration::from_millis(100));
+                        }
                         if let Err(err) = capture.push(&a[..n], false).await {
                             cleanup = Some(err.to_string());
                             let _ = group.kill();
@@ -138,6 +165,9 @@ pub(super) async fn run(
                 match n {
                     Ok(0) => err_open = false,
                     Ok(n) if cleanup.is_none() => {
+                        if idle.is_some() {
+                            idle = Some(Instant::now() + Duration::from_millis(100));
+                        }
                         if let Err(err) = capture.push(&b[..n], true).await {
                             cleanup = Some(err.to_string());
                             let _ = group.kill();
@@ -153,17 +183,19 @@ pub(super) async fn run(
             }
         }
     }
+    drop((stdout, stderr));
     if let Some(err) = cleanup {
         return Err(ToolError::Cleanup(err));
     }
     let status = reaped.ok_or_else(|| ToolError::Cleanup("process did not settle".into()))??;
-    let (is_error, label) = match reason {
+    let (is_error, label) = match &reason {
         Some(reason) => (true, format!("{reason}\n")),
         None if status.success() => (false, String::new()),
         None => (true, format!("Command failed ({status}).\n")),
     };
-    let model_view = capture.preview(is_error, &label);
-    let capture = capture.finish(reason.is_none()).await?;
+    let (model_view, capture) = capture
+        .finish(drained && reason.is_none(), is_error, &label)
+        .await?;
     Ok(ToolOutput {
         model_view,
         capture: Some(capture),
@@ -183,9 +215,15 @@ struct Group(Option<Pid>);
 
 impl Group {
     fn kill(&mut self) -> Result<(), String> {
+        self.kill_after_exit(false)
+    }
+
+    fn kill_after_exit(&mut self, exited: bool) -> Result<(), String> {
         if let Some(pid) = self.0 {
             match killpg(pid, Signal::SIGKILL) {
                 Ok(()) | Err(Errno::ESRCH) => self.0 = None,
+                // Darwin reports EPERM when the group contains only its zombie leader.
+                Err(Errno::EPERM) if cfg!(target_vendor = "apple") && exited => self.0 = None,
                 Err(err) => return Err(err.to_string()),
             }
         }
@@ -199,45 +237,30 @@ impl Drop for Group {
     }
 }
 
-// Keep the leader waitable until the final group signal has been sent.
-#[allow(unsafe_code)]
-fn exited(pid: i32) -> io::Result<bool> {
-    use nix::libc::{P_PID, WEXITED, WNOHANG, WNOWAIT, id_t, siginfo_t, waitid};
-
-    let mut info = std::mem::MaybeUninit::<siginfo_t>::zeroed();
-    // waitid requires writable siginfo storage and may leave it zeroed with WNOHANG.
-    let rc = unsafe {
-        waitid(
-            P_PID,
-            pid as id_t,
-            info.as_mut_ptr(),
-            WEXITED | WNOHANG | WNOWAIT,
-        )
-    };
-    if rc == 0 {
-        Ok(unsafe { info.assume_init().si_pid() } != 0)
-    } else {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            Ok(false)
-        } else {
+fn spawn(command: &str, cwd: &Path, env: &ChildEnv) -> io::Result<Child> {
+    let mut shells = ["bash", "/bin/sh"].into_iter();
+    let mut shell = "/bin/bash";
+    loop {
+        let mut cmd = Command::new(shell);
+        cmd.arg("-c")
+            .arg(command)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        env.apply(cmd.as_std_mut());
+        cmd.as_std_mut().process_group(0);
+        match cmd.spawn() {
             Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                shell = shells.next().ok_or(err)?;
+            }
+            result => return result,
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn only_exited_leader(pid: i32) -> bool {
-    // Darwin reports EPERM for a group that contains only its zombie leader.
-    let mut pids = [0_i32; 2];
-    let n = unsafe {
-        nix::libc::proc_listpgrppids(pid, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
-    };
-    n == 1 && pids[0] == pid
-}
-
-#[cfg(not(target_os = "macos"))]
-fn only_exited_leader(_: i32) -> bool {
-    false
 }

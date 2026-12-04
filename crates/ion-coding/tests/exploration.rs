@@ -1,0 +1,318 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use ion_coding::{
+    ChildEnv, FindTool, GrepTool, LsTool, ToolSelection, base_tools_with_env,
+    config::{CompactionSettings, Config},
+    instructions,
+    prompt::{SystemPromptOptions, build_system_prompt, tool_guidelines, tool_snippet},
+    read_only_tools, select_tools,
+    skills::{self, SkillOptions},
+};
+use ion_core::ReplayPolicy;
+use ion_runtime::{CancellationToken, Tool, ToolContext};
+use serde_json::json;
+
+fn ctx(cwd: &Path, cap: usize) -> ToolContext {
+    ToolContext::new(cwd.to_owned(), CancellationToken::new(), cap)
+}
+
+#[tokio::test]
+async fn exploration_tools_search_and_bound_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for d in ["src/nested", "target", "node_modules", ".git", "empty"] {
+        fs::create_dir_all(cwd.join(d)).unwrap();
+    }
+    for (file, text) in [
+        (".gitignore", "*.log\n!keep.log\n/src/skip.rs\n"),
+        ("src/main.rs", "first\nmatch.\nnext\nmatch!\nlast\n"),
+        ("src/nested/.gitignore", "skip.rs\n"),
+        ("src/nested/skip.rs", "match.\n"),
+        ("src/skip.rs", "match.\n"),
+        ("src/keep.log", "MATCH.\n"),
+        ("src/drop.log", "match.\n"),
+        ("target/drop.rs", "match.\n"),
+        ("node_modules/drop.rs", "match.\n"),
+        (".git/drop.rs", "match.\n"),
+        ("src/bin.rs", "match.\n\0"),
+        ("src/B.txt", ""),
+        (".dotfile", "meta"),
+    ] {
+        fs::write(cwd.join(file), text).unwrap();
+    }
+    fs::write(
+        cwd.join("src/min.rs"),
+        format!("needle {}", "é".repeat(1000)),
+    )
+    .unwrap();
+    let grep = GrepTool::default();
+    let out = grep
+        .execute(
+            json!({
+                "pattern":"MATCH.", "literal":true, "ignore_case":true, "context":1,
+            }),
+            ctx(cwd, 50 * 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        "src/keep.log:1:MATCH.\nsrc/main.rs-1-first\nsrc/main.rs:2:match.\nsrc/main.rs-3-next"
+    );
+    let out = grep
+        .execute(
+            json!({"path":"src","pattern":"^match[.!]","glob":"**/*.rs","limit":1}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "main.rs:2:match.\n[Results truncated]");
+    let out = grep
+        .execute(json!({"pattern":"needle","glob":"*.rs"}), ctx(cwd, 4096))
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view.split_once(":1:").unwrap().1.chars().count(),
+        500
+    );
+    assert!(out.model_view.ends_with('…'));
+    let out = grep
+        .execute(json!({"pattern":"needle"}), ctx(cwd, 128))
+        .await
+        .unwrap();
+    assert!(out.model_view.len() <= 128);
+    assert!(
+        grep.execute(json!({"pattern":"["}), ctx(cwd, 1024))
+            .await
+            .is_err()
+    );
+
+    let find = FindTool::default();
+    let out = find
+        .execute(
+            json!({"pattern":"src/**/*.{rs,txt}","limit":2}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/B.txt\nsrc/bin.rs\n[Results truncated]");
+    let out = find
+        .execute(json!({"pattern":"src/[mb]*.rs"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/bin.rs\nsrc/main.rs\nsrc/min.rs");
+
+    let ls = LsTool::default();
+    let out = ls.execute(json!({}), ctx(cwd, 1024)).await.unwrap();
+    assert_eq!(
+        out.model_view,
+        ".dotfile\n.git/\n.gitignore\nempty/\nnode_modules/\nsrc/\ntarget/"
+    );
+    let out = ls
+        .execute(json!({"path":"empty"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "(empty directory)");
+    for (name, tool) in [("grep", &grep as &dyn Tool), ("find", &find), ("ls", &ls)] {
+        assert_eq!(tool.replay(), ReplayPolicy::Idempotent);
+        assert_eq!(tool.execution_identity(), format!("ion-coding:{name}:v1"));
+    }
+}
+
+#[test]
+fn selection_preserves_default_and_read_only_authority() {
+    let names = |tools: Vec<std::sync::Arc<dyn Tool>>| {
+        tools
+            .iter()
+            .map(|tool| tool.spec().name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(base_tools_with_env(ChildEnv::default())),
+        ["read", "write", "edit", "bash"]
+    );
+    assert_eq!(names(read_only_tools()), ["read", "grep", "find", "ls"]);
+    let select = |opts| select_tools(ChildEnv::default(), opts).map(names);
+    assert_eq!(
+        select(ToolSelection {
+            tools: Some("ls, read,grep,ls"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        ["ls", "read", "grep"]
+    );
+    assert_eq!(
+        select(ToolSelection {
+            tools: Some("+grep,-bash"),
+            exclude_tools: Some("edit"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        ["read", "write", "grep"]
+    );
+    assert_eq!(
+        select(ToolSelection {
+            read_only: true,
+            exclude_tools: Some("find"),
+            ..ToolSelection::default()
+        })
+        .unwrap(),
+        ["read", "grep", "ls"]
+    );
+    assert!(
+        select(ToolSelection {
+            read_only: true,
+            tools: Some("+bash"),
+            ..ToolSelection::default()
+        })
+        .is_err()
+    );
+    assert!(
+        select(ToolSelection {
+            no_tools: true,
+            tools: Some("read"),
+            ..ToolSelection::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
+fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let home = cwd.join("home");
+    for folder in [
+        "home/skills/global",
+        ".ion/skills/local",
+        ".agents/skills/manual",
+        ".agents/skills/target/bad",
+    ] {
+        fs::create_dir_all(cwd.join(folder)).unwrap();
+    }
+    fs::write(
+        home.join("skills/global/SKILL.md"),
+        "---\nname: global\ndescription: >-\n  First part\n  second & more\n---\nprivate body",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join(".ion/skills/local/SKILL.md"),
+        "---\nname: 'a''b'\ndescription: \"Use <locally> # here\"\n---\n",
+    )
+    .unwrap();
+    fs::write(cwd.join(".agents/skills/manual/SKILL.md"), "---\nname: manual\ndescription: hidden\ndisable-model-invocation: true # explicit only\n---\n").unwrap();
+    fs::write(
+        cwd.join(".agents/skills/target/bad/SKILL.md"),
+        "---\nname: skipped\ndescription: hidden\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        cwd.join("extra.md"),
+        "\u{feff}---\r\nname: extra\r\ndescription: added\r\n---\r\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.join("skills/global"), cwd.join(".agents/skills/alias"))
+        .unwrap();
+    let found = skills::discover(SkillOptions {
+        cwd,
+        home: Some(&home),
+        explicit: &[
+            PathBuf::from("extra.md"),
+            PathBuf::from(".ion/skills/local"),
+        ],
+    });
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    assert_eq!(
+        found
+            .skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["global", "a'b", "manual", "extra"]
+    );
+
+    fs::write(home.join("CLAUDE.MD"), "global rule").unwrap();
+    fs::write(cwd.join("AGENTS.md"), "local rule").unwrap();
+    let docs = instructions::discover_with_home(cwd, Some(cwd), Some(&home)).unwrap();
+    let mut opts = SystemPromptOptions::new(cwd, &["read", "bash", "edit", "compact", "read"]);
+    opts.instructions = &docs;
+    opts.skills = &found.skills;
+    opts.append_prompt = Some("appended");
+    let prompt = build_system_prompt(opts);
+    for text in [
+        "inside Ion",
+        "<tools>",
+        "<rules>",
+        "Use bash for file operations like ls, rg, find",
+        "Read a file before editing it.",
+        "- compact:",
+        "<addendum>\nappended",
+        "<project_context>",
+        "<project_instructions path=",
+        "global rule",
+        "local rule",
+        "<available_skills>",
+        "First part second &amp; more",
+        "a&apos;b",
+        "&lt;locally&gt; # here",
+        "<environment>",
+        "<cwd>",
+        std::env::consts::OS,
+    ] {
+        assert!(prompt.contains(text), "{text}");
+    }
+    assert_eq!(prompt.matches("- read:").count(), 1);
+    for text in [
+        "- write:",
+        "private body",
+        "<name>manual</name>",
+        "<name>skipped</name>",
+    ] {
+        assert!(!prompt.contains(text), "{text}");
+    }
+    let with_search = build_system_prompt(SystemPromptOptions::new(cwd, &["bash", "grep"]));
+    assert!(!with_search.contains("Use bash for file operations"));
+    opts.custom_prompt = Some("custom role");
+    let custom = build_system_prompt(opts);
+    assert!(custom.starts_with("custom role") && custom.contains("<available_skills>"));
+    assert!(!custom.contains("<tools>") && !custom.contains("<rules>"));
+    for tool in [
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "grep",
+        "find",
+        "ls",
+        "subagent",
+        "code_exec",
+        "compact",
+        "mcp_search",
+        "mcp_activate",
+    ] {
+        assert!(tool_snippet(tool).is_some());
+        assert!(!tool_guidelines(tool).is_empty());
+    }
+}
+
+#[test]
+fn compaction_defaults_and_overrides_deserialize() {
+    let cfg: Config = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(cfg.compaction, CompactionSettings::default());
+    let cfg: Config = serde_json::from_value(
+        json!({"compaction":{"hints":true,"context_window":64000,"model":"compact"}}),
+    )
+    .unwrap();
+    assert!(cfg.compaction.enabled && cfg.compaction.hints);
+    assert_eq!(cfg.compaction.reserve_tokens, 16384);
+    assert_eq!(cfg.compaction.keep_recent_tokens, 20000);
+    assert_eq!(cfg.compaction.context_window, Some(64000));
+    assert_eq!(cfg.compaction.model.as_deref(), Some("compact"));
+}

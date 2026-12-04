@@ -53,6 +53,31 @@ pub struct Route {
 pub struct Config {
     pub active: Option<Route>,
     pub routes: Vec<Route>,
+    pub compaction: CompactionSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompactionSettings {
+    pub enabled: bool,
+    pub hints: bool,
+    pub reserve_tokens: u64,
+    pub keep_recent_tokens: u64,
+    pub context_window: Option<u64>,
+    pub model: Option<String>,
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hints: false,
+            reserve_tokens: 16384,
+            keep_recent_tokens: 20000,
+            context_window: None,
+            model: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

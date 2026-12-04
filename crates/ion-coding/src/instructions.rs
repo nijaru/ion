@@ -1,9 +1,10 @@
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::file::read_regular;
+use crate::file::read_following;
 
 const NAMES: [&str; 5] = [
     "AGENTS.override.md",
@@ -30,6 +31,24 @@ pub fn discover_with_home(
     root: Option<&Path>,
     home: Option<&Path>,
 ) -> io::Result<Vec<Instruction>> {
+    let found = discover_with_warnings(cwd, root, home)?;
+    for warning in found.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(found.docs)
+}
+
+#[derive(Debug, Default)]
+pub struct Discovery {
+    pub docs: Vec<Instruction>,
+    pub warnings: Vec<String>,
+}
+
+pub fn discover_with_warnings(
+    cwd: &Path,
+    root: Option<&Path>,
+    home: Option<&Path>,
+) -> io::Result<Discovery> {
     let cwd = cwd.canonicalize()?;
     if !cwd.is_dir() {
         return Err(io::Error::new(
@@ -52,51 +71,65 @@ pub fn discover_with_home(
             "cwd is outside the workspace root",
         ));
     }
-    let home = home
-        .map(|dir| dir.join("AGENTS.md"))
-        .map(read)
-        .transpose()?
-        .flatten();
-    let mut out = Vec::new();
+    let mut out = Discovery::default();
+    let home = home.and_then(|dir| match dir.canonicalize() {
+        Ok(dir) => first(&dir, &mut out.warnings),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => {
+            out.warnings
+                .push(format!("instruction directory {}: {err}", dir.display()));
+            None
+        }
+    });
     let mut left = TOTAL_LIMIT - home.as_ref().map_or(0, |doc| doc.text.len());
+    let mut seen = HashSet::new();
+    if let Some(doc) = &home {
+        seen.insert(key(doc));
+    }
     for dir in cwd.ancestors().take_while(|dir| dir.starts_with(&root)) {
-        for name in NAMES {
-            let Some(doc) = read(dir.join(name))? else {
-                continue;
-            };
-            if doc.text.len() <= left && home.as_ref().is_none_or(|h| h.path != doc.path) {
-                left -= doc.text.len();
-                out.push(doc);
-            }
-            break;
+        if let Some(doc) = first(dir, &mut out.warnings)
+            && doc.text.len() <= left
+            && seen.insert(key(&doc))
+        {
+            left -= doc.text.len();
+            out.docs.push(doc);
         }
     }
-    out.extend(home);
-    out.reverse();
+    out.docs.extend(home);
+    out.docs.reverse();
     Ok(out)
 }
 
-fn read(path: PathBuf) -> io::Result<Option<Instruction>> {
-    let read = || {
-        let Some(buf) = read_regular(&path, FILE_LIMIT as u64)? else {
-            return Ok(None);
-        };
-        let mut text = String::from_utf8(buf)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        if text.starts_with('\u{feff}') {
-            text.drain(..'\u{feff}'.len_utf8());
+fn key(doc: &Instruction) -> PathBuf {
+    doc.path.canonicalize().unwrap_or_else(|_| doc.path.clone())
+}
+
+fn first(dir: &Path, warnings: &mut Vec<String>) -> Option<Instruction> {
+    NAMES.into_iter().find_map(|name| {
+        let path = dir.join(name);
+        match read(&path) {
+            Ok(doc) => doc,
+            Err(err) => {
+                warnings.push(format!("instruction file {}: {err}", path.display()));
+                None
+            }
         }
-        Ok(Some(Instruction {
-            path: path.clone(),
-            text,
-        }))
-    };
-    read().map_err(|err: io::Error| {
-        io::Error::new(
-            err.kind(),
-            format!("instruction file {}: {err}", path.display()),
-        )
     })
+}
+
+fn read(path: &Path) -> io::Result<Option<Instruction>> {
+    let Some(buf) = read_following(path, FILE_LIMIT as u64)? else {
+        return Ok(None);
+    };
+    let mut text =
+        String::from_utf8(buf).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
+    Ok(Some(Instruction {
+        path: path.into(),
+        text,
+    }))
 }
 
 #[cfg(test)]
@@ -150,34 +183,48 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_preferred_candidate() -> io::Result<()> {
+    fn skips_invalid_preferred_candidate() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("AGENTS.override.md");
         fs::write(tmp.path().join("AGENTS.md"), "fallback")?;
         for buf in [vec![0xff], vec![b'x'; FILE_LIMIT + 1]] {
             fs::write(&path, buf)?;
-            assert!(discover(tmp.path(), None).is_err());
+            let found = discover_with_warnings(tmp.path(), None, None)?;
+            assert_eq!(found.docs[0].text, "fallback");
+            assert_eq!(found.warnings.len(), 1);
         }
         fs::remove_file(&path)?;
         fs::create_dir(&path)?;
-        assert!(discover(tmp.path(), None).is_err());
+        let found = discover_with_warnings(tmp.path(), None, None)?;
+        assert_eq!(found.docs[0].text, "fallback");
+        assert_eq!(found.warnings.len(), 1);
         Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn rejects_instruction_symlinks_and_fifos() -> io::Result<()> {
+    fn follows_regular_instruction_links_and_skips_fifos() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("AGENTS.override.md");
         let target = tmp.path().join("AGENTS.md");
         fs::write(&target, "fallback")?;
         std::os::unix::fs::symlink(&target, &path)?;
-        assert!(discover(tmp.path(), None).is_err());
+        let home = tmp.path().join("home-link");
+        std::os::unix::fs::symlink(tmp.path(), &home)?;
+        let found = discover_with_warnings(tmp.path(), None, Some(&home))?;
+        assert_eq!(found.docs.len(), 1);
+        assert_eq!(found.docs[0].text, "fallback");
+        assert_eq!(
+            found.docs[0].path,
+            path.canonicalize()?.with_file_name("AGENTS.override.md")
+        );
         fs::remove_file(&target)?;
-        assert!(discover(tmp.path(), None).is_err());
+        assert!(discover(tmp.path(), None)?.is_empty());
         fs::remove_file(&path)?;
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRUSR)?;
-        assert!(discover(tmp.path(), None).is_err());
+        let found = discover_with_warnings(tmp.path(), None, None)?;
+        assert!(found.docs.is_empty());
+        assert_eq!(found.warnings.len(), 1);
         Ok(())
     }
 }

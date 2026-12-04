@@ -6,9 +6,19 @@ pub mod code_mode;
 pub mod config;
 mod edit;
 mod file;
+pub mod find;
+pub mod grep;
 pub mod instructions;
+pub mod ls;
 pub mod mcp;
+pub mod paths;
+#[cfg(unix)]
+mod process_watch;
+pub mod prompt;
 mod read;
+mod search;
+mod selection;
+pub mod skills;
 pub mod subagent;
 mod write;
 
@@ -26,11 +36,16 @@ use ion_runtime::{Tool, ToolContext, ToolError, ToolOutput};
 pub use bash::BashTool;
 pub use child_env::ChildEnv;
 pub use edit::EditTool;
+pub use find::FindTool;
+pub use grep::GrepTool;
+pub use ls::LsTool;
 pub use read::ReadTool;
+pub use selection::{ToolSelection, select_tools};
 pub use subagent::{RouteResolver, SubagentTool};
 pub use write::WriteTool;
 
 const CAP: usize = 50 * 1024;
+const READ_ONLY: [&str; 4] = ["read", "grep", "find", "ls"];
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     tools_with_env(ChildEnv::default())
@@ -59,7 +74,12 @@ pub fn base_tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
 }
 
 pub fn read_only_tools() -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(ReadTool::default())]
+    vec![
+        Arc::new(ReadTool::default()),
+        Arc::new(GrepTool::default()),
+        Arc::new(FindTool::default()),
+        Arc::new(LsTool::default()),
+    ]
 }
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
@@ -98,6 +118,5 @@ fn text(model_view: String) -> ToolOutput {
 }
 
 fn args<A: serde::de::DeserializeOwned>(value: Value) -> Result<A, ToolError> {
-    serde_json::from_value(value)
-        .map_err(|_| ToolError::InvalidArgs("invalid tool arguments".into()))
+    serde_json::from_value(value).map_err(|err| ToolError::InvalidArgs(err.to_string()))
 }

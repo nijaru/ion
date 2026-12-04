@@ -1,0 +1,305 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{fs, path::Path};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ion_coding::{EditTool, ReadTool, WriteTool, paths};
+use ion_runtime::{CancellationToken, Tool, ToolCatalog, ToolContext};
+use serde_json::json;
+
+fn ctx(cwd: &Path) -> ToolContext {
+    ToolContext::new(cwd.to_owned(), CancellationToken::new(), 4096)
+}
+
+#[test]
+fn normalized_paths_and_read_fallbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let root = Path::new("root");
+    fs::create_dir(cwd.join(root)).unwrap();
+    assert_eq!(
+        paths::resolve(root, cwd, "@file://one\u{2000}two\u{a0}three\u{3000}four"),
+        cwd.join("root/one two three four")
+    );
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        assert_eq!(paths::resolve(root, cwd, "~"), Path::new(&home));
+        assert_eq!(
+            paths::resolve(root, cwd, "~/abc"),
+            Path::new(&home).join("abc")
+        );
+    }
+    for (raw, disk) in [
+        ("shot PM.png", "shot\u{202f}PM.png"),
+        ("café", "cafe\u{301}"),
+        ("l'auteur", "l’auteur"),
+        ("l'été", "l’e\u{301}te\u{301}"),
+    ] {
+        let path = cwd.join(root).join(disk);
+        fs::write(&path, "ok").unwrap();
+        let found = paths::resolve_read(root, cwd, raw);
+        assert_eq!(found.canonicalize().unwrap(), path.canonicalize().unwrap());
+    }
+    fs::write(cwd.join("root/l'auteur"), "exact").unwrap();
+    assert_eq!(
+        fs::read_to_string(paths::resolve_read(root, cwd, "l'auteur")).unwrap(),
+        "exact"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mutations_follow_aliases_and_keep_digest_compare_and_no_clobber() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir(cwd.join("sub")).unwrap();
+    fs::write(cwd.join("sub/file"), "one two").unwrap();
+    symlink("sub/file", cwd.join("alias")).unwrap();
+    symlink("sub", cwd.join("dir-alias")).unwrap();
+    let read = ReadTool::default();
+    let edit = EditTool::default();
+    let write = WriteTool::default();
+    let out = read
+        .execute(json!({"path":"@alias"}), ctx(cwd))
+        .await
+        .unwrap();
+    assert!(out.model_view.ends_with("one two"));
+
+    let (a, b) = tokio::join!(
+        edit.execute(
+            json!({"path":"alias","old_text":"one","new_text":"first"}),
+            ctx(cwd)
+        ),
+        edit.execute(
+            json!({"path":"dir-alias/file","old_text":"two","new_text":"second"}),
+            ctx(cwd)
+        ),
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd.join("alias")).unwrap(),
+        "first second"
+    );
+    assert!(cwd.join("alias").symlink_metadata().unwrap().is_symlink());
+
+    let digest = format!("{:x}", Sha256::digest(b"first second"));
+    let (a, b) = tokio::join!(
+        write.execute(
+            json!({"path":"alias","content":"a","base_digest":digest}),
+            ctx(cwd)
+        ),
+        write.execute(
+            json!({"path":"sub/file","content":"b","base_digest":digest}),
+            ctx(cwd)
+        ),
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert!(
+        a.err()
+            .or_else(|| b.err())
+            .unwrap()
+            .to_string()
+            .contains("base digest mismatch")
+    );
+    assert!(cwd.join("alias").symlink_metadata().unwrap().is_symlink());
+
+    symlink("missing", cwd.join("dangling")).unwrap();
+    assert!(
+        write
+            .execute(json!({"path":"dangling","content":"bad"}), ctx(cwd))
+            .await
+            .is_err()
+    );
+    write
+        .execute(
+            json!({"path":"dangling","content":"new","unconditional":true}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    assert!(!cwd.join("missing").exists());
+    assert_eq!(fs::read_to_string(cwd.join("dangling")).unwrap(), "new");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_regular_symlink_targets_are_rejected() {
+    use nix::{sys::stat::Mode, unistd::mkfifo};
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    mkfifo(cwd.join("fifo").as_path(), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    fs::create_dir(cwd.join("dir")).unwrap();
+    let sock = match UnixListener::bind(cwd.join("sock")) {
+        Ok(sock) => Some(sock),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => None,
+        Err(err) => panic!("{err}"),
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        for special in ["fifo", "dir"]
+            .into_iter()
+            .chain(sock.as_ref().map(|_| "sock"))
+        {
+            symlink(special, cwd.join("alias")).unwrap();
+            assert!(
+                ReadTool::default()
+                    .execute(json!({"path":"alias"}), ctx(cwd))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                EditTool::default()
+                    .execute(
+                        json!({"path":"alias","old_text":"a","new_text":"b"}),
+                        ctx(cwd)
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                WriteTool::default()
+                    .execute(
+                        json!({"path":"alias","content":"bad","unconditional":true}),
+                        ctx(cwd)
+                    )
+                    .await
+                    .is_err()
+            );
+            fs::remove_file(cwd.join("alias")).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    let original = "\u{feff}keep ’ﬃ’\u{205f}− café\t\rleft ‘x’ right\rfinal";
+    fs::write(&path, original).unwrap();
+    let edit = EditTool::default();
+    let catalog = ToolCatalog::new(vec![
+        std::sync::Arc::new(edit.clone()) as std::sync::Arc<dyn Tool>
+    ])
+    .unwrap();
+    let args = json!({"path":"@file", "old_text":"\u{feff}keep 'ffi' - cafe\u{301}\nleft 'x' right","new_text":"\u{feff}keep 'ffi' - cafe\u{301}\nchanged"});
+    catalog.validate("edit", &args).unwrap();
+    catalog
+        .get("edit")
+        .unwrap()
+        .execute(args, ctx(cwd))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "\u{feff}keep ’ﬃ’\u{205f}− café\t\rchanged\rfinal"
+    );
+
+    fs::write(&path, "left ‘ﬃ’ right\n").unwrap();
+    edit.execute(
+        json!({"path":"file","old_text":"'ffi'","new_text":"'new'"}),
+        ctx(cwd),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "left 'new' right\n");
+    for (args, want) in [
+        (
+            json!({"path":"file","old_text":"left","new_text":"left"}),
+            "edit produced no changes",
+        ),
+        (
+            json!({"path":"file","old_text":"left"}),
+            "missing field `new_text`",
+        ),
+        (
+            json!({"path":"file","edits":[{"old_text":"left 'new'","new_text":"x"},{"old_text":"'new'","new_text":"y"}]}),
+            "edits 1 and 2 overlap",
+        ),
+    ] {
+        let err = edit.execute(args, ctx(cwd)).await.unwrap_err();
+        assert!(err.to_string().contains(want), "{err}");
+    }
+
+    fs::write(&path, "‘x’ ‘x’ ‘x’").unwrap();
+    let err = edit
+        .execute(
+            json!({"path":"file","old_text":"'x'","new_text":"y"}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("edit 1 matched 3 occurrences; provide more context"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn read_classifies_images_and_rejects_binary_outside_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let read = ReadTool::default();
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO9sAAAAASUVORK5CYII=").unwrap();
+    let gif = STANDARD
+        .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        .unwrap();
+    let webp = b"RIFF\x04\x00\x00\x00WEBP".to_vec();
+    let jpeg = b"\xff\xd8\xff\xd9".to_vec();
+    for (mime, buf) in [
+        ("image/png", png.clone()),
+        ("image/gif", gif),
+        ("image/webp", webp),
+        ("image/jpeg", jpeg),
+    ] {
+        fs::write(cwd.join("no-extension"), &buf).unwrap();
+        let out = read
+            .execute(json!({"path":"@no-extension"}), ctx(cwd))
+            .await
+            .unwrap();
+        assert_eq!(
+            out.model_view,
+            format!("Read image file [{mime}] ({} bytes)", buf.len())
+        );
+        assert_eq!(out.images[0].media_type, mime);
+        assert_eq!(STANDARD.decode(&out.images[0].data_b64).unwrap(), buf);
+    }
+    let mut apng = png;
+    apng.splice(
+        33..33,
+        b"\x00\x00\x00\x08acTL\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00"
+            .iter()
+            .copied(),
+    );
+    for buf in [
+        apng,
+        b"\xff\xd8\xff\xf7\x00\x02\xff\xd9".to_vec(),
+        b"row\nx\0".to_vec(),
+        b"row\n\xf0\x9f".to_vec(),
+    ] {
+        fs::write(cwd.join("binary"), &buf).unwrap();
+        let err = read
+            .execute(json!({"path":"binary","limit":1}), ctx(cwd))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(&format!(
+            "File appears to be binary ({} bytes), not UTF-8 text",
+            buf.len()
+        )));
+    }
+    let mut src = "x".repeat(65535);
+    src.push_str("🦀\nnext\n");
+    fs::write(cwd.join("crossing"), src).unwrap();
+    let out = read
+        .execute(json!({"path":"crossing","offset":2}), ctx(cwd))
+        .await
+        .unwrap();
+    assert!(out.model_view.ends_with("\nnext\n"));
+}

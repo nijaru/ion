@@ -51,7 +51,11 @@ fn seeded_edits_preserve_every_untouched_byte() {
         if i % 10 == 0 {
             let duplicate = format!("{src}\n{src}");
             let err = matching::replace(&duplicate, edits(), &cancel).unwrap_err();
-            assert!(err.to_string().contains("ambiguous"), "case {i}");
+            assert!(
+                err.to_string()
+                    .contains("occurrences; provide more context"),
+                "case {i}"
+            );
         }
     }
 }

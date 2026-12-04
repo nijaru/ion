@@ -58,8 +58,9 @@ impl SubagentTool {
                 ToolError::InvalidArgs("subagent requires a runtime tool context".into())
             })?;
             Some(
-                ["read", "mcp_search"]
+                crate::READ_ONLY
                     .into_iter()
+                    .chain(["mcp_search"])
                     .filter(|name| {
                         active.get(name).is_some()
                             && a.tools
@@ -101,7 +102,7 @@ impl Tool for SubagentTool {
             json!({
                 "prompt": {"type": "string", "description": "Focused task brief or follow-up."},
                 "role": {"type": "string", "description": "Instruction to prepend to the child system prompt."},
-                "read_only": {"type": "boolean", "default": false, "description": "Expose only active read and mcp_search tools."},
+                "read_only": {"type": "boolean", "default": false, "description": "Expose only active read, grep, find, ls, and mcp_search tools."},
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Restrict the child to these parent tools."},
                 "cwd": {"type": "string", "description": "Child working directory, relative to the parent if needed."},
                 "model": {"type": "string", "description": "Model route, in provider/model form."},

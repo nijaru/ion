@@ -1,3 +1,5 @@
+mod queue;
+pub(super) use queue::mutate;
 #[cfg(not(unix))]
 mod portable;
 #[cfg(unix)]
@@ -19,22 +21,45 @@ pub(super) use portable::Target;
 pub(super) use unix::Target;
 
 pub(super) fn open_regular(path: &Path) -> Result<File, ToolError> {
-    regular(nofollow().read(true).open(path)?)
+    if !path.metadata()?.is_file() {
+        return Err(ToolError::Failed("target must be a regular file".into()));
+    }
+    regular(open_options(false).read(true).open(path)?)
 }
 
 pub(super) fn nofollow() -> OpenOptions {
+    open_options(true)
+}
+
+fn open_options(nofollow: bool) -> OpenOptions {
     let mut opts = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
 
-        opts.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW);
+        let flags = if nofollow { nix::libc::O_NOFOLLOW } else { 0 };
+        opts.custom_flags(nix::libc::O_NONBLOCK | flags);
     }
+    #[cfg(not(unix))]
+    let _ = (&mut opts, nofollow);
     opts
 }
 
 pub(super) fn read_regular(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
-    match fs::symlink_metadata(path) {
+    read_options(path, cap, true)
+}
+
+pub(super) fn read_following(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    read_options(path, cap, false)
+}
+
+fn read_options(path: &Path, cap: u64, nofollow: bool) -> io::Result<Option<Vec<u8>>> {
+    let meta = if nofollow {
+        path.symlink_metadata()
+    } else {
+        path.metadata()
+    };
+    match meta {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => {
             return Err(io::Error::new(
@@ -45,7 +70,11 @@ pub(super) fn read_regular(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>>
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     }
-    let file = nofollow().read(true).open(path)?;
+    let file = match open_options(nofollow).read(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(

@@ -1,8 +1,10 @@
 mod cache;
+mod image;
+mod utf8;
 
 use std::{path::PathBuf, sync::Arc};
 
-use cache::{Cache, FileStamp};
+use cache::{Cache, FileStamp, Stats};
 
 use ion_core::ReplayPolicy;
 use ion_wire::ToolSpec;
@@ -13,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_blocking};
 
-use super::{CAP, args, file, path, spec, text};
+use super::{CAP, args, file, paths, spec, text};
 
 #[derive(Debug, Clone, Default)]
 pub struct ReadTool {
@@ -32,7 +34,7 @@ impl ReadTool {
 
 #[derive(Deserialize)]
 struct Args {
-    path: PathBuf,
+    path: String,
     offset: Option<usize>,
     byte_offset: Option<usize>,
     limit: Option<usize>,
@@ -46,7 +48,7 @@ impl Tool for ReadTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "read",
-            "Read bounded UTF-8 text by line and get the whole-file SHA-256.",
+            "Read UTF-8 text with pagination and SHA-256, or attach a supported image.",
             json!({
                 "path": {"type": "string"},
                 "offset": {"type": ["integer", "null"], "minimum": 1},
@@ -64,9 +66,13 @@ impl Tool for ReadTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = path(&self.root, &ctx, &a.path);
+            let root = self.root.clone();
             let cache = self.cache.clone();
-            spawn_blocking(move || read(path, a, ctx, &cache)).await
+            spawn_blocking(move || {
+                let path = paths::resolve_read(&root, &ctx.cwd, &a.path);
+                read(path, a, ctx, &cache)
+            })
+            .await
         })
     }
 }
@@ -95,9 +101,21 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext, cache: &Cache) -> Result<ToolO
     let stamp = FileStamp::new(&path, &opened)?;
     let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
     let cached = paged.then(|| cache.get(stamp)).flatten();
+    if cached.is_none()
+        && let Some(out) = image::read(&mut f, opened.len(), &ctx.cancel)?
+    {
+        unchanged(&f, &opened, &path)?;
+        return Ok(out);
+    }
     let mut hash = Sha256::new();
+    let mut utf8 = utf8::Utf8::default();
+    let mut binary = false;
     file::chunks_until(&mut f, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         if cached.is_none() {
+            if !utf8.push(chunk) {
+                binary = true;
+                return false;
+            }
             hash.update(chunk);
         }
         last = chunk.last().copied();
@@ -134,36 +152,56 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext, cache: &Cache) -> Result<ToolO
         let page_done = a.byte_offset.is_none_or(|pos| pos < at) && (page.more || line >= page.end);
         cached.is_none() || !page_done || at as u64 >= opened.len()
     })?;
-    if !file::same_file(&opened, &f.metadata()?)?
-        || !file::same_file(&opened, &std::fs::symlink_metadata(&path)?)?
-    {
-        return Err(ToolError::Failed("file changed during read".into()));
+    unchanged(&f, &opened, &path)?;
+    if binary || !utf8.complete() {
+        return Err(ToolError::Failed(format!(
+            "File appears to be binary ({} bytes), not UTF-8 text",
+            opened.len()
+        )));
     }
-    let total = line - usize::from(at as u64 == opened.len() && last == Some(b'\n'));
+    let stats = cached.unwrap_or_else(|| {
+        let stats = Stats {
+            digest: hash.finalize().into(),
+            lines: if at == 0 {
+                0
+            } else {
+                line - usize::from(last == Some(b'\n'))
+            },
+        };
+        cache.insert(stamp, stats);
+        stats
+    });
+    let total = stats.lines;
     if a.byte_offset.is_some_and(|pos| pos >= at && pos != 0) {
         return Err(ToolError::InvalidArgs(
             "byte_offset is at or beyond EOF".into(),
         ));
     }
-    if page.start > total {
+    if page.start > total.max(1) {
         return Err(ToolError::Failed(format!(
             "offset {} is beyond line {total}",
             page.start
         )));
     }
-    let digest = match cached {
-        None => {
-            let digest = hash.finalize().into();
-            cache.insert(stamp, digest);
-            digest
-        }
-        Some(digest) => digest,
-    };
     page.render(
         cap,
         total,
-        &format!("sha256={:x}", sha2::digest::Output::<Sha256>::from(digest)),
+        &format!(
+            "sha256={:x}",
+            sha2::digest::Output::<Sha256>::from(stats.digest)
+        ),
     )
+}
+
+fn unchanged(
+    f: &std::fs::File,
+    opened: &std::fs::Metadata,
+    path: &std::path::Path,
+) -> Result<(), ToolError> {
+    if !file::same_file(opened, &f.metadata()?)? || !file::same_file(opened, &path.metadata()?)? {
+        return Err(ToolError::Failed("file changed during read".into()));
+    }
+    Ok(())
 }
 
 struct Page {
@@ -184,8 +222,18 @@ impl Page {
             }
             Err(err) => return Err(ToolError::Failed(err.to_string())),
         };
-        let digest_bytes = digest.len() + 1;
         let has_next = total >= self.end;
+        let prefix = |n: usize| {
+            let rows = memchr_iter(b'\n', &src.as_bytes()[..n]).count();
+            let end = if n > 0 && src.as_bytes()[n - 1] == b'\n' {
+                self.start + rows - 1
+            } else {
+                self.start + rows
+            };
+            format!("{digest} lines {}-{end} of {total}", self.start)
+        };
+        let range_bytes = prefix(src.len()).len() + 1;
+        let digest_bytes = digest.len() + 1;
         if !self.more && !has_next && src.len() <= cap {
             if digest_bytes + src.len() <= cap {
                 return Ok(text(format!("{digest}\n{src}")));
@@ -205,12 +253,24 @@ impl Page {
         } else {
             ""
         };
-        let prefix = if digest.is_empty() { 0 } else { digest_bytes };
-        let body = cap.saturating_sub(prefix);
+        let show_range = !digest.is_empty() && cap >= range_bytes + cursor + 5;
+        let prefix_bytes = if show_range {
+            range_bytes
+        } else if digest.is_empty() {
+            0
+        } else {
+            digest_bytes
+        };
+        let body = cap.saturating_sub(prefix_bytes);
         let max = body.saturating_sub(next_line + 1);
         if !self.more && src.len() <= max && (!has_next || body > next_line) {
             let header = if has_next {
-                format!("{digest} next_line={}", self.end)
+                let prefix = if show_range {
+                    prefix(src.len())
+                } else {
+                    digest.into()
+                };
+                format!("{prefix} next_line={}", self.end)
                     .trim_start()
                     .to_owned()
             } else {
@@ -244,7 +304,9 @@ impl Page {
                 (n, format!("next_byte_offset={}", pos + n))
             }
         };
-        let header = if digest.is_empty() {
+        let header = if show_range {
+            format!("{} {cursor}", prefix(n))
+        } else if digest.is_empty() {
             cursor
         } else {
             format!("{digest} {cursor}")

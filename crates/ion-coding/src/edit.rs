@@ -12,10 +12,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
 
-use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_blocking};
+use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 
 use self::matching::{Edit, replace};
-use super::{args, file::Target, path, spec, text};
+use super::{
+    args,
+    file::{Target, mutate},
+    paths, spec, text,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct EditTool {
@@ -30,7 +34,7 @@ impl EditTool {
 
 #[derive(Deserialize)]
 struct Args {
-    path: PathBuf,
+    path: String,
     edits: Vec<Edit>,
     base_digest: Option<String>,
 }
@@ -41,11 +45,13 @@ impl Tool for EditTool {
     }
 
     fn spec(&self) -> ToolSpec {
-        spec(
+        let mut spec = spec(
             "edit",
             "Replace unique, non-overlapping text blocks in the original file in one atomic edit.",
             json!({
                 "path": {"type": "string"},
+                "old_text": {"type": "string", "minLength": 1, "description": "Single-edit shorthand. Prefer edits."},
+                "new_text": {"type": "string"},
                 "base_digest": {"type": ["string", "null"]},
                 "edits": {
                     "type": "array", "minItems": 1, "items": {
@@ -56,26 +62,57 @@ impl Tool for EditTool {
                     }
                 }
             }),
-            &["path", "edits"],
-        )
+            &["path"],
+        );
+        spec.schema["oneOf"] = json!([
+            {"required": ["edits"], "not": {"anyOf": [{"required": ["old_text"]}, {"required": ["new_text"]}]}},
+            {"required": ["old_text", "new_text"], "not": {"required": ["edits"]}}
+        ]);
+        spec
     }
 
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let a: Args = args(val)?;
-            let path = path(&self.root, &ctx, &a.path);
-            spawn_blocking(move || edit(path, a, ctx)).await
+            let a = parse(val)?;
+            let path = paths::resolve(&self.root, &ctx.cwd, &a.path);
+            mutate(path, false, ctx.cancel.clone(), move |f| edit(f, a, ctx)).await
         })
     }
 }
 
-fn edit(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+fn parse(val: Value) -> Result<Args, ToolError> {
+    if val.get("edits").is_some() {
+        if val.get("old_text").is_some() || val.get("new_text").is_some() {
+            return Err(ToolError::InvalidArgs(
+                "use edits or old_text and new_text".into(),
+            ));
+        }
+        return args(val);
+    }
+    #[derive(Deserialize)]
+    struct Single {
+        path: String,
+        base_digest: Option<String>,
+        old_text: String,
+        new_text: String,
+    }
+    let a: Single = args(val)?;
+    Ok(Args {
+        path: a.path,
+        base_digest: a.base_digest,
+        edits: vec![Edit {
+            old_text: a.old_text,
+            new_text: a.new_text,
+        }],
+    })
+}
+
+fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
     if a.edits.is_empty() {
         return Err(ToolError::InvalidArgs(
             "edits must contain at least one replacement".into(),
         ));
     }
-    let f = Target::lock(&path, false, &ctx.cancel)?;
     let raw = f.read(&ctx.cancel)?;
     let digest = format!("{:x}", Sha256::digest(&raw));
     if a.base_digest
@@ -87,7 +124,10 @@ fn edit(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolErro
     let src = std::str::from_utf8(&raw).map_err(|err| ToolError::Failed(err.to_string()))?;
     let n = a.edits.len();
     let out = replace(src, a.edits, &ctx.cancel)?;
-    let label = a.path.to_string_lossy();
+    if out == src {
+        return Err(ToolError::Failed("edit produced no changes".into()));
+    }
+    let label = a.path;
     let mut diff = Diff::default();
     let rendered = TextDiff::configure()
         .timeout(Duration::from_millis(250))

@@ -4,9 +4,9 @@ use ion_wire::ToolSpec;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use ion_runtime::{Tool, ToolContext, ToolFuture, spawn_blocking};
+use ion_runtime::{Tool, ToolContext, ToolFuture};
 
-use super::{args, file::Target, path, spec, text};
+use super::{args, file::mutate, paths, spec, text};
 
 #[derive(Debug, Clone, Default)]
 pub struct WriteTool {
@@ -21,7 +21,7 @@ impl WriteTool {
 
 #[derive(Deserialize)]
 struct Args {
-    path: PathBuf,
+    path: String,
     content: String,
     base_digest: Option<String>,
     #[serde(default)]
@@ -50,9 +50,8 @@ impl Tool for WriteTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = path(&self.root, &ctx, &a.path);
-            spawn_blocking(move || {
-                let f = Target::lock(&path, true, &ctx.cancel)?;
+            let path = paths::resolve(&self.root, &ctx.cwd, &a.path);
+            mutate(path, true, ctx.cancel.clone(), move |f| {
                 let base = a.base_digest.as_deref();
                 f.publish(
                     a.content.as_bytes(),

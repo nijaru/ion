@@ -1,0 +1,153 @@
+use std::{collections::HashSet, path::Path};
+
+use crate::{
+    instructions::Instruction,
+    search::posix,
+    skills::{Skill, escape, format_available_skills},
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct SystemPromptOptions<'a> {
+    pub cwd: &'a Path,
+    pub active_tools: &'a [&'a str],
+    pub custom_prompt: Option<&'a str>,
+    pub append_prompt: Option<&'a str>,
+    pub instructions: &'a [Instruction],
+    pub skills: &'a [Skill],
+}
+
+impl<'a> SystemPromptOptions<'a> {
+    pub fn new(cwd: &'a Path, active_tools: &'a [&'a str]) -> Self {
+        Self {
+            cwd,
+            active_tools,
+            custom_prompt: None,
+            append_prompt: None,
+            instructions: &[],
+            skills: &[],
+        }
+    }
+}
+
+pub fn build_system_prompt(opts: SystemPromptOptions<'_>) -> String {
+    let mut parts = Vec::new();
+    if let Some(custom) = opts.custom_prompt {
+        parts.push(custom.to_owned());
+    } else {
+        parts.push("You are an expert coding assistant operating inside Ion. Help users understand, change, and verify code.".into());
+        let mut seen = HashSet::new();
+        let tools: Vec<_> = opts
+            .active_tools
+            .iter()
+            .filter_map(|&name| {
+                if seen.insert(name) {
+                    tool_snippet(name).map(|s| format!("- {name}: {s}"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !tools.is_empty() {
+            parts.push(section("tools", &tools.join("\n")));
+        }
+        let mut rules = vec![
+            "Be concise.",
+            "Show file paths clearly when referring to files.",
+        ];
+        let has = |name| opts.active_tools.contains(&name);
+        if has("bash") && !["grep", "find", "ls"].into_iter().any(has) {
+            rules.push("Use bash for file operations like ls, rg, find");
+        }
+        for &name in opts.active_tools {
+            for &rule in tool_guidelines(name) {
+                if !rules.contains(&rule) && (rule != READ_BEFORE_EDIT || has("read")) {
+                    rules.push(rule);
+                }
+            }
+        }
+        parts.push(section("rules", &format!("- {}", rules.join("\n- "))));
+    }
+    if let Some(addendum) = opts.append_prompt.filter(|s| !s.is_empty()) {
+        parts.push(section("addendum", addendum));
+    }
+    if !opts.instructions.is_empty() {
+        let docs: Vec<_> = opts
+            .instructions
+            .iter()
+            .map(|doc| {
+                let path = escape(&posix(&doc.path));
+                format!(
+                    "<project_instructions path=\"{path}\">\n{}\n</project_instructions>",
+                    doc.text
+                )
+            })
+            .collect();
+        parts.push(section("project_context", &docs.join("\n")));
+    }
+    let skills = format_available_skills(opts.skills);
+    if !skills.is_empty() {
+        let load = if opts.active_tools.contains(&"read") {
+            "Use read to load the skill's SKILL.md file when its description matches the task."
+        } else {
+            "Load the skill's SKILL.md file when its description matches the task."
+        };
+        parts.push(format!(
+            "{load} Resolve its relative paths against the skill directory.\n\n{skills}"
+        ));
+    }
+    let cwd = opts
+        .cwd
+        .canonicalize()
+        .or_else(|_| std::path::absolute(opts.cwd))
+        .unwrap_or_else(|_| opts.cwd.to_path_buf());
+    let cwd = format!("<cwd>{}</cwd>", escape(&posix(&cwd)));
+    parts.push(section(
+        "environment",
+        &format!("{cwd}\n<os>{}</os>", std::env::consts::OS),
+    ));
+    parts.join("\n\n")
+}
+
+fn section(name: &str, body: &str) -> String {
+    format!("<{name}>\n{body}\n</{name}>")
+}
+
+pub fn tool_snippet(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "read" => "Read text files or attach supported images.",
+        "write" => "Create a file or atomically replace its contents.",
+        "edit" => "Replace unique text blocks in a file.",
+        "bash" => "Run shell commands.",
+        "grep" => "Search file contents.",
+        "find" => "Find files by glob pattern.",
+        "ls" => "List directory contents.",
+        "subagent" => "Delegate work to a child agent.",
+        "code_exec" => "Run Python code and call tools from it.",
+        "compact" => "Compact older conversation context.",
+        "mcp_search" => "Discover MCP tools.",
+        "mcp_activate" => "Activate discovered MCP tools.",
+        _ => return None,
+    })
+}
+
+const READ_BEFORE_EDIT: &str = "Read a file before editing it.";
+
+pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
+    match name {
+        "read" => &["Use a read cursor to continue through truncated files."],
+        "edit" => &[READ_BEFORE_EDIT, "Prefer edit over rewriting a whole file."],
+        "write" => &["Use write for new files or complete replacements."],
+        "bash" => &["Keep commands focused and quote paths that contain spaces."],
+        "grep" => &["Narrow content searches with a path or glob when possible."],
+        "find" => &["Use find to locate files by name or path pattern."],
+        "ls" => &["Use ls to inspect a single directory."],
+        "subagent" => &["Give subagents a self-contained task and verify their results."],
+        "code_exec" => &["Return only the results needed from code execution."],
+        "compact" => &[
+            "Use compact when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",
+        ],
+        "mcp_search" => &["Search for MCP tools by the capability needed."],
+        "mcp_activate" => &["Activate only MCP tools relevant to the task."],
+        _ => &[],
+    }
+}

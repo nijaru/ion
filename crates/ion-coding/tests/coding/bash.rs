@@ -23,7 +23,7 @@ async fn bash_times_out_and_cancel_reaps() {
     .unwrap()
     .unwrap();
     assert!(out.is_error);
-    assert!(out.model_view.contains("timed out"));
+    assert!(out.model_view.contains("Command timed out after 0.5s."));
     let pid = |name| {
         std::fs::read_to_string(cwd.join(name))
             .unwrap()
@@ -71,6 +71,9 @@ async fn bash_capture_keeps_exact_bytes_and_prioritizes_stderr() {
     assert!(out.is_error);
     assert!(out.model_view.contains("important diagnostic"));
     assert!(out.model_view.len() <= 128);
+    if let Some(path) = spill(&out.model_view) {
+        std::fs::remove_file(path).unwrap();
+    }
     use std::io::{Read, Seek};
 
     let mut capture = out.capture.unwrap();
@@ -126,6 +129,9 @@ async fn bash_artifact_caps_follow_storage_without_losing_preview_tail() {
                 } = rec.entry
             {
                 assert!(model_view.ends_with("END"));
+                if let Some(path) = spill(&model_view) {
+                    std::fs::remove_file(path).unwrap();
+                }
                 break artifact.unwrap();
             }
         };
@@ -187,4 +193,121 @@ async fn leader_exit_terminates_background_members_that_hold_the_pipes() {
     .unwrap();
     assert!(!out.is_error);
     assert!(out.model_view.contains("leader done"));
+}
+
+fn spill(view: &str) -> Option<&std::path::Path> {
+    let (_, rest) = view.split_once("Full output: ")?;
+    Some(std::path::Path::new(rest.split_once("]\n")?.0))
+}
+
+#[tokio::test]
+async fn bash_accepts_bashisms_and_reports_missing_cwd_and_empty_output() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    let bash = BashTool::default();
+    let out = bash.execute(json!({"command": "set -o pipefail; xs=(zero one); [[ ${xs[1]} = one ]] && cat <(printf '%s' \"bash works\")"}), ctx(cwd, 1024)).await.unwrap();
+    assert_eq!(out.model_view, "bash works");
+    assert!(!out.is_error);
+    let out = bash
+        .execute(json!({"command":":"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "(no output)");
+    let cwd = cwd.join("missing");
+    let err = bash
+        .execute(json!({"command":"false"}), ctx(&cwd, 1024))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains(&format!(
+        "Working directory does not exist: {}",
+        cwd.display()
+    )));
+}
+
+#[tokio::test]
+async fn bash_spills_full_output_on_line_or_byte_truncation() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    let bash = BashTool::default();
+    for (command, want_tail) in [
+        ("awk 'BEGIN { for (i=1;i<=2500;i++) print i }'", "2500\n"),
+        (
+            "awk 'BEGIN { for (i=1;i<=200;i++) for (j=0;j<100;j++) printf \"🦀\"; print \"\" }'; printf 'tail\n'",
+            "tail\n",
+        ),
+    ] {
+        let out = bash
+            .execute(json!({"command":command}), ctx(cwd, 50 * 1024))
+            .await
+            .unwrap();
+        let view = &out.model_view;
+        let path = spill(view).unwrap();
+        let raw = std::fs::read_to_string(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(view.contains("[Showing lines") && view.contains("(50.0KB limit)"));
+        assert!(view.ends_with(want_tail) && raw.ends_with(want_tail));
+        assert!(view.len() <= 50 * 1024 && view.lines().count() <= 2001);
+        assert!(!view.contains('\u{fffd}'));
+        assert!(raw.len() > view.len() || raw.lines().count() > view.lines().count());
+    }
+}
+
+#[tokio::test]
+async fn bash_truncated_failures_preserve_diagnostics_once() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    let bash = BashTool::default();
+    let out = bash.execute(json!({
+        "command":"printf 'first diagnostic\n' >&2; awk 'BEGIN { for (i=1;i<=2400;i++) print i }'; printf 'last\\001 diagnostic\n' >&2; exit 3"
+    }), ctx(cwd, 50 * 1024)).await.unwrap();
+    assert!(out.is_error);
+    let view = &out.model_view;
+    assert_eq!(view.matches("first diagnostic").count(), 1);
+    assert_eq!(view.matches("last diagnostic").count(), 1);
+    assert!(!view.contains('\x01'));
+    let path = spill(view).unwrap();
+    assert!(std::fs::read(path).unwrap().contains(&1));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn bash_drains_until_idle_when_detached_descendant_holds_pipes() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    let bash = BashTool::default();
+    let command = r#"
+python3 - <<'PY'
+import os, time
+r, w = os.pipe()
+if os.fork() == 0:
+    os.setsid()
+    os.close(r)
+    os.write(w, b"1")
+    os.close(w)
+    for _ in range(5):
+        os.write(1, b"detached tick\n")
+        time.sleep(0.045)
+    time.sleep(1.2)
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+PY
+printf 'leader exit\n'
+exit 7
+"#;
+    let out = tokio::time::timeout(
+        Duration::from_secs(2),
+        bash.execute(json!({"command": command}), ctx(cwd, 4096)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        out.is_error && out.model_view.contains("exit status: 7"),
+        "{}",
+        out.model_view
+    );
+    assert!(out.model_view.contains("leader exit"));
+    assert_eq!(out.model_view.matches("detached tick").count(), 5);
+    assert!(!out.capture.unwrap().complete);
 }

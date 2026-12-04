@@ -1,17 +1,16 @@
 use std::{
     ffi::OsString,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    time::Duration,
 };
 
 use ion_runtime::CancellationToken;
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, openat, renameat},
-    sys::stat::Mode,
+    sys::stat::{Mode, fstatat},
     unistd::{UnlinkatFlags, linkat, unlinkat},
 };
 use sha2::{Digest, Sha256};
@@ -27,7 +26,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    pub fn lock(
+    pub fn new(
         path: &Path,
         create_dirs: bool,
         cancel: &CancellationToken,
@@ -46,14 +45,6 @@ impl Target {
             .read(true)
             .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NONBLOCK)
             .open(parent)?;
-        loop {
-            check_cancel(cancel)?;
-            match dir.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-                Err(TryLockError::Error(err)) => return Err(err.into()),
-            }
-        }
         Ok(Self {
             name: name.into(),
             dir,
@@ -69,6 +60,14 @@ impl Target {
         ) {
             Ok(fd) => Ok(Some(regular(File::from(fd))?)),
             Err(Errno::ENOENT) => Ok(None),
+            Err(Errno::ELOOP)
+                if matches!(
+                    fstatat(&self.dir, self.name.as_os_str(), AtFlags::empty()),
+                    Err(Errno::ENOENT)
+                ) =>
+            {
+                Ok(None)
+            }
             Err(err) => Err(io::Error::from(err).into()),
         }
     }
@@ -200,14 +199,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn publication_stays_with_locked_directory_after_rename() {
+    fn publication_stays_with_open_directory_after_rename() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         fs::create_dir(&a).unwrap();
         fs::write(a.join("old"), "first").unwrap();
         let cancel = CancellationToken::new();
-        let old = Target::lock(&a.join("old"), false, &cancel).unwrap();
+        let old = Target::new(&a.join("old"), false, &cancel).unwrap();
 
         fs::rename(&a, &b).unwrap();
         fs::create_dir(&a).unwrap();

@@ -30,9 +30,18 @@ async fn pages_reuse_verified_digest_and_cache_evicts() {
             .unwrap();
         assert_eq!(
             out.model_view,
-            format!("sha256={hash:x} next_line={}\n{line}\n", offset + 1)
+            format!(
+                "sha256={hash:x} lines {offset}-{offset} of 60000 next_line={}\n{line}\n",
+                offset + 1
+            )
         );
-        assert_eq!(tool.cache.get(stamp), Some(hash.into()));
+        assert_eq!(
+            tool.cache.get(stamp),
+            Some(Stats {
+                digest: hash.into(),
+                lines: 60_000
+            })
+        );
     }
 
     let src = src.replacen("first", "newer", 1);
@@ -55,7 +64,10 @@ async fn pages_reuse_verified_digest_and_cache_evicts() {
         .unwrap();
     assert_eq!(
         out.model_view,
-        format!("sha256={:x} next_line=2\nnewer\n", Sha256::digest(&src))
+        format!(
+            "sha256={:x} lines 1-1 of 60000 next_line=2\nnewer\n",
+            Sha256::digest(&src)
+        )
     );
 
     for i in 0..ENTRIES + 1 {
@@ -85,7 +97,7 @@ async fn cached_pages_handle_chunk_boundaries_and_distant_byte_offsets() {
         let out = tool.execute(args, ctx.clone()).await.unwrap();
         assert_eq!(
             out.model_view,
-            format!("sha256={digest:x} next_line=16385\nrow\n")
+            format!("sha256={digest:x} lines 16384-16384 of 65536 next_line=16385\nrow\n")
         );
     }
     let out = tool
@@ -97,6 +109,6 @@ async fn cached_pages_handle_chunk_boundaries_and_distant_byte_offsets() {
         .unwrap();
     assert_eq!(
         out.model_view,
-        format!("sha256={digest:x} next_line=50002\nrow\n")
+        format!("sha256={digest:x} lines 50001-50001 of 65536 next_line=50002\nrow\n")
     );
 }

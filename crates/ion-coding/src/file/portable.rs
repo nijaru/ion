@@ -1,8 +1,7 @@
 use std::{
-    fs::{self, File, Metadata, TryLockError},
+    fs::{self, Metadata},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use ion_runtime::CancellationToken;
@@ -15,11 +14,10 @@ use super::{EDIT_LIMIT, SCAN_LIMIT, check_cancel, chunks};
 
 pub(crate) struct Target {
     path: PathBuf,
-    _parent: File,
 }
 
 impl Target {
-    pub fn lock(
+    pub fn new(
         path: &Path,
         create_dirs: bool,
         cancel: &CancellationToken,
@@ -35,24 +33,15 @@ impl Target {
             fs::create_dir_all(parent)?;
         }
         let parent = parent.canonicalize()?;
-        let dir = File::open(&parent)?;
-        loop {
-            check_cancel(cancel)?;
-            match dir.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-                Err(TryLockError::Error(err)) => return Err(err.into()),
-            }
-        }
         Ok(Self {
             path: parent.join(name),
-            _parent: dir,
         })
     }
 
     pub fn metadata(&self) -> Result<Option<Metadata>, ToolError> {
         match self.path.symlink_metadata() {
             Ok(meta) if meta.is_file() => Ok(Some(meta)),
+            Ok(meta) if meta.is_symlink() && !self.path.try_exists()? => Ok(None),
             Ok(_) => Err(ToolError::Failed("target must be a regular file".into())),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err.into()),
@@ -64,9 +53,12 @@ impl Target {
             return Err(ToolError::Failed("target does not exist".into()));
         }
         let mut out = Vec::new();
-        chunks(&mut File::open(&self.path)?, EDIT_LIMIT, cancel, |buf| {
-            out.extend_from_slice(buf)
-        })?;
+        chunks(
+            &mut super::open_regular(&self.path)?,
+            EDIT_LIMIT,
+            cancel,
+            |buf| out.extend_from_slice(buf),
+        )?;
         Ok(out)
     }
 
@@ -97,9 +89,12 @@ impl Target {
                 ));
             }
             let mut hash = Sha256::new();
-            chunks(&mut File::open(&self.path)?, SCAN_LIMIT, cancel, |buf| {
-                hash.update(buf)
-            })?;
+            chunks(
+                &mut super::open_regular(&self.path)?,
+                SCAN_LIMIT,
+                cancel,
+                |buf| hash.update(buf),
+            )?;
             if !base.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
                 return Err(ToolError::Failed("base digest mismatch".into()));
             }

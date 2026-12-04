@@ -107,10 +107,11 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
     std::fs::write(dir.path().join("input"), "child can read this").unwrap();
     let p = Arc::new(ScriptedProvider::new([
         delegate(
-            json!({"prompt":"inspect", "read_only":true, "tools":["read","write","bash","subagent","code_exec"]}),
+            json!({"prompt":"inspect", "read_only":true, "tools":["read","grep","find","ls","write","bash","subagent","code_exec"]}),
         ),
         calls(vec![
             call("r", "read", json!({"path":"input"})),
+            call("g", "grep", json!({"pattern":"child can"})),
             call(
                 "w",
                 "write",
@@ -122,6 +123,7 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
         say("parent finished"),
     ]));
     let mut ts = tools();
+    ts.extend(ion_coding::read_only_tools().into_iter().skip(1));
     ts.push(Arc::new(SubagentTool::new()));
     let s = rt(p.clone())
         .cwd(dir.path())
@@ -142,11 +144,15 @@ async fn read_only_intersects_tools_and_blocks_writes_and_shell() {
             .iter()
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
-        ["read"]
+        ["find", "grep", "ls", "read"]
     );
     let child_results = text_parts(&reqs[2], Role::Tool).join("\n");
     assert!(
         child_results.contains("child can read this"),
+        "{child_results}"
+    );
+    assert!(
+        child_results.contains("input:1:child can read this"),
         "{child_results}"
     );
     assert_eq!(

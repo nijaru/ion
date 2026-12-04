@@ -21,6 +21,8 @@ use crate::ChildEnv;
 pub(super) struct Stdio {
     #[cfg(unix)]
     group: Group,
+    #[cfg(unix)]
+    watch: Option<crate::process_watch::Watch>,
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
@@ -47,6 +49,8 @@ impl Stdio {
             .map_err(|_| Fault("could not start MCP subprocess"))?;
         #[cfg(unix)]
         let group = Group(child.id().map(|pid| nix::unistd::Pid::from_raw(pid as i32)));
+        #[cfg(unix)]
+        let watch = group.0.map(crate::process_watch::Watch::new);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or(Fault("missing MCP stdout"))?;
         let mut stderr = child.stderr.take().ok_or(Fault("missing MCP stderr"))?;
@@ -57,6 +61,8 @@ impl Stdio {
         Ok(Self {
             #[cfg(unix)]
             group,
+            #[cfg(unix)]
+            watch,
             child,
             stdin,
             stdout: BufReader::new(stdout),
@@ -66,7 +72,7 @@ impl Stdio {
 
     pub async fn dead(&mut self) -> bool {
         #[cfg(unix)]
-        let exited = self.group.0.is_some_and(|pid| exited(pid.as_raw()));
+        let exited = self.exited();
         #[cfg(not(unix))]
         let exited = self.child.try_wait().ok().flatten().is_some();
 
@@ -168,10 +174,28 @@ impl Stdio {
         }
     }
 
+    #[cfg(unix)]
+    fn exited(&mut self) -> bool {
+        let Some(exit) = self
+            .watch
+            .as_mut()
+            .and_then(|watch| watch.poll(&mut self.child).ok())
+        else {
+            return false;
+        };
+        if exit.reaped() {
+            self.group.0 = None;
+        }
+        exit.exited()
+    }
+
     pub async fn close(mut self) -> Result<(), Fault> {
         self.stdin.take();
         #[cfg(unix)]
-        let kill = self.group.kill();
+        let kill = {
+            let exited = self.exited();
+            self.group.kill(exited)
+        };
         #[cfg(not(unix))]
         let kill = self
             .child
@@ -192,6 +216,11 @@ impl Stdio {
 
 impl Drop for Stdio {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let exited = self.exited();
+            let _ = self.group.kill(exited);
+        }
         self.drain.abort();
     }
 }
@@ -214,7 +243,7 @@ struct Group(Option<nix::unistd::Pid>);
 
 #[cfg(unix)]
 impl Group {
-    fn kill(&mut self) -> Result<(), Fault> {
+    fn kill(&mut self, exited: bool) -> Result<(), Fault> {
         use nix::{
             errno::Errno,
             sys::signal::{Signal, killpg},
@@ -222,7 +251,8 @@ impl Group {
         if let Some(pid) = self.0 {
             match killpg(pid, Signal::SIGKILL) {
                 Ok(()) | Err(Errno::ESRCH) => {}
-                Err(Errno::EPERM) if only_exited_leader(pid.as_raw()) => {}
+                // Darwin reports EPERM when a process group has only a zombie leader.
+                Err(Errno::EPERM) if cfg!(target_vendor = "apple") && exited => {}
                 Err(_) => return Err(Fault("could not kill MCP process group")),
             }
             self.0 = None;
@@ -234,39 +264,6 @@ impl Group {
 #[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
-        let _ = self.kill();
+        let _ = self.kill(false);
     }
-}
-
-// Keep the leader waitable until its process group has been signalled.
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn exited(pid: i32) -> bool {
-    use nix::libc::{P_PID, WEXITED, WNOHANG, WNOWAIT, id_t, siginfo_t, waitid};
-    let mut info = std::mem::MaybeUninit::<siginfo_t>::zeroed();
-    unsafe {
-        waitid(
-            P_PID,
-            pid as id_t,
-            info.as_mut_ptr(),
-            WEXITED | WNOHANG | WNOWAIT,
-        ) == 0
-            && info.assume_init().si_pid() != 0
-    }
-}
-
-// Darwin can report EPERM for a process group whose sole member is a zombie.
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn only_exited_leader(pid: i32) -> bool {
-    let mut pids = [0_i32; 2];
-    let n = unsafe {
-        nix::libc::proc_listpgrppids(pid, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
-    };
-    n == 1 && pids[0] == pid && exited(pid)
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn only_exited_leader(_: i32) -> bool {
-    false
 }
