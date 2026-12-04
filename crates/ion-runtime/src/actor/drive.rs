@@ -26,6 +26,7 @@ pub(super) struct Work {
 pub(super) enum Done {
     Model(TurnId, AttemptId, Result<Response, WireError>),
     Prepared(TurnId, AttemptId, Result<Model, WireError>),
+    Compacted(Box<super::compact::Compacted>),
     Tools(Vec<(Call, ToolDone)>),
 }
 
@@ -33,10 +34,7 @@ impl SessionActor {
     pub(super) async fn effect(&mut self, eff: Effect) -> Result<(), RuntimeError> {
         match eff {
             Effect::CallModel { turn, attempt } => {
-                let cancel = self
-                    .cancel
-                    .get_or_insert_with(|| self.root.child_token())
-                    .clone();
+                self.cancel.get_or_insert_with(|| self.root.child_token());
                 if attempt.0 > self.profile.max_steps {
                     self.work = Some(Work {
                         join: tokio::spawn(async move {
@@ -66,38 +64,7 @@ impl SessionActor {
                         })
                         .await?;
                 }
-                let p = self.profile.clone();
-                let cfg = p.clone();
-                let out = self
-                    .store
-                    .call(move |s| {
-                        let envelope = cfg.envelope();
-                        let out = s.project(&cfg, envelope);
-                        if out.needs_compaction
-                            && let Some(entry) = s.plan_compaction(&cfg, envelope)
-                        {
-                            let head = s.journal().head()?;
-                            s.commit(CommitPlan {
-                                expected_rev: head.rev,
-                                entries: vec![entry],
-                            })?;
-                            return Ok(s.project(&cfg, envelope));
-                        }
-                        Ok(out)
-                    })
-                    .await?;
-                self.budget = p
-                    .context
-                    .max_input_bytes
-                    .saturating_sub(p.context.reply_reserve_bytes)
-                    .saturating_sub(out.estimated_bytes);
-                let req = p.request(out.messages);
-                let notices = self.notices.clone();
-                self.work = Some(Work {
-                    join: tokio::spawn(async move {
-                        Done::Model(turn, attempt, work::model(&p, req, &notices, &cancel).await)
-                    }),
-                });
+                self.request_model(turn, attempt, true).await?;
             }
             Effect::RunTools { calls, .. } => {
                 self.cancel.get_or_insert_with(|| self.root.child_token());
@@ -131,6 +98,43 @@ impl SessionActor {
     }
 
     pub(super) async fn complete(&mut self, out: Done) -> Result<(), RuntimeError> {
+        let out = match out {
+            Done::Model(turn, attempt, out) => {
+                let out = match out {
+                    Ok(resp)
+                        if self
+                            .profile
+                            .compaction
+                            .context_window
+                            .is_some_and(|n| ion_wire::is_silent_overflow(&resp, n)) =>
+                    {
+                        Err(WireError::ContextOverflow(
+                            "provider usage exceeded the context window".into(),
+                        ))
+                    }
+                    out => out,
+                };
+                if let Err(err @ WireError::ContextOverflow(_)) = &out
+                    && self.profile.compaction.enabled
+                    && !self.overflow_retried
+                    && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
+                {
+                    self.overflow_retried = true;
+                    self.publish(Notice::Live(LiveTail::default()));
+                    if self
+                        .start_compaction(
+                            super::compact::Mode::Overflow(turn, attempt, err.clone()),
+                            None,
+                        )
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                }
+                Done::Model(turn, attempt, out)
+            }
+            out => out,
+        };
         match out {
             Done::Model(turn, attempt, Ok(resp))
                 if self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
@@ -166,6 +170,7 @@ impl SessionActor {
                     self.approved = false;
                 }
             }
+            Done::Compacted(out) => self.finish_compaction(*out).await?,
             Done::Tools(tools) => {
                 let err = self.terminal.borrow().clone();
                 if let Some(err) = err {
@@ -182,7 +187,7 @@ impl SessionActor {
         Ok(())
     }
 
-    async fn finish_model(
+    pub(super) async fn finish_model(
         &mut self,
         turn: TurnId,
         attempt: AttemptId,
@@ -227,6 +232,7 @@ impl SessionActor {
                     },
                     cleanup: None,
                     panic: false,
+                    compact: None,
                 },
             )
             .await?;
@@ -273,6 +279,13 @@ impl SessionActor {
         budget: usize,
     ) -> ToolContext {
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
+        if self.profile.compaction.enabled
+            && self.pending_compaction.is_none()
+            && !self.continuing
+            && call.tool == "compact"
+        {
+            ctx.compact = Some(Arc::default());
+        }
         let port = self.store.port();
         ctx.scope = Some(super::Scope {
             tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
@@ -320,6 +333,9 @@ impl SessionActor {
                 .saturating_add(img.data_b64.len())
         });
         self.budget = self.budget.saturating_sub(n);
+        if done.compact.is_some() {
+            self.pending_compaction = done.compact;
+        }
         self.advance(Event::ToolObserved {
             generation: call.generation,
             occ: call.occ,
@@ -338,7 +354,7 @@ impl SessionActor {
         Ok(())
     }
 
-    fn token(&self) -> Result<CancellationToken, RuntimeError> {
+    pub(super) fn token(&self) -> Result<CancellationToken, RuntimeError> {
         self.cancel
             .clone()
             .ok_or_else(|| MachineError::NoActiveTurn.into())

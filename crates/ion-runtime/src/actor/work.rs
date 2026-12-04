@@ -1,16 +1,23 @@
-use std::{collections::HashSet, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    future::Future,
+    hash::{BuildHasher, RandomState},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::{FutureExt, StreamExt};
 use ion_core::{LiveTail, RejectedCall, ToolStatus, TurnId};
 use ion_wire::{ContentPart, Request, Response, StopReason, StreamEvent, WireError};
 use tokio::{
     sync::broadcast,
-    time::{Instant, sleep_until},
+    time::{Instant, sleep, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Notice, PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutput,
+    ModelProvider, Notice, PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError,
+    ToolOutput,
 };
 
 pub(super) const CAP: usize = 50 * 1024;
@@ -32,20 +39,53 @@ pub(super) struct ToolDone {
     pub out: ToolOutput,
     pub cleanup: Option<String>,
     pub panic: bool,
+    pub compact: Option<crate::compact_tool::CompactRequest>,
 }
 
 pub(super) async fn model(
     p: &RuntimeProfile,
+    provider: &dyn ModelProvider,
     req: Request,
-    notices: &broadcast::Sender<Notice>,
+    notices: Option<&broadcast::Sender<Notice>>,
+    cancel: &CancellationToken,
+) -> Result<Response, WireError> {
+    cancelled(cancel, p.hooks.pre_model(&req))
+        .await?
+        .map_err(|err| WireError::InvalidRequest(err.to_string()))?;
+    for retry in 0..p.retry.max_retries {
+        let out = stream(provider, req.clone(), notices, cancel).await;
+        let Err(err) = out else { return out };
+        if !err.is_retryable() || cancel.is_cancelled() {
+            return Err(err);
+        }
+        let delay = match err.retry_after_ms() {
+            Some(ms @ 0..=60_000) => Duration::from_millis(ms),
+            Some(_) => return Err(err),
+            None => backoff(p.retry.initial_delay, retry),
+        };
+        if let Some(notices) = notices {
+            let _ = notices.send(Notice::Live(LiveTail::default()));
+        }
+        cancelled(cancel, sleep(delay)).await?;
+    }
+    stream(provider, req, notices, cancel).await
+}
+
+fn backoff(base: Duration, retry: u8) -> Duration {
+    let cap = Duration::from_secs(8);
+    let delay = base.saturating_mul(1 << retry.min(4)).min(cap);
+    let jitter = RandomState::new().hash_one(retry) % 21;
+    (delay + delay * jitter as u32 / 100).min(cap)
+}
+
+async fn stream(
+    provider: &dyn ModelProvider,
+    req: Request,
+    notices: Option<&broadcast::Sender<Notice>>,
     cancel: &CancellationToken,
 ) -> Result<Response, WireError> {
     let run = async {
-        p.hooks
-            .pre_model(&req)
-            .await
-            .map_err(|err| WireError::InvalidRequest(err.to_string()))?;
-        let mut events = p.provider.stream(req).await?;
+        let mut events = provider.stream(req).await?;
         let mut live = LiveTail::default();
         let mut tools = HashSet::new();
         let mut at = Instant::now();
@@ -54,7 +94,7 @@ pub(super) async fn model(
             let ev = tokio::select! {
                 biased;
                 () = sleep_until(at), if dirty => {
-                    if notices.receiver_count() != 0 {
+                    if let Some(notices) = notices.filter(|tx| tx.receiver_count() != 0) {
                         let _ = notices.send(Notice::Live(live.clone()));
                     }
                     dirty = false;
@@ -80,7 +120,7 @@ pub(super) async fn model(
                 StreamEvent::ToolCallDelta { .. } => continue,
                 StreamEvent::Done(resp) => return Ok(resp),
             }
-            dirty = true;
+            dirty = notices.is_some();
         }
         Err(WireError::TruncatedStream(
             "model stream ended without Done".into(),
@@ -174,6 +214,7 @@ pub(super) async fn run_scoped(
 ) -> ToolDone {
     let cancel = ctx.cancel.clone();
     let scope = ctx.scope.clone();
+    let compact = ctx.compact.clone();
     let tracker = scope.as_ref().map(|s| s.tracker.clone());
     let run =
         std::panic::AssertUnwindSafe(tool(&p, call, args, turn, ctx, approved)).catch_unwind();
@@ -198,6 +239,10 @@ pub(super) async fn run_scoped(
         status: done.status,
         bytes: done.out.bytes(),
     };
+    if !stopped && done.status == ToolStatus::Ok {
+        done.compact =
+            compact.and_then(|slot| slot.lock().unwrap_or_else(|err| err.into_inner()).take());
+    }
     if !stopped {
         let out = tokio::time::timeout(Duration::from_secs(2), p.hooks.post_tool(&post)).await;
         let err = match out {
@@ -259,6 +304,7 @@ async fn tool(
             out,
             cleanup: None,
             panic: false,
+            compact: None,
         },
         Err(err) => failed(err),
     };
@@ -292,6 +338,7 @@ fn failed(err: ToolError) -> ToolDone {
         },
         cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
         panic: false,
+        compact: None,
     }
 }
 

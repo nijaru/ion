@@ -1,5 +1,7 @@
+mod compact;
 mod control;
 mod drive;
+mod hints;
 mod scope;
 mod store;
 mod work;
@@ -126,6 +128,11 @@ pub(crate) struct SessionActor {
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
+    overflow_retried: bool,
+    hint: hints::Hint,
+    pending_compaction: Option<crate::compact_tool::CompactRequest>,
+    manual_turn: Option<TurnId>,
+    continuing: bool,
 }
 
 impl SessionActor {
@@ -180,6 +187,11 @@ impl SessionActor {
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
+            overflow_retried: false,
+            hint: hints::Hint::default(),
+            pending_compaction: None,
+            manual_turn: None,
+            continuing: false,
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
@@ -252,6 +264,9 @@ impl SessionActor {
         if let Some(rec) = rec {
             return Ok(Admission::Existing(rec));
         }
+        if let Some(turn) = self.manual_turn {
+            return Err(MachineError::TurnActive(turn).into());
+        }
         Ok(self
             .apply(step)
             .await?
@@ -297,6 +312,10 @@ impl SessionActor {
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
         let head = self.head().await?;
         let Some(active) = head.active else {
+            if let Some(cancel) = &self.cancel {
+                cancel.cancel();
+                return Ok(true);
+            }
             return Ok(self.stop_hook.is_some());
         };
         self.require_worker(active.turn)?;
@@ -354,11 +373,19 @@ impl SessionActor {
             if matches!(rec.entry, Entry::TurnStarted { .. }) {
                 self.settled = watch::channel(None).0;
                 self.cleanup_start = self.report.cleanup_errors.len();
+                self.overflow_retried = false;
             }
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;
                 self.calls.clear();
                 self.approved = false;
+                self.continuing = false;
+                if let Some(req) = self.pending_compaction.take()
+                    && outcome == TurnOutcome::Completed
+                    && !self.root.is_cancelled()
+                {
+                    self.manual_compaction(turn, req).await?;
+                }
                 let out = self
                     .store
                     .call(move |s| Ok(s.summary(turn)))

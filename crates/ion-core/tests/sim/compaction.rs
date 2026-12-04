@@ -136,7 +136,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
 }
 
 #[test]
-fn signed_turn_blocks_a_cut_for_its_provider() {
+fn settled_signed_turn_can_be_covered_and_active_signed_turn_cannot() {
     let mut j = MemJournal::new(sid());
     let a = model(&run(&mut j, submit(&"first".repeat(800))));
     finish(&mut j, a);
@@ -147,17 +147,206 @@ fn signed_turn_blocks_a_cut_for_its_provider() {
         done_for(TurnId(2), a, StopReason::EndTurn, vec![reasoning()]),
     );
     let second = j.head().unwrap().rev;
-    run(&mut j, submit("now"));
+    let a = model(&run(&mut j, submit("now")));
+    let sig = reasoning();
+    run(
+        &mut j,
+        done_for(TurnId(3), a, StopReason::ToolUse, vec![sig.clone(), call()]),
+    );
     let cfg = ContextConfig {
         keep_recent_turns: 0,
         ..projection::config(1000)
     };
     let records = j.all_records().unwrap();
-    for (provider, cut) in [("provider", first), ("other", second)] {
+    let provider = ProviderId("provider".into());
+    for (keep_recent_turns, cut) in [(1, first), (0, second)] {
+        let cfg = ContextConfig {
+            keep_recent_turns,
+            ..cfg.clone()
+        };
         assert!(matches!(
-            plan_compaction(&records, &ProviderId(provider.into()), &cfg, 0),
+            plan_compaction(&records, &provider, &cfg, 0),
             Some(Entry::Compaction { covered_through, .. }) if covered_through == cut
         ));
     }
-    assert!(plan_compaction(&records, &ProviderId("provider".into()), &cfg, 990).is_none());
+    let entry = plan_compaction(&records, &provider, &cfg, 0).unwrap();
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![entry],
+    })
+    .unwrap();
+    let records = j.all_records().unwrap();
+    let own = project_messages(&records, &provider, &cfg);
+    assert_eq!(own.messages[1], msg("now"));
+    assert_eq!(own.messages[2].parts, [sig, call()]);
+    let foreign = project_messages(&records, &ProviderId("other".into()), &cfg);
+    assert_eq!(
+        foreign.messages[2].parts[0],
+        ContentPart::Reasoning {
+            text: "private analysis".into(),
+            sig: None,
+        }
+    );
+    assert!(plan_compaction(&records, &provider, &cfg, 0).is_none());
+}
+
+#[test]
+fn empty_max_tokens_settles_without_an_assistant_message() {
+    let mut j = MemJournal::new(sid());
+    let a = model(&run(&mut j, submit("start")));
+    let step = run(
+        &mut j,
+        done(a, StopReason::MaxTokens, vec![reasoning(), call()]),
+    );
+    assert_eq!(step.settled, Some(TurnOutcome::MaxTokens));
+    assert!(step.effects.is_empty());
+    assert!(j.head().unwrap().active.is_none());
+    assert!(!j.all_records().unwrap().iter().any(|rec| matches!(
+        rec.entry,
+        Entry::AssistantCommitted { .. } | Entry::ToolIntent { .. }
+    )));
+}
+
+#[test]
+fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
+    let mut j = MemJournal::new(sid());
+    let a = model(&run(&mut j, submit("old turn")));
+    finish(&mut j, a);
+    let prior = j.head().unwrap().rev;
+    let auth = Authority::new(
+        auth("model").model().clone(),
+        ["read", "grep", "find", "ls", "edit", "write"]
+            .map(|name| ToolFingerprint {
+                name: name.into(),
+                schema_hash: [0; 32],
+                replay: ReplayPolicy::Unsafe,
+            })
+            .to_vec(),
+        [0; 32],
+    );
+    let a = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("new turn"),
+            authority: auth,
+            wall_ms: WallMs(10),
+        },
+    ));
+    let tools = ["read", "grep", "find", "ls", "edit", "write"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| ContentPart::ToolCall {
+            id: i.to_string(),
+            name: name.into(),
+            args: json!({"path": if i < 4 { "shared" } else { "written" }}),
+        })
+        .collect();
+    let step = run(&mut j, done_for(TurnId(2), a, StopReason::ToolUse, tools));
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![Entry::Compaction {
+            covered_through: prior,
+            summary: "## Read Files\n- prior\n\n## Modified Files\n- written".into(),
+            pinned: vec!["Exact pin".into()],
+        }],
+    })
+    .unwrap();
+    let mut next = step.clone();
+    for call in calls(&step) {
+        next = run(&mut j, observe(call, "ok", None));
+    }
+    run(
+        &mut j,
+        done_for(
+            TurnId(2),
+            model(&next),
+            StopReason::EndTurn,
+            vec![ContentPart::Text("done".into())],
+        ),
+    );
+    let cut = j.head().unwrap().rev;
+    run(&mut j, submit("active"));
+    let cfg = ContextConfig {
+        keep_recent_turns: 0,
+        ..projection::config(4000)
+    };
+    let records = j.all_records().unwrap();
+    let plan = prepare_compaction_prefix(
+        &records,
+        &ProviderId("provider".into()),
+        &cfg,
+        Some("Keep paths"),
+    )
+    .unwrap();
+    assert_eq!(plan.covered_through, cut);
+    assert_eq!(plan.pinned, ["Exact pin"]);
+    assert_eq!(plan.custom_instructions.as_deref(), Some("Keep paths"));
+    assert_eq!(plan.read_files, ["prior", "shared"]);
+    assert_eq!(plan.modified_files, ["written"]);
+    assert_eq!(plan.messages_to_summarize.first(), Some(&msg("new turn")));
+    assert!(!plan.messages_to_summarize.contains(&msg("active")));
+    let mut summary = "## Read Files\n- prior\n\n## Modified Files\n- `written`".to_owned();
+    plan.append_file_lists(&mut summary);
+    assert_eq!(summary.matches("written").count(), 1);
+    assert_eq!(summary.matches("prior").count(), 1);
+    assert_eq!(summary.matches("Read Files").count(), 1);
+    assert!(summary.contains("\"shared\""));
+}
+
+#[test]
+fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
+    let provider = ProviderId("provider".into());
+    let cfg = projection::config(4000);
+    let mut j = MemJournal::new(sid());
+    let a = model(&run(&mut j, submit("first")));
+    let mut ev = done(
+        a,
+        StopReason::EndTurn,
+        vec![ContentPart::Text("answer".into())],
+    );
+    if let Event::ModelDone { resp, .. } = &mut ev {
+        resp.usage = Some(ion_wire::Usage {
+            input: 100,
+            output: 20,
+            cache_read: 30,
+            cache_write: 40,
+        });
+    }
+    run(&mut j, ev);
+    let cut = j.head().unwrap().rev;
+    let records = j.all_records().unwrap();
+    assert_eq!(
+        estimate_context_tokens(&records, &provider, &cfg, 500),
+        ContextUsage {
+            tokens: 190,
+            from_usage: true,
+            estimated_bytes: 0,
+        }
+    );
+    run(&mut j, submit("trailing"));
+    let records = j.all_records().unwrap();
+    let out = estimate_context_tokens(&records, &provider, &cfg, 500);
+    let bytes = serde_json::to_vec(&[msg("trailing")]).unwrap().len();
+    assert_eq!(out.estimated_bytes, bytes);
+    assert_eq!(out.tokens, 190 + (bytes as u64 * 2).div_ceil(7));
+    assert!(
+        !estimate_context_tokens(&records, &ProviderId("foreign".into()), &cfg, 500).from_usage
+    );
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![Entry::Compaction {
+            covered_through: cut,
+            summary: "summary".into(),
+            pinned: vec![],
+        }],
+    })
+    .unwrap();
+    let records = j.all_records().unwrap();
+    let out = estimate_context_tokens(&records, &provider, &cfg, 500);
+    assert!(!out.from_usage);
+    assert_eq!(
+        out.estimated_bytes,
+        project_with_envelope(&records, &provider, &cfg, 500).estimated_bytes
+    );
 }

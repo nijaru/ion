@@ -270,6 +270,22 @@ impl ToolCatalog {
         )
     }
 
+    pub(crate) fn with_tool(&self, tool: Arc<dyn Tool>) -> Result<Self, RuntimeError> {
+        let mut next = self.0.as_ref().clone();
+        for (name, tool) in Self::new([tool])?.0.iter() {
+            if next
+                .get(name)
+                .is_some_and(|old| old.identity != tool.identity || old.spec != tool.spec)
+            {
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "conflicting tool {name}"
+                )));
+            }
+            next.insert(name.clone(), tool.clone());
+        }
+        Ok(Self(Arc::new(next)))
+    }
+
     pub fn authority(&self, model: ModelRef) -> Authority {
         self.scoped_authority(model, self.implementation_hash())
     }

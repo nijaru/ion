@@ -80,6 +80,7 @@ pub struct ToolContext {
     pub cancel: CancellationToken,
     pub byte_budget: usize,
     pub(crate) scope: Option<crate::actor::Scope>,
+    pub(crate) compact: Option<crate::compact_tool::CompactSlot>,
 }
 
 #[derive(Clone, Default)]
@@ -132,6 +133,7 @@ impl ToolContext {
             cancel,
             byte_budget,
             scope: None,
+            compact: None,
         }
     }
 

@@ -71,6 +71,22 @@ impl RuntimeBuilder {
         Self(self.0.context(context))
     }
 
+    pub fn compaction(self, policy: crate::CompactionPolicy) -> Self {
+        Self(self.0.compaction(policy))
+    }
+
+    pub fn compaction_hints(self, hints: bool) -> Self {
+        Self(self.0.compaction_hints(hints))
+    }
+
+    pub fn context_window(self, tokens: u64) -> Self {
+        Self(self.0.context_window(tokens))
+    }
+
+    pub fn retry(self, policy: crate::RetryPolicy) -> Self {
+        Self(self.0.retry(policy))
+    }
+
     pub fn tools(self, tools: Vec<Arc<dyn Tool>>) -> Self {
         Self(self.0.tools(tools))
     }

@@ -22,6 +22,10 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
     };
     let rt = Runtime::builder(script.clone(), model())
         .context(cfg.clone())
+        .compaction(CompactionPolicy {
+            summarizer: Some((Arc::new(ScriptedProvider::default()), model())),
+            ..CompactionPolicy::default()
+        })
         .build()
         .unwrap();
     let s = rt.open_or_create(&path).await.unwrap();
@@ -103,6 +107,203 @@ async fn oversized_active_turn_dispatches_without_compacting() {
             .unwrap()
             .iter()
             .any(|rec| matches!(rec.entry, Entry::Compaction { .. }))
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_active_request() {
+    let mut first = say("verified output");
+    first.usage = Some(Usage {
+        input: 90_000,
+        ..Usage::default()
+    });
+    let script = Arc::new(ScriptedProvider::new([first, say("done")]));
+    let summarizer = Arc::new(ScriptedProvider::new([say(
+        "## Goal\nRetain exact constraints.",
+    )]));
+    let mut summary_model = model();
+    summary_model.model = ModelId("summary".into());
+    let rt = Runtime::builder(script.clone(), model())
+        .context(ContextConfig {
+            max_input_bytes: 32_000,
+            reply_reserve_bytes: 100,
+            keep_recent_turns: 0,
+        })
+        .compaction(CompactionPolicy {
+            keep_recent_tokens: 0,
+            summarizer: Some((summarizer.clone(), summary_model.clone())),
+            ..CompactionPolicy::default()
+        })
+        .context_window(100_000)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("Do not change public names.").await.unwrap();
+    assert_eq!(s.prompt("active").await.unwrap().text, "done");
+    let calls = summarizer.requests();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].model, summary_model);
+    assert!(calls[0].tools.is_empty());
+    assert_eq!(calls[0].max_output, 4096);
+    let prompt = serde_json::to_string(&calls[0].messages).unwrap();
+    assert!(prompt.contains("Do not change public names."));
+    assert!(prompt.contains("verified output"));
+    assert!(!prompt.contains("\"active\""));
+    let reqs = script.requests();
+    assert_eq!(reqs[1].messages.last(), Some(&input("active")));
+    assert!(
+        matches!(&reqs[1].messages[0].parts[..], [ContentPart::Text(text)] if text.contains("Retain exact constraints."))
+    );
+    assert_eq!(reqs[1].max_output, 16_384);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn compact_tool_waits_for_settlement_and_continues_once() {
+    use super::{call, calls};
+    use serde_json::json;
+    let args = json!({"instructions": "Keep the exact API.", "continue_after_compaction": true});
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("schedule", "compact", args.clone()),
+            call("duplicate", "compact", args.clone()),
+        ]),
+        say("checkpoint"),
+        calls(vec![call("recursive", "compact", args)]),
+        say("finished work"),
+    ]));
+    let summarizer = Arc::new(ScriptedProvider::new([say(
+        "## Next Steps\nVerify the API.",
+    )]));
+    let rt = Runtime::builder(script.clone(), model())
+        .compaction(CompactionPolicy {
+            hints: true,
+            summarizer: Some((summarizer.clone(), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let s = rt
+        .open_or_create(dir.path().join("manual.db"))
+        .await
+        .unwrap();
+    let history = s.history().unwrap();
+    let out = s.prompt("Verify the public API.").await.unwrap();
+    assert_eq!(out.text, "checkpoint");
+    s.close().await.unwrap();
+
+    let req = script.requests();
+    assert_eq!(req.len(), 4);
+    assert!(req[0].tools.iter().any(|tool| tool.name == "compact"));
+    let continuation = serde_json::to_string(&req[2].messages).unwrap();
+    assert!(continuation.contains("next concrete unfinished step"));
+    assert!(continuation.contains("Verify the API."));
+    let summary = summarizer.requests();
+    assert_eq!(summary.len(), 1);
+    let transcript = serde_json::to_string(&summary[0].messages).unwrap();
+    for phrase in [
+        "Keep the exact API.",
+        "remaining authorized work",
+        "checkpoint",
+    ] {
+        assert!(transcript.contains(phrase));
+    }
+
+    let records = history.page(Seq(0), 128).unwrap();
+    let ended = records
+        .iter()
+        .find(|r| matches!(r.entry, Entry::TurnEnded { turn, .. } if turn == out.turn))
+        .unwrap()
+        .seq;
+    let compacted = records
+        .iter()
+        .find(|r| matches!(r.entry, Entry::Compaction { .. }))
+        .unwrap();
+    assert!(compacted.seq > ended);
+    assert!(
+        matches!(compacted.entry, Entry::Compaction { covered_through, .. } if covered_through == ended)
+    );
+    let statuses = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ToolResult { tool, status, .. } if tool == "compact" => Some(*status),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        [ToolStatus::Ok, ToolStatus::Error, ToolStatus::Error]
+    );
+}
+
+#[tokio::test]
+async fn compact_tool_can_finish_without_a_continuation() {
+    let script = Arc::new(ScriptedProvider::new([
+        super::calls(vec![super::call(
+            "schedule",
+            "compact",
+            serde_json::json!({"continue_after_compaction": false}),
+        )]),
+        say("all done"),
+        say("## Progress\nVerified completion."),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .compaction_hints(true)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    assert_eq!(s.prompt("finish").await.unwrap().text, "all done");
+    s.close().await.unwrap();
+    let req = script.requests();
+    assert_eq!(req.len(), 3);
+    assert!(req[2].tools.is_empty());
+}
+
+#[tokio::test]
+async fn usage_hints_are_ephemeral_and_throttled() {
+    let script = Arc::new(ScriptedProvider::new(
+        [64_000, 66_000, 72_000, 65_000, 1].map(|n| {
+            let mut resp = say("ok");
+            resp.usage = Some(Usage {
+                input: n,
+                ..Usage::default()
+            });
+            resp
+        }),
+    ));
+    let rt = Runtime::builder(script.clone(), model())
+        .context_window(128_000)
+        .compaction_hints(true)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    for _ in 0..5 {
+        s.prompt("check").await.unwrap();
+    }
+    let hints: Vec<_> = script
+        .requests()
+        .into_iter()
+        .map(|req| match &req.messages.last().unwrap().parts[..] {
+            [ContentPart::Text(s)] if s.starts_with("[ctx ") => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            None,
+            Some("[ctx 64k/128k]".into()),
+            None,
+            Some("[ctx 72k/128k]".into()),
+            Some("[ctx 65k/128k]".into())
+        ]
+    );
+    assert!(
+        !serde_json::to_string(&s.page(Seq(0), 128).await.unwrap())
+            .unwrap()
+            .contains("[ctx ")
     );
     s.close().await.unwrap();
 }

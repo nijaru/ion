@@ -4,10 +4,82 @@ use ion_wire::{ContentPart, Message, ProviderId};
 
 use crate::{Entry, Record, Seq};
 
-use super::{ContextConfig, latest_compaction, project, size, stub, tool_calls};
+mod files;
+
+use super::{ContextConfig, Part, View, latest_compaction, project, size, stub, tool_calls};
 
 const SUMMARY_BYTES: usize = 4096;
 const EXCERPT_BYTES: usize = 160;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionPlan {
+    pub covered_through: Seq,
+    pub prior_summary: Option<String>,
+    pub pinned: Vec<String>,
+    pub messages_to_summarize: Vec<Message>,
+    pub read_files: Vec<String>,
+    pub modified_files: Vec<String>,
+    pub custom_instructions: Option<String>,
+}
+
+impl CompactionPlan {
+    pub fn append_file_lists(&self, summary: &mut String) {
+        files::append(summary, &self.read_files, &self.modified_files);
+    }
+}
+
+/// Prepares a whole settled prefix. Set `keep_recent_turns` to zero for a forced cut.
+pub fn prepare_compaction_prefix(
+    records: &[Record],
+    provider: &ProviderId,
+    cfg: &ContextConfig,
+    custom_instructions: Option<&str>,
+) -> Option<CompactionPlan> {
+    let covered_through = select_compaction_cut(records, cfg.keep_recent_turns)?;
+    let prev = previous(records);
+    let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
+    let a = records.partition_point(|rec| rec.seq <= covered);
+    let b = records.partition_point(|rec| rec.seq <= covered_through);
+    let prior_summary = prev.map(|(_, summary, _)| summary.to_owned());
+    let messages_to_summarize: Vec<_> = project(&records[a..b], provider, 0, None)
+        .messages
+        .into_iter()
+        .filter_map(|mut msg| {
+            msg.parts.retain_mut(|part| match part {
+                Part::Borrowed(ContentPart::Reasoning { .. } | ContentPart::Image(_))
+                | Part::View(View::Reasoning { .. }) => false,
+                Part::View(View::ToolResult { text, images, .. }) => {
+                    *images = &[];
+                    let n = text.floor_char_boundary(2000);
+                    if n < text.len() {
+                        *text = format!(
+                            "{}\n[... {} more bytes truncated]",
+                            &text[..n],
+                            text.len() - n
+                        )
+                        .into();
+                    }
+                    true
+                }
+                _ => true,
+            });
+            (!msg.parts.is_empty()).then(|| msg.into_owned())
+        })
+        .collect();
+    let (read_files, modified_files) = files::collect(
+        messages_to_summarize.iter().flat_map(|msg| &msg.parts),
+        prior_summary.as_deref(),
+    );
+    Some(CompactionPlan {
+        covered_through,
+        prior_summary,
+        pinned: prev.map_or_else(Vec::new, |(_, _, pinned)| pinned.to_vec()),
+        messages_to_summarize,
+        read_files,
+        modified_files,
+        custom_instructions: custom_instructions.map(str::to_owned),
+    })
+}
 
 /// Plans a settled-prefix compaction if the retained context and summary fit the input budget.
 pub fn plan_compaction(
@@ -20,13 +92,7 @@ pub fn plan_compaction(
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
     let after = records.partition_point(|rec| rec.seq <= covered);
     let records = &records[after..];
-    let signed = records.iter().find_map(|rec| match &rec.entry {
-        Entry::AssistantCommitted { msg, .. } if msg.parts.iter().any(|part| {
-            matches!(part, ContentPart::Reasoning { sig: Some(sig), .. } if sig.provider == *provider)
-        }) => Some(rec.seq),
-        _ => None,
-    });
-    let cut = select_cut(records, cfg.keep_recent_turns, signed)?;
+    let cut = select_cut(records, cfg.keep_recent_turns)?;
     let split = records.partition_point(|rec| rec.seq <= cut);
     let mut rec = Record {
         seq: Seq(records.last()?.seq.0.checked_add(1)?),
@@ -48,11 +114,28 @@ pub fn plan_compaction(
         .checked_sub(envelope_bytes)?
         .checked_sub(size(&req.messages))?
         .min(SUMMARY_BYTES);
-    let summary = summarize(
-        &records[..split],
-        prev.map(|(_, summary, _)| summary),
-        budget,
-    )?;
+    let prefix = &records[..split];
+    let prior = prev.map(|(_, summary, _)| summary);
+    let (read, modified) = files::collect(
+        prefix
+            .iter()
+            .filter_map(|rec| match &rec.entry {
+                Entry::AssistantCommitted { msg, .. } => Some(msg.parts.iter()),
+                _ => None,
+            })
+            .flatten(),
+        prior,
+    );
+    let mut lists = String::new();
+    files::append(&mut lists, &read, &modified);
+    let cost = size(&lists).saturating_sub(2);
+    let summary = if cost <= budget / 2 {
+        let mut summary = summarize(prefix, prior, budget - cost)?;
+        summary.push_str(&lists);
+        summary
+    } else {
+        summarize(prefix, prior, budget)?
+    };
     if let Entry::Compaction { summary: text, .. } = &mut rec.entry {
         *text = summary;
     }
@@ -62,7 +145,7 @@ pub fn plan_compaction(
 pub fn select_compaction_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
     let covered = previous(records).map_or(Seq(0), |(seq, _, _)| seq);
     let after = records.partition_point(|rec| rec.seq <= covered);
-    select_cut(&records[after..], keep_recent_turns, None)
+    select_cut(&records[after..], keep_recent_turns)
 }
 
 fn previous(records: &[Record]) -> Option<(Seq, &str, &[String])> {
@@ -76,7 +159,7 @@ fn previous(records: &[Record]) -> Option<(Seq, &str, &[String])> {
     }
 }
 
-fn select_cut(records: &[Record], keep_recent_turns: usize, signed: Option<Seq>) -> Option<Seq> {
+fn select_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
     let mut ends = Vec::new();
     let mut active = None;
     let mut pending = BTreeSet::new();
@@ -93,7 +176,7 @@ fn select_cut(records: &[Record], keep_recent_turns: usize, signed: Option<Seq>)
                 pending.remove(occ);
             }
             Entry::TurnEnded { turn, .. } if active == Some(*turn) => {
-                let safe = pending.is_empty() && signed.is_none_or(|seq| rec.seq < seq);
+                let safe = pending.is_empty();
                 ends.push(safe.then_some(rec.seq));
                 active = None;
             }

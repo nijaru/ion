@@ -1,12 +1,51 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use ion_core::{Authority, Clock, ContextConfig};
 use ion_wire::{Effort, Message, ModelRef, Request};
 
 use crate::{HookPipeline, ModelProvider, RuntimeError, SystemClock, Tool, ToolCatalog};
+
+#[derive(Clone)]
+pub struct CompactionPolicy {
+    pub enabled: bool,
+    pub hints: bool,
+    pub context_window: Option<u64>,
+    pub reserve_tokens: u64,
+    pub keep_recent_tokens: u64,
+    pub summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+}
+
+impl Default for CompactionPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hints: false,
+            context_window: None,
+            reserve_tokens: 16_384,
+            keep_recent_tokens: 20_000,
+            summarizer: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct RetryPolicy {
+    pub max_retries: u8,
+    pub initial_delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            initial_delay: Duration::from_millis(500),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct RuntimeProfile {
@@ -16,6 +55,8 @@ pub struct RuntimeProfile {
     pub effort: Option<Effort>,
     pub max_output: u32,
     pub context: ContextConfig,
+    pub compaction: CompactionPolicy,
+    pub retry: RetryPolicy,
     pub tools: ToolCatalog,
     pub hooks: HookPipeline,
     pub(crate) cwd: PathBuf,
@@ -45,7 +86,7 @@ impl RuntimeProfile {
     pub fn authority(&self) -> Authority {
         use sha2::{Digest, Sha256};
 
-        let scope = serde_json::json!([
+        let mut scope = serde_json::json!([
             "ion execution scope v1",
             self.cwd.as_os_str().as_encoded_bytes(),
             self.provider.execution_identity(),
@@ -54,6 +95,11 @@ impl RuntimeProfile {
             self.approval.as_ref().map(|a| a.execution_identity()),
             self.policy_identity,
         ]);
+        if let Some((provider, model)) = &self.compaction.summarizer
+            && let Some(scope) = scope.as_array_mut()
+        {
+            scope.push(serde_json::json!([provider.execution_identity(), model]));
+        }
         self.tools
             .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into())
     }
@@ -63,6 +109,12 @@ impl RuntimeProfile {
             || self.model.provider.0.is_empty()
             || self.max_output == 0
             || self.max_steps == 0
+            || self.compaction.context_window == Some(0)
+            || self
+                .compaction
+                .summarizer
+                .as_ref()
+                .is_some_and(|(_, model)| model.model.0.is_empty() || model.provider.0.is_empty())
             || self.context.max_input_bytes <= self.context.reply_reserve_bytes
         {
             return Err(RuntimeError::InvalidConfig(
@@ -102,7 +154,9 @@ impl RuntimeProfileBuilder {
                 model,
                 system: Vec::new(),
                 effort: None,
-                max_output: 4096,
+                max_output: 16_384,
+                compaction: CompactionPolicy::default(),
+                retry: RetryPolicy::default(),
                 context: ContextConfig {
                     max_input_bytes: 512 * 1024,
                     reply_reserve_bytes: 32 * 1024,
@@ -137,6 +191,26 @@ impl RuntimeProfileBuilder {
 
     pub fn context(mut self, context: ContextConfig) -> Self {
         self.profile.context = context;
+        self
+    }
+
+    pub fn compaction(mut self, policy: CompactionPolicy) -> Self {
+        self.profile.compaction = policy;
+        self
+    }
+
+    pub fn compaction_hints(mut self, hints: bool) -> Self {
+        self.profile.compaction.hints = hints;
+        self
+    }
+
+    pub fn context_window(mut self, tokens: u64) -> Self {
+        self.profile.compaction.context_window = Some(tokens);
+        self
+    }
+
+    pub fn retry(mut self, policy: RetryPolicy) -> Self {
+        self.profile.retry = policy;
         self
     }
 
@@ -187,6 +261,9 @@ impl RuntimeProfileBuilder {
         p.cwd = canonical_cwd(&p.cwd)?;
         if let Some(tools) = self.tools {
             p.tools = ToolCatalog::new(tools)?;
+        }
+        if p.compaction.hints && p.compaction.enabled {
+            p.tools = p.tools.with_tool(Arc::new(crate::CompactTool))?;
         }
         Ok(self.profile)
     }

@@ -1,0 +1,330 @@
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{StreamExt, stream};
+use ion_runtime::*;
+use tokio::sync::oneshot;
+
+use super::{input, model, say};
+
+fn done(s: &str) -> Result<EventStream, WireError> {
+    Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(say(s)))])))
+}
+
+fn overflow() -> WireError {
+    WireError::ContextOverflow("test window exceeded".into())
+}
+
+#[tokio::test]
+async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
+    let (tx, rx) = oneshot::channel();
+    let dropped: EventStream = Box::pin(
+        stream::iter([Ok(StreamEvent::TextDelta("discarded".into()))]).chain(stream::once(async {
+            rx.await.unwrap();
+            Err(WireError::TruncatedStream("test drop".into()))
+        })),
+    );
+    let script = Arc::new(ScriptedProvider::from_streams([Ok(dropped), done("saved")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .retry(RetryPolicy {
+            initial_delay: Duration::ZERO,
+            ..RetryPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut observer = s.observe();
+    let turn = s.submit(input("prompt")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(observer.recv().await, Some(Notice::Live(tail)) if tail.text == "discarded")
+        {
+        }
+        tx.send(()).unwrap();
+        assert_eq!(
+            observer.recv().await,
+            Some(Notice::Live(LiveTail::default()))
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().text, "saved");
+    assert_eq!(script.requests().len(), 2);
+    let records = s.page(Seq(0), 32).await.unwrap();
+    assert!(
+        !serde_json::to_string(&records)
+            .unwrap()
+            .contains("discarded")
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::AssistantCommitted { .. }))
+            .count(),
+        1
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_cancels_retry_after_sleep() {
+    let script = Arc::new(ScriptedProvider::from_streams([
+        Err(WireError::RateLimit {
+            retry_after_ms: Some(60_000),
+            msg: "slow down".into(),
+        }),
+        done("unexpected"),
+    ]));
+    let s = Runtime::builder(script.clone(), model())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let mut observer = s.observe();
+    let turn = s.submit(input("prompt")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(observer.recv().await, Some(Notice::Live(tail)) if tail == LiveTail::default()) {}
+        s.interrupt().await.unwrap();
+    }).await.unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    assert_eq!(script.requests().len(), 1);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_limits_and_permanent_errors_are_respected() {
+    for (err, n) in [
+        (WireError::Auth("denied".into()), 1),
+        (WireError::Codec("bad".into()), 1),
+        (WireError::PreviousResponseNotFound("missing".into()), 1),
+        (
+            WireError::RateLimit {
+                retry_after_ms: Some(60_001),
+                msg: "too long".into(),
+            },
+            1,
+        ),
+        (WireError::Transport("down".into()), 4),
+    ] {
+        let script = Arc::new(ScriptedProvider::from_streams(
+            (0..5).map(|_| Err(err.clone())),
+        ));
+        let rt = Runtime::builder(script.clone(), model())
+            .retry(RetryPolicy {
+                initial_delay: Duration::ZERO,
+                ..RetryPolicy::default()
+            })
+            .build()
+            .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        assert_eq!(
+            s.prompt("prompt").await.unwrap().outcome,
+            TurnOutcome::Failed(err.to_string())
+        );
+        assert_eq!(script.requests().len(), n);
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn overflow_retries_once_and_resets_for_the_next_turn() {
+    let script = Arc::new(ScriptedProvider::from_streams([
+        done("first"),
+        Err(overflow()),
+        Err(overflow()),
+        Err(overflow()),
+        done("recovered"),
+    ]));
+    let summaries = Arc::new(ScriptedProvider::new([
+        say("summary one"),
+        say("summary two"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .compaction(CompactionPolicy {
+            summarizer: Some((summaries.clone(), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("settled").await.unwrap();
+    assert_eq!(
+        s.prompt("overflows twice").await.unwrap().outcome,
+        TurnOutcome::Failed(overflow().to_string())
+    );
+    assert_eq!(s.prompt("overflows once").await.unwrap().text, "recovered");
+
+    assert_eq!(summaries.requests().len(), 2);
+    let req = script.requests();
+    assert_eq!(req.len(), 5);
+    assert_eq!(req[2].messages.last(), Some(&input("overflows twice")));
+    let records = s.page(Seq(0), 64).await.unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::Compaction { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::ModelAborted { .. }))
+            .count(),
+        1
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn silent_overflow_retries_only_when_a_settled_cut_exists() {
+    for (prior, enabled, recovered) in [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
+    ] {
+        let mut resp = say("invalid");
+        resp.stop = StopReason::MaxTokens;
+        resp.usage = Some(Usage {
+            input: 100_000,
+            ..Usage::default()
+        });
+        let mut script = Vec::new();
+        if prior {
+            script.push(say("first"));
+        }
+        script.push(resp);
+        script.push(say("recovered"));
+        let script = Arc::new(ScriptedProvider::new(script));
+        let summaries = Arc::new(ScriptedProvider::new([say("summary")]));
+        let s = Runtime::builder(script.clone(), model())
+            .compaction(CompactionPolicy {
+                enabled,
+                context_window: Some(100_000),
+                summarizer: Some((summaries.clone(), model())),
+                ..CompactionPolicy::default()
+            })
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        if prior {
+            s.prompt("settled").await.unwrap();
+        }
+        let out = s.prompt("active").await.unwrap();
+        assert_eq!(out.outcome == TurnOutcome::Completed, recovered);
+        assert_eq!(out.text, if recovered { "recovered" } else { "" });
+        assert_eq!(summaries.requests().len(), usize::from(recovered));
+        assert_eq!(
+            script.requests().len(),
+            1 + usize::from(prior) + usize::from(recovered)
+        );
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
+    let (tx, rx) = oneshot::channel();
+    let dropped: EventStream = Box::pin(
+        stream::iter([Ok(StreamEvent::TextDelta("in flight".into()))]).chain(stream::once(async {
+            rx.await.unwrap();
+            Err(overflow())
+        })),
+    );
+    let script = Arc::new(ScriptedProvider::from_streams([
+        done("prior"),
+        Ok(dropped),
+        done("retry"),
+        done("steered"),
+    ]));
+    let summaries = Arc::new(ScriptedProvider::from_streams([
+        Err(WireError::Transport("summary stream dropped".into())),
+        done("summary"),
+    ]));
+    let s = Runtime::builder(script.clone(), model())
+        .retry(RetryPolicy {
+            initial_delay: Duration::ZERO,
+            ..RetryPolicy::default()
+        })
+        .compaction(CompactionPolicy {
+            summarizer: Some((summaries.clone(), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    s.prompt("prior task").await.unwrap();
+    let mut observer = s.observe();
+    let turn = s.submit(input("new task")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(observer.recv().await, Some(Notice::Live(tail)) if tail.text == "in flight")
+        {
+        }
+        s.steer(turn, None, input("late steering")).await.unwrap();
+        tx.send(()).unwrap();
+        s.wait(turn).await.unwrap()
+    })
+    .await
+    .unwrap();
+    let req = script.requests();
+    assert_eq!(req.len(), 4);
+    assert_eq!(req[2].messages.last(), Some(&input("new task")));
+    assert_eq!(req[3].messages.last(), Some(&input("late steering")));
+    let req = summaries.requests();
+    assert_eq!(req.len(), 2);
+    assert_eq!(req[0], req[1]);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
+    let (tx, rx) = oneshot::channel();
+    let summary: EventStream = Box::pin(stream::once(async {
+        tx.send(()).unwrap();
+        std::future::pending().await
+    }));
+    let summaries = Arc::new(ScriptedProvider::from_streams([Ok(summary)]));
+    let mut prior = say("first");
+    prior.usage = Some(Usage {
+        input: 90_000,
+        ..Usage::default()
+    });
+    let script = Arc::new(ScriptedProvider::new([prior, say("unexpected")]));
+    let s = Runtime::builder(script.clone(), model())
+        .context(ContextConfig {
+            max_input_bytes: 32_000,
+            reply_reserve_bytes: 100,
+            keep_recent_turns: 0,
+        })
+        .compaction(CompactionPolicy {
+            context_window: Some(100_000),
+            summarizer: Some((summaries, model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    s.prompt("first task").await.unwrap();
+    let turn = s.submit(input("next task")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        rx.await.unwrap();
+        s.interrupt().await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    assert_eq!(script.requests().len(), 1);
+    assert!(
+        !s.page(Seq(0), 64)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r.entry, Entry::Compaction { .. }))
+    );
+    s.close().await.unwrap();
+}

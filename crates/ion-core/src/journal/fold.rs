@@ -356,7 +356,7 @@ impl ActiveTurnSummary {
                 TurnOutcome::Failed(_),
                 Some(StopReason::ContentFilter | StopReason::ToolUse | StopReason::Other(_)),
             ) => true,
-            (TurnOutcome::Failed(_), None) => self.model_aborted,
+            (TurnOutcome::Failed(_) | TurnOutcome::MaxTokens, None) => self.model_aborted,
             _ => false,
         }
     }

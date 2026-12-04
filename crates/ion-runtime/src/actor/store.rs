@@ -218,25 +218,8 @@ impl Owner {
         self.index.ended.get(&turn).cloned()
     }
 
-    pub(super) fn project(
-        &self,
-        p: &crate::RuntimeProfile,
-        envelope: usize,
-    ) -> ion_core::ProjectedContext {
-        ion_core::project_with_envelope(
-            &self.index.context,
-            &p.model.provider,
-            &p.context,
-            envelope,
-        )
-    }
-
-    pub(super) fn plan_compaction(
-        &self,
-        p: &crate::RuntimeProfile,
-        envelope: usize,
-    ) -> Option<Entry> {
-        ion_core::plan_compaction(&self.index.context, &p.model.provider, &p.context, envelope)
+    pub(super) fn context(&self) -> &[Record] {
+        &self.index.context
     }
 
     pub(super) fn estimate_request_bytes(&self, p: &crate::RuntimeProfile) -> usize {
@@ -352,6 +335,8 @@ impl Index {
             rec.entry,
             Entry::TurnStarted { .. }
                 | Entry::SteerAdmitted { .. }
+                | Entry::TurnResumed { .. }
+                | Entry::AuthorityUpdated { .. }
                 | Entry::AssistantCommitted { .. }
                 | Entry::ToolResult { .. }
                 | Entry::Compaction { .. }

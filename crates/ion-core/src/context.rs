@@ -1,6 +1,10 @@
 mod compact;
+mod usage;
 
-pub use compact::{plan_compaction, select_compaction_cut};
+pub use compact::{
+    CompactionPlan, plan_compaction, prepare_compaction_prefix, select_compaction_cut,
+};
+pub use usage::{ContextUsage, estimate_context_tokens};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +52,12 @@ pub fn project_with_envelope(
     cfg: &ContextConfig,
     envelope: usize,
 ) -> ProjectedContext {
-    let req = project(records, target_provider, cfg.keep_recent_turns, None);
+    let req = project(
+        records,
+        target_provider,
+        cfg.keep_recent_turns,
+        latest_compaction(records),
+    );
     let estimated_bytes = size(&req.messages).saturating_add(envelope);
     ProjectedContext {
         messages: req
@@ -80,8 +89,16 @@ pub fn estimate_with_recent(
     keep_recent_turns: usize,
     envelope: usize,
 ) -> usize {
-    size(&project(records, target_provider, keep_recent_turns, None).messages)
-        .saturating_add(envelope)
+    size(
+        &project(
+            records,
+            target_provider,
+            keep_recent_turns,
+            latest_compaction(records),
+        )
+        .messages,
+    )
+    .saturating_add(envelope)
 }
 
 #[derive(Default)]
@@ -89,6 +106,7 @@ struct Projection<'a> {
     messages: Vec<MessageView<'a>>,
     pinned: &'a [String],
     microcompacted: usize,
+    usage: Option<(usize, u64)>,
 }
 
 fn latest_compaction(records: &[Record]) -> Option<&Record> {
@@ -115,7 +133,7 @@ fn project<'a>(
                 summary,
                 pinned,
             },
-    }) = compaction.or_else(|| latest_compaction(records))
+    }) = compaction
     {
         covered = *covered_through;
         boundary = *seq;
@@ -178,10 +196,12 @@ fn project<'a>(
             _ => None,
         }
     });
+    let mut provider = None;
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
             Entry::TurnStarted { input, .. } => {
+                provider = None;
                 out.messages.extend(
                     steers
                         .drain(..)
@@ -189,11 +209,16 @@ fn project<'a>(
                 );
                 out.messages.push(MessageView::borrow(input));
             }
+            Entry::TurnResumed { authority, .. } | Entry::AuthorityUpdated { authority, .. } => {
+                provider = Some(&authority.model().provider);
+            }
             Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
             Entry::AssistantCommitted {
                 turn,
                 input_rev,
                 msg,
+                stop,
+                usage,
                 ..
             } => {
                 let n = steers.partition_point(|(seq, _)| seq <= input_rev);
@@ -202,7 +227,16 @@ fn project<'a>(
                         .drain(..n)
                         .map(|(_, input)| MessageView::borrow(input)),
                 );
-                out.messages.push(MessageView::rebase(msg, target_provider));
+                let view = MessageView::rebase(msg, target_provider);
+                if !view.parts.is_empty() || msg.parts.is_empty() {
+                    out.messages.push(view);
+                }
+                if rec.seq > boundary
+                    && provider.is_none_or(|p| p == target_provider)
+                    && let Some(tokens) = usage::reported(stop, *usage)
+                {
+                    out.usage = Some((out.messages.len(), tokens));
+                }
                 // Results must stay adjacent to their calls even when steering lands mid-batch.
                 for (occ, ..) in tool_calls(rec.seq, msg) {
                     if let Some(entry) = results.get(&occ) {
@@ -366,7 +400,7 @@ fn stub(artifact: &ArtifactRef) -> String {
     )
 }
 
-fn size(value: &impl serde::Serialize) -> usize {
+fn size(value: &(impl serde::Serialize + ?Sized)) -> usize {
     let mut n = ByteCounter(0);
     serde_json::to_writer(&mut n, value).map_or(usize::MAX, |()| n.0)
 }

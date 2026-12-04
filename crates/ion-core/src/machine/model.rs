@@ -60,7 +60,7 @@ pub(super) fn done(
     };
     let mut step = PlanBuilder::new(head.rev, Vec::new());
     next(attempt)?;
-    if !active.stopping || !msg.parts.is_empty() {
+    if !msg.parts.is_empty() || (!active.stopping && resp.stop != StopReason::MaxTokens) {
         step.push(Entry::AssistantCommitted {
             turn,
             attempt,

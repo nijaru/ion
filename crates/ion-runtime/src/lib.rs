@@ -2,6 +2,7 @@
 
 mod actor;
 mod clock;
+mod compact_tool;
 mod error;
 mod hook;
 mod observer;
@@ -14,6 +15,7 @@ pub use actor::{
     Admission, CloseMode, CloseReport, EffectGuard, EffectTracker, InterruptReport, TurnSummary,
 };
 pub use clock::SystemClock;
+pub use compact_tool::CompactTool;
 pub use error::{HookError, RuntimeError, ToolError};
 pub use hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
 pub use ion_core::{
@@ -27,7 +29,7 @@ pub use ion_wire::{
     ProviderId, Request, Response, Role, StopReason, StreamEvent, ToolSpec, Usage, WireError,
 };
 pub use observer::{Notice, Observer};
-pub use profile::{RuntimeProfile, RuntimeProfileBuilder};
+pub use profile::{CompactionPolicy, RetryPolicy, RuntimeProfile, RuntimeProfileBuilder};
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
 pub use session::{Runtime, RuntimeBuilder, Session, SessionStatus};
 pub use tokio_util::sync::CancellationToken;

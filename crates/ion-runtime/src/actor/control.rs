@@ -88,7 +88,7 @@ impl SessionActor {
         let wall_ms = self.profile.clock.now_wall();
         match cmd {
             Command::Submit { key, input, tx } => {
-                if self.head().await?.active.is_none() {
+                if self.manual_turn.is_none() && self.head().await?.active.is_none() {
                     self.activate();
                 }
                 let ev = Event::Submit {
