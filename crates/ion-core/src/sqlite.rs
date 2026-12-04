@@ -1,10 +1,14 @@
 mod artifact;
+mod permissions;
 mod read;
+
+use permissions::private_file;
+pub use permissions::{create_private_dir, create_private_dir_all};
 #[cfg(test)]
 mod tests;
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -63,7 +67,7 @@ impl SqliteJournal {
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
         let path = new_path(path.as_ref())?;
         let lease = lease(&path)?;
-        OpenOptions::new()
+        private_file()
             .write(true)
             .create_new(true)
             .open(&path)
@@ -289,7 +293,7 @@ fn lease(path: &Path) -> Result<File, JournalError> {
     let mut sidecar = OsString::from(path.as_os_str());
     sidecar.push(".lock");
     // Keep the inode across writer handoffs so contenders always lock the same file.
-    let file = OpenOptions::new()
+    let file = private_file()
         .read(true)
         .write(true)
         .create(true)

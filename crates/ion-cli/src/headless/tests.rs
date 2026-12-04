@@ -1,0 +1,195 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    fs,
+    path::PathBuf,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use ion_core::{SqliteHistory, SqliteJournal, ToolStatus};
+use ion_runtime::{Runtime, ScriptedProvider};
+use ion_wire::{ModelId, ModelRef, ProviderId, Response, StopReason};
+use serde_json::{Value, json};
+
+use super::*;
+
+struct Capture {
+    buf: Vec<u8>,
+    db: PathBuf,
+    available_at_flush: bool,
+}
+
+impl AsyncWrite for Capture {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.buf.extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.available_at_flush = SqliteJournal::open_existing(&self.db).is_ok();
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    for json in [false, true] {
+        let name = if json { "json" } else { "text" };
+        let db = dir.path().join(format!("{name}.db"));
+        let script = ScriptedProvider::new([
+            Response {
+                parts: vec![ContentPart::ToolCall {
+                    id: "write_1".into(),
+                    name: "write".into(),
+                    args: json!({"path":name,"content":"fixture"}),
+                }],
+                stop: StopReason::ToolUse,
+                usage: None,
+                response_id: None,
+            },
+            Response {
+                parts: vec![ContentPart::Text("fixed".into())],
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            },
+        ]);
+        let rt = Runtime::builder(
+            script,
+            ModelRef {
+                provider: ProviderId("script".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .cwd(dir.path())
+        .tools(ion_coding::tools(dir.path().into()))
+        .build()
+        .unwrap();
+        let session = rt.open_or_create(&db).await.unwrap();
+        let mut out = Capture {
+            buf: Vec::new(),
+            db: db.clone(),
+            available_at_flush: false,
+        };
+        run_to(
+            session,
+            "fix".into(),
+            json,
+            &mut out,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert!(out.available_at_flush);
+        assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"fixture");
+        let text = String::from_utf8(out.buf).unwrap();
+        if json {
+            let events: Vec<Value> = text
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(events.last().unwrap()["outcome"], "Completed");
+            assert!(
+                events
+                    .iter()
+                    .any(|v| v["record"]["entry"]["kind"] == "tool_result")
+            );
+        } else {
+            assert_eq!(text, "fixed\n");
+        }
+        let history = SqliteHistory::open(&db).unwrap();
+        assert!(history.page(Seq(0), 8).unwrap().iter().any(|rec| matches!(
+            rec.entry,
+            Entry::ToolResult {
+                status: ToolStatus::Ok,
+                ..
+            }
+        )));
+    }
+}
+
+#[tokio::test]
+async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
+    use ion_runtime::{ModelProvider, Request, StreamFuture};
+    use tokio::{
+        io::{AsyncReadExt, duplex},
+        sync::oneshot,
+        time::{sleep, timeout},
+    };
+
+    struct Waiting;
+    impl ModelProvider for Waiting {
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("stopped.db");
+    let session = Runtime::builder(
+        Waiting,
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_or_create(&db)
+    .await
+    .unwrap();
+    let (mut rx, tx) = duplex(8);
+    let (cancel, stop) = oneshot::channel();
+    let run = run_to(session, "cancel this turn".into(), true, tx, async {
+        stop.await.unwrap()
+    });
+    let read = async {
+        let first = rx.read_u8().await.unwrap();
+        assert_eq!(first, b'{');
+        cancel.send(()).unwrap();
+        loop {
+            if SqliteJournal::open_existing(&db).is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        let mut buf = vec![first];
+        rx.read_to_end(&mut buf).await.unwrap();
+        buf
+    };
+    let (res, buf) = timeout(Duration::from_secs(5), async { tokio::join!(run, read) })
+        .await
+        .unwrap();
+    assert_eq!(res.unwrap_err().to_string(), "turn stopped");
+    let text = String::from_utf8(buf).unwrap();
+    let events: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events[0]["event"], "committed");
+    assert_eq!(events.last().unwrap()["event"], "turn_settled");
+    assert_eq!(events.last().unwrap()["outcome"], "Stopped");
+    assert!(matches!(
+        SqliteHistory::open(db)
+            .unwrap()
+            .page(Seq(0), 16)
+            .unwrap()
+            .last()
+            .unwrap()
+            .entry,
+        Entry::TurnEnded {
+            outcome: TurnOutcome::Stopped,
+            ..
+        }
+    ));
+}

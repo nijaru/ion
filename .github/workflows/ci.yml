@@ -27,7 +27,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo test --locked -p ion-core --no-default-features
       - run: cargo check --locked -p ion-core --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check --locked -p ion-wire --no-default-features --target wasm32-unknown-unknown
+      - run: bash scripts/smoke.sh
 
   audit:
     if: github.event_name == 'schedule'

@@ -20,9 +20,9 @@ mod local {
 
     use super::super::Cursor;
     use super::tty::{self, Terminal, shutdown};
-    use crate::{Action, Intent, ShadowDiff, TuiApp, TuiError};
+    use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError};
 
-    pub async fn run_terminal(session: &Session) -> Result<(), TuiError> {
+    pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
         let mut observer = session.observe();
         let history = match session.history() {
             Ok(history) => Some(history),
@@ -34,6 +34,7 @@ mod local {
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
+        app.set_mode(mode);
         if let Some(history) = &history {
             replay(&mut app, history)?;
             observer = session.observe();
@@ -225,10 +226,17 @@ mod local {
 }
 
 #[cfg(any(unix, windows))]
-pub use local::run_terminal;
+pub use local::run_terminal_with_mode;
+
+pub async fn run_terminal(session: &ion_runtime::Session) -> Result<(), crate::TuiError> {
+    run_terminal_with_mode(session, crate::Mode::Inline).await
+}
 
 #[cfg(not(any(unix, windows)))]
-pub async fn run_terminal(_session: &ion_runtime::Session) -> Result<(), crate::TuiError> {
+pub async fn run_terminal_with_mode(
+    _session: &ion_runtime::Session,
+    _mode: crate::Mode,
+) -> Result<(), crate::TuiError> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Ion requires a supported terminal",

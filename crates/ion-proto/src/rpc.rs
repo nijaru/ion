@@ -3,7 +3,7 @@ mod types;
 
 pub use types::{Command, ErrorCode, Notification, Reply, Request, Response};
 
-use std::io;
+use std::{future::pending, io};
 
 use ion_core::RecoveryProof;
 use ion_runtime::{Admission, CloseMode, Notice, Observer, Session};
@@ -16,30 +16,47 @@ use tokio::{
 use crate::{
     ProtoError,
     framing::{Line, MAX_LINE_BYTES, QUEUE, encode, finish, pump},
+    settled, stdio, stop,
 };
 
 pub async fn serve_stdio(session: Session) -> Result<(), ProtoError> {
-    serve(
-        session,
-        BufReader::new(tokio::io::stdin()),
-        tokio::io::stdout(),
-    )
-    .await
+    let io = || Ok::<_, io::Error>((stdio::shutdown()?, stdio::stdin()?, stdio::stdout()?));
+    match io() {
+        Ok((shutdown, rx, tx)) => serve_until(session, BufReader::new(rx), tx, shutdown).await,
+        Err(err) => {
+            stop(session).await?;
+            Err(err.into())
+        }
+    }
 }
 
 pub async fn serve(
     session: Session,
-    mut reader: impl AsyncBufRead + Unpin,
+    reader: impl AsyncBufRead + Unpin,
     writer: impl AsyncWrite + Unpin,
 ) -> Result<(), ProtoError> {
+    serve_until(session, reader, writer, pending()).await
+}
+
+async fn serve_until(
+    session: Session,
+    mut reader: impl AsyncBufRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), ProtoError> {
+    tokio::pin!(shutdown);
     let (tx, rx) = mpsc::channel(QUEUE);
     let mut out = std::pin::pin!(pump(writer, rx));
     {
         let mut obs = std::pin::pin!(forward(session.observe(), &tx));
         let end = tokio::select! {
             biased;
+            () = &mut shutdown => {
+                stop(session).await?;
+                return Ok(());
+            }
             out = &mut out => {
-                session.close_with(CloseMode::StopAndJoin).await?;
+                stop(session).await?;
                 return disconnected(out);
             }
             err = &mut obs => Err(err),
@@ -56,6 +73,7 @@ pub async fn serve(
                                     .drain_until(async {
                                         lost = Some(tokio::select! {
                                             biased;
+                                            () = &mut shutdown => Ok(()),
                                             out = &mut out => out,
                                             input = eof(&mut reader) => input,
                                         });
@@ -68,14 +86,14 @@ pub async fn serve(
                     tokio::select! {
                         biased;
                         err = &mut obs => {
-                            close.await?;
+                            settled(close.await?)?;
                             return disconnected(Err(err));
                         }
                         report = &mut close => report,
                     }
                 };
                 if let Some(end) = lost {
-                    report?;
+                    settled(report?)?;
                     return disconnected(end);
                 }
                 slot.send(reply(
@@ -88,7 +106,7 @@ pub async fn serve(
                 )?);
             }
             end => {
-                session.close_with(CloseMode::StopAndJoin).await?;
+                stop(session).await?;
                 if let Err(err) = end {
                     return disconnected(Err(err));
                 }
@@ -340,42 +358,4 @@ fn disconnected(out: Result<(), ProtoError>) -> Result<(), ProtoError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use ion_core::Seq;
-    use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
-
-    use super::*;
-
-    #[tokio::test]
-    async fn full_reply_queue_keeps_submit_unadmitted_until_a_slot_is_free() {
-        let rt = Runtime::builder(
-            ScriptedProvider::default(),
-            ModelRef {
-                provider: ProviderId("test".into()),
-                model: ModelId("test".into()),
-            },
-        )
-        .build()
-        .unwrap();
-        let session = rt.open_memory().await.unwrap();
-        {
-            let (tx, mut rx) = mpsc::channel(1);
-            tx.send(Vec::new()).await.unwrap();
-            let mut reader =
-                BufReader::new(&b"{\"id\":\"sub\",\"cmd\":\"submit\",\"text\":\"x\"}\n"[..]);
-            let mut cmd = std::pin::pin!(commands(&session, &mut reader, &tx));
-            tokio::select! {
-                biased;
-                _ = &mut cmd => panic!("submit bypassed a full queue"),
-                () = std::future::ready(()) => {}
-            }
-            assert_eq!(session.status().await.unwrap(), (Seq(0), None));
-            assert_eq!(rx.recv().await, Some(Vec::new()));
-            assert!(matches!(cmd.await, Ok(End::Eof)));
-            let reply: Reply = serde_json::from_slice(&rx.recv().await.unwrap()).unwrap();
-            assert_eq!(reply.id.as_deref(), Some("sub"));
-            assert!(matches!(reply.response, Response::Admitted { .. }));
-        }
-        session.close().await.unwrap();
-    }
-}
+mod tests;

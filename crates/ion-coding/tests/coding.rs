@@ -1,17 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(unix)]
+#[path = "coding/bash.rs"]
+mod bash;
+
 use std::path::Path;
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
-use ion_coding::BashTool;
 use ion_coding::{EditTool, ReadTool, WriteTool};
 use ion_runtime::{CancellationToken, Tool, ToolContext};
 #[cfg(unix)]
 use ion_runtime::{
     ContentPart, Entry, ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, Seq,
-    StopReason, ToolOutput, ToolStatus, TurnOutcome, Usage,
+    StopReason, ToolStatus, TurnOutcome, Usage,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -294,88 +296,6 @@ async fn read_paginates_at_utf8_boundaries_and_hashes_whole_file() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bash_times_out_and_cancel_reaps() {
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
-
-    let dir = tempdir().unwrap();
-    let cwd = dir.path();
-    let bash = BashTool::new(cwd.into());
-    let out = tokio::time::timeout(
-        Duration::from_secs(5),
-        bash.execute(
-            json!({
-                "command":"printf '%s' $$ > timed; exec sleep 30", "timeout_secs": 0.5
-            }),
-            ctx(cwd, 1024),
-        ),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(out.is_error);
-    assert!(out.model_view.contains("timed out"));
-    let pid = |name| {
-        std::fs::read_to_string(cwd.join(name))
-            .unwrap()
-            .parse::<i32>()
-            .unwrap()
-    };
-    assert_eq!(kill(Pid::from_raw(pid("timed")), None), Err(Errno::ESRCH));
-
-    let ctx = ctx(cwd, 1024);
-    let cancel = ctx.cancel.clone();
-    let run = bash.execute(
-        json!({"command":"printf '%s' $$ > running; exec sleep 30"}),
-        ctx,
-    );
-    let signal = async {
-        loop {
-            if std::fs::read_to_string(cwd.join("running")).is_ok_and(|s| !s.is_empty()) {
-                cancel.cancel();
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    let (out, ()) =
-        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, signal) })
-            .await
-            .unwrap();
-    let ToolOutput {
-        is_error,
-        model_view,
-        ..
-    } = out.unwrap();
-    assert!(is_error && model_view.contains("cancelled"));
-    assert_eq!(kill(Pid::from_raw(pid("running")), None), Err(Errno::ESRCH));
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn bash_capture_keeps_exact_bytes_and_prioritizes_stderr() {
-    let dir = tempdir().unwrap();
-    let cwd = dir.path();
-    let bash = BashTool::new(cwd.into());
-    let out = bash.execute(json!({
-        "command":"printf 'important diagnostic\n' >&2; printf 'HEAD'; head -c 100000 /dev/zero; printf 'TAIL'; exit 3"
-    }), ctx(cwd, 128)).await.unwrap();
-    assert!(out.is_error);
-    assert!(out.model_view.contains("important diagnostic"));
-    assert!(out.model_view.len() <= 128);
-    use std::io::{Read, Seek};
-
-    let mut capture = out.capture.unwrap();
-    assert!(capture.complete);
-    capture.file.rewind().unwrap();
-    let mut raw = Vec::new();
-    capture.file.read_to_end(&mut raw).unwrap();
-    assert_eq!(capture.bytes, raw.len());
-    assert_eq!(raw.len(), 100_029);
-    assert_eq!(raw.iter().filter(|&&b| b == 0).count(), 100_000);
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn read_and_edit_reject_fifo_without_a_writer() {
     use nix::{sys::stat::Mode, unistd::mkfifo};
 
@@ -422,72 +342,4 @@ async fn large_edit_diff_has_a_bounded_utf8_artifact() {
     assert!(raw.len() <= 256 * 1024);
     assert!(raw.ends_with("[diff truncated at 256 KiB]\n"));
     assert_eq!(std::fs::metadata(path).unwrap().len(), 400_001);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn bash_artifact_caps_follow_storage_without_losing_preview_tail() {
-    use ion_runtime::Notice;
-    use std::sync::Arc;
-
-    let dir = tempdir().unwrap();
-    let cwd = dir.path();
-    for (in_memory, mib) in [(true, 2), (false, 32)] {
-        let bytes = mib * 1024 * 1024;
-        let rt = Runtime::builder(
-            ScriptedProvider::new([
-                calls(vec![call(
-                    "a",
-                    "bash",
-                    json!({"command": format!("head -c {bytes} /dev/zero; printf END")}),
-                )]),
-                say("done"),
-            ]),
-            model(),
-        )
-        .tools(vec![Arc::new(BashTool::new(cwd.into()))])
-        .build()
-        .unwrap();
-        let s = if in_memory {
-            rt.open_memory().await.unwrap()
-        } else {
-            rt.open_or_create(cwd.join("capture.db")).await.unwrap()
-        };
-        let mut observer = s.observe();
-        assert_eq!(s.prompt("capture").await.unwrap().text, "done");
-        let span = loop {
-            let event = tokio::time::timeout(Duration::from_secs(3), observer.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            if let Notice::Committed(rec) = event
-                && let Entry::ToolResult {
-                    artifact,
-                    model_view,
-                    ..
-                } = rec.entry
-            {
-                assert!(model_view.ends_with("END"));
-                break artifact.unwrap();
-            }
-        };
-        assert!(!span.complete);
-        assert_eq!(span.bytes, bytes as u64);
-        let mut hash = Sha256::new();
-        let buf = [0_u8; 64 * 1024];
-        for _ in 0..bytes / buf.len() {
-            hash.update(buf);
-        }
-        assert_eq!(span.sha256, <[u8; 32]>::from(hash.finalize()));
-        if !in_memory {
-            assert_eq!(
-                s.history()
-                    .unwrap()
-                    .artifact_slice(&span.id, 65_530, 20)
-                    .unwrap(),
-                [0; 20],
-            );
-        }
-        s.close().await.unwrap();
-    }
 }

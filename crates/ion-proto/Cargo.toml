@@ -16,5 +16,8 @@ ion-wire.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "io-util", "io-std", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "sync", "io-util", "io-std", "macros", "time", "net", "signal"] }
 tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["fs", "term"] }

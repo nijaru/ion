@@ -15,7 +15,7 @@ mod inline;
 mod terminal;
 #[cfg(test)]
 mod tests;
-pub use terminal::run_terminal;
+pub use terminal::{run_terminal, run_terminal_with_mode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {

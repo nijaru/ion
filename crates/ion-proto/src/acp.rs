@@ -6,9 +6,9 @@ mod wire;
 
 pub use factory::SessionFactory;
 
-use std::path::PathBuf;
+use std::{future::pending, path::PathBuf};
 
-use ion_runtime::{CloseMode, Session};
+use ion_runtime::Session;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader},
@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ProtoError,
     framing::{QUEUE, finish, pump},
+    stdio, stop,
 };
 
 use input::Input;
@@ -26,10 +27,12 @@ use update::Updates;
 use wire::{Call, Fault, Load, Prompt, Request, Setup, answer};
 
 pub async fn serve_stdio(factory: SessionFactory) -> Result<(), ProtoError> {
-    serve(
+    let stop = stdio::shutdown()?;
+    serve_until(
         factory,
-        BufReader::new(tokio::io::stdin()),
-        tokio::io::stdout(),
+        BufReader::new(stdio::stdin()?),
+        stdio::stdout()?,
+        stop,
     )
     .await
 }
@@ -39,6 +42,15 @@ pub async fn serve(
     reader: impl AsyncBufRead + Unpin,
     writer: impl AsyncWrite + Unpin,
 ) -> Result<(), ProtoError> {
+    serve_until(factory, reader, writer, pending()).await
+}
+
+async fn serve_until(
+    factory: SessionFactory,
+    reader: impl AsyncBufRead + Unpin,
+    writer: impl AsyncWrite + Unpin,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), ProtoError> {
     let mut server = Server {
         factory,
         bound: None,
@@ -46,23 +58,30 @@ pub async fn serve(
     };
     let (tx, rx) = mpsc::channel(QUEUE);
     let stop = CancellationToken::new();
+    let mut input = Input::new(reader, stop.clone());
     let mut out = std::pin::pin!(pump(writer, rx));
-    let end = {
-        let mut input = Input::new(reader, stop.clone());
+    let (outcome, end, stopped) = {
         let mut run = std::pin::pin!(server.run(&mut input, &tx));
         tokio::select! {
             biased;
+            () = shutdown => {
+                stop.cancel();
+                (None, run.await, true)
+            }
             out = &mut out => {
                 stop.cancel();
-                (Some(out), run.await)
+                (Some(out), run.await, false)
             }
-            end = &mut run => (None, end),
+            end = &mut run => (None, end, false),
         }
     };
     server.close().await?;
     drop(tx);
-    disconnected(end.1)?;
-    disconnected(match end.0 {
+    disconnected(end)?;
+    if stopped {
+        return Ok(());
+    }
+    disconnected(match outcome {
         Some(out) => out,
         None => finish(out).await,
     })
@@ -115,16 +134,15 @@ impl Server {
                 Ok(json!({
                     "protocolVersion": 1,
                     "agentCapabilities": {
-                        "loadSession": true, "promptCapabilities": {"image": true}
+                        "loadSession": self.factory.saved(), "promptCapabilities": {"image": true}
                     }
                 }))
             }
             Call::New(params) => {
                 self.setup(&params)?;
-                let cwd = params.cwd;
-                let (id, session) = self
+                let (id, cwd, session) = self
                     .factory
-                    .create(cwd.clone())
+                    .create(params.cwd)
                     .await
                     .map_err(Fault::runtime)?;
                 let res = json!({"sessionId": id});
@@ -166,15 +184,19 @@ impl Server {
         if let Err(err) = self.setup(&params.setup) {
             return Ok(Err(err));
         }
+        if !self.factory.saved() {
+            return Ok(Err(Fault::method()));
+        }
         let id = params.target.session_id;
         let cwd = params.setup.cwd;
         if let Some(bound) = self.bound.as_ref().filter(|b| b.id == id) {
-            if bound.cwd != cwd {
-                return Ok(Err(Fault::params("cwd must match the bound session")));
+            match cwd.canonicalize() {
+                Ok(cwd) if cwd == bound.cwd => {}
+                _ => return Ok(Err(Fault::params("cwd must match the bound session"))),
             }
             return replay_load(bound, input, tx).await;
         }
-        let session = match self.factory.load(&id, cwd.clone()).await {
+        let (cwd, session) = match self.factory.load(&id, cwd).await {
             Ok(session) => session,
             Err(err) => return Ok(Err(Fault::runtime(err))),
         };
@@ -182,7 +204,7 @@ impl Server {
         match replay_load(&candidate, input, tx).await {
             Ok(Ok(res)) => Ok(self.replace(candidate).await.map(|()| res)),
             err => {
-                candidate.session.close_with(CloseMode::StopAndJoin).await?;
+                stop(candidate.session).await?;
                 err
             }
         }
@@ -203,17 +225,14 @@ impl Server {
 
     async fn replace(&mut self, bound: Bound) -> Result<(), Fault> {
         if let Some(prev) = self.bound.replace(bound) {
-            prev.session
-                .close_with(CloseMode::StopAndJoin)
-                .await
-                .map_err(Fault::runtime)?;
+            stop(prev.session).await.map_err(Fault::runtime)?;
         }
         Ok(())
     }
 
     async fn close(&mut self) -> Result<(), ProtoError> {
         if let Some(bound) = self.bound.take() {
-            bound.session.close_with(CloseMode::StopAndJoin).await?;
+            stop(bound.session).await?;
         }
         Ok(())
     }

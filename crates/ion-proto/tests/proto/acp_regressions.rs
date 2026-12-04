@@ -224,6 +224,8 @@ fn cancel(id: &Value) -> Value {
 fn make_path(dir: &Dir, id: &str) -> PathBuf {
     let parent = dir.0.join(id);
     std::fs::create_dir(&parent).unwrap();
+    let cwd = dir.0.canonicalize().unwrap();
+    std::fs::write(parent.join("cwd"), cwd.as_os_str().as_encoded_bytes()).unwrap();
     parent.join("journal.db")
 }
 

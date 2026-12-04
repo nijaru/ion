@@ -1,8 +1,10 @@
 //! File and shell tools for the Ion runtime.
 
 mod bash;
+pub mod config;
 mod edit;
 mod file;
+pub mod instructions;
 mod read;
 mod write;
 
@@ -24,12 +26,20 @@ pub use write::WriteTool;
 const CAP: usize = 50 * 1024;
 
 pub fn tools(cwd: PathBuf) -> Vec<Arc<dyn Tool>> {
+    tools_with_scrub_env(cwd, Vec::new())
+}
+
+pub fn tools_with_scrub_env(cwd: PathBuf, scrub_env: Vec<String>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadTool::new(cwd.clone())),
         Arc::new(WriteTool::new(cwd.clone())),
         Arc::new(EditTool::new(cwd.clone())),
-        Arc::new(BashTool::new(cwd)),
+        Arc::new(BashTool::with_scrub_env(cwd, scrub_env)),
     ]
+}
+
+pub fn read_only_tools(cwd: PathBuf) -> Vec<Arc<dyn Tool>> {
+    vec![Arc::new(ReadTool::new(cwd))]
 }
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {

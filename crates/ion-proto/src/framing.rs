@@ -91,13 +91,13 @@ pub async fn write_json_line<W: AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,
     msg: &T,
 ) -> Result<(), ProtoError> {
-    write_frame(writer, &encode(msg, MAX_LINE_BYTES)?).await?;
+    write_frame(writer, encode(msg, MAX_LINE_BYTES)?).await?;
     Ok(())
 }
 
-async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), buf: &[u8]) -> io::Result<()> {
-    writer.write_all(buf).await?;
-    writer.write_all(b"\n").await?;
+async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), mut buf: Vec<u8>) -> io::Result<()> {
+    buf.push(b'\n');
+    writer.write_all(&buf).await?;
     writer.flush().await
 }
 
@@ -106,7 +106,7 @@ pub(crate) async fn pump(
     mut rx: mpsc::Receiver<Vec<u8>>,
 ) -> Result<(), ProtoError> {
     while let Some(buf) = rx.recv().await {
-        timeout(OUTPUT_TIMEOUT, write_frame(&mut writer, &buf))
+        timeout(OUTPUT_TIMEOUT, write_frame(&mut writer, buf))
             .await
             .map_err(|_| ProtoError::Backpressure)??;
     }

@@ -1,5 +1,3 @@
-use std::io;
-
 use ion_core::{Entry, SqliteHistory, TurnId, TurnOutcome};
 use ion_runtime::{Notice, Observer};
 use ion_wire::Message;
@@ -87,26 +85,31 @@ pub(super) async fn replay(
     updates: &mut Updates,
     history: bool,
 ) -> Result<Option<TurnId>, ProtoError> {
-    let path = bound
-        .session
-        .history_path()
-        .ok_or_else(|| io::Error::other("ACP replay requires a saved session"))?
-        .to_owned();
-    let (mut db, through) = blocking(move || {
-        let db = SqliteHistory::open(path)?;
-        let rev = db.rev()?;
-        Ok((db, rev))
-    })
-    .await?;
+    let (mut db, through) = if let Some(path) = bound.session.history_path() {
+        let path = path.to_owned();
+        blocking(move || {
+            let db = SqliteHistory::open(path)?;
+            let rev = db.rev()?;
+            Ok((Some(db), rev))
+        })
+        .await?
+    } else {
+        (None, bound.session.status().await?.0)
+    };
     let mut ended = None;
     while updates.seq < through {
         let after = updates.seq;
-        let (next, records) = blocking(move || {
-            let records = db.page(after, 8)?;
-            Ok((db, records))
-        })
-        .await?;
-        db = next;
+        let records = if let Some(read) = db.take() {
+            let (next, records) = blocking(move || {
+                let records = read.page(after, 8)?;
+                Ok((read, records))
+            })
+            .await?;
+            db = Some(next);
+            records
+        } else {
+            bound.session.page(after, 8).await?
+        };
         if records.is_empty() {
             return Err(ProtoError::HistoryGap(updates.seq.0.saturating_add(1)));
         }

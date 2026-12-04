@@ -10,3 +10,23 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ion-wire.workspace = true
+ion-core.workspace = true
+ion-runtime.workspace = true
+ion-coding.workspace = true
+ion-proto.workspace = true
+ion-tui.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal"] }
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["net", "process", "time"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["signal"] }

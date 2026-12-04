@@ -1,0 +1,320 @@
+use std::{io, net::Ipv4Addr};
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
+
+use super::*;
+
+async fn request(sock: &TcpListener, events: &[Value]) -> Value {
+    let (mut conn, _) = sock.accept().await.unwrap();
+    let mut rx = BufReader::new(&mut conn);
+    let mut line = String::new();
+    rx.read_line(&mut line).await.unwrap();
+    assert_eq!(line, "POST /v1/chat/completions HTTP/1.1\r\n");
+    let mut n = None;
+    loop {
+        line.clear();
+        assert_ne!(rx.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(s) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            n = Some(s.trim().parse::<usize>().unwrap());
+        }
+        assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+    }
+    let mut buf = vec![0; n.unwrap()];
+    rx.read_exact(&mut buf).await.unwrap();
+    let req = serde_json::from_slice(&buf).unwrap();
+    let mut body = String::new();
+    for ev in events {
+        body.push_str(&format!("data: {ev}\n\n"));
+    }
+    body.push_str("data: [DONE]\n\n");
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    conn.write_all(resp.as_bytes()).await.unwrap();
+    req
+}
+
+async fn listen() -> Option<TcpListener> {
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+        Ok(sock) => Some(sock),
+        Err(err)
+            if err.kind() == io::ErrorKind::PermissionDenied
+                && std::env::var_os("CI").is_none() =>
+        {
+            eprintln!("loopback unavailable: {err}");
+            None
+        }
+        Err(err) => panic!("loopback bind failed: {err}"),
+    }
+}
+
+#[tokio::test]
+async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
+    let Some(mut sock) = listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    cli.use_local(&url).await;
+    success(cli.run(&["use", "openai", "unselected"]).await);
+    let cwd = cli.path().join("workspace");
+    let nested = cwd.join("src");
+    fs::create_dir_all(cwd.join(".git")).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(cwd.join("AGENTS.md"), "workspace instructions").unwrap();
+    fs::write(nested.join("AGENTS.override.md"), "nested instructions").unwrap();
+    fs::write(nested.join("AGENTS.md"), "shadowed").unwrap();
+    for json in [false, true] {
+        let (db, tool, args) = if json {
+            ("json.db", "read", json!({"path":"answer.txt"}))
+        } else {
+            (
+                "text.db",
+                "write",
+                json!({"path":"answer.txt", "content":"fixture"}),
+            )
+        };
+        let server = tokio::spawn(async move {
+            let first = request(&sock, &[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                    {"index":0,"id":"call_1","function":{"name":tool,"arguments":args.to_string()}}
+                ]}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ]).await;
+            let second = request(
+                &sock,
+                &[
+                    json!({"choices":[{"index":0,"delta":{"content":"fixed"}}]}),
+                    json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+                ],
+            )
+            .await;
+            (sock, first, second)
+        });
+        let mut cmd = cli.cmd([
+            "--session",
+            db,
+            "--cwd",
+            "workspace/src",
+            "--model",
+            "local/test",
+            "run",
+            "fix",
+        ]);
+        if json {
+            cmd.args(["--json", "--read-only"]);
+        }
+        let out = success(run(&mut cmd).await);
+        let (reclaimed, first, second) = timeout(WAIT, server).await.unwrap().unwrap();
+        sock = reclaimed;
+        assert_eq!(first["model"], "test");
+        assert_eq!(first["messages"][0]["content"], "workspace instructions");
+        assert_eq!(first["messages"][1]["content"], "nested instructions");
+        assert_eq!(first["messages"][2]["content"], "fix");
+        let tools = first["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), if json { 1 } else { 4 });
+        assert!(tools.iter().any(|v| v["function"]["name"] == tool));
+        let msg = second["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(msg["role"], "tool");
+        assert!(
+            msg["content"]
+                .as_str()
+                .unwrap()
+                .contains(if json { "fixture" } else { "Wrote" })
+        );
+        assert_eq!(
+            fs::read_to_string(nested.join("answer.txt")).unwrap(),
+            "fixture"
+        );
+        if json {
+            let notes: Vec<_> = out.lines().map(decode).collect();
+            assert!(
+                notes
+                    .iter()
+                    .any(|ev| ev["record"]["entry"]["msg"]["parts"] == json!([{"Text":"fixed"}]))
+            );
+            assert_eq!(notes.last().unwrap()["outcome"], "Completed");
+        } else {
+            assert_eq!(out, "fixed\n");
+        }
+        let inspected = decode(&success(cli.run(&["inspect", db, "--json"]).await));
+        assert_eq!(inspected["turns"], 1);
+        let entries = inspected["entries"].as_array().unwrap();
+        assert_eq!(entries.last().unwrap()["seq"], inspected["rev"]);
+        assert!(entries.iter().any(|r| {
+            r["entry"]["kind"] == "tool_result"
+                && r["entry"]["tool"] == tool
+                && r["entry"]["status"] == "Ok"
+        }));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn prompt_model_override_keeps_slashes_and_scrubs_configured_keys() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    for (name, extra) in [
+        ("anthropic/claude-sonnet-4", &[][..]),
+        ("inactive", &["--api-key-env", "CUSTOM_ROUTE_KEY"][..]),
+    ] {
+        let mut args = vec!["use", "local", name, "--wire", "chat", "--endpoint", &url];
+        args.extend_from_slice(extra);
+        success(cli.run(&args).await);
+    }
+    let srv = tokio::spawn(async move {
+        let args = json!({
+            "command": "if [ -z \"${OPENAI_API_KEY+x}${CUSTOM_ROUTE_KEY+x}\" ]; then printf scrubbed; else printf inherited; fi"
+        });
+        let first = request(&sock, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":"call_1","function":{"name":"bash","arguments":args.to_string()}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+        assert_eq!(first["model"], "anthropic/claude-sonnet-4");
+        let second = request(
+            &sock,
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":"verified"}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+            ],
+        )
+        .await;
+        let result = second["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(result.contains("scrubbed"));
+        assert!(!result.contains("inherited"));
+    });
+    let out = run(cli
+        .cmd([
+            "--no-session",
+            "-p",
+            "verify",
+            "--model",
+            "local/anthropic/claude-sonnet-4",
+        ])
+        .env("CUSTOM_ROUTE_KEY", "fixture-custom-key")
+        .env("OPENAI_API_KEY", "fixture-openai-key"))
+    .await;
+    assert_eq!(success(out), "verified\n");
+    timeout(WAIT, srv).await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn signal_reaps_running_shell_in_each_stdio_mode() {
+    use nix::{
+        errno::Errno,
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+
+    let Some(mut sock) = listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    for (mode, sig) in [
+        ("run", Signal::SIGINT),
+        ("rpc", Signal::SIGTERM),
+        ("acp", Signal::SIGTERM),
+    ] {
+        let server = tokio::spawn(async move {
+            let args = json!({"command": "printf '%s' $$ > shell.pid; exec sleep 30"});
+            request(&sock, &[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                    {"index":0,"id":"call_1","function":{"name":"bash","arguments":args.to_string()}}
+                ]}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ]).await;
+            sock
+        });
+        let mut app = match mode {
+            "run" => Pipe::spawn(&cli, &["run", "start", "--json", "--session", "run.db"]),
+            "rpc" => Pipe::spawn(&cli, &["rpc", "--session", "rpc.db"]),
+            _ => Pipe::spawn(&cli, &["acp"]),
+        };
+        let db = match mode {
+            "run" => cli.path().join("run.db"),
+            "rpc" => {
+                app.send(&json!({
+                    "id":"start","cmd":"submit","text":"x".repeat(128 * 1024)
+                }))
+                .await;
+                cli.path().join("rpc.db")
+            }
+            _ => {
+                app.request(json!({
+                    "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}
+                }))
+                .await;
+                let new = app
+                    .request(json!({
+                        "jsonrpc":"2.0","id":2,"method":"session/new",
+                        "params":{"cwd":cli.path(),"mcpServers":[]}
+                    }))
+                    .await;
+                let id = new["result"]["sessionId"].as_str().unwrap();
+                app.send(&json!({
+                    "jsonrpc":"2.0","id":3,"method":"session/prompt",
+                    "params":{"sessionId":id,"prompt":[{"type":"text","text":"x".repeat(128 * 1024)}]}
+                })).await;
+                cli.home().join("sessions").join(id).join("journal.db")
+            }
+        };
+        let marker = cli.path().join("shell.pid");
+        let pid = timeout(WAIT, async {
+            loop {
+                if let Ok(s) = fs::read_to_string(&marker)
+                    && let Ok(pid) = s.parse()
+                {
+                    break Pid::from_raw(pid);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        kill(
+            Pid::from_raw(app.child.id().unwrap().try_into().unwrap()),
+            sig,
+        )
+        .unwrap();
+        let status = timeout(Duration::from_secs(5), app.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.code(), Some(i32::from(mode == "run")));
+        assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+        let path = db.to_str().unwrap();
+        let journal = decode(&success(cli.run(&["inspect", path, "--json"]).await));
+        assert_eq!(
+            journal["entries"].as_array().unwrap().last().unwrap()["entry"]["outcome"],
+            "Stopped"
+        );
+        if mode == "run" {
+            let mut buf = String::new();
+            timeout(WAIT, app.rx.read_to_string(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let out = decode(buf.lines().last().unwrap());
+            assert_eq!(out["event"], "turn_settled");
+            assert_eq!(out["outcome"], "Stopped");
+        }
+        drop(app.tx);
+        fs::remove_file(marker).unwrap();
+        sock = timeout(WAIT, server).await.unwrap().unwrap();
+    }
+}

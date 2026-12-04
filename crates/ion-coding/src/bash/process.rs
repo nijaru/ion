@@ -27,6 +27,7 @@ pub(super) async fn run(
     cwd: PathBuf,
     timeout: Option<Duration>,
     ctx: ToolContext,
+    scrub_env: &[String],
 ) -> Result<ToolOutput, ToolError> {
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
@@ -44,6 +45,17 @@ pub(super) async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for name in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+    ]
+    .into_iter()
+    .chain(scrub_env.iter().map(String::as_str))
+    {
+        cmd.env_remove(name);
+    }
     cmd.as_std_mut().process_group(0);
     let deadline = timeout
         .map(|n| {

@@ -18,11 +18,16 @@ use super::{args, path, spec};
 #[derive(Debug, Clone)]
 pub struct BashTool {
     cwd: PathBuf,
+    scrub_env: Vec<String>,
 }
 
 impl BashTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self::with_scrub_env(cwd, Vec::new())
+    }
+
+    pub fn with_scrub_env(cwd: PathBuf, scrub_env: Vec<String>) -> Self {
+        Self { cwd, scrub_env }
     }
 }
 
@@ -62,7 +67,7 @@ impl Tool for BashTool {
                 })
                 .transpose()?;
             let cwd = path(&self.cwd, &ctx, std::path::Path::new(""));
-            run(a.command, cwd, timeout, ctx).await
+            run(a.command, cwd, timeout, ctx, &self.scrub_env).await
         })
     }
 }
@@ -76,6 +81,7 @@ async fn run(
     _: PathBuf,
     _: Option<Duration>,
     _: ToolContext,
+    _: &[String],
 ) -> Result<ToolOutput, ToolError> {
     Err(ToolError::Failed(
         "bash requires Unix process groups".into(),

@@ -1,0 +1,173 @@
+use std::{
+    io::{self, Write},
+    path::Path,
+};
+
+use ion_coding::config::{Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route};
+use ion_core::{Seq, SqliteHistory};
+use serde::Serialize;
+
+use crate::{Result, args::RouteArgs, setup};
+
+#[derive(Serialize)]
+struct Model<'a, T> {
+    #[serde(flatten)]
+    item: &'a T,
+    credential: Option<Credential>,
+}
+
+#[derive(Serialize)]
+struct Models<'a> {
+    providers: Vec<Model<'a, Provider>>,
+    routes: Vec<Model<'a, Route>>,
+}
+
+pub fn models(json: bool) -> Result<()> {
+    let cfg = IonHome::resolve()?.load()?;
+    let routes = cfg
+        .routes
+        .iter()
+        .chain(cfg.active.iter().filter(|r| !cfg.routes.contains(r)));
+    let list = Models {
+        providers: PROVIDERS
+            .iter()
+            .map(|p| Model {
+                item: p,
+                credential: Some(p.credential()),
+            })
+            .collect(),
+        routes: routes
+            .map(|r| {
+                Ok(Model {
+                    item: r,
+                    credential: r.credential()?,
+                })
+            })
+            .collect::<Result<_>>()?,
+    };
+    let mut out = io::stdout().lock();
+    if json {
+        line(&mut out, &list)?;
+    } else {
+        for p in list.providers {
+            writeln!(
+                out,
+                "{} (built-in, {:?})  {}",
+                p.item.id,
+                p.item.wire,
+                source(p.credential.as_ref())
+            )?;
+        }
+        for r in list.routes {
+            writeln!(
+                out,
+                "{}/{} ({:?})  {}",
+                r.item.provider,
+                r.item.model,
+                r.item.wire,
+                source(r.credential.as_ref())
+            )?;
+        }
+    }
+    Ok(out.flush()?)
+}
+
+pub fn activate(args: RouteArgs, json: bool) -> Result<()> {
+    let route = setup::set_route(&IonHome::resolve()?, args)?;
+    let mut out = io::stdout().lock();
+    if json {
+        line(&mut out, &route)?;
+    } else {
+        writeln!(out, "Active route {}/{}", route.provider, route.model)?;
+    }
+    Ok(out.flush()?)
+}
+
+pub fn doctor(json: bool) -> Result<bool> {
+    let report = IonHome::resolve()?.doctor();
+    let mut out = io::stdout().lock();
+    if json {
+        line(&mut out, &report)?;
+    } else {
+        doctor_text(&mut out, &report)?;
+    }
+    out.flush()?;
+    Ok(report.ok())
+}
+
+fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
+    if let Some(route) = &report.active {
+        writeln!(
+            out,
+            "Active route {}/{}  {}",
+            route.provider,
+            route.model,
+            source(report.credential.as_ref())
+        )?;
+    }
+    if let Some(err) = &report.route_error {
+        writeln!(out, "Route error: {err}")?;
+    }
+    write!(out, "Sessions {}", report.session_dir.display())?;
+    match &report.session_error {
+        Some(err) => writeln!(out, "  {err}"),
+        None => writeln!(out, "  ready"),
+    }
+}
+
+fn source(credential: Option<&Credential>) -> String {
+    credential.map_or_else(
+        || "no API key required".into(),
+        |c| format!("{} ({})", c.env, if c.present { "set" } else { "missing" }),
+    )
+}
+
+pub fn inspect(path: &Path, json: bool) -> Result<()> {
+    let db = SqliteHistory::open(path)?;
+    let head = db.head()?;
+    let turns = head.next_turn.0.saturating_sub(1);
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    if json {
+        out.write_all(b"{\"session\":")?;
+        serde_json::to_writer(&mut out, &head.session)?;
+        write!(
+            out,
+            ",\"rev\":{},\"turns\":{turns},\"entries\":[",
+            head.rev.0
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Session {}  rev {}  turns {turns}",
+            head.session.0, head.rev.0
+        )?;
+    }
+    let mut seq = Seq(0);
+    while seq < head.rev {
+        let page = db.page(seq, 8)?;
+        if page.first().is_none_or(|rec| rec.seq > head.rev) {
+            return Err(io::Error::other("journal ended before the inspected revision").into());
+        }
+        for rec in page.iter().take_while(|rec| rec.seq <= head.rev) {
+            if json {
+                if seq.0 != 0 {
+                    out.write_all(b",")?;
+                }
+                serde_json::to_writer(&mut out, rec)?;
+            } else {
+                write!(out, "{}  ", rec.seq.0)?;
+                line(&mut out, &rec.entry)?;
+            }
+            seq = rec.seq;
+        }
+    }
+    if json {
+        out.write_all(b"]}\n")?;
+    }
+    Ok(out.flush()?)
+}
+
+fn line(out: &mut impl Write, val: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(&mut *out, val)?;
+    Ok(out.write_all(b"\n")?)
+}

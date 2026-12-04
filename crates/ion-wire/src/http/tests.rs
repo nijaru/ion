@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -279,6 +280,7 @@ data: {"type":"response.completed","response":{"id":"r"}}
         resp.into(),
         WireFormat::Responses,
         ProviderId("openai".into()),
+        None,
     );
     runtime().block_on(async {
         assert_eq!(rx.next().await.unwrap(), Some(StreamEvent::TextDelta("héllo 🦀".into())));

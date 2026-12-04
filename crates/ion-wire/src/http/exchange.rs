@@ -43,7 +43,7 @@ where
                         }
                         Err(err) => Err(err),
                     },
-                    Err(err) => Err(err),
+                    Err(err) => Err(rx.redact(err)),
                 };
             }
             match ev {

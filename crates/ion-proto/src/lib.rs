@@ -3,6 +3,7 @@
 pub mod acp;
 pub mod framing;
 pub mod rpc;
+pub mod stdio;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtoError {
@@ -32,6 +33,22 @@ impl ProtoError {
             err.kind(),
             std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
         ))
+    }
+}
+
+async fn stop(session: ion_runtime::Session) -> Result<(), ProtoError> {
+    settled(
+        session
+            .close_with(ion_runtime::CloseMode::StopAndJoin)
+            .await?,
+    )
+}
+
+fn settled(report: ion_runtime::CloseReport) -> Result<(), ProtoError> {
+    if report.cleanup_errors.is_empty() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(report.cleanup_errors.join("\n")).into())
     }
 }
 

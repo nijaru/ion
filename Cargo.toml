@@ -32,8 +32,12 @@ expect_used = "deny"
 ion-wire = { path = "crates/ion-wire" }
 ion-core = { path = "crates/ion-core" }
 ion-runtime = { path = "crates/ion-runtime" }
+ion-coding = { path = "crates/ion-coding" }
+ion-proto = { path = "crates/ion-proto" }
+ion-tui = { path = "crates/ion-tui" }
 
 bytes = "1.12.1"
+clap = { version = "4.6.7", features = ["derive"] }
 futures-core = "0.3.34"
 futures-util = "0.3.34"
 jsonschema = { version = "0.60.2", default-features = false }

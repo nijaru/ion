@@ -132,6 +132,35 @@ async fn lifecycle_streams_tool_and_text_updates_cancels_and_loads_passively() {
     init(&mut client).await;
     let mut load = setup(&dir);
     load["sessionId"] = id.clone();
+    let wrong = Dir::new();
+    let mut mismatch = setup(&wrong);
+    mismatch["sessionId"] = id.clone();
+    client.send(req("mismatch", "session/load", mismatch)).await;
+    let res = client.reply("mismatch").await;
+    assert!(
+        res["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("saved session workspace")
+    );
+    assert!(SqliteJournal::open_existing(&path).is_ok());
+    let binding = path.with_file_name("cwd");
+    let bytes = std::fs::read(&binding).unwrap();
+    std::fs::remove_file(&binding).unwrap();
+    client
+        .send(req("missing", "session/load", load.clone()))
+        .await;
+    assert!(client.reply("missing").await.get("error").is_some());
+    #[cfg(unix)]
+    {
+        let file = path.with_file_name("elsewhere");
+        std::fs::write(&file, &bytes).unwrap();
+        std::os::unix::fs::symlink(file, &binding).unwrap();
+        client.send(req("link", "session/load", load.clone())).await;
+        assert!(client.reply("link").await.get("error").is_some());
+        std::fs::remove_file(&binding).unwrap();
+    }
+    std::fs::write(binding, bytes).unwrap();
     client.send(req("load", "session/load", load)).await;
     let mut updates = Vec::new();
     loop {

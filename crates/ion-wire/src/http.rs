@@ -1,33 +1,37 @@
 mod exchange;
+mod incoming;
+
+use incoming::Incoming;
 
 use std::{
-    collections::VecDeque,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     time::SystemTime,
 };
 
-use bytes::Bytes;
 use futures_core::Stream;
 use reqwest::{
     Client, StatusCode,
     header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
     redirect::Policy,
 };
+use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::{
-    ProviderId, Request, Response, SseDecoder, SseEvent, StreamEvent, WireError,
-    codec::{anthropic, chat, context_overflow, gemini, responses, truncated},
+    ProviderId, Request, StreamEvent, WireError,
+    codec::{anthropic, chat, context_overflow, gemini, responses},
 };
 
 const DIAGNOSTIC_BYTES: usize = 4096;
 const SSE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WireFormat {
     Responses,
     Anthropic,
     Gemini,
+    #[serde(rename = "chat")]
     ChatCompletions,
 }
 
@@ -52,6 +56,7 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(endpoint: Endpoint) -> Result<Self, WireError> {
+        endpoint.validate_settings()?;
         let headers = endpoint.headers()?;
         let Endpoint {
             wire,
@@ -60,12 +65,6 @@ impl HttpClient {
             chat_token_field,
             ..
         } = endpoint;
-        validate_url(&base_url)?;
-        if wire == WireFormat::ChatCompletions
-            && let Some(field) = &chat_token_field
-        {
-            chat::validate_token_field(field)?;
-        }
         let mut client = Client::builder().redirect(Policy::none());
         if base_url.scheme() == "http" {
             // Even environment proxies and a local DNS override must not receive loopback credentials.
@@ -126,14 +125,20 @@ impl HttpClient {
             .json(body)
             .send()
             .await
-            .map_err(transport)?;
+            .map_err(|err| redact_error(transport(err), self.api_key.as_deref()))?;
         if !resp.status().is_success() {
             return Err(status(resp, self.api_key.as_deref()).await);
         }
-        Ok(Incoming::new(resp, self.wire, provider.clone()))
+        Ok(Incoming::new(
+            resp,
+            self.wire,
+            provider.clone(),
+            self.api_key.clone(),
+        ))
     }
 
     fn url(&self, model: &str) -> Result<Url, WireError> {
+        let model = validate_model(self.wire, model)?;
         let mut url = self.base_url.clone();
         let resource = match self.wire {
             WireFormat::Responses => "responses",
@@ -155,10 +160,6 @@ impl HttpClient {
         }
         path.extend(resource.split('/'));
         if self.wire == WireFormat::Gemini {
-            let model = model.strip_prefix("models/").unwrap_or(model);
-            if model.is_empty() || model.contains('/') {
-                return Err(invalid("invalid Gemini model ID"));
-            }
             path.push(&format!("{model}:streamGenerateContent"));
         }
         drop(path);
@@ -195,6 +196,25 @@ fn validate_url(url: &Url) -> Result<(), WireError> {
 }
 
 impl Endpoint {
+    pub fn validate(&self) -> Result<(), WireError> {
+        self.validate_settings()?;
+        self.headers().map(|_| ())
+    }
+
+    pub fn validate_model(&self, model: &str) -> Result<(), WireError> {
+        validate_model(self.wire, model).map(|_| ())
+    }
+
+    fn validate_settings(&self) -> Result<(), WireError> {
+        validate_url(&self.base_url)?;
+        if self.wire == WireFormat::ChatCompletions
+            && let Some(field) = &self.chat_token_field
+        {
+            chat::validate_token_field(field)?;
+        }
+        Ok(())
+    }
+
     fn headers(&self) -> Result<HeaderMap, WireError> {
         let mut out = HeaderMap::new();
         out.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
@@ -239,113 +259,26 @@ impl Endpoint {
     }
 }
 
-struct Incoming {
-    body: reqwest::Response,
-    chunk: Bytes,
-    sse: SseDecoder,
-    codec: Option<Decoder>,
-    frames: VecDeque<SseEvent>,
-    out: VecDeque<StreamEvent>,
-}
-
-impl Incoming {
-    fn new(body: reqwest::Response, wire: WireFormat, provider: ProviderId) -> Self {
-        Self {
-            body,
-            chunk: Bytes::new(),
-            sse: SseDecoder::new(),
-            codec: Some(Decoder::new(wire, provider)),
-            frames: VecDeque::new(),
-            out: VecDeque::new(),
-        }
-    }
-
-    async fn next(&mut self) -> Result<Option<StreamEvent>, WireError> {
-        loop {
-            if let Some(ev) = self.out.pop_front() {
-                return Ok(Some(ev));
-            }
-            let Some(codec) = &mut self.codec else {
-                return Ok(None);
-            };
-            if let Some(ev) = self.frames.pop_front() {
-                if ev.data.len() + ev.event.as_ref().map_or(0, String::len) > SSE_BYTES {
-                    return Err(frame_limit());
-                }
-                let out = codec.feed(&ev)?;
-                if matches!(out.last(), Some(StreamEvent::Done(_))) {
-                    self.codec = None;
-                    self.frames.clear();
-                }
-                self.out.extend(out);
-                continue;
-            }
-            if self.sse.buffered() > SSE_BYTES {
-                return Err(frame_limit());
-            }
-            if self.chunk.is_empty() {
-                match self.body.chunk().await.map_err(transport)? {
-                    Some(chunk) => self.chunk = chunk,
-                    None => {
-                        if self.sse.buffered() != 0 {
-                            return Err(truncated("provider closed an incomplete SSE event"));
-                        }
-                        return self
-                            .codec
-                            .take()
-                            .map(|codec| codec.finish().map(StreamEvent::Done))
-                            .transpose();
-                    }
-                }
-            }
-            let buf = self.chunk.split_to(self.chunk.len().min(8192));
-            self.frames.extend(self.sse.feed(&buf));
-        }
-    }
-}
-
-enum Decoder {
-    Responses(responses::ResponsesDecoder),
-    Anthropic(anthropic::AnthropicDecoder),
-    Gemini(gemini::GeminiDecoder),
-    Chat(chat::ChatDecoder),
-}
-
-impl Decoder {
-    fn new(wire: WireFormat, provider: ProviderId) -> Self {
-        match wire {
-            WireFormat::Responses => Self::Responses(responses::ResponsesDecoder::new(provider)),
-            WireFormat::Anthropic => Self::Anthropic(anthropic::AnthropicDecoder::new(provider)),
-            WireFormat::Gemini => Self::Gemini(gemini::GeminiDecoder::new(provider)),
-            WireFormat::ChatCompletions => Self::Chat(chat::ChatDecoder::new()),
-        }
-    }
-
-    fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
-        match self {
-            Self::Responses(d) => d.feed(ev),
-            Self::Anthropic(d) => d.feed(ev),
-            Self::Gemini(d) => d.feed(ev),
-            Self::Chat(d) => d.feed(ev),
-        }
-    }
-
-    fn finish(self) -> Result<Response, WireError> {
-        match self {
-            Self::Responses(d) => d.finish(),
-            Self::Anthropic(d) => d.finish(),
-            Self::Gemini(d) => d.finish(),
-            Self::Chat(d) => d.finish(),
-        }
-    }
-}
-
 fn invalid(msg: &str) -> WireError {
     WireError::InvalidRequest(msg.into())
 }
 
-fn frame_limit() -> WireError {
-    WireError::Protocol("provider SSE event exceeds 16 MiB".into())
+fn validate_model(wire: WireFormat, model: &str) -> Result<&str, WireError> {
+    if model.trim().is_empty() || model.chars().any(char::is_control) {
+        return Err(invalid("invalid model ID"));
+    }
+    if wire == WireFormat::Gemini {
+        let model = model.strip_prefix("models/").unwrap_or(model);
+        if model.is_empty()
+            || !model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(invalid("invalid Gemini model ID"));
+        }
+        return Ok(model);
+    }
+    Ok(model)
 }
 
 fn transport(err: reqwest::Error) -> WireError {
@@ -390,10 +323,7 @@ async fn status(mut resp: reqwest::Response, key: Option<&str>) -> WireError {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     let overflow = context_overflow(code) || context_overflow(text);
-    let text = match key.filter(|k| !k.is_empty()) {
-        Some(key) => text.replace(key, "[redacted]"),
-        None => text.into(),
-    };
+    let text = redact_key(text, key);
     let text: String = text.chars().filter(|c| !c.is_control()).take(512).collect();
     let msg = if text.trim().is_empty() {
         format!("HTTP {status}")
@@ -411,6 +341,30 @@ async fn status(mut resp: reqwest::Response, key: Option<&str>) -> WireError {
         StatusCode::BAD_REQUEST if overflow => WireError::ContextOverflow(msg),
         StatusCode::BAD_REQUEST => WireError::InvalidRequest(msg),
         _ => WireError::Transport(msg),
+    }
+}
+
+fn redact_error(mut err: WireError, key: Option<&str>) -> WireError {
+    let msg = match &mut err {
+        WireError::Auth(msg)
+        | WireError::RateLimit { msg, .. }
+        | WireError::ContextOverflow(msg)
+        | WireError::PreviousResponseNotFound(msg)
+        | WireError::InvalidRequest(msg)
+        | WireError::TruncatedStream(msg)
+        | WireError::Protocol(msg)
+        | WireError::Transport(msg) => msg,
+    };
+    if let std::borrow::Cow::Owned(redacted) = redact_key(msg, key) {
+        *msg = redacted;
+    }
+    err
+}
+
+fn redact_key<'a>(msg: &'a str, key: Option<&str>) -> std::borrow::Cow<'a, str> {
+    match key.filter(|key| !key.is_empty() && msg.contains(key)) {
+        Some(key) => msg.replace(key, "[redacted]").into(),
+        None => msg.into(),
     }
 }
 

@@ -8,7 +8,7 @@ pub mod picker;
 pub mod screen;
 pub mod view;
 
-pub use app::{Action, Intent, Mode, TuiApp, TuiError, run_terminal};
+pub use app::{Action, Intent, Mode, TuiApp, TuiError, run_terminal, run_terminal_with_mode};
 pub use composer::Composer;
 pub use input::{Decoder, FrameScheduler, Key, Paint, TermEvent};
 pub use picker::{Picker, PickerRow};

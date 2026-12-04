@@ -154,6 +154,7 @@ async fn synthetic_response(code: u16, body: String) -> Result<Incoming, WireErr
             resp.into(),
             WireFormat::Responses,
             ProviderId("openai".into()),
+            None,
         ))
     } else {
         Err(status(resp.into(), None).await)
@@ -244,6 +245,7 @@ fn clean_chat_eof_and_partial_done_are_distinct_without_sockets() {
                 resp.into(),
                 WireFormat::ChatCompletions,
                 ProviderId("openai".into()),
+                None,
             );
             let ev = rx.next().await;
             if tail.is_empty() {
@@ -251,6 +253,42 @@ fn clean_chat_eof_and_partial_done_are_distinct_without_sockets() {
             } else {
                 assert!(matches!(ev, Err(WireError::TruncatedStream(_))));
             }
+        }
+    });
+}
+
+#[test]
+fn http_200_stream_errors_redact_the_key() {
+    let key = "fixture-credential";
+    runtime().block_on(async {
+        for (msg, overflow) in [
+            (format!("upstream returned {key}"), false),
+            (format!("Context length exceeded for {key}"), true),
+        ] {
+            let error =
+                json!({"type":"error","error":{"type":"invalid_request_error","message":msg}});
+            let req = stateful_request();
+            let body = responses::encode_request(&req).unwrap();
+            let url = Url::parse("https://example.com/v1/responses").unwrap();
+            let rx = exchange::stream(&req, url, body, |_, _| {
+                let resp = ::http::Response::builder()
+                    .status(200)
+                    .body(format!("data: {error}\n\n"))
+                    .unwrap();
+                std::future::ready(Ok(Incoming::new(
+                    resp.into(),
+                    WireFormat::Responses,
+                    ProviderId("openai".into()),
+                    Some(key.into()),
+                )))
+            })
+            .await
+            .unwrap();
+            pin_mut!(rx);
+            let err = rx.next().await.unwrap().unwrap_err();
+            assert_eq!(matches!(err, WireError::ContextOverflow(_)), overflow);
+            assert!(!err.to_string().contains(key));
+            assert!(err.to_string().contains("[redacted]"));
         }
     });
 }

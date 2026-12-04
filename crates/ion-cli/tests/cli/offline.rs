@@ -1,0 +1,253 @@
+use super::*;
+
+#[tokio::test]
+async fn rejects_mode_flags_across_subcommand_boundary() {
+    let cli = Cli::new();
+    for args in [
+        &["--session", "wrong.db", "run", "fix", "--no-session"][..],
+        &["--no-session", "run", "fix", "--session", "wrong.db"],
+        &["run", "fix", "--fullscreen"],
+        &["--json"],
+        &["doctor", "--read-only"],
+        &["--session", "wrong.db", "inspect", "missing.db"],
+        &["models", "--no-session"],
+        &["--model", "openai/test", "use", "openai", "test"],
+    ] {
+        let out = cli.run(args).await;
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!cli.home().exists());
+}
+
+#[tokio::test]
+async fn doctor_rejects_the_same_bad_header_and_model_as_startup() {
+    let cli = Cli::new();
+    success(cli.run(&["use", "openai", "fixture"]).await);
+    for args in [&["doctor", "--json"][..], &["--no-session", "-p", "fix"]] {
+        let out = run(cli.cmd(args).env("OPENAI_API_KEY", "secret\r\ninjected")).await;
+        assert!(!out.status.success());
+        let msg = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(msg.contains("invalid API key header"));
+        assert!(!msg.contains("secret"));
+    }
+
+    assert!(
+        !cli.run(&["use", "google", "invalid/model"])
+            .await
+            .status
+            .success()
+    );
+    success(cli.run(&["use", "google", "models/fixture"]).await);
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["active"]["model"] = json!("invalid/model");
+    fs::write(path, cfg.to_string()).unwrap();
+    let out = cli.run(&["doctor", "--json"]).await;
+    assert!(!out.status.success());
+    let report = decode(&String::from_utf8(out.stdout).unwrap());
+    assert!(
+        report["route_error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid Gemini model ID")
+    );
+}
+
+#[tokio::test]
+async fn concurrent_use_preserves_all_routes_and_models_lists_builtin_routes() {
+    let cli = Cli::new();
+    let ids = ["first", "second", "third", "fourth"];
+    let mut children = tokio::task::JoinSet::new();
+    for id in ids {
+        let mut cmd = cli.cmd(["use", "openai", id]);
+        children.spawn(async move { success(run(&mut cmd).await) });
+    }
+    while let Some(out) = children.join_next().await {
+        out.unwrap();
+    }
+    let text = success(cli.run(&["models"]).await);
+    let models = decode(&success(cli.run(&["models", "--json"]).await));
+    assert_eq!(models["providers"].as_array().unwrap().len(), 3);
+    assert_eq!(models["routes"].as_array().unwrap().len(), ids.len());
+    for id in ids {
+        assert!(text.contains(&format!("openai/{id} ")));
+        assert!(
+            models["routes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| { r["provider"] == "openai" && r["model"] == id })
+        );
+    }
+}
+
+#[tokio::test]
+async fn detached_inspect_reads_a_populated_journal_with_an_active_writer() {
+    use ion_runtime::{
+        ContentPart, Message, ModelId, ModelProvider, ModelRef, ProviderId, Request, Role, Runtime,
+        StreamFuture,
+    };
+    struct Waiting;
+    impl ModelProvider for Waiting {
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    let cli = Cli::new();
+    let rt = Runtime::builder(
+        Waiting,
+        ModelRef {
+            provider: ProviderId("fixture".into()),
+            model: ModelId("fixture".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let path = cli.path().join("active.db");
+    let session = rt.open_or_create(&path).await.unwrap();
+    let turn = session
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("pending fixture".into())],
+        })
+        .await
+        .unwrap()
+        .turn();
+    assert_eq!(session.status().await.unwrap().1, Some(turn));
+    assert!(ion_core::SqliteJournal::open_existing(&path).is_err());
+    let db = decode(&success(cli.run(&["inspect", "active.db", "--json"]).await));
+    assert_eq!(db["turns"], 1);
+    assert_eq!(
+        db["entries"][0]["entry"]["input"]["parts"],
+        json!([{"Text": "pending fixture"}])
+    );
+    assert!(ion_core::SqliteJournal::open_existing(&path).is_err());
+    session
+        .close_with(ion_runtime::CloseMode::StopAndJoin)
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn protocol_exits_on_sigterm_with_stdin_open_and_private_session_files() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:8080/v1").await;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let root = cli.home().join("sessions");
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(&cli.home().join("config.json")), 0o600);
+    assert_eq!(mode(&cli.home().join("config.lock")), 0o600);
+    fs::remove_dir(&root).unwrap();
+
+    for protocol in ["rpc", "acp"] {
+        let mut app = Pipe::spawn(&cli, &[protocol]);
+        let db = if protocol == "rpc" {
+            assert_eq!(
+                app.request(json!({"id":"status", "cmd":"status"})).await["rev"],
+                0
+            );
+            fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension() == Some("db".as_ref()))
+                .unwrap()
+        } else {
+            app.request(json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}
+            }))
+            .await;
+            let out = app
+                .request(json!({
+                    "jsonrpc":"2.0","id":2,"method":"session/new",
+                    "params":{"cwd":cli.path(),"mcpServers":[]}
+                }))
+                .await;
+            let dir = root.join(out["result"]["sessionId"].as_str().unwrap());
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&dir.join("cwd")), 0o600);
+            dir.join("journal.db")
+        };
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&db), 0o600);
+        let mut lock = db.as_os_str().to_owned();
+        lock.push(".lock");
+        assert_eq!(mode(Path::new(&lock)), 0o600);
+        kill(
+            Pid::from_raw(app.child.id().unwrap().try_into().unwrap()),
+            Signal::SIGTERM,
+        )
+        .unwrap();
+        let status = timeout(Duration::from_secs(5), app.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success(), "{protocol}: {status}");
+        assert!(ion_core::SqliteJournal::open_existing(db).is_ok());
+        drop(app.tx);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn config_refuses_symlinks_fifos_and_oversized_files() {
+    use std::os::unix::fs::symlink;
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:8080/v1").await;
+    let cfg = cli.home().join("config.json");
+    let saved = cli.home().join("saved.json");
+    fs::rename(&cfg, &saved).unwrap();
+    symlink(&saved, &cfg).unwrap();
+    let out = cli.run(&["models"]).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("not a regular file")
+    );
+    fs::remove_file(&cfg).unwrap();
+    nix::unistd::mkfifo(&cfg, nix::sys::stat::Mode::S_IRUSR).unwrap();
+    let out = cli.run(&["models"]).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("not a regular file")
+    );
+    fs::remove_file(&cfg).unwrap();
+    fs::write(&cfg, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    let out = cli.run(&["models"]).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("file exceeds")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn startup_reports_bad_workspace_instructions_and_supports_opt_out() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:8080/v1").await;
+    fs::write(cli.path().join("AGENTS.md"), "fixture").unwrap();
+    std::os::unix::fs::symlink("AGENTS.md", cli.path().join("AGENTS.override.md")).unwrap();
+    let out = cli.run(&["rpc", "--no-session"]).await;
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("AGENTS.override.md") && err.contains("not a regular file"));
+    success(cli.run(&["rpc", "--no-session", "--no-instructions"]).await);
+}
