@@ -79,9 +79,32 @@ fi
 
 Use the same `ION_HOME` for inspection and return `$ion_status` from your wrapper if it should propagate Ion's exit code. A missing record does not establish that nothing committed. `--continue` selects the latest Session in the directory, which might not be the one that ran this batch. Inspect committed history before resubmitting anything with an unknown disposition.
 
-## Submit and recover an RPC request
+## Drive an RPC conversation
 
-For an ordinary interactive caller, send `prompt` and distinguish its acceptance reply from `turn_end`. For text automation that must recover across a lost connection, save the Session ID from `ready.session` and a caller-chosen request key before submitting:
+Start `ion rpc` with stdin and stdout connected and keep reading stdout while sending commands. The `ready` event gives the Session ID in `session`. Save it if you will need to reopen this conversation.
+
+```json
+{"type":"prompt","id":"ask-1","message":"Read the test failures and explain the first one."}
+```
+
+Match the `response` to `ask-1`. On success, `data.disposition` is `started` and `data.turn` identifies the committed Turn. Wait for `turn_end` with that `turn`: `status` is `completed`, `cancelled`, or `failed`. Read `text` for a completed Turn. Streamed deltas are previews, not the result; `turn_ended` is a journal event, not the joined `turn_end`.
+
+While a Turn is running, use `steer` to supply input at the next safe boundary or `follow_up` to queue the next Turn. Give each input its own `id`:
+
+```json
+{"type":"steer","id":"steer-1","message":"Focus on the first failing case."}
+{"type":"follow_up","id":"next-1","message":"Summarize the evidence without editing files."}
+```
+
+A `queued` reply is not acceptance. `follow_up_started` identifies an accepted follow-up by `id` and `turn`; wait for that Turn's `turn_end` as well. Accepted steering is recorded in the current Turn (`steering_committed` when progress arrives, or the committed journal after a publication gap). That fact identifies the input and Turn, not the outer command ID.
+
+To drop pending inputs without stopping the current Turn, send `{"type":"clear_queue","id":"clear-1"}`. Its reply acknowledges the request, not a list of drafts. Read `uncommitted_steering` and `uncommitted_follow_up` for the returned inputs, keyed by their original IDs. Their `input.Prompt` contains the original `text` and `attachments`. These events can interleave with other records. An input that already committed is not returned. Stop can also return unaccepted input; if an `unresolved_input` arrives instead, inspect the Session and don't retry it blindly.
+
+To stop the active Turn, send `{"type":"abort","id":"stop-1"}`. Continue reading until the matching Turn's `turn_end`; the abort reply alone does not establish settlement. Close stdin only when you want to shut down the client, not to signal that a submitted Turn should run to completion. If you lose the connection, reopen by Session ID and inspect committed history. Use keyed requests when you need exact acceptance reconciliation across a disconnect.
+
+## Submit and recover a keyed RPC request
+
+For text automation that must recover across a lost connection, save the Session ID from `ready.session` and a caller-chosen request key before submitting:
 
 ```json
 {"type":"submit_request","id":"submit-1","key":{"scope":"build-client","id":"review-42"},"message":"Read the test failures and explain the first one."}
