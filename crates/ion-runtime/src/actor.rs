@@ -146,7 +146,11 @@ impl SessionActor {
         let weak = notices.downgrade();
         let (control, urgent) = mpsc::channel(COMMANDS);
         let (terminal, error) = watch::channel(None);
-        let catalog = CatalogHandle::default();
+        let catalog = if depth == 0 {
+            CatalogHandle::default()
+        } else {
+            CatalogHandle::restricted(profile.tools.clone())
+        };
         let actor = Self {
             catalog: catalog.clone(),
             path: path.clone(),

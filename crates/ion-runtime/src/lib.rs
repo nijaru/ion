@@ -32,6 +32,6 @@ pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, S
 pub use session::{Runtime, RuntimeBuilder, Session};
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
-    CatalogHandle, ChildSession, Tool, ToolCapture, ToolCatalog, ToolContext, ToolFuture,
-    ToolOutput, TypedTool, capture_limit, fn_tool, spawn_blocking,
+    CatalogHandle, ChildOutcome, ChildSession, Tool, ToolCapture, ToolCatalog, ToolContext,
+    ToolFuture, ToolOutput, TypedTool, capture_limit, fn_tool, spawn_blocking,
 };

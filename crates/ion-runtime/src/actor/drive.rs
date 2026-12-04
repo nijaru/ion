@@ -1,9 +1,11 @@
+use futures_util::future::join_all;
 use ion_core::{
     AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail, MachineError,
     ToolStatus, TurnId, batch_allowance,
 };
 use ion_wire::{ContentPart, Request, Response, StopReason, WireError};
 use std::{
+    collections::VecDeque,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -25,7 +27,7 @@ pub(super) struct Work {
 pub(super) enum Done {
     Model(TurnId, AttemptId, Result<Response, WireError>),
     Prepared(TurnId, AttemptId, Result<Model, WireError>),
-    Tool(Call, ToolDone),
+    Tools(Vec<(Call, ToolDone)>),
 }
 
 impl SessionActor {
@@ -153,15 +155,17 @@ impl SessionActor {
                     self.approved = false;
                 }
             }
-            Done::Tool(call, done) => {
+            Done::Tools(tools) => {
                 let err = self.terminal.borrow().clone();
                 if let Some(err) = err {
                     return Err(err);
                 }
-                if done.panic {
-                    return Err(std::io::Error::other("tool panicked").into());
+                for (call, done) in tools {
+                    if done.panic {
+                        return Err(std::io::Error::other("tool panicked").into());
+                    }
+                    self.observe(call, done).await?;
                 }
-                self.observe(call, done).await?;
             }
         }
         Ok(())
@@ -195,29 +199,15 @@ impl SessionActor {
 
     pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
         let slots = self.calls.len();
-        let Some(DispatchedCall {
-            generation,
-            occ,
-            call_id,
-            tool,
-            args,
-            ..
-        }) = self.calls.pop_front()
-        else {
+        let Some(first) = self.calls.pop_front() else {
             return Ok(());
-        };
-        let call = Call {
-            generation,
-            occ,
-            call_id,
-            tool,
         };
         let head = self.head().await?;
         let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
         let turn = a.turn;
         if a.stopping {
             self.observe(
-                call,
+                describe(first).0,
                 ToolDone {
                     status: ToolStatus::Skipped,
                     out: ToolOutput {
@@ -233,7 +223,48 @@ impl SessionActor {
         }
         let cancel = self.token()?;
         let budget = batch_allowance(self.budget, slots, CAP);
-        let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel.child_token(), budget);
+        let parallel = |call: &DispatchedCall| {
+            self.profile
+                .tools
+                .get(&call.tool)
+                .is_some_and(crate::Tool::parallel)
+        };
+        let group = parallel(&first);
+        let mut calls = vec![first];
+        if group {
+            let (parallel, queued): (VecDeque<_>, _) = std::mem::take(&mut self.calls)
+                .into_iter()
+                .partition(parallel);
+            calls.extend(parallel);
+            self.calls = queued;
+        }
+        let jobs: Vec<_> = calls
+            .into_iter()
+            .map(|call| {
+                let (call, args) = describe(call);
+                let ctx = self.tool_context(&call, turn, cancel.child_token(), budget);
+                let p = self.profile.clone();
+                let approved = self.approved;
+                async move {
+                    let done = work::run_scoped(p, &call, args, turn, ctx, approved).await;
+                    (call, done)
+                }
+            })
+            .collect();
+        self.work = Some(Work {
+            join: tokio::spawn(async move { Done::Tools(join_all(jobs).await) }),
+        });
+        Ok(())
+    }
+
+    fn tool_context(
+        &self,
+        call: &Call,
+        turn: TurnId,
+        cancel: CancellationToken,
+        budget: usize,
+    ) -> ToolContext {
+        let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
         let port = self.store.port();
         ctx.scope = Some(super::Scope {
             tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
@@ -244,22 +275,14 @@ impl SessionActor {
             session_depth: self.depth,
             tool_depth: 0,
             turn,
-            generation,
-            occ,
+            generation: call.generation,
+            occ: call.occ,
             cancel: ctx.cancel.clone(),
             calls: Arc::default(),
             budget: Arc::new(AtomicUsize::new(budget)),
             terminal: self.terminal.clone(),
         });
-        let p = self.profile.clone();
-        let approved = self.approved;
-        self.work = Some(Work {
-            join: tokio::spawn(async move {
-                let done = work::run_scoped(p, &call, args, turn, ctx, approved).await;
-                Done::Tool(call, done)
-            }),
-        });
-        Ok(())
+        ctx
     }
 
     async fn observe(&mut self, call: Call, done: ToolDone) -> Result<(), RuntimeError> {
@@ -310,4 +333,16 @@ impl SessionActor {
             .clone()
             .ok_or_else(|| MachineError::NoActiveTurn.into())
     }
+}
+
+fn describe(call: DispatchedCall) -> (Call, serde_json::Value) {
+    (
+        Call {
+            generation: call.generation,
+            occ: call.occ,
+            call_id: call.call_id,
+            tool: call.tool,
+        },
+        call.args,
+    )
 }

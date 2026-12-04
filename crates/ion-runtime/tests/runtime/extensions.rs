@@ -302,10 +302,29 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
     let parent: Arc<dyn Tool> = Arc::new(fn_tool(
         spec("parent"),
         |_: Value, ctx: ToolContext| async move {
+            for spec in [
+                ChildSession {
+                    tools: Some(vec!["missing".into()]),
+                    ..ChildSession::new("child")
+                },
+                ChildSession {
+                    memory: true,
+                    resume: Some("00000000-0000-0000-0000-000000000000".into()),
+                    ..ChildSession::new("child")
+                },
+                ChildSession {
+                    cwd: Some(PathBuf::from("parent.db")),
+                    ..ChildSession::new("child")
+                },
+            ] {
+                assert!(matches!(
+                    ctx.spawn_child(spec).await,
+                    Err(RuntimeError::InvalidConfig(_))
+                ));
+            }
             let child = ctx.spawn_child(ChildSession {
-                prompt: "child".into(),
                 cwd: Some(PathBuf::from("child")),
-                memory: false,
+                ..ChildSession::new("child")
             });
             tokio::select! {
                 _ = ctx.cancel.cancelled() => Err(ToolError::Cancelled),

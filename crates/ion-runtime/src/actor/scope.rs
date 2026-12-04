@@ -18,8 +18,8 @@ use super::{
     work,
 };
 use crate::{
-    CatalogHandle, ChildSession, PreToolCall, RuntimeError, RuntimeProfile, ToolContext, ToolError,
-    ToolOutput, TurnSummary,
+    CatalogHandle, ChildOutcome, ChildSession, PreToolCall, RuntimeError, RuntimeProfile,
+    ToolContext, ToolError, ToolOutput,
 };
 
 const MAX_DEPTH: u8 = 8;
@@ -150,6 +150,10 @@ impl Scope {
 
     pub(crate) fn catalog(&self) -> &CatalogHandle {
         &self.catalog
+    }
+
+    pub(crate) fn profile(&self) -> &RuntimeProfile {
+        &self.profile
     }
 
     pub(crate) async fn invoke(&self, name: String, args: Value) -> Result<ToolOutput, ToolError> {
@@ -315,7 +319,7 @@ impl Scope {
         })
     }
 
-    pub(crate) async fn child(&self, spec: ChildSession) -> Result<TurnSummary, RuntimeError> {
+    pub(crate) async fn child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
         if self.session_depth >= MAX_DEPTH {
             return Err(RuntimeError::InvalidConfig(
                 "child session depth limit reached".into(),
@@ -324,28 +328,61 @@ impl Scope {
         if self.cancel.is_cancelled() {
             return Err(ToolError::Cancelled.into());
         }
-        let guard = self.tracker.register()?;
-        let cancel = self.cancel.child_token();
         let mut profile = (*self.profile).clone();
         if let Some(cwd) = spec.cwd {
             let path = profile.cwd.join(cwd);
             profile = profile.with_cwd(path)?;
         }
-        let path = if spec.memory {
-            None
-        } else {
-            self.path.as_ref().map(|path| {
-                (
-                    path.with_file_name(format!("child-{}.db", Uuid::now_v7())),
-                    true,
-                )
-            })
+        if let Some(tools) = spec.tools {
+            profile.tools = profile.tools.subset(tools)?;
+        }
+        if let Some(system) = spec.system {
+            profile.system = vec![system];
+        }
+        if let Some((provider, model)) = spec.model {
+            if model.provider.0.is_empty() || model.model.0.is_empty() {
+                return Err(RuntimeError::InvalidConfig("invalid child model".into()));
+            }
+            profile.provider = provider;
+            profile.model = model;
+        }
+        if let Some(max) = spec.max_steps.map(u64::from) {
+            if max == 0 || max > profile.max_steps {
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "child max_steps must be between 1 and {}",
+                    profile.max_steps
+                )));
+            }
+            profile.max_steps = max;
+        }
+        let parent = self.path.as_ref().filter(|_| !spec.memory);
+        let (id, create) = match spec.resume {
+            Some(id) => {
+                if parent.is_none() {
+                    return Err(RuntimeError::InvalidConfig(
+                        "child resume requires a persisted parent and child".into(),
+                    ));
+                }
+                if !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                    || Uuid::parse_str(&id).is_err()
+                {
+                    return Err(RuntimeError::InvalidConfig(
+                        "invalid child resume ID".into(),
+                    ));
+                }
+                (id, false)
+            }
+            None => (Uuid::now_v7().to_string(), true),
         };
+        let path = parent.map(|path| (path.with_file_name(format!("child-{id}.db")), create));
+        let guard = self.tracker.register()?;
+        let cancel = self.cancel.child_token();
         let depth = self.session_depth + 1;
         let signal = cancel.clone();
         let task = tokio::spawn(async move {
             let _guard = guard;
             let child = SessionActor::open_scoped(Arc::new(profile), path, cancel, depth).await?;
+            let journal = child.history_path().map(PathBuf::from);
             let result = tokio::select! {
                 biased;
                 () = signal.cancelled() => Err(ToolError::Cancelled.into()),
@@ -355,7 +392,11 @@ impl Scope {
             if !report.cleanup_errors.is_empty() {
                 return Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into());
             }
-            result
+            Ok(ChildOutcome {
+                child_id: id,
+                summary: result?,
+                journal,
+            })
         });
         task.await.map_err(super::join_error)?
     }

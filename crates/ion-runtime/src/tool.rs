@@ -1,6 +1,7 @@
 use std::{
     any::TypeId,
     collections::{BTreeMap, btree_map::Entry},
+    fmt,
     fs::File,
     future::Future,
     marker::PhantomData,
@@ -20,7 +21,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use crate::{RuntimeError, ToolError};
+use crate::{ModelProvider, RuntimeError, ToolError, TurnSummary};
 
 /// Runs a blocking tool effect while retaining session custody until it returns.
 pub async fn spawn_blocking<T: Send + 'static>(
@@ -89,11 +90,47 @@ pub struct ToolContext {
     pub(crate) scope: Option<crate::actor::Scope>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Default)]
 pub struct ChildSession {
     pub prompt: String,
     pub cwd: Option<PathBuf>,
     pub memory: bool,
+    pub tools: Option<Vec<String>>,
+    pub system: Option<String>,
+    pub model: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+    pub max_steps: Option<u32>,
+    pub resume: Option<String>,
+}
+
+impl ChildSession {
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl fmt::Debug for ChildSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChildSession")
+            .field("prompt", &self.prompt)
+            .field("cwd", &self.cwd)
+            .field("memory", &self.memory)
+            .field("tools", &self.tools)
+            .field("system", &self.system)
+            .field("model", &self.model.as_ref().map(|(_, model)| model))
+            .field("max_steps", &self.max_steps)
+            .field("resume", &self.resume)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChildOutcome {
+    pub child_id: String,
+    pub summary: TurnSummary,
+    pub journal: Option<PathBuf>,
 }
 
 impl ToolContext {
@@ -110,6 +147,16 @@ impl ToolContext {
         self.scope.as_ref().map(crate::actor::Scope::catalog)
     }
 
+    pub fn active_tools(&self) -> Option<&ToolCatalog> {
+        self.scope.as_ref().map(|scope| &scope.profile().tools)
+    }
+
+    pub fn system(&self) -> &[String] {
+        self.scope
+            .as_ref()
+            .map_or(&[], |scope| &scope.profile().system)
+    }
+
     pub fn effects(&self) -> Option<&crate::EffectTracker> {
         self.scope.as_ref().map(crate::actor::Scope::tracker)
     }
@@ -121,10 +168,7 @@ impl ToolContext {
         blocking(self.scope.as_ref(), run).await
     }
 
-    pub async fn spawn_child(
-        &self,
-        spec: ChildSession,
-    ) -> Result<crate::TurnSummary, RuntimeError> {
+    pub async fn spawn_child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
         let scope = self.scope.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("child session requires a runtime tool context".into())
         })?;
@@ -154,6 +198,11 @@ pub trait Tool: Send + Sync {
 
     fn replay(&self) -> ReplayPolicy {
         ReplayPolicy::Unsafe
+    }
+
+    /// Allows this call to run alongside other opted-in calls in the same batch.
+    fn parallel(&self) -> bool {
+        false
     }
 
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_>;
@@ -223,20 +272,44 @@ where
 }
 
 #[derive(Clone, Default)]
-pub struct CatalogHandle(Arc<Mutex<Option<ToolCatalog>>>);
+pub struct CatalogHandle {
+    staged: Arc<Mutex<Option<ToolCatalog>>>,
+    ceiling: Option<ToolCatalog>,
+}
 
 impl CatalogHandle {
+    pub(crate) fn restricted(tools: ToolCatalog) -> Self {
+        Self {
+            ceiling: Some(tools),
+            ..Self::default()
+        }
+    }
+
     pub fn stage(&self, tools: ToolCatalog) {
-        *self.0.lock().unwrap_or_else(|err| err.into_inner()) = Some(tools);
+        let tools = match &self.ceiling {
+            Some(ceiling) => ToolCatalog(Arc::new(
+                ceiling
+                    .0
+                    .iter()
+                    .filter(|(name, _)| tools.0.contains_key(*name))
+                    .map(|(name, entry)| (name.clone(), entry.clone()))
+                    .collect(),
+            )),
+            None => tools,
+        };
+        *self.staged.lock().unwrap_or_else(|err| err.into_inner()) = Some(tools);
     }
 
     pub(crate) fn take(&self) -> Option<ToolCatalog> {
-        self.0.lock().unwrap_or_else(|err| err.into_inner()).take()
+        self.staged
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
     }
 }
 
 #[derive(Clone, Default)]
-pub struct ToolCatalog(Arc<BTreeMap<String, Registered>>);
+pub struct ToolCatalog(Arc<BTreeMap<String, Arc<Registered>>>);
 
 struct Registered {
     tool: Arc<dyn Tool>,
@@ -273,13 +346,26 @@ impl ToolCatalog {
             let validator = jsonschema::validator_for(&spec.schema).map_err(|err| {
                 RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name))
             })?;
-            slot.insert(Registered {
+            slot.insert(Arc::new(Registered {
                 identity: tool.execution_identity(),
                 tool,
                 spec,
                 fp,
                 validator,
-            });
+            }));
+        }
+        Ok(Self(Arc::new(entries)))
+    }
+
+    pub(crate) fn subset(&self, names: Vec<String>) -> Result<Self, RuntimeError> {
+        let mut entries = BTreeMap::new();
+        for name in names {
+            let entry = self.0.get(&name).ok_or_else(|| {
+                RuntimeError::InvalidConfig(format!(
+                    "child tool {name:?} is not active in the parent"
+                ))
+            })?;
+            entries.insert(name, entry.clone());
         }
         Ok(Self(Arc::new(entries)))
     }

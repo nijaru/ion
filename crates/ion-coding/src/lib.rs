@@ -7,6 +7,7 @@ mod edit;
 mod file;
 pub mod instructions;
 mod read;
+pub mod subagent;
 mod write;
 
 use std::{
@@ -23,6 +24,7 @@ pub use bash::BashTool;
 pub use child_env::ChildEnv;
 pub use edit::EditTool;
 pub use read::ReadTool;
+pub use subagent::{RouteResolver, SubagentTool};
 pub use write::WriteTool;
 
 const CAP: usize = 50 * 1024;
