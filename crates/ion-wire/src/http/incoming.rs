@@ -24,13 +24,14 @@ impl Incoming {
         body: reqwest::Response,
         wire: WireFormat,
         provider: ProviderId,
+        model: &str,
         secrets: Secrets,
         idle: Duration,
     ) -> Self {
         Self {
             secrets,
             idle,
-            active: Some((body, Decoder::new(wire, provider))),
+            active: Some((body, Decoder::new(wire, provider, model))),
             chunk: Bytes::new(),
             sse: SseDecoder::new(),
             frames: VecDeque::new(),
@@ -123,12 +124,12 @@ enum Decoder {
 }
 
 impl Decoder {
-    fn new(wire: WireFormat, provider: ProviderId) -> Self {
+    fn new(wire: WireFormat, provider: ProviderId, model: &str) -> Self {
         match wire {
             WireFormat::Responses => Self::Responses(responses::ResponsesDecoder::new(provider)),
             WireFormat::Anthropic => Self::Anthropic(anthropic::AnthropicDecoder::new(provider)),
-            WireFormat::Gemini => Self::Gemini(gemini::GeminiDecoder::new(provider)),
-            WireFormat::ChatCompletions => Self::Chat(chat::ChatDecoder::new()),
+            WireFormat::Gemini => Self::Gemini(gemini::GeminiDecoder::for_model(provider, model)),
+            WireFormat::ChatCompletions => Self::Chat(chat::ChatDecoder::with_provider(provider)),
         }
     }
 

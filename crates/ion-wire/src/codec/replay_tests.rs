@@ -1,0 +1,356 @@
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+
+use super::{anthropic, chat, gemini, responses, tests::request};
+use crate::{
+    ContentPart, Continuation, Effort, ImageData, Message, OpaqueSig, Request, Role, prefix_hash,
+};
+
+fn msg(role: Role, parts: Vec<ContentPart>) -> Message {
+    Message { role, parts }
+}
+
+fn call(id: &str) -> ContentPart {
+    ContentPart::ToolCall {
+        id: id.into(),
+        name: "run".into(),
+        args: json!({}),
+    }
+}
+
+fn result(id: &str, text: &str, images: Vec<ImageData>) -> ContentPart {
+    ContentPart::ToolResult {
+        call_id: id.into(),
+        name: "run".into(),
+        text: text.into(),
+        images,
+        is_error: false,
+    }
+}
+
+fn png() -> ImageData {
+    ImageData {
+        media_type: "image/png".into(),
+        data_b64: "AA==".into(),
+    }
+}
+
+fn encode(req: &Request) -> [Value; 4] {
+    [
+        anthropic::encode_request(req).unwrap(),
+        chat::encode_request(req, "max_tokens").unwrap(),
+        gemini::encode_request(req).unwrap(),
+        responses::encode_request(req).unwrap(),
+    ]
+}
+
+#[test]
+fn normalizes_links_without_displacing_valid_ids() {
+    let long = "call_".to_owned() + &"x".repeat(100);
+    let ids = [
+        "call_a_b",
+        "call_valid",
+        "call_a b",
+        "call_a\tb",
+        &long,
+        "🦀",
+        "",
+    ];
+    let mut req = request("test");
+    req.system.clear();
+    req.messages = vec![
+        msg(Role::Assistant, ids.iter().map(|id| call(id)).collect()),
+        msg(
+            Role::Tool,
+            ids.iter().map(|id| result(id, "", vec![])).collect(),
+        ),
+    ];
+    let val = encode(&req);
+    assert_eq!(val, encode(&req));
+    for (wire, out) in val.iter().enumerate() {
+        let mut seen = HashSet::new();
+        for (i, id) in ids.iter().enumerate() {
+            let (a, b) = match wire {
+                0 => (
+                    &out["messages"][0]["content"][i]["id"],
+                    &out["messages"][1]["content"][i]["tool_use_id"],
+                ),
+                1 => (
+                    &out["messages"][0]["tool_calls"][i]["id"],
+                    &out["messages"][i + 1]["tool_call_id"],
+                ),
+                2 => (
+                    &out["contents"][0]["parts"][i]["functionCall"]["id"],
+                    &out["contents"][1]["parts"][i]["functionResponse"]["id"],
+                ),
+                3 => (
+                    &out["input"][i]["call_id"],
+                    &out["input"][ids.len() + i]["call_id"],
+                ),
+                _ => unreachable!(),
+            };
+            assert_eq!(a, b);
+            let got = a
+                .as_str()
+                .unwrap_or_else(|| panic!("missing ID for adapter {wire}: {id:?}"));
+            assert!(seen.insert(got));
+            assert!(!got.is_empty());
+            assert!(got.len() <= if wire == 1 { 40 } else { 64 });
+            assert!(!got.chars().any(|c| c.is_control() || c.is_whitespace()));
+            if wire != 3 {
+                assert!(
+                    got.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                );
+            }
+            if i <= 1 {
+                assert_eq!(got, *id);
+            }
+        }
+    }
+}
+
+#[test]
+fn anthropic_caches_recent_user_blocks_and_merges_steering() {
+    let mut req = request("anthropic");
+    req.system = vec!["first".into(), "last".into(), "".into()];
+    req.messages.extend([
+        msg(Role::Assistant, vec![ContentPart::Text("one".into())]),
+        msg(Role::User, vec![ContentPart::Text("next".into())]),
+        msg(
+            Role::Assistant,
+            vec![
+                ContentPart::Reasoning {
+                    text: "plan".into(),
+                    sig: None,
+                },
+                call("a"),
+                call("b"),
+            ],
+        ),
+        msg(Role::Tool, vec![result("a", "", vec![png()])]),
+        msg(Role::Tool, vec![result("b", "", vec![])]),
+        msg(
+            Role::User,
+            vec![
+                ContentPart::Text("steer".into()),
+                ContentPart::Text("".into()),
+            ],
+        ),
+    ]);
+    req.model.model.0 = "claude-sonnet-4-5".into();
+    let out = anthropic::encode_request(&req).unwrap();
+    let msgs = out["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 5);
+    assert!(out["system"][0].get("cache_control").is_none());
+    assert_eq!(out["system"][1]["cache_control"]["type"], "ephemeral");
+    assert!(msgs[0]["content"][0].get("cache_control").is_none());
+    assert_eq!(msgs[2]["content"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(msgs[3]["content"][0], json!({"type":"text","text":"plan"}));
+    assert_eq!(msgs[4]["role"], "user");
+    assert_eq!(msgs[4]["content"].as_array().unwrap().len(), 3);
+    assert_eq!(msgs[4]["content"][0]["content"][0]["type"], "image");
+    assert_eq!(msgs[4]["content"][1]["content"][0]["text"], "(no output)");
+    assert_eq!(msgs[4]["content"][2]["text"], "steer");
+    assert_eq!(msgs[4]["content"][2]["cache_control"]["type"], "ephemeral");
+    assert!(out.get("output_config").is_none());
+    assert!(out.get("thinking").is_none());
+}
+
+#[test]
+fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
+    let mut req = request("openai");
+    req.effort = None;
+    req.model.model.0 = "gpt-4.1".into();
+    assert!(
+        responses::encode_request(&req)
+            .unwrap()
+            .get("include")
+            .is_none()
+    );
+    for model in [
+        "o1",
+        "o3-mini",
+        "o4-mini",
+        "gpt-5.1",
+        "gpt-6-preview",
+        "custom/codex",
+    ] {
+        req.model.model.0 = model.into();
+        assert_eq!(
+            responses::encode_request(&req).unwrap()["include"],
+            json!(["reasoning.encrypted_content"])
+        );
+    }
+    req.model.model.0 = "gpt-4.1".into();
+    req.messages = vec![
+        msg(
+            Role::Assistant,
+            vec![
+                ContentPart::Reasoning {
+                    text: "plain".into(),
+                    sig: None,
+                },
+                ContentPart::Reasoning {
+                    text: "signed".into(),
+                    sig: Some(OpaqueSig {
+                        provider: req.model.provider.clone(),
+                        payload: json!({"type":"reasoning","encrypted_content":"opaque"}),
+                    }),
+                },
+                call("call_a"),
+                call("call_b"),
+            ],
+        ),
+        msg(
+            Role::Tool,
+            vec![
+                result("call_a", "ok", vec![]),
+                result("call_b", "see", vec![png()]),
+            ],
+        ),
+    ];
+    let out = responses::encode_request(&req).unwrap();
+    assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(
+        out["input"][0]["content"][0],
+        json!({"type":"output_text","text":"plain"})
+    );
+    assert_eq!(out["input"][1]["encrypted_content"], "opaque");
+    assert_eq!(out["input"][4]["output"], "ok");
+    assert_eq!(out["input"][5]["output"][0]["text"], "see");
+    assert_eq!(out["input"][5]["output"][1]["type"], "input_image");
+    req.model.provider.0 = "foreign".into();
+    assert!(
+        responses::encode_request(&req)
+            .unwrap()
+            .get("include")
+            .is_none()
+    );
+    req.effort = Some(Effort::High);
+    let out = responses::encode_request(&req).unwrap();
+    assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(out["reasoning"], json!({"effort":"high","summary":"auto"}));
+}
+
+#[test]
+fn responses_replays_full_input_if_retained_ids_would_change() {
+    let mut req = request("openai");
+    req.messages
+        .push(msg(Role::Assistant, vec![call("call_bad id")]));
+    req.continuation = Some(Continuation {
+        response_id: "retained".into(),
+        prefix_hash: prefix_hash(&req),
+        prefix_len: req.messages.len(),
+        stateful: true,
+    });
+    req.messages
+        .push(msg(Role::Tool, vec![result("call_bad id", "ok", vec![])]));
+    let out = responses::encode_request(&req).unwrap();
+    assert!(out.get("previous_response_id").is_none());
+    assert_eq!(out["input"][1]["call_id"], "call_bad_id");
+    assert_eq!(out["input"][1]["call_id"], out["input"][2]["call_id"]);
+}
+
+#[test]
+fn chat_downgrades_unsigned_foreign_and_standalone_reasoning() {
+    let mut req = request("llama.cpp");
+    let signed = ContentPart::Reasoning {
+        text: "plan".into(),
+        sig: Some(OpaqueSig {
+            provider: req.model.provider.clone(),
+            payload: Value::Null,
+        }),
+    };
+    req.messages = vec![
+        msg(
+            Role::Assistant,
+            vec![signed.clone(), ContentPart::Text("".into())],
+        ),
+        msg(
+            Role::Assistant,
+            vec![
+                ContentPart::Reasoning {
+                    text: "unsigned".into(),
+                    sig: None,
+                },
+                signed,
+                call("short"),
+            ],
+        ),
+        msg(Role::Tool, vec![result("short", "", vec![])]),
+    ];
+    let out = chat::encode_request(&req, "max_tokens").unwrap();
+    assert_eq!(
+        out["messages"][1],
+        json!({"role":"assistant","content":"plan"})
+    );
+    assert_eq!(out["messages"][2]["content"], "unsigned");
+    assert_eq!(out["messages"][2]["reasoning_content"], "plan");
+    assert_eq!(out["messages"][3]["content"], "(no output)");
+    req.model.provider.0 = "foreign".into();
+    let out = chat::encode_request(&req, "max_tokens").unwrap();
+    assert_eq!(out["messages"][2]["content"], "unsigned\nplan");
+    assert!(out["messages"][2].get("reasoning_content").is_none());
+}
+
+#[test]
+fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
+    let mut req = request("gemini");
+    req.model.model.0 = "models/gemini-2.5-pro".into();
+    req.messages = vec![
+        msg(
+            Role::Assistant,
+            vec![
+                ContentPart::Reasoning {
+                    text: "plain".into(),
+                    sig: None,
+                },
+                call("a"),
+                call("b"),
+            ],
+        ),
+        msg(Role::Tool, vec![result("a", "", vec![png()])]),
+        msg(Role::Tool, vec![result("b", "ok", vec![])]),
+    ];
+    for (level, budget) in [
+        (Effort::Low, 2048),
+        (Effort::Medium, 8192),
+        (Effort::High, 16384),
+        (Effort::XHigh, 24576),
+    ] {
+        req.effort = Some(level);
+        let out = gemini::encode_request(&req).unwrap();
+        assert_eq!(
+            out["generationConfig"]["thinkingConfig"],
+            json!({"thinkingBudget":budget,"includeThoughts":true})
+        );
+        assert_eq!(out["contents"][0]["parts"][0], json!({"text":"plain"}));
+        assert_eq!(
+            out["contents"][1]["parts"][1]["functionResponse"]["id"],
+            "b"
+        );
+        assert!(
+            out["contents"][1]["parts"][0]["functionResponse"]
+                .get("parts")
+                .is_none()
+        );
+        assert_eq!(out["contents"][2]["role"], "user");
+        assert_eq!(
+            out["contents"][2]["parts"][0]["inlineData"]["mimeType"],
+            "image/png"
+        );
+    }
+    req.model.model.0 = "gemini-3-pro-preview".into();
+    let out = gemini::encode_request(&req).unwrap();
+    assert_eq!(
+        out["generationConfig"]["thinkingConfig"],
+        json!({"thinkingLevel":"HIGH","includeThoughts":true})
+    );
+    assert_eq!(out["contents"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        out["contents"][1]["parts"][0]["functionResponse"]["parts"][0]["inlineData"]["mimeType"],
+        "image/png"
+    );
+}

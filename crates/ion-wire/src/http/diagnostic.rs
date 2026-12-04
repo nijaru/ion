@@ -10,9 +10,13 @@ use reqwest::{
 use serde_json::Value;
 
 use super::Endpoint;
-use crate::{WireError, codec::context_overflow};
+use crate::{
+    WireError,
+    codec::{context_overflow, throttled},
+};
 
 const DIAGNOSTIC_BYTES: usize = 4096;
+const ERROR_BODY_BYTES: usize = 16 * 1024;
 const DIAGNOSTIC_CHARS: usize = 512;
 
 #[derive(Clone, Default)]
@@ -43,14 +47,28 @@ impl Secrets {
             );
         }
         vals.retain(|s| !s.is_empty());
+        // A capped JSON body can lose its closing delimiters and reach redaction as raw text.
+        let escaped: Vec<_> = vals
+            .iter()
+            .filter_map(|s| {
+                let json = serde_json::to_string(s).ok()?;
+                let inner = json.get(1..json.len() - 1)?;
+                (inner != s).then(|| inner.to_owned())
+            })
+            .collect();
+        vals.extend(escaped);
         vals.sort_unstable();
         vals.dedup();
         Self(vals.into())
     }
 
     fn diagnostic(&self, msg: &str) -> String {
+        self.diagnostic_to(msg, msg.len())
+    }
+
+    fn diagnostic_to(&self, msg: &str, end: usize) -> String {
         // Match beyond the display window so a credential crossing its edge is still hidden.
-        let end = msg.floor_char_boundary(DIAGNOSTIC_BYTES.min(msg.len()));
+        let end = msg.floor_char_boundary(DIAGNOSTIC_BYTES.min(end));
         let mut mask = None;
         for s in self.0.iter() {
             let find = memchr::memmem::Finder::new(s.as_bytes());
@@ -112,74 +130,160 @@ impl Secrets {
     }
 }
 
-pub(super) fn retry_after(h: &HeaderMap, now: SystemTime) -> Option<u64> {
-    let s = h.get(RETRY_AFTER)?.to_str().ok()?.trim();
-    if let Ok(n) = s.parse::<u64>() {
-        return Some(n.saturating_mul(1000));
+fn should_retry(h: &HeaderMap) -> Option<bool> {
+    match h.get("x-should-retry")?.to_str().ok()?.trim() {
+        s if s.eq_ignore_ascii_case("true") => Some(true),
+        s if s.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
     }
-    let dt = httpdate::parse_http_date(s)
-        .ok()?
-        .duration_since(now)
-        .unwrap_or_default();
-    Some(dt.as_millis().try_into().unwrap_or(u64::MAX))
 }
 
-async fn body(resp: &mut Response) -> Option<Vec<u8>> {
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        if chunk.len() > DIAGNOSTIC_BYTES - buf.len() {
-            // A partial diagnostic can contain only the prefix of an echoed credential.
-            return None;
-        }
-        buf.extend_from_slice(&chunk);
+pub(super) fn retry_after(h: &HeaderMap, now: SystemTime) -> Option<u64> {
+    if should_retry(h) == Some(false) {
+        return None;
     }
-    Some(buf)
+    let numeric = |s: &str, scale: f64| {
+        let n: f64 = s.parse().ok()?;
+        (n.is_finite() && n >= 0.0).then(|| (n * scale).ceil() as u64)
+    };
+    if let Some(n) = h
+        .get("retry-after-ms")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| numeric(s.trim(), 1.0))
+    {
+        return Some(n);
+    }
+    let s = h.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    numeric(s, 1000.0).or_else(|| {
+        let dt = httpdate::parse_http_date(s)
+            .ok()?
+            .duration_since(now)
+            .unwrap_or_default();
+        Some(dt.as_millis().try_into().unwrap_or(u64::MAX))
+    })
+}
+
+async fn body(resp: &mut Response, buf: &mut Vec<u8>) -> bool {
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let left = ERROR_BODY_BYTES - buf.len();
+                buf.extend_from_slice(&chunk[..chunk.len().min(left)]);
+                if chunk.len() >= left {
+                    return false;
+                }
+            }
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
 }
 
 pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration) -> WireError {
     let status = resp.status();
-    let retry = retry_after(resp.headers(), SystemTime::now());
     if status.is_redirection() {
-        return WireError::Transport(format!("provider redirect refused (HTTP {status})"));
+        return WireError::InvalidRequest(format!("provider redirect refused (HTTP {status})"));
     }
-    let buf = tokio::time::timeout(wait, body(&mut resp))
+    let hint = should_retry(resp.headers());
+    let retry = retry_after(resp.headers(), SystemTime::now());
+    let mut buf = Vec::new();
+    let complete = tokio::time::timeout(wait, body(&mut resp, &mut buf))
         .await
-        .ok()
-        .flatten()
         .unwrap_or_default();
-    let body = String::from_utf8_lossy(&buf);
+    let raw = String::from_utf8_lossy(&buf);
     let val: Value = serde_json::from_slice(&buf).unwrap_or_default();
-    let text = val
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .or_else(|| val["message"].as_str())
-        .unwrap_or(&body);
     let err = &val["error"];
-    let overflow = [err["code"].as_str(), err["type"].as_str(), Some(text)]
-        .into_iter()
-        .flatten()
-        .any(context_overflow);
-    let text = secrets.diagnostic(text);
+    let parsed = err["message"].as_str().or_else(|| val["message"].as_str());
+    let text = parsed.unwrap_or(&raw);
+    let fields = [
+        err["code"].as_str(),
+        err["type"].as_str(),
+        val["code"].as_str(),
+        Some(text),
+    ];
+    let overflow = !fields.into_iter().flatten().any(throttled)
+        && fields.into_iter().flatten().any(context_overflow);
+    let text = if complete || parsed.is_some() {
+        secrets.diagnostic(text)
+    } else {
+        // Hide any suffix that could start a partial secret, including a split UTF-8 character.
+        let lookahead = secrets
+            .0
+            .iter()
+            .map(|s| s.len().saturating_add(3))
+            .max()
+            .unwrap_or_default();
+        let end = raw.floor_char_boundary(raw.len().saturating_sub(lookahead));
+        secrets.diagnostic_to(&raw, end)
+    };
     let msg = if text.trim().is_empty() {
         format!("HTTP {status}")
     } else {
         format!("HTTP {status}: {}", text.trim())
     };
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => WireError::Auth(msg),
-        StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE | StatusCode::TOO_MANY_REQUESTS
-            if overflow =>
+    let raw = raw.to_ascii_lowercase();
+    match status.as_u16() {
+        401 | 403 => WireError::Auth(msg),
+        _ if err["code"] == "previous_response_not_found"
+            || val["code"] == "previous_response_not_found" =>
+        {
+            WireError::PreviousResponseNotFound(msg)
+        }
+        400 | 413 | 422
+            if overflow
+                || (status == StatusCode::PAYLOAD_TOO_LARGE
+                    && complete
+                    && raw.trim().is_empty()) =>
         {
             WireError::ContextOverflow(msg)
         }
-        StatusCode::TOO_MANY_REQUESTS => WireError::RateLimit {
+        400 | 404 | 405 | 413 | 422 => WireError::InvalidRequest(msg),
+        429 if [
+            "insufficient_quota",
+            "billing",
+            "quota exceeded",
+            "out of budget",
+            "usage_limit_reached",
+            "gousagelimiterror",
+            "freeusagelimiterror",
+        ]
+        .iter()
+        .any(|p| raw.contains(p)) =>
+        {
+            WireError::InvalidRequest(msg)
+        }
+        _ if hint == Some(false) => WireError::InvalidRequest(msg),
+        429 | 529 => WireError::RateLimit {
             retry_after_ms: retry,
             msg,
         },
-        _ if err["code"] == "previous_response_not_found" => {
-            WireError::PreviousResponseNotFound(msg)
+        _ if [
+            "overloaded",
+            "server_busy",
+            "at capacity",
+            "too many requests",
+        ]
+        .iter()
+        .any(|p| raw.contains(p)) =>
+        {
+            WireError::RateLimit {
+                retry_after_ms: retry,
+                msg,
+            }
         }
-        StatusCode::BAD_REQUEST => WireError::InvalidRequest(msg),
-        _ => WireError::Transport(msg),
+        408 | 409 | 500 | 502 | 503 | 504 | 520 | 524 => transient(msg, retry),
+        _ if hint == Some(true) => transient(msg, retry),
+        _ => WireError::InvalidRequest(msg),
+    }
+}
+
+fn transient(msg: String, retry_after_ms: Option<u64>) -> WireError {
+    if retry_after_ms.is_some() {
+        WireError::RateLimit {
+            retry_after_ms,
+            msg,
+        }
+    } else {
+        WireError::Transport(msg)
     }
 }

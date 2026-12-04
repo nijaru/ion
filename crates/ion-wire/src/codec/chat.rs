@@ -2,8 +2,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::*;
-use crate::{Request, StopReason, Usage};
+use super::{
+    ids::{IdFormat, Ids},
+    *,
+};
+use crate::{OpaqueSig, ProviderId, Request, StopReason, Usage};
 
 const MAX_CALL_ID: usize = 256;
 
@@ -23,6 +26,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         .iter()
         .map(|s| json!({"role":"system","content":s}))
         .collect();
+    let ids = Ids::new(&req.messages, IdFormat::Chat);
     let mut tool_media = Vec::new();
     for msg in &req.messages {
         if msg.role != Role::Tool && !tool_media.is_empty() {
@@ -33,20 +37,17 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         let mut reasoning = Vec::new();
         for part in &msg.parts {
             match part {
-                ContentPart::Text(s) => content.push(text(s)),
+                ContentPart::Text(s) if !s.is_empty() => content.push(text(s)),
                 ContentPart::Image(img) => content.push(image(img)),
-                ContentPart::Reasoning {
-                    text: s,
-                    sig: Some(sig),
-                } if sig.provider != req.model.provider && !s.is_empty() => content.push(text(s)),
-                ContentPart::Reasoning { text, .. }
-                    if msg.role == Role::Assistant && !text.is_empty() =>
+                ContentPart::Reasoning { text: s, sig: Some(sig) }
+                    if msg.role == Role::Assistant && sig.provider == req.model.provider && !s.is_empty() =>
                 {
-                    reasoning.push(text.as_str())
+                    reasoning.push(s.as_str());
                 }
-                ContentPart::Reasoning { .. } => {}
+                ContentPart::Reasoning { text: s, .. } if !s.is_empty() => content.push(text(s)),
+                ContentPart::Text(_) | ContentPart::Reasoning { .. } => {}
                 ContentPart::ToolCall { id, name, args } => calls.push(json!({
-                    "type":"function","id":id,"function":{"name":name,"arguments":args.to_string()}
+                    "type":"function","id":ids.get(id),"function":{"name":name,"arguments":args.to_string()}
                 })),
                 ContentPart::ToolResult {
                     call_id,
@@ -54,10 +55,15 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                     images,
                     ..
                 } => {
-                    msgs.push(json!({"role":"tool","tool_call_id":call_id,"content":s}));
+                    let s = if s.is_empty() && images.is_empty() { "(no output)" } else { s };
+                    msgs.push(json!({"role":"tool","tool_call_id":ids.get(call_id),"content":s}));
                     content.extend(images.iter().map(image));
                 }
             }
+        }
+        if content.is_empty() && calls.is_empty() && !reasoning.is_empty() {
+            content.push(text(&reasoning.join("\n")));
+            reasoning.clear();
         }
         if msg.role == Role::Tool {
             // Image follow-ups must come after the entire parallel batch of tool responses.
@@ -112,6 +118,7 @@ fn image(img: &ImageData) -> Value {
 
 #[derive(Debug, Default)]
 pub struct ChatDecoder {
+    provider: Option<ProviderId>,
     parts: Vec<ContentPart>,
     calls: BTreeMap<u64, Call>,
     usage: Option<Usage>,
@@ -131,6 +138,13 @@ struct Call {
 impl ChatDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_provider(provider: ProviderId) -> Self {
+        Self {
+            provider: Some(provider),
+            ..Self::default()
+        }
     }
 
     pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
@@ -192,7 +206,10 @@ impl ChatDecoder {
                     Some(ContentPart::Reasoning { text, .. }) => text.push_str(s),
                     _ => self.parts.push(ContentPart::Reasoning {
                         text: s.into(),
-                        sig: None,
+                        sig: self.provider.clone().map(|provider| OpaqueSig {
+                            provider,
+                            payload: Value::Null,
+                        }),
                     }),
                 }
                 out.push(s.len(), || StreamEvent::ReasoningDelta(s.into()))?;

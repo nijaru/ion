@@ -1,6 +1,8 @@
 mod diagnostic;
 mod exchange;
 mod incoming;
+mod retry;
+pub use retry::HttpRetryConfig;
 
 use diagnostic::{Secrets, status};
 use incoming::Incoming;
@@ -20,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::{
-    ProviderId, Request, StreamEvent, WireError,
+    Request, StreamEvent, WireError,
     codec::{anthropic, chat, gemini, responses},
 };
 
@@ -71,6 +73,7 @@ pub struct HttpClient {
     base_url: Url,
     secrets: Secrets,
     timeouts: HttpTimeouts,
+    retry: HttpRetryConfig,
     headers: HeaderMap,
     chat_token_field: Option<String>,
 }
@@ -115,9 +118,15 @@ impl HttpClient {
             base_url,
             secrets,
             timeouts,
+            retry: HttpRetryConfig::default(),
             headers,
             chat_token_field,
         })
+    }
+
+    pub fn with_retry(mut self, retry: HttpRetryConfig) -> Self {
+        self.retry = retry;
+        self
     }
 
     pub async fn stream(
@@ -137,11 +146,11 @@ impl HttpClient {
             )?,
         };
         let client = self.clone();
-        let provider = req.model.provider.clone();
-        exchange::stream(req, url, body, move |url, body| {
+        let model = req.model.clone();
+        exchange::stream(req, url, body, self.retry, move |url, body| {
             let client = client.clone();
-            let provider = provider.clone();
-            async move { client.send(url, &body, &provider).await }
+            let model = model.clone();
+            async move { client.send(url, &body, &model).await }
         })
         .await
     }
@@ -150,7 +159,7 @@ impl HttpClient {
         &self,
         url: Url,
         body: &serde_json::Value,
-        provider: &ProviderId,
+        model: &crate::ModelRef,
     ) -> Result<Incoming, WireError> {
         let req = self
             .client
@@ -167,7 +176,8 @@ impl HttpClient {
         Ok(Incoming::new(
             resp,
             self.wire,
-            provider.clone(),
+            model.provider.clone(),
+            &model.model.0,
             self.secrets.clone(),
             self.timeouts.sse_idle,
         ))

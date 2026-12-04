@@ -1,0 +1,337 @@
+use super::*;
+use serde_json::{Value, json};
+
+const DONE: &str = "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n";
+
+fn reply(status: &str, hdr: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\n{hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn serve(sock: TcpListener, replies: Vec<String>) -> (String, thread::JoinHandle<Vec<Value>>) {
+    let url = format!("http://{}", sock.local_addr().unwrap());
+    let join = thread::spawn(move || {
+        replies
+            .into_iter()
+            .map(|reply| {
+                let (mut conn, _) = sock.accept().unwrap();
+                let (_, body) = read_request(&mut conn);
+                conn.write_all(reply.as_bytes()).unwrap();
+                serde_json::from_str(&body).unwrap()
+            })
+            .collect()
+    });
+    (url, join)
+}
+
+#[test]
+fn retries_transients_and_falls_back_with_full_input() {
+    let mut req = request("openai");
+    req.continuation = Some(crate::Continuation {
+        response_id: "expired".into(),
+        prefix_hash: crate::prefix_hash(&req),
+        prefix_len: req.messages.len(),
+        stateful: true,
+    });
+    req.messages.push(crate::Message {
+        role: crate::Role::User,
+        parts: vec![crate::ContentPart::Text("suffix".into())],
+    });
+    for stale in [
+        reply(
+            "404 Not Found",
+            "",
+            r#"{"error":{"code":"previous_response_not_found"}}"#,
+        ),
+        reply(
+            "200 OK",
+            "",
+            "data: {\"type\":\"error\",\"code\":\"previous_response_not_found\"}\n\n",
+        ),
+    ] {
+        let Some(sock) = listener() else { return };
+        let (url, join) = serve(
+            sock,
+            vec![
+                reply("503 Service Unavailable", "Retry-After: 0.001\r\n", "busy"),
+                stale,
+                reply(
+                    "429 Too Many Requests",
+                    "Retry-After-Ms: 0.5\r\n",
+                    "try later",
+                ),
+                reply("200 OK", "", DONE),
+            ],
+        );
+        let client = HttpClient::new(endpoint(&url, WireFormat::Responses)).unwrap();
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let rx = client.stream(&req).await.unwrap();
+                pin_mut!(rx);
+                assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
+                assert!(rx.next().await.is_none());
+            })
+            .await
+            .unwrap();
+        });
+        let bodies = join.join().unwrap();
+        assert_eq!(bodies[0], bodies[1]);
+        assert_eq!(bodies[0]["previous_response_id"], "expired");
+        assert_eq!(bodies[2], bodies[3]);
+        assert!(bodies[2].get("previous_response_id").is_none());
+        assert_eq!(bodies[2]["input"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn respects_retry_budget_and_stops_on_terminal_errors() {
+    for (status, hdr, body, retries, expected) in [
+        (
+            "503 Service Unavailable",
+            "Retry-After-Ms: 0\r\n",
+            "busy",
+            2,
+            Some(0),
+        ),
+        (
+            "429 Too Many Requests",
+            "Retry-After: 60.001\r\n",
+            "later",
+            0,
+            Some(60_001),
+        ),
+        (
+            "500 Internal Server Error",
+            "X-Should-Retry: false\r\n",
+            "busy",
+            0,
+            None,
+        ),
+        (
+            "429 Too Many Requests",
+            "X-Should-Retry: true\r\n",
+            "GoUsageLimitError: secret",
+            0,
+            None,
+        ),
+        ("413 Payload Too Large", "", "body too large", 0, None),
+    ] {
+        let Some(sock) = listener() else { return };
+        let check = sock.try_clone().unwrap();
+        let (url, join) = serve(sock, vec![reply(status, hdr, body); 1 + retries]);
+        let client = HttpClient::new(endpoint(&url, WireFormat::Responses))
+            .unwrap()
+            .with_retry(HttpRetryConfig {
+                max_retries: 2,
+                ..HttpRetryConfig::default()
+            });
+        let err = runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), client.stream(&request("openai")))
+                .await
+                .unwrap()
+                .err()
+                .unwrap()
+        });
+        assert_eq!(err.retry_after_ms(), expected);
+        assert_eq!(err.is_retryable(), expected.is_some());
+        assert!(!err.to_string().contains("secret"));
+        assert_eq!(join.join().unwrap().len(), 1 + retries);
+        check.set_nonblocking(true).unwrap();
+        assert_eq!(
+            check.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn classifies_a_long_body_and_redacts_across_the_display_window() {
+    let Some(sock) = listener() else { return };
+    let key = "test-credential";
+    let body = format!(
+        "diagnostic {}{key}{} insufficient_quota {}",
+        "\n".repeat(4080),
+        " ".repeat(5000),
+        "x".repeat(20_000)
+    );
+    let (url, join) = serve(sock, vec![reply("429 Too Many Requests", "", &body)]);
+    let mut ep = endpoint(&url, WireFormat::Responses);
+    ep.api_key = Some(key.into());
+    let client = HttpClient::new(ep).unwrap();
+    let err = runtime().block_on(async { client.stream(&request("openai")).await.err().unwrap() });
+    assert!(matches!(err, WireError::InvalidRequest(s) if s.ends_with("diagnostic [redacted]")));
+    join.join().unwrap();
+}
+
+#[test]
+fn gemini_model_selects_signature_validation_over_http() {
+    let body = json!({"candidates":[{"finishReason":"STOP","content":{"parts":[
+        {"thought":true,"text":"plan"},
+        {"functionCall":{"id":"id","name":"run","args":{}}}
+    ]}}]});
+    for (model, legacy) in [("gemini-2.5-pro", true), ("gemini-3-pro-preview", false)] {
+        let Some(sock) = listener() else { return };
+        let (url, join) = serve(
+            sock,
+            vec![reply("200 OK", "", &format!("data: {body}\n\n"))],
+        );
+        let client = HttpClient::new(endpoint(&url, WireFormat::Gemini)).unwrap();
+        let mut req = request("gemini");
+        req.model.model.0 = model.into();
+        runtime().block_on(async {
+            let rx = client.stream(&req).await.unwrap();
+            pin_mut!(rx);
+            if legacy {
+                assert!(matches!(rx.next().await, Some(Ok(StreamEvent::ReasoningDelta(_)))));
+                assert!(matches!(rx.next().await, Some(Ok(StreamEvent::ToolCallDelta { .. }))));
+                assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
+            } else {
+                assert!(matches!(rx.next().await, Some(Err(WireError::Protocol(s))) if s.contains("thoughtSignature")));
+            }
+            assert!(rx.next().await.is_none());
+        });
+        join.join().unwrap();
+    }
+}
+
+#[test]
+fn classifies_http_status_and_provider_hints() {
+    runtime().block_on(async {
+        for (code, text, hint, want) in [
+            (408, "timeout", "", "transport"),
+            (409, "", "", "transport"),
+            (500, "", "", "transport"),
+            (502, "", "", "transport"),
+            (503, "", "", "transport"),
+            (504, "", "", "transport"),
+            (520, "", "", "transport"),
+            (524, "", "", "transport"),
+            (501, "", "true", "rate"),
+            (529, "", "", "rate"),
+            (502, "upstream overloaded", "", "rate"),
+            (500, "server_busy", "", "rate"),
+            (502, "at capacity", "", "rate"),
+            (502, "too many requests", "", "rate"),
+            (429, "too many tokens: token limit exceeded", "", "rate"),
+            (429, "insufficient_quota", "", "invalid"),
+            (429, "Please update billing", "", "invalid"),
+            (429, "Quota exceeded", "", "invalid"),
+            (429, "out of budget", "", "invalid"),
+            (429, "usage_limit_reached", "", "invalid"),
+            (429, "GoUsageLimitError", "", "invalid"),
+            (429, "FreeUsageLimitError", "", "invalid"),
+            (400, "bad parameters", "true", "invalid"),
+            (401, "bad key", "true", "auth"),
+            (403, "forbidden", "", "auth"),
+            (404, "unknown model", "", "invalid"),
+            (405, "", "", "invalid"),
+            (422, "", "", "invalid"),
+            (413, "", "", "overflow"),
+            (413, r#"{"error":{"type":"request_too_large"}}"#, "", "overflow"),
+            (413, "request body too large", "", "invalid"),
+            (400, "Please reduce the length of the messages", "", "overflow"),
+            (400, r#"{"error":{"code":"context_length_exceeded","message":"rate limit: too many tokens"}}"#, "", "invalid"),
+            (503, "overloaded", "false", "invalid"),
+            (503, "", "true", "rate"),
+            (307, "", "true", "invalid"),
+        ] {
+            let mut resp = ::http::Response::builder().status(code);
+            if !hint.is_empty() {
+                resp = resp.header("x-should-retry", hint).header("retry-after", "1.5");
+            }
+            let resp = resp.body(text).unwrap().into();
+            let err = status(resp, &Secrets::default(), Duration::from_secs(1)).await;
+            let got = match err {
+                WireError::RateLimit { .. } => "rate",
+                WireError::Transport(_) => "transport",
+                WireError::InvalidRequest(_) => "invalid",
+                WireError::Auth(_) => "auth",
+                WireError::ContextOverflow(_) => "overflow",
+                _ => panic!("{err}"),
+            };
+            assert_eq!(got, want, "{code}: {text}");
+            if want == "rate" && hint == "true" {
+                assert_eq!(err.retry_after_ms(), Some(1500));
+            }
+        }
+    });
+}
+
+#[test]
+fn schedules_exponential_backoff_and_honors_server_delay() {
+    runtime().block_on(async {
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let delays = [None, None, Some(7), None, None, None, None, Some(60_001)];
+        let mut sent = Vec::new();
+        let cfg = HttpRetryConfig {
+            max_retries: 10,
+            ..HttpRetryConfig::default()
+        };
+        let mut retries = super::super::retry::Retries::new(cfg);
+        let res = retries
+            .send(
+                &mut |url, body| {
+                    assert_eq!(url.as_str(), "http://127.0.0.1/");
+                    assert_eq!(body, json!({"input":"same request"}));
+                    let hint = delays[sent.len()];
+                    sent.push(start.elapsed().as_millis());
+                    std::future::ready(Err(match hint {
+                        Some(ms) => WireError::RateLimit {
+                            retry_after_ms: Some(ms),
+                            msg: "busy".into(),
+                        },
+                        None => WireError::Transport("busy".into()),
+                    }))
+                },
+                Url::parse("http://127.0.0.1/").unwrap(),
+                json!({"input":"same request"}),
+            )
+            .await;
+        assert_eq!(sent.len(), 8);
+        for (times, want) in sent.windows(2).zip([500, 1000, 7, 4000, 8000, 8000, 8000]) {
+            assert!((want..=want + 1).contains(&(times[1] - times[0])));
+        }
+        assert_eq!(res.err().unwrap().retry_after_ms(), Some(60_001));
+        assert_eq!(start.elapsed().as_millis(), sent[7]);
+    });
+}
+
+#[test]
+fn retains_classification_and_safely_redacts_a_capped_body() {
+    let key = "test-credential";
+    let body = format!(
+        "diagnostic {}{key}{} insufficient_quota {}",
+        "\n".repeat(4080),
+        " ".repeat(5000),
+        "x".repeat(20_000)
+    );
+    let resp = ::http::Response::builder()
+        .status(429)
+        .body(body)
+        .unwrap()
+        .into();
+    let mut ep = endpoint("https://api.example", WireFormat::Responses);
+    ep.api_key = Some(key.into());
+    let err = runtime().block_on(status(resp, &Secrets::new(&ep), Duration::from_secs(1)));
+    assert!(matches!(err, WireError::InvalidRequest(s) if s.ends_with("diagnostic [redacted]")));
+}
+
+#[test]
+fn redacts_escaped_credentials_when_capped_json_cannot_be_parsed() {
+    let key = r#"secret"with\escapes"#;
+    let body = json!({"error":{"message":format!("{key} {}", "x".repeat(20_000))}}).to_string();
+    let resp = ::http::Response::builder()
+        .status(500)
+        .body(body)
+        .unwrap()
+        .into();
+    let mut ep = endpoint("https://api.example", WireFormat::Responses);
+    ep.api_key = Some(key.into());
+    let err = runtime().block_on(status(resp, &Secrets::new(&ep), Duration::from_secs(1)));
+    assert!(
+        matches!(err, WireError::Transport(s) if s.contains("[redacted]") && !s.contains("secret"))
+    );
+}

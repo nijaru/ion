@@ -49,8 +49,12 @@ fn stalled_response_headers_time_out() {
             .unwrap();
         let _ = conn.read(&mut [0]);
     });
-    let client =
-        HttpClient::with_timeouts(endpoint(&url, WireFormat::Responses), timeouts()).unwrap();
+    let client = HttpClient::with_timeouts(endpoint(&url, WireFormat::Responses), timeouts())
+        .unwrap()
+        .with_retry(HttpRetryConfig {
+            max_retries: 0,
+            ..HttpRetryConfig::default()
+        });
     runtime().block_on(async {
         let err = client.stream(&request("openai")).await.err().unwrap();
         assert!(matches!(err, WireError::Transport(s) if s.contains("headers timed out")));
@@ -75,7 +79,9 @@ fn stalled_diagnostics_and_comment_only_streams_time_out() {
         )
         .await
         .unwrap();
-        assert!(matches!(err, WireError::Transport(s) if s == "HTTP 502 Bad Gateway"));
+        assert!(
+            matches!(err, WireError::Transport(s) if s == "HTTP 502 Bad Gateway: provider said")
+        );
 
         let chunks = stream::unfold((), |()| async {
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -89,6 +95,7 @@ fn stalled_diagnostics_and_comment_only_streams_time_out() {
             resp.into(),
             WireFormat::Responses,
             ProviderId("openai".into()),
+            "model",
             Secrets::default(),
             timeouts().sse_idle,
         );
@@ -141,6 +148,7 @@ fn redacts_all_needles_before_shortening_http_and_sse_errors() {
                     resp.into(),
                     WireFormat::Responses,
                     ProviderId("openai".into()),
+                    "model",
                     secrets.clone(),
                     Duration::from_secs(1),
                 );
@@ -168,6 +176,7 @@ fn gemini_http_done_includes_trailing_usage() {
         ::http::Response::new(data).into(),
         WireFormat::Gemini,
         ProviderId("gemini".into()),
+        "model",
         Secrets::default(),
         Duration::from_secs(1),
     );
@@ -199,6 +208,7 @@ fn silent_protocol_events_refresh_the_progress_deadline() {
             resp.into(),
             WireFormat::Anthropic,
             ProviderId("anthropic".into()),
+            "model",
             Secrets::default(),
             timeouts().sse_idle,
         );
@@ -226,6 +236,7 @@ fn terminal_event_drains_a_trailer_without_waiting_indefinitely() {
             resp.into(),
             WireFormat::Responses,
             ProviderId("openai".into()),
+            "model",
             Secrets::default(),
             timeouts().sse_idle,
         );

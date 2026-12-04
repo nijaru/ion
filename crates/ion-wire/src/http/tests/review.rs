@@ -154,6 +154,7 @@ async fn synthetic_response(code: u16, body: String) -> Result<Incoming, WireErr
             resp.into(),
             WireFormat::Responses,
             ProviderId("openai".into()),
+            "model",
             Secrets::default(),
             Duration::from_secs(1),
         ))
@@ -190,11 +191,17 @@ fn synthetic_responses_cover_retry_boundaries_without_sockets() {
             std::iter::once(first).chain(fallback.map(|(code, body)| (code, body.into())));
         let mut bodies = Vec::new();
         runtime().block_on(async {
-            let rx = exchange::stream(&req, url, first_body, |_, body| {
-                bodies.push(body);
-                let (code, reply) = replies.next().expect("unexpected extra attempt");
-                synthetic_response(code, reply)
-            })
+            let rx = exchange::stream(
+                &req,
+                url,
+                first_body,
+                HttpRetryConfig::default(),
+                |_, body| {
+                    bodies.push(body);
+                    let (code, reply) = replies.next().expect("unexpected extra attempt");
+                    synthetic_response(code, reply)
+                },
+            )
             .await
             .unwrap();
             pin_mut!(rx);
@@ -246,6 +253,7 @@ fn clean_chat_eof_and_partial_done_are_distinct_without_sockets() {
                 resp.into(),
                 WireFormat::ChatCompletions,
                 ProviderId("openai".into()),
+                "model",
                 Secrets::default(),
                 Duration::from_secs(1),
             );
@@ -272,7 +280,7 @@ fn http_200_stream_errors_redact_the_key() {
             let req = stateful_request();
             let body = responses::encode_request(&req).unwrap();
             let url = Url::parse("https://example.com/v1/responses").unwrap();
-            let rx = exchange::stream(&req, url, body, |_, _| {
+            let rx = exchange::stream(&req, url, body, HttpRetryConfig::default(), |_, _| {
                 let resp = ::http::Response::builder()
                     .status(200)
                     .body(format!("data: {error}\n\n"))
@@ -281,6 +289,7 @@ fn http_200_stream_errors_redact_the_key() {
                     resp.into(),
                     WireFormat::Responses,
                     ProviderId("openai".into()),
+                    "model",
                     Secrets::new(&Endpoint {
                         api_key: Some(key.into()),
                         ..endpoint("https://example.com", WireFormat::Responses)

@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use super::*;
+use super::{
+    ids::{IdFormat, Ids},
+    *,
+};
 use crate::{ProviderId, Request, prefix_hash_of};
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
@@ -19,24 +22,31 @@ pub(crate) fn encode_full(req: &Request) -> Result<Value, WireError> {
 fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
     let mut out = json!({
         "model": req.model.model.0, "store": false, "stream": true,
-        "max_output_tokens": req.max_output,
-        "include": ["reasoning.encrypted_content"]
+        "max_output_tokens": req.max_output
     });
     if !req.system.is_empty() {
         out["instructions"] = json!(req.system.join("\n\n"));
     }
     if let Some(e) = req.effort {
-        out["reasoning"] = json!({"effort": effort(e)});
+        out["reasoning"] = json!({"effort": effort(e), "summary": "auto"});
     }
+    if req.effort.is_some() || reasoning_model(&req.model.model.0) || reasoning_history(req) {
+        out["include"] = json!(["reasoning.encrypted_content"]);
+    }
+    let ids = Ids::new(&req.messages, IdFormat::Responses);
     let mut start = 0;
     if let Some(c) = continuation.filter(|c| c.stateful) {
         out["store"] = json!(true);
-        if !c.response_id.is_empty() && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash) {
+        if !c.response_id.is_empty()
+            && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash)
+            // The preceding response can contain provider-generated IDs the server retained verbatim.
+            && ids.preserves(&req.messages[..c.prefix_len])
+        {
             out["previous_response_id"] = json!(c.response_id);
             start = c.prefix_len;
         }
     }
-    out["input"] = json!(input(req, start));
+    out["input"] = json!(input(req, start, &ids));
     if !req.tools.is_empty() {
         out["tools"] = json!(
             req.tools
@@ -51,11 +61,32 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     Ok(out)
 }
 
+fn reasoning_model(model: &str) -> bool {
+    let model = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    model.contains("codex")
+        || ["o1", "o3", "o4", "gpt-5", "gpt-6"].iter().any(|p| {
+            model
+                .strip_prefix(p)
+                .is_some_and(|s| s.is_empty() || s.starts_with(['-', '.']))
+        })
+}
+
+fn reasoning_history(req: &Request) -> bool {
+    req.messages.iter().flat_map(|msg| &msg.parts).any(|part| {
+        matches!(part, ContentPart::Reasoning { sig: Some(sig), .. }
+            if sig.provider == req.model.provider && sig.payload["type"] == "reasoning")
+    })
+}
+
 fn image(img: &ImageData) -> Value {
     json!({"type":"input_image","image_url":data_url(img),"detail":"auto"})
 }
 
-fn input(req: &Request, start: usize) -> Vec<Value> {
+fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
     let mut out = Vec::new();
     for msg in &req.messages[start..] {
         let mut parts = Vec::new();
@@ -85,7 +116,7 @@ fn input(req: &Request, start: usize) -> Vec<Value> {
                     continue;
                 }
                 ContentPart::ToolCall { id, name, args } => {
-                    json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()})
+                    json!({"type":"function_call","call_id":ids.get(id),"name":name,"arguments":args.to_string()})
                 }
                 ContentPart::ToolResult {
                     call_id,
@@ -93,18 +124,26 @@ fn input(req: &Request, start: usize) -> Vec<Value> {
                     images,
                     ..
                 } => {
-                    let mut body = vec![json!({"type":"input_text","text":text})];
-                    body.extend(images.iter().map(image));
-                    json!({"type":"function_call_output","call_id":call_id,"output":body})
+                    let output = if images.is_empty() {
+                        json!(text)
+                    } else {
+                        let mut parts = Vec::new();
+                        if !text.is_empty() {
+                            parts.push(json!({"type":"input_text","text":text}));
+                        }
+                        parts.extend(images.iter().map(image));
+                        json!(parts)
+                    };
+                    json!({"type":"function_call_output","call_id":ids.get(call_id),"output":output})
                 }
                 ContentPart::Reasoning { text, sig } => match sig {
-                    Some(sig) if sig.provider == req.model.provider => {
-                        if sig.payload["type"] != "reasoning" {
-                            continue;
-                        }
+                    Some(sig)
+                        if sig.provider == req.model.provider
+                            && sig.payload["type"] == "reasoning" =>
+                    {
                         sig.payload.clone()
                     }
-                    Some(_) if !text.is_empty() => {
+                    _ if !text.is_empty() => {
                         parts.push(json!({"type":kind,"text":text}));
                         continue;
                     }

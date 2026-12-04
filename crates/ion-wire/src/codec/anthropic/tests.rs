@@ -173,6 +173,7 @@ fn rejects_malformed_duplicate_and_unclosed_calls() {
 #[test]
 fn encodes_output_effort_when_requested() {
     let mut req = fixture::request("anthropic");
+    req.model.model.0 = "claude-opus-4-7".into();
     for (level, expected) in [
         (Effort::Low, "low"),
         (Effort::Medium, "medium"),
@@ -181,6 +182,7 @@ fn encodes_output_effort_when_requested() {
     ] {
         req.effort = Some(level);
         let out = encode_request(&req).unwrap();
+        assert_eq!(out["thinking"], json!({"type":"adaptive"}));
         assert_eq!(out["output_config"], json!({"effort": expected}));
     }
     req.effort = None;

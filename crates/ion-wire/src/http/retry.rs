@@ -1,0 +1,69 @@
+use std::{future::Future, time::Duration};
+
+use serde_json::Value;
+use url::Url;
+
+use super::Incoming;
+use crate::WireError;
+
+#[derive(Debug, Clone, Copy)]
+pub struct HttpRetryConfig {
+    pub max_retries: u32,
+    pub max_retry_delay_ms: u64,
+}
+
+impl Default for HttpRetryConfig {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            max_retry_delay_ms: 60_000,
+        }
+    }
+}
+
+pub(super) struct Retries {
+    cfg: HttpRetryConfig,
+    used: u32,
+}
+
+impl Retries {
+    pub(super) fn new(cfg: HttpRetryConfig) -> Self {
+        Self { cfg, used: 0 }
+    }
+
+    pub(super) async fn send<F, Fut>(
+        &mut self,
+        send: &mut F,
+        url: Url,
+        body: Value,
+    ) -> Result<Incoming, WireError>
+    where
+        F: FnMut(Url, Value) -> Fut,
+        Fut: Future<Output = Result<Incoming, WireError>>,
+    {
+        loop {
+            if self.used == self.cfg.max_retries {
+                return send(url, body).await;
+            }
+            match send(url.clone(), body.clone()).await {
+                Err(err)
+                    if matches!(err, WireError::RateLimit { .. } | WireError::Transport(_)) =>
+                {
+                    let delay = if let Some(ms) = err.retry_after_ms() {
+                        if ms > self.cfg.max_retry_delay_ms {
+                            return Err(err);
+                        }
+                        ms
+                    } else {
+                        500 << self.used.min(4)
+                    };
+                    self.used += 1;
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                }
+                out => return out,
+            }
+        }
+    }
+}

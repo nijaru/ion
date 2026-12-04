@@ -1,153 +1,20 @@
+mod request;
+pub use request::encode_request;
+
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{Effort, OpaqueSig, ProviderId, Request, StopReason, Usage};
+use crate::{OpaqueSig, ProviderId, StopReason, Usage};
 
 const LOCAL_ID: &str = "ion-gemini-local-";
 
-pub fn encode_request(req: &Request) -> Result<Value, WireError> {
-    let mut sys: Vec<_> = req.system.iter().map(|s| json!({"text":s})).collect();
-    let mut contents = Vec::new();
-    let mut msgs = req.messages.iter().peekable();
-    while let Some(msg) = msgs.next() {
-        if msg.role == Role::System {
-            sys.extend(msg.parts.iter().filter_map(|p| match p {
-                ContentPart::Text(s) => Some(json!({"text":s})),
-                _ => None,
-            }));
-            continue;
-        }
-        let mut parts = encode_parts(&msg.parts, &req.model.provider);
-        if msg.role == Role::Tool {
-            // Gemini validates parallel function responses as a single user turn.
-            while let Some(msg) = msgs.next_if(|msg| msg.role == Role::Tool) {
-                parts.extend(encode_parts(&msg.parts, &req.model.provider));
-            }
-        }
-        if !parts.is_empty() {
-            let role = if msg.role == Role::Assistant {
-                "model"
-            } else {
-                "user"
-            };
-            contents.push(json!({"role":role,"parts":parts}));
-        }
-    }
-    let mut out = json!({
-        "contents":contents,"generationConfig":{"maxOutputTokens":req.max_output}
-    });
-    if !sys.is_empty() {
-        out["systemInstruction"] = json!({"parts":sys});
-    }
-    if let Some(e) = req.effort {
-        let level = match e {
-            Effort::Low => "LOW",
-            Effort::Medium => "MEDIUM",
-            Effort::High | Effort::XHigh => "HIGH",
-        };
-        out["generationConfig"]["thinkingConfig"] =
-            json!({"thinkingLevel":level,"includeThoughts":true});
-    }
-    if !req.tools.is_empty() {
-        let tools: Vec<_> = req
-            .tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "name":t.name,"description":t.description,"parametersJsonSchema":t.schema
-                })
-            })
-            .collect();
-        out["tools"] = json!([{"functionDeclarations":tools}]);
-    }
-    Ok(out)
-}
-
-fn inline(img: &ImageData) -> Value {
-    json!({"inlineData":{"mimeType":img.media_type,"data":img.data_b64}})
-}
-
-fn call_id(val: &mut Value, id: &str) {
-    if !id.starts_with(LOCAL_ID) {
-        val["id"] = json!(id);
-    }
-}
-
-fn encode_parts(parts: &[ContentPart], provider: &ProviderId) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut attached = None;
-    for part in parts {
-        let sig = attached.take();
-        let mut val = match part {
-            ContentPart::Text(s) => {
-                let mut val = json!({"text":s});
-                if let Some(("text", s)) = sig {
-                    val["thoughtSignature"] = json!(s);
-                }
-                val
-            }
-            ContentPart::Image(img) => inline(img),
-            ContentPart::Reasoning { text, sig } => match sig {
-                Some(sig) if &sig.provider == provider => {
-                    if let (Some(target), Some(s)) = (
-                        sig.payload["target"].as_str(),
-                        sig.payload["thoughtSignature"].as_str(),
-                    ) {
-                        attached = Some((target, s));
-                        continue;
-                    }
-                    if sig.payload["thought"] == true && sig.payload["inlineData"].is_object() {
-                        out.push(sig.payload.clone());
-                        continue;
-                    }
-                    let mut val = json!({"thought":true,"text":text});
-                    if let Some(s) = sig.payload.as_str() {
-                        val["thoughtSignature"] = json!(s);
-                    }
-                    val
-                }
-                Some(_) if !text.is_empty() => json!({"text":text}),
-                _ => continue,
-            },
-            ContentPart::ToolCall { id, name, args } => {
-                let mut call = json!({"name":name,"args":args});
-                call_id(&mut call, id);
-                let mut val = json!({"functionCall":call});
-                if let Some((target, s)) = sig
-                    && target == id
-                {
-                    val["thoughtSignature"] = json!(s);
-                }
-                val
-            }
-            ContentPart::ToolResult {
-                call_id: id,
-                name,
-                text,
-                images,
-                is_error,
-            } => {
-                let response = if *is_error {
-                    json!({"error":text})
-                } else {
-                    json!({"output":text})
-                };
-                let mut result = json!({"name":name,"response":response});
-                call_id(&mut result, id);
-                if !images.is_empty() {
-                    result["parts"] = json!(images.iter().map(inline).collect::<Vec<_>>());
-                }
-                json!({"functionResponse":result})
-            }
-        };
-        if let (ContentPart::Image(_), Some(("image", sig))) = (part, sig) {
-            val["thoughtSignature"] = json!(sig);
-        }
-        out.push(val);
-    }
-    out
+fn gemini_25(model: &str) -> bool {
+    let model = model.strip_prefix("models/").unwrap_or(model);
+    model
+        .strip_prefix("gemini-2.5")
+        .is_some_and(|s| s.is_empty() || s.starts_with('-'))
 }
 
 #[derive(Debug)]
@@ -155,6 +22,7 @@ pub struct GeminiDecoder {
     provider: ProviderId,
     parts: Vec<ContentPart>,
     ids: HashSet<String>,
+    require_signature: bool,
     first_signed: Option<bool>,
     thinking: bool,
     unsigned_text: bool,
@@ -179,6 +47,7 @@ impl GeminiDecoder {
             provider,
             parts: Vec::new(),
             ids: HashSet::new(),
+            require_signature: true,
             first_signed: None,
             thinking: false,
             unsigned_text: false,
@@ -189,6 +58,13 @@ impl GeminiDecoder {
             id: None,
             terminal: Terminal::default(),
             budget: Budget::default(),
+        }
+    }
+
+    pub fn for_model(provider: ProviderId, model: &str) -> Self {
+        Self {
+            require_signature: !gemini_25(model),
+            ..Self::new(provider)
         }
     }
 
@@ -395,7 +271,7 @@ impl GeminiDecoder {
     }
 
     fn check_signature(&self) -> Result<(), WireError> {
-        if self.thinking && self.first_signed == Some(false) {
+        if self.require_signature && self.thinking && self.first_signed == Some(false) {
             return Err(protocol(
                 "first Gemini function call is missing a thoughtSignature",
             ));

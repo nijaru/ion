@@ -1,103 +1,12 @@
+mod request;
+pub use request::encode_request;
+
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{OpaqueSig, ProviderId, Request, StopReason, Usage};
-
-pub fn encode_request(req: &Request) -> Result<Value, WireError> {
-    let mut sys: Vec<_> = req.system.iter().map(|s| text(s)).collect();
-    let mut msgs = Vec::new();
-    let mut input = req.messages.iter().peekable();
-    while let Some(msg) = input.next() {
-        if msg.role == Role::System {
-            sys.extend(msg.parts.iter().filter_map(|part| match part {
-                ContentPart::Text(s) => Some(text(s)),
-                _ => None,
-            }));
-            continue;
-        }
-        let encode = |part| encode_part(part, &req.model.provider);
-        let mut parts: Vec<_> = msg.parts.iter().filter_map(encode).collect();
-        if msg.role == Role::Tool {
-            while let Some(msg) = input.next_if(|msg| msg.role == Role::Tool) {
-                parts.extend(msg.parts.iter().filter_map(encode));
-            }
-        }
-        if !parts.is_empty() {
-            let role = if msg.role == Role::Assistant {
-                "assistant"
-            } else {
-                "user"
-            };
-            msgs.push(json!({"role":role,"content":parts}));
-        }
-    }
-    let mut out = json!({"model":req.model.model.0,"max_tokens":req.max_output,"stream":true,"messages":msgs});
-    if let Some(level) = req.effort {
-        out["output_config"] = json!({"effort": effort(level)});
-    }
-    if !sys.is_empty() {
-        // Earlier breakpoints can still hit when a later system block changes.
-        for block in sys.iter_mut().rev().take(4) {
-            block["cache_control"] = json!({"type":"ephemeral"});
-        }
-        out["system"] = json!(sys);
-    }
-    if !req.tools.is_empty() {
-        out["tools"] = json!(
-            req.tools
-                .iter()
-                .map(|t| json!({
-                    "name":t.name,"description":t.description,"input_schema":t.schema
-                }))
-                .collect::<Vec<_>>()
-        );
-    }
-    Ok(out)
-}
-
-fn text(s: &str) -> Value {
-    json!({"type":"text","text":s})
-}
-
-fn image(img: &ImageData) -> Value {
-    json!({"type":"image","source":{"type":"base64","media_type":img.media_type,"data":img.data_b64}})
-}
-
-fn encode_part(part: &ContentPart, provider: &ProviderId) -> Option<Value> {
-    Some(match part {
-        ContentPart::Text(s) => text(s),
-        ContentPart::Image(img) => image(img),
-        ContentPart::Reasoning { text: s, sig } => match sig {
-            Some(sig) if &sig.provider == provider => {
-                if let Some(sig) = sig.payload.as_str().filter(|s| !s.is_empty()) {
-                    json!({"type":"thinking","thinking":s,"signature":sig})
-                } else if sig.payload["type"] == "redacted_thinking" {
-                    sig.payload.clone()
-                } else {
-                    return None;
-                }
-            }
-            Some(_) if !s.is_empty() => text(s),
-            _ => return None,
-        },
-        ContentPart::ToolCall { id, name, args } => {
-            json!({"type":"tool_use","id":id,"name":name,"input":args})
-        }
-        ContentPart::ToolResult {
-            call_id,
-            text: s,
-            images,
-            is_error,
-            ..
-        } => {
-            let mut content = vec![text(s)];
-            content.extend(images.iter().map(image));
-            json!({"type":"tool_result","tool_use_id":call_id,"content":content,"is_error":is_error})
-        }
-    })
-}
+use crate::{OpaqueSig, ProviderId, StopReason, Usage};
 
 #[derive(Debug)]
 pub struct AnthropicDecoder {

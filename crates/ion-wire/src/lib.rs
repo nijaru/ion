@@ -8,5 +8,5 @@ pub use sse::{SseDecoder, SseEvent};
 pub use types::{
     ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
     ProviderId, Request, Response, Role, StopReason, StreamEvent, ToolSpec, Usage, WireError,
-    prefix_hash, prefix_hash_of,
+    is_silent_overflow, prefix_hash, prefix_hash_of,
 };

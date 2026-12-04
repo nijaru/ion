@@ -2,8 +2,13 @@ pub mod anthropic;
 mod budget;
 pub mod chat;
 pub mod gemini;
+mod ids;
+mod overflow;
+pub(crate) use overflow::{context_overflow, throttled};
 #[cfg(test)]
 mod limits;
+#[cfg(test)]
+mod replay_tests;
 pub mod responses;
 
 use std::collections::HashSet;
@@ -61,11 +66,13 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
 fn provider_error(err: &Value) -> WireError {
     let msg = err["message"].as_str().unwrap_or("provider stream error");
     let codes = [&err["code"], &err["type"], &err["status"]];
-    if context_overflow(msg)
-        || codes
-            .iter()
-            .filter_map(|v| v.as_str())
-            .any(context_overflow)
+    if !throttled(msg)
+        && !codes.iter().filter_map(|v| v.as_str()).any(throttled)
+        && (context_overflow(msg)
+            || codes
+                .iter()
+                .filter_map(|v| v.as_str())
+                .any(context_overflow))
     {
         return WireError::ContextOverflow(msg.into());
     }
@@ -90,28 +97,6 @@ fn provider_error(err: &Value) -> WireError {
         }
     }
     protocol(msg)
-}
-
-pub(crate) fn context_overflow(s: &str) -> bool {
-    let s = s.to_ascii_lowercase();
-    matches!(
-        s.as_str(),
-        "context_length_exceeded" | "context_window_exceeded" | "model_context_window_exceeded"
-    ) || ["prompt is too long", "prompt too long", "input is too long"]
-        .iter()
-        .any(|p| s.contains(p))
-        || ([
-            "context window",
-            "context length",
-            "prompt length",
-            "input token count",
-            "prompt tokens",
-        ]
-        .iter()
-        .any(|p| s.contains(p))
-            && ["exceed", "too long", "limit", "maximum"]
-                .iter()
-                .any(|p| s.contains(p)))
 }
 
 fn protocol(msg: impl Into<String>) -> WireError {

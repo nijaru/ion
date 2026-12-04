@@ -5,38 +5,43 @@ use futures_util::stream;
 use serde_json::Value;
 use url::Url;
 
-use super::Incoming;
+use super::{HttpRetryConfig, Incoming, retry::Retries};
 use crate::{Request, StreamEvent, WireError, codec::responses};
 
 pub(super) async fn stream<F, Fut>(
     req: &Request,
     url: Url,
     body: Value,
+    cfg: HttpRetryConfig,
     mut send: F,
 ) -> Result<impl Stream<Item = Result<StreamEvent, WireError>> + use<F, Fut>, WireError>
 where
     F: FnMut(Url, Value) -> Fut,
     Fut: Future<Output = Result<Incoming, WireError>>,
 {
+    let mut retries = Retries::new(cfg);
     let stateful = body.get("previous_response_id").is_some();
-    let (rx, retry) = match send(url.clone(), body).await {
+    let (rx, retry) = match retries.send(&mut send, url.clone(), body).await {
         Ok(rx) => (rx, stateful.then(|| (url, req.clone()))),
-        Err(WireError::PreviousResponseNotFound(_)) if stateful => {
-            (send(url, responses::encode_full(req)?).await?, None)
-        }
+        Err(WireError::PreviousResponseNotFound(_)) if stateful => (
+            retries
+                .send(&mut send, url, responses::encode_full(req)?)
+                .await?,
+            None,
+        ),
         Err(err) => return Err(err),
     };
 
     Ok(stream::unfold(
-        Some((rx, retry, send)),
+        Some((rx, retry, send, retries)),
         |state| async move {
-            let (mut rx, retry, mut send) = state?;
+            let (mut rx, retry, mut send, mut retries) = state?;
             let mut ev = rx.next().await;
             if matches!(ev, Err(WireError::PreviousResponseNotFound(_)))
                 && let Some((url, req)) = retry
             {
                 ev = match responses::encode_full(&req) {
-                    Ok(body) => match send(url, body).await {
+                    Ok(body) => match retries.send(&mut send, url, body).await {
                         Ok(new) => {
                             rx = new;
                             rx.next().await
@@ -47,7 +52,7 @@ where
                 };
             }
             match ev {
-                Ok(Some(ev)) => Some((Ok(ev), Some((rx, None, send)))),
+                Ok(Some(ev)) => Some((Ok(ev), Some((rx, None, send, retries)))),
                 Ok(None) => None,
                 Err(err) => Some((Err(err), None)),
             }

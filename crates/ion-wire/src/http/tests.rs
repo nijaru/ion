@@ -12,9 +12,10 @@ use super::{diagnostic::retry_after, *};
 use reqwest::header::RETRY_AFTER;
 
 mod hardening;
+mod retry;
 mod review;
 
-use crate::{StopReason, codec::tests::request};
+use crate::{ProviderId, StopReason, codec::tests::request};
 
 fn endpoint(url: &str, wire: WireFormat) -> Endpoint {
     Endpoint {
@@ -97,6 +98,14 @@ fn parses_both_retry_after_forms() {
         HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
     );
     assert_eq!(retry_after(&h, now), Some(7_000));
+    h.insert(RETRY_AFTER, HeaderValue::from_static("1.5"));
+    assert_eq!(retry_after(&h, now), Some(1_500));
+    h.insert("retry-after-ms", HeaderValue::from_static("15.5"));
+    assert_eq!(retry_after(&h, now), Some(16));
+    h.insert("retry-after-ms", HeaderValue::from_static("NaN"));
+    assert_eq!(retry_after(&h, now), Some(1_500));
+    h.insert("x-should-retry", HeaderValue::from_static("false"));
+    assert_eq!(retry_after(&h, now), None);
 }
 
 fn listener() -> Option<TcpListener> {
@@ -167,7 +176,7 @@ fn refuses_redirect_without_forwarding_headers() {
     let req = request("openai");
     let rt = runtime();
     rt.block_on(async {
-        assert!(matches!(client.stream(&req).await, Err(WireError::Transport(s)) if s.contains("redirect refused")));
+        assert!(matches!(client.stream(&req).await, Err(WireError::InvalidRequest(s)) if s.contains("redirect refused")));
     });
     let (hdr, _) = join.join().unwrap();
     assert!(
@@ -249,7 +258,7 @@ fn maps_http_errors_with_bounded_diagnostics() {
                 matches!(err, WireError::RateLimit { retry_after_ms: Some(2000), msg } if msg.len() < 600)
             ),
             400 | 413 if overflow => assert!(matches!(err, WireError::ContextOverflow(_))),
-            413 => assert!(matches!(err, WireError::Transport(_))),
+            413 => assert!(matches!(err, WireError::InvalidRequest(_))),
             _ => unreachable!(),
         }
     }
@@ -268,7 +277,7 @@ fn refuses_redirect_response_and_remote_plain_http() {
         &Secrets::default(),
         Duration::from_secs(1),
     ));
-    assert!(matches!(err, WireError::Transport(s) if s.contains("redirect refused")));
+    assert!(matches!(err, WireError::InvalidRequest(s) if s.contains("redirect refused")));
 
     let ep = endpoint("http://remote.example", WireFormat::Responses);
     assert!(matches!(
@@ -295,6 +304,7 @@ data: {"type":"response.completed","response":{"id":"r"}}
         resp.into(),
         WireFormat::Responses,
         ProviderId("openai".into()),
+        "model",
         Secrets::default(),
         Duration::from_secs(1),
     );

@@ -123,6 +123,19 @@ pub struct Response {
     pub response_id: Option<String>,
 }
 
+pub fn is_silent_overflow(resp: &Response, context_window: u64) -> bool {
+    let Some(usage) = resp.usage.filter(|_| context_window > 0) else {
+        return false;
+    };
+    let input = u128::from(usage.input) + u128::from(usage.cache_read);
+    let window = u128::from(context_window);
+    match resp.stop {
+        StopReason::EndTurn => input > window,
+        StopReason::MaxTokens => usage.output == 0 && input >= window,
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamEvent {
     TextDelta(String),
@@ -158,6 +171,22 @@ pub enum WireError {
     Codec(String),
     #[error("transport error: {0}")]
     Transport(String),
+}
+
+impl WireError {
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimit { .. } | Self::TruncatedStream(_) | Self::Transport(_)
+        )
+    }
+
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            Self::RateLimit { retry_after_ms, .. } => *retry_after_ms,
+            _ => None,
+        }
+    }
 }
 
 pub fn prefix_hash(req: &Request) -> [u8; 32] {
@@ -226,6 +255,35 @@ impl Write for HashWriter<'_> {
 mod tests {
     use super::*;
     use crate::codec::tests::request;
+
+    #[test]
+    fn detects_silent_overflow_with_cache_reads_and_stop_specific_boundaries() {
+        let mut resp = Response {
+            parts: vec![],
+            stop: StopReason::EndTurn,
+            usage: Some(Usage {
+                input: 80,
+                cache_read: 20,
+                ..Usage::default()
+            }),
+            response_id: None,
+        };
+        assert!(!is_silent_overflow(&resp, 0));
+        assert!(!is_silent_overflow(&resp, 100));
+        assert!(is_silent_overflow(&resp, 99));
+        resp.stop = StopReason::MaxTokens;
+        assert!(is_silent_overflow(&resp, 100));
+        assert!(!is_silent_overflow(&resp, 101));
+        resp.usage.as_mut().unwrap().output = 1;
+        assert!(!is_silent_overflow(&resp, 100));
+        resp.stop = StopReason::ToolUse;
+        assert!(!is_silent_overflow(&resp, 99));
+        resp.stop = StopReason::EndTurn;
+        resp.usage.as_mut().unwrap().input = u64::MAX;
+        assert!(is_silent_overflow(&resp, u64::MAX));
+        resp.usage = None;
+        assert!(!is_silent_overflow(&resp, 100));
+    }
 
     #[test]
     fn frame_preserves_length_prefixed_json() {

@@ -1,0 +1,151 @@
+use serde_json::{Value, json};
+
+use crate::{
+    ContentPart, Effort, ImageData, ProviderId, Request, Role, WireError,
+    codec::{
+        effort,
+        ids::{IdFormat, Ids},
+    },
+};
+
+pub fn encode_request(req: &Request) -> Result<Value, WireError> {
+    let mut sys: Vec<_> = req
+        .system
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| text(s))
+        .collect();
+    let ids = Ids::new(&req.messages, IdFormat::Messages);
+    let mut msgs: Vec<(&str, Vec<Value>)> = Vec::new();
+    for msg in &req.messages {
+        if msg.role == Role::System {
+            sys.extend(msg.parts.iter().filter_map(|part| match part {
+                ContentPart::Text(s) if !s.is_empty() => Some(text(s)),
+                _ => None,
+            }));
+            continue;
+        }
+        let parts: Vec<_> = msg
+            .parts
+            .iter()
+            .filter_map(|part| encode_part(part, &req.model.provider, &ids))
+            .collect();
+        if parts.is_empty() {
+            continue;
+        }
+        if msg.role == Role::Assistant {
+            msgs.push(("assistant", parts));
+        } else if let Some(("user", prev)) = msgs.last_mut() {
+            prev.extend(parts);
+        } else {
+            msgs.push(("user", parts));
+        }
+    }
+    for (_, parts) in msgs
+        .iter_mut()
+        .rev()
+        .filter(|(role, _)| *role == "user")
+        .take(2)
+    {
+        if let Some(block) = parts.last_mut() {
+            cache(block);
+        }
+    }
+    let msgs: Vec<_> = msgs
+        .into_iter()
+        .map(|(role, content)| json!({"role":role,"content":content}))
+        .collect();
+    let mut out = json!({"model":req.model.model.0,"max_tokens":req.max_output,"stream":true,"messages":msgs});
+    if let Some(level) = req.effort
+        && let Some(level) = adaptive_effort(&req.model.model.0, level)
+    {
+        out["thinking"] = json!({"type":"adaptive"});
+        out["output_config"] = json!({"effort":level});
+    }
+    if let Some(block) = sys.last_mut() {
+        cache(block);
+        out["system"] = json!(sys);
+    }
+    if !req.tools.is_empty() {
+        out["tools"] = json!(
+            req.tools
+                .iter()
+                .map(|t| json!({
+                    "name":t.name,"description":t.description,"input_schema":t.schema
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(out)
+}
+
+fn adaptive_effort(model: &str, level: Effort) -> Option<&'static str> {
+    let (_, model) = model.split_once("claude-")?;
+    let mut fields = model.split(['-', '.']);
+    let family = fields.next()?;
+    let major: u32 = fields.next()?.parse().ok()?;
+    let minor: u32 = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
+    if !(major >= 5 || major == 4 && minor >= 6) {
+        return None;
+    }
+    Some(match level {
+        Effort::XHigh if family == "opus" && minor >= 7 || major >= 5 => "xhigh",
+        Effort::XHigh => "max",
+        _ => effort(level),
+    })
+}
+
+fn cache(block: &mut Value) {
+    block["cache_control"] = json!({"type":"ephemeral"});
+}
+
+fn text(s: &str) -> Value {
+    json!({"type":"text","text":s})
+}
+
+fn image(img: &ImageData) -> Value {
+    json!({"type":"image","source":{"type":"base64","media_type":img.media_type,"data":img.data_b64}})
+}
+
+fn encode_part(part: &ContentPart, provider: &ProviderId, ids: &Ids<'_>) -> Option<Value> {
+    Some(match part {
+        ContentPart::Text(s) if !s.is_empty() => text(s),
+        ContentPart::Text(_) => return None,
+        ContentPart::Image(img) => image(img),
+        ContentPart::Reasoning { text: s, sig } => match sig {
+            Some(sig) if &sig.provider == provider => {
+                if let Some(sig) = sig.payload.as_str().filter(|s| !s.is_empty()) {
+                    json!({"type":"thinking","thinking":s,"signature":sig})
+                } else if sig.payload["type"] == "redacted_thinking" {
+                    sig.payload.clone()
+                } else {
+                    return None;
+                }
+            }
+            _ if !s.is_empty() => text(s),
+            _ => return None,
+        },
+        ContentPart::ToolCall { id, name, args } => {
+            json!({"type":"tool_use","id":ids.get(id),"name":name,"input":args})
+        }
+        ContentPart::ToolResult {
+            call_id,
+            text: s,
+            images,
+            is_error,
+            ..
+        } => {
+            let mut content = Vec::new();
+            if !s.is_empty() {
+                content.push(text(s));
+            } else if images.is_empty() {
+                content.push(text("(no output)"));
+            }
+            content.extend(images.iter().map(image));
+            json!({"type":"tool_result","tool_use_id":ids.get(call_id),"content":content,"is_error":is_error})
+        }
+    })
+}
