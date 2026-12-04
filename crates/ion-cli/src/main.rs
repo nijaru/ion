@@ -585,7 +585,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                 let mut acquisition = ion_app::SessionTarget::Open {
                     path: saved_path()?.to_owned(),
                     expected_id: Some(*id),
-                }.prepare(actual.clone(), stop.child_token());
+                }.prepare(actual.clone(), stop.clone());
                 let session = acquisition.join().await?;
                 *early_retirement = Some(session.retirement());
                 Some(session)
@@ -887,7 +887,7 @@ async fn run_cli(cli: Invocation) -> Result<()> {
                     selected,
                     ion_app::SessionOptions { reasoning: cli.reasoning, questions },
                     resources,
-                    stop.child_token(),
+                    stop.clone(),
                 );
                 drop(application);
                 let prepared = tokio::select! {

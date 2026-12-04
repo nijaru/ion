@@ -123,7 +123,7 @@ impl SessionDelegation {
                     let child_id = child.id();
                     let processes = runtime.processes.clone();
                     let mut setup =
-                        crate::binding::SetupPreparation::start(stop.child_token(), move |stop| {
+                        crate::binding::SetupPreparation::start(stop.clone(), move |stop| {
                             preparation::check_stop(&stop)?;
                             SessionSetup::from_prepared(
                                 child,

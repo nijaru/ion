@@ -652,6 +652,38 @@ async fn native_new_session_preflight_holds_lease_without_blocking_runtime() {
     control.shutdown().await;
 }
 
+#[tokio::test]
+async fn setup_cancellation_is_scoped_to_its_own_worker() {
+    let parent = CancellationToken::new();
+    let session = SessionTarget::InMemory
+        .prepare(None, parent.clone())
+        .join()
+        .await
+        .unwrap();
+    assert!(
+        !parent.is_cancelled(),
+        "a successful join and drop must not stop its parent"
+    );
+    session.shutdown().await.unwrap();
+
+    let sibling = parent.child_token();
+    let mut preparation = SessionTarget::InMemory.prepare(None, parent.clone());
+    preparation.request_stop();
+    // The worker can finish before local Stop; join the actual outcome either way.
+    if let Ok(session) = preparation.join().await {
+        session.shutdown().await.unwrap();
+    }
+    drop(preparation);
+    assert!(!parent.is_cancelled());
+    assert!(!sibling.is_cancelled());
+
+    parent.cancel();
+    let Err(error) = SessionTarget::InMemory.prepare(None, parent).join().await else {
+        panic!("setup started despite a cancelled parent");
+    };
+    assert!(error.to_string().contains("binding preparation stopped"));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn owned_setup_retains_actual_worker_and_writer_lease_across_abandoned_wait() {
     let fixture = Fixture::new();

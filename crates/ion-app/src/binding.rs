@@ -289,17 +289,19 @@ struct BindingSource {
 /// Retained, owned setup for async application callers. Its actual blocking
 /// worker and outcome live outside the Session registry: a setup can itself
 /// retain that Session without creating a registry/outcome ownership cycle.
+/// Setup observes the supplied parent token, but local Stop and drop act only
+/// on the child scope owned by this handle.
 #[must_use = "retain setup preparation and join its outcome"]
 pub struct SetupPreparation<T = SessionSetup> {
     work: Preparation<T>,
 }
 impl<T: Send + 'static> SetupPreparation<T> {
     pub(crate) fn start(
-        stop: CancellationToken,
+        parent: CancellationToken,
         work: impl FnOnce(CancellationToken) -> Result<T> + Send + 'static,
     ) -> Self {
         Self {
-            work: Preparation::start_blocking(stop, move |stop| {
+            work: Preparation::start_blocking(parent.child_token(), move |stop| {
                 check_stop(&stop)?;
                 work(stop)
             }),
