@@ -145,4 +145,24 @@ fn strict_checks_preserve_input_and_bound_issue_paths() {
     assert_eq!(issue.instance_path, None);
     assert_eq!(issue.schema_path, None);
     assert_eq!(issue.keyword, "type");
+    assert_eq!(issue.expected_types, ["integer"]);
+}
+
+#[test]
+fn type_errors_name_only_expected_json_types() {
+    let schema = CompiledSchema::compile(&json!({
+        "properties":{"edits":{"type":["array", "null"], "description":"SCHEMA_CANARY"}}
+    }))
+    .unwrap();
+    let error = schema
+        .validate(&json!({"edits":"VALUE_CANARY"}))
+        .unwrap_err();
+    let rendered = error.to_string();
+    assert!(!rendered.contains("VALUE_CANARY") && !rendered.contains("SCHEMA_CANARY"));
+    let ValidationFailure::Invalid { issue } = error else {
+        panic!("expected type mismatch")
+    };
+    assert_eq!(issue.instance_path.as_deref(), Some("/edits"));
+    assert_eq!(issue.expected_types.len(), 2);
+    assert!(issue.expected_types.contains(&"array") && issue.expected_types.contains(&"null"));
 }

@@ -47,6 +47,7 @@ impl OutputSchema {
                     keyword: "structuredContent".into(),
                     instance_path: Some(String::new()),
                     schema_path: None,
+                    expected_types: Vec::new(),
                 },
             };
         };

@@ -11,7 +11,10 @@
 //! (inputs) or annotate an already observed result (MCP outputs).
 use std::collections::{HashMap, HashSet};
 
-use jsonschema::{ValidationError, error::ValidationErrorKind};
+use jsonschema::{
+    JsonType, ValidationError,
+    error::{TypeKind, ValidationErrorKind},
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -91,14 +94,27 @@ pub struct Issue {
     /// Null means unavailable/over bound; the root is the empty string.
     pub instance_path: Option<String>,
     pub schema_path: Option<String>,
+    /// Only primitive JSON type names, never argument or schema values.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expected_types: Vec<&'static str>,
 }
 
 impl Issue {
     fn from_error(error: &ValidationError<'_>) -> Self {
+        let expected_types = match error.kind() {
+            ValidationErrorKind::Type {
+                kind: TypeKind::Single(kind),
+            } => vec![kind.as_str()],
+            ValidationErrorKind::Type {
+                kind: TypeKind::Multiple(kinds),
+            } => kinds.iter().map(JsonType::as_str).collect(),
+            _ => Vec::new(),
+        };
         Self {
             keyword: error.kind().keyword().to_owned(),
             instance_path: bounded_path(error.instance_path().as_str()),
             schema_path: bounded_path(error.schema_path().as_str()),
+            expected_types,
         }
     }
 }

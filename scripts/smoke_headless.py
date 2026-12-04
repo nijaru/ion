@@ -233,23 +233,32 @@ class Handler(BaseHTTPRequestHandler):
 
         path = "pkg/route.txt"
         if step == 1:
+            declared = {tool["function"]["name"]: tool["function"] for tool in body["tools"]}
+            for name in ("edit", "write"):
+                assert "diff is retained separately" in declared[name]["description"], declared[name]
             call("read", {"path": path, "offset": 4, "limit": 1})
-        elif step == 2:
-            read = tools[-1]["result"]
+        elif step in (2, 3):
+            read = tools[0]["result"]
             assert read["content"] == "routing = off\n" and "KEEP_ADJACENT_LINES" in read["project_instructions"]["text"]
+            edits = [{"oldText": read["content"], "newText": "routing = on\n"}]
+            if step == 3:
+                assert tools[1]["is_error"], tools[1]
+                diagnostic = tools[1]["result"]["error"]
+                assert '"instance_path":"/edits"' in diagnostic and '"expected_types":["array"]' in diagnostic
+                assert "routing = on" not in diagnostic, diagnostic
             call("edit", {"path": path, "base_digest": read["base_digest"],
-                 "edits": [{"oldText": read["content"], "newText": "routing = on\n"}]})
+                 "edits": json.dumps(edits) if step == 2 else edits})
         else:
-            assert tools[1]["is_error"] is False, tools[1]
-            receipt = tools[1]["result"]
+            assert tools[2]["is_error"] is False, tools[2]
+            receipt = tools[2]["result"]
             assert receipt["path"] == path and receipt["replacements"] == 1 and receipt["new_digest"]
             assert "KEEP_ADJACENT_LINES" in tools[0]["result"]["project_instructions"]["text"]
             assert "diff" not in receipt and "output_withheld" not in receipt, receipt
-            if step == 3:
+            if step == 4:
                 call("bash", {"command": 'grep -qx "routing = on" pkg/route.txt && echo CHECK_PASSED'})
             else:
-                assert step in (4, 5) and "CHECK_PASSED" in tools[2]["result"]
-                event({"content": "REPAIR_OK" if step == 4 else "REOPEN_OK"}, "stop")
+                assert step in (5, 6) and "CHECK_PASSED" in tools[3]["result"]
+                event({"content": "REPAIR_OK" if step == 5 else "REOPEN_OK"}, "stop")
 
     def result_window_step(self, body, event):
         step = len(result_window_requests) - 1
@@ -731,17 +740,18 @@ def exercise_edit_window(work, endpoint):
            "--context-window", "8192", "--max-output-tokens", "512")
     assert invoke("run", "Repair the routing flag and verify it.") == "REPAIR_OK\n"
     before = json.loads(invoke("--continue", "inspect"))["entries"]
-    assert len(edit_window_requests) == 4
-    observed = next(entry["data"]["result"]["outcome"] for entry in before
-                    if entry["kind"] == "tool_result" and entry["data"]["result"]["name"] == "edit")
+    assert len(edit_window_requests) == 5
+    rejected, observed = [entry["data"]["result"]["outcome"] for entry in before
+                          if entry["kind"] == "tool_result" and entry["data"]["result"]["name"] == "edit"]
+    assert rejected["state"] == "not_dispatched" and '"expected_types":["array"]' in rejected["reason"], rejected
     patch = observed["output"]["value"]["diff"]["text"]
     assert len(patch) > 28_000 and "+routing = on" in patch
     assert invoke("--continue", "run", "Confirm the saved result; do not rerun the test.") == "REOPEN_OK\n"
     after = json.loads(invoke("--continue", "inspect"))["entries"]
-    assert after[:len(before)] == before and len(edit_window_requests) == 5
+    assert after[:len(before)] == before and len(edit_window_requests) == 6
     assert (target / "route.txt").read_text() == edit_window_updated
     assert not any(entry["kind"] == "compacted" for entry in after)
-    print("Ion large edit diff: scoped receipt on the wire, exact retained patch, check and reopen without replay: OK")
+    print("Ion native edit: type mismatch recovery, scoped wire receipt, exact retained patch, and reopen without replay: OK")
 
 
 with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
