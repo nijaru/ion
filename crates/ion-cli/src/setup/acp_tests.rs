@@ -88,9 +88,7 @@ for line in sys.stdin:
             model: ModelId("test".into()),
         },
         cfg: Arc::new(Config::default()),
-        read_only: false,
-        code_mode: false,
-        no_instructions: true,
+        opts: Options::from(&cli),
         env: ChildEnv::default(),
         mcp_cfg: McpConfig::from_json(
             &serde_json::to_vec(&json!({"servers":{"demo":{

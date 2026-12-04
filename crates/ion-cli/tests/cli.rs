@@ -5,6 +5,8 @@
 mod loopback;
 #[path = "cli/offline.rs"]
 mod offline;
+#[path = "cli/startup.rs"]
+mod startup;
 
 use std::{
     ffi::OsStr,

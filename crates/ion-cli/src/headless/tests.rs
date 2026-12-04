@@ -9,7 +9,7 @@ use std::{
 
 use ion_core::{SqliteHistory, SqliteJournal, ToolStatus};
 use ion_runtime::{Runtime, ScriptedProvider};
-use ion_wire::{ModelId, ModelRef, ProviderId, Response, StopReason};
+use ion_wire::{Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason};
 use serde_json::{Value, json};
 
 use super::*;
@@ -54,13 +54,23 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
                     args: json!({"path":name,"content":"fixture"}),
                 }],
                 stop: StopReason::ToolUse,
-                usage: None,
+                usage: Some(Usage {
+                    input: 7,
+                    output: 3,
+                    cache_read: 2,
+                    cache_write: 1,
+                }),
                 response_id: None,
             },
             Response {
                 parts: vec![ContentPart::Text("fixed".into())],
                 stop: StopReason::EndTurn,
-                usage: None,
+                usage: Some(Usage {
+                    input: 10,
+                    output: 5,
+                    cache_read: 3,
+                    cache_write: 4,
+                }),
                 response_id: None,
             },
         ]);
@@ -83,7 +93,7 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
         };
         run_to(
             session,
-            "fix".into(),
+            vec!["fix".into()],
             json,
             false,
             false,
@@ -100,7 +110,13 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
                 .lines()
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect();
-            assert_eq!(events.last().unwrap()["outcome"], "Completed");
+            let done = events.last().unwrap();
+            assert_eq!(done["outcome"], "Completed");
+            assert_eq!(done["type"], "done");
+            assert_eq!(
+                done["usage"],
+                json!({"input":17,"output":8,"cache_read":5,"cache_write":5})
+            );
             assert!(
                 events
                     .iter()
@@ -154,12 +170,15 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
     let (cancel, stop) = oneshot::channel();
     let run = run_to(
         session,
-        "cancel this turn".into(),
+        vec!["cancel this turn".into()],
         true,
         false,
         false,
         tx,
-        async { stop.await.unwrap() },
+        async {
+            stop.await.unwrap();
+            Stop::Signal(143)
+        },
     );
     let read = async {
         let first = rx.read_u8().await.unwrap();
@@ -178,7 +197,7 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
     let (res, buf) = timeout(Duration::from_secs(5), async { tokio::join!(run, read) })
         .await
         .unwrap();
-    assert_eq!(res.unwrap_err().to_string(), "turn stopped");
+    assert_eq!(res.unwrap(), 143);
     let text = String::from_utf8(buf).unwrap();
     let events: Vec<Value> = text
         .lines()
@@ -225,7 +244,7 @@ async fn tty_output_strips_terminal_controls_and_pipes_and_json_preserve_them() 
         let mut out = Vec::new();
         run_to(
             session,
-            "render".into(),
+            vec!["render".into()],
             json,
             tty,
             false,
@@ -296,7 +315,7 @@ async fn recovery_settles_before_the_follow_up_is_admitted() {
     let mut out = Vec::new();
     run_to(
         session,
-        "follow-up".into(),
+        vec!["follow-up".into()],
         true,
         false,
         true,
@@ -326,6 +345,67 @@ async fn recovery_settles_before_the_follow_up_is_admitted() {
     );
     assert_eq!(
         rows.last().unwrap(),
-        &json!({"event":"turn_settled","turn":2,"outcome":"Completed"})
+        &json!({"event":"turn_settled","type":"done","turn":2,"outcome":"Completed",
+            "usage":{"input":0,"output":0,"cache_read":0,"cache_write":0}})
+    );
+}
+
+#[tokio::test]
+async fn multi_prompt_streams_in_order_and_stops_at_the_output_limit() {
+    let say = |text: &str, stop| Response {
+        parts: vec![ContentPart::Text(text.into())],
+        stop,
+        usage: None,
+        response_id: None,
+    };
+    let provider = std::sync::Arc::new(ScriptedProvider::new([
+        say("first reply", StopReason::EndTurn),
+        say("truncated reply", StopReason::MaxTokens),
+    ]));
+    let rt = Runtime::builder(
+        provider.clone(),
+        ModelRef {
+            provider: ProviderId("script".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut out = Vec::new();
+    let err = run_to(
+        rt.open_memory().await.unwrap(),
+        ["first", "second", "never"].map(String::from).to_vec(),
+        true,
+        false,
+        false,
+        &mut out,
+        std::future::pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), "turn reached the output token limit");
+    let done: Vec<_> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .filter(|row| row["type"] == "done")
+        .map(|row| row["outcome"].clone())
+        .collect();
+    assert_eq!(done, ["Completed", "MaxTokens"]);
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        reqs[0].messages.last(),
+        Some(&crate::message("first".into()))
+    );
+    assert_eq!(
+        reqs[1].messages.last(),
+        Some(&crate::message("second".into()))
+    );
+    assert!(
+        reqs[1]
+            .messages
+            .iter()
+            .any(|msg| msg.parts == [ContentPart::Text("first reply".into())])
     );
 }

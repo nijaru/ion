@@ -11,23 +11,30 @@ pub use portable::{stdin, stdout};
 pub use unix::{stdin, stdout};
 
 pub fn shutdown() -> io::Result<impl Future<Output = ()>> {
+    let signal = shutdown_signal()?;
+    Ok(async move {
+        let _ = signal.await;
+    })
+}
+
+pub fn shutdown_signal() -> io::Result<impl Future<Output = Option<u8>>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
 
         let mut int = signal(SignalKind::interrupt())?;
         let mut term = signal(SignalKind::terminate())?;
+        let mut hup = signal(SignalKind::hangup())?;
         Ok(async move {
             tokio::select! {
-                _ = int.recv() => {}
-                _ = term.recv() => {}
+                res = int.recv() => res.map(|()| 130),
+                res = term.recv() => res.map(|()| 143),
+                res = hup.recv() => res.map(|()| 129),
             }
         })
     }
     #[cfg(not(unix))]
     {
-        Ok(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        Ok(async { tokio::signal::ctrl_c().await.ok().map(|()| 130) })
     }
 }

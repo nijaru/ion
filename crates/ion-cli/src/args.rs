@@ -10,7 +10,7 @@ pub struct Cli {
     /// Set the working directory for instructions and coding tools.
     #[arg(long, global = true, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
-    /// Open or create this journal for run, RPC, or the terminal.
+    /// Open or create this journal for print mode, RPC, or the terminal.
     #[arg(long, global = true, value_name = "PATH")]
     pub session: Option<PathBuf>,
     /// Keep the session in memory.
@@ -28,12 +28,20 @@ pub struct Cli {
     /// Enable the bounded Python tool.
     #[arg(long, global = true)]
     pub code_mode: bool,
-    /// Emit JSON for commands with text output and JSONL for run.
+    /// Emit JSON for local commands and JSONL in print mode.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Run one prompt instead of opening the terminal.
-    #[arg(short, long, value_name = "PROMPT")]
-    pub prompt: Option<String>,
+    /// Print the answer and exit. Also used automatically when stdout is redirected.
+    #[arg(short, long)]
+    pub print: bool,
+    /// Prompts to submit. Use -- before a prompt that starts with a hyphen.
+    #[arg(value_name = "PROMPT")]
+    pub prompts: Vec<String>,
+    /// Limit the wall-clock duration of print mode, in seconds.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
+    pub timeout: Option<u64>,
+    #[command(flatten)]
+    pub tuning: Tuning,
     /// Select a route for this invocation.
     #[arg(
         id = "route_override",
@@ -50,27 +58,32 @@ pub struct Cli {
 }
 
 impl Cli {
-    pub fn validate(&self) -> Result<(), clap::Error> {
+    pub fn validate(&self, headless: bool) -> Result<(), clap::Error> {
         let conflict = |msg| Cli::command().error(ErrorKind::ArgumentConflict, msg);
         if self.session.is_some() && self.no_session {
             return Err(conflict("--session cannot be used with --no-session"));
         }
-        if self.cmd.is_some() && self.prompt.is_some() {
-            return Err(conflict("--prompt is used without a subcommand"));
+        if self.cmd.is_some() && (self.print || !self.prompts.is_empty()) {
+            return Err(conflict(
+                "--print and positional prompts are used without a subcommand",
+            ));
         }
-        if self.resume
-            && (self.session.is_none()
-                || !(self.prompt.is_some() || matches!(self.cmd, Some(Command::Run { .. }))))
-        {
-            return Err(conflict("--resume requires --session and run or --prompt"));
+        if self.resume && (self.session.is_none() || !headless) {
+            return Err(conflict("--resume requires --session and print mode"));
         }
-        let tui = self.cmd.is_none() && self.prompt.is_none();
+        let tui = self.cmd.is_none() && !headless;
         if self.fullscreen && !tui {
             return Err(conflict("--fullscreen requires terminal mode"));
         }
+        if tui && self.prompts.len() > 1 {
+            return Err(conflict("multiple prompts require print mode"));
+        }
+        if self.timeout.is_some() && !headless {
+            return Err(conflict("--timeout requires print mode"));
+        }
         if self.json && (tui || matches!(self.cmd, Some(Command::Rpc | Command::Acp))) {
             return Err(conflict(
-                "--json applies to run, inspect, models, use, and doctor",
+                "--json applies to print mode, inspect, models, use, and doctor",
             ));
         }
         if self.session.is_some() && matches!(self.cmd, Some(Command::Acp)) {
@@ -82,7 +95,7 @@ impl Cli {
             self.cmd,
             Some(Command::Inspect { .. } | Command::Models | Command::Use(_) | Command::Doctor)
         ) {
-            for (set, flag) in [
+            for (set, flag) in self.tuning.flags().into_iter().chain([
                 (self.read_only, "--read-only"),
                 (self.code_mode, "--code-mode"),
                 (self.session.is_some(), "--session"),
@@ -90,7 +103,7 @@ impl Cli {
                 (self.model.is_some(), "--model"),
                 (self.cwd.is_some(), "--cwd"),
                 (self.no_instructions, "--no-instructions"),
-            ] {
+            ]) {
                 if set {
                     return Err(Cli::command().error(
                         ErrorKind::ArgumentConflict,
@@ -103,10 +116,114 @@ impl Cli {
     }
 }
 
+#[derive(Args, Clone, Default)]
+pub struct Tuning {
+    /// Built-in tool allowlist or signed deltas, separated by commas.
+    #[arg(
+        short,
+        long,
+        global = true,
+        value_name = "LIST",
+        allow_hyphen_values = true
+    )]
+    pub tools: Option<String>,
+    /// Built-in tool denylist, separated by commas.
+    #[arg(long, global = true, value_name = "LIST")]
+    pub exclude_tools: Option<String>,
+    /// Disable all model-callable tools.
+    #[arg(long, global = true, conflicts_with_all = ["tools", "exclude_tools", "read_only", "code_mode", "compaction_hints"])]
+    pub no_tools: bool,
+    /// Set model reasoning effort.
+    #[arg(
+        long,
+        visible_alias = "effort",
+        global = true,
+        value_enum,
+        value_name = "LEVEL"
+    )]
+    pub thinking: Option<Thinking>,
+    /// Limit model steps per turn.
+    #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_steps: Option<u64>,
+    /// Limit output tokens per model request.
+    #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_output: Option<u32>,
+    /// Replace the built-in system prompt with text or a file.
+    #[arg(long, global = true, value_name = "TEXT_OR_PATH")]
+    pub system_prompt: Option<String>,
+    /// Append text or file contents to the system prompt.
+    #[arg(long, global = true, value_name = "TEXT_OR_PATH")]
+    pub append_system_prompt: Option<String>,
+    /// Discover a skill from this file or directory.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub skill: Vec<PathBuf>,
+    /// Skip skill discovery.
+    #[arg(long, global = true, conflicts_with = "skill")]
+    pub no_skills: bool,
+    /// Expose the compact tool to the model.
+    #[arg(long, global = true, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]
+    pub compaction_hints: bool,
+    /// Hide the compact tool.
+    #[arg(long, global = true)]
+    pub no_compaction_hints: bool,
+    /// Disable automatic compaction and the compact tool.
+    #[arg(long, global = true)]
+    pub no_compaction: bool,
+    /// Use this route to summarize old conversation context.
+    #[arg(long, global = true, value_name = "PROVIDER/MODEL")]
+    pub compaction_model: Option<String>,
+    /// Set the context window used for compaction.
+    #[arg(long, global = true, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub context_window: Option<u64>,
+}
+
+impl Tuning {
+    fn flags(&self) -> [(bool, &'static str); 15] {
+        [
+            (self.tools.is_some(), "--tools"),
+            (self.exclude_tools.is_some(), "--exclude-tools"),
+            (self.no_tools, "--no-tools"),
+            (self.thinking.is_some(), "--thinking"),
+            (self.max_steps.is_some(), "--max-steps"),
+            (self.max_output.is_some(), "--max-output"),
+            (self.system_prompt.is_some(), "--system-prompt"),
+            (
+                self.append_system_prompt.is_some(),
+                "--append-system-prompt",
+            ),
+            (!self.skill.is_empty(), "--skill"),
+            (self.no_skills, "--no-skills"),
+            (self.compaction_hints, "--compaction-hints"),
+            (self.no_compaction_hints, "--no-compaction-hints"),
+            (self.no_compaction, "--no-compaction"),
+            (self.compaction_model.is_some(), "--compaction-model"),
+            (self.context_window.is_some(), "--context-window"),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Thinking {
+    Low,
+    Medium,
+    High,
+    #[value(name = "xhigh")]
+    XHigh,
+}
+
+impl From<Thinking> for ion_wire::Effort {
+    fn from(level: Thinking) -> Self {
+        match level {
+            Thinking::Low => Self::Low,
+            Thinking::Medium => Self::Medium,
+            Thinking::High => Self::High,
+            Thinking::XHigh => Self::XHigh,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
-    /// Send one prompt and print its output.
-    Run { prompt: String },
     /// Serve JSONL RPC over stdio.
     Rpc,
     /// Serve ACP v1 over stdio.
@@ -155,6 +272,28 @@ impl From<Wire> for WireFormat {
             Wire::Anthropic => Self::Anthropic,
             Wire::Gemini => Self::Gemini,
             Wire::Chat => Self::ChatCompletions,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn print_switch_and_terminator_leave_prompts_positional() {
+        Cli::command().debug_assert();
+        for (args, prompts) in [
+            (&["ion", "-p"][..], &[][..]),
+            (&["ion", "--print", "first", "second"], &["first", "second"]),
+            (&["ion", "-p", "--", "inspect", "-x"], &["inspect", "-x"]),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(cli.print && cli.cmd.is_none());
+            assert_eq!(cli.prompts, prompts);
+            cli.validate(true).unwrap();
         }
     }
 }

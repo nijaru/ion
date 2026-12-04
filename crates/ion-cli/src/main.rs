@@ -6,12 +6,16 @@ mod terminal_text;
 
 use std::{
     error::Error,
+    future::pending,
     io::{self, IsTerminal},
     process::ExitCode,
+    time::Duration,
 };
 
 use clap::Parser;
+use ion_proto::stdio;
 use ion_runtime::CloseMode;
+use ion_wire::{ContentPart, Message, Role};
 
 use args::{Cli, Command};
 use setup::Setup;
@@ -30,50 +34,40 @@ async fn main() -> ExitCode {
         eprintln!("ion: {err}");
         return ExitCode::FAILURE;
     }
-    if let Err(err) = cli.validate() {
+    let headless = cli.cmd.is_none() && (cli.print || !io::stdout().is_terminal());
+    if let Err(err) = cli.validate(headless) {
         err.exit();
     }
     let filter = io::stderr().is_terminal() && !cli.json;
-    match run(cli).await {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(err) => {
-            let text = err.to_string();
-            if filter {
-                eprintln!("ion: {}", terminal_text::Filter::default().strip(&text));
-            } else {
-                eprintln!("ion: {text}");
+    match run(cli, headless).await {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => match err.downcast::<clap::Error>() {
+            Ok(err) => err.exit(),
+            Err(err) => {
+                let text = err.to_string();
+                if filter {
+                    eprintln!("ion: {}", terminal_text::Filter::default().strip(&text));
+                } else {
+                    eprintln!("ion: {text}");
+                }
+                ExitCode::FAILURE
             }
-            ExitCode::FAILURE
-        }
+        },
     }
 }
 
-async fn run(mut cli: Cli) -> Result<bool> {
-    let cmd = cli
-        .cmd
-        .take()
-        .or_else(|| cli.prompt.take().map(|prompt| Command::Run { prompt }));
-    match cmd {
+async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
+    match cli.cmd.take() {
         Some(Command::Inspect { path }) => local::inspect(&path, cli.json)?,
         Some(Command::Models) => local::models(cli.json)?,
         Some(Command::Use(args)) => local::activate(args, cli.json)?,
-        Some(Command::Doctor) => return local::doctor(cli.json),
-        Some(Command::Run { prompt }) => {
-            let setup = Setup::new(&cli).await?;
-            setup
-                .close_with(async |mcp| {
-                    let session = setup.open(&cli, mcp).await?;
-                    headless::run(session, prompt, cli.json, cli.resume).await
-                })
-                .await?;
-        }
+        Some(Command::Doctor) => return Ok(u8::from(!local::doctor(cli.json)?)),
         Some(Command::Rpc) => {
             let setup = Setup::new(&cli).await?;
             setup
                 .close_with(async |mcp| {
                     ion_proto::rpc::serve_stdio(setup.open(&cli, mcp).await?).await?;
-                    Ok(())
+                    Ok(0)
                 })
                 .await?;
         }
@@ -81,32 +75,146 @@ async fn run(mut cli: Cli) -> Result<bool> {
             let setup = Setup::new(&cli).await?;
             ion_proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
         }
-        None => {
-            let setup = Setup::new(&cli).await?;
-            setup
-                .close_with(async |mcp| {
-                    let session = setup.open(&cli, mcp).await?;
-                    let out = if cli.fullscreen {
-                        ion_tui::run_terminal_with_mode(&session, ion_tui::Mode::Fullscreen).await
-                    } else {
-                        ion_tui::run_terminal(&session).await
-                    };
-                    let closed = session.close_with(CloseMode::StopAndJoin).await?;
-                    out?;
-                    cleanup(closed)?;
-                    Ok(())
-                })
-                .await?;
-        }
+        None => return run_session(cli, headless).await,
     }
-    Ok(true)
+    Ok(0)
 }
 
-fn cleanup(report: ion_runtime::CloseReport) -> io::Result<()> {
+async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
+    let signal = stdio::shutdown_signal()?;
+    let timeout = cli.timeout;
+    let stop = async {
+        tokio::select! {
+            reason = async {
+                match signal.await {
+                    Some(code) => Stop::Signal(code),
+                    None => pending().await,
+                }
+            } => reason,
+            reason = async {
+                let Some(secs) = timeout else { return pending().await };
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                Stop::Timeout(secs)
+            } => reason,
+        }
+    };
+    tokio::pin!(stop);
+    let args = std::mem::take(&mut cli.prompts);
+    let mut prompts = if headless {
+        tokio::select! {
+            biased;
+            reason = &mut stop => return reason.exit(Ok(())),
+            res = headless::prompts(args, cli.resume) => res?,
+        }
+    } else {
+        if args.iter().any(|s| s.trim().is_empty()) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                "provide a non-empty prompt",
+            )
+            .into());
+        }
+        args
+    };
+    let setup = tokio::select! {
+        biased;
+        reason = &mut stop => return reason.exit(Ok(())),
+        res = Setup::new(&cli) => res?,
+    };
+    setup
+        .close_with(async |mcp| {
+            if headless {
+                let out = stdio::stdout()?;
+                let session = setup.open(&cli, mcp).await?;
+                return headless::run_to(
+                    session,
+                    prompts,
+                    cli.json,
+                    io::stdout().is_terminal(),
+                    cli.resume,
+                    out,
+                    stop.as_mut(),
+                )
+                .await;
+            }
+            let session = setup.open(&cli, mcp).await?;
+            let terminal = async {
+                if let Some(prompt) = prompts.pop() {
+                    session.submit(message(prompt)).await?;
+                }
+                if cli.fullscreen {
+                    ion_tui::run_terminal_with_mode(&session, ion_tui::Mode::Fullscreen).await?;
+                } else {
+                    ion_tui::run_terminal(&session).await?;
+                }
+                Result::Ok(())
+            };
+            let out = tokio::select! {
+                biased;
+                reason = &mut stop => Err(reason),
+                res = terminal => match ready_stop(stop.as_mut()).await {
+                    Some(reason) => Err(reason),
+                    None => Ok(res),
+                },
+            };
+            let closed = session
+                .close_with(CloseMode::StopAndJoin)
+                .await
+                .map_err(Into::into)
+                .and_then(cleanup);
+            match out {
+                Ok(res) => {
+                    res?;
+                    closed?;
+                    Ok(0)
+                }
+                Err(reason) => reason.exit(closed),
+            }
+        })
+        .await
+}
+
+async fn ready_stop(stop: impl Future<Output = Stop>) -> Option<Stop> {
+    tokio::select! {
+        biased;
+        reason = stop => Some(reason),
+        () = std::future::ready(()) => None,
+    }
+}
+
+pub(crate) enum Stop {
+    Signal(u8),
+    Timeout(u64),
+}
+
+impl Stop {
+    fn exit(self, cleanup: Result<()>) -> Result<u8> {
+        if let Err(err) = cleanup {
+            eprintln!("ion: {err}");
+        }
+        match self {
+            Self::Signal(code) => Ok(code),
+            Self::Timeout(secs) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("print mode timed out after {secs}s"),
+            )
+            .into()),
+        }
+    }
+}
+
+fn message(prompt: String) -> Message {
+    Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text(prompt)],
+    }
+}
+
+fn cleanup(report: ion_runtime::CloseReport) -> Result<()> {
     if report.cleanup_errors.is_empty() {
         Ok(())
     } else {
-        Err(io::Error::other(report.cleanup_errors.join("\n")))
+        Err(io::Error::other(report.cleanup_errors.join("\n")).into())
     }
 }
 

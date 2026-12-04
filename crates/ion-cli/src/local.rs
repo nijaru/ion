@@ -3,7 +3,9 @@ use std::{
     path::Path,
 };
 
-use ion_coding::config::{Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route};
+use ion_coding::config::{
+    CompactionSettings, Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route,
+};
 use ion_core::{Seq, SqliteHistory};
 use serde::Serialize;
 
@@ -84,15 +86,40 @@ pub fn activate(args: RouteArgs, json: bool) -> Result<()> {
 }
 
 pub fn doctor(json: bool) -> Result<bool> {
-    let report = IonHome::resolve()?.doctor();
+    let home = IonHome::resolve()?;
+    let report = home.doctor();
+    let compaction = home.load().ok().map(|cfg| cfg.compaction);
     let mut out = io::stdout().lock();
     if json {
-        line(&mut out, &report)?;
+        #[derive(Serialize)]
+        struct Report<'a> {
+            #[serde(flatten)]
+            report: &'a DoctorReport,
+            compaction: Option<&'a CompactionSettings>,
+        }
+        line(
+            &mut out,
+            &Report {
+                report: &report,
+                compaction: compaction.as_ref(),
+            },
+        )?;
     } else {
         doctor_text(&mut out, &report)?;
+        if let Some(cfg) = compaction {
+            writeln!(out, "auto compaction: {}", enabled(cfg.enabled))?;
+            writeln!(out, "compaction hints: {}", enabled(cfg.hints))?;
+            if let Some(model) = cfg.model {
+                writeln!(out, "compaction model: {model}")?;
+            }
+        }
     }
     out.flush()?;
     Ok(report.ok())
+}
+
+fn enabled(on: bool) -> &'static str {
+    if on { "enabled" } else { "disabled" }
 }
 
 fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {

@@ -6,12 +6,12 @@ use std::{
 
 use ion_core::{Entry, Record, RecoveryProof, Seq, TurnId, TurnOutcome};
 use ion_proto::stdio;
-use ion_runtime::{CloseMode, Notice, Observer, Session};
-use ion_wire::{ContentPart, Message, Role};
+use ion_runtime::{CloseMode, Notice, Observer, Session, TurnSummary};
+use ion_wire::{ContentPart, Usage};
 use serde::Serialize;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::{Result, cleanup, terminal_text::Filter};
+use crate::{Result, Stop, cleanup, terminal_text::Filter};
 
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -29,88 +29,131 @@ enum RunError {
     MaxTokens,
 }
 
-pub async fn run(session: Session, prompt: String, json: bool, resume: bool) -> Result<()> {
-    let io = || Ok::<_, io::Error>((stdio::shutdown()?, stdio::stdout()?));
-    match io() {
-        Ok((stop, out)) => {
-            run_to(
-                session,
-                prompt,
-                json,
-                io::stdout().is_terminal(),
-                resume,
-                out,
-                stop,
+const STDIN_LIMIT: u64 = 1024 * 1024;
+
+pub async fn prompts(mut args: Vec<String>, resume: bool) -> Result<Vec<String>> {
+    let mut text = String::new();
+    if !io::stdin().is_terminal() {
+        stdio::stdin()?
+            .take(STDIN_LIMIT + 1)
+            .read_to_string(&mut text)
+            .await?;
+        if text.len() as u64 > STDIN_LIMIT {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                "stdin exceeds 1 MiB",
             )
-            .await
-        }
-        Err(err) => {
-            cleanup(session.close_with(CloseMode::StopAndJoin).await?)?;
-            Err(err.into())
+            .into());
         }
     }
+    let text = text.trim_end_matches(['\r', '\n']);
+    if !text.trim().is_empty() {
+        if let Some(first) = args.first_mut() {
+            if first.trim().is_empty() {
+                *first = text.to_owned();
+            } else {
+                *first = format!("{text}\n\n{first}");
+            }
+        } else {
+            args.push(text.to_owned());
+        }
+    }
+    if resume && args.len() == 1 && args[0].is_empty() {
+        args.clear();
+    }
+    if (args.is_empty() && !resume) || args.iter().any(|s| s.trim().is_empty()) {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "provide a non-empty prompt as an argument or on stdin",
+        )
+        .into());
+    }
+    Ok(args)
 }
 
-async fn run_to(
+pub async fn run_to(
     session: Session,
-    prompt: String,
+    prompts: Vec<String>,
     json: bool,
     tty: bool,
     resume: bool,
     stdout: impl AsyncWrite + Unpin,
-    stop: impl Future<Output = ()>,
-) -> Result<()> {
+    stop: impl Future<Output = Stop>,
+) -> Result<u8> {
     let mut out = Output {
         stdout,
         json,
         filter: (tty && !json).then(Filter::default),
         newline: false,
+        settled: None,
         seq: Seq(0),
         frame: Vec::new(),
         sent: 0,
     };
     let mut stop = std::pin::pin!(stop);
-    let settled = drive(&session, prompt, resume, &mut out, stop.as_mut()).await;
-    let mode = match &settled {
-        Ok(Some(end)) if end.interrupted => CloseMode::StopAndJoin,
-        Err(_) => CloseMode::StopAndJoin,
-        _ => CloseMode::Drain,
-    };
-    cleanup(session.close_with(mode).await?)?;
-    let end = settled?;
-    tokio::time::timeout(OUTPUT_TIMEOUT, async {
-        if let Some(end) = &end {
+    let mut interrupted = None;
+    let settled = drive(
+        &session,
+        prompts,
+        resume,
+        &mut out,
+        stop.as_mut(),
+        &mut interrupted,
+    )
+    .await;
+    let closed = if interrupted.is_some() || settled.is_err() {
+        session.close_with(CloseMode::StopAndJoin).await
+    } else {
+        session
+            .drain_until(async {
+                interrupted = Some(stop.as_mut().await);
+            })
+            .await
+    }
+    .map_err(Into::into)
+    .and_then(cleanup);
+    let flush = tokio::time::timeout(OUTPUT_TIMEOUT, async {
+        if let Ok(Some(end)) = &settled {
             out.settled(end).await?;
         }
         out.finish().await?;
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
-    })
-    .await??;
+        Result::Ok(())
+    });
+    let flushed = if interrupted.is_some() {
+        flush.await
+    } else {
+        tokio::select! {
+            biased;
+            reason = stop.as_mut() => return reason.exit(closed),
+            res = flush => res,
+        }
+    };
+    if let Some(stop) = interrupted {
+        return stop.exit(closed.and(settled.map(|_| ())).and_then(|()| flushed?));
+    }
+    closed?;
+    let end = settled?;
+    flushed??;
     match end.map(|end| end.outcome) {
-        None | Some(TurnOutcome::Completed) => Ok(()),
+        None | Some(TurnOutcome::Completed) => Ok(0),
         Some(TurnOutcome::Failed(err)) => Err(RunError::Failed(err).into()),
         Some(TurnOutcome::Stopped) => Err(RunError::Stopped.into()),
         Some(TurnOutcome::MaxTokens) => Err(RunError::MaxTokens.into()),
     }
 }
 
-struct End {
-    turn: TurnId,
-    outcome: TurnOutcome,
-    interrupted: bool,
-}
-
 async fn drive(
     session: &Session,
-    prompt: String,
+    prompts: Vec<String>,
     resume: bool,
     out: &mut Output<impl AsyncWrite + Unpin>,
-    mut stop: Pin<&mut impl Future<Output = ()>>,
-) -> Result<Option<End>> {
+    mut stop: Pin<&mut impl Future<Output = Stop>>,
+    interrupted: &mut Option<Stop>,
+) -> Result<Option<TurnSummary>> {
     let mut obs = session.observe();
     let st = session.status_detail().await?;
     out.seq = st.rev;
-    if st.passive {
+    let mut recovery = if st.passive {
         let (Some(turn), Some(generation)) = (st.active_turn, st.generation) else {
             return Err(
                 io::Error::other("interrupted session is missing its turn or generation").into(),
@@ -123,57 +166,58 @@ async fn drive(
             }
             .into());
         }
-        let turn = session
-            .resume(RecoveryProof::CustodyLost {
-                session_id: session.id().clone(),
-                turn,
-                generation,
-            })
-            .await?
-            .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?;
-        let end = wait(session, &mut obs, turn, out, stop.as_mut()).await?;
-        if prompt.is_empty() || end.interrupted {
+        Some(RecoveryProof::CustodyLost {
+            session_id: session.id().clone(),
+            turn,
+            generation,
+        })
+    } else {
+        None
+    };
+    let mut prompts = prompts.into_iter().peekable();
+    loop {
+        if let Some(reason) = crate::ready_stop(stop.as_mut()).await {
+            *interrupted = Some(reason);
+            return Ok(None);
+        }
+        let turn = if let Some(proof) = recovery.take() {
+            session
+                .resume(proof)
+                .await?
+                .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?
+        } else if let Some(prompt) = prompts.next() {
+            session.submit(crate::message(prompt)).await?.turn()
+        } else {
+            return Ok(None);
+        };
+        tokio::select! {
+            biased;
+            reason = stop.as_mut() => *interrupted = Some(reason),
+            res = notices(session, &mut obs, turn, out) => res?,
+        }
+        if interrupted.is_some() {
+            session.interrupt().await?;
+        }
+        let end = session.wait(turn).await?;
+        if interrupted.is_some()
+            || end.outcome != TurnOutcome::Completed
+            || prompts.peek().is_none()
+        {
             return Ok(Some(end));
         }
-        out.settled(&end).await?;
-        tokio::time::timeout(OUTPUT_TIMEOUT, out.finish()).await??;
-    } else if resume && prompt.is_empty() {
-        return Ok(None);
-    }
-
-    let turn = session
-        .submit(Message {
-            role: Role::User,
-            parts: vec![ContentPart::Text(prompt)],
-        })
-        .await?
-        .turn();
-    Ok(Some(wait(session, &mut obs, turn, out, stop).await?))
-}
-
-async fn wait(
-    session: &Session,
-    obs: &mut Observer,
-    turn: TurnId,
-    out: &mut Output<impl AsyncWrite + Unpin>,
-    stop: Pin<&mut impl Future<Output = ()>>,
-) -> Result<End> {
-    let interrupted = tokio::select! {
-        biased;
-        () = stop => true,
-        res = notices(session, obs, turn, out) => {
-            res?;
-            false
+        tokio::select! {
+            biased;
+            reason = stop.as_mut() => {
+                *interrupted = Some(reason);
+                return Ok(Some(end));
+            }
+            res = tokio::time::timeout(OUTPUT_TIMEOUT, async {
+                out.settled(&end).await?;
+                out.finish().await?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            }) => res??,
         }
-    };
-    if interrupted {
-        session.interrupt().await?;
     }
-    Ok(End {
-        turn,
-        outcome: session.wait(turn).await?.outcome,
-        interrupted,
-    })
 }
 
 async fn notices(
@@ -243,6 +287,9 @@ enum Event<'a> {
         active_tools: &'a [String],
     },
     TurnSettled {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        usage: Usage,
         turn: TurnId,
         outcome: &'a TurnOutcome,
     },
@@ -256,6 +303,7 @@ struct Output<W> {
     json: bool,
     filter: Option<Filter>,
     newline: bool,
+    settled: Option<TurnId>,
     seq: Seq,
     frame: Vec<u8>,
     sent: usize,
@@ -302,9 +350,15 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         Ok(())
     }
 
-    async fn settled(&mut self, end: &End) -> Result<()> {
+    async fn settled(&mut self, end: &TurnSummary) -> Result<()> {
         self.complete_frame().await?;
+        if self.settled == Some(end.turn) {
+            return Ok(());
+        }
+        self.settled = Some(end.turn);
         self.event(Event::TurnSettled {
+            kind: "done",
+            usage: end.usage,
             turn: end.turn,
             outcome: &end.outcome,
         })

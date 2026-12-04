@@ -7,12 +7,21 @@ use tokio::{
 
 use super::*;
 
+#[path = "print.rs"]
+mod print;
+
 #[path = "extensions.rs"]
 mod extensions;
 
 async fn request(sock: &TcpListener, events: &[Value]) -> Value {
     let (mut conn, _) = sock.accept().await.unwrap();
-    let mut rx = BufReader::new(&mut conn);
+    let req = read_request(&mut conn).await;
+    respond(&mut conn, events).await;
+    req
+}
+
+async fn read_request(conn: &mut tokio::net::TcpStream) -> Value {
+    let mut rx = BufReader::new(conn);
     let mut line = String::new();
     rx.read_line(&mut line).await.unwrap();
     assert_eq!(line, "POST /v1/chat/completions HTTP/1.1\r\n");
@@ -30,7 +39,10 @@ async fn request(sock: &TcpListener, events: &[Value]) -> Value {
     }
     let mut buf = vec![0; n.unwrap()];
     rx.read_exact(&mut buf).await.unwrap();
-    let req = serde_json::from_slice(&buf).unwrap();
+    serde_json::from_slice(&buf).unwrap()
+}
+
+async fn respond(conn: &mut tokio::net::TcpStream, events: &[Value]) {
     let mut body = String::new();
     for ev in events {
         body.push_str(&format!("data: {ev}\n\n"));
@@ -41,7 +53,13 @@ async fn request(sock: &TcpListener, events: &[Value]) -> Value {
         body.len()
     );
     conn.write_all(resp.as_bytes()).await.unwrap();
-    req
+}
+
+fn usage(input: u64, output: u64, read: u64, write: u64) -> Value {
+    json!({"choices":[], "usage":{
+        "prompt_tokens":input, "completion_tokens":output,
+        "prompt_tokens_details":{"cached_tokens":read,"cache_write_tokens":write}
+    }})
 }
 
 async fn listen() -> Option<TcpListener> {
@@ -90,12 +108,14 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
                     {"index":0,"id":"call_1","function":{"name":tool,"arguments":args.to_string()}}
                 ]}}]}),
                 json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+                usage(17, 2, 3, 1),
             ]).await;
             let second = request(
                 &sock,
                 &[
                     json!({"choices":[{"index":0,"delta":{"content":"fixed"}}]}),
                     json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+                    usage(23, 5, 7, 2),
                 ],
             )
             .await;
@@ -108,7 +128,7 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
             "workspace/src",
             "--model",
             "local/test",
-            "run",
+            "-p",
             "fix",
         ]);
         if json {
@@ -118,11 +138,16 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         let (reclaimed, first, second) = timeout(WAIT, server).await.unwrap().unwrap();
         sock = reclaimed;
         assert_eq!(first["model"], "test");
-        assert_eq!(first["messages"][0]["content"], "workspace instructions");
-        assert_eq!(first["messages"][1]["content"], "nested instructions");
-        assert_eq!(first["messages"][2]["content"], "fix");
+        let system = first["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("expert coding assistant"));
+        assert!(
+            system.find("workspace instructions").unwrap()
+                < system.find("nested instructions").unwrap()
+        );
+        assert!(!system.contains("shadowed"));
+        assert_eq!(first["messages"][1]["content"], "fix");
         let tools = first["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if json { 1 } else { 5 });
+        assert_eq!(tools.len(), if json { 4 } else { 5 });
         assert!(!tools.iter().any(|v| v["function"]["name"] == "code_exec"));
         assert!(tools.iter().any(|v| v["function"]["name"] == tool));
         let msg = second["messages"].as_array().unwrap().last().unwrap();
@@ -144,7 +169,14 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
                     .iter()
                     .any(|ev| ev["record"]["entry"]["msg"]["parts"] == json!([{"Text":"fixed"}]))
             );
-            assert_eq!(notes.last().unwrap()["outcome"], "Completed");
+            let done = notes.last().unwrap();
+            assert_eq!(done["event"], "turn_settled");
+            assert_eq!(done["type"], "done");
+            assert_eq!(done["outcome"], "Completed");
+            assert_eq!(
+                done["usage"],
+                json!({"input":40,"output":7,"cache_read":10,"cache_write":3})
+            );
         } else {
             assert_eq!(out, "fixed\n");
         }
@@ -230,7 +262,9 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     for (mode, sig) in [
-        ("run", Signal::SIGINT),
+        ("print", Signal::SIGINT),
+        ("print", Signal::SIGTERM),
+        ("print", Signal::SIGHUP),
         ("rpc", Signal::SIGTERM),
         ("acp", Signal::SIGTERM),
     ] {
@@ -244,13 +278,24 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
             ]).await;
             sock
         });
+        let name = format!("print-{}.db", sig as i32);
         let mut app = match mode {
-            "run" => Pipe::spawn(&cli, &["run", "start", "--json", "--session", "run.db"]),
+            "print" => Pipe::spawn(
+                &cli,
+                &[
+                    "-p",
+                    "start",
+                    "never admitted",
+                    "--json",
+                    "--session",
+                    &name,
+                ],
+            ),
             "rpc" => Pipe::spawn(&cli, &["rpc", "--session", "rpc.db"]),
             _ => Pipe::spawn(&cli, &["acp"]),
         };
         let db = match mode {
-            "run" => cli.path().join("run.db"),
+            "print" => cli.path().join(&name),
             "rpc" => {
                 app.send(&json!({
                     "id":"start","cmd":"submit","text":"x".repeat(128 * 1024)
@@ -277,6 +322,17 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
                 cli.home().join("sessions").join(id).join("journal.db")
             }
         };
+        let Pipe {
+            mut child,
+            tx,
+            mut rx,
+        } = app;
+        let _open = if mode == "print" {
+            drop(tx);
+            None
+        } else {
+            Some(tx)
+        };
         let marker = cli.path().join("shell.pid");
         let pid = timeout(WAIT, async {
             loop {
@@ -290,16 +346,15 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
         })
         .await
         .unwrap();
-        kill(
-            Pid::from_raw(app.child.id().unwrap().try_into().unwrap()),
-            sig,
-        )
-        .unwrap();
-        let status = timeout(Duration::from_secs(5), app.child.wait())
+        kill(Pid::from_raw(child.id().unwrap().try_into().unwrap()), sig).unwrap();
+        let status = timeout(Duration::from_secs(5), child.wait())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(status.code(), Some(i32::from(mode == "run")));
+        assert_eq!(
+            status.code(),
+            Some(if mode == "print" { 128 + sig as i32 } else { 0 })
+        );
         assert_eq!(kill(pid, None), Err(Errno::ESRCH));
         let path = db.to_str().unwrap();
         let journal = decode(&success(cli.run(&["inspect", path, "--json"]).await));
@@ -307,9 +362,10 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
             journal["entries"].as_array().unwrap().last().unwrap()["entry"]["outcome"],
             "Stopped"
         );
-        if mode == "run" {
+        if mode == "print" {
+            assert_eq!(journal["turns"], 1);
             let mut buf = String::new();
-            timeout(WAIT, app.rx.read_to_string(&mut buf))
+            timeout(WAIT, rx.read_to_string(&mut buf))
                 .await
                 .unwrap()
                 .unwrap();
@@ -317,7 +373,6 @@ async fn signal_reaps_running_shell_in_each_stdio_mode() {
             assert_eq!(out["event"], "turn_settled");
             assert_eq!(out["outcome"], "Stopped");
         }
-        drop(app.tx);
         fs::remove_file(marker).unwrap();
         sock = timeout(WAIT, server).await.unwrap().unwrap();
     }

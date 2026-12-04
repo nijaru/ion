@@ -43,13 +43,13 @@ async fn read_only_code_mode_journals_nested_read() {
     fs::write(cli.home().join("mcp.json"), "invalid MCP config").unwrap();
     let srv = tokio::spawn(async move {
         let code = r#"
-assert [tool["name"] for tool in list_tools()] == ["read"]
+assert [tool["name"] for tool in list_tools()] == ["find", "grep", "ls", "read"]
 out = call_tool("read", {"path": "answer.txt"})
 assert out["ok"]
 out["output"]
 "#;
         let req = call(&sock, "code_exec", json!({"code":code})).await;
-        assert_eq!(names(&req), ["code_exec", "read"]);
+        assert_eq!(names(&req), ["code_exec", "find", "grep", "ls", "read"]);
         let req = finish(&sock).await;
         assert!(
             req["messages"].as_array().unwrap().last().unwrap()["content"]
@@ -193,7 +193,7 @@ out["output"]
         );
     });
     let out = run(cli
-        .cmd(["run", "use the MCP tool", "--no-session", "--code-mode"])
+        .cmd(["-p", "use the MCP tool", "--no-session", "--code-mode"])
         .env("ION_FIXTURE_CREDENTIAL", "fixture-secret"))
     .await;
     assert_eq!(success(out), "done\n");

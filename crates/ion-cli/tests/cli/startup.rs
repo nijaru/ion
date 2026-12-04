@@ -1,0 +1,206 @@
+use super::*;
+
+#[tokio::test]
+async fn startup_failures_leave_session_storage_untouched() {
+    let cli = Cli::new();
+    let sessions = cli.home().join("sessions");
+    let empty = |out: Output| {
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("non-empty prompt"));
+    };
+    for args in [&["-p"][..], &["-p", ""], &["-p", "one", "  "]] {
+        empty(cli.run(args).await);
+    }
+    assert!(!sessions.exists());
+    let out = cli.run(&["-p", "valid prompt"]).await;
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no active route"));
+    assert!(!sessions.exists());
+
+    success(cli.run(&["use", "openai", "fixture"]).await);
+    let out = cli.run(&["-p", "valid prompt"]).await;
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing credential"));
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), 0);
+
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    fs::write(cli.path().join("huge.txt"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+    for (extra, why) in [
+        (&["--tools", "+invalid"][..], "tool unavailable"),
+        (
+            &["--read-only", "--tools", "bash"],
+            "unavailable in read-only mode",
+        ),
+        (&["--no-tools", "--code-mode"], "cannot be used with"),
+        (&["--compaction-model", "missing/model"], "unknown route"),
+        (&["--system-prompt", "huge.txt"], "exceeds 262144 bytes"),
+        (&["--cwd", "missing"], "No such file"),
+        (&["--resume", "--session", "missing.db"], "journal"),
+    ] {
+        let mut args = vec!["-p", "valid prompt"];
+        args.extend_from_slice(extra);
+        let out = cli.run(&args).await;
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(why),
+            "{out:?}"
+        );
+        assert_eq!(fs::read_dir(&sessions).unwrap().count(), 0);
+        assert!(!cli.path().join("missing.db").exists());
+    }
+    let old = cli.path().join("existing.db");
+    fs::write(&old, "existing bytes").unwrap();
+    empty(cli.run(&["--session", "existing.db", "-p", ""]).await);
+    assert_eq!(fs::read_to_string(old).unwrap(), "existing bytes");
+}
+
+#[tokio::test]
+async fn timeout_covers_waiting_for_stdin_before_session_creation() {
+    let cli = Cli::new();
+    let mut app = cli
+        .cmd(["-p", "follow-up", "--timeout", "1"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _open = app.stdin.take().unwrap();
+    let out = timeout(WAIT, app.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("print mode timed out after 1s"));
+    assert!(!cli.home().exists());
+}
+
+#[tokio::test]
+async fn doctor_reports_default_and_configured_compaction() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let txt = success(cli.run(&["doctor"]).await);
+    assert!(txt.contains("auto compaction: enabled"));
+    assert!(txt.contains("compaction hints: disabled"));
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["compaction"] =
+        json!({"enabled":false,"hints":true,"model":"local/test","context_window":12000});
+    fs::write(path, cfg.to_string()).unwrap();
+    let txt = success(cli.run(&["doctor"]).await);
+    assert!(txt.contains("auto compaction: disabled"));
+    assert!(txt.contains("compaction hints: enabled"));
+    assert!(txt.contains("compaction model: local/test"));
+    let out = decode(&success(cli.run(&["doctor", "--json"]).await));
+    assert_eq!(out["compaction"]["enabled"], false);
+    assert_eq!(out["compaction"]["hints"], true);
+    assert_eq!(out["compaction"]["model"], "local/test");
+    assert_eq!(out["compaction"]["context_window"], 12000);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tty_submits_the_initial_prompt_and_joins_on_sigterm() {
+    use nix::{
+        errno::Errno,
+        fcntl::{FcntlArg, OFlag, fcntl},
+        pty::{Winsize, openpty},
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    use std::io::{self, Read};
+
+    let size = Winsize {
+        ws_row: 30,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let pty = match openpty(&size, None) {
+        Ok(pty) => pty,
+        Err(Errno::EPERM | Errno::EACCES) if std::env::var_os("CI").is_none() => {
+            eprintln!("PTY unavailable");
+            return;
+        }
+        Err(err) => panic!("openpty failed: {err}"),
+    };
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+
+    let mut master = fs::File::from(pty.master);
+    fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+    let mut child = cli
+        .cmd(["--session", "tty.db", "hello from the terminal"])
+        .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+        .stdout(Stdio::from(pty.slave))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut screen = Vec::new();
+    timeout(WAIT, async {
+        loop {
+            let mut buf = [0; 4096];
+            match master.read(&mut buf) {
+                Ok(n) => screen.extend_from_slice(&buf[..n]),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                Err(err) => panic!("TTY read: {err}"),
+            }
+            if String::from_utf8_lossy(&screen).contains("hello from the terminal") {
+                break;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                let out = child.wait_with_output().await.unwrap();
+                panic!(
+                    "TTY exited with {status}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        kill(
+            Pid::from_raw(child.id().unwrap().try_into().unwrap()),
+            Signal::SIGTERM,
+        )
+        .unwrap();
+        assert_eq!(child.wait().await.unwrap().code(), Some(143));
+    })
+    .await
+    .unwrap();
+    let db = ion_core::SqliteJournal::open_existing(cli.path().join("tty.db")).unwrap();
+    assert!(ion_core::Journal::head(&db).unwrap().active.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pipe_and_positional_input_commit_before_provider_work() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    for (args, input, expected) in [
+        (&["-p", "--json"][..], "piped only\n", "piped only"),
+        (&["-p", "--json", "review"], "diff\n", "diff\n\nreview"),
+        (&["--json", "--", "-literal"], "", "-literal"),
+    ] {
+        let Pipe {
+            mut child,
+            mut tx,
+            mut rx,
+        } = Pipe::spawn(&cli, args);
+        tx.write_all(input.as_bytes()).await.unwrap();
+        drop(tx);
+        let mut line = String::new();
+        timeout(WAIT, rx.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let row = decode(&line);
+        let start = &row["record"]["entry"];
+        assert_eq!(start["kind"], "turn_started");
+        assert_eq!(start["input"]["parts"], json!([{"Text": expected}]));
+        kill(
+            Pid::from_raw(child.id().unwrap().try_into().unwrap()),
+            Signal::SIGTERM,
+        )
+        .unwrap();
+        timeout(WAIT, child.wait()).await.unwrap().unwrap();
+    }
+}

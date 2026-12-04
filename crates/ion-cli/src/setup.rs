@@ -1,24 +1,21 @@
-use std::{
-    env, io,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+mod profile;
+
+use std::{env, io, path::Path, sync::Arc};
 
 use ion_coding::{
-    ChildEnv, RouteResolver, SubagentTool,
-    code_mode::CodeExecTool,
+    ChildEnv, RouteResolver,
     config::{Config, ConfigError, IonHome, Provider, Route},
-    instructions,
     mcp::{McpConfig, McpManager},
 };
 use ion_proto::acp::SessionFactory;
-use ion_runtime::{HttpProvider, ModelProvider, Runtime, RuntimeError, RuntimeProfile, Session};
+use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
 use ion_wire::{ModelId, ModelRef, ProviderId};
 use uuid::Uuid;
 
 use crate::{
     Result,
     args::{Cli, RouteArgs},
+    setup::profile::Options,
 };
 
 #[derive(Clone)]
@@ -27,33 +24,19 @@ pub struct Setup {
     client: Arc<dyn ModelProvider>,
     model: ModelRef,
     cfg: Arc<Config>,
-    read_only: bool,
-    code_mode: bool,
-    no_instructions: bool,
+    opts: Options,
     env: ChildEnv,
     mcp_cfg: McpConfig,
 }
 
 impl Setup {
     pub async fn new(cli: &Cli) -> Result<Self> {
-        let (model, read_only, code_mode, no_instructions) = (
-            cli.model.clone(),
-            cli.read_only,
-            cli.code_mode,
-            cli.no_instructions,
-        );
-        tokio::task::spawn_blocking(move || {
-            Self::load(model.as_deref(), read_only, code_mode, no_instructions)
-        })
-        .await?
+        let model = cli.model.clone();
+        let opts = Options::from(cli);
+        tokio::task::spawn_blocking(move || Self::load(model.as_deref(), opts)).await?
     }
 
-    fn load(
-        model: Option<&str>,
-        read_only: bool,
-        code_mode: bool,
-        no_instructions: bool,
-    ) -> Result<Self> {
+    fn load(model: Option<&str>, opts: Options) -> Result<Self> {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
         let route = select(&cfg, model)?;
@@ -66,35 +49,41 @@ impl Setup {
             .filter_map(|r| r.api_key_env.clone())
             .collect();
         let env = ChildEnv::new(Vec::new(), scrub_env);
-        let mcp_cfg = if read_only {
+        let mcp_cfg = if opts.read_only || opts.tuning.no_tools {
             McpConfig::default()
         } else {
             McpConfig::load(&home)?
         };
-        Ok(Self {
+        let mut setup = Self {
             home,
             client: Arc::new(client),
             model: model_ref(route),
             cfg: Arc::new(cfg),
-            read_only,
-            code_mode,
-            no_instructions,
+            opts,
             env,
             mcp_cfg,
-        })
+        };
+        setup
+            .opts
+            .prepare(&setup.cfg.compaction, setup.resolver())?;
+        Ok(setup)
     }
 
     pub async fn close_with(
         &self,
-        run: impl AsyncFnOnce(Option<&Arc<McpManager>>) -> Result<()>,
-    ) -> Result<()> {
+        run: impl AsyncFnOnce(Option<&Arc<McpManager>>) -> Result<u8>,
+    ) -> Result<u8> {
         let mcp = self.mcp();
         let out = run(mcp.as_ref()).await;
         if let Some(mcp) = mcp
             && let Err(err) = mcp.close().await
         {
             return match out {
-                Ok(()) => Err(err.into()),
+                Ok(0) => Err(err.into()),
+                Ok(code) => {
+                    eprintln!("ion: {err}");
+                    Ok(code)
+                }
                 Err(run) => Err(io::Error::other(format!("{run}\n{err}")).into()),
             };
         }
@@ -108,7 +97,7 @@ impl Setup {
         let (rt, path) = tokio::task::spawn_blocking(move || {
             let cwd = match cwd {
                 Some(path) => path.canonicalize()?,
-                None => env::current_dir()?,
+                None => env::current_dir()?.canonicalize()?,
             };
             if !cwd.metadata()?.is_dir() {
                 return Err(
@@ -129,6 +118,7 @@ impl Setup {
         })
         .await??;
         let session = match path {
+            Some(path) if cli.resume => rt.open_existing(path).await?,
             Some(path) => rt.open_or_create(path).await?,
             None => rt.open_memory().await?,
         };
@@ -178,40 +168,6 @@ impl Setup {
     fn mcp(&self) -> Option<Arc<McpManager>> {
         (!self.mcp_cfg.is_empty())
             .then(|| Arc::new(McpManager::with_env(self.mcp_cfg.clone(), self.env.clone())))
-    }
-
-    fn runtime(
-        &self,
-        cwd: PathBuf,
-        mcp: Option<&Arc<McpManager>>,
-    ) -> std::result::Result<Runtime, RuntimeError> {
-        let system = if self.no_instructions {
-            Vec::new()
-        } else {
-            instructions::discover_with_home(&cwd, None, Some(self.home.path()))?
-                .into_iter()
-                .map(|doc| doc.text)
-                .collect()
-        };
-        let mut tools = if self.read_only {
-            ion_coding::read_only_tools()
-        } else {
-            let mut tools = ion_coding::base_tools_with_env(self.env.clone());
-            tools.push(Arc::new(SubagentTool::with_resolver(self.resolver())));
-            tools
-        };
-        if self.code_mode {
-            tools.push(Arc::new(CodeExecTool::new(Default::default())));
-        }
-        if let Some(mcp) = mcp {
-            tools = mcp.tools_with_discovery(tools);
-        }
-        let profile = RuntimeProfile::builder(self.client.clone(), self.model.clone())
-            .cwd(cwd)
-            .system(system)
-            .tools(tools)
-            .build()?;
-        Ok(Runtime::new(profile))
     }
 
     fn resolver(&self) -> RouteResolver {
@@ -295,6 +251,7 @@ fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
     };
     let (provider, model) = spec
         .split_once('/')
+        .filter(|(provider, model)| !provider.is_empty() && !model.is_empty())
         .ok_or_else(|| input("--model must be PROVIDER/MODEL"))?;
     if let Some(route) = saved(cfg, provider, model) {
         return Ok(route.clone());

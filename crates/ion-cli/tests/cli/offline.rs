@@ -4,10 +4,10 @@ use super::*;
 async fn rejects_mode_flags_across_subcommand_boundary() {
     let cli = Cli::new();
     for args in [
-        &["--session", "wrong.db", "run", "fix", "--no-session"][..],
-        &["--no-session", "run", "fix", "--session", "wrong.db"],
-        &["run", "fix", "--fullscreen"],
-        &["--json"],
+        &["--session", "wrong.db", "-p", "fix", "--no-session"][..],
+        &["--no-session", "-p", "fix", "--session", "wrong.db"],
+        &["-p", "fix", "--fullscreen"],
+        &["--print", "rpc"],
         &["doctor", "--read-only"],
         &["doctor", "--code-mode"],
         &["--code-mode", "models"],
@@ -17,7 +17,7 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["models", "--no-session"],
         &["--resume", "doctor"],
         &["--resume", "--no-session", "-p", "fix"],
-        &["--resume", "run", "fix"],
+        &["--resume", "-p", "fix"],
         &["--resume", "--session", "wrong.db", "rpc"],
         &["--model", "openai/test", "use", "openai", "test"],
     ] {
@@ -260,10 +260,30 @@ async fn startup_reports_bad_workspace_instructions_and_supports_opt_out() {
     fs::write(cli.path().join("AGENTS.md"), "fixture").unwrap();
     std::os::unix::fs::symlink("AGENTS.md", cli.path().join("AGENTS.override.md")).unwrap();
     let out = cli.run(&["rpc", "--no-session"]).await;
-    assert!(!out.status.success());
-    let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("AGENTS.override.md") && err.contains("not a regular file"));
-    success(cli.run(&["rpc", "--no-session", "--no-instructions"]).await);
+    assert!(out.stderr.is_empty());
+    success(out);
+
+    let path = cli.path().join("AGENTS.override.md");
+    fs::remove_file(&path).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = cli.run(&["rpc", "--no-session"]).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("warning:")
+            && err.contains("AGENTS.override.md")
+            && err.contains("not a regular file"),
+        "{err}"
+    );
+    success(out);
+    let out = cli.run(&["rpc", "--no-session", "--no-instructions"]).await;
+    assert!(out.stderr.is_empty());
+    success(out);
 }
 
 #[tokio::test]
@@ -340,7 +360,7 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
         before
     );
 
-    let out = run(cli.cmd(args).args(["run", "", "--resume"])).await;
+    let out = run(cli.cmd(args).args(["-p", "", "--resume"])).await;
     assert!(!out.status.success());
     assert!(
         String::from_utf8(out.stderr)
@@ -366,4 +386,5 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
             .active
             .is_none()
     );
+    assert!(success(run(cli.cmd(args).args(["-p", "--resume"])).await).is_empty());
 }

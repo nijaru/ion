@@ -110,16 +110,19 @@ impl Drop for Writer {
         if let Some(h) = open.get_mut(&self.inode) {
             h.writer = false;
             // Closing any descriptor can drop this process's SQLite POSIX locks.
-            let file = self.file.take();
-            if h.readers == 0 {
-                open.remove(&self.inode);
-                drop(file);
-            } else if let Some(file) = file {
+            // Unlock before closing so a concurrently fork()-ing child cannot hold the OFD/flock lock until exec().
+            if let Some(file) = self.file.take() {
                 #[cfg(target_vendor = "apple")]
                 let _ = super::set_lock(&file, libc::F_UNLCK as _);
                 #[cfg(not(target_vendor = "apple"))]
                 let _ = file.unlock();
-                h.parked.push(file);
+                if h.readers == 0 {
+                    open.remove(&self.inode);
+                } else {
+                    h.parked.push(file);
+                }
+            } else if h.readers == 0 {
+                open.remove(&self.inode);
             }
         }
     }

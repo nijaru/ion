@@ -1,0 +1,395 @@
+use super::*;
+
+async fn capture(cli: &Cli, sock: &TcpListener, args: &[&str], stdin: &str) -> (String, Value) {
+    let run = invoke(cli, args, stdin);
+    let events = answer("ok", "stop");
+    let req = request(sock, &events);
+    let (out, req) = timeout(WAIT, async { tokio::join!(run, req) })
+        .await
+        .unwrap();
+    (success(out), req)
+}
+
+async fn invoke(cli: &Cli, args: &[&str], stdin: &str) -> Output {
+    let mut child = cli
+        .cmd(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut tx = child.stdin.take().unwrap();
+    tx.write_all(stdin.as_bytes()).await.unwrap();
+    drop(tx);
+    child.wait_with_output().await.unwrap()
+}
+
+fn answer(text: &str, reason: &str) -> [Value; 2] {
+    [
+        json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+        json!({"choices":[{"index":0,"finish_reason":reason}]}),
+    ]
+}
+
+fn msgs(req: &Value) -> &[Value] {
+    req["messages"].as_array().unwrap()
+}
+
+fn tools(req: &Value) -> Vec<&str> {
+    req["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn print_accepts_positionals_pipes_and_option_terminator() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    for (args, input, expected) in [
+        (&["-p", "prompt"][..], "", "prompt"),
+        (&["automatic print"], "", "automatic print"),
+        (&["--print"], "from stdin\n", "from stdin"),
+        (&["-p", "review this"], "diff\r\n", "diff\n\nreview this"),
+        (&["-p", "--", "inspect"], "", "inspect"),
+        (&["-p", "--", "-leading"], "", "-leading"),
+    ] {
+        let (out, req) = capture(&cli, &sock, args, input).await;
+        assert_eq!(out, "ok\n");
+        assert_eq!(msgs(&req).last().unwrap()["content"], expected);
+    }
+}
+
+#[tokio::test]
+async fn print_runs_turns_in_order_and_stops_on_noncompletion() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    for (reason, expected) in [("stop", 3), ("length", 2)] {
+        let name = format!("{reason}.db");
+        let args = ["-p", "a", "b", "c", "--session", &name, "--json"];
+        let run = invoke(&cli, &args, "");
+        let server = async {
+            let first = request(&sock, &answer("answer a", "stop")).await;
+            let second = request(&sock, &answer("answer b", reason)).await;
+            assert_eq!(msgs(&first).last().unwrap()["content"], "a");
+            assert_eq!(msgs(&second)[1]["content"], "a");
+            assert_eq!(msgs(&second)[2]["content"], "answer a");
+            assert_eq!(msgs(&second)[3]["content"], "b");
+            if expected == 3 {
+                let third = request(&sock, &answer("answer c", "stop")).await;
+                assert_eq!(msgs(&third).last().unwrap()["content"], "c");
+            }
+        };
+        let (out, ()) = timeout(WAIT, async { tokio::join!(run, server) })
+            .await
+            .unwrap();
+        assert_eq!(out.status.success(), expected == 3, "{out:?}");
+        let out = String::from_utf8(out.stdout).unwrap();
+        let done: Vec<_> = out
+            .lines()
+            .map(decode)
+            .filter(|row| row["type"] == "done")
+            .collect();
+        assert_eq!(done.len(), expected);
+        for (i, row) in done.iter().enumerate() {
+            assert_eq!(row["turn"], i + 1);
+        }
+        let db = decode(&success(cli.run(&["inspect", &name, "--json"]).await));
+        assert_eq!(db["turns"], expected);
+    }
+}
+
+#[tokio::test]
+async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    for (extra, names) in [
+        (&["--read-only"][..], &["find", "grep", "ls", "read"][..]),
+        (
+            &["-t", "+grep,-bash"],
+            &["edit", "grep", "read", "subagent", "write"],
+        ),
+        (
+            &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
+            &["ls", "read", "subagent"],
+        ),
+        (&["--no-tools"], &[]),
+        (
+            &["--compaction-hints", "--code-mode"],
+            &[
+                "bash",
+                "code_exec",
+                "compact",
+                "edit",
+                "read",
+                "subagent",
+                "write",
+            ],
+        ),
+    ] {
+        let mut args = vec![
+            "-p",
+            "test",
+            "--no-session",
+            "--thinking",
+            "high",
+            "--max-output",
+            "321",
+            "--no-instructions",
+        ];
+        args.extend_from_slice(extra);
+        let (_, req) = capture(&cli, &sock, &args, "").await;
+        assert_eq!(tools(&req), names);
+        assert_eq!(req["reasoning_effort"], "high");
+        assert_eq!(req["max_completion_tokens"], 321);
+        let system = msgs(&req)[0]["content"].as_str().unwrap();
+        assert!(system.contains("expert coding assistant"));
+        for name in names {
+            assert!(system.contains(&format!("- {name}:")));
+        }
+        if names.is_empty() {
+            assert!(!system.contains("<tools>"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    fs::write(cli.path().join("agent.txt"), "custom agent").unwrap();
+    fs::write(cli.path().join("AGENTS.md"), "keep project names").unwrap();
+    for (path, name) in [
+        (cli.home().join("skills/home-task/SKILL.md"), "home-task"),
+        (
+            cli.path().join(".agents/skills/workspace-task/SKILL.md"),
+            "workspace-task",
+        ),
+        (cli.path().join("extra.md"), "extra-task"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("---\nname: {name}\ndescription: Run {name}\n---\nPrivate skill body\n"),
+        )
+        .unwrap();
+    }
+    let (_, req) = capture(
+        &cli,
+        &sock,
+        &[
+            "-p",
+            "test",
+            "--system-prompt",
+            "agent.txt",
+            "--append-system-prompt",
+            "literal addendum",
+            "--skill",
+            "extra.md",
+            "--skill",
+            "missing",
+        ],
+        "",
+    )
+    .await;
+    let system = msgs(&req)[0]["content"].as_str().unwrap();
+    assert!(system.starts_with("custom agent"));
+    for fragment in [
+        "literal addendum",
+        "keep project names",
+        "home-task",
+        "workspace-task",
+        "extra-task",
+    ] {
+        assert!(system.contains(fragment), "{system}");
+    }
+    assert!(system.contains(cli.path().canonicalize().unwrap().to_str().unwrap()));
+    assert!(!system.contains("Private skill body"));
+    let (_, req) = capture(
+        &cli,
+        &sock,
+        &[
+            "-p",
+            "test",
+            "--system-prompt",
+            "literal base",
+            "--append-system-prompt",
+            "agent.txt",
+            "--no-instructions",
+            "--no-skills",
+        ],
+        "",
+    )
+    .await;
+    let system = msgs(&req)[0]["content"].as_str().unwrap();
+    assert!(system.starts_with("literal base"));
+    assert!(system.contains("custom agent"));
+    for skipped in ["keep project names", "home-task", "workspace-task"] {
+        assert!(!system.contains(skipped));
+    }
+}
+
+#[tokio::test]
+async fn print_enforces_step_limit_before_admitting_the_next_prompt() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    fs::write(cli.path().join("file.txt"), "contents").unwrap();
+    let args = [
+        "-p",
+        "first",
+        "second",
+        "--session",
+        "steps.db",
+        "--max-steps",
+        "1",
+    ];
+    let events = [
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":0,"id":"call","function":{"name":"read","arguments":"{\"path\":\"file.txt\"}"}}
+        ]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ];
+    let (out, _) = timeout(WAIT, async {
+        tokio::join!(invoke(&cli, &args, ""), request(&sock, &events))
+    })
+    .await
+    .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("step limit"),
+        "{out:?}"
+    );
+    let db = decode(&success(cli.run(&["inspect", "steps.db", "--json"]).await));
+    assert_eq!(db["turns"], 1);
+    assert_eq!(
+        db["entries"].as_array().unwrap().last().unwrap()["entry"]["kind"],
+        "turn_ended"
+    );
+}
+
+#[tokio::test]
+async fn print_timeout_cancels_the_request_and_releases_the_writer() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let args = [
+        "-p",
+        "first",
+        "second",
+        "--session",
+        "timeout.db",
+        "--timeout",
+        "2",
+        "--json",
+    ];
+    let server = async {
+        let (mut conn, _) = sock.accept().await.unwrap();
+        let req = read_request(&mut conn).await;
+        assert_eq!(msgs(&req).last().unwrap()["content"], "first");
+        assert_eq!(conn.read(&mut [0]).await.unwrap(), 0);
+    };
+    let (out, ()) = timeout(WAIT, async {
+        tokio::join!(invoke(&cli, &args, ""), server)
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("print mode timed out after 2s"));
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(decode(out.lines().last().unwrap())["outcome"], "Stopped");
+    let db = ion_core::SqliteJournal::open_existing(cli.path().join("timeout.db")).unwrap();
+    let head = ion_core::Journal::head(&db).unwrap();
+    assert_eq!(head.next_turn.0, 2);
+    assert!(head.active.is_none());
+}
+
+#[tokio::test]
+async fn compaction_uses_the_cli_context_window_and_summary_route() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    cli.use_local(&url).await;
+    success(
+        cli.run(&[
+            "use",
+            "local",
+            "summary",
+            "--wire",
+            "chat",
+            "--endpoint",
+            &url,
+        ])
+        .await,
+    );
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["compaction"] = json!({
+        "hints": true,
+        "context_window": 1_000_000,
+        "model": "local/test",
+        "keep_recent_tokens": 0
+    });
+    fs::write(path, cfg.to_string()).unwrap();
+    for disabled in [false, true] {
+        let mut args = vec![
+            "-p",
+            "alpha",
+            "beta",
+            "gamma",
+            "delta",
+            "--no-session",
+            "--json",
+            "--model",
+            "local/test",
+            "--context-window",
+            "1",
+            "--compaction-model",
+            "local/summary",
+            "--no-compaction-hints",
+        ];
+        if disabled {
+            args.push("--no-compaction");
+        }
+        let server = async {
+            for _ in 0..3 {
+                let req = request(&sock, &answer("settled", "stop")).await;
+                assert_eq!(req["model"], "test");
+                assert!(!tools(&req).contains(&"compact"));
+            }
+            if !disabled {
+                let req = request(&sock, &answer("retained alpha", "stop")).await;
+                assert_eq!(req["model"], "summary");
+                assert!(req["tools"].is_null());
+                assert!(req["messages"].to_string().contains("alpha"));
+            }
+            let req = request(&sock, &answer("done", "stop")).await;
+            assert_eq!(req["model"], "test");
+            assert_eq!(msgs(&req).last().unwrap()["content"], "delta");
+        };
+        let (out, ()) = timeout(WAIT, async {
+            tokio::join!(invoke(&cli, &args, ""), server)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            success(out)
+                .lines()
+                .map(decode)
+                .any(|row| row["record"]["entry"]["kind"] == "compaction"),
+            !disabled
+        );
+    }
+}

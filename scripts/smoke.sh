@@ -21,3 +21,14 @@ trap 'rm -rf -- "$ION_HOME"' EXIT
 "$ion" use local smoke --wire chat --endpoint http://127.0.0.1:8080/v1
 "$ion" doctor
 "$ion" models
+
+# Exercise print-mode validation offline before a journal can open.
+help=$("$ion" --help)
+for flag in --print --tools --read-only --thinking --compaction-hints --system-prompt --skill; do
+    [[ $help == *"$flag"* ]]
+done
+if err=$("$ion" -p "" </dev/null 2>&1); then
+    exit 1
+fi
+[[ $err == *"non-empty prompt"* ]]
+[[ -z $(find "$ION_HOME/sessions" -name '*.db' -print) ]]

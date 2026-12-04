@@ -2,6 +2,55 @@
 
 Ion is an unreleased v0 Rust agent engine and coding application. One sans-I/O turn engine with single-writer journals serves standalone terminal chat, headless CLI, stdio JSONL RPC / ACP, and an in-process Rust SDK.
 
+## Run Ion
+
+Build with `cargo build --locked --bin ion`. Set `OPENAI_API_KEY` and
+select a model for your account with `ion use openai MODEL`, or use
+`ion models` to see the other providers. Run `ion doctor` to check
+credentials, session storage, and compaction settings.
+
+```sh
+ion
+ion "Find the tests for this module"
+ion -p "Explain this module" "Suggest a focused regression test"
+git diff | ion -p --read-only "Review this diff"
+ion -p --tools +grep,-bash --thinking high --compaction-hints "Trace the request path"
+```
+
+With a terminal on stdout, `ion` opens the TUI and submits any initial
+prompt. Use `-p` or `--print` to print and exit. Redirecting stdout also
+selects print mode. Piped stdin is prepended to the first prompt, or used
+as the prompt on its own. Multiple positional prompts run in order in the
+same session and stop at the first unsuccessful turn. Use `--` before a
+prompt that starts with a hyphen or matches a subcommand name.
+
+Ion builds a coding-agent system prompt with the active tools, workspace
+and agent-home instructions, and discovered skill descriptions. Skills
+are discovered in `$ION_HOME/skills`, `.ion/skills`, and `.agents/skills`.
+Add paths with repeatable `--skill` or skip discovery with `--no-skills`.
+Use `--no-instructions` to skip instruction files. `--system-prompt` and
+`--append-system-prompt` accept literal text or a regular file path.
+
+- `--tools` selects built-ins with a comma-separated allowlist or signed
+  deltas. `--exclude-tools` removes built-ins by name. `--read-only` starts
+  with `read,grep,find,ls` and omits subagents and MCP. Explicit
+  `--code-mode` can call only the tools available in that session.
+  `--no-tools` disables all model-callable tools, including Code Mode,
+  subagents, MCP, and the compact tool.
+- `--thinking` (alias `--effort`) accepts `low`, `medium`, `high`, or
+  `xhigh`. `--max-steps` limits model steps per turn, `--max-output`
+  limits output tokens per request, and `--timeout` caps print mode in
+  seconds.
+- `--compaction-hints` exposes the compact tool and enables context-pressure
+  reminders when compaction is enabled. Hints default to off. Use
+  `--no-compaction-hints` to override a saved preference, `--no-compaction`
+  to disable compaction, and `--compaction-model PROVIDER/MODEL` or
+  `--context-window TOKENS` to tune it.
+- Use `--session PATH` to choose a journal, `--no-session` for memory
+  only, and `ion -p --resume --session PATH` to recover an interrupted
+  turn. `ion -p --json` emits JSONL with a final settlement and committed
+  token usage for each turn.
+
 ## Workspace
 
 `ion-wire` → `ion-core` → `ion-runtime` → `ion-coding` / `ion-proto` / `ion-tui` → `ion-cli`
