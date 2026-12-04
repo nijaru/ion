@@ -30,6 +30,7 @@ fn reopen_after_lost_sqlite_acknowledgment() {
                 model: ModelId("model".into()),
             },
             Vec::new(),
+            [0; 32],
         ),
         wall_ms: WallMs(10),
     };
@@ -100,6 +101,7 @@ fn indexed_head_matches_full_fold_across_turns() {
                     model: ModelId(format!("model-{i}")),
                 },
                 Vec::new(),
+                [0; 32],
             ),
             generation: 1,
             wall_ms: WallMs(i),
@@ -114,7 +116,7 @@ fn indexed_head_matches_full_fold_across_turns() {
             wall_ms: WallMs(i + 10),
         };
         let compaction = Entry::Compaction {
-            covered_through: Seq(0),
+            covered_through: Seq(6 * i - 1),
             summary: "summary".into(),
             pinned: Vec::new(),
         };
@@ -136,4 +138,130 @@ fn indexed_head_matches_full_fold_across_turns() {
             check(&j);
         }
     }
+}
+
+#[test]
+fn reopen_rejects_corrupt_metadata_and_missing_indexes() {
+    let dir = std::env::temp_dir().join(format!("ion-core-corrupt-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let temp = Temp(dir);
+    for (i, cmd) in [
+        "DROP INDEX entries_turn_kind",
+        "UPDATE meta SET last_turn = 100",
+        "UPDATE entries SET kind = 'turn_ended' WHERE seq = 1",
+        "UPDATE entries SET seq = -1 WHERE seq = 1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = temp.0.join(format!("{i}.db"));
+        let mut db = SqliteJournal::open_new(&path, SessionId("test".into())).unwrap();
+        let ev = Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("begin".into())],
+            },
+            authority: Authority::new(
+                ModelRef {
+                    provider: ProviderId("test".into()),
+                    model: ModelId("test".into()),
+                },
+                Vec::new(),
+                [1; 32],
+            ),
+            wall_ms: WallMs(1),
+        };
+        let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
+        db.commit(step.plan.unwrap()).unwrap();
+        db.db.execute_batch(cmd).unwrap();
+        drop(db);
+        assert!(SqliteJournal::open_existing(&path).is_err(), "{cmd}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn writer_lease_rejects_symlinks() {
+    let dir = std::env::temp_dir().join(format!("ion-core-lock-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("test.db");
+    let lock = dir.join("test.db.lock");
+    let target = dir.join("target");
+    fs::write(&target, b"keep").unwrap();
+    std::os::unix::fs::symlink(&target, &lock).unwrap();
+    let out = SqliteJournal::open_new(&path, SessionId("test".into()));
+    assert!(out.is_err());
+    assert!(!path.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn artifact_reads_verify_chunks_and_sealing_checks_length() {
+    let mut db = SqliteJournal::in_memory(SessionId("test".into())).unwrap();
+    let id = ArtifactId("art".into());
+    assert!(
+        db.seal_artifact(id.clone(), &b"short"[..], true, Some(9))
+            .is_err()
+    );
+    assert!(artifact::metadata(&db.db, &id).unwrap().is_none());
+    let buf = vec![7; 70_000];
+    db.write_artifact(id.clone(), &buf, true).unwrap();
+    assert_eq!(artifact::slice(&db.db, &id, 0, buf.len()).unwrap(), buf);
+    db.db
+        .execute(
+            "UPDATE artifact_chunks SET data = zeroblob(length(data)) WHERE chunk_idx = 1",
+            [],
+        )
+        .unwrap();
+    assert!(artifact::slice(&db.db, &id, 0, buf.len()).is_err());
+}
+
+#[test]
+fn artifact_stages_before_lock_and_busy_does_not_fence() {
+    use std::io::{self, Read};
+
+    struct Probe<'a>(Option<&'a Connection>);
+
+    impl Read for Probe<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(db) = self.0.take() else {
+                return Ok(0);
+            };
+            db.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+                .map_err(io::Error::other)?;
+            buf[0] = 7;
+            Ok(1)
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("ion-core-busy-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("test.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("test".into())).unwrap();
+    db.db.busy_timeout(Duration::ZERO).unwrap();
+    let peer = Connection::open(&path).unwrap();
+    peer.busy_timeout(Duration::ZERO).unwrap();
+    let id = ArtifactId("probe".into());
+    let span = db
+        .write_artifact_reader(id.clone(), Probe(Some(&peer)), true)
+        .unwrap();
+    assert_eq!(span.bytes, 1);
+    peer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(
+        db.write_artifact(id.clone(), &[7], true),
+        Err(JournalError::Busy(_))
+    ));
+    peer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(db.write_artifact(id, &[7], true).unwrap(), span);
+    drop(peer);
+    drop(db);
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -1,13 +1,14 @@
-use ion_core::{Event, MachineError};
+use ion_core::Event;
 use tokio::sync::mpsc;
 
-use super::{CloseMode, Command, InterruptReport, SessionActor, join_error, reply};
+use super::{CloseMode, Command, Control, InterruptReport, SessionActor, join_error, reply};
 use crate::RuntimeError;
 
 impl SessionActor {
     pub(super) async fn drive(
         &mut self,
         rx: &mut mpsc::Receiver<Command>,
+        urgent: &mut mpsc::Receiver<Control>,
     ) -> Result<(), RuntimeError> {
         let mut closing = false;
         let mut stopping = false;
@@ -27,10 +28,10 @@ impl SessionActor {
             }
             tokio::select! {
                 biased;
-                cmd = rx.recv(), if !stopping => {
+                cmd = urgent.recv(), if !stopping => {
                     match cmd {
-                        Some(Command::Close(CloseMode::Drain)) => closing = true,
-                        Some(Command::Close(CloseMode::StopAndJoin)) | None => {
+                        Some(Control::Close(CloseMode::Drain)) => closing = true,
+                        Some(Control::Close(CloseMode::StopAndJoin)) | None => {
                             closing = true;
                             stopping = true;
                             rx.close();
@@ -38,8 +39,19 @@ impl SessionActor {
                                 self.stop().await?;
                             }
                         }
-                        Some(cmd) if !closing => self.handle(cmd).await?,
-                        Some(_) => {}
+                        Some(Control::Interrupt(tx)) => match self.stop().await {
+                            Ok(true) => self.interrupts.push(tx),
+                            Ok(false) => { let _ = tx.send(Ok(InterruptReport::default())); }
+                            Err(err) => reply(tx, Err(err))?,
+                        },
+                    }
+                }
+                () = self.root.cancelled(), if !stopping => {
+                    closing = true;
+                    stopping = true;
+                    rx.close();
+                    if self.cancel.is_some() {
+                        self.stop().await?;
                     }
                 }
                 out = async {
@@ -67,6 +79,7 @@ impl SessionActor {
                 () = std::future::ready(()), if self.work.is_none() && self.stop_hook.is_none() && !self.calls.is_empty() => {
                     self.dispatch().await?;
                 }
+                Some(cmd) = rx.recv(), if !closing => self.handle(cmd).await?,
             }
         }
     }
@@ -75,10 +88,13 @@ impl SessionActor {
         let wall_ms = self.profile.clock.now_wall();
         match cmd {
             Command::Submit { key, input, tx } => {
+                if self.head().await?.active.is_none() {
+                    self.activate();
+                }
                 let ev = Event::Submit {
                     key: key.clone(),
                     input,
-                    authority: self.authority.clone(),
+                    authority: self.profile.authority(),
                     wall_ms,
                 };
                 reply(tx, self.admit(ev, key).await)?;
@@ -102,15 +118,8 @@ impl SessionActor {
                 reply(tx, out)?;
             }
             Command::Wait { turn, tx } => {
-                let _ = tx.send(self.wait(turn).await);
+                reply(tx, self.wait(turn).await)?;
             }
-            Command::Interrupt { tx } => match self.stop().await {
-                Ok(true) => self.interrupts.push(tx),
-                Ok(false) => {
-                    let _ = tx.send(Ok(InterruptReport::default()));
-                }
-                Err(err) => reply(tx, Err(err))?,
-            },
             Command::Status { tx } => {
                 let out = self.store.call(|s| Ok(s.status())).await;
                 reply(tx, out)?;
@@ -121,9 +130,6 @@ impl SessionActor {
                     .call(move |s| Ok(s.journal().records_from(after, limit)?))
                     .await;
                 reply(tx, out)?;
-            }
-            Command::Close(_) => {
-                return Err(MachineError::InvalidEvent("unexpected close".into()).into());
             }
         }
         Ok(())

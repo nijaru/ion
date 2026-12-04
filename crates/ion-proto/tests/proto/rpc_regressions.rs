@@ -95,10 +95,11 @@ async fn entries_budget_counts_the_envelope_and_lf() {
 
 #[tokio::test]
 async fn memory_reads_include_prior_commits_and_recover_from_notice_lag() {
-    let parts = (0..160).map(|i| call(&i.to_string())).collect();
+    let parts = |lo, hi| (lo..hi).map(|i: usize| call(&i.to_string())).collect();
     let script = ScriptedProvider::new([
         say("prior"),
-        response(StopReason::ToolUse, parts),
+        response(StopReason::ToolUse, parts(0, 128)),
+        response(StopReason::ToolUse, parts(128, 160)),
         say("done"),
     ]);
     let tool = fn_tool(spec(), |_: Value, _| async { Ok(ToolOutput::default()) });

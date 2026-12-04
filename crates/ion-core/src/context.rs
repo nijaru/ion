@@ -33,19 +33,33 @@ pub fn project_messages(
     target_provider: &ProviderId,
     cfg: &ContextConfig,
 ) -> ProjectedContext {
+    project_with_envelope(records, target_provider, cfg, 0)
+}
+
+pub fn project_with_envelope(
+    records: &[Record],
+    target_provider: &ProviderId,
+    cfg: &ContextConfig,
+    envelope: usize,
+) -> ProjectedContext {
     let mut out = ProjectedContext::default();
     let mut covered = Seq(0);
-    if let Some(Entry::Compaction {
-        covered_through,
-        summary,
-        pinned,
+    let mut boundary = Seq(0);
+    if let Some(Record {
+        seq,
+        entry:
+            Entry::Compaction {
+                covered_through,
+                summary,
+                pinned,
+            },
     }) = records
         .iter()
         .rev()
-        .map(|rec| &rec.entry)
-        .find(|entry| matches!(entry, Entry::Compaction { .. }))
+        .find(|rec| matches!(rec.entry, Entry::Compaction { .. }))
     {
         covered = *covered_through;
+        boundary = *seq;
         out.pinned.clone_from(pinned);
         out.messages.push(Message {
             role: Role::System,
@@ -64,7 +78,7 @@ pub fn project_messages(
             Entry::ToolResult { occ, .. } => {
                 results.insert(*occ, &rec.entry);
             }
-            Entry::TurnEnded { turn, .. } => {
+            Entry::TurnEnded { turn, .. } if rec.seq < boundary => {
                 settled.insert(*turn);
             }
             _ => {}
@@ -73,6 +87,7 @@ pub fn project_messages(
     let latest = records.iter().rev().find_map(|rec| match &rec.entry {
         Entry::AssistantCommitted { msg, .. }
             if rec.seq > covered
+                && rec.seq < boundary
                 && msg
                     .parts
                     .iter()
@@ -83,6 +98,19 @@ pub fn project_messages(
         _ => None,
     });
 
+    // Freeze replacements at the compaction record so later requests reuse the same prefix.
+    let signed = records.iter().rev().find_map(|rec| {
+        if rec.seq <= covered || rec.seq >= boundary {
+            return None;
+        }
+        match &rec.entry {
+            Entry::AssistantCommitted { msg, .. }
+                if msg.parts.iter().any(|part| matches!(part,
+                    ContentPart::Reasoning { sig: Some(sig), .. } if sig.provider == *target_provider
+                )) => Some(rec.seq),
+            _ => None,
+        }
+    });
     let mut old = Vec::new();
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
@@ -110,7 +138,10 @@ pub fn project_messages(
                             &mut out.messages,
                             &mut old,
                             entry,
-                            settled.contains(turn) && latest != Some(rec.seq),
+                            rec.seq < boundary
+                                && settled.contains(turn)
+                                && latest != Some(rec.seq)
+                                && signed.is_none_or(|seq| rec.seq > seq),
                         );
                     }
                 }
@@ -124,11 +155,8 @@ pub fn project_messages(
         .extend(steers.into_iter().map(|(_, input)| input.clone()));
 
     let budget = cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes);
-    let mut bytes = size(&out.messages);
+    let mut bytes = size(&out.messages).saturating_add(envelope);
     for (i, stub) in old {
-        if bytes <= budget {
-            break;
-        }
         let msg = &mut out.messages[i];
         let before = size(msg);
         let after = size(&stub);

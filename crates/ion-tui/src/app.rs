@@ -10,6 +10,7 @@ use crate::{
     view::{Compact, LiveRows},
 };
 
+mod cursor;
 mod frame;
 mod inline;
 mod terminal;
@@ -143,6 +144,11 @@ impl TuiApp {
     pub fn notice(&mut self, notice: Notice) -> Result<(), TuiError> {
         match notice {
             Notice::Committed(rec) => {
+                if rec.seq.0 > self.transcript.rev().0.saturating_add(1) {
+                    return Err(
+                        std::io::Error::other("committed history has a revision gap").into(),
+                    );
+                }
                 self.observed.record(&rec);
                 if let Some(turn) = self.observed.turn {
                     self.activate(turn);
@@ -356,7 +362,9 @@ impl TuiApp {
             return;
         }
         let n = self.transcript.items().len();
-        self.transcript.apply(rec);
+        if !self.transcript.apply(rec) {
+            return;
+        }
         if matches!(
             rec.entry,
             Entry::AssistantCommitted { .. }
@@ -419,27 +427,5 @@ impl TuiApp {
             self.active = None;
             self.stopping = false;
         }
-    }
-}
-
-impl Cursor {
-    fn record(&mut self, rec: &Record) {
-        if rec.seq <= self.rev {
-            return;
-        }
-        use Entry::*;
-        self.turn = match rec.entry {
-            TurnStarted { turn, .. }
-            | TurnResumed { turn, .. }
-            | SteerAdmitted { turn, .. }
-            | AssistantCommitted { turn, .. }
-            | ModelAborted { turn, .. }
-            | ToolIntent { turn, .. }
-            | ToolResult { turn, .. }
-            | TurnStopRequested { turn, .. } => Some(turn),
-            TurnEnded { .. } => None,
-            Compaction { .. } => self.turn,
-        };
-        self.rev = rec.seq;
     }
 }

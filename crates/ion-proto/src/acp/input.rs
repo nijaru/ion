@@ -41,21 +41,30 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         target: Option<(&str, &CancellationToken)>,
         work: impl Future<Output = T>,
     ) -> Result<T, ProtoError> {
-        self.pending.retain(|req| !cancel(req, target));
+        let mut stale_partial = self.line.pending();
         tokio::pin!(work);
         loop {
             tokio::select! {
                 biased;
-                out = &mut work => return Ok(out),
                 req = self.read() => {
                     let req = req?.ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                    if !matches!(req, Request::Ignore) && !cancel(&req, target) {
-                        if self.pending.len() == QUEUE {
-                            return Err(ProtoError::Backpressure);
+                    let stale = std::mem::take(&mut stale_partial);
+                    match req {
+                        Request::Cancel(req) => {
+                            if !stale && let Some((id, token)) = target && req.session_id == id {
+                                token.cancel();
+                            }
                         }
-                        self.pending.push_back(req);
+                        Request::Ignore => {}
+                        req => {
+                            if self.pending.len() == QUEUE {
+                                return Err(ProtoError::Backpressure);
+                            }
+                            self.pending.push_back(req);
+                        }
                     }
                 }
+                out = &mut work => return Ok(out),
             }
         }
     }
@@ -79,14 +88,4 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
             Err(err) => Err(err.into()),
         }
     }
-}
-
-fn cancel(req: &Request, target: Option<(&str, &CancellationToken)>) -> bool {
-    if let (Request::Cancel(req), Some((id, token))) = (req, target)
-        && req.session_id == id
-    {
-        token.cancel();
-        return true;
-    }
-    false
 }

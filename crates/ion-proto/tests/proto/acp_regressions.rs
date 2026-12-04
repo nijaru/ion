@@ -279,3 +279,112 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for Tracked<W> {
         Pin::new(&mut self.out).poll_shutdown(cx)
     }
 }
+
+#[tokio::test]
+async fn late_cancel_while_response_flushes_cannot_cancel_queued_prompt() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let script = Arc::new(ScriptedProvider::new([say("first"), say("second")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(8192);
+    let paused = Arc::new(Semaphore::new(0));
+    let release = Arc::new(AtomicBool::new(false));
+    let waker = Arc::new(std::sync::Mutex::<Option<std::task::Waker>>::new(None));
+    let tx = FlushGate {
+        out: tx,
+        paused: paused.clone(),
+        release: release.clone(),
+        waker: waker.clone(),
+        block: false,
+    };
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("first", &id, "first")).await;
+    started(&paused).await;
+    client.send(prompt("second", &id, "second")).await;
+    client.send(cancel(&id)).await;
+    release.store(true, Ordering::Release);
+    if let Some(w) = waker.lock().unwrap().take() {
+        w.wake();
+    }
+    assert_eq!(
+        client.reply("first").await["result"]["stopReason"],
+        "end_turn"
+    );
+    assert_eq!(
+        client.reply("second").await["result"]["stopReason"],
+        "end_turn"
+    );
+    assert_eq!(script.requests().len(), 2);
+    client.eof().await;
+    joined(task).await;
+}
+
+struct FlushGate<W> {
+    out: W,
+    paused: Arc<Semaphore>,
+    release: Arc<std::sync::atomic::AtomicBool>,
+    waker: Arc<std::sync::Mutex<Option<std::task::Waker>>>,
+    block: bool,
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for FlushGate<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let out = Pin::new(&mut self.out).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = out
+            && buf[..n]
+                .windows(b"\"id\":\"first\"".len())
+                .any(|b| b == b"\"id\":\"first\"")
+        {
+            self.block = true;
+        }
+        out
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        *self.waker.lock().unwrap() = Some(cx.waker().clone());
+        if self.block && !self.release.load(std::sync::atomic::Ordering::Acquire) {
+            self.paused.add_permits(1);
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.out).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.out).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test]
+async fn cancel_received_before_submit_leaves_no_turn() {
+    use tokio::io::AsyncWriteExt;
+
+    let script = Arc::new(ScriptedProvider::new([say("only admitted prompt")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    let batch = format!("{}\n{}\n", prompt("cancelled", &id, "skip"), cancel(&id));
+    client.tx.write_all(batch.as_bytes()).await.unwrap();
+    assert_eq!(
+        client.reply("cancelled").await["result"]["stopReason"],
+        "cancelled"
+    );
+    assert!(script.requests().is_empty());
+    client.send(prompt("next", &id, "run")).await;
+    assert_eq!(
+        client.reply("next").await["result"]["stopReason"],
+        "end_turn"
+    );
+    assert_eq!(script.requests().len(), 1);
+    client.eof().await;
+    joined(task).await;
+}

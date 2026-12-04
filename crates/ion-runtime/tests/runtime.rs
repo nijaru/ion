@@ -3,8 +3,12 @@
 
 #[path = "runtime/custody.rs"]
 mod custody;
+#[path = "runtime/extensions.rs"]
+mod extensions;
 #[path = "runtime/hooks.rs"]
 mod hooks;
+#[path = "runtime/terminal.rs"]
+mod terminal;
 
 use ion_runtime::{
     ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,

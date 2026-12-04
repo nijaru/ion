@@ -1,5 +1,6 @@
 mod factory;
 mod input;
+mod output;
 mod prompt;
 mod update;
 mod wire;
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ProtoError,
-    framing::{QUEUE, finish, pump},
+    framing::{QUEUE, finish},
     stdio, stop,
 };
 
@@ -59,7 +60,7 @@ async fn serve_until(
     let (tx, rx) = mpsc::channel(QUEUE);
     let stop = CancellationToken::new();
     let mut input = Input::new(reader, stop.clone());
-    let mut out = std::pin::pin!(pump(writer, rx));
+    let mut out = std::pin::pin!(output::pump(writer, rx));
     let (outcome, end, stopped) = {
         let mut run = std::pin::pin!(server.run(&mut input, &tx));
         tokio::select! {
@@ -103,7 +104,7 @@ impl Server {
     async fn run(
         &mut self,
         input: &mut Input<impl AsyncBufRead + Unpin>,
-        tx: &mpsc::Sender<Vec<u8>>,
+        tx: &output::Sender,
     ) -> Result<(), ProtoError> {
         while let Some(req) = input.next().await? {
             let (id, res) = match req {
@@ -157,7 +158,7 @@ impl Server {
         &self,
         params: Prompt,
         input: &mut Input<impl AsyncBufRead + Unpin>,
-        tx: &mpsc::Sender<Vec<u8>>,
+        tx: &output::Sender,
     ) -> Result<Result<Value, Fault>, ProtoError> {
         let Some(bound) = self
             .bound
@@ -179,7 +180,7 @@ impl Server {
         &mut self,
         params: Load,
         input: &mut Input<impl AsyncBufRead + Unpin>,
-        tx: &mpsc::Sender<Vec<u8>>,
+        tx: &output::Sender,
     ) -> Result<Result<Value, Fault>, ProtoError> {
         if let Err(err) = self.setup(&params.setup) {
             return Ok(Err(err));
@@ -241,7 +242,7 @@ impl Server {
 async fn replay_load(
     bound: &Bound,
     input: &mut Input<impl AsyncBufRead + Unpin>,
-    tx: &mpsc::Sender<Vec<u8>>,
+    tx: &output::Sender,
 ) -> Result<Result<Value, Fault>, ProtoError> {
     let cancel = CancellationToken::new();
     input

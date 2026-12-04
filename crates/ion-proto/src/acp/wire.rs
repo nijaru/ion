@@ -1,9 +1,10 @@
 use std::{io, path::PathBuf};
 
+use super::output::{Frame, Sender, disconnected};
 use ion_wire::{ContentPart, ImageData, Message, Role};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, value::RawValue};
-use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 
 use crate::{
     ProtoError,
@@ -211,28 +212,33 @@ enum Body {
 }
 
 pub(super) async fn answer(
-    tx: &mpsc::Sender<Vec<u8>>,
+    tx: &Sender,
     id: Option<&RawValue>,
     result: Result<Value, Fault>,
 ) -> Result<(), ProtoError> {
-    send(
-        tx,
-        &Answer {
-            jsonrpc: "2.0",
-            id,
-            body: result.map_or_else(Body::Error, Body::Result),
-        },
-    )
+    let msg = Answer {
+        jsonrpc: "2.0",
+        id,
+        body: result.map_or_else(Body::Error, Body::Result),
+    };
+    let (flushed, rx) = oneshot::channel();
+    tx.send(Frame {
+        bytes: encode(&msg, MAX_LINE_BYTES)?,
+        flushed: Some(flushed),
+    })
     .await
+    .map_err(|_| disconnected())?;
+    rx.await.map_err(|_| disconnected())?;
+    Ok(())
 }
 
-pub(super) async fn send(
-    tx: &mpsc::Sender<Vec<u8>>,
-    msg: &impl Serialize,
-) -> Result<(), ProtoError> {
+pub(super) async fn send(tx: &Sender, msg: &impl Serialize) -> Result<(), ProtoError> {
     let buf = encode(msg, MAX_LINE_BYTES)?;
-    tx.send(buf)
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    tx.send(Frame {
+        bytes: buf,
+        flushed: None,
+    })
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
     Ok(())
 }

@@ -11,10 +11,10 @@ use ion_core::{
 };
 use ion_wire::{ContentPart, Usage};
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::{RuntimeError, ToolCapture, TurnSummary};
+use crate::{Notice, RuntimeError, ToolCapture, TurnSummary};
 
 enum JournalStore {
     Sqlite(SqliteJournal),
@@ -57,6 +57,7 @@ impl JournalStore {
     }
 }
 
+pub(super) type Lease = mpsc::Sender<Job>;
 type Job = Box<dyn FnOnce(&mut Owner) + Send>;
 
 pub(super) struct Store {
@@ -68,25 +69,16 @@ pub(super) struct Store {
 const MEMORY_CAPTURE: usize = 2 * 1024 * 1024;
 const DISK_CAPTURE: usize = 32 * 1024 * 1024;
 
-#[derive(Clone)]
-pub(crate) struct EffectScope {
-    // A blocking file effect can outlive its Tokio task during runtime shutdown.
-    _tx: mpsc::Sender<Job>,
-    pub(crate) capture_limit: usize,
-}
-
-tokio::task_local! {
-    pub(crate) static EFFECT: EffectScope;
-}
-
 pub(super) struct Owner {
     db: JournalStore,
     index: Index,
+    notices: broadcast::Sender<Notice>,
 }
 
 impl Store {
     pub(super) async fn open(
         path: Option<(PathBuf, bool)>,
+        notices: broadcast::Sender<Notice>,
     ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
         let capture_limit = if path.is_some() {
             DISK_CAPTURE
@@ -97,7 +89,7 @@ impl Store {
         let (ready, open) = oneshot::channel();
         let thread = thread::Builder::new()
             .name("ion-store".into())
-            .spawn(move || match Owner::open(path) {
+            .spawn(move || match Owner::open(path, notices) {
                 Ok((mut owner, path)) => {
                     if ready.send(Ok(path)).is_ok() {
                         while let Some(job) = rx.blocking_recv() {
@@ -120,9 +112,9 @@ impl Store {
         ))
     }
 
-    pub(super) fn effect_scope(&self) -> EffectScope {
-        EffectScope {
-            _tx: self.tx.clone(),
+    pub(super) fn port(&self) -> Port {
+        Port {
+            tx: self.tx.downgrade(),
             capture_limit: self.capture_limit,
         }
     }
@@ -131,14 +123,7 @@ impl Store {
         &self,
         job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
-        let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(Box::new(move |owner| {
-                let _ = tx.send(job(owner));
-            }))
-            .await
-            .map_err(|_| RuntimeError::Closed)?;
-        rx.await.map_err(|_| RuntimeError::Closed)?
+        self.port().call(job).await
     }
 
     pub(super) async fn close(self) -> Result<(), RuntimeError> {
@@ -151,8 +136,38 @@ impl Store {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Port {
+    tx: mpsc::WeakSender<Job>,
+    pub(super) capture_limit: usize,
+}
+
+impl Port {
+    pub(super) fn retain(&self) -> Option<Lease> {
+        self.tx.upgrade()
+    }
+
+    pub(super) async fn call<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Owner) -> Result<T, RuntimeError> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let (tx, rx) = oneshot::channel();
+        self.retain()
+            .ok_or(RuntimeError::Closed)?
+            .send(Box::new(move |owner| {
+                let _ = tx.send(job(owner));
+            }))
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        rx.await.map_err(|_| RuntimeError::Closed)?
+    }
+}
+
 impl Owner {
-    fn open(path: Option<(PathBuf, bool)>) -> Result<(Self, Option<PathBuf>), RuntimeError> {
+    fn open(
+        path: Option<(PathBuf, bool)>,
+        notices: broadcast::Sender<Notice>,
+    ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
         let (db, path) = match path {
             Some((path, create)) => {
                 let (db, path) = JournalStore::open(&path, create)?;
@@ -161,11 +176,21 @@ impl Owner {
             None => (JournalStore::memory(), None),
         };
         let index = Index::load(&db)?;
-        Ok((Self { db, index }, path))
+        Ok((Self { db, index, notices }, path))
     }
 
     pub(super) fn journal(&self) -> &dyn Journal {
         self.db.journal()
+    }
+
+    pub(super) fn apply_plan(
+        &mut self,
+        plan: Option<CommitPlan>,
+    ) -> Result<(Option<CommitOutcome>, Vec<Record>), RuntimeError> {
+        match plan {
+            Some(plan) => self.commit(plan).map(|(out, records)| (Some(out), records)),
+            None => Ok((None, Vec::new())),
+        }
     }
 
     pub(super) fn commit(
@@ -183,6 +208,7 @@ impl Owner {
                     entry,
                 };
                 self.index.apply(&rec);
+                let _ = self.notices.send(Notice::Committed(rec.clone()));
                 records.push(rec);
             }
         }
@@ -198,7 +224,12 @@ impl Owner {
     }
 
     pub(super) fn project(&self, p: &crate::RuntimeProfile) -> ion_core::ProjectedContext {
-        ion_core::project_messages(&self.index.context, &p.model.provider, &p.context)
+        ion_core::project_with_envelope(
+            &self.index.context,
+            &p.model.provider,
+            &p.context,
+            p.envelope(),
+        )
     }
 
     pub(super) fn seal(
@@ -214,7 +245,12 @@ impl Owner {
             let mut reader = capture.file.take(capture.bytes as u64);
             match &mut self.db {
                 JournalStore::Sqlite(db) => {
-                    return Ok(Some(db.write_artifact_reader(id, reader, complete)?));
+                    return Ok(Some(db.seal_artifact(
+                        id,
+                        reader,
+                        complete,
+                        Some(capture.bytes as u64),
+                    )?));
                 }
                 JournalStore::Mem(_) => {
                     let mut bytes = Vec::new();
@@ -345,7 +381,9 @@ mod tests {
     async fn owner_leaves_tokio_and_holds_the_writer_until_effect_custody_ends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let (store, _) = Store::open(Some((path.clone(), true))).await.unwrap();
+        let (store, _) = Store::open(Some((path.clone(), true)), broadcast::channel(1).0)
+            .await
+            .unwrap();
         store
             .call(|_| {
                 assert!(tokio::runtime::Handle::try_current().is_err());
@@ -354,7 +392,7 @@ mod tests {
             .await
             .unwrap();
 
-        let lease = store.effect_scope();
+        let lease = store.port().retain().unwrap();
         let closed = tokio::spawn(store.close());
         assert!(SqliteJournal::open_existing(&path).is_err());
         drop(lease);

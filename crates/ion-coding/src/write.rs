@@ -8,14 +8,14 @@ use ion_runtime::{Tool, ToolContext, ToolFuture, spawn_blocking};
 
 use super::{args, file::Target, path, spec, text};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WriteTool {
-    cwd: PathBuf,
+    root: PathBuf,
 }
 
 impl WriteTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self { root: cwd }
     }
 }
 
@@ -29,6 +29,14 @@ struct Args {
 }
 
 impl Tool for WriteTool {
+    fn execution_identity(&self) -> String {
+        format!(
+            "{}:v1:{:?}",
+            std::any::type_name::<Self>(),
+            self.root.as_os_str().as_encoded_bytes()
+        )
+    }
+
     fn spec(&self) -> ToolSpec {
         spec(
             "write",
@@ -46,7 +54,7 @@ impl Tool for WriteTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = path(&self.cwd, &ctx, &a.path);
+            let path = path(&self.root, &ctx, &a.path);
             spawn_blocking(move || {
                 let f = Target::lock(&path, true, &ctx.cancel)?;
                 let base = a.base_digest.as_deref();

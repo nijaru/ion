@@ -66,7 +66,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
     );
     let out = project_messages(&records, &ProviderId("foreign".into()), &cfg);
     assert!(out.needs_compaction);
-    assert_eq!(out.microcompacted, 1);
+    assert_eq!(out.microcompacted, 0);
     assert_eq!(
         out.estimated_bytes,
         serde_json::to_vec(&out.messages).unwrap().len()
@@ -80,10 +80,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        view,
-        ["[Artifact retained (10000 bytes)]", &"B".repeat(2_000)]
-    );
+    assert_eq!(view, [&"A".repeat(10_000), &"B".repeat(2_000)]);
     assert!(
         out.messages
             .iter()
@@ -278,7 +275,7 @@ fn mid_batch_steer_projects_after_all_tool_results() {
         panic!("expected input, tool batch, and steering");
     };
     assert_eq!(*input, msg("start"));
-    assert_eq!(assistant.parts, [call(), call()]);
+    assert_eq!(assistant.parts, [call(), named_call(1)]);
     for (msg, want) in [(first, "first"), (second, "second")] {
         assert_eq!(msg.role, Role::Tool);
         assert!(matches!(&msg.parts[..], [ContentPart::ToolResult { text, .. }] if text == want));

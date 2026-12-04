@@ -14,10 +14,18 @@ use crate::{
 };
 
 /// The driver attests that the named generation no longer owns live execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryProof {
-    CustodyLost { turn: TurnId, generation: u64 },
-    Joined { turn: TurnId, generation: u64 },
+    CustodyLost {
+        session_id: crate::SessionId,
+        turn: TurnId,
+        generation: u64,
+    },
+    Joined {
+        session_id: crate::SessionId,
+        turn: TurnId,
+        generation: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,10 +197,10 @@ impl TurnMachine {
             } => {
                 let existing =
                     duplicate(receipt, key.as_ref(), AdmissionKind::Steer(turn), &input)?;
-                require_turn(head, turn)?;
                 if let Some(step) = existing {
                     return Ok(step);
                 }
+                require_turn(head, turn)?;
                 if input.role != Role::User {
                     return Err(invalid("invalid steering input"));
                 }

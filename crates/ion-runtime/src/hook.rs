@@ -14,7 +14,7 @@ use crate::{HookError, RuntimeError, ToolCatalog};
 pub enum HookDecision {
     Allow,
     Deny(String),
-    ModifyArgs(Value),
+    RequireApproval { reason: String },
 }
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,7 @@ pub struct PreToolCall {
     pub turn: TurnId,
     pub idx: u16,
     pub call_id: String,
+    pub parent: Option<OccurrenceId>,
     pub tool: String,
     pub args: Value,
 }
@@ -37,7 +38,23 @@ pub struct PostToolCall {
 
 pub type HookFuture<'a, T = ()> = Pin<Box<dyn Future<Output = Result<T, HookError>> + Send + 'a>>;
 
+pub trait Approval: Send + Sync {
+    fn approve<'a>(&'a self, call: &'a PreToolCall, reason: &'a str) -> HookFuture<'a, bool>;
+
+    fn execution_identity(&self) -> &str {
+        std::any::type_name::<Self>()
+    }
+}
+
 pub trait Hook: Send + Sync {
+    fn execution_identity(&self) -> &str {
+        std::any::type_name::<Self>()
+    }
+
+    fn normalize_tool<'a>(&'a self, _call: &'a PreToolCall) -> HookFuture<'a, Option<Value>> {
+        Box::pin(ready(Ok(None)))
+    }
+
     fn pre_model<'a>(&'a self, _req: &'a Request) -> HookFuture<'a> {
         Box::pin(ready(Ok(())))
     }
@@ -70,48 +87,42 @@ impl HookPipeline {
         Ok(())
     }
 
-    pub async fn pre_tool(
-        &self,
-        call: PreToolCall,
-        tools: &ToolCatalog,
-    ) -> Result<Value, RuntimeError> {
-        self.check_tool(call, tools, false).await
+    pub(crate) fn identities(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .map(|hook| hook.execution_identity())
+            .collect()
     }
 
-    pub(crate) async fn recheck_tool(
-        &self,
-        call: PreToolCall,
-        tools: &ToolCatalog,
-    ) -> Result<Value, RuntimeError> {
-        self.check_tool(call, tools, true).await
-    }
-
-    async fn check_tool(
+    pub(crate) async fn check_tool(
         &self,
         mut call: PreToolCall,
         tools: &ToolCatalog,
+        approval: Option<&dyn Approval>,
         recovered: bool,
     ) -> Result<Value, RuntimeError> {
         tools.validate(&call.tool, &call.args)?;
-        let mut original = None;
+        if !recovered {
+            for hook in self.0.iter() {
+                if let Some(args) = hook.normalize_tool(&call).await? {
+                    tools.validate(&call.tool, &args)?;
+                    call.args = args;
+                }
+            }
+        }
         for hook in self.0.iter() {
             match hook.pre_tool(&call).await? {
                 HookDecision::Allow => {}
                 HookDecision::Deny(reason) => return Err(HookError(reason).into()),
-                HookDecision::ModifyArgs(args) => {
-                    tools.validate(&call.tool, &args)?;
-                    let old = std::mem::replace(&mut call.args, args);
-                    if recovered && original.is_none() {
-                        original = Some(old);
+                HookDecision::RequireApproval { reason } => {
+                    if let Some(approval) = approval
+                        && approval.approve(&call, &reason).await?
+                    {
+                        continue;
                     }
+                    return Err(HookError(reason).into());
                 }
             }
-        }
-        if original.is_some_and(|args| args != call.args) {
-            return Err(crate::ToolError::InvalidArgs(
-                "hook changed arguments of a recovered intent".into(),
-            )
-            .into());
         }
         Ok(call.args)
     }

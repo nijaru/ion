@@ -10,14 +10,16 @@ mod provider;
 mod session;
 mod tool;
 
-pub use actor::{Admission, CloseMode, CloseReport, InterruptReport, TurnSummary};
+pub use actor::{
+    Admission, CloseMode, CloseReport, EffectGuard, EffectTracker, InterruptReport, TurnSummary,
+};
 pub use clock::SystemClock;
 pub use error::{HookError, RuntimeError, ToolError};
-pub use hook::{Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
+pub use hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
 pub use ion_core::{
     ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, KeyReceipt,
-    LiveTail, OccurrenceId, Record, RecoveryProof, ReplayPolicy, RequestKey, Seq, SqliteHistory,
-    ToolStatus, TurnId, TurnOutcome, WallMs,
+    LiveTail, OccurrenceId, Record, RecoveryProof, ReplayPolicy, RequestKey, Seq, SessionId,
+    SqliteHistory, ToolStatus, TurnId, TurnOutcome, WallMs,
 };
 pub use ion_wire::http::{Endpoint, HttpClient, WireFormat};
 pub use ion_wire::{
@@ -30,6 +32,6 @@ pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, S
 pub use session::{Runtime, RuntimeBuilder, Session};
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
-    Tool, ToolCapture, ToolCatalog, ToolContext, ToolFuture, ToolOutput, TypedTool, capture_limit,
-    fn_tool, spawn_blocking,
+    CatalogHandle, ChildSession, Tool, ToolCapture, ToolCatalog, ToolContext, ToolFuture,
+    ToolOutput, TypedTool, capture_limit, fn_tool, spawn_blocking,
 };

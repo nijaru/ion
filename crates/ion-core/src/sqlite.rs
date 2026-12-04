@@ -57,7 +57,7 @@ const SCHEMA: &str = "
 pub struct SqliteJournal {
     db: Connection,
     head: JournalHead,
-    _lease: Option<File>,
+    lease: Option<Lease>,
     fenced: bool,
     #[cfg(test)]
     lose_ack: bool,
@@ -67,13 +67,20 @@ impl SqliteJournal {
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
         let path = new_path(path.as_ref())?;
         let lease = lease(&path)?;
-        private_file()
+        let created = private_file()
             .write(true)
             .create_new(true)
             .open(&path)
             .map_err(storage)?;
-        match Self::persistent(&path, Some(&session)) {
+        let before = created.metadata().map_err(storage)?;
+        permissions::verify_path(&path, &before)?;
+        match Self::persistent(&path, Some(&session)).and_then(|db| {
+            permissions::verify_path(&path, &before)?;
+            lease.verify()?;
+            Ok(db)
+        }) {
             Ok(db) => Ok(Self::new(db, Some(lease), JournalHead::empty(session))),
+            Err(err) if permissions::verify_path(&path, &before).is_err() => Err(err),
             Err(err) => match fs::remove_file(&path) {
                 Ok(()) => Err(err),
                 Err(cleanup) => Err(storage(format!(
@@ -84,26 +91,30 @@ impl SqliteJournal {
     }
 
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, JournalError> {
-        let path = fs::canonicalize(path).map_err(storage)?;
+        let path = new_path(path.as_ref())?;
+        let before = fs::symlink_metadata(&path).map_err(storage)?;
         reject_hard_links(&path)?;
         let lease = lease(&path)?;
         let db = Self::persistent(&path, None)?;
-        let head = read::head(&db)?;
+        permissions::verify_path(&path, &before)?;
+        let head = read::verified_head(&db)?;
+        lease.verify()?;
+        permissions::verify_db(&db)?;
         Ok(Self::new(db, Some(lease), head))
     }
 
     pub fn in_memory(session: SessionId) -> Result<Self, JournalError> {
-        let mut db = Connection::open_in_memory().map_err(storage)?;
+        let mut db = Connection::open_in_memory().map_err(sqlite)?;
         Self::configure(&db)?;
         Self::init(&mut db, &session)?;
         Ok(Self::new(db, None, JournalHead::empty(session)))
     }
 
-    fn new(db: Connection, lease: Option<File>, head: JournalHead) -> Self {
+    fn new(db: Connection, lease: Option<Lease>, head: JournalHead) -> Self {
         Self {
             db,
             head,
-            _lease: lease,
+            lease,
             fenced: false,
             #[cfg(test)]
             lose_ack: false,
@@ -111,17 +122,21 @@ impl SqliteJournal {
     }
 
     fn persistent(path: &Path, session: Option<&SessionId>) -> Result<Connection, JournalError> {
-        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(storage)?;
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sqlite)?;
+        permissions::verify_db(&db)?;
         Self::configure(&db)?;
         if session.is_none() {
             read::session(&db)?;
         }
         db.pragma_update(None, "journal_mode", "WAL")
-            .map_err(storage)?;
+            .map_err(sqlite)?;
         let mode: String = db
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .map_err(storage)?;
+            .map_err(sqlite)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(storage("SQLite did not enable WAL"));
         }
@@ -132,22 +147,21 @@ impl SqliteJournal {
     }
 
     fn configure(db: &Connection) -> Result<(), JournalError> {
-        db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(sqlite)?;
         db.pragma_update(None, "synchronous", "FULL")
-            .map_err(storage)?;
-        db.pragma_update(None, "foreign_keys", true)
-            .map_err(storage)
+            .map_err(sqlite)?;
+        db.pragma_update(None, "foreign_keys", true).map_err(sqlite)
     }
 
     fn init(db: &mut Connection, session: &SessionId) -> Result<(), JournalError> {
-        let tx = db.transaction().map_err(storage)?;
-        tx.execute_batch(SCHEMA).map_err(storage)?;
+        let tx = db.transaction().map_err(sqlite)?;
+        tx.execute_batch(SCHEMA).map_err(sqlite)?;
         tx.execute(
             "INSERT INTO meta (id, session_id, format_version) VALUES (1, ?1, ?2)",
             params![session.0, FORMAT],
         )
-        .map_err(storage)?;
-        tx.commit().map_err(storage)
+        .map_err(sqlite)?;
+        tx.commit().map_err(sqlite)
     }
 
     pub fn write_artifact(
@@ -165,18 +179,33 @@ impl SqliteJournal {
         reader: impl std::io::Read,
         complete: bool,
     ) -> Result<ArtifactRef, JournalError> {
+        self.seal_artifact(id, reader, complete, None)
+    }
+
+    pub fn seal_artifact(
+        &mut self,
+        id: ArtifactId,
+        reader: impl std::io::Read,
+        complete: bool,
+        promised: Option<u64>,
+    ) -> Result<ArtifactRef, JournalError> {
         self.writable()?;
+        let staged = artifact::stage(id, reader, complete, promised)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        let span = artifact::write(&tx, id, reader, complete)?;
+            .map_err(sqlite)?;
+        let span = artifact::write(&tx, staged)?;
         finish(&mut self.fenced, tx.commit())?;
         Ok(span)
     }
 
     fn writable(&self) -> Result<(), JournalError> {
-        if self.fenced {
+        if self.fenced
+            || self.lease.as_ref().is_some_and(|lease| {
+                lease.verify().is_err() || permissions::verify_db(&self.db).is_err()
+            })
+        {
             Err(JournalError::Fenced)
         } else {
             Ok(())
@@ -195,8 +224,13 @@ impl Journal for SqliteJournal {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        let (head, records) = match prepare(&self.head, plan, |key| read::lookup_key(&tx, key))? {
+            .map_err(sqlite)?;
+        let (head, records) = match prepare(
+            &self.head,
+            plan,
+            |key| read::lookup_key(&tx, key),
+            |seq| read::boundary(&tx, seq),
+        )? {
             Prepared::Apply { head, records } => (head, records),
             Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
@@ -213,7 +247,7 @@ impl Journal for SqliteJournal {
                     head.last_activity_ms.map(|ms| int(ms.0)).transpose()?
                 ],
             )
-            .map_err(storage)?;
+            .map_err(sqlite)?;
         }
         let ack = tx.commit();
         #[cfg(test)]
@@ -243,6 +277,10 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
     if let Entry::ToolResult {
         artifact: Some(span),
         ..
+    }
+    | Entry::ChildToolObserved {
+        artifact: Some(span),
+        ..
     } = &rec.entry
         && artifact::metadata(db, &span.id)?.as_ref() != Some(span)
     {
@@ -259,7 +297,7 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
     db.execute(
         "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![int(rec.seq.0)?, kind, rec.entry.turn().map(|turn| int(turn.0)).transpose()?, key, hash, body],
-    ).map_err(storage)?;
+    ).map_err(sqlite)?;
     Ok(())
 }
 
@@ -289,23 +327,57 @@ fn new_path(path: &Path) -> Result<PathBuf, JournalError> {
     Ok(fs::canonicalize(parent).map_err(storage)?.join(name))
 }
 
-fn lease(path: &Path) -> Result<File, JournalError> {
+struct Lease {
+    path: PathBuf,
+    file: File,
+}
+
+impl Lease {
+    fn verify(&self) -> Result<(), JournalError> {
+        permissions::verify_path(&self.path, &self.file.metadata().map_err(storage)?)
+    }
+}
+
+fn lease(path: &Path) -> Result<Lease, JournalError> {
     let mut sidecar = OsString::from(path.as_os_str());
     sidecar.push(".lock");
     // Keep the inode across writer handoffs so contenders always lock the same file.
-    let file = private_file()
+    let file = permissions::lock_file()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(sidecar)
+        .open(&sidecar)
         .map_err(storage)?;
-    file.try_lock().map_err(storage)?;
-    Ok(file)
+    file.try_lock().map_err(|err| match err {
+        fs::TryLockError::WouldBlock => JournalError::Busy("writer lease is held".into()),
+        fs::TryLockError::Error(err) => storage(err),
+    })?;
+    let lease = Lease {
+        path: sidecar.into(),
+        file,
+    };
+    lease.verify()?;
+    Ok(lease)
+}
+
+fn sqlite(err: rusqlite::Error) -> JournalError {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    if matches!(err.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)) {
+        JournalError::Busy(err.to_string())
+    } else {
+        storage(err)
+    }
 }
 
 fn finish(fenced: &mut bool, ack: rusqlite::Result<()>) -> Result<(), JournalError> {
     ack.map_err(|err| {
+        if matches!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ) {
+            return sqlite(err);
+        }
         *fenced = true;
         JournalError::CommitUncertain(err.to_string())
     })

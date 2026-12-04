@@ -62,11 +62,7 @@ fn calls(parts: Vec<ContentPart>) -> Response {
 }
 
 fn ctx(cwd: &Path, byte_budget: usize) -> ToolContext {
-    ToolContext {
-        cwd: cwd.into(),
-        cancel: CancellationToken::new(),
-        byte_budget,
-    }
+    ToolContext::new(cwd.into(), CancellationToken::new(), byte_budget)
 }
 
 #[cfg(unix)]
@@ -96,7 +92,8 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
         say("Still ready."),
     ]);
     let rt = Runtime::builder(script, model())
-        .tools(ion_coding::tools(dir.path().into()))
+        .cwd(dir.path())
+        .tools(ion_coding::tools())
         .build()
         .unwrap();
     let s = rt.open_or_create(&db).await.unwrap();
@@ -342,4 +339,60 @@ async fn large_edit_diff_has_a_bounded_utf8_artifact() {
     assert!(raw.len() <= 256 * 1024);
     assert!(raw.ends_with("[diff truncated at 256 KiB]\n"));
     assert_eq!(std::fs::metadata(path).unwrap().len(), 400_001);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_tools_share_the_child_cwd_and_create_durable_parent_directories() {
+    let root = tempdir().unwrap();
+    let cwd = root.path().join("child");
+    std::fs::create_dir(&cwd).unwrap();
+    let tools = ion_runtime::ToolCatalog::new(ion_coding::tools()).unwrap();
+    for (name, args) in [
+        (
+            "write",
+            json!({"path":"one/two/test", "content":"before\n"}),
+        ),
+        (
+            "edit",
+            json!({"path":"one/two/test", "edits":[{"old_text":"before","new_text":"after"}]}),
+        ),
+        ("read", json!({"path":"one/two/test"})),
+        ("bash", json!({"command":"cat one/two/test"})),
+    ] {
+        let out = tools
+            .get(name)
+            .unwrap()
+            .execute(args, ctx(&cwd, 4096))
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        if name == "read" || name == "bash" {
+            assert!(out.model_view.contains("after"));
+        }
+    }
+    assert_eq!(std::fs::read(cwd.join("one/two/test")).unwrap(), b"after\n");
+    assert!(!root.path().join("one").exists());
+}
+
+#[tokio::test]
+async fn read_and_edit_reject_oversized_sparse_files() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("big");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    let err = ReadTool::default()
+        .execute(json!({"path":"big","limit":1}), ctx(dir.path(), 1024))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds"));
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    let err = EditTool::default()
+        .execute(
+            json!({"path":"big", "edits":[{"old_text":"a","new_text":"b"}]}),
+            ctx(dir.path(), 1024),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds"));
 }

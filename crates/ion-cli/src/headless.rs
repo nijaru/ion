@@ -1,4 +1,7 @@
-use std::{io, time::Duration};
+use std::{
+    io::{self, IsTerminal},
+    time::Duration,
+};
 
 use ion_core::{Entry, Record, Seq, TurnId, TurnOutcome};
 use ion_proto::stdio;
@@ -7,7 +10,7 @@ use ion_wire::{ContentPart, Message, Role};
 use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::{Result, cleanup};
+use crate::{Result, cleanup, terminal_text::Filter};
 
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -24,7 +27,9 @@ enum RunError {
 pub async fn run(session: Session, prompt: String, json: bool) -> Result<()> {
     let io = || Ok::<_, io::Error>((stdio::shutdown()?, stdio::stdout()?));
     match io() {
-        Ok((stop, out)) => run_to(session, prompt, json, out, stop).await,
+        Ok((stop, out)) => {
+            run_to(session, prompt, json, io::stdout().is_terminal(), out, stop).await
+        }
         Err(err) => {
             cleanup(session.close_with(CloseMode::StopAndJoin).await?)?;
             Err(err.into())
@@ -36,12 +41,14 @@ async fn run_to(
     session: Session,
     prompt: String,
     json: bool,
+    tty: bool,
     stdout: impl AsyncWrite + Unpin,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let mut out = Output {
         stdout,
         json,
+        filter: (tty && !json).then(Filter::default),
         newline: false,
         seq: Seq(0),
         frame: Vec::new(),
@@ -202,6 +209,7 @@ enum Event<'a> {
 struct Output<W> {
     stdout: W,
     json: bool,
+    filter: Option<Filter>,
     newline: bool,
     seq: Seq,
     frame: Vec<u8>,
@@ -218,9 +226,18 @@ impl<W: AsyncWrite + Unpin> Output<W> {
             self.event(Event::Committed { record: rec }).await?;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
             for part in &msg.parts {
-                if let ContentPart::Text(text) = part
-                    && !text.is_empty()
-                {
+                if let ContentPart::Text(text) = part {
+                    let filtered;
+                    let text = match &mut self.filter {
+                        Some(filter) => {
+                            filtered = filter.strip(text);
+                            &filtered
+                        }
+                        None => text,
+                    };
+                    if text.is_empty() {
+                        continue;
+                    }
                     tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(text.as_bytes()))
                         .await??;
                     self.newline = !text.ends_with('\n');

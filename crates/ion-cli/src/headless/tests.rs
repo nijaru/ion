@@ -72,7 +72,7 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
             },
         )
         .cwd(dir.path())
-        .tools(ion_coding::tools(dir.path().into()))
+        .tools(ion_coding::tools())
         .build()
         .unwrap();
         let session = rt.open_or_create(&db).await.unwrap();
@@ -85,6 +85,7 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
             session,
             "fix".into(),
             json,
+            false,
             &mut out,
             std::future::pending(),
         )
@@ -150,7 +151,7 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
     .unwrap();
     let (mut rx, tx) = duplex(8);
     let (cancel, stop) = oneshot::channel();
-    let run = run_to(session, "cancel this turn".into(), true, tx, async {
+    let run = run_to(session, "cancel this turn".into(), true, false, tx, async {
         stop.await.unwrap()
     });
     let read = async {
@@ -192,4 +193,53 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn tty_output_strips_terminal_controls_and_pipes_and_json_preserve_them() {
+    for (tty, json) in [(true, false), (false, false), (true, true)] {
+        let text = "start\x1b]52;c;base64\x07\x1b[2Jend";
+        let script = ScriptedProvider::new([Response {
+            parts: vec![ContentPart::Text(text.into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]);
+        let rt = Runtime::builder(
+            script,
+            ModelRef {
+                provider: ProviderId("test".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .build()
+        .unwrap();
+        let session = rt.open_memory().await.unwrap();
+        let mut out = Vec::new();
+        run_to(
+            session,
+            "render".into(),
+            json,
+            tty,
+            &mut out,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        if json {
+            let preserved = out
+                .split(|b| *b == b'\n')
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .any(|row| {
+                    row["record"]["entry"]["msg"]["parts"]
+                        .to_string()
+                        .contains("base64")
+                });
+            assert!(preserved);
+        } else if tty {
+            assert_eq!(out, b"startend\n");
+        } else {
+            assert_eq!(out, format!("{text}\n").as_bytes());
+        }
+    }
 }

@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+#[path = "sim/hardening.rs"]
+mod hardening;
 #[path = "sim/mem.rs"]
 mod mem;
 #[path = "sim/projection.rs"]
@@ -35,6 +37,7 @@ fn auth_with(name: &str, schema_hash: [u8; 32], replay: ReplayPolicy) -> Authori
             schema_hash,
             replay,
         }],
+        [0; 32],
     )
 }
 
@@ -57,6 +60,7 @@ fn submit(text: &str) -> Event {
 fn resume(model: &str) -> Event {
     Event::Resume {
         proof: RecoveryProof::CustodyLost {
+            session_id: sid(),
             turn: TurnId(1),
             generation: 1,
         },
@@ -134,8 +138,22 @@ fn reasoning() -> ContentPart {
     }
 }
 
+fn named_call(i: usize) -> ContentPart {
+    let mut part = call();
+    if i != 0
+        && let ContentPart::ToolCall { id, .. } = &mut part
+    {
+        *id = format!("call-{i}");
+    }
+    part
+}
+
 fn batch(attempt: AttemptId, n: usize) -> Event {
-    done(attempt, StopReason::ToolUse, vec![call(); n])
+    done(
+        attempt,
+        StopReason::ToolUse,
+        (0..n).map(named_call).collect(),
+    )
 }
 
 fn observe(call: &DispatchedCall, view: &str, artifact: Option<ArtifactRef>) -> Event {
@@ -312,13 +330,9 @@ fn steering(mut j: impl Journal) {
     assert_eq!(out.messages[2].role, Role::Tool);
     assert_eq!(out.messages.last(), Some(&msg("   steer verbatim\n  ")));
     finish(&mut j, model(&next));
-    assert_eq!(
-        plan(&j, steer(TurnId(1))),
-        Err(MachineError::StaleTurn {
-            expected: TurnId(1),
-            active: None
-        })
-    );
+    let retry = plan(&j, steer(TurnId(1))).unwrap();
+    assert!(retry.plan.is_none());
+    assert_eq!(retry.receipt, Some(TurnId(1)));
 }
 
 fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
@@ -326,7 +340,7 @@ fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     let mut step = plan(&j, batch(attempt, 3)).unwrap();
     let mut plan = step.plan.take().unwrap();
     let full = calls(&step);
-    assert_eq!(full[0].call_id, full[1].call_id);
+    assert_ne!(full[0].call_id, full[1].call_id);
     assert_ne!(full[0].occ, full[1].occ);
     assert_eq!(full[1].occ.idx, 1);
     assert_eq!(full[0].occ.seq, Seq(plan.expected_rev.0 + 1));

@@ -4,18 +4,18 @@ use std::{
 };
 
 use ion_core::{
-    Clock, ContextConfig, Record, RecoveryProof, RequestKey, Seq, SqliteHistory, TurnId,
+    Clock, ContextConfig, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
 use crate::{
     Admission, CloseMode, CloseReport, HookPipeline, InterruptReport, ModelProvider, Notice,
     Observer, RuntimeError, RuntimeProfile, RuntimeProfileBuilder, Tool, ToolCatalog, TurnSummary,
-    actor::{Command, Reply, SessionActor, Settlement, join_error},
+    actor::{Command, Control, Reply, SessionActor, Settlement, join_error},
 };
 
 #[derive(Clone)]
@@ -90,6 +90,18 @@ impl RuntimeBuilder {
         Self(self.0.clock(clock))
     }
 
+    pub fn max_steps(self, max: u64) -> Self {
+        Self(self.0.max_steps(max))
+    }
+
+    pub fn approval(self, approval: impl crate::Approval + 'static) -> Self {
+        Self(self.0.approval(approval))
+    }
+
+    pub fn policy_identity(self, id: impl Into<String>) -> Self {
+        Self(self.0.policy_identity(id))
+    }
+
     pub fn build(self) -> Result<Runtime, RuntimeError> {
         Ok(Runtime::new(self.0.build()?))
     }
@@ -97,6 +109,10 @@ impl RuntimeBuilder {
 
 pub struct Session {
     pub(crate) tx: mpsc::Sender<Command>,
+    pub(crate) control: mpsc::Sender<Control>,
+    pub(crate) error: watch::Receiver<Option<RuntimeError>>,
+    pub(crate) catalog: crate::CatalogHandle,
+    pub(crate) id: SessionId,
     pub(crate) notices: broadcast::WeakSender<Notice>,
     pub(crate) path: Option<PathBuf>,
     pub(crate) task: JoinHandle<Result<CloseReport, RuntimeError>>,
@@ -154,7 +170,12 @@ impl Session {
     }
 
     pub async fn interrupt(&self) -> Result<InterruptReport, RuntimeError> {
-        self.ask(|tx| Command::Interrupt { tx }).await
+        let (tx, rx) = oneshot::channel();
+        self.control
+            .send(Control::Interrupt(tx))
+            .await
+            .map_err(|_| self.closed())?;
+        rx.await.map_err(|_| self.closed())?
     }
 
     pub async fn resume(&self, proof: RecoveryProof) -> Result<Option<TurnId>, RuntimeError> {
@@ -166,6 +187,14 @@ impl Session {
             Some(tx) => tx.subscribe(),
             None => broadcast::channel(1).1,
         })
+    }
+
+    pub fn id(&self) -> &SessionId {
+        &self.id
+    }
+
+    pub fn stage_tools(&self, tools: ToolCatalog) {
+        self.catalog.stage(tools);
     }
 
     pub async fn status(&self) -> Result<(Seq, Option<TurnId>), RuntimeError> {
@@ -192,7 +221,7 @@ impl Session {
     }
 
     pub async fn close_with(self, mode: CloseMode) -> Result<CloseReport, RuntimeError> {
-        let _ = self.tx.send(Command::Close(mode)).await;
+        let _ = self.control.send(Control::Close(mode)).await;
         let report = self.task.await.map_err(join_error)?;
         drop(self.tx);
         report
@@ -203,26 +232,27 @@ impl Session {
         self,
         disconnected: impl Future<Output = ()>,
     ) -> Result<CloseReport, RuntimeError> {
-        let tx = self.tx.clone();
+        let tx = self.control.clone();
         let close = self.close_with(CloseMode::Drain);
         tokio::pin!(close);
         tokio::select! {
             biased;
             report = &mut close => report,
             () = disconnected => {
-                let _ = tx.send(Command::Close(CloseMode::StopAndJoin)).await;
+                let _ = tx.send(Control::Close(CloseMode::StopAndJoin)).await;
                 close.await
             }
         }
     }
 
+    fn closed(&self) -> RuntimeError {
+        self.error.borrow().clone().unwrap_or(RuntimeError::Closed)
+    }
+
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, RuntimeError> {
         let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(make(tx))
-            .await
-            .map_err(|_| RuntimeError::Closed)?;
-        rx.await.map_err(|_| RuntimeError::Closed)?
+        self.tx.send(make(tx)).await.map_err(|_| self.closed())?;
+        rx.await.map_err(|_| self.closed())?
     }
 }
 

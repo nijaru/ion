@@ -1,11 +1,12 @@
 use std::{
+    any::TypeId,
     collections::{BTreeMap, btree_map::Entry},
     fs::File,
     future::Future,
     marker::PhantomData,
     path::PathBuf,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use ion_core::{Authority, ReplayPolicy, ToolFingerprint};
@@ -26,8 +27,20 @@ pub async fn spawn_blocking<T: Send + 'static>(
     run: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
     let scope = crate::actor::EFFECT.try_with(Clone::clone).ok();
+    blocking(scope.as_ref(), run).await
+}
+
+async fn blocking<T: Send + 'static>(
+    scope: Option<&crate::actor::Scope>,
+    run: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
+) -> Result<T, ToolError> {
+    let guard = scope.map(|s| s.tracker().register()).transpose()?;
+    let scope = scope.cloned();
     tokio::task::spawn_blocking(move || {
-        let _scope = scope;
+        let _guard = guard;
+        if scope.as_ref().is_some_and(|scope| scope.is_cancelled()) {
+            return Err(ToolError::Cancelled);
+        }
         run()
     })
     .await
@@ -37,7 +50,7 @@ pub async fn spawn_blocking<T: Send + 'static>(
 /// Returns the active session's raw capture limit in bytes.
 pub fn capture_limit() -> usize {
     crate::actor::EFFECT
-        .try_with(|scope| scope.capture_limit)
+        .try_with(|scope| scope.capture_limit())
         .unwrap_or(32 * 1024 * 1024)
 }
 
@@ -73,12 +86,71 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     pub cancel: CancellationToken,
     pub byte_budget: usize,
+    pub(crate) scope: Option<crate::actor::Scope>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChildSession {
+    pub prompt: String,
+    pub cwd: Option<PathBuf>,
+    pub memory: bool,
+}
+
+impl ToolContext {
+    pub fn new(cwd: PathBuf, cancel: CancellationToken, byte_budget: usize) -> Self {
+        Self {
+            cwd,
+            cancel,
+            byte_budget,
+            scope: None,
+        }
+    }
+
+    pub fn catalog(&self) -> Option<&crate::CatalogHandle> {
+        self.scope.as_ref().map(crate::actor::Scope::catalog)
+    }
+
+    pub fn effects(&self) -> Option<&crate::EffectTracker> {
+        self.scope.as_ref().map(crate::actor::Scope::tracker)
+    }
+
+    pub async fn spawn_blocking<T: Send + 'static>(
+        &self,
+        run: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        blocking(self.scope.as_ref(), run).await
+    }
+
+    pub async fn spawn_child(
+        &self,
+        spec: ChildSession,
+    ) -> Result<crate::TurnSummary, RuntimeError> {
+        let scope = self.scope.as_ref().ok_or_else(|| {
+            RuntimeError::InvalidConfig("child session requires a runtime tool context".into())
+        })?;
+        scope.child(spec).await
+    }
+
+    pub async fn invoke_tool(
+        &self,
+        name: impl Into<String>,
+        args: Value,
+    ) -> Result<ToolOutput, ToolError> {
+        let scope = self.scope.as_ref().ok_or_else(|| {
+            ToolError::InvalidArgs("nested tool requires a runtime tool context".into())
+        })?;
+        scope.invoke(name.into(), args).await
+    }
 }
 
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
 
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
+
+    fn execution_identity(&self) -> String {
+        std::any::type_name::<Self>().into()
+    }
 
     fn replay(&self) -> ReplayPolicy {
         ReplayPolicy::Unsafe
@@ -90,6 +162,7 @@ pub trait Tool: Send + Sync {
 pub struct TypedTool<A, F> {
     spec: ToolSpec,
     replay: ReplayPolicy,
+    identity: String,
     exec: F,
     args: PhantomData<fn(A)>,
 }
@@ -97,18 +170,24 @@ pub struct TypedTool<A, F> {
 pub fn fn_tool<A, F, Fut>(spec: ToolSpec, exec: F) -> TypedTool<A, F>
 where
     A: DeserializeOwned,
-    F: Fn(A, ToolContext) -> Fut + Send + Sync,
+    F: Fn(A, ToolContext) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
 {
     TypedTool {
         spec,
         exec,
         replay: ReplayPolicy::Unsafe,
+        identity: format!("{:?}", TypeId::of::<F>()),
         args: PhantomData,
     }
 }
 
 impl<A, F> TypedTool<A, F> {
+    pub fn with_execution_identity(mut self, id: impl Into<String>) -> Self {
+        self.identity = id.into();
+        self
+    }
+
     pub fn with_replay(mut self, replay: ReplayPolicy) -> Self {
         self.replay = replay;
         self
@@ -123,6 +202,10 @@ where
 {
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
+    }
+
+    fn execution_identity(&self) -> String {
+        self.identity.clone()
     }
 
     fn replay(&self) -> ReplayPolicy {
@@ -140,12 +223,26 @@ where
 }
 
 #[derive(Clone, Default)]
+pub struct CatalogHandle(Arc<Mutex<Option<ToolCatalog>>>);
+
+impl CatalogHandle {
+    pub fn stage(&self, tools: ToolCatalog) {
+        *self.0.lock().unwrap_or_else(|err| err.into_inner()) = Some(tools);
+    }
+
+    pub(crate) fn take(&self) -> Option<ToolCatalog> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner()).take()
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct ToolCatalog(Arc<BTreeMap<String, Registered>>);
 
 struct Registered {
     tool: Arc<dyn Tool>,
     spec: ToolSpec,
     fp: ToolFingerprint,
+    identity: String,
     validator: Validator,
 }
 
@@ -177,6 +274,7 @@ impl ToolCatalog {
                 RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name))
             })?;
             slot.insert(Registered {
+                identity: tool.execution_identity(),
                 tool,
                 spec,
                 fp,
@@ -186,8 +284,25 @@ impl ToolCatalog {
         Ok(Self(Arc::new(entries)))
     }
 
+    pub(crate) fn scoped_authority(&self, model: ModelRef, scope: [u8; 32]) -> Authority {
+        Authority::new(
+            model,
+            self.0.values().map(|e| e.fp.clone()).collect(),
+            scope,
+        )
+    }
+
     pub fn authority(&self, model: ModelRef) -> Authority {
-        Authority::new(model, self.0.values().map(|e| e.fp.clone()).collect())
+        self.scoped_authority(model, self.implementation_hash())
+    }
+
+    pub(crate) fn implementation_hash(&self) -> [u8; 32] {
+        let ids: Vec<_> = self
+            .0
+            .values()
+            .map(|e| (&e.spec.name, &e.identity))
+            .collect();
+        Sha256::digest(serde_json::json!(ids).to_string()).into()
     }
 
     pub fn specs(&self) -> impl ExactSizeIterator<Item = &ToolSpec> {
@@ -199,6 +314,11 @@ impl ToolCatalog {
     }
 
     pub fn validate(&self, name: &str, args: &Value) -> Result<(), ToolError> {
+        if !args.is_object() {
+            return Err(ToolError::InvalidArgs(
+                "tool arguments must be an object".into(),
+            ));
+        }
         let e = self
             .0
             .get(name)

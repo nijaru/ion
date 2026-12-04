@@ -14,10 +14,21 @@ pub(super) fn resume(
     auth: Authority,
     wall_ms: WallMs,
 ) -> Result<Step, MachineError> {
-    let (turn, generation) = match proof {
-        RecoveryProof::CustodyLost { turn, generation }
-        | RecoveryProof::Joined { turn, generation } => (turn, generation),
+    let (session, turn, generation) = match proof {
+        RecoveryProof::CustodyLost {
+            session_id,
+            turn,
+            generation,
+        }
+        | RecoveryProof::Joined {
+            session_id,
+            turn,
+            generation,
+        } => (session_id, turn, generation),
     };
+    if session != head.session {
+        return Err(invalid("recovery proof is for another session"));
+    }
     require_turn(head, turn)?;
     if generation != active.generation {
         return Err(MachineError::StaleGeneration);
@@ -37,9 +48,21 @@ pub(super) fn resume(
             wall_ms,
         }],
     );
+    for occ in active.children.keys().rev() {
+        step.push(Entry::ChildToolObserved {
+            turn,
+            occ: *occ,
+            status: ToolStatus::Unknown,
+            model_view: "Child tool outcome unknown after interruption.".into(),
+            artifact: None,
+        });
+    }
     let mut calls = Vec::new();
     for p in active.pending_intents.values() {
-        if active.stopping || p.replay == ReplayPolicy::Unsafe {
+        if active.stopping
+            || p.replay == ReplayPolicy::Unsafe
+            || active.nested_roots.contains(&p.occ)
+        {
             step.push(result(
                 turn,
                 p.occ,

@@ -1,10 +1,14 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use ion_core::{Authority, Clock, ContextConfig};
 use ion_wire::{Effort, ModelRef};
 
 use crate::{HookPipeline, ModelProvider, RuntimeError, SystemClock, Tool, ToolCatalog};
 
+#[derive(Clone)]
 pub struct RuntimeProfile {
     pub provider: Arc<dyn ModelProvider>,
     pub model: ModelRef,
@@ -14,8 +18,11 @@ pub struct RuntimeProfile {
     pub context: ContextConfig,
     pub tools: ToolCatalog,
     pub hooks: HookPipeline,
-    pub cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
     pub clock: Arc<dyn Clock>,
+    pub max_steps: u64,
+    pub approval: Option<Arc<dyn crate::Approval>>,
+    pub policy_identity: String,
 }
 
 impl RuntimeProfile {
@@ -26,8 +33,34 @@ impl RuntimeProfile {
         RuntimeProfileBuilder::new(provider, model)
     }
 
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
+        self.cwd = canonical_cwd(cwd.as_ref())?;
+        Ok(self)
+    }
+
     pub fn authority(&self) -> Authority {
-        self.tools.authority(self.model.clone())
+        use sha2::{Digest, Sha256};
+
+        let scope = serde_json::json!([
+            "ion execution scope v1",
+            self.cwd.as_os_str().as_encoded_bytes(),
+            self.provider.execution_identity(),
+            self.tools.implementation_hash(),
+            self.hooks.identities(),
+            self.approval.as_ref().map(|a| a.execution_identity()),
+            self.policy_identity,
+        ]);
+        self.tools
+            .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into())
+    }
+
+    pub(crate) fn envelope(&self) -> usize {
+        let tools: Vec<_> = self.tools.specs().collect();
+        serde_json::to_vec(&(&self.system, tools)).map_or(usize::MAX, |buf| buf.len())
     }
 }
 
@@ -54,6 +87,9 @@ impl RuntimeProfileBuilder {
                 hooks: HookPipeline::default(),
                 cwd: PathBuf::new(),
                 clock: Arc::new(SystemClock::default()),
+                max_steps: 64,
+                approval: None,
+                policy_identity: String::new(),
             },
             tools: None,
         }
@@ -105,25 +141,51 @@ impl RuntimeProfileBuilder {
         self
     }
 
+    pub fn max_steps(mut self, max: u64) -> Self {
+        self.profile.max_steps = max;
+        self
+    }
+
+    pub fn approval(mut self, approval: impl crate::Approval + 'static) -> Self {
+        self.profile.approval = Some(Arc::new(approval));
+        self
+    }
+
+    pub fn policy_identity(mut self, id: impl Into<String>) -> Self {
+        self.profile.policy_identity = id.into();
+        self
+    }
+
     pub fn build(mut self) -> Result<RuntimeProfile, RuntimeError> {
         let p = &mut self.profile;
         if p.model.model.0.is_empty()
             || p.model.provider.0.is_empty()
             || p.max_output == 0
+            || p.max_steps == 0
             || p.context.max_input_bytes <= p.context.reply_reserve_bytes
         {
             return Err(RuntimeError::InvalidConfig(
                 "invalid model or context limits".into(),
             ));
         }
-        p.cwd = std::path::absolute(if p.cwd.as_os_str().is_empty() {
-            std::path::Path::new(".")
-        } else {
-            &p.cwd
-        })?;
+        p.cwd = canonical_cwd(&p.cwd)?;
         if let Some(tools) = self.tools {
             p.tools = ToolCatalog::new(tools)?;
         }
         Ok(self.profile)
     }
+}
+
+fn canonical_cwd(path: &Path) -> Result<PathBuf, RuntimeError> {
+    let cwd = std::fs::canonicalize(if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    })?;
+    if !cwd.is_dir() {
+        return Err(RuntimeError::InvalidConfig(
+            "cwd must be a directory".into(),
+        ));
+    }
+    Ok(cwd)
 }

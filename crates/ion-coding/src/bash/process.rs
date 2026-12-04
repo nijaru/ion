@@ -21,13 +21,14 @@ use tokio::{
 use ion_runtime::{ToolContext, ToolError, ToolOutput};
 
 use super::{super::CAP, capture::Capture};
+use crate::ChildEnv;
 
 pub(super) async fn run(
     command: String,
     cwd: PathBuf,
     timeout: Option<Duration>,
     ctx: ToolContext,
-    scrub_env: &[String],
+    env: &ChildEnv,
 ) -> Result<ToolOutput, ToolError> {
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
@@ -45,17 +46,7 @@ pub(super) async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for name in [
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-    ]
-    .into_iter()
-    .chain(scrub_env.iter().map(String::as_str))
-    {
-        cmd.env_remove(name);
-    }
+    env.apply(cmd.as_std_mut());
     cmd.as_std_mut().process_group(0);
     let deadline = timeout
         .map(|n| {
@@ -86,6 +77,8 @@ pub(super) async fn run(
     let mut reaped: Option<io::Result<ExitStatus>> = None;
     let mut drained = None;
     let mut cleanup = None;
+    let mut poll = tokio::time::interval(Duration::from_millis(10));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while reaped.is_none() || out_open || err_open {
         tokio::select! {
             () = ctx.cancel.cancelled(), if reason.is_none() && reaped.is_none() => {
@@ -102,10 +95,24 @@ pub(super) async fn run(
                     let _ = child.start_kill();
                 }
             }
-            status = child.wait(), if reaped.is_none() => {
-                reaped = Some(status);
-                cleanup = cleanup.or(group.kill().err());
-                drained = Some(Instant::now() + Duration::from_secs(1));
+            _ = poll.tick(), if reaped.is_none() => {
+                let exited = match exited(pid) {
+                    Ok(exited) => exited,
+                    Err(err) => {
+                        cleanup = Some(err.to_string());
+                        false
+                    }
+                };
+                if exited || cleanup.is_some() {
+                    let err = group.kill().err().filter(|_| !exited || !only_exited_leader(pid));
+                    group.0 = None;
+                    if err.is_some() || !exited {
+                        let _ = child.start_kill();
+                    }
+                    cleanup = cleanup.or(err);
+                    reaped = Some(child.wait().await);
+                    drained = Some(Instant::now() + Duration::from_secs(1));
+                }
             }
             () = at(drained) => {
                 return Err(ToolError::Cleanup("process pipes remained open after group termination".into()));
@@ -190,4 +197,47 @@ impl Drop for Group {
     fn drop(&mut self) {
         let _ = self.kill();
     }
+}
+
+// Keep the leader waitable until the final group signal has been sent.
+#[allow(unsafe_code)]
+fn exited(pid: i32) -> io::Result<bool> {
+    use nix::libc::{P_PID, WEXITED, WNOHANG, WNOWAIT, id_t, siginfo_t, waitid};
+
+    let mut info = std::mem::MaybeUninit::<siginfo_t>::zeroed();
+    // waitid requires writable siginfo storage and may leave it zeroed with WNOHANG.
+    let rc = unsafe {
+        waitid(
+            P_PID,
+            pid as id_t,
+            info.as_mut_ptr(),
+            WEXITED | WNOHANG | WNOWAIT,
+        )
+    };
+    if rc == 0 {
+        Ok(unsafe { info.assume_init().si_pid() } != 0)
+    } else {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(err)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn only_exited_leader(pid: i32) -> bool {
+    // Darwin reports EPERM for a group that contains only its zombie leader.
+    let mut pids = [0_i32; 2];
+    let n = unsafe {
+        nix::libc::proc_listpgrppids(pid, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
+    };
+    n == 1 && pids[0] == pid
+}
+
+#[cfg(not(target_os = "macos"))]
+fn only_exited_leader(_: i32) -> bool {
+    false
 }

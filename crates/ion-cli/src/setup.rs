@@ -9,7 +9,7 @@ use ion_coding::{
 };
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, Runtime, RuntimeError, RuntimeProfile, Session};
-use ion_wire::{ModelId, ModelRef, ProviderId, http::HttpClient};
+use ion_wire::{ModelId, ModelRef, ProviderId};
 use uuid::Uuid;
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
 
 pub struct Setup {
     home: IonHome,
-    client: HttpClient,
+    client: HttpProvider,
     model: ModelRef,
     read_only: bool,
     no_instructions: bool,
@@ -31,7 +31,7 @@ impl Setup {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
         let route = select(&cfg, cli.model.as_deref())?;
-        let client = HttpClient::new(home.resolve_endpoint(&route)?)?;
+        let client = HttpProvider::new(home.resolve_endpoint(&route)?)?;
         let scrub_env = cfg
             .active
             .iter()
@@ -99,16 +99,18 @@ impl Setup {
                 .collect()
         };
         let tools = if self.read_only {
-            ion_coding::read_only_tools(cwd.clone())
+            ion_coding::read_only_tools()
         } else {
-            ion_coding::tools_with_scrub_env(cwd.clone(), self.scrub_env.clone())
+            ion_coding::tools_with_env(ion_coding::ChildEnv::new(
+                Vec::new(),
+                self.scrub_env.clone(),
+            ))
         };
-        let profile =
-            RuntimeProfile::builder(HttpProvider::new(self.client.clone()), self.model.clone())
-                .cwd(cwd)
-                .system(system)
-                .tools(tools)
-                .build()?;
+        let profile = RuntimeProfile::builder(self.client.clone(), self.model.clone())
+            .cwd(cwd)
+            .system(system)
+            .tools(tools)
+            .build()?;
         Ok(Runtime::new(profile))
     }
 }

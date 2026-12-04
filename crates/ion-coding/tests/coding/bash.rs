@@ -172,3 +172,19 @@ async fn bash_scrubs_provider_credentials() {
     ).await.unwrap();
     assert!(!out.is_error, "{}", out.model_view);
 }
+
+#[tokio::test]
+async fn leader_exit_terminates_background_members_that_hold_the_pipes() {
+    let dir = tempdir().unwrap();
+    let tool = BashTool::default();
+    let args = json!({"command":"sleep 30 & printf 'leader done\\n'"});
+    let out = tokio::time::timeout(
+        Duration::from_secs(2),
+        tool.execute(args, ctx(dir.path(), 1024)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!out.is_error);
+    assert!(out.model_view.contains("leader done"));
+}

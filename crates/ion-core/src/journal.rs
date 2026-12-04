@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub use fold::fold_head;
+pub use fold::validate_tool_batch;
 pub(crate) use fold::{apply_entry, calls, validate_cut};
 pub use mem::MemJournal;
 
@@ -87,6 +88,26 @@ pub enum Entry {
         artifact: Option<ArtifactRef>,
         images: Vec<ImageData>,
     },
+    ChildToolIntent {
+        turn: TurnId,
+        generation: u64,
+        parent: OccurrenceId,
+        tool: String,
+        args: Value,
+        replay: ReplayPolicy,
+    },
+    ChildToolObserved {
+        turn: TurnId,
+        occ: OccurrenceId,
+        status: ToolStatus,
+        model_view: String,
+        artifact: Option<ArtifactRef>,
+    },
+    AuthorityUpdated {
+        turn: TurnId,
+        attempt: AttemptId,
+        authority: Authority,
+    },
     Compaction {
         covered_through: Seq,
         summary: String,
@@ -118,6 +139,9 @@ impl Entry {
             Self::ModelAborted { .. } => "model_aborted",
             Self::ToolIntent { .. } => "tool_intent",
             Self::ToolResult { .. } => "tool_result",
+            Self::ChildToolIntent { .. } => "child_tool_intent",
+            Self::ChildToolObserved { .. } => "child_tool_observed",
+            Self::AuthorityUpdated { .. } => "authority_updated",
             Self::Compaction { .. } => "compaction",
             Self::TurnResumed { .. } => "turn_resumed",
             Self::TurnStopRequested { .. } => "turn_stop_requested",
@@ -158,6 +182,9 @@ impl Entry {
             | Self::SteerAdmitted { turn, .. }
             | Self::AssistantCommitted { turn, .. }
             | Self::ModelAborted { turn, .. }
+            | Self::AuthorityUpdated { turn, .. }
+            | Self::ChildToolIntent { turn, .. }
+            | Self::ChildToolObserved { turn, .. }
             | Self::ToolIntent { turn, .. }
             | Self::ToolResult { turn, .. }
             | Self::TurnResumed { turn, .. }
@@ -213,6 +240,8 @@ pub enum JournalError {
     InvalidTransition(String),
     #[error("journal writer is fenced")]
     Fenced,
+    #[error("journal busy: {0}")]
+    Busy(String),
     #[error("journal storage: {0}")]
     Storage(String),
 }
@@ -235,18 +264,26 @@ pub struct PendingIntent {
     pub replay: ReplayPolicy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChildIntent {
+    pub(crate) parent: OccurrenceId,
+    pub(crate) root: OccurrenceId,
+    pub(crate) generation: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTurnSummary {
     pub turn: TurnId,
     pub next_attempt: AttemptId,
     pub stopping: bool,
     pub generation: u64,
-    pub pending_intents: BTreeMap<OccurrenceId, PendingIntent>,
+    pub pending_intents: BTreeMap<OccurrenceId, Arc<PendingIntent>>,
+    pub(crate) children: BTreeMap<OccurrenceId, ChildIntent>,
+    pub(crate) nested_roots: std::collections::BTreeSet<OccurrenceId>,
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
     pub steer_pending: bool,
     pub last_attempt_input_rev: Seq,
     pub(crate) authority: Option<Authority>,
-    pub(crate) started_at: Seq,
     pub(crate) unrecovered: usize,
     pub(crate) assistant_stop: Option<StopReason>,
     pub(crate) model_aborted: bool,
@@ -261,6 +298,7 @@ pub struct JournalHead {
     pub last_activity_ms: Option<WallMs>,
     pub active: Option<Arc<ActiveTurnSummary>>,
     pub authority_hash: Option<[u8; 32]>,
+    pub(crate) covered: Seq,
 }
 
 pub trait Journal {
@@ -315,6 +353,7 @@ pub(crate) fn prepare(
     head: &JournalHead,
     plan: CommitPlan,
     mut lookup: impl FnMut(&RequestKey) -> Result<Option<KeyReceipt>, JournalError>,
+    mut boundary: impl FnMut(Seq) -> Result<bool, JournalError>,
 ) -> Result<Prepared, JournalError> {
     let mut keys = std::collections::HashSet::new();
     let mut existing = None;
@@ -361,13 +400,18 @@ pub(crate) fn prepare(
     }
 
     let mut head = head.clone();
-    let mut records = Vec::with_capacity(plan.entries.len());
+    let mut records: Vec<Record> = Vec::with_capacity(plan.entries.len());
     for entry in plan.entries {
         let rec = Record {
             seq: next_seq(head.rev)?,
             entry,
         };
-        apply_entry(&mut head, &rec)?;
+        apply_entry(&mut head, &rec, |seq| {
+            if let Ok(i) = records.binary_search_by_key(&seq, |rec| rec.seq) {
+                return Ok(matches!(records[i].entry, Entry::TurnEnded { .. }));
+            }
+            boundary(seq)
+        })?;
         records.push(rec);
     }
     validate_cut(&head)?;

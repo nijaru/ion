@@ -11,14 +11,14 @@ use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_bl
 
 use super::{CAP, args, file, path, spec, text};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ReadTool {
-    cwd: PathBuf,
+    root: PathBuf,
 }
 
 impl ReadTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self { root: cwd }
     }
 }
 
@@ -31,6 +31,14 @@ struct Args {
 }
 
 impl Tool for ReadTool {
+    fn execution_identity(&self) -> String {
+        format!(
+            "{}:v1:{:?}",
+            std::any::type_name::<Self>(),
+            self.root.as_os_str().as_encoded_bytes()
+        )
+    }
+
     fn spec(&self) -> ToolSpec {
         spec(
             "read",
@@ -52,7 +60,7 @@ impl Tool for ReadTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = path(&self.cwd, &ctx, &a.path);
+            let path = path(&self.root, &ctx, &a.path);
             spawn_blocking(move || read(path, a, ctx)).await
         })
     }
@@ -78,7 +86,9 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolErro
     let mut at = 0;
     let mut line = 1;
     let mut last = None;
-    file::chunks(file::open_regular(&path)?, &ctx.cancel, |chunk| {
+    let mut f = file::open_regular(&path)?;
+    let opened = f.metadata()?;
+    file::chunks(&mut f, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         hash.update(chunk);
         last = chunk.last().copied();
         let mut from = 0;
@@ -112,6 +122,9 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolErro
         }
         at += chunk.len();
     })?;
+    if !file::same_file(&opened, &std::fs::symlink_metadata(&path)?)? {
+        return Err(ToolError::Failed("file changed during read".into()));
+    }
     let total = line - usize::from(last == Some(b'\n'));
     if a.byte_offset.is_some_and(|pos| pos >= at && pos != 0) {
         return Err(ToolError::InvalidArgs(

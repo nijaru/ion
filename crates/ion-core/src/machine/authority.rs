@@ -15,12 +15,18 @@ pub struct ToolFingerprint {
 pub struct Authority {
     model: ModelRef,
     tools: Vec<ToolFingerprint>,
+    #[serde(default)]
+    scope: [u8; 32],
 }
 
 impl Authority {
-    pub fn new(model: ModelRef, mut tools: Vec<ToolFingerprint>) -> Self {
+    pub fn new(model: ModelRef, mut tools: Vec<ToolFingerprint>, scope: [u8; 32]) -> Self {
         tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        Self { model, tools }
+        Self {
+            model,
+            tools,
+            scope,
+        }
     }
 
     pub fn model(&self) -> &ModelRef {
@@ -33,8 +39,8 @@ impl Authority {
 
     pub fn hash(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        hash.update(b"ion authority v2\0");
-        hash.update(serde_json::json!([self.model, self.tools]).to_string());
+        hash.update(b"ion authority v3\0");
+        hash.update(serde_json::json!([self.model, self.tools, self.scope]).to_string());
         hash.finalize().into()
     }
 

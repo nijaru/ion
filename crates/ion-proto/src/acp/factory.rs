@@ -7,7 +7,7 @@ use std::{
 };
 
 use ion_core::sqlite::{create_private_dir, create_private_dir_all};
-use ion_runtime::{Runtime, RuntimeProfile, Session};
+use ion_runtime::{Runtime, Session};
 
 use crate::ProtoError;
 
@@ -19,19 +19,8 @@ pub struct SessionFactory {
 impl SessionFactory {
     pub fn new(runtime: Runtime, dir: impl Into<PathBuf>) -> Self {
         Self::with_runtime(Some(dir.into()), move |cwd| {
-            let p = runtime.profile();
-            Ok(Runtime::new(RuntimeProfile {
-                provider: p.provider.clone(),
-                model: p.model.clone(),
-                system: p.system.clone(),
-                effort: p.effort,
-                max_output: p.max_output,
-                context: p.context.clone(),
-                tools: p.tools.clone(),
-                hooks: p.hooks.clone(),
-                cwd,
-                clock: p.clock.clone(),
-            }))
+            let p = (**runtime.profile()).clone().with_cwd(cwd)?;
+            Ok(Runtime::new(p))
         })
     }
 
@@ -78,15 +67,28 @@ impl SessionFactory {
             .as_ref()
             .ok_or_else(|| io::Error::other("session storage is disabled"))?
             .join(id);
-        let (dir, cwd) = crate::blocking(move || {
+        let (dir, cwd, pinned) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
-            verify(&dir, &cwd)?;
-            Ok((dir, cwd))
+            let pin = pin(&dir, &cwd)?;
+            Ok((dir, cwd, pin))
         })
         .await?;
         let session = (self.runtime)(cwd.clone())?
             .open_existing(dir.join("journal.db"))
             .await?;
+        let workspace = cwd.clone();
+        let verified = crate::blocking(move || {
+            let after = pin(&dir, &workspace)?;
+            if after != pinned {
+                return Err(io::Error::other("saved session binding changed while opening").into());
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(err) = verified {
+            session.close().await?;
+            return Err(err);
+        }
         Ok((cwd, session))
     }
 }
@@ -159,7 +161,7 @@ fn bind(dir: &Path, cwd: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
-fn verify(dir: &Path, cwd: &Path) -> io::Result<()> {
+fn verify(dir: &Path, cwd: &Path) -> io::Result<Identity> {
     let path = dir.join("cwd");
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid session cwd binding");
     if !fs::symlink_metadata(&path)?.is_file() {
@@ -187,7 +189,7 @@ fn verify(dir: &Path, cwd: &Path) -> io::Result<()> {
             "cwd must match the saved session workspace",
         ));
     }
-    Ok(())
+    Ok(identity(&meta))
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -196,4 +198,65 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+fn pin(dir: &Path, cwd: &Path) -> io::Result<[Identity; 2]> {
+    let meta = fs::symlink_metadata(dir)?;
+    let before = identity(&meta);
+    if !meta.is_dir() {
+        return Err(io::Error::other("invalid saved session directory"));
+    }
+    let path = dir.join("cwd");
+    let binding = identity(&fs::symlink_metadata(&path)?);
+    let opened = verify(dir, cwd)?;
+    if opened != binding
+        || identity(&fs::symlink_metadata(dir)?) != before
+        || identity(&fs::symlink_metadata(path)?) != binding
+    {
+        return Err(io::Error::other("saved session binding changed"));
+    }
+    Ok([before, binding])
+}
+
+type Identity = (u64, Option<SystemTime>, u64, u64);
+
+fn identity(meta: &fs::Metadata) -> Identity {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    let (dev, ino) = (meta.dev(), meta.ino());
+    #[cfg(not(unix))]
+    let (dev, ino) = (0, 0);
+    // SQLite may create sidecars and update the directory timestamp on open.
+    let (len, modified) = if meta.is_dir() {
+        (0, None)
+    } else {
+        (meta.len(), meta.modified().ok())
+    };
+    (len, modified, dev, ino)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_binding_pins_the_directory_and_binding_inode() {
+        let root = std::env::temp_dir().join(format!("ion-acp-pin-{}", std::process::id()));
+        create_private_dir(&root).unwrap();
+        let old = root.join("old");
+        let path = root.join("session");
+        let cwd = root.canonicalize().unwrap();
+        create_private_dir(&path).unwrap();
+        bind(&path, &cwd).unwrap();
+        let before = pin(&path, &cwd).unwrap();
+        fs::rename(&path, &old).unwrap();
+        std::os::unix::fs::symlink(&old, &path).unwrap();
+        assert!(pin(&path, &cwd).is_err());
+        fs::remove_file(&path).unwrap();
+        create_private_dir(&path).unwrap();
+        bind(&path, &cwd).unwrap();
+        assert_ne!(pin(&path, &cwd).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

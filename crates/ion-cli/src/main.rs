@@ -2,8 +2,13 @@ mod args;
 mod headless;
 mod local;
 mod setup;
+mod terminal_text;
 
-use std::{error::Error, io, process::ExitCode};
+use std::{
+    error::Error,
+    io::{self, IsTerminal},
+    process::ExitCode,
+};
 
 use clap::Parser;
 use ion_runtime::CloseMode;
@@ -19,11 +24,17 @@ async fn main() -> ExitCode {
     if let Err(err) = cli.validate() {
         err.exit();
     }
+    let filter = io::stderr().is_terminal() && !cli.json;
     match run(cli).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("ion: {err}");
+            let text = err.to_string();
+            if filter {
+                eprintln!("ion: {}", terminal_text::Filter::default().strip(&text));
+            } else {
+                eprintln!("ion: {text}");
+            }
             ExitCode::FAILURE
         }
     }

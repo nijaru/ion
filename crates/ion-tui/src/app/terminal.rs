@@ -37,8 +37,8 @@ mod local {
         app.set_mode(mode);
         if let Some(history) = &history {
             replay(&mut app, history)?;
-            observer = session.observe();
-            replay_committed(&mut app, history)?;
+        } else {
+            replay_memory(&mut app, session).await?;
         }
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.probe_geometry(Terminal::probe);
@@ -46,7 +46,6 @@ mod local {
         let mut tick = tokio::time::interval(Duration::from_millis(8));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
-        let mut recover = None;
         loop {
             let now = Instant::now();
             let open = tty.read(now, &mut events)?;
@@ -88,11 +87,11 @@ mod local {
                     if matches!(notice, Notice::Lagged { .. }) {
                         app.notice(notice)?;
                         if let Some(history) = &history {
-                            replay(&mut app, history)?;
                             observer = session.observe();
-                            replay_committed(&mut app, history)?;
-                        } else if let Some(turn) = app.active {
-                            recover = Some(Box::pin(async move { (turn, session.wait(turn).await) }));
+                            replay(&mut app, history)?;
+                        } else {
+                            observer = session.observe();
+                            replay_memory(&mut app, session).await?;
                         }
                     } else {
                         app.notice(notice)?;
@@ -106,17 +105,6 @@ mod local {
                 } => {
                     command = None;
                     completed(&mut app, action, res)?;
-                }
-                (turn, res) = async {
-                    match &mut recover {
-                        Some(wait) => wait.await,
-                        None => pending().await,
-                    }
-                } => {
-                    recover = None;
-                    if res.is_ok() {
-                        app.settle(turn);
-                    }
                 }
                 _ = tick.tick() => {}
             }
@@ -162,6 +150,11 @@ mod local {
         match (action, res) {
             (_, Ok(Some(turn))) => app.admitted(turn),
             (Action::Interrupt, Ok(None)) => app.stopping = false,
+            (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
+                app.stopping = false;
+                app.status = Some("Turn paused after interruption");
+            }
+
             (
                 Action::Submit { intent, text },
                 Err(RuntimeError::Machine(MachineError::TurnActive(turn))),
@@ -201,6 +194,27 @@ mod local {
         Ok(())
     }
 
+    async fn replay_memory(app: &mut TuiApp, session: &Session) -> Result<(), TuiError> {
+        let (through, _) = session.status().await?;
+        while app.transcript.rev() < through {
+            let after = app.transcript.rev();
+            let page = session.page(after, 256).await?;
+            for rec in page.iter().take_while(|rec| rec.seq <= through) {
+                app.committed(rec);
+            }
+            if app.transcript.rev() == after {
+                return Err(
+                    std::io::Error::other("committed memory history has a revision gap").into(),
+                );
+            }
+        }
+        app.observed = Cursor {
+            turn: app.active,
+            rev: app.transcript.rev(),
+        };
+        Ok(())
+    }
+
     fn replay(app: &mut TuiApp, history: &SqliteHistory) -> Result<(), TuiError> {
         replay_committed(app, history)?;
         app.observed = Cursor {
@@ -213,15 +227,78 @@ mod local {
     fn replay_committed(app: &mut TuiApp, history: &SqliteHistory) -> Result<(), TuiError> {
         let rev = history.rev()?;
         while app.transcript.rev() < rev {
-            let records = history.page(app.transcript.rev(), 256)?;
-            if records.is_empty() {
-                break;
-            }
-            for rec in &records {
+            let after = app.transcript.rev();
+            let records = history.page(after, 256)?;
+            for rec in records.iter().take_while(|rec| rec.seq <= rev) {
                 app.committed(rec);
+            }
+            if app.transcript.rev() == after {
+                return Err(
+                    std::io::Error::other("committed disk history has a revision gap").into(),
+                );
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use ion_runtime::{
+            ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, StopReason,
+        };
+
+        #[tokio::test]
+        async fn memory_lag_replays_committed_items_and_keeps_draft() {
+            let responses = (0..66).map(|i| Response {
+                parts: vec![ContentPart::Text(format!("answer {i}"))],
+                stop: StopReason::EndTurn,
+                response_id: None,
+                usage: None,
+            });
+            let rt = Runtime::builder(
+                ScriptedProvider::new(responses),
+                ModelRef {
+                    model: ModelId("model".into()),
+                    provider: ProviderId("test".into()),
+                },
+            )
+            .build()
+            .unwrap();
+            let s = rt.open_memory().await.unwrap();
+            let mut obs = s.observe();
+            let mut app = TuiApp::new(80, 24);
+            app.composer.insert("draft");
+            for i in 0..66 {
+                s.prompt(format!("prompt {i}")).await.unwrap();
+            }
+            let notice = obs.recv().await.unwrap();
+            assert!(matches!(notice, Notice::Lagged { .. }));
+            app.notice(notice).unwrap();
+            replay_memory(&mut app, &s).await.unwrap();
+            assert_eq!(app.transcript.rev(), s.status().await.unwrap().0);
+            assert_eq!(app.transcript.items().len(), 132);
+            assert_eq!(app.composer.text(), "draft");
+            assert!(app.active.is_none());
+            s.close().await.unwrap();
+        }
+
+        #[test]
+        fn passive_interrupt_keeps_the_turn_visible() {
+            let mut app = TuiApp::new(80, 24);
+            let turn = TurnId(1);
+            app.activate(turn);
+            app.stopping = true;
+            completed(
+                &mut app,
+                Action::Interrupt,
+                Err(RuntimeError::PassiveTurn(turn)),
+            )
+            .unwrap();
+            assert_eq!(app.active, Some(turn));
+            assert!(!app.stopping);
+            assert_eq!(app.status, Some("Turn paused after interruption"));
+        }
     }
 }
 

@@ -1,13 +1,14 @@
 mod control;
 mod drive;
+mod scope;
 mod store;
 mod work;
 
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use ion_core::{
-    Authority, CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError,
-    Record, RecoveryProof, RequestKey, Seq, TurnId, TurnMachine, TurnOutcome,
+    CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError, Record,
+    RecoveryProof, RequestKey, Seq, TurnId, TurnMachine, TurnOutcome,
 };
 use ion_wire::{Message, Usage};
 use tokio::{
@@ -16,8 +17,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Notice, RuntimeError, RuntimeProfile, Session};
-pub(crate) use store::EFFECT;
+use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session};
+pub(crate) use scope::{EFFECT, Scope};
+pub use scope::{EffectGuard, EffectTracker};
 use store::Store;
 
 const COMMANDS: usize = 64;
@@ -85,9 +87,6 @@ pub(crate) enum Command {
         turn: TurnId,
         tx: Reply<Settlement>,
     },
-    Interrupt {
-        tx: Reply<InterruptReport>,
-    },
     Status {
         tx: Reply<(Seq, Option<TurnId>)>,
     },
@@ -96,13 +95,21 @@ pub(crate) enum Command {
         limit: usize,
         tx: Reply<Vec<Record>>,
     },
+}
+
+pub(crate) enum Control {
+    Interrupt(Reply<InterruptReport>),
     Close(CloseMode),
 }
 
 pub(crate) struct SessionActor {
     store: Store,
     profile: Arc<RuntimeProfile>,
-    authority: Authority,
+    catalog: CatalogHandle,
+    path: Option<PathBuf>,
+    root: CancellationToken,
+    depth: u8,
+    terminal: watch::Sender<Option<RuntimeError>>,
     notices: broadcast::Sender<Notice>,
     settled: watch::Sender<Option<Result<TurnSummary, RuntimeError>>>,
     cancel: Option<CancellationToken>,
@@ -121,14 +128,31 @@ impl SessionActor {
         profile: Arc<RuntimeProfile>,
         path: Option<(PathBuf, bool)>,
     ) -> Result<Session, RuntimeError> {
-        let (store, path) = Store::open(path).await?;
+        Self::open_scoped(profile, path, CancellationToken::new(), 0).await
+    }
 
+    async fn open_scoped(
+        profile: Arc<RuntimeProfile>,
+        path: Option<(PathBuf, bool)>,
+        root: CancellationToken,
+        depth: u8,
+    ) -> Result<Session, RuntimeError> {
         let (notices, _) = broadcast::channel(256);
+        let (store, path) = Store::open(path, notices.clone()).await?;
+        let id = store.call(|s| Ok(s.journal().head()?.session)).await?;
+
         let (tx, rx) = mpsc::channel(COMMANDS);
         let (settled, _) = watch::channel(None);
         let weak = notices.downgrade();
+        let (control, urgent) = mpsc::channel(COMMANDS);
+        let (terminal, error) = watch::channel(None);
+        let catalog = CatalogHandle::default();
         let actor = Self {
-            authority: profile.authority(),
+            catalog: catalog.clone(),
+            path: path.clone(),
+            root,
+            depth,
+            terminal,
             store,
             profile,
             notices,
@@ -143,18 +167,29 @@ impl SessionActor {
             stop_hook: None,
             report: CloseReport::default(),
         };
-        let task = tokio::spawn(actor.run(rx));
+        let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
             tx,
+            control,
+            error,
+            catalog,
+            id,
             notices: weak,
             path,
             task,
         })
     }
 
-    async fn run(mut self, mut rx: mpsc::Receiver<Command>) -> Result<CloseReport, RuntimeError> {
-        if let Err(err) = self.drive(&mut rx).await {
+    async fn run(
+        mut self,
+        mut rx: mpsc::Receiver<Command>,
+        mut urgent: mpsc::Receiver<Control>,
+    ) -> Result<CloseReport, RuntimeError> {
+        if let Err(err) = self.drive(&mut rx, &mut urgent).await {
+            let err = self.terminal.borrow().clone().unwrap_or(err);
+            self.terminal.send_replace(Some(err.clone()));
             drop(rx);
+            drop(urgent);
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
             }
@@ -193,38 +228,6 @@ impl SessionActor {
                 Ok((db.head()?, rec))
             })
             .await?;
-        if rec.is_some()
-            && let Event::Steer {
-                turn,
-                key,
-                input,
-                wall_ms,
-            } = &ev
-            && head.active.as_ref().map(|a| a.turn) != Some(*turn)
-        {
-            let entry = Entry::SteerAdmitted {
-                turn: *turn,
-                key: key.clone(),
-                input: input.clone(),
-                wall_ms: *wall_ms,
-            };
-            let (out, _) = self
-                .store
-                .call(move |s| {
-                    s.commit(ion_core::CommitPlan {
-                        expected_rev: head.rev,
-                        entries: vec![entry],
-                    })
-                })
-                .await?;
-            return match out {
-                CommitOutcome::Existing(rec) => Ok(Admission::Existing(rec)),
-                CommitOutcome::Applied(_) => Err(JournalError::InvalidTransition(
-                    "retry applied a new admission".into(),
-                )
-                .into()),
-            };
-        }
         let step = TurnMachine::step(&head, rec.as_ref(), ev)?;
         let turn = step
             .receipt
@@ -249,7 +252,7 @@ impl SessionActor {
         let turn = a.turn;
         let ev = Event::Resume {
             proof,
-            authority: self.authority.clone(),
+            authority: self.profile.authority(),
             wall_ms: self.profile.clock.now_wall(),
         };
         self.advance(ev).await?;
@@ -274,14 +277,11 @@ impl SessionActor {
 
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
         let head = self.head().await?;
-        if head.active.is_none() {
+        let Some(active) = head.active else {
             return Ok(self.stop_hook.is_some());
-        }
+        };
         if self.cancel.is_none() {
-            return Err(MachineError::InvalidEvent(
-                "resume the passive turn before interrupting".into(),
-            )
-            .into());
+            return Err(RuntimeError::PassiveTurn(active.turn));
         }
         self.advance(Event::StopRequested {
             wall_ms: self.profile.clock.now_wall(),
@@ -295,19 +295,30 @@ impl SessionActor {
     }
 
     async fn advance(&mut self, ev: Event) -> Result<(), RuntimeError> {
-        let head = self.head().await?;
-        let step = TurnMachine::step(&head, None, ev)?;
-        drop(head);
-        self.apply(step).await?;
+        let (step, out, records) = self
+            .store
+            .call(move |s| {
+                let step = TurnMachine::step(&s.journal().head()?, None, ev)?;
+                let (out, records) = s.apply_plan(step.plan)?;
+                Ok((step.effects, out, records))
+            })
+            .await?;
+        self.applied(step, out, records).await?;
         Ok(())
     }
 
     async fn apply(&mut self, step: ion_core::Step) -> Result<Option<KeyReceipt>, RuntimeError> {
-        let Some(plan) = step.plan else {
-            return Ok(None);
-        };
-        let (out, records) = self.store.call(move |s| s.commit(plan)).await?;
-        if let CommitOutcome::Existing(rec) = out {
+        let (out, records) = self.store.call(move |s| s.apply_plan(step.plan)).await?;
+        self.applied(step.effects, out, records).await
+    }
+
+    async fn applied(
+        &mut self,
+        effects: Vec<ion_core::Effect>,
+        out: Option<CommitOutcome>,
+        records: Vec<Record>,
+    ) -> Result<Option<KeyReceipt>, RuntimeError> {
+        if let Some(CommitOutcome::Existing(rec)) = out {
             return Ok(Some(rec));
         }
         for rec in records {
@@ -315,7 +326,6 @@ impl SessionActor {
                 self.settled = watch::channel(None).0;
                 self.cleanup_start = self.report.cleanup_errors.len();
             }
-            self.publish(Notice::Committed(rec.clone()));
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;
                 self.calls.clear();
@@ -329,10 +339,18 @@ impl SessionActor {
                 self.publish(Notice::TurnSettled { turn, outcome });
             }
         }
-        for eff in step.effects {
+        for eff in effects {
             self.effect(eff).await?;
         }
         Ok(None)
+    }
+
+    fn activate(&mut self) -> bool {
+        if let Some(tools) = self.catalog.take() {
+            Arc::make_mut(&mut self.profile).tools = tools;
+            return true;
+        }
+        false
     }
 
     fn publish(&self, notice: Notice) {

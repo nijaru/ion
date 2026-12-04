@@ -69,9 +69,12 @@ impl Transcript {
         self.live = live;
     }
 
-    pub fn apply(&mut self, rec: &Record) {
+    pub fn apply(&mut self, rec: &Record) -> bool {
         if rec.seq <= self.rev {
-            return;
+            return true;
+        }
+        if self.rev.0.checked_add(1) != Some(rec.seq.0) {
+            return false;
         }
 
         let kind = match &rec.entry {
@@ -116,9 +119,15 @@ impl Transcript {
                     }
                 }
             }
-            Entry::TurnResumed { .. } | Entry::ToolIntent { .. } | Entry::ModelAborted { .. } => {
+            Entry::TurnResumed { .. } => {
+                self.live = LiveTail::default();
                 None
             }
+            Entry::ToolIntent { .. }
+            | Entry::ChildToolIntent { .. }
+            | Entry::ChildToolObserved { .. }
+            | Entry::AuthorityUpdated { .. }
+            | Entry::ModelAborted { .. } => None,
         };
         if let Some(kind) = kind {
             self.items.push(Item {
@@ -130,5 +139,6 @@ impl Transcript {
             });
         }
         self.rev = rec.seq;
+        true
     }
 }

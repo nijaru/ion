@@ -880,6 +880,7 @@ name = "ion-core"
 version = "0.0.0"
 dependencies = [
  "ion-wire",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

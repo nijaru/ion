@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Rows, params};
 
-use super::{FORMAT, artifact, reject_hard_links, uint};
+use super::{FORMAT, artifact, reject_hard_links, sqlite, uint};
 use crate::journal::{apply_entry, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
@@ -17,11 +17,14 @@ pub struct SqliteHistory {
 
 impl SqliteHistory {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
-        let path = path.as_ref();
-        reject_hard_links(path)?;
-        let db =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
+        let path = super::new_path(path.as_ref())?;
+        reject_hard_links(&path)?;
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sqlite)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(sqlite)?;
         session(&db)?;
         Ok(Self { db })
     }
@@ -44,7 +47,7 @@ impl SqliteHistory {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, JournalError> {
-        let tx = self.db.unchecked_transaction().map_err(storage)?;
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
         artifact::slice(&tx, id, offset, len)
     }
 
@@ -73,7 +76,7 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
                 ))
             },
         )
-        .map_err(storage)?;
+        .map_err(sqlite)?;
     if format != FORMAT {
         return Err(storage(format!("unsupported journal format {format}")));
     }
@@ -92,13 +95,13 @@ pub(super) fn rev(db: &Connection) -> Result<Seq, JournalError> {
     db.query_row("SELECT coalesce(max(seq), 0) FROM entries", [], |row| {
         row.get(0)
     })
-    .map_err(storage)
+    .map_err(sqlite)
     .and_then(uint)
     .map(Seq)
 }
 
 pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
-    let tx = db.unchecked_transaction().map_err(storage)?;
+    let tx = db.unchecked_transaction().map_err(sqlite)?;
     let Meta {
         session,
         last_turn,
@@ -121,7 +124,20 @@ pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
             |row| row.get::<_, i64>(0),
         )
         .optional()
-        .map_err(storage)?;
+        .map_err(sqlite)?;
+    let cut: Option<Vec<u8>> = tx.query_row(
+        "SELECT body FROM entries WHERE turn IS NULL AND kind = 'compaction' AND seq < ?1 ORDER BY seq DESC LIMIT 1",
+        [start.unwrap_or(i64::MAX)], |row| row.get(0),
+    ).optional().map_err(sqlite)?;
+    if let Some(cut) = cut {
+        let Entry::Compaction {
+            covered_through, ..
+        } = serde_json::from_slice(&cut).map_err(storage)?
+        else {
+            return Err(storage("invalid compaction record"));
+        };
+        head.covered = covered_through;
+    }
     if let Some(start) = start {
         head.rev = Seq(uint(start)?
             .checked_sub(1)
@@ -129,10 +145,10 @@ pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
         head.next_turn = TurnId(uint(last_turn)?);
         let mut stmt = tx
             .prepare("SELECT seq, body FROM entries WHERE seq >= ?1 ORDER BY seq")
-            .map_err(storage)?;
-        let mut rows = stmt.query([start]).map_err(storage)?;
-        while let Some(row) = rows.next().map_err(storage)? {
-            apply_entry(&mut head, &record(row)?)?;
+            .map_err(sqlite)?;
+        let mut rows = stmt.query([start]).map_err(sqlite)?;
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            apply_entry(&mut head, &record(row)?, |seq| boundary(&tx, seq))?;
         }
     }
     validate_cut(&head)?;
@@ -146,25 +162,21 @@ pub(super) fn page(db: &Connection, after: Seq, limit: usize) -> Result<Vec<Reco
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut stmt = db
         .prepare("SELECT seq, body FROM entries WHERE seq > ?1 ORDER BY seq LIMIT ?2")
-        .map_err(storage)?;
-    read_records(stmt.query(params![after, limit]).map_err(storage)?)
+        .map_err(sqlite)?;
+    read_records(stmt.query(params![after, limit]).map_err(sqlite)?)
 }
 
 fn read_records(mut rows: Rows<'_>) -> Result<Vec<Record>, JournalError> {
     let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(storage)? {
+    while let Some(row) = rows.next().map_err(sqlite)? {
         out.push(record(row)?);
     }
     Ok(out)
 }
 
 fn record(row: &rusqlite::Row<'_>) -> Result<Record, JournalError> {
-    let seq = Seq(uint(row.get(0).map_err(storage)?)?);
-    let buf = row
-        .get_ref(1)
-        .map_err(storage)?
-        .as_blob()
-        .map_err(storage)?;
+    let seq = Seq(uint(row.get(0).map_err(sqlite)?)?);
+    let buf = row.get_ref(1).map_err(sqlite)?.as_blob().map_err(storage)?;
     Ok(Record {
         seq,
         entry: serde_json::from_slice(buf).map_err(storage)?,
@@ -181,7 +193,7 @@ pub(super) fn lookup_key(
         ) FROM entries AS admission WHERE req_key = ?1",
         [&key.0],
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get(2)?, row.get::<_, Option<Vec<u8>>>(3)?)),
-    ).optional().map_err(storage)?.map(|(seq, turn, input_hash, body)| {
+    ).optional().map_err(sqlite)?.map(|(seq, turn, input_hash, body)| {
         let ended = match body {
             Some(buf) => match serde_json::from_slice(&buf).map_err(storage)? {
                 Entry::TurnEnded { outcome, .. } => Some(outcome),
@@ -191,4 +203,58 @@ pub(super) fn lookup_key(
         };
         Ok(KeyReceipt { key: key.clone(), seq: Seq(uint(seq)?), turn: TurnId(uint(turn)?), input_hash, ended })
     }).transpose()
+}
+
+pub(super) fn boundary(db: &Connection, seq: Seq) -> Result<bool, JournalError> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE seq = ?1 AND kind = 'turn_ended')",
+        [super::int(seq.0)?],
+        |row| row.get(0),
+    )
+    .map_err(sqlite)
+}
+
+pub(super) fn verified_head(db: &Connection) -> Result<JournalHead, JournalError> {
+    let tx = db.unchecked_transaction().map_err(sqlite)?;
+    for (table, index, cols) in [
+        ("entries", "entries_turn_kind", "turn,kind"),
+        ("entries", "sqlite_autoindex_entries_1", "req_key"),
+        ("artifacts", "sqlite_autoindex_artifacts_1", "id"),
+        (
+            "artifact_chunks",
+            "sqlite_autoindex_artifact_chunks_1",
+            "artifact_id,chunk_idx",
+        ),
+    ] {
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE name = ?2 AND partial = 0)
+             AND (SELECT group_concat(name) FROM (SELECT name FROM pragma_index_info(?2) ORDER BY seqno)) = ?3",
+            params![table, index, cols], |row| row.get(0),
+        ).map_err(sqlite)?;
+        if !valid {
+            return Err(storage(format!("missing or invalid journal index {index}")));
+        }
+    }
+    let meta = meta(&tx)?;
+    let mut head = JournalHead::empty(meta.session);
+    let mut stmt = tx
+        .prepare("SELECT seq, body, kind, turn FROM entries ORDER BY seq")
+        .map_err(sqlite)?;
+    let mut rows = stmt.query([]).map_err(sqlite)?;
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        let rec = record(row)?;
+        let kind: String = row.get(2).map_err(sqlite)?;
+        let turn: Option<i64> = row.get(3).map_err(sqlite)?;
+        if kind != rec.entry.kind() || turn.map(uint).transpose()?.map(TurnId) != rec.entry.turn() {
+            return Err(storage("journal row metadata does not match its entry"));
+        }
+        apply_entry(&mut head, &rec, |seq| boundary(&tx, seq))?;
+    }
+    validate_cut(&head)?;
+    if head.next_turn.0 - 1 != uint(meta.last_turn)?
+        || head.last_activity_ms != meta.last_activity_ms
+    {
+        return Err(storage("journal meta does not match the committed entries"));
+    }
+    Ok(head)
 }

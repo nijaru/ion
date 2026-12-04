@@ -57,7 +57,17 @@ impl Journal for MemJournal {
             return Err(JournalError::Fenced);
         }
 
-        let (head, records) = match prepare(&self.head, plan, |key| self.lookup_key(key))? {
+        let (head, records) = match prepare(
+            &self.head,
+            plan,
+            |key| self.lookup_key(key),
+            |seq| {
+                Ok(self
+                    .records
+                    .binary_search_by_key(&seq, |r| r.seq)
+                    .is_ok_and(|i| matches!(self.records[i].entry, super::Entry::TurnEnded { .. })))
+            },
+        )? {
             Prepared::Apply { head, records } => (head, records),
             Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };

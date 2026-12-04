@@ -2,7 +2,10 @@ use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex};
 
 use futures_core::Stream;
 use futures_util::stream;
-use ion_wire::{Request, Response, StreamEvent, WireError, http::HttpClient};
+use ion_wire::{
+    Request, Response, StreamEvent, WireError,
+    http::{Endpoint, HttpClient},
+};
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, WireError>> + Send>>;
 pub type StreamFuture<'a> =
@@ -10,26 +13,74 @@ pub type StreamFuture<'a> =
 
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
+
+    fn execution_identity(&self) -> &str {
+        std::any::type_name::<Self>()
+    }
 }
 
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
     fn stream(&self, req: Request) -> StreamFuture<'_> {
         (**self).stream(req)
     }
+
+    fn execution_identity(&self) -> &str {
+        (**self).execution_identity()
+    }
 }
 
 #[derive(Clone)]
-pub struct HttpProvider(HttpClient);
+pub struct HttpProvider {
+    client: HttpClient,
+    route: String,
+}
 
 impl HttpProvider {
-    pub fn new(client: HttpClient) -> Self {
-        Self(client)
+    pub fn new(endpoint: Endpoint) -> Result<Self, WireError> {
+        let mut url = endpoint.base_url.clone();
+        url.set_fragment(None);
+        let query: Vec<_> = url
+            .query_pairs()
+            .filter(|(name, _)| {
+                let name = name.to_ascii_lowercase();
+                !matches!(
+                    name.as_str(),
+                    "auth" | "authorization" | "key" | "sig" | "password" | "credential"
+                ) && ![
+                    "token",
+                    "signature",
+                    "secret",
+                    "api_key",
+                    "api-key",
+                    "credential",
+                ]
+                .iter()
+                .any(|secret| name.contains(secret))
+            })
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        url.set_query(None);
+        let route = serde_json::json!([
+            url.as_str(),
+            query,
+            endpoint.wire,
+            endpoint.chat_token_field,
+        ])
+        .to_string();
+        Ok(Self {
+            client: HttpClient::new(endpoint)?,
+            route,
+        })
     }
 }
 
 impl ModelProvider for HttpProvider {
+    fn execution_identity(&self) -> &str {
+        &self.route
+    }
+
     fn stream(&self, req: Request) -> StreamFuture<'_> {
-        Box::pin(async move { Ok(Box::pin(self.0.stream(&req).await?) as EventStream) })
+        Box::pin(async move { Ok(Box::pin(self.client.stream(&req).await?) as EventStream) })
     }
 }
 

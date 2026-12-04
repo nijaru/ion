@@ -1,7 +1,7 @@
+use super::output::Sender;
 use ion_core::{Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
 use ion_wire::ContentPart;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 use super::wire::send;
 use crate::ProtoError;
@@ -14,12 +14,7 @@ pub(super) struct Updates {
 }
 
 impl Updates {
-    pub async fn live(
-        &mut self,
-        tx: &mpsc::Sender<Vec<u8>>,
-        id: &str,
-        live: LiveTail,
-    ) -> Result<(), ProtoError> {
+    pub async fn live(&mut self, tx: &Sender, id: &str, live: LiveTail) -> Result<(), ProtoError> {
         for (prev, next, kind) in [
             (&mut self.text, live.text, "agent_message_chunk"),
             (&mut self.reasoning, live.reasoning, "agent_thought_chunk"),
@@ -34,7 +29,7 @@ impl Updates {
 
     pub async fn record(
         &mut self,
-        tx: &mpsc::Sender<Vec<u8>>,
+        tx: &Sender,
         id: &str,
         rec: &Record,
         replay: bool,
@@ -157,7 +152,7 @@ impl Updates {
 }
 
 async fn committed(
-    tx: &mpsc::Sender<Vec<u8>>,
+    tx: &Sender,
     id: &str,
     kind: &str,
     prev: &mut &str,
@@ -181,7 +176,7 @@ fn image(img: &ion_wire::ImageData) -> Value {
     json!({"type": "image", "mimeType": img.media_type, "data": img.data_b64})
 }
 
-async fn text(tx: &mpsc::Sender<Vec<u8>>, id: &str, kind: &str, s: &str) -> Result<(), ProtoError> {
+async fn text(tx: &Sender, id: &str, kind: &str, s: &str) -> Result<(), ProtoError> {
     if !s.is_empty() {
         update(
             tx,
@@ -195,7 +190,7 @@ async fn text(tx: &mpsc::Sender<Vec<u8>>, id: &str, kind: &str, s: &str) -> Resu
     Ok(())
 }
 
-async fn update(tx: &mpsc::Sender<Vec<u8>>, id: &str, body: Value) -> Result<(), ProtoError> {
+async fn update(tx: &Sender, id: &str, body: Value) -> Result<(), ProtoError> {
     send(
         tx,
         &json!({
@@ -214,7 +209,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_snapshots_emit_only_new_text() {
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let mut updates = Updates::default();
         for text in ["α", "αβ", ""] {
             updates
@@ -255,7 +250,7 @@ mod tests {
         drop(tx);
         for part in ["α", "β", "γ"] {
             let buf = rx.recv().await.unwrap();
-            let msg: Value = serde_json::from_slice(&buf).unwrap();
+            let msg: Value = serde_json::from_slice(&buf.bytes).unwrap();
             assert_eq!(msg["params"]["update"]["content"]["text"], part);
         }
         assert!(rx.recv().await.is_none());

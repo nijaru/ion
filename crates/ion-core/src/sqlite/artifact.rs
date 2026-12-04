@@ -3,55 +3,58 @@ use std::io::{self, Read};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use super::{int, uint};
+use super::{int, sqlite, uint};
 use crate::journal::storage;
 use crate::{ArtifactId, ArtifactRef, JournalError};
 
 const CHUNK: usize = 64 * 1024;
 
-pub(super) fn write(
-    db: &Connection,
+pub(super) struct Staged {
+    span: ArtifactRef,
+    chunks: Vec<Vec<u8>>,
+}
+
+pub(super) fn stage(
     id: ArtifactId,
     mut reader: impl Read,
     complete: bool,
-) -> Result<ArtifactRef, JournalError> {
-    let old = metadata(db, &id)?;
-    if old.is_none() {
-        db.execute(
-            "INSERT INTO artifacts (id, bytes, sha256, complete) VALUES (?1, 0, ?2, ?3)",
-            params![id.0, [0_u8; 32], complete],
-        )
-        .map_err(storage)?;
-    }
-    let mut stmt = db
-        .prepare("INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) VALUES (?1, ?2, ?3)")
-        .map_err(storage)?;
+    promised: Option<u64>,
+) -> Result<Staged, JournalError> {
+    let mut chunks = Vec::new();
     let mut hash = Sha256::new();
     let mut bytes = 0_u64;
-    let mut buf = vec![0; CHUNK];
     loop {
-        let n = io::copy(&mut reader.by_ref().take(CHUNK as u64), &mut &mut buf[..])
-            .map_err(storage)?;
+        let mut buf = Vec::new();
+        let n = io::copy(&mut reader.by_ref().take(CHUNK as u64), &mut buf).map_err(storage)?;
         if n == 0 {
             break;
-        }
-        let data = &buf[..n as usize];
-        hash.update(data);
-        if old.is_none() {
-            stmt.execute(params![id.0, int(bytes / CHUNK as u64)?, data])
-                .map_err(storage)?;
         }
         bytes = bytes
             .checked_add(n)
             .ok_or_else(|| storage("artifact is too large"))?;
+        if promised.is_some_and(|n| bytes > n) {
+            return Err(storage("artifact exceeds promised length"));
+        }
+        hash.update(&buf);
+        chunks.push(buf);
     }
-    let span = ArtifactRef {
-        id,
-        bytes,
-        sha256: hash.finalize().into(),
-        complete,
-    };
-    if let Some(old) = old {
+    if complete && promised.is_some_and(|n| bytes != n) {
+        return Err(storage("complete artifact is shorter than promised"));
+    }
+    Ok(Staged {
+        span: ArtifactRef {
+            id,
+            bytes,
+            sha256: hash.finalize().into(),
+            complete,
+        },
+        chunks,
+    })
+}
+
+pub(super) fn write(db: &Connection, staged: Staged) -> Result<ArtifactRef, JournalError> {
+    let Staged { span, chunks } = staged;
+    if let Some(old) = metadata(db, &span.id)? {
         return if old == span {
             Ok(old)
         } else {
@@ -59,10 +62,17 @@ pub(super) fn write(
         };
     }
     db.execute(
-        "UPDATE artifacts SET bytes = ?2, sha256 = ?3 WHERE id = ?1",
-        params![span.id.0, int(span.bytes)?, span.sha256],
+        "INSERT INTO artifacts (id, bytes, sha256, complete) VALUES (?1, ?2, ?3, ?4)",
+        params![span.id.0, int(span.bytes)?, span.sha256, span.complete],
     )
-    .map_err(storage)?;
+    .map_err(sqlite)?;
+    let mut stmt = db
+        .prepare("INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) VALUES (?1, ?2, ?3)")
+        .map_err(sqlite)?;
+    for (i, buf) in chunks.into_iter().enumerate() {
+        stmt.execute(params![span.id.0, int(i as u64)?, buf])
+            .map_err(sqlite)?;
+    }
     Ok(span)
 }
 
@@ -76,7 +86,7 @@ pub(super) fn metadata(
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
     .optional()
-    .map_err(storage)?
+    .map_err(sqlite)?
     .map(|(bytes, sha256, complete)| {
         Ok(ArtifactRef {
             id: id.clone(),
@@ -96,6 +106,9 @@ pub(super) fn slice(
 ) -> Result<Vec<u8>, JournalError> {
     let span = metadata(db, id)?.ok_or_else(|| storage("artifact not found"))?;
     let end = span.bytes.min(offset.saturating_add(len as u64));
+    if offset == 0 && end == span.bytes {
+        return full(db, &span);
+    }
     if end <= offset {
         return Ok(Vec::new());
     }
@@ -104,22 +117,18 @@ pub(super) fn slice(
     let last = (end - 1) / chunk;
     let mut stmt = db.prepare(
         "SELECT chunk_idx, data FROM artifact_chunks WHERE artifact_id = ?1 AND chunk_idx BETWEEN ?2 AND ?3 ORDER BY chunk_idx",
-    ).map_err(storage)?;
+    ).map_err(sqlite)?;
     let mut rows = stmt
         .query(params![id.0, int(first)?, int(last)?])
-        .map_err(storage)?;
+        .map_err(sqlite)?;
     let mut out = Vec::new();
     for i in first..=last {
         let row = rows
             .next()
-            .map_err(storage)?
+            .map_err(sqlite)?
             .ok_or_else(|| storage("artifact chunk missing"))?;
-        let idx = uint(row.get(0).map_err(storage)?)?;
-        let buf = row
-            .get_ref(1)
-            .map_err(storage)?
-            .as_blob()
-            .map_err(storage)?;
+        let idx = uint(row.get(0).map_err(sqlite)?)?;
+        let buf = row.get_ref(1).map_err(sqlite)?.as_blob().map_err(storage)?;
         let base = i * chunk;
         let lo = offset.saturating_sub(base) as usize;
         let hi = (end - base).min(chunk) as usize;
@@ -130,6 +139,31 @@ pub(super) fn slice(
             buf.get(lo..hi)
                 .ok_or_else(|| storage("artifact chunk truncated"))?,
         );
+    }
+    Ok(out)
+}
+
+fn full(db: &Connection, span: &ArtifactRef) -> Result<Vec<u8>, JournalError> {
+    let mut stmt = db
+        .prepare(
+            "SELECT chunk_idx, data FROM artifact_chunks WHERE artifact_id = ?1 ORDER BY chunk_idx",
+        )
+        .map_err(sqlite)?;
+    let mut rows = stmt.query([&span.id.0]).map_err(sqlite)?;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        let idx = uint(row.get(0).map_err(sqlite)?)?;
+        let data = row.get_ref(1).map_err(sqlite)?.as_blob().map_err(storage)?;
+        let remaining = span.bytes.saturating_sub(out.len() as u64);
+        if idx != i || remaining == 0 || data.len() as u64 != remaining.min(CHUNK as u64) {
+            return Err(storage("artifact chunk has invalid index or length"));
+        }
+        out.extend_from_slice(data);
+        i += 1;
+    }
+    if out.len() as u64 != span.bytes || <[u8; 32]>::from(Sha256::digest(&out)) != span.sha256 {
+        return Err(storage("artifact length or digest mismatch"));
     }
     Ok(out)
 }

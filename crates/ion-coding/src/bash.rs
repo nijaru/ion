@@ -15,10 +15,10 @@ use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture};
 
 use super::{args, path, spec};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BashTool {
-    cwd: PathBuf,
-    scrub_env: Vec<String>,
+    root: PathBuf,
+    env: crate::ChildEnv,
 }
 
 impl BashTool {
@@ -27,7 +27,11 @@ impl BashTool {
     }
 
     pub fn with_scrub_env(cwd: PathBuf, scrub_env: Vec<String>) -> Self {
-        Self { cwd, scrub_env }
+        Self::with_env(cwd, crate::ChildEnv::new(Vec::new(), scrub_env))
+    }
+
+    pub fn with_env(root: PathBuf, env: crate::ChildEnv) -> Self {
+        Self { root, env }
     }
 }
 
@@ -38,6 +42,15 @@ struct Args {
 }
 
 impl Tool for BashTool {
+    fn execution_identity(&self) -> String {
+        format!(
+            "{}:v1:{:?}:{:?}",
+            std::any::type_name::<Self>(),
+            self.root.as_os_str().as_encoded_bytes(),
+            self.env
+        )
+    }
+
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
@@ -66,8 +79,8 @@ impl Tool for BashTool {
                         })
                 })
                 .transpose()?;
-            let cwd = path(&self.cwd, &ctx, std::path::Path::new(""));
-            run(a.command, cwd, timeout, ctx, &self.scrub_env).await
+            let cwd = path(&self.root, &ctx, std::path::Path::new(""));
+            run(a.command, cwd, timeout, ctx, &self.env).await
         })
     }
 }
@@ -81,7 +94,7 @@ async fn run(
     _: PathBuf,
     _: Option<Duration>,
     _: ToolContext,
-    _: &[String],
+    _: &crate::ChildEnv,
 ) -> Result<ToolOutput, ToolError> {
     Err(ToolError::Failed(
         "bash requires Unix process groups".into(),

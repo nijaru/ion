@@ -173,6 +173,7 @@ fn stopping_requires_matching_recovery_proof_before_settlement() {
     let before = j.head().unwrap();
     let resume = |generation| Event::Resume {
         proof: RecoveryProof::CustodyLost {
+            session_id: sid(),
             turn: TurnId(1),
             generation,
         },

@@ -1,14 +1,17 @@
 use ion_core::{
-    AttemptId, DispatchedCall, Effect, Event, LiveTail, MachineError, ToolStatus, TurnId,
-    batch_allowance,
+    AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail, MachineError,
+    ToolStatus, TurnId, batch_allowance,
 };
 use ion_wire::{ContentPart, Request, Response, StopReason, WireError};
-use std::time::Duration;
+use std::{
+    sync::{Arc, atomic::AtomicUsize},
+    time::Duration,
+};
 
 use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Notice, PostToolCall, RuntimeError, ToolContext, ToolOutput};
+use crate::{EffectTracker, Notice, RuntimeError, ToolContext, ToolOutput};
 
 use super::{
     SessionActor,
@@ -29,6 +32,39 @@ impl SessionActor {
     pub(super) async fn effect(&mut self, eff: Effect) -> Result<(), RuntimeError> {
         match eff {
             Effect::CallModel { turn, attempt } => {
+                let cancel = self
+                    .cancel
+                    .get_or_insert_with(|| self.root.child_token())
+                    .clone();
+                if attempt.0 > self.profile.max_steps {
+                    self.work = Some(Work {
+                        join: tokio::spawn(async move {
+                            Done::Model(
+                                turn,
+                                attempt,
+                                Err(WireError::InvalidRequest("turn step limit reached".into())),
+                            )
+                        }),
+                    });
+                    return Ok(());
+                }
+                if self.activate() {
+                    let authority = self.profile.authority();
+                    self.store
+                        .call(move |s| {
+                            let head = s.journal().head()?;
+                            s.commit(CommitPlan {
+                                expected_rev: head.rev,
+                                entries: vec![Entry::AuthorityUpdated {
+                                    turn,
+                                    attempt,
+                                    authority,
+                                }],
+                            })?;
+                            Ok(())
+                        })
+                        .await?;
+                }
                 let p = self.profile.clone();
                 let cfg = p.clone();
                 let out = self.store.call(move |s| Ok(s.project(&cfg))).await?;
@@ -47,10 +83,6 @@ impl SessionActor {
                     continuation: None,
                 };
                 let notices = self.notices.clone();
-                let cancel = self
-                    .cancel
-                    .get_or_insert_with(CancellationToken::new)
-                    .clone();
                 self.work = Some(Work {
                     join: tokio::spawn(async move {
                         Done::Model(turn, attempt, work::model(&p, req, &notices, &cancel).await)
@@ -58,7 +90,7 @@ impl SessionActor {
                 });
             }
             Effect::RunTools { calls, .. } => {
-                self.cancel.get_or_insert_with(CancellationToken::new);
+                self.cancel.get_or_insert_with(|| self.root.child_token());
                 self.calls = calls.into();
                 if !self.approved {
                     let cfg = &self.profile.context;
@@ -121,7 +153,16 @@ impl SessionActor {
                     self.approved = false;
                 }
             }
-            Done::Tool(call, done) => self.observe(call, done).await?,
+            Done::Tool(call, done) => {
+                let err = self.terminal.borrow().clone();
+                if let Some(err) = err {
+                    return Err(err);
+                }
+                if done.panic {
+                    return Err(std::io::Error::other("tool panicked").into());
+                }
+                self.observe(call, done).await?;
+            }
         }
         Ok(())
     }
@@ -184,48 +225,37 @@ impl SessionActor {
                         ..ToolOutput::default()
                     },
                     cleanup: None,
+                    panic: false,
                 },
             )
             .await?;
             return Ok(());
         }
         let cancel = self.token()?;
-        let ctx = ToolContext {
-            cwd: self.profile.cwd.clone(),
-            cancel: cancel.child_token(),
-            byte_budget: batch_allowance(self.budget, slots, CAP),
-        };
-        let scope = self.store.effect_scope();
+        let budget = batch_allowance(self.budget, slots, CAP);
+        let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel.child_token(), budget);
+        let port = self.store.port();
+        ctx.scope = Some(super::Scope {
+            tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
+            port,
+            profile: self.profile.clone(),
+            catalog: self.catalog.clone(),
+            path: self.path.clone(),
+            session_depth: self.depth,
+            tool_depth: 0,
+            turn,
+            generation,
+            occ,
+            cancel: ctx.cancel.clone(),
+            calls: Arc::default(),
+            budget: Arc::new(AtomicUsize::new(budget)),
+            terminal: self.terminal.clone(),
+        });
         let p = self.profile.clone();
         let approved = self.approved;
         self.work = Some(Work {
             join: tokio::spawn(async move {
-                let mut done = super::EFFECT
-                    .scope(
-                        scope,
-                        work::tool(p.clone(), &call, args, turn, ctx, approved),
-                    )
-                    .await;
-                let post = PostToolCall {
-                    turn,
-                    occ: call.occ,
-                    tool: call.tool.clone(),
-                    status: done.status,
-                    bytes: done.out.bytes(),
-                };
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {}
-                    out = p.hooks.post_tool(&post) => {
-                        if let Err(err) = out {
-                            let msg = done.cleanup.get_or_insert_with(String::new);
-                            if !msg.is_empty() {
-                                msg.push_str(", ");
-                            }
-                            msg.push_str(&err.to_string());
-                        }
-                    }
-                }
+                let done = work::run_scoped(p, &call, args, turn, ctx, approved).await;
                 Done::Tool(call, done)
             }),
         });

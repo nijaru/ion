@@ -1,0 +1,164 @@
+#[cfg(unix)]
+use std::{sync::Arc, time::Duration};
+
+#[cfg(unix)]
+#[tokio::test]
+async fn racing_and_late_waits_report_fencing() {
+    use futures_util::stream;
+    use ion_core::JournalError;
+    use ion_runtime::{EventStream, Runtime, RuntimeError, ScriptedProvider, StreamEvent};
+    use tokio::sync::oneshot;
+
+    use super::{input, model, say};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.db");
+    let (tx, rx) = oneshot::channel();
+    let script = Arc::new(ScriptedProvider::from_streams([Ok(
+        Box::pin(stream::once(async move {
+            rx.await.unwrap();
+            Ok(StreamEvent::Done(say("finish")))
+        })) as EventStream,
+    )]));
+    let rt = Runtime::builder(script, model()).build().unwrap();
+    let session = rt.open_or_create(&path).await.unwrap();
+    let turn = session.submit(input("begin")).await.unwrap().turn();
+
+    let mut waiter = Box::pin(session.wait(turn));
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+    std::fs::rename(
+        dir.path().join("journal.db.lock"),
+        dir.path().join("old.lock"),
+    )
+    .unwrap();
+    tx.send(()).unwrap();
+
+    let first = tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .unwrap();
+    assert!(matches!(
+        first,
+        Err(RuntimeError::Journal(JournalError::Fenced))
+    ));
+    assert!(matches!(
+        session.wait(turn).await,
+        Err(RuntimeError::Journal(JournalError::Fenced))
+    ));
+    assert!(matches!(
+        session.close().await,
+        Err(RuntimeError::Journal(JournalError::Fenced))
+    ));
+}
+
+#[tokio::test]
+async fn read_traffic_cannot_starve_completion_or_interrupt() {
+    use futures_util::stream;
+    use ion_runtime::{EventStream, Runtime, ScriptedProvider, StreamEvent, TurnOutcome};
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::oneshot;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{input, model, say};
+
+    for interrupt in [false, true] {
+        let (tx, rx) = oneshot::channel();
+        let provider = ScriptedProvider::from_streams([Ok(Box::pin(stream::once(async move {
+            rx.await.unwrap();
+            Ok(StreamEvent::Done(say("done")))
+        })) as EventStream)]);
+        let rt = Runtime::builder(provider, model()).build().unwrap();
+        let s = Arc::new(rt.open_memory().await.unwrap());
+        let turn = s.submit(input("test")).await.unwrap().turn();
+        let stop = CancellationToken::new();
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..96 {
+            let s = s.clone();
+            let cancel = stop.clone();
+            tasks.spawn(async move {
+                while !cancel.is_cancelled() {
+                    s.status().await.unwrap();
+                    s.page(ion_runtime::Seq(0), 8).await.unwrap();
+                }
+            });
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if interrupt {
+                s.interrupt().await.unwrap();
+                assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+                drop(tx);
+            } else {
+                tx.send(()).unwrap();
+                assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Completed);
+            }
+        })
+        .await
+        .unwrap();
+        stop.cancel();
+        while let Some(out) = tasks.join_next().await {
+            out.unwrap();
+        }
+        Arc::into_inner(s).unwrap().close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn system_and_schema_envelope_reduce_the_tool_view_allowance() {
+    use std::sync::Arc;
+
+    use ion_runtime::{
+        ContextConfig, Entry, Runtime, ScriptedProvider, Seq, ToolContext, ToolOutput, ToolSpec,
+        fn_tool,
+    };
+    use serde_json::{Value, json};
+
+    use super::{call, calls, model, say};
+
+    for system in [false, true] {
+        let tool = fn_tool(
+            ToolSpec {
+                name: "probe".into(),
+                description: if system {
+                    String::new()
+                } else {
+                    "d".repeat(2048)
+                },
+                schema: json!({"type":"object"}),
+            },
+            |_: Value, ctx: ToolContext| async move {
+                assert_eq!(ctx.byte_budget, 0);
+                Ok(ToolOutput {
+                    model_view: "truncated".into(),
+                    ..ToolOutput::default()
+                })
+            },
+        );
+        let rt = Runtime::builder(
+            ScriptedProvider::new([calls(vec![call("a", "probe", json!({}))]), say("done")]),
+            model(),
+        )
+        .context(ContextConfig {
+            max_input_bytes: 1024,
+            reply_reserve_bytes: 128,
+            keep_recent_turns: 1,
+        })
+        .system(if system {
+            vec!["s".repeat(2048)]
+        } else {
+            Vec::new()
+        })
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        assert_eq!(s.prompt("run").await.unwrap().text, "done");
+        assert!(
+            s.page(Seq(0), 32)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| matches!(&r.entry,
+            Entry::ToolResult { model_view, .. } if model_view.is_empty()))
+        );
+        s.close().await.unwrap();
+    }
+}

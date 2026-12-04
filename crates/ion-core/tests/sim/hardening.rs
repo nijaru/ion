@@ -1,0 +1,215 @@
+use super::*;
+
+#[test]
+fn malformed_batch_never_creates_intents() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("go")));
+    let mut bad = call();
+    if let ContentPart::ToolCall { args, .. } = &mut bad {
+        *args = json!([1]);
+    }
+    let rev = j.head().unwrap().rev;
+    for parts in [
+        vec![call(), call()],
+        vec![bad],
+        (0..129).map(named_call).collect(),
+    ] {
+        assert!(matches!(
+            plan(&j, done(attempt, StopReason::ToolUse, parts)),
+            Err(MachineError::InvalidEvent(_))
+        ));
+        assert_eq!(j.head().unwrap().rev, rev);
+    }
+}
+
+#[test]
+fn recovery_checks_session_and_execution_scope_and_marks_nested_custody_unknown() {
+    let mut j = MemJournal::new(sid());
+    let spec = ToolFingerprint {
+        name: "tool".into(),
+        schema_hash: [0; 32],
+        replay: ReplayPolicy::Idempotent,
+    };
+    let auth = |scope| {
+        Authority::new(
+            super::auth("model").model().clone(),
+            vec![spec.clone()],
+            [scope; 32],
+        )
+    };
+    let attempt = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("go"),
+            authority: auth(1),
+            wall_ms: WallMs(0),
+        },
+    ));
+    let step = run(&mut j, batch(attempt, 1));
+    let root = calls(&step)[0].occ;
+    let rev = j.head().unwrap().rev;
+    j.commit(CommitPlan {
+        expected_rev: rev,
+        entries: vec![Entry::ChildToolIntent {
+            turn: TurnId(1),
+            generation: 1,
+            parent: root,
+            tool: "tool".into(),
+            args: json!({}),
+            replay: ReplayPolicy::Idempotent,
+        }],
+    })
+    .unwrap();
+    let resume = |session_id, scope| Event::Resume {
+        proof: RecoveryProof::Joined {
+            session_id,
+            turn: TurnId(1),
+            generation: 1,
+        },
+        authority: auth(scope),
+        wall_ms: WallMs(2),
+    };
+    assert!(matches!(
+        plan(&j, resume(SessionId("other".into()), 1)),
+        Err(MachineError::InvalidEvent(_))
+    ));
+    assert_eq!(
+        plan(&j, resume(sid(), 2)),
+        Err(MachineError::AuthorityMismatch)
+    );
+    let resumed = run(&mut j, resume(sid(), 1));
+    assert!(matches!(&resumed.effects[..], [Effect::CallModel { .. }]));
+    let records = j.all_records().unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|rec| matches!(rec.entry, Entry::ChildToolObserved {
+        occ, status: ToolStatus::Unknown, ..
+    } if occ.seq.0 == rev.0 + 1))
+    );
+    assert!(
+        records
+            .iter()
+            .any(|rec| matches!(rec.entry, Entry::ToolResult {
+        occ, status: ToolStatus::Unknown, ..
+    } if occ == root))
+    );
+}
+
+#[test]
+fn compaction_only_advances_across_settled_turns() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("one")));
+    let step = run(&mut j, batch(attempt, 1));
+    let call = &calls(&step)[0];
+    let next = run(&mut j, observe(call, "observed", None));
+    finish(&mut j, model(&next));
+    let cut = j.head().unwrap().rev;
+    let mut compact = |covered_through| {
+        j.commit(CommitPlan {
+            expected_rev: j.head().unwrap().rev,
+            entries: vec![Entry::Compaction {
+                covered_through,
+                summary: "previous".into(),
+                pinned: vec![],
+            }],
+        })
+    };
+    assert!(compact(call.occ.seq).is_err());
+    compact(cut).unwrap();
+    assert!(compact(cut).is_err());
+}
+
+#[test]
+fn transcript_preserves_missing_revision_and_clears_live_on_resume() {
+    let mut j = MemJournal::new(sid());
+    run(&mut j, submit("go"));
+    let mut view = Transcript::new();
+    let records = j.all_records().unwrap();
+    assert!(!view.apply(&records[1]));
+    assert_eq!(view.rev(), Seq(0));
+    assert!(view.apply(&records[0]));
+    view.set_live(LiveTail {
+        text: "stale".into(),
+        ..LiveTail::default()
+    });
+    assert!(view.apply(&records[1]));
+    assert!(view.apply(&records[0]));
+    assert_eq!(view.rev(), Seq(2));
+    assert_eq!(view.live(), &LiveTail::default());
+}
+
+#[test]
+fn context_envelope_counts_against_available_bytes() {
+    let cfg = projection::config(256);
+    let provider = ProviderId("test".into());
+    assert!(!project_messages(&[], &provider, &cfg).needs_compaction);
+    let out = project_with_envelope(&[], &provider, &cfg, 239);
+    assert_eq!(out.estimated_bytes, 241);
+    assert!(out.needs_compaction);
+}
+
+#[test]
+fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("covered")));
+    finish(&mut j, attempt);
+    let cut = j.head().unwrap().rev;
+    let step = run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("uncovered"),
+            authority: auth("model"),
+            wall_ms: WallMs(1),
+        },
+    );
+    let a = run(
+        &mut j,
+        done_for(TurnId(2), model(&step), StopReason::ToolUse, vec![call()]),
+    );
+    let b = run(&mut j, observe(&calls(&a)[0], &"A".repeat(5000), None));
+    let a = run(
+        &mut j,
+        done_for(TurnId(2), model(&b), StopReason::ToolUse, vec![call()]),
+    );
+    let b = run(&mut j, observe(&calls(&a)[0], "new", None));
+    run(
+        &mut j,
+        done_for(TurnId(2), model(&b), StopReason::EndTurn, vec![reasoning()]),
+    );
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![Entry::Compaction {
+            covered_through: cut,
+            summary: "summary".into(),
+            pinned: vec![],
+        }],
+    })
+    .unwrap();
+    let records = j.all_records().unwrap();
+    let cfg = projection::config(1000);
+    let own = project_messages(&records, &ProviderId("provider".into()), &cfg);
+    assert_eq!(own.microcompacted, 0);
+    assert!(own.needs_compaction);
+    let foreign = project_messages(&records, &ProviderId("other".into()), &cfg);
+    assert_eq!(foreign.microcompacted, 1);
+    assert!(!foreign.needs_compaction);
+}
+
+#[test]
+fn observing_a_tool_shares_other_pending_arguments_with_the_previous_head() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("run")));
+    let step = run(&mut j, batch(attempt, 2));
+    let calls = calls(&step);
+    let before = j.head().unwrap().active.unwrap();
+    run(&mut j, observe(&calls[0], "done", None));
+    let after = j.head().unwrap().active.unwrap();
+    let occ = calls[1].occ;
+    assert!(std::sync::Arc::ptr_eq(
+        &before.pending_intents[&occ],
+        &after.pending_intents[&occ]
+    ));
+}

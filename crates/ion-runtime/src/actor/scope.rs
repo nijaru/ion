@@ -1,0 +1,362 @@
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use ion_core::{CommitPlan, Entry, JournalError, OccurrenceId, ToolStatus, TurnId};
+use serde_json::Value;
+use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{
+    CloseMode, SessionActor,
+    store::{Lease, Port},
+    work,
+};
+use crate::{
+    CatalogHandle, ChildSession, PreToolCall, RuntimeError, RuntimeProfile, ToolContext, ToolError,
+    ToolOutput, TurnSummary,
+};
+
+const MAX_DEPTH: u8 = 8;
+
+#[derive(Clone)]
+pub struct EffectTracker {
+    state: Arc<Tracker>,
+    port: Port,
+    cancel: CancellationToken,
+}
+
+#[derive(Default)]
+struct Tracker {
+    state: Mutex<State>,
+    idle: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    closed: bool,
+    active: usize,
+}
+
+pub struct EffectGuard {
+    tracker: Arc<Tracker>,
+    _lease: Lease,
+}
+
+impl EffectTracker {
+    pub(super) fn new(port: Port, cancel: CancellationToken) -> Self {
+        Self {
+            state: Arc::default(),
+            port,
+            cancel,
+        }
+    }
+
+    pub fn register(&self) -> Result<EffectGuard, ToolError> {
+        let mut state = self
+            .state
+            .state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if state.closed || self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let lease = self.port.retain().ok_or(ToolError::Cancelled)?;
+        state.active += 1;
+        Ok(EffectGuard {
+            tracker: self.state.clone(),
+            _lease: lease,
+        })
+    }
+
+    pub(super) async fn join(&self) {
+        {
+            let mut state = self
+                .state
+                .state
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            state.closed = true;
+            if state.active == 0 {
+                return;
+            }
+        }
+        self.state.idle.notified().await;
+    }
+}
+
+impl Drop for EffectGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .tracker
+            .state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        state.active -= 1;
+        if state.closed && state.active == 0 {
+            self.tracker.idle.notify_one();
+        }
+    }
+}
+
+tokio::task_local! {
+    pub(crate) static EFFECT: Scope;
+}
+
+#[derive(Clone)]
+pub(crate) struct Scope {
+    pub(super) tracker: EffectTracker,
+    pub(super) port: Port,
+    pub(super) profile: Arc<RuntimeProfile>,
+    pub(super) catalog: CatalogHandle,
+    pub(super) path: Option<PathBuf>,
+    pub(super) session_depth: u8,
+    pub(super) tool_depth: u8,
+    pub(super) turn: TurnId,
+    pub(super) generation: u64,
+    pub(super) occ: OccurrenceId,
+    pub(super) cancel: CancellationToken,
+    pub(super) budget: Arc<AtomicUsize>,
+    pub(super) calls: Arc<AtomicUsize>,
+    pub(super) terminal: watch::Sender<Option<RuntimeError>>,
+}
+
+impl std::fmt::Debug for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scope")
+            .field("turn", &self.turn)
+            .field("occ", &self.occ)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Scope {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    pub(crate) fn tracker(&self) -> &EffectTracker {
+        &self.tracker
+    }
+
+    pub(crate) fn capture_limit(&self) -> usize {
+        self.port.capture_limit
+    }
+
+    pub(crate) fn catalog(&self) -> &CatalogHandle {
+        &self.catalog
+    }
+
+    pub(crate) async fn invoke(&self, name: String, args: Value) -> Result<ToolOutput, ToolError> {
+        if self.tool_depth >= MAX_DEPTH {
+            return Err(ToolError::InvalidArgs(
+                "nested tool depth limit reached".into(),
+            ));
+        }
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let guard = self.tracker.register()?;
+        let mut scope = self.clone();
+        let i = self
+            .calls
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 128).then_some(n + 1)
+            })
+            .map_err(|_| ToolError::InvalidArgs("nested tool call limit reached".into()))?;
+        let ctx = ToolContext::new(
+            self.profile.cwd.clone(),
+            self.cancel.child_token(),
+            self.budget.load(Ordering::Relaxed),
+        );
+        scope.cancel = ctx.cancel.clone();
+        scope.calls = Arc::default();
+        scope.tool_depth += 1;
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            scope.invoke_owned(i as u16, ctx, name, args).await
+        });
+        task.await
+            .map_err(|err| ToolError::Cleanup(err.to_string()))?
+    }
+
+    async fn invoke_owned(
+        mut self,
+        idx: u16,
+        mut ctx: ToolContext,
+        tool: String,
+        args: Value,
+    ) -> Result<ToolOutput, ToolError> {
+        let call_id = format!("{}/{}/{idx}", self.occ.seq.0, self.occ.idx);
+        let call = PreToolCall {
+            turn: self.turn,
+            idx,
+            call_id: call_id.clone(),
+            parent: Some(self.occ),
+            tool: tool.clone(),
+            args,
+        };
+        let args = work::authorize(&self.profile, call, &ctx.cancel, false).await?;
+        let replay = self
+            .profile
+            .tools
+            .get(&tool)
+            .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?
+            .replay();
+        let turn = self.turn;
+        let generation = self.generation;
+        let parent = self.occ;
+        let entry = Entry::ChildToolIntent {
+            turn,
+            generation,
+            parent,
+            tool: tool.clone(),
+            args: args.clone(),
+            replay,
+        };
+        let cancel = ctx.cancel.clone();
+        let result = self
+            .port
+            .call(move |s| {
+                if cancel.is_cancelled() {
+                    return Err(ToolError::Cancelled.into());
+                }
+                let head = s.journal().head()?;
+                let (_, records) = s.commit(CommitPlan {
+                    expected_rev: head.rev,
+                    entries: vec![entry],
+                })?;
+                let seq = records
+                    .first()
+                    .ok_or_else(|| {
+                        JournalError::InvalidTransition("missing child intent record".into())
+                    })?
+                    .seq;
+                Ok(OccurrenceId { seq, idx: 0 })
+            })
+            .await;
+        let occ = self.custody(result)?;
+        self.occ = occ;
+        self.tracker = EffectTracker::new(self.port.clone(), self.cancel.clone());
+        ctx.scope = Some(self.clone());
+        let call = work::Call {
+            generation,
+            occ,
+            call_id,
+            tool,
+        };
+        let mut done = work::run_scoped(self.profile.clone(), &call, args, turn, ctx, true).await;
+        let requested = work::view_bytes(&done.out);
+        let mut room = self.budget.load(Ordering::Relaxed);
+        loop {
+            let n = room.saturating_sub(requested);
+            match self
+                .budget
+                .compare_exchange_weak(room, n, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => room = actual,
+            }
+        }
+        work::bound(&mut done.out, room);
+        let raw = done.out.raw.take();
+        let capture = done.out.capture.take();
+        let complete = done.status != ToolStatus::Unknown && !done.out.raw_truncated;
+        let status = done.status;
+        let model_view = done.out.model_view.clone();
+        let result = self
+            .port
+            .call(move |s| {
+                let artifact = s.seal(raw, capture, complete)?;
+                let head = s.journal().head()?;
+                s.commit(CommitPlan {
+                    expected_rev: head.rev,
+                    entries: vec![Entry::ChildToolObserved {
+                        turn,
+                        occ,
+                        status,
+                        model_view,
+                        artifact,
+                    }],
+                })?;
+                Ok(())
+            })
+            .await;
+        self.custody(result)?;
+        if let Some(err) = done.cleanup {
+            return Err(ToolError::Cleanup(err));
+        }
+        Ok(done.out)
+    }
+
+    fn custody<T>(&self, result: Result<T, RuntimeError>) -> Result<T, ToolError> {
+        result.map_err(|err| {
+            if matches!(
+                err,
+                RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced)
+            ) {
+                self.terminal.send_if_modified(|slot| {
+                    if slot.is_some() {
+                        return false;
+                    }
+                    *slot = Some(err.clone());
+                    true
+                });
+            }
+            match err {
+                RuntimeError::Tool(err) => err,
+                err => ToolError::Cleanup(err.to_string()),
+            }
+        })
+    }
+
+    pub(crate) async fn child(&self, spec: ChildSession) -> Result<TurnSummary, RuntimeError> {
+        if self.session_depth >= MAX_DEPTH {
+            return Err(RuntimeError::InvalidConfig(
+                "child session depth limit reached".into(),
+            ));
+        }
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled.into());
+        }
+        let guard = self.tracker.register()?;
+        let cancel = self.cancel.child_token();
+        let mut profile = (*self.profile).clone();
+        if let Some(cwd) = spec.cwd {
+            let path = profile.cwd.join(cwd);
+            profile = profile.with_cwd(path)?;
+        }
+        let path = if spec.memory {
+            None
+        } else {
+            self.path.as_ref().map(|path| {
+                (
+                    path.with_file_name(format!("child-{}.db", Uuid::now_v7())),
+                    true,
+                )
+            })
+        };
+        let depth = self.session_depth + 1;
+        let signal = cancel.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let child = SessionActor::open_scoped(Arc::new(profile), path, cancel, depth).await?;
+            let result = tokio::select! {
+                biased;
+                () = signal.cancelled() => Err(ToolError::Cancelled.into()),
+                result = child.prompt(spec.prompt) => result,
+            };
+            let report = child.close_with(CloseMode::StopAndJoin).await?;
+            if !report.cleanup_errors.is_empty() {
+                return Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into());
+            }
+            result
+        });
+        task.await.map_err(super::join_error)?
+    }
+}

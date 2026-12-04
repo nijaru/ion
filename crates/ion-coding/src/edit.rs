@@ -19,14 +19,14 @@ use super::{
     path, spec, text,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EditTool {
-    cwd: PathBuf,
+    root: PathBuf,
 }
 
 impl EditTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd }
+        Self { root: cwd }
     }
 }
 
@@ -44,6 +44,14 @@ struct Edit {
 }
 
 impl Tool for EditTool {
+    fn execution_identity(&self) -> String {
+        format!(
+            "{}:v1:{:?}",
+            std::any::type_name::<Self>(),
+            self.root.as_os_str().as_encoded_bytes()
+        )
+    }
+
     fn spec(&self) -> ToolSpec {
         spec(
             "edit",
@@ -67,7 +75,7 @@ impl Tool for EditTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = path(&self.cwd, &ctx, &a.path);
+            let path = path(&self.root, &ctx, &a.path);
             spawn_blocking(move || edit(path, a, ctx)).await
         })
     }

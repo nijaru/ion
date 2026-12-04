@@ -11,7 +11,8 @@ pub mod transcript;
 
 pub use clock::{Clock, FakeClock, InstantMs, WallMs};
 pub use context::{
-    ContextConfig, ProjectedContext, batch_allowance, project_messages, select_compaction_cut,
+    ContextConfig, ProjectedContext, batch_allowance, project_messages, project_with_envelope,
+    select_compaction_cut,
 };
 pub use ids::{
     ArtifactId, ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId,
@@ -19,7 +20,7 @@ pub use ids::{
 pub use journal::{
     ActiveTurnSummary, AdmissionKind, CommitOutcome, CommitPlan, Entry, Journal, JournalError,
     JournalHead, KeyReceipt, MemJournal, PendingIntent, QueuedCall, Record, ReplayPolicy,
-    ToolStatus, TurnOutcome, fold_head,
+    ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
 };
 pub use machine::{
     Authority, DispatchedCall, Effect, Event, MachineError, RecoveryProof, RejectedCall, Step,

@@ -1,6 +1,6 @@
 use std::{collections::HashSet, future::Future, sync::Arc, time::Duration};
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use ion_core::{LiveTail, RejectedCall, ToolStatus, TurnId};
 use ion_wire::{ContentPart, Request, Response, StopReason, StreamEvent, WireError};
 use tokio::{
@@ -9,7 +9,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Notice, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutput};
+use crate::{
+    Notice, PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutput,
+};
 
 pub(super) const CAP: usize = 50 * 1024;
 
@@ -29,6 +31,7 @@ pub(super) struct ToolDone {
     pub status: ToolStatus,
     pub out: ToolOutput,
     pub cleanup: Option<String>,
+    pub panic: bool,
 }
 
 pub(super) async fn model(
@@ -92,6 +95,7 @@ pub(super) async fn prepare(
     turn: TurnId,
     cancel: &CancellationToken,
 ) -> Result<Model, WireError> {
+    ion_core::validate_tool_batch(&resp.parts).map_err(|err| WireError::Protocol(err.into()))?;
     let mut rejected = Vec::new();
     if matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse) {
         let calls = resp.parts.iter_mut().filter_map(|part| match part {
@@ -105,10 +109,14 @@ pub(super) async fn prepare(
                 turn,
                 idx,
                 call_id: id.clone(),
+                parent: None,
                 tool: name.clone(),
                 args: args.clone(),
             };
-            match cancelled(cancel, p.hooks.pre_tool(call, &p.tools)).await? {
+            match authorize(p, call, cancel, false).await {
+                Err(ToolError::Cancelled) => {
+                    return Err(WireError::Transport("model work cancelled".into()));
+                }
                 Ok(out) => *args = out,
                 Err(err) => {
                     let reason = err.to_string();
@@ -137,8 +145,76 @@ async fn cancelled<T>(
     }
 }
 
-pub(super) async fn tool(
+pub(super) async fn authorize(
+    p: &RuntimeProfile,
+    call: PreToolCall,
+    cancel: &CancellationToken,
+    recovered: bool,
+) -> Result<serde_json::Value, ToolError> {
+    cancelled(
+        cancel,
+        p.hooks
+            .check_tool(call, &p.tools, p.approval.as_deref(), recovered),
+    )
+    .await
+    .map_err(|_| ToolError::Cancelled)?
+    .map_err(|err| ToolError::InvalidArgs(err.to_string()))
+}
+
+pub(super) async fn run_scoped(
     p: Arc<RuntimeProfile>,
+    call: &Call,
+    args: serde_json::Value,
+    turn: TurnId,
+    ctx: ToolContext,
+    approved: bool,
+) -> ToolDone {
+    let cancel = ctx.cancel.clone();
+    let scope = ctx.scope.clone();
+    let tracker = scope.as_ref().map(|s| s.tracker.clone());
+    let run =
+        std::panic::AssertUnwindSafe(tool(&p, call, args, turn, ctx, approved)).catch_unwind();
+    let out = match scope {
+        Some(scope) => super::EFFECT.scope(scope, run).await,
+        None => run.await,
+    };
+    let mut done = out.unwrap_or_else(|_| {
+        let mut done = failed(ToolError::Cleanup("tool panicked".into()));
+        done.panic = true;
+        done
+    });
+    let stopped = cancel.is_cancelled();
+    cancel.cancel();
+    if let Some(tracker) = tracker {
+        tracker.join().await;
+    }
+    let post = PostToolCall {
+        turn,
+        occ: call.occ,
+        tool: call.tool.clone(),
+        status: done.status,
+        bytes: done.out.bytes(),
+    };
+    if !stopped {
+        let out = tokio::time::timeout(Duration::from_secs(2), p.hooks.post_tool(&post)).await;
+        let err = match out {
+            Ok(Ok(())) => None,
+            Ok(Err(err)) => Some(err.to_string()),
+            Err(_) => Some("post-tool hook timed out".into()),
+        };
+        if let Some(err) = err {
+            let msg = done.cleanup.get_or_insert_with(String::new);
+            if !msg.is_empty() {
+                msg.push_str(", ");
+            }
+            msg.push_str(&err);
+        }
+    }
+    done
+}
+
+async fn tool(
+    p: &RuntimeProfile,
     call: &Call,
     args: serde_json::Value,
     turn: TurnId,
@@ -158,13 +234,11 @@ pub(super) async fn tool(
                 turn,
                 idx: call.occ.idx,
                 call_id: call.call_id.clone(),
+                parent: None,
                 tool: call.tool.clone(),
                 args,
             };
-            cancelled(&ctx.cancel, p.hooks.recheck_tool(check, &p.tools))
-                .await
-                .map_err(|_| ToolError::Cancelled)?
-                .map_err(|err| ToolError::InvalidArgs(err.to_string()))?
+            authorize(p, check, &ctx.cancel, true).await?
         };
         if ctx.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
@@ -172,35 +246,49 @@ pub(super) async fn tool(
         tool.execute(args, ctx).await
     };
 
-    let (status, mut out, cleanup) = match run.await {
-        Ok(out) => (
-            if out.is_error {
+    let mut done = match run.await {
+        Ok(out) => ToolDone {
+            status: if out.is_error {
                 ToolStatus::Error
             } else {
                 ToolStatus::Ok
             },
             out,
-            None,
-        ),
-        Err(err) => {
-            let status = if matches!(err, ToolError::Cancelled | ToolError::Cleanup(_)) {
-                ToolStatus::Unknown
-            } else {
-                ToolStatus::Error
-            };
-            let cleanup = matches!(err, ToolError::Cleanup(_)).then(|| err.to_string());
-            (
-                status,
-                ToolOutput {
-                    model_view: err.to_string(),
-                    is_error: true,
-                    ..ToolOutput::default()
-                },
-                cleanup,
-            )
-        }
+            cleanup: None,
+            panic: false,
+        },
+        Err(err) => failed(err),
     };
-    let mut remaining = budget;
+    bound(&mut done.out, budget);
+    done
+}
+
+fn failed(err: ToolError) -> ToolDone {
+    let status = if matches!(err, ToolError::Cancelled | ToolError::Cleanup(_)) {
+        ToolStatus::Unknown
+    } else {
+        ToolStatus::Error
+    };
+    ToolDone {
+        status,
+        out: ToolOutput {
+            model_view: err.to_string(),
+            is_error: true,
+            ..ToolOutput::default()
+        },
+        cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
+        panic: false,
+    }
+}
+
+pub(super) fn view_bytes(out: &ToolOutput) -> usize {
+    out.images.iter().fold(out.model_view.len(), |n, img| {
+        n.saturating_add(img.media_type.len())
+            .saturating_add(img.data_b64.len())
+    })
+}
+
+pub(super) fn bound(out: &mut ToolOutput, mut remaining: usize) {
     out.images.retain(|img| {
         let n = img.media_type.len().saturating_add(img.data_b64.len());
         if n > remaining {
@@ -211,11 +299,6 @@ pub(super) async fn tool(
     });
     out.model_view
         .truncate(out.model_view.floor_char_boundary(remaining));
-    ToolDone {
-        status,
-        out,
-        cleanup,
-    }
 }
 
 fn append(out: &mut String, text: &str) {

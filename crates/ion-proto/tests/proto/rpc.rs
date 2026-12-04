@@ -114,8 +114,12 @@ async fn steer_checks_turn_and_interrupt_joins() {
 
 #[tokio::test]
 async fn file_entries_are_byte_bounded_and_resync_after_lag() {
-    let parts = (0..160).map(|i| call(&i.to_string())).collect();
-    let (provider, start, go) = gated(vec![response(StopReason::ToolUse, parts), say("done")]);
+    let parts = |lo, hi| (lo..hi).map(|i: usize| call(&i.to_string())).collect();
+    let (provider, start, go) = gated(vec![
+        response(StopReason::ToolUse, parts(0, 128)),
+        response(StopReason::ToolUse, parts(128, 160)),
+        say("done"),
+    ]);
     let tool = fn_tool(spec(), |_: Value, _| async { Ok(ToolOutput::default()) });
     let rt = Runtime::builder(provider, model())
         .tools(vec![Arc::new(tool)])
@@ -131,7 +135,7 @@ async fn file_entries_are_byte_bounded_and_resync_after_lag() {
         .await;
     assert_eq!(client.reply("s").await["type"], "admitted");
     started(&start).await;
-    go.add_permits(2);
+    go.add_permits(3);
     let rev = timeout(DEADLINE, async {
         loop {
             let head = db.head().unwrap();
@@ -175,7 +179,7 @@ async fn file_entries_are_byte_bounded_and_resync_after_lag() {
         assert_eq!(msg["next_after"], json!(after));
     }
     assert_eq!(count, 160);
-    assert_eq!(oversized, 1);
+    assert_eq!(oversized, 2);
     client.eof().await;
     joined(task).await;
 }

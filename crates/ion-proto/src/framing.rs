@@ -11,7 +11,7 @@ use crate::ProtoError;
 
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const QUEUE: usize = 16;
-const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Reads through LF and rejects an unfinished frame at EOF.
 pub async fn read_line_lf<R: AsyncBufRead + Unpin>(
@@ -31,6 +31,10 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    pub(crate) fn pending(&self) -> bool {
+        self.discard || !self.buf.is_empty()
+    }
+
     // The cursor belongs to the caller so selecting away from a read preserves partial input.
     pub(crate) async fn read(
         &mut self,
@@ -95,7 +99,10 @@ pub async fn write_json_line<W: AsyncWrite + Unpin, T: Serialize>(
     Ok(())
 }
 
-async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), mut buf: Vec<u8>) -> io::Result<()> {
+pub(crate) async fn write_frame(
+    writer: &mut (impl AsyncWrite + Unpin),
+    mut buf: Vec<u8>,
+) -> io::Result<()> {
     buf.push(b'\n');
     writer.write_all(&buf).await?;
     writer.flush().await

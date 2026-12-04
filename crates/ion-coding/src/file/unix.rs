@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use ion_runtime::ToolError;
 
-use super::{check_cancel, chunks, regular};
+use super::{EDIT_LIMIT, SCAN_LIMIT, check_cancel, chunks, regular};
 
 pub(crate) struct Target {
     name: OsString,
@@ -40,7 +40,7 @@ impl Target {
             .file_name()
             .ok_or_else(|| ToolError::InvalidArgs("path has no filename".into()))?;
         if create_dirs {
-            fs::create_dir_all(parent)?;
+            create_dirs_durable(parent)?;
         }
         let dir = OpenOptions::new()
             .read(true)
@@ -74,11 +74,13 @@ impl Target {
     }
 
     pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, ToolError> {
-        let file = self
+        let mut file = self
             .open()?
             .ok_or_else(|| ToolError::Failed("target does not exist".into()))?;
         let mut out = Vec::new();
-        chunks(file, cancel, |buf| out.extend_from_slice(buf))?;
+        chunks(&mut file, EDIT_LIMIT, cancel, |buf| {
+            out.extend_from_slice(buf)
+        })?;
         Ok(out)
     }
 
@@ -100,18 +102,18 @@ impl Target {
         }
         tmp.file.sync_all()?;
         if let Some(base) = base {
-            let file = self.open()?.ok_or_else(|| {
+            let mut file = self.open()?.ok_or_else(|| {
                 ToolError::Failed("base digest requires an existing target".into())
             })?;
             let mut hash = Sha256::new();
-            chunks(file, cancel, |buf| hash.update(buf))?;
+            chunks(&mut file, SCAN_LIMIT, cancel, |buf| hash.update(buf))?;
             if !base.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
                 return Err(ToolError::Failed("base digest mismatch".into()));
             }
         }
         check_cancel(cancel)?;
         let name = self.name.as_os_str();
-        if no_replace {
+        let cleanup = if no_replace {
             linkat(
                 &self.dir,
                 tmp.name.as_str(),
@@ -120,12 +122,44 @@ impl Target {
                 AtFlags::empty(),
             )
             .map_err(io::Error::from)?;
+            let out = unlinkat(&self.dir, tmp.name.as_str(), UnlinkatFlags::NoRemoveDir);
+            if out.is_ok() {
+                tmp.name.clear();
+            }
+            out.map_err(io::Error::from)
         } else {
             renameat(&self.dir, tmp.name.as_str(), &self.dir, name).map_err(io::Error::from)?;
             tmp.name.clear();
-        }
-        Ok(())
+            Ok(())
+        };
+        let sync = self.dir.sync_all();
+        cleanup
+            .and(sync)
+            .map_err(|err| ToolError::Cleanup(err.to_string()))
     }
+}
+
+fn create_dirs_durable(path: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut dir = path;
+    while !dir.try_exists()? {
+        missing.push(dir);
+        dir = dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+    }
+    for child in missing.into_iter().rev() {
+        match fs::create_dir(child) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && child.is_dir() => {}
+            Err(err) => return Err(err),
+        }
+        File::open(child)?.sync_all()?;
+        File::open(dir)?.sync_all()?;
+        dir = child;
+    }
+    Ok(())
 }
 
 struct Stage<'a> {

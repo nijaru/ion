@@ -16,15 +16,21 @@ struct Gate {
 }
 
 impl Hook for Gate {
+    fn normalize_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            let _ = call;
+            Ok((!self.deny).then(|| json!({"n": 7})))
+        })
+    }
+
     fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
         Box::pin(async move {
             self.seen.lock().unwrap().push(call.args.clone());
-            let d = if self.deny {
+            Ok(if self.deny {
                 HookDecision::Deny("denied".into())
             } else {
-                HookDecision::ModifyArgs(json!({"n": 7}))
-            };
-            Ok(d)
+                HookDecision::Allow
+            })
         })
     }
 }
@@ -199,11 +205,13 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
 
     let rt = Runtime::builder(ScriptedProvider::new([say("Recovered.")]), model())
         .tools(tools)
+        .hooks(HookPipeline::new(vec![Arc::new(Deny)]))
         .build()
         .unwrap();
     let s = rt.open_existing(&path).await.unwrap();
     assert_eq!(
         s.resume(RecoveryProof::CustodyLost {
+            session_id: s.id().clone(),
             turn,
             generation: cut.generation,
         })

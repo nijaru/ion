@@ -15,6 +15,8 @@ pub enum RuntimeError {
     Tool(#[from] ToolError),
     #[error(transparent)]
     Hook(#[from] HookError),
+    #[error("turn {0:?} is paused after an interruption")]
+    PassiveTurn(ion_core::TurnId),
     #[error("session is closed")]
     Closed,
     #[error("invalid runtime configuration: {0}")]

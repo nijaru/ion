@@ -1,3 +1,5 @@
+mod custody;
+
 use std::sync::Arc;
 
 use ion_wire::{ContentPart, Message, Role, StopReason};
@@ -17,6 +19,7 @@ impl JournalHead {
             last_activity_ms: None,
             active: None,
             authority_hash: None,
+            covered: Seq(0),
         }
     }
 }
@@ -24,7 +27,11 @@ impl JournalHead {
 pub fn fold_head(session: SessionId, records: &[Record]) -> Result<JournalHead, JournalError> {
     let mut head = JournalHead::empty(session);
     for rec in records {
-        apply_entry(&mut head, rec)?;
+        apply_entry(&mut head, rec, |seq| {
+            Ok(records
+                .binary_search_by_key(&seq, |r| r.seq)
+                .is_ok_and(|i| matches!(records[i].entry, Entry::TurnEnded { .. })))
+        })?;
     }
     validate_cut(&head)?;
     Ok(head)
@@ -56,7 +63,11 @@ pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
     Ok(())
 }
 
-pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), JournalError> {
+pub(crate) fn apply_entry(
+    head: &mut JournalHead,
+    rec: &Record,
+    boundary: impl FnOnce(Seq) -> Result<bool, JournalError>,
+) -> Result<(), JournalError> {
     let seq = rec.seq;
     if seq != next_seq(head.rev)? {
         return Err(transition("nonconsecutive journal revision"));
@@ -78,11 +89,12 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                 stopping: false,
                 generation: 0,
                 pending_intents: Default::default(),
+                children: Default::default(),
+                nested_roots: Default::default(),
                 unstarted_calls: Default::default(),
                 steer_pending: false,
                 last_attempt_input_rev: Seq(0),
                 authority: None,
-                started_at: seq,
                 unrecovered: 0,
                 assistant_stop: None,
                 model_aborted: false,
@@ -92,14 +104,15 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
         Entry::Compaction {
             covered_through, ..
         } => {
-            if *covered_through > head.rev
-                || head
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| *covered_through >= a.started_at)
+            if *covered_through <= head.covered
+                || *covered_through > head.rev
+                || !boundary(*covered_through)?
             {
-                return Err(transition("compaction exceeds settled history"));
+                return Err(transition(
+                    "compaction must advance to a settled turn boundary",
+                ));
             }
+            head.covered = *covered_through;
         }
         entry => {
             let active = head
@@ -137,7 +150,7 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                     head.authority_hash = Some(hash);
                     active.authority = Some(authority.clone());
                     active.generation = *generation;
-                    active.unrecovered = active.pending_intents.len();
+                    active.unrecovered = active.pending_intents.len() + active.children.len();
                     if let Some(attempt) = active.in_flight_attempt.take() {
                         active.next_attempt = next_attempt(attempt)?;
                     }
@@ -166,15 +179,7 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                             "assistant does not match the dispatched attempt",
                         ));
                     }
-                    if msg
-                        .parts
-                        .iter()
-                        .filter(|part| matches!(part, ContentPart::ToolCall { .. }))
-                        .count()
-                        > usize::from(u16::MAX) + 1
-                    {
-                        return Err(transition("tool batch exceeds occurrence capacity"));
-                    }
+                    validate_tool_batch(&msg.parts).map_err(transition)?;
                     for call in calls(seq, msg) {
                         if active.stopping
                             || !matches!(stop, StopReason::ToolUse | StopReason::EndTurn)
@@ -201,6 +206,29 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                 {
                     active.in_flight_attempt = None;
                     active.model_aborted = true;
+                }
+                Entry::AuthorityUpdated {
+                    attempt, authority, ..
+                } => {
+                    if active.stopping
+                        || active.in_flight_attempt != Some(*attempt)
+                        || !active.batch_empty()
+                        || !authority.valid()
+                        || active
+                            .authority
+                            .as_ref()
+                            .is_none_or(|old| old.model() != authority.model())
+                    {
+                        return Err(transition(
+                            "authority can change only before a model attempt",
+                        ));
+                    }
+                    active.last_attempt_input_rev = seq;
+                    active.authority = Some(authority.clone());
+                    head.authority_hash = Some(authority.hash());
+                }
+                Entry::ChildToolIntent { .. } | Entry::ChildToolObserved { .. } => {
+                    custody::apply(active, seq, entry)?;
                 }
                 Entry::ToolIntent {
                     occ,
@@ -231,7 +259,7 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                                 && p.tool == *tool
                                 && p.args == *args
                         });
-                        if old.is_none() {
+                        if old.is_none() || active.nested_roots.contains(occ) {
                             return Err(transition(
                                 "tool intent does not match queued or recoverable work",
                             ));
@@ -240,14 +268,14 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                     }
                     active.pending_intents.insert(
                         *occ,
-                        PendingIntent {
+                        Arc::new(PendingIntent {
                             occ: *occ,
                             call_id: call_id.clone(),
                             tool: tool.clone(),
                             args: args.clone(),
                             replay: *replay,
                             generation: *generation,
-                        },
+                        }),
                     );
                 }
                 Entry::ToolResult {
@@ -259,6 +287,10 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                     images,
                     ..
                 } => {
+                    if active.children.values().any(|child| child.root == *occ) {
+                        return Err(transition("tool still owns pending child calls"));
+                    }
+                    active.nested_roots.remove(occ);
                     let valid = if let Some(p) = active.pending_intents.remove(occ) {
                         let current = p.generation == active.generation;
                         if !current {
@@ -297,7 +329,9 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
 
 impl ActiveTurnSummary {
     fn batch_empty(&self) -> bool {
-        self.unstarted_calls.is_empty() && self.pending_intents.is_empty()
+        self.unstarted_calls.is_empty()
+            && self.pending_intents.is_empty()
+            && self.children.is_empty()
     }
 
     fn start_attempt(&mut self, seq: Seq) {
@@ -355,4 +389,22 @@ pub(crate) fn calls(seq: Seq, msg: &Message) -> impl Iterator<Item = QueuedCall>
                 args: args.clone(),
             })
         })
+}
+
+pub fn validate_tool_batch(parts: &[ContentPart]) -> Result<usize, &'static str> {
+    let mut ids = std::collections::HashSet::new();
+    for part in parts {
+        if let ContentPart::ToolCall { id, args, .. } = part {
+            if ids.len() == 128 {
+                return Err("tool batch exceeds 128 calls");
+            }
+            if !ids.insert(id) {
+                return Err("duplicate tool call ID");
+            }
+            if !args.is_object() {
+                return Err("tool arguments must be an object");
+            }
+        }
+    }
+    Ok(ids.len())
 }

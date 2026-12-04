@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::{Effect, MachineError, PlanBuilder, RejectedCall, Step, invalid, next, tools};
 use crate::{
     ActiveTurnSummary, AttemptId, Entry, JournalHead, Seq, ToolStatus, TurnOutcome, WallMs,
-    journal::calls,
+    journal::calls, validate_tool_batch,
 };
 use ion_wire::{ContentPart, Message, Response, Role, StopReason};
 
@@ -33,14 +33,7 @@ pub(super) fn done(
     let batch = if !dispatch {
         Vec::new()
     } else {
-        let n = msg
-            .parts
-            .iter()
-            .filter(|part| matches!(part, ContentPart::ToolCall { .. }))
-            .count();
-        if n > usize::from(u16::MAX) + 1 {
-            return Err(invalid("tool batch exceeds occurrence capacity"));
-        }
+        let n = validate_tool_batch(&msg.parts).map_err(invalid)?;
         for call in rejected {
             if usize::from(call.idx) >= n || rejected_by_idx.insert(call.idx, call.reason).is_some()
             {

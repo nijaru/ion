@@ -73,20 +73,66 @@ fn regular(file: File) -> Result<File, ToolError> {
     Ok(file)
 }
 
+pub(super) const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
+pub(super) const SCAN_LIMIT: u64 = 64 * 1024 * 1024;
+
 pub(super) fn chunks(
-    mut file: File,
+    file: &mut File,
+    cap: u64,
     cancel: &CancellationToken,
     mut apply: impl FnMut(&[u8]),
 ) -> Result<(), ToolError> {
+    let before = file.metadata()?;
+    if before.len() > cap {
+        return Err(too_large(cap));
+    }
+    let mut total = 0_u64;
     let mut buf = vec![0; 64 * 1024];
     loop {
         check_cancel(cancel)?;
         let n = file.read(&mut buf)?;
         if n == 0 {
-            return Ok(());
+            break;
+        }
+        total += n as u64;
+        if total > cap {
+            return Err(too_large(cap));
         }
         apply(&buf[..n]);
     }
+    if total != before.len() || !same_file(&before, &file.metadata()?)? {
+        return Err(ToolError::Failed("file changed during read".into()));
+    }
+    Ok(())
+}
+
+fn too_large(cap: u64) -> ToolError {
+    ToolError::Failed(format!("file exceeds {cap} bytes"))
+}
+
+pub(super) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (
+            a.dev(),
+            a.ino(),
+            a.mtime(),
+            a.mtime_nsec(),
+            a.ctime(),
+            a.ctime_nsec(),
+        ) != (
+            b.dev(),
+            b.ino(),
+            b.mtime(),
+            b.mtime_nsec(),
+            b.ctime(),
+            b.ctime_nsec(),
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(a.is_file() && b.is_file() && a.len() == b.len() && a.modified()? == b.modified()?)
 }
 
 pub(super) fn check_cancel(cancel: &CancellationToken) -> Result<(), ToolError> {
@@ -94,5 +140,25 @@ pub(super) fn check_cancel(cancel: &CancellationToken) -> Result<(), ToolError> 
         Err(ToolError::Cancelled)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_detects_changes_to_open_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target");
+        fs::write(&path, b"before").unwrap();
+        let mut file = open_regular(&path).unwrap();
+        let update = OpenOptions::new().write(true).open(path).unwrap();
+        assert!(
+            chunks(&mut file, 1024, &CancellationToken::new(), |_| update
+                .set_len(2)
+                .unwrap())
+            .is_err()
+        );
     }
 }

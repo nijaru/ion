@@ -45,15 +45,20 @@ async fn keyed_admissions_retry_without_dispatch_and_conflict() {
 #[tokio::test]
 async fn dropped_wait_and_observer_leave_turn_running_and_lag_resyncs() {
     let (tx, rx) = oneshot::channel();
-    let parts = (0..160)
+    let parts: Vec<_> = (0..128)
         .map(|i| call(&i.to_string(), "unit", json!({})))
         .collect();
     let a = Box::pin(stream::once(async move {
         rx.await.unwrap();
         Ok(StreamEvent::Done(calls(parts)))
     })) as EventStream;
-    let b = Box::pin(stream::iter([Ok(StreamEvent::Done(say("finished")))])) as EventStream;
-    let script = ScriptedProvider::from_streams([Ok(a), Ok(b)]);
+    let b = Box::pin(stream::iter([Ok(StreamEvent::Done(calls(vec![call(
+        "last",
+        "unit",
+        json!({}),
+    )])))])) as EventStream;
+    let c = Box::pin(stream::iter([Ok(StreamEvent::Done(say("finished")))])) as EventStream;
+    let script = ScriptedProvider::from_streams([Ok(a), Ok(b), Ok(c)]);
     let tool = fn_tool(spec("unit"), |_: Value, _| async {
         Ok(ToolOutput::default())
     });
@@ -92,7 +97,7 @@ async fn dropped_wait_and_observer_leave_turn_running_and_lag_resyncs() {
             }
         }
     }
-    assert_eq!(n, 160);
+    assert_eq!(n, 129);
     assert_eq!(after, h.rev().unwrap());
     s.close().await.unwrap();
 }
@@ -243,11 +248,7 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
     db.commit(step.plan.unwrap()).unwrap();
     tool.execute(
         json!({}),
-        ion_runtime::ToolContext {
-            cwd: dir.path().into(),
-            cancel: Default::default(),
-            byte_budget: 1024,
-        },
+        ion_runtime::ToolContext::new(dir.path().into(), Default::default(), 1024),
     )
     .await
     .unwrap();
@@ -263,6 +264,7 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         1
     );
     let proof = RecoveryProof::CustodyLost {
+        session_id: s.id().clone(),
         turn: t.turn,
         generation: t.generation,
     };
@@ -373,18 +375,11 @@ async fn compacted_context_retains_uncovered_turns_before_the_summary_record() {
     let rev = db.head().unwrap().rev;
     db.commit(CommitPlan {
         expected_rev: rev,
-        entries: vec![
-            Entry::Compaction {
-                covered_through: covered,
-                summary: "retired".into(),
-                pinned: Vec::new(),
-            },
-            Entry::Compaction {
-                covered_through: covered,
-                summary: "current summary".into(),
-                pinned: Vec::new(),
-            },
-        ],
+        entries: vec![Entry::Compaction {
+            covered_through: covered,
+            summary: "current summary".into(),
+            pinned: Vec::new(),
+        }],
     })
     .unwrap();
     drop(db);
