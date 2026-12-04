@@ -8,11 +8,11 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use ion_core::{
     CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError, Record,
-    RecoveryProof, RequestKey, Seq, TurnId, TurnMachine, TurnOutcome,
+    RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
 };
 use ion_wire::{Message, Usage};
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{Semaphore, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -108,6 +108,8 @@ pub(crate) struct SessionActor {
     catalog: CatalogHandle,
     path: Option<PathBuf>,
     root: CancellationToken,
+    id: SessionId,
+    children: Arc<Semaphore>,
     depth: u8,
     terminal: watch::Sender<Option<RuntimeError>>,
     notices: broadcast::Sender<Notice>,
@@ -128,13 +130,15 @@ impl SessionActor {
         profile: Arc<RuntimeProfile>,
         path: Option<(PathBuf, bool)>,
     ) -> Result<Session, RuntimeError> {
-        Self::open_scoped(profile, path, CancellationToken::new(), 0).await
+        let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
+        Self::open_scoped(profile, path, CancellationToken::new(), children, 0).await
     }
 
     async fn open_scoped(
         profile: Arc<RuntimeProfile>,
         path: Option<(PathBuf, bool)>,
         root: CancellationToken,
+        children: Arc<Semaphore>,
         depth: u8,
     ) -> Result<Session, RuntimeError> {
         let (notices, _) = broadcast::channel(256);
@@ -155,6 +159,8 @@ impl SessionActor {
             catalog: catalog.clone(),
             path: path.clone(),
             root,
+            id: id.clone(),
+            children,
             depth,
             terminal,
             store,

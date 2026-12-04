@@ -13,10 +13,11 @@ workspace = true
 ion-wire.workspace = true
 ion-core.workspace = true
 ion-runtime.workspace = true
-ion-coding.workspace = true
+ion-coding = { workspace = true, features = ["code-mode"] }
 ion-proto.workspace = true
 ion-tui.workspace = true
 clap.workspace = true
+monty-alloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

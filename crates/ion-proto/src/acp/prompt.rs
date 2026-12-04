@@ -14,15 +14,15 @@ pub(super) async fn run(
     tx: &Sender,
     cancel: &CancellationToken,
 ) -> Result<Result<Value, Fault>, ProtoError> {
-    let (seq, _) = match bound.session.status().await {
+    let (seq, _) = match bound.opened.session.status().await {
         Ok(status) => status,
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
     if cancel.is_cancelled() {
         return Ok(stop(TurnOutcome::Stopped));
     }
-    let obs = bound.session.observe();
-    let turn = match bound.session.submit(msg).await {
+    let obs = bound.opened.session.observe();
+    let turn = match bound.opened.session.submit(msg).await {
         Ok(adm) => adm.turn(),
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
@@ -34,7 +34,7 @@ pub(super) async fn run(
         res = &mut stream => res,
         () = cancel.cancelled() => {
             // Keep stdout ordered while the runtime joins cancellation, even if a send is blocked.
-            let (res, _) = tokio::join!(stream, bound.session.interrupt());
+            let (res, _) = tokio::join!(stream, bound.opened.session.interrupt());
             res
         }
     }
@@ -65,6 +65,7 @@ async fn stream(
         }
     }
     Ok(bound
+        .opened
         .session
         .wait(turn)
         .await
@@ -88,10 +89,10 @@ pub(super) async fn replay(
     updates: &mut Updates,
     history: bool,
 ) -> Result<Option<TurnId>, ProtoError> {
-    let through = bound.session.status().await?.0;
+    let through = bound.opened.session.status().await?.0;
     let mut ended = None;
     while updates.seq < through {
-        let records = bound.session.page(updates.seq, 8).await?;
+        let records = bound.opened.session.page(updates.seq, 8).await?;
         if records.is_empty() {
             return Err(ProtoError::HistoryGap(updates.seq.0.saturating_add(1)));
         }

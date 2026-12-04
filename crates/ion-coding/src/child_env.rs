@@ -11,6 +11,11 @@ impl ChildEnv {
         Self { allow, deny }
     }
 
+    pub(crate) fn with_allow(mut self, allow: &[String]) -> Self {
+        self.allow.extend_from_slice(allow);
+        self
+    }
+
     pub fn permits(&self, name: &OsStr) -> bool {
         let Some(name) = name.to_str() else {
             return false;

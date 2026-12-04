@@ -1,24 +1,16 @@
+mod catalog;
+
+pub use catalog::{CatalogHandle, ToolCatalog};
+
 use std::{
-    any::TypeId,
-    collections::{BTreeMap, btree_map::Entry},
-    fmt,
-    fs::File,
-    future::Future,
-    marker::PhantomData,
-    path::PathBuf,
-    pin::Pin,
-    sync::{Arc, Mutex},
+    any::TypeId, fmt, fs::File, future::Future, marker::PhantomData, path::PathBuf, pin::Pin,
+    sync::Arc,
 };
 
-use ion_core::{Authority, ReplayPolicy, ToolFingerprint};
+use ion_core::ReplayPolicy;
 use ion_wire::{ImageData, ModelRef, ToolSpec};
-use jsonschema::{
-    Validator,
-    error::{TypeKind, ValidationErrorKind},
-};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::{ModelProvider, RuntimeError, ToolError, TurnSummary};
@@ -268,166 +260,5 @@ where
                 "arguments do not match the tool input type".into(),
             )))),
         }
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct CatalogHandle {
-    staged: Arc<Mutex<Option<ToolCatalog>>>,
-    ceiling: Option<ToolCatalog>,
-}
-
-impl CatalogHandle {
-    pub(crate) fn restricted(tools: ToolCatalog) -> Self {
-        Self {
-            ceiling: Some(tools),
-            ..Self::default()
-        }
-    }
-
-    pub fn stage(&self, tools: ToolCatalog) {
-        let tools = match &self.ceiling {
-            Some(ceiling) => ToolCatalog(Arc::new(
-                ceiling
-                    .0
-                    .iter()
-                    .filter(|(name, _)| tools.0.contains_key(*name))
-                    .map(|(name, entry)| (name.clone(), entry.clone()))
-                    .collect(),
-            )),
-            None => tools,
-        };
-        *self.staged.lock().unwrap_or_else(|err| err.into_inner()) = Some(tools);
-    }
-
-    pub(crate) fn take(&self) -> Option<ToolCatalog> {
-        self.staged
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take()
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct ToolCatalog(Arc<BTreeMap<String, Arc<Registered>>>);
-
-struct Registered {
-    tool: Arc<dyn Tool>,
-    spec: ToolSpec,
-    fp: ToolFingerprint,
-    identity: String,
-    validator: Validator,
-}
-
-impl ToolCatalog {
-    pub fn new(tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Result<Self, RuntimeError> {
-        let mut entries = BTreeMap::new();
-        for tool in tools {
-            let mut spec = tool.spec();
-            if spec.name.is_empty() {
-                return Err(RuntimeError::InvalidConfig("empty tool name".into()));
-            }
-            let Entry::Vacant(slot) = entries.entry(spec.name.clone()) else {
-                return Err(RuntimeError::InvalidConfig(format!(
-                    "duplicate tool {}",
-                    spec.name
-                )));
-            };
-            spec.schema.sort_all_objects();
-            let fp = ToolFingerprint {
-                name: spec.name.clone(),
-                schema_hash: Sha256::digest(
-                    serde_json::to_vec(&spec.schema)
-                        .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?,
-                )
-                .into(),
-                replay: tool.replay(),
-            };
-            let validator = jsonschema::validator_for(&spec.schema).map_err(|err| {
-                RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name))
-            })?;
-            slot.insert(Arc::new(Registered {
-                identity: tool.execution_identity(),
-                tool,
-                spec,
-                fp,
-                validator,
-            }));
-        }
-        Ok(Self(Arc::new(entries)))
-    }
-
-    pub(crate) fn subset(&self, names: Vec<String>) -> Result<Self, RuntimeError> {
-        let mut entries = BTreeMap::new();
-        for name in names {
-            let entry = self.0.get(&name).ok_or_else(|| {
-                RuntimeError::InvalidConfig(format!(
-                    "child tool {name:?} is not active in the parent"
-                ))
-            })?;
-            entries.insert(name, entry.clone());
-        }
-        Ok(Self(Arc::new(entries)))
-    }
-
-    pub(crate) fn scoped_authority(&self, model: ModelRef, scope: [u8; 32]) -> Authority {
-        Authority::new(
-            model,
-            self.0.values().map(|e| e.fp.clone()).collect(),
-            scope,
-        )
-    }
-
-    pub fn authority(&self, model: ModelRef) -> Authority {
-        self.scoped_authority(model, self.implementation_hash())
-    }
-
-    pub(crate) fn implementation_hash(&self) -> [u8; 32] {
-        let ids: Vec<_> = self
-            .0
-            .values()
-            .map(|e| (&e.spec.name, &e.identity))
-            .collect();
-        Sha256::digest(serde_json::json!(ids).to_string()).into()
-    }
-
-    pub fn specs(&self) -> impl ExactSizeIterator<Item = &ToolSpec> {
-        self.0.values().map(|e| &e.spec)
-    }
-
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        self.0.get(name).map(|e| e.tool.as_ref())
-    }
-
-    pub fn validate(&self, name: &str, args: &Value) -> Result<(), ToolError> {
-        if !args.is_object() {
-            return Err(ToolError::InvalidArgs(
-                "tool arguments must be an object".into(),
-            ));
-        }
-        let e = self
-            .0
-            .get(name)
-            .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?;
-        e.validator.validate(args).map_err(|err| {
-            let path = err.instance_path().to_string();
-            let path = if path.is_empty() { "/" } else { &path };
-            let want = match err.kind() {
-                ValidationErrorKind::Type {
-                    kind: TypeKind::Single(kind),
-                } => format!("expected {kind}"),
-                ValidationErrorKind::Type {
-                    kind: TypeKind::Multiple(kinds),
-                } => {
-                    let kinds: Vec<_> = kinds.iter().map(|kind| kind.to_string()).collect();
-                    format!("expected {}", kinds.join(" or "))
-                }
-                ValidationErrorKind::Required { property } => {
-                    format!("missing property {property}")
-                }
-                kind => format!("expected {}", kind.keyword()),
-            };
-            ToolError::InvalidArgs(format!("{path:.160}: {want:.160}"))
-        })
     }
 }

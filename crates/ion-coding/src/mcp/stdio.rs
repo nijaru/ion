@@ -5,7 +5,6 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use serde_json::Value;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -14,7 +13,7 @@ use tokio::{
 };
 
 use super::{
-    client::{FRAME_LIMIT, Fault, Reply, decode},
+    client::{FRAME_LIMIT, Fault, Reply, decode, encode},
     config,
 };
 use crate::ChildEnv;
@@ -83,26 +82,67 @@ impl Stdio {
             .await
     }
 
-    pub async fn exchange(&mut self, msg: &Value, id: Option<u64>) -> Result<Option<Reply>, Fault> {
-        let mut buf = serde_json::to_vec(msg).map_err(|_| Fault("invalid MCP request"))?;
-        if buf.len() >= FRAME_LIMIT {
-            return Err(Fault("MCP request exceeds the byte limit"));
+    pub async fn exchange(
+        &mut self,
+        buf: Vec<u8>,
+        id: Option<u64>,
+        sent: &mut bool,
+    ) -> Result<Option<Reply>, Fault> {
+        let mut line = Vec::new();
+        while self.ready().await {
+            line.clear();
+            self.frame(&mut line).await?;
+            self.receive(&line, None).await?;
         }
-        buf.push(b'\n');
-        self.stdin
-            .as_mut()
-            .ok_or(Fault("MCP stdin is closed"))?
-            .write_all(&buf)
-            .await
-            .map_err(|_| Fault("MCP subprocess disconnected while writing"))?;
-        let Some(id) = id else { return Ok(None) };
+        self.send(buf, sent).await?;
+        match id {
+            Some(id) => self.reply(id).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn reply(&mut self, id: u64) -> Result<Reply, Fault> {
+        let mut line = Vec::new();
         loop {
-            buf.clear();
-            self.frame(&mut buf).await?;
-            if let Some(reply) = decode(&buf, id)? {
-                return Ok(Some(reply));
+            line.clear();
+            self.frame(&mut line).await?;
+            if let Some(reply) = self.receive(&line, Some(id)).await? {
+                return Ok(reply);
             }
         }
+    }
+
+    async fn ready(&mut self) -> bool {
+        poll_fn(|cx| {
+            Poll::Ready(matches!(
+                Pin::new(&mut self.stdout).poll_fill_buf(cx),
+                Poll::Ready(Ok(buf)) if !buf.is_empty()
+            ))
+        })
+        .await
+    }
+
+    async fn receive(&mut self, buf: &[u8], id: Option<u64>) -> Result<Option<Reply>, Fault> {
+        let frame = decode(buf, id, true)?;
+        for pong in frame.pongs {
+            self.send(encode(&pong)?, &mut false).await?;
+        }
+        Ok(frame.reply)
+    }
+
+    pub async fn send(&mut self, mut buf: Vec<u8>, sent: &mut bool) -> Result<(), Fault> {
+        buf.push(b'\n');
+        let stdin = self.stdin.as_mut().ok_or(Fault("MCP stdin is closed"))?;
+        let mut rest = buf.as_slice();
+        while !rest.is_empty() {
+            let n = stdin.write(rest).await.unwrap_or(0);
+            if n == 0 {
+                return Err(Fault("MCP subprocess disconnected while writing"));
+            }
+            rest = &rest[n..];
+        }
+        *sent = true;
+        Ok(())
     }
 
     async fn frame(&mut self, buf: &mut Vec<u8>) -> Result<(), Fault> {
@@ -156,8 +196,8 @@ impl Drop for Stdio {
     }
 }
 
-pub(super) fn environment(cfg: &config::Stdio) -> Vec<(String, OsString)> {
-    let policy = ChildEnv::new(cfg.env_allow.clone(), vec![]);
+pub(super) fn environment(cfg: &config::Stdio, env: &ChildEnv) -> Vec<(String, OsString)> {
+    let policy = env.clone().with_allow(&cfg.env_allow);
     let inherited = cfg.env_allow.iter().filter_map(|key| {
         if cfg.env.contains_key(key) || !policy.permits(key.as_ref()) {
             return None;

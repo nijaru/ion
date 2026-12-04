@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::{
-    client::{Client, FRAME_LIMIT, Fault, Gate, Reply},
+    client::{Client, FRAME_LIMIT, Fault, Gate, Reply, Secrets},
     clip,
     config::{McpConfig, Server},
 };
-use crate::CAP;
+use crate::{CAP, ChildEnv};
 
 const MAX_PAGES: usize = 16;
 const MAX_TOOLS: usize = 512;
@@ -26,6 +26,7 @@ pub struct McpManager {
 
 pub(super) struct Remote {
     cfg: Server,
+    env: ChildEnv,
     state: Mutex<State>,
 }
 
@@ -50,12 +51,17 @@ pub(super) struct Descriptor {
 
 impl McpManager {
     pub fn new(cfg: McpConfig) -> Self {
+        Self::with_env(cfg, ChildEnv::default())
+    }
+
+    pub fn with_env(cfg: McpConfig, env: ChildEnv) -> Self {
         let servers = cfg
             .servers
             .into_iter()
             .map(|(name, cfg)| {
                 let remote = Remote {
                     cfg,
+                    env: env.clone(),
                     state: Mutex::default(),
                 };
                 (name, remote)
@@ -99,20 +105,13 @@ impl McpManager {
             Ok(reply) => reply,
             Err(err) => {
                 client.close().await?;
-                return Err(match err {
-                    ToolError::Failed(msg) => {
-                        ToolError::Failed(format!("MCP tool outcome was not observed ({msg})"))
-                    }
-                    err => err,
-                });
+                return Err(err);
             }
         };
         let res = match reply {
             Reply::Result(mut val) => {
                 let is_error = val["isError"] == true;
-                if is_error {
-                    client.secrets.redact_result(&mut val);
-                }
+                client.secrets.redact_value(&mut val);
                 let val = val.to_string();
                 let cap = capture_limit().min(FRAME_LIMIT);
                 let model_view = clip(&val, ctx.byte_budget.min(CAP).min(cap)).into();
@@ -167,7 +166,7 @@ impl Remote {
             }
             client.close().await?;
         }
-        Client::connect(&self.cfg, gate).await
+        Client::connect(&self.cfg, &self.env, gate).await
     }
 
     pub async fn list(
@@ -221,7 +220,7 @@ async fn list(
             return Err(Fault("MCP server exceeded the tool count limit").into());
         }
         for tool in tools {
-            let (tool, bytes) = Descriptor::parse(server, tool)?;
+            let (tool, bytes) = Descriptor::parse(server, tool, &client.secrets)?;
             size += bytes;
             if size > CATALOG_BYTES {
                 return Err(Fault("MCP catalog exceeds the byte limit").into());
@@ -243,11 +242,14 @@ async fn list(
 }
 
 impl Descriptor {
-    fn parse(server: &str, val: &Value) -> Result<(Self, usize), Fault> {
+    fn parse(server: &str, val: &Value, secrets: &Secrets) -> Result<(Self, usize), Fault> {
         let name = val["name"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 256)
             .ok_or(Fault("invalid MCP tool name"))?;
+        if secrets.contains(name) {
+            return Err(Fault("MCP tool name contains a configured credential"));
+        }
         let mut suffix = String::with_capacity(name.len());
         for ch in name.chars() {
             suffix.push(if ch.is_ascii_alphanumeric() || ch == '-' {
@@ -262,17 +264,18 @@ impl Descriptor {
         if suffix.is_empty() || ion_name.len() > 64 {
             return Err(Fault("invalid namespaced MCP tool name"));
         }
-        let input_schema = &val["inputSchema"];
+        let mut input_schema = val["inputSchema"].clone();
         if !input_schema.is_object() || input_schema["type"] != "object" {
             return Err(Fault("invalid MCP tool input schema"));
         }
+        secrets.redact_value(&mut input_schema);
         let bytes = input_schema.to_string().len();
         if bytes > 8 * 1024 {
             return Err(Fault("MCP tool input schema exceeds the byte limit"));
         }
         let description = match &val["description"] {
-            Value::String(s) => clip(s, 1024),
-            Value::Null => "",
+            Value::String(s) => secrets.redact(s, 1024).into_owned(),
+            Value::Null => String::new(),
             _ => return Err(Fault("invalid MCP tool description")),
         };
         let bytes = bytes + name.len() + description.len() + ion_name.len() + server.len();
@@ -281,8 +284,8 @@ impl Descriptor {
                 server: server.into(),
                 name: name.into(),
                 ion_name,
-                description: description.into(),
-                input_schema: input_schema.clone(),
+                description,
+                input_schema,
             },
             bytes,
         ))

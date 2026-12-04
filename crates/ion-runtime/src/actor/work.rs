@@ -264,7 +264,10 @@ async fn tool(
 }
 
 fn failed(err: ToolError) -> ToolDone {
-    let status = if matches!(err, ToolError::Cancelled | ToolError::Cleanup(_)) {
+    let status = if matches!(
+        err,
+        ToolError::Cancelled | ToolError::Cleanup(_) | ToolError::Unknown(_)
+    ) {
         ToolStatus::Unknown
     } else {
         ToolStatus::Error

@@ -1,0 +1,206 @@
+use super::*;
+
+fn names(req: &Value) -> Vec<&str> {
+    req["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect()
+}
+
+async fn call(sock: &TcpListener, name: &str, args: Value) -> Value {
+    request(
+        sock,
+        &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":format!("call_{name}"),"function":{"name":name,"arguments":args.to_string()}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ],
+    )
+    .await
+}
+
+async fn finish(sock: &TcpListener) -> Value {
+    request(
+        sock,
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":"done"}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn read_only_code_mode_journals_nested_read() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    fs::write(cli.path().join("answer.txt"), "nested read fixture\n").unwrap();
+    fs::write(cli.home().join("mcp.json"), "invalid MCP config").unwrap();
+    let srv = tokio::spawn(async move {
+        let code = r#"
+assert [tool["name"] for tool in list_tools()] == ["read"]
+out = call_tool("read", {"path": "answer.txt"})
+assert out["ok"]
+out["output"]
+"#;
+        let req = call(&sock, "code_exec", json!({"code":code})).await;
+        assert_eq!(names(&req), ["code_exec", "read"]);
+        let req = finish(&sock).await;
+        assert!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("nested read fixture")
+        );
+    });
+    let out = cli
+        .run(&[
+            "--session",
+            "code.db",
+            "--read-only",
+            "--code-mode",
+            "-p",
+            "read the answer",
+        ])
+        .await;
+    assert_eq!(success(out), "done\n");
+    timeout(WAIT, srv).await.unwrap().unwrap();
+    let out = success(cli.run(&["inspect", "code.db", "--json"]).await);
+    let journal = decode(&out);
+    let entries = journal["entries"].as_array().unwrap();
+    let parent = entries
+        .iter()
+        .find(|r| r["entry"]["kind"] == "tool_intent" && r["entry"]["tool"] == "code_exec")
+        .unwrap();
+    let child = entries
+        .iter()
+        .find(|r| r["entry"]["kind"] == "child_tool_intent")
+        .unwrap();
+    assert_eq!(child["entry"]["parent"], parent["entry"]["occ"]);
+    assert_eq!(child["entry"]["tool"], "read");
+    let observed = entries
+        .iter()
+        .find(|r| r["entry"]["kind"] == "child_tool_observed")
+        .unwrap();
+    assert_eq!(observed["entry"]["occ"]["seq"], child["seq"]);
+    assert_eq!(observed["entry"]["occ"]["idx"], 0);
+    assert_eq!(observed["entry"]["status"], "Ok");
+    assert!(
+        observed["entry"]["model_view"]
+            .as_str()
+            .unwrap()
+            .contains("nested read fixture")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn code_mode_sees_activated_mcp_tools_and_cli_reaps_server() {
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    success(
+        cli.run(&[
+            "use",
+            "local",
+            "unused",
+            "--wire",
+            "chat",
+            "--endpoint",
+            &url,
+            "--api-key-env",
+            "ION_FIXTURE_CREDENTIAL",
+        ])
+        .await,
+    );
+    cli.use_local(&url).await;
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("python3"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let server = r#"
+import json, os, sys
+assert "ION_FIXTURE_CREDENTIAL" not in os.environ
+with open("mcp.pid", "w") as f:
+    f.write(str(os.getpid()))
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    if method == "initialize":
+        result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "test", "version": "1"}}
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        result = {"tools": [{"name": "echo", "description": "Fixture",
+                             "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        assert msg["params"]["name"] == "echo"
+        result = {"content": [{"type": "text", "text": "nested MCP fixture"}]}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"#;
+    fs::write(
+        cli.home().join("mcp.json"),
+        json!({"servers":{"demo":{
+            "command":python, "args":["-u", "-c", server], "cwd":cli.path(),
+            "env_allow":["ION_FIXTURE_CREDENTIAL"],
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    const ECHO: &str = "mcp__demo__echo";
+    let srv = tokio::spawn(async move {
+        let req = call(&sock, "mcp_search", json!({})).await;
+        let base = names(&req);
+        for name in [
+            "read",
+            "subagent",
+            "code_exec",
+            "mcp_search",
+            "mcp_activate",
+        ] {
+            assert!(base.contains(&name), "{base:?}");
+        }
+        assert!(!base.contains(&ECHO));
+        let req = call(&sock, "mcp_activate", json!({"tools":[ECHO]})).await;
+        assert_eq!(names(&req), base);
+        let code = r#"
+available = [tool["name"] for tool in list_tools()]
+assert "subagent" in available and "mcp__demo__echo" in available
+out = call_tool("mcp__demo__echo")
+assert out["ok"]
+out["output"]
+"#;
+        let req = call(&sock, "code_exec", json!({"code":code})).await;
+        let active = names(&req);
+        assert!(active.contains(&ECHO));
+        assert!(base.iter().all(|name| active.contains(name)));
+        let req = finish(&sock).await;
+        assert!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("nested MCP fixture")
+        );
+    });
+    let out = run(cli
+        .cmd(["run", "use the MCP tool", "--no-session", "--code-mode"])
+        .env("ION_FIXTURE_CREDENTIAL", "fixture-secret"))
+    .await;
+    assert_eq!(success(out), "done\n");
+    timeout(WAIT, srv).await.unwrap().unwrap();
+    let pid = fs::read_to_string(cli.path().join("mcp.pid")).unwrap();
+    assert_eq!(
+        kill(Pid::from_raw(pid.parse().unwrap()), None),
+        Err(Errno::ESRCH)
+    );
+}

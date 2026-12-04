@@ -92,6 +92,10 @@ struct File {
 }
 
 impl McpConfig {
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+
     pub fn resolve() -> Result<Self, McpConfigError> {
         Self::load(&IonHome::resolve()?)
     }
@@ -161,13 +165,11 @@ impl HttpInput {
             .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
         let url = Url::parse(&self.url).map_err(|_| invalid("invalid HTTP URL"))?;
         let authenticated = self.bearer_env.is_some()
-            || self
-                .headers
-                .keys()
-                .any(|s| auth_header(&s.to_ascii_lowercase()));
+            || !self.headers.is_empty()
+            || url.query_pairs().next().is_some();
         let loopback = match url.host() {
             Some(Host::Domain("localhost")) => true,
-            Some(Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
             Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
             _ => false,
         };
@@ -225,27 +227,6 @@ impl HttpInput {
             bearer_env: self.bearer_env,
         })
     }
-}
-
-fn auth_header(name: &str) -> bool {
-    matches!(name, "cookie" | "cookie2")
-        || name.split(['-', '_']).any(|word| {
-            matches!(
-                word,
-                "auth"
-                    | "authorization"
-                    | "authentication"
-                    | "key"
-                    | "token"
-                    | "secret"
-                    | "credential"
-                    | "credentials"
-                    | "apikey"
-                    | "accesskey"
-                    | "password"
-                    | "signature"
-            )
-        })
 }
 
 fn env_name(s: &str) -> bool {

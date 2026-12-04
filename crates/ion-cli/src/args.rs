@@ -19,9 +19,12 @@ pub struct Cli {
     /// Skip workspace and agent-home instructions.
     #[arg(long, global = true)]
     pub no_instructions: bool,
-    /// Expose only the read tool.
+    /// Keep tool access read-only.
     #[arg(long, global = true)]
     pub read_only: bool,
+    /// Enable the bounded Python tool.
+    #[arg(long, global = true)]
+    pub code_mode: bool,
     /// Emit JSON for commands with text output and JSONL for run.
     #[arg(long, global = true)]
     pub json: bool,
@@ -72,6 +75,7 @@ impl Cli {
         ) {
             for (set, flag) in [
                 (self.read_only, "--read-only"),
+                (self.code_mode, "--code-mode"),
                 (self.session.is_some(), "--session"),
                 (self.no_session, "--no-session"),
                 (self.model.is_some(), "--model"),

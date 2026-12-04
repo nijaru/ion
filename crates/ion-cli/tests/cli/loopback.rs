@@ -7,6 +7,9 @@ use tokio::{
 
 use super::*;
 
+#[path = "extensions.rs"]
+mod extensions;
+
 async fn request(sock: &TcpListener, events: &[Value]) -> Value {
     let (mut conn, _) = sock.accept().await.unwrap();
     let mut rx = BufReader::new(&mut conn);
@@ -119,7 +122,8 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         assert_eq!(first["messages"][1]["content"], "nested instructions");
         assert_eq!(first["messages"][2]["content"], "fix");
         let tools = first["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if json { 1 } else { 4 });
+        assert_eq!(tools.len(), if json { 1 } else { 5 });
+        assert!(!tools.iter().any(|v| v["function"]["name"] == "code_exec"));
         assert!(tools.iter().any(|v| v["function"]["name"] == tool));
         let msg = second["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(msg["role"], "tool");

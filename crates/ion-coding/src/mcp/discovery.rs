@@ -1,11 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeSet, sync::Arc};
 
-use ion_runtime::{
-    ReplayPolicy, Tool, ToolCatalog, ToolContext, ToolError, ToolFuture, ToolOutput, fn_tool,
-};
+use ion_runtime::{ReplayPolicy, Tool, ToolContext, ToolError, ToolFuture, ToolOutput, fn_tool};
 use ion_wire::ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,34 +40,50 @@ struct Activate {
     tools: Vec<String>,
 }
 
-type Active = BTreeMap<String, Arc<Descriptor>>;
-
-struct Binding {
-    mcp: Arc<McpManager>,
-    base: Vec<Arc<dyn Tool>>,
-    active: Mutex<Active>,
-}
-
 struct RemoteTool {
     mcp: Arc<McpManager>,
     tool: Arc<Descriptor>,
 }
 
 impl McpManager {
-    /// Creates the two discovery tools for a session with no other active tools.
     pub fn discovery_tools(self: &Arc<Self>) -> Vec<Arc<dyn Tool>> {
-        self.tools_with_discovery(vec![])
+        let mcp = self.clone();
+        let search = fn_tool(
+            spec("mcp_search", "Find MCP tools and their input schemas. Activate a returned name with mcp_activate.", json!({
+                "query":{"type":"string","maxLength":1024},
+                "server":{"type":"string","maxLength":48},
+                "limit":{"type":"integer","minimum":0},
+                "refresh":{"type":"boolean"}
+            }), &[]),
+            move |args: Search, ctx| {
+                let mcp = mcp.clone();
+                async move { mcp.search(args, ctx).await }
+            },
+        ).with_replay(ReplayPolicy::Idempotent);
+        let mcp = self.clone();
+        let activate = fn_tool(
+            spec(
+                "mcp_activate",
+                "Make discovered MCP tools callable on the next model attempt.",
+                json!({
+                    "tools":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":32}
+                }),
+                &["tools"],
+            ),
+            move |args: Activate, ctx| {
+                let mcp = mcp.clone();
+                async move { mcp.activate(args, ctx).await }
+            },
+        );
+        vec![Arc::new(search), Arc::new(activate)]
     }
 
-    /// Composes one session's initial catalog. Supply every pre-existing tool so
-    /// the replacement staged by activation preserves the original catalog.
-    pub fn tools_with_discovery(self: &Arc<Self>, base: Vec<Arc<dyn Tool>>) -> Vec<Arc<dyn Tool>> {
-        let binding = Arc::new(Binding {
-            mcp: self.clone(),
-            base,
-            active: Mutex::default(),
-        });
-        binding.tools(&Active::new())
+    pub fn tools_with_discovery(
+        self: &Arc<Self>,
+        mut base: Vec<Arc<dyn Tool>>,
+    ) -> Vec<Arc<dyn Tool>> {
+        base.extend(self.discovery_tools());
+        base
     }
 
     async fn search(&self, args: Search, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
@@ -137,50 +148,6 @@ impl McpManager {
             ..ToolOutput::default()
         })
     }
-}
-
-impl Binding {
-    fn tools(self: &Arc<Self>, active: &Active) -> Vec<Arc<dyn Tool>> {
-        let mcp = self.mcp.clone();
-        let search = fn_tool(
-            spec("mcp_search", "Find MCP tools and their input schemas. Activate a returned name with mcp_activate.", json!({
-                "query":{"type":"string","maxLength":1024},
-                "server":{"type":"string","maxLength":48},
-                "limit":{"type":"integer","minimum":0},
-                "refresh":{"type":"boolean"}
-            }), &[]),
-            move |args: Search, ctx| {
-                let mcp = mcp.clone();
-                async move { mcp.search(args, ctx).await }
-            },
-        ).with_replay(ReplayPolicy::Idempotent);
-        let binding = self.clone();
-        let activate = fn_tool(
-            spec(
-                "mcp_activate",
-                "Make discovered MCP tools callable on the next model attempt.",
-                json!({
-                    "tools":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":32}
-                }),
-                &["tools"],
-            ),
-            move |args: Activate, ctx| {
-                let binding = binding.clone();
-                async move { binding.activate(args, ctx).await }
-            },
-        );
-        let mut tools = self.base.clone();
-        tools.push(Arc::new(search));
-        tools.push(Arc::new(activate));
-        tools.extend(active.values().map(|tool| {
-            Arc::new(RemoteTool {
-                mcp: self.mcp.clone(),
-                tool: tool.clone(),
-            }) as Arc<dyn Tool>
-        }));
-        tools
-    }
-
     async fn activate(
         self: &Arc<Self>,
         args: Activate,
@@ -194,31 +161,23 @@ impl Binding {
                 "MCP activation exceeds the tool limit".into(),
             ));
         }
-        let gate = Gate::new(&ctx.cancel, &self.mcp.closed);
+        let gate = Gate::new(&ctx.cancel, &self.closed);
         gate.check()?;
-        let mut resolved = Active::new();
-        for name in args.tools {
-            let tool = self.mcp.descriptor(&name, &gate).await?;
-            resolved.insert(name, tool);
+        let mut tools = Vec::new();
+        for name in args.tools.into_iter().collect::<BTreeSet<_>>() {
+            let tool = self.descriptor(&name, &gate).await?;
+            tools.push(Arc::new(RemoteTool {
+                mcp: self.clone(),
+                tool,
+            }) as Arc<dyn Tool>);
         }
-        let msg = serde_json::to_string(&json!({"activated": resolved.keys().collect::<Vec<_>>()}))
-            .map_err(output_err)?;
-        let mut active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        if !resolved.is_empty() {
-            let mut next = active.clone();
-            for (name, tool) in resolved {
-                next.entry(name).or_insert(tool);
-            }
-            let catalog = ToolCatalog::new(self.tools(&next)).map_err(|_| {
-                ToolError::InvalidArgs(
-                    "MCP activation conflicts with the active catalog or uses an invalid schema"
-                        .into(),
-                )
-            })?;
-            gate.check()?;
-            handle.stage(catalog);
-            *active = next;
-        }
+        gate.check()?;
+        let accepted = handle.extend(tools).map_err(|_| {
+            ToolError::InvalidArgs(
+                "MCP activation conflicts with the active catalog or uses an invalid schema".into(),
+            )
+        })?;
+        let msg = serde_json::to_string(&json!({"activated": accepted})).map_err(output_err)?;
         Ok(ToolOutput {
             model_view: clip(&msg, ctx.byte_budget).into(),
             ..ToolOutput::default()

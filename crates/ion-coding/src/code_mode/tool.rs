@@ -52,16 +52,48 @@ impl CodeExecTool {
                     .await
                     .map(|out| json!({"ok": !out.is_error, "output": out.model_view}))
                     .map_err(CodeError::from),
-                HostRequest::ListTools => Ok(Value::Array(
-                    self.tools
-                        .iter()
-                        .map(|(name, description)| json!({ "name": name, "description": description }))
-                        .collect(),
-                )),
+                HostRequest::ListTools => Ok(self.list_tools(ctx)),
             };
             step = MontyRuntime.resume(state, result, ctx).await?;
         }
     }
+
+    fn list_tools(&self, ctx: &ToolContext) -> Value {
+        let cap = self.limits.max_result_bytes;
+        match ctx.catalog() {
+            Some(catalog) => list(
+                catalog
+                    .iter_specs()
+                    .map(|spec| (spec.name.as_str(), spec.description.as_str())),
+                cap,
+            ),
+            None => list(
+                self.tools
+                    .iter()
+                    .map(|(name, desc)| (name.as_str(), desc.as_str())),
+                cap,
+            ),
+        }
+    }
+}
+
+fn list<'a>(tools: impl Iterator<Item = (&'a str, &'a str)>, cap: usize) -> Value {
+    let mut out = Vec::new();
+    let mut room = cap.saturating_sub(2);
+    for (name, desc) in tools.filter(|(name, _)| *name != NAME).take(128) {
+        if name.len() > room {
+            continue;
+        }
+        let end = desc.char_indices().nth(256).map_or(desc.len(), |(i, _)| i);
+        let item = json!({"name": name, "description": &desc[..end]});
+        let n = item.to_string().len() + usize::from(!out.is_empty());
+        if n > room {
+            break;
+        }
+        room -= n;
+        out.push(item);
+    }
+    Value::Array(out)
 }
 
 #[derive(Deserialize)]
@@ -101,6 +133,7 @@ impl Tool for CodeExecTool {
         Box::pin(async move {
             let out = self.run(args(val)?, &ctx).await.map_err(|err| match err {
                 CodeError::Cancelled => ToolError::Cancelled,
+                CodeError::Unknown(err) => ToolError::Unknown(err),
                 CodeError::Cleanup(err) => ToolError::Cleanup(err),
                 err => ToolError::Failed(err.to_string()),
             })?;

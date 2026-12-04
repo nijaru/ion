@@ -1064,6 +1064,7 @@ dependencies = [
  "ion-runtime",
  "ion-tui",
  "ion-wire",
+ "monty-alloc",
  "nix",
  "serde",
  "serde_json",
@@ -1085,6 +1086,7 @@ dependencies = [
  "monty",
  "monty-types",
  "nix",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1579,6 +1581,15 @@ dependencies = [
  "unicode-normalization",
  "unicode_names2",
  "wide",
+]
+
+[[package]]
+name = "monty-alloc"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bdb8b3c73b4eb9527fb5f21a6c58b9e6725f7aeac4581c008760f0872fa561d"
+dependencies = [
+ "monty-types",
 ]
 
 [[package]]

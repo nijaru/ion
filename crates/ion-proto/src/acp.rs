@@ -9,7 +9,6 @@ pub use factory::SessionFactory;
 
 use std::{future::pending, path::PathBuf};
 
-use ion_runtime::Session;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader},
@@ -20,9 +19,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ProtoError,
     framing::{QUEUE, finish},
-    stdio, stop,
+    stdio,
 };
 
+use factory::Opened;
 use input::Input;
 use update::Updates;
 use wire::{Call, Fault, Load, Prompt, Request, Setup, answer};
@@ -97,7 +97,7 @@ struct Server {
 struct Bound {
     id: String,
     cwd: PathBuf,
-    session: Session,
+    opened: Opened,
 }
 
 impl Server {
@@ -141,13 +141,13 @@ impl Server {
             }
             Call::New(params) => {
                 self.setup(&params)?;
-                let (id, cwd, session) = self
+                let (id, cwd, opened) = self
                     .factory
                     .create(params.cwd)
                     .await
                     .map_err(Fault::runtime)?;
                 let res = json!({"sessionId": id});
-                self.replace(Bound { id, cwd, session }).await?;
+                self.replace(Bound { id, cwd, opened }).await?;
                 Ok(res)
             }
             _ => Err(Fault::method()),
@@ -197,15 +197,15 @@ impl Server {
             }
             return replay_load(bound, input, tx).await;
         }
-        let (cwd, session) = match self.factory.load(&id, cwd).await {
+        let (cwd, opened) = match self.factory.load(&id, cwd).await {
             Ok(session) => session,
             Err(err) => return Ok(Err(Fault::runtime(err))),
         };
-        let candidate = Bound { id, cwd, session };
+        let candidate = Bound { id, cwd, opened };
         match replay_load(&candidate, input, tx).await {
             Ok(Ok(res)) => Ok(self.replace(candidate).await.map(|()| res)),
             err => {
-                stop(candidate.session).await?;
+                candidate.opened.close().await?;
                 err
             }
         }
@@ -225,15 +225,19 @@ impl Server {
     }
 
     async fn replace(&mut self, bound: Bound) -> Result<(), Fault> {
-        if let Some(prev) = self.bound.replace(bound) {
-            stop(prev.session).await.map_err(Fault::runtime)?;
+        if let Some(prev) = self.bound.take()
+            && let Err(err) = prev.opened.close().await
+        {
+            let cleanup = bound.opened.close().await;
+            return Err(Fault::runtime(cleanup.err().unwrap_or(err)));
         }
+        self.bound = Some(bound);
         Ok(())
     }
 
     async fn close(&mut self) -> Result<(), ProtoError> {
         if let Some(bound) = self.bound.take() {
-            stop(bound.session).await?;
+            bound.opened.close().await?;
         }
         Ok(())
     }

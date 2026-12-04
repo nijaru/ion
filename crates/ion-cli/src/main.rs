@@ -16,11 +16,20 @@ use ion_runtime::CloseMode;
 use args::{Cli, Command};
 use setup::Setup;
 
+#[global_allocator]
+static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.code_mode
+        && let Err(err) = monty_alloc::set_hard_limit(None)
+    {
+        eprintln!("ion: {err}");
+        return ExitCode::FAILURE;
+    }
     if let Err(err) = cli.validate() {
         err.exit();
     }
@@ -51,27 +60,43 @@ async fn run(mut cli: Cli) -> Result<bool> {
         Some(Command::Use(args)) => local::activate(args, cli.json)?,
         Some(Command::Doctor) => return local::doctor(cli.json),
         Some(Command::Run { prompt }) => {
-            let session = Setup::new(&cli)?.open(&cli).await?;
-            headless::run(session, prompt, cli.json).await?;
+            let setup = Setup::new(&cli)?;
+            setup
+                .close_with(async |mcp| {
+                    let session = setup.open(&cli, mcp).await?;
+                    headless::run(session, prompt, cli.json).await
+                })
+                .await?;
         }
         Some(Command::Rpc) => {
-            let session = Setup::new(&cli)?.open(&cli).await?;
-            ion_proto::rpc::serve_stdio(session).await?;
+            let setup = Setup::new(&cli)?;
+            setup
+                .close_with(async |mcp| {
+                    ion_proto::rpc::serve_stdio(setup.open(&cli, mcp).await?).await?;
+                    Ok(())
+                })
+                .await?;
         }
         Some(Command::Acp) => {
-            let factory = Setup::new(&cli)?.acp(&cli)?;
-            ion_proto::acp::serve_stdio(factory).await?;
+            let setup = Setup::new(&cli)?;
+            ion_proto::acp::serve_stdio(setup.acp(&cli)?).await?;
         }
         None => {
-            let session = Setup::new(&cli)?.open(&cli).await?;
-            let out = if cli.fullscreen {
-                ion_tui::run_terminal_with_mode(&session, ion_tui::Mode::Fullscreen).await
-            } else {
-                ion_tui::run_terminal(&session).await
-            };
-            let closed = session.close_with(CloseMode::StopAndJoin).await?;
-            out?;
-            cleanup(closed)?;
+            let setup = Setup::new(&cli)?;
+            setup
+                .close_with(async |mcp| {
+                    let session = setup.open(&cli, mcp).await?;
+                    let out = if cli.fullscreen {
+                        ion_tui::run_terminal_with_mode(&session, ion_tui::Mode::Fullscreen).await
+                    } else {
+                        ion_tui::run_terminal(&session).await
+                    };
+                    let closed = session.close_with(CloseMode::StopAndJoin).await?;
+                    out?;
+                    cleanup(closed)?;
+                    Ok(())
+                })
+                .await?;
         }
     }
     Ok(true)
@@ -82,5 +107,32 @@ fn cleanup(report: ion_runtime::CloseReport) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(report.cleanup_errors.join("\n")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ion_coding::code_mode::{CodeError, CodeLimits, CodeRuntime, MontyRuntime};
+    use ion_runtime::{CancellationToken, ToolContext};
+    use serde_json::Value;
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn monty_live_memory_limits_small_retained_objects() {
+        monty_alloc::set_hard_limit(None).unwrap();
+        let ctx = ToolContext::new(
+            std::env::current_dir().unwrap(),
+            CancellationToken::new(),
+            1024,
+        );
+        let code = "
+keep = []
+for i in range(250000):
+    keep.append([i, str(i), {'value': i}])
+len(keep)";
+        let out = MontyRuntime
+            .start(code.into(), Value::Null, CodeLimits::default(), &ctx)
+            .await;
+        assert!(matches!(out, Err(CodeError::LimitExceeded(msg)) if msg.contains("MemoryError")));
     }
 }

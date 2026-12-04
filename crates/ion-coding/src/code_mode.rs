@@ -51,6 +51,8 @@ pub enum CodeError {
     LimitExceeded(String),
     #[error("{0}")]
     HostCall(String),
+    #[error("{0}")]
+    Unknown(String),
     #[error("script cancelled")]
     Cancelled,
     #[error("conversion error: {0}")]
@@ -63,6 +65,7 @@ impl From<ToolError> for CodeError {
     fn from(err: ToolError) -> Self {
         match err {
             ToolError::Cancelled => Self::Cancelled,
+            ToolError::Unknown(err) => Self::Unknown(err),
             ToolError::Cleanup(err) => Self::Cleanup(err),
             err => Self::HostCall(err.to_string()),
         }

@@ -25,43 +25,69 @@ pub(super) enum Reply {
     Error(Value),
 }
 
-pub(super) fn decode(buf: &[u8], id: u64) -> Result<Option<Reply>, Fault> {
+#[derive(Default)]
+pub(super) struct Frame {
+    pub reply: Option<Reply>,
+    pub pongs: Vec<Value>,
+}
+
+pub(super) fn decode(buf: &[u8], id: Option<u64>, strict: bool) -> Result<Frame, Fault> {
     let text = str::from_utf8(buf).map_err(|_| Fault("invalid UTF-8 in MCP message"))?;
     let msg: Value = serde_json::from_str(text).map_err(|_| Fault("malformed MCP JSON"))?;
+    let mut frame = Frame::default();
     match msg {
         Value::Array(msgs) if !msgs.is_empty() => {
-            let mut found = None;
             for msg in msgs {
-                if let Some(reply) = reply(msg, id)?
-                    && found.replace(reply).is_some()
-                {
-                    return Err(Fault("duplicate MCP reply"));
-                }
+                frame.push(msg, id, strict)?;
             }
-            Ok(found)
         }
-        msg => reply(msg, id),
+        msg => frame.push(msg, id, strict)?,
+    }
+    Ok(frame)
+}
+
+impl Frame {
+    fn push(&mut self, mut msg: Value, id: Option<u64>, strict: bool) -> Result<(), Fault> {
+        let obj = msg.as_object_mut().ok_or(Fault("invalid MCP message"))?;
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(Fault("invalid MCP JSON-RPC version"));
+        }
+        if let Some(method) = obj.get("method").and_then(Value::as_str) {
+            if method == "ping"
+                && let Some(id) = obj.get("id").filter(|id| id.is_string() || id.is_number())
+            {
+                self.pongs
+                    .push(json!({"jsonrpc":"2.0", "id":id, "result":{}}));
+            }
+            return Ok(());
+        }
+        if id.is_none() || obj.get("id").and_then(Value::as_u64) != id {
+            return if strict {
+                Err(Fault("unexpected MCP response ID"))
+            } else {
+                Ok(())
+            };
+        }
+        let reply = match (obj.remove("result"), obj.remove("error")) {
+            (Some(val), None) if val.is_object() => Reply::Result(val),
+            (None, Some(err)) if err["code"].as_i64().is_some() && err["message"].is_string() => {
+                Reply::Error(err)
+            }
+            _ => return Err(Fault("invalid MCP JSON-RPC reply")),
+        };
+        if self.reply.replace(reply).is_some() {
+            return Err(Fault("duplicate MCP reply"));
+        }
+        Ok(())
     }
 }
 
-fn reply(mut msg: Value, id: u64) -> Result<Option<Reply>, Fault> {
-    let obj = msg.as_object_mut().ok_or(Fault("invalid MCP message"))?;
-    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(Fault("invalid MCP JSON-RPC version"));
+pub(super) fn encode(msg: &Value) -> Result<Vec<u8>, Fault> {
+    let buf = serde_json::to_vec(msg).map_err(|_| Fault("invalid MCP request"))?;
+    if buf.len() >= FRAME_LIMIT {
+        return Err(Fault("MCP request exceeds the byte limit"));
     }
-    if obj.get("method").and_then(Value::as_str).is_some() {
-        return Ok(None);
-    }
-    if obj.get("id").and_then(Value::as_u64) != Some(id) {
-        return Ok(None);
-    }
-    match (obj.remove("result"), obj.remove("error")) {
-        (Some(val), None) if val.is_object() => Ok(Some(Reply::Result(val))),
-        (None, Some(err)) if err["code"].as_i64().is_some() && err["message"].is_string() => {
-            Ok(Some(Reply::Error(err)))
-        }
-        _ => Err(Fault("invalid MCP JSON-RPC reply")),
-    }
+    Ok(buf)
 }
 
 pub(super) struct Gate<'a> {
@@ -115,11 +141,15 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub async fn connect(cfg: &config::Server, gate: &Gate<'_>) -> Result<Self, ToolError> {
+    pub async fn connect(
+        cfg: &config::Server,
+        env: &crate::ChildEnv,
+        gate: &Gate<'_>,
+    ) -> Result<Self, ToolError> {
         gate.check()?;
         let (link, secrets) = match cfg {
             config::Server::Stdio(cfg) => {
-                let env = super::stdio::environment(cfg);
+                let env = super::stdio::environment(cfg, env);
                 let mut secrets = Secrets::default();
                 for val in env.iter().filter_map(|(_, val)| val.to_str()) {
                     secrets.add(val);
@@ -179,12 +209,16 @@ impl Client {
     }
 
     pub async fn close(self) -> Result<(), ToolError> {
-        if let Link::Stdio(link) = self.link {
-            link.close()
+        match self.link {
+            Link::Stdio(link) => link
+                .close()
                 .await
-                .map_err(|err| ToolError::Cleanup(err.0.into()))?;
+                .map_err(|err| ToolError::Cleanup(err.0.into())),
+            Link::Http(link) => {
+                link.close().await;
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     pub async fn request(
@@ -208,12 +242,52 @@ impl Client {
         gate: &Gate<'_>,
     ) -> Result<Option<Reply>, ToolError> {
         gate.check()?;
-        let reply = match &mut self.link {
-            Link::Stdio(link) => gate.wait(link.exchange(&msg, id)).await?,
-            Link::Http(link) => gate.wait(link.exchange(&msg, id)).await?,
+        let buf = encode(&msg)?;
+        let mut sent = false;
+        let is_call = msg["method"] == "tools/call";
+        let result = match &mut self.link {
+            Link::Stdio(link) => gate.wait(link.exchange(buf, id, &mut sent)).await,
+            Link::Http(link) => {
+                gate.wait(link.exchange(buf, id, msg["method"] == "initialize", &mut sent))
+                    .await
+            }
         };
-        Ok(reply?)
+        match result {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(err)) if is_call && sent => Err(unobserved(&err.into())),
+            Ok(Err(err)) => Err(err.into()),
+            Err(err) if is_call && sent => {
+                if let Some(id) = id {
+                    self.cancel(id).await;
+                }
+                Err(unobserved(&err))
+            }
+            Err(err) => Err(err),
+        }
     }
+
+    async fn cancel(&mut self, id: u64) {
+        let msg = json!({
+            "jsonrpc":"2.0", "method":"notifications/cancelled",
+            "params":{"requestId":id, "reason":"cancelled"}
+        });
+        let Ok(buf) = encode(&msg) else { return };
+        let mut sent = false;
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            match &mut self.link {
+                Link::Stdio(link) => {
+                    link.send(buf, &mut sent).await?;
+                    link.reply(id).await.map(|_| ())
+                }
+                Link::Http(link) => link.notify(buf).await,
+            }
+        })
+        .await;
+    }
+}
+
+fn unobserved(err: &ToolError) -> ToolError {
+    ToolError::Unknown(format!("MCP tool outcome was not observed ({err})"))
 }
 
 #[derive(Default)]
@@ -233,6 +307,12 @@ impl Secrets {
     }
 
     pub fn add(&mut self, s: &str) {
+        self.insert(s);
+        let quoted = Value::String(s.into()).to_string();
+        self.insert(&quoted[1..quoted.len() - 1]);
+    }
+
+    fn insert(&mut self, s: &str) {
         if let Some(&first) = s.as_bytes().first() {
             let vals = self.0.entry(first).or_default();
             if !vals.iter().any(|v| v == s) {
@@ -241,8 +321,12 @@ impl Secrets {
         }
     }
 
-    fn redact<'a>(&self, s: &'a str, cap: usize) -> Cow<'a, str> {
-        if !self.0.values().flatten().any(|needle| s.contains(needle)) {
+    pub fn contains(&self, s: &str) -> bool {
+        self.0.values().flatten().any(|needle| s.contains(needle))
+    }
+
+    pub fn redact<'a>(&self, s: &'a str, cap: usize) -> Cow<'a, str> {
+        if !self.contains(s) {
             return Cow::Borrowed(clip(s, cap));
         }
         let mut out = String::new();
@@ -271,7 +355,7 @@ impl Secrets {
         Cow::Owned(out)
     }
 
-    pub fn redact_result(&self, val: &mut Value) {
+    pub fn redact_value(&self, val: &mut Value) {
         if self.0.is_empty() {
             return;
         }
@@ -283,12 +367,12 @@ impl Secrets {
             }
             Value::Array(items) => {
                 for val in items {
-                    self.redact_result(val);
+                    self.redact_value(val);
                 }
             }
             Value::Object(obj) => {
                 for (key, mut val) in std::mem::take(obj) {
-                    self.redact_result(&mut val);
+                    self.redact_value(&mut val);
                     obj.insert(self.redact(&key, FRAME_LIMIT).into_owned(), val);
                 }
             }
@@ -301,3 +385,7 @@ impl Secrets {
         ToolError::Failed(format!("MCP RPC error: {msg}"))
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "client_tests.rs"]
+mod tests;

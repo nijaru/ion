@@ -2,6 +2,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -11,8 +12,27 @@ use ion_runtime::{Runtime, Session};
 
 use crate::ProtoError;
 
+type CleanupFuture = Pin<Box<dyn Future<Output = Result<(), ProtoError>> + Send>>;
+type Cleanup = Box<dyn FnOnce() -> CleanupFuture + Send + Sync>;
+type Build = dyn Fn(PathBuf) -> Result<(Runtime, Option<Cleanup>), ProtoError> + Send + Sync;
+
+pub(super) struct Opened {
+    pub session: Session,
+    cleanup: Option<Cleanup>,
+}
+
+impl Opened {
+    pub async fn close(self) -> Result<(), ProtoError> {
+        let out = crate::stop(self.session).await;
+        match self.cleanup {
+            Some(cleanup) => out.and(cleanup().await),
+            None => out,
+        }
+    }
+}
+
 pub struct SessionFactory {
-    runtime: Box<dyn Fn(PathBuf) -> Result<Runtime, ProtoError> + Send + Sync>,
+    runtime: Box<Build>,
     dir: Option<PathBuf>,
 }
 
@@ -29,7 +49,24 @@ impl SessionFactory {
         runtime: impl Fn(PathBuf) -> Result<Runtime, ProtoError> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            runtime: Box::new(runtime),
+            runtime: Box::new(move |cwd| Ok((runtime(cwd)?, None))),
+            dir,
+        }
+    }
+
+    pub fn with_runtime_cleanup<C, F>(
+        dir: Option<PathBuf>,
+        runtime: impl Fn(PathBuf) -> Result<(Runtime, C), ProtoError> + Send + Sync + 'static,
+    ) -> Self
+    where
+        C: FnOnce() -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(), ProtoError>> + Send + 'static,
+    {
+        Self {
+            runtime: Box::new(move |cwd| {
+                let (runtime, cleanup) = runtime(cwd)?;
+                Ok((runtime, Some(Box::new(move || Box::pin(cleanup())))))
+            }),
             dir,
         }
     }
@@ -41,23 +78,25 @@ impl SessionFactory {
     pub(super) async fn create(
         &self,
         cwd: PathBuf,
-    ) -> Result<(String, PathBuf, Session), ProtoError> {
+    ) -> Result<(String, PathBuf, Opened), ProtoError> {
         let cwd = canonical_workspace(&cwd)?;
-        let runtime = (self.runtime)(cwd.clone())?;
+        let (runtime, cleanup) = (self.runtime)(cwd.clone())?;
         let Some(dir) = self.dir.clone() else {
-            return Ok((id()?, cwd, runtime.open_memory().await?));
+            let id = id()?;
+            let session = runtime.open_memory().await?;
+            return Ok((id, cwd, Opened { session, cleanup }));
         };
         let bound = cwd.clone();
         let (id, dir) = crate::blocking(move || Ok(allocate(&dir, &bound)?)).await?;
         let session = runtime.open_or_create(dir.join("journal.db")).await?;
-        Ok((id, cwd, session))
+        Ok((id, cwd, Opened { session, cleanup }))
     }
 
     pub(super) async fn load(
         &self,
         id: &str,
         cwd: PathBuf,
-    ) -> Result<(PathBuf, Session), ProtoError> {
+    ) -> Result<(PathBuf, Opened), ProtoError> {
         if id.is_empty() || id.len() > 96 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid session ID").into());
@@ -73,9 +112,9 @@ impl SessionFactory {
             Ok((dir, cwd, pin))
         })
         .await?;
-        let session = (self.runtime)(cwd.clone())?
-            .open_existing(dir.join("journal.db"))
-            .await?;
+        let (runtime, cleanup) = (self.runtime)(cwd.clone())?;
+        let session = runtime.open_existing(dir.join("journal.db")).await?;
+        let opened = Opened { session, cleanup };
         let workspace = cwd.clone();
         let verified = crate::blocking(move || {
             let after = pin(&dir, &workspace)?;
@@ -86,10 +125,10 @@ impl SessionFactory {
         })
         .await;
         if let Err(err) = verified {
-            session.close().await?;
+            opened.close().await?;
             return Err(err);
         }
-        Ok((cwd, session))
+        Ok((cwd, opened))
     }
 }
 

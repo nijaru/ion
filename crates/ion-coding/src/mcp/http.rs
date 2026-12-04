@@ -5,14 +5,13 @@ use std::{
 
 use ion_wire::SseDecoder;
 use reqwest::{
-    Client, StatusCode,
+    Client, RequestBuilder, StatusCode,
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue},
     redirect::Policy,
 };
-use serde_json::Value;
 
 use super::{
-    client::{FRAME_LIMIT, Fault, PROTOCOL, Reply, Secrets, decode},
+    client::{FRAME_LIMIT, Fault, PROTOCOL, Reply, Secrets, decode, encode},
     config,
 };
 
@@ -35,6 +34,14 @@ impl Http {
             .filter_map(|v| str::from_utf8(v.as_bytes()).ok())
         {
             secrets.header(val);
+        }
+        for (_, val) in cfg.url.query_pairs() {
+            secrets.add(&val);
+        }
+        for pair in cfg.url.query().into_iter().flat_map(|q| q.split('&')) {
+            if let Some((_, val)) = pair.split_once('=') {
+                secrets.add(val);
+            }
         }
         if let Some(key) = &cfg.bearer_env {
             let token = std::env::var(key)
@@ -77,11 +84,7 @@ impl Http {
         ))
     }
 
-    pub async fn exchange(&mut self, msg: &Value, id: Option<u64>) -> Result<Option<Reply>, Fault> {
-        let buf = serde_json::to_vec(msg).map_err(|_| Fault("invalid MCP request"))?;
-        if buf.len() > FRAME_LIMIT {
-            return Err(Fault("MCP request exceeds the byte limit"));
-        }
+    fn post(&self, buf: Vec<u8>, init: bool) -> RequestBuilder {
         let mut req = self
             .client
             .post(self.cfg.url.clone())
@@ -89,16 +92,53 @@ impl Http {
             .header(ACCEPT, "application/json, text/event-stream")
             .header(CONTENT_TYPE, "application/json")
             .body(buf);
-        if msg["method"] != "initialize" {
+        if !init {
             req = req.header(VERSION, PROTOCOL);
         }
         if let Some(session) = &self.session {
             req = req.header(SESSION, session);
         }
-        let mut resp = req
+        req
+    }
+
+    pub async fn notify(&self, buf: Vec<u8>) -> Result<(), Fault> {
+        let resp = self
+            .post(buf, false)
             .send()
             .await
-            .map_err(|_| Fault("MCP HTTP request disconnected"))?;
+            .map_err(|_| Fault("MCP HTTP notification disconnected"))?;
+        if resp.status() != StatusCode::ACCEPTED {
+            return Err(Fault("MCP HTTP notification was not accepted"));
+        }
+        Ok(())
+    }
+
+    pub async fn close(self) {
+        if let Some(session) = self.session {
+            let _ = self
+                .client
+                .delete(self.cfg.url)
+                .headers(self.cfg.headers)
+                .header(VERSION, PROTOCOL)
+                .header(SESSION, session)
+                .timeout(Duration::from_millis(500))
+                .send()
+                .await;
+        }
+    }
+
+    pub async fn exchange(
+        &mut self,
+        buf: Vec<u8>,
+        id: Option<u64>,
+        init: bool,
+        sent: &mut bool,
+    ) -> Result<Option<Reply>, Fault> {
+        *sent = true;
+        let mut resp = self.post(buf, init).send().await.map_err(|err| {
+            *sent = !err.is_connect() && !err.is_builder();
+            Fault("MCP HTTP request disconnected")
+        })?;
         if !resp.status().is_success() {
             return Err(match resp.status() {
                 StatusCode::NOT_FOUND if self.session.is_some() => {
@@ -160,7 +200,7 @@ impl Http {
             seen += chunk.len();
             if sse {
                 for ev in decoder.feed(&chunk) {
-                    if let Some(reply) = decode(ev.data.as_bytes(), id)? {
+                    if let Some(reply) = self.receive(ev.data.as_bytes(), id).await? {
                         return Ok(Some(reply));
                     }
                 }
@@ -168,9 +208,17 @@ impl Http {
                 buf.extend_from_slice(&chunk);
             }
         }
-        if !sse && let Some(reply) = decode(&buf, id)? {
+        if !sse && let Some(reply) = self.receive(&buf, id).await? {
             return Ok(Some(reply));
         }
         Err(Fault("MCP HTTP response ended before a matching reply"))
+    }
+
+    async fn receive(&self, buf: &[u8], id: u64) -> Result<Option<Reply>, Fault> {
+        let frame = decode(buf, Some(id), false)?;
+        for pong in frame.pongs {
+            self.notify(encode(&pong)?).await?;
+        }
+        Ok(frame.reply)
     }
 }

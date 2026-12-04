@@ -9,6 +9,10 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["run", "fix", "--fullscreen"],
         &["--json"],
         &["doctor", "--read-only"],
+        &["doctor", "--code-mode"],
+        &["--code-mode", "models"],
+        &["inspect", "missing.db", "--code-mode"],
+        &["use", "openai", "test", "--code-mode"],
         &["--session", "wrong.db", "inspect", "missing.db"],
         &["models", "--no-session"],
         &["--model", "openai/test", "use", "openai", "test"],
@@ -18,6 +22,15 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         assert!(out.stdout.is_empty());
     }
     assert!(!cli.home().exists());
+}
+
+#[tokio::test]
+async fn code_mode_flag_is_accepted_by_stdio_protocols() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    for mode in ["rpc", "acp"] {
+        success(cli.run(&[mode, "--no-session", "--code-mode"]).await);
+    }
 }
 
 #[tokio::test]

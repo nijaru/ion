@@ -6,9 +6,10 @@ use std::{
     },
 };
 
-use ion_core::{CommitPlan, Entry, JournalError, OccurrenceId, ToolStatus, TurnId};
+use ion_core::{CommitPlan, Entry, JournalError, OccurrenceId, SessionId, ToolStatus, TurnId};
 use serde_json::Value;
-use tokio::sync::{Notify, watch};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -23,6 +24,7 @@ use crate::{
 };
 
 const MAX_DEPTH: u8 = 8;
+pub(super) const MAX_ACTIVE_CHILDREN: usize = 16;
 
 #[derive(Clone)]
 pub struct EffectTracker {
@@ -115,6 +117,8 @@ pub(crate) struct Scope {
     pub(super) profile: Arc<RuntimeProfile>,
     pub(super) catalog: CatalogHandle,
     pub(super) path: Option<PathBuf>,
+    pub(super) session: SessionId,
+    pub(super) children: Arc<Semaphore>,
     pub(super) session_depth: u8,
     pub(super) tool_depth: u8,
     pub(super) turn: TurnId,
@@ -295,6 +299,9 @@ impl Scope {
         if let Some(err) = done.cleanup {
             return Err(ToolError::Cleanup(err));
         }
+        if status == ToolStatus::Unknown {
+            return Err(ToolError::Unknown(done.out.model_view));
+        }
         Ok(done.out)
     }
 
@@ -363,25 +370,32 @@ impl Scope {
                         "child resume requires a persisted parent and child".into(),
                     ));
                 }
-                if !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-                    || Uuid::parse_str(&id).is_err()
-                {
-                    return Err(RuntimeError::InvalidConfig(
-                        "invalid child resume ID".into(),
-                    ));
-                }
-                (id, false)
+                let id = Uuid::parse_str(&id)
+                    .map_err(|_| RuntimeError::InvalidConfig("invalid child resume ID".into()))?;
+                (id.to_string(), false)
             }
             None => (Uuid::now_v7().to_string(), true),
         };
-        let path = parent.map(|path| (path.with_file_name(format!("child-{id}.db")), create));
+        let path = parent.map(|path| {
+            let parent = Sha256::digest(self.session.0.as_bytes());
+            (
+                path.with_file_name(format!("child-{parent:x}-{id}.db")),
+                create,
+            )
+        });
+        let children = self.children.clone();
+        let permit = children.clone().try_acquire_owned().map_err(|_| {
+            RuntimeError::InvalidConfig("active child session limit reached".into())
+        })?;
         let guard = self.tracker.register()?;
         let cancel = self.cancel.child_token();
         let depth = self.session_depth + 1;
         let signal = cancel.clone();
         let task = tokio::spawn(async move {
             let _guard = guard;
-            let child = SessionActor::open_scoped(Arc::new(profile), path, cancel, depth).await?;
+            let _permit = permit;
+            let child =
+                SessionActor::open_scoped(Arc::new(profile), path, cancel, children, depth).await?;
             let journal = child.history_path().map(PathBuf::from);
             let result = tokio::select! {
                 biased;

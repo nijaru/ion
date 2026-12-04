@@ -1,14 +1,18 @@
 use std::{
     env, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use ion_coding::{
+    ChildEnv, RouteResolver, SubagentTool,
+    code_mode::CodeExecTool,
     config::{Config, ConfigError, IonHome, Provider, Route},
     instructions,
+    mcp::{McpConfig, McpManager},
 };
 use ion_proto::acp::SessionFactory;
-use ion_runtime::{HttpProvider, Runtime, RuntimeError, RuntimeProfile, Session};
+use ion_runtime::{HttpProvider, ModelProvider, Runtime, RuntimeError, RuntimeProfile, Session};
 use ion_wire::{ModelId, ModelRef, ProviderId};
 use uuid::Uuid;
 
@@ -17,13 +21,17 @@ use crate::{
     args::{Cli, RouteArgs},
 };
 
+#[derive(Clone)]
 pub struct Setup {
     home: IonHome,
-    client: HttpProvider,
+    client: Arc<dyn ModelProvider>,
     model: ModelRef,
+    cfg: Arc<Config>,
     read_only: bool,
+    code_mode: bool,
     no_instructions: bool,
-    scrub_env: Vec<String>,
+    env: ChildEnv,
+    mcp_cfg: McpConfig,
 }
 
 impl Setup {
@@ -39,21 +47,43 @@ impl Setup {
             .chain([&route])
             .filter_map(|r| r.api_key_env.clone())
             .collect();
-        let model = ModelRef {
-            provider: ProviderId(route.provider),
-            model: ModelId(route.model),
+        let env = ChildEnv::new(Vec::new(), scrub_env);
+        let mcp_cfg = if cli.read_only {
+            McpConfig::default()
+        } else {
+            McpConfig::load(&home)?
         };
         Ok(Self {
             home,
-            client,
-            model,
+            client: Arc::new(client),
+            model: model_ref(route),
+            cfg: Arc::new(cfg),
             read_only: cli.read_only,
+            code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
-            scrub_env,
+            env,
+            mcp_cfg,
         })
     }
 
-    pub async fn open(&self, cli: &Cli) -> Result<Session> {
+    pub async fn close_with(
+        &self,
+        run: impl AsyncFnOnce(Option<&Arc<McpManager>>) -> Result<()>,
+    ) -> Result<()> {
+        let mcp = self.mcp();
+        let out = run(mcp.as_ref()).await;
+        if let Some(mcp) = mcp
+            && let Err(err) = mcp.close().await
+        {
+            return match out {
+                Ok(()) => Err(err.into()),
+                Err(run) => Err(io::Error::other(format!("{run}\n{err}")).into()),
+            };
+        }
+        out
+    }
+
+    pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
         let cwd = match &cli.cwd {
             Some(path) => path.canonicalize()?,
             None => env::current_dir()?,
@@ -63,7 +93,7 @@ impl Setup {
                 io::Error::new(io::ErrorKind::NotADirectory, "cwd is not a directory").into(),
             );
         }
-        let rt = self.runtime(cwd)?;
+        let rt = self.runtime(cwd, mcp)?;
         if cli.no_session {
             return Ok(rt.open_memory().await?);
         }
@@ -78,18 +108,35 @@ impl Setup {
         Ok(rt.open_or_create(path).await?)
     }
 
-    pub fn acp(self, cli: &Cli) -> Result<SessionFactory> {
+    pub fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
         let limit = cli.cwd.as_deref().map(Path::canonicalize).transpose()?;
         let dir = (!cli.no_session).then(|| self.home.sessions());
-        Ok(SessionFactory::with_runtime(dir, move |cwd| {
+        let setup = self.clone();
+        Ok(SessionFactory::with_runtime_cleanup(dir, move |cwd| {
             if limit.as_ref().is_some_and(|path| path != &cwd) {
                 return Err(input("ACP session cwd must match --cwd").into());
             }
-            Ok(self.runtime(cwd)?)
+            let mcp = setup.mcp();
+            let runtime = setup.runtime(cwd, mcp.as_ref())?;
+            Ok((runtime, move || async move {
+                if let Some(mcp) = mcp {
+                    mcp.close().await.map_err(RuntimeError::from)?;
+                }
+                Ok(())
+            }))
         }))
     }
 
-    fn runtime(&self, cwd: PathBuf) -> std::result::Result<Runtime, RuntimeError> {
+    fn mcp(&self) -> Option<Arc<McpManager>> {
+        (!self.mcp_cfg.is_empty())
+            .then(|| Arc::new(McpManager::with_env(self.mcp_cfg.clone(), self.env.clone())))
+    }
+
+    fn runtime(
+        &self,
+        cwd: PathBuf,
+        mcp: Option<&Arc<McpManager>>,
+    ) -> std::result::Result<Runtime, RuntimeError> {
         let system = if self.no_instructions {
             Vec::new()
         } else {
@@ -98,20 +145,44 @@ impl Setup {
                 .map(|doc| doc.text)
                 .collect()
         };
-        let tools = if self.read_only {
+        let mut tools = if self.read_only {
             ion_coding::read_only_tools()
         } else {
-            ion_coding::tools_with_env(ion_coding::ChildEnv::new(
-                Vec::new(),
-                self.scrub_env.clone(),
-            ))
+            let mut tools = ion_coding::base_tools_with_env(self.env.clone());
+            tools.push(Arc::new(SubagentTool::with_resolver(self.resolver())));
+            tools
         };
+        if self.code_mode {
+            tools.push(Arc::new(CodeExecTool::new(Default::default())));
+        }
+        if let Some(mcp) = mcp {
+            tools = mcp.tools_with_discovery(tools);
+        }
         let profile = RuntimeProfile::builder(self.client.clone(), self.model.clone())
             .cwd(cwd)
             .system(system)
             .tools(tools)
             .build()?;
         Ok(Runtime::new(profile))
+    }
+
+    fn resolver(&self) -> RouteResolver {
+        let (home, cfg) = (self.home.clone(), self.cfg.clone());
+        Arc::new(move |spec| {
+            let route = select(&cfg, Some(spec)).map_err(|err| err.to_string())?;
+            let endpoint = home
+                .resolve_endpoint(&route)
+                .map_err(|err| err.to_string())?;
+            let client = HttpProvider::new(endpoint).map_err(|err| err.to_string())?;
+            Ok((Arc::new(client), model_ref(route)))
+        })
+    }
+}
+
+fn model_ref(route: Route) -> ModelRef {
+    ModelRef {
+        provider: ProviderId(route.provider),
+        model: ModelId(route.model),
     }
 }
 
@@ -200,3 +271,6 @@ fn same(route: &Route, provider: &str, model: &str) -> bool {
 pub fn input(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.into())
 }
+
+#[cfg(all(test, unix))]
+mod acp_tests;

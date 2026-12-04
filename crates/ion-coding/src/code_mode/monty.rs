@@ -1,4 +1,7 @@
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
 
 use ::monty::{FunctionCall, MontyRun, RunProgress};
 use ion_runtime::ToolContext;
@@ -16,7 +19,6 @@ use super::{
 
 const CALL_TOOL: &str = "call_tool";
 const LIST_TOOLS: &str = "list_tools";
-// Monty's allocation preflights apply even without a tracking allocator.
 const VM_ALLOCATION_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -89,7 +91,9 @@ impl CodeRuntime for MontyRuntime {
         result: Result<Value, CodeError>,
         ctx: &ToolContext,
     ) -> Result<CodeStep<Self::State>, CodeError> {
-        if let Err(err @ (CodeError::Cancelled | CodeError::Cleanup(_))) = result {
+        if let Err(err @ (CodeError::Cancelled | CodeError::Cleanup(_) | CodeError::Unknown(_))) =
+            result
+        {
             return Err(err);
         }
         slice(ctx, move |ctx| {
@@ -176,7 +180,12 @@ impl Run {
             cap: self.limits.max_print_bytes,
             overflow: false,
         };
-        let result = step(PrintWriter::Callback(&mut print));
+        let result =
+            match catch_unwind(AssertUnwindSafe(|| step(PrintWriter::Callback(&mut print)))) {
+                Ok(result) => result,
+                Err(payload) if payload.is::<Cancelled>() => return Err(CodeError::Cancelled),
+                Err(payload) => resume_unwind(payload),
+            };
         check_cancel(ctx)?;
         if print.overflow {
             return Err(CodeError::LimitExceeded("printed bytes".into()));
@@ -252,6 +261,8 @@ fn exception(err: CodeError) -> ExtFunctionResult {
     ExtFunctionResult::Error(MontyException::runtime_error(err))
 }
 
+struct Cancelled;
+
 struct Capture<'a> {
     ctx: &'a ToolContext,
     stdout: &'a mut String,
@@ -273,7 +284,11 @@ impl PrintWriterCallback for Capture<'_> {
 
     fn poll_flush(&mut self) -> Result<(), MontyException> {
         if self.ctx.cancel.is_cancelled() {
-            return Err(MontyException::runtime_error("script cancelled"));
+            // Monty 1.7's flush callback can only return guest-catchable exceptions.
+            if cfg!(panic = "unwind") {
+                resume_unwind(Box::new(Cancelled));
+            }
+            return Err(MontyException::new(ExcType::KeyboardInterrupt, None));
         }
         if self.overflow {
             return Err(MontyException::new(

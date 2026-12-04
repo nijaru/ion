@@ -36,12 +36,7 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
 }
 
 pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
-    let tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::default()),
-        Arc::new(WriteTool::default()),
-        Arc::new(EditTool::default()),
-        Arc::new(BashTool::with_env(PathBuf::new(), env)),
-    ];
+    let tools = base_tools_with_env(env);
     #[cfg(feature = "code-mode")]
     let tools = {
         let mut tools = tools;
@@ -51,6 +46,15 @@ pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
         tools
     };
     tools
+}
+
+pub fn base_tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
+    vec![
+        Arc::new(ReadTool::default()),
+        Arc::new(WriteTool::default()),
+        Arc::new(EditTool::default()),
+        Arc::new(BashTool::with_env(PathBuf::new(), env)),
+    ]
 }
 
 pub fn read_only_tools() -> Vec<Arc<dyn Tool>> {

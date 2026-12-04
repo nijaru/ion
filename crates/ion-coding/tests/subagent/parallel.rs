@@ -22,8 +22,8 @@ async fn fan_out_runs_two_children_before_either_finishes() {
     let p = Arc::new(ScriptedProvider::new([
         calls(vec![
             call("a", "subagent", json!({"prompt":"first"})),
-            call("serial", "serial", json!({})),
             call("b", "subagent", json!({"prompt":"second"})),
+            call("serial", "serial", json!({})),
         ]),
         calls(vec![call("g1", "gate", json!({}))]),
         calls(vec![call("g2", "gate", json!({}))]),

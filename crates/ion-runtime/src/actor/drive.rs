@@ -5,7 +5,6 @@ use ion_core::{
 };
 use ion_wire::{ContentPart, Request, Response, StopReason, WireError};
 use std::{
-    collections::VecDeque,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -232,11 +231,8 @@ impl SessionActor {
         let group = parallel(&first);
         let mut calls = vec![first];
         if group {
-            let (parallel, queued): (VecDeque<_>, _) = std::mem::take(&mut self.calls)
-                .into_iter()
-                .partition(parallel);
-            calls.extend(parallel);
-            self.calls = queued;
+            let n = self.calls.iter().take_while(|call| parallel(call)).count();
+            calls.extend(self.calls.drain(..n));
         }
         let jobs: Vec<_> = calls
             .into_iter()
@@ -270,8 +266,10 @@ impl SessionActor {
             tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
             port,
             profile: self.profile.clone(),
-            catalog: self.catalog.clone(),
+            catalog: self.catalog.with_active(self.profile.tools.clone()),
             path: self.path.clone(),
+            session: self.id.clone(),
+            children: self.children.clone(),
             session_depth: self.depth,
             tool_depth: 0,
             turn,
