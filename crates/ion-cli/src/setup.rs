@@ -103,7 +103,7 @@ impl Setup {
 
     pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
         let setup = self.clone();
-        let mcp = mcp.cloned();
+        let mcp_bg = mcp.cloned();
         let (cwd, no_session, path) = (cli.cwd.clone(), cli.no_session, cli.session.clone());
         let (rt, path) = tokio::task::spawn_blocking(move || {
             let cwd = match cwd {
@@ -115,7 +115,7 @@ impl Setup {
                     io::Error::new(io::ErrorKind::NotADirectory, "cwd is not a directory").into(),
                 );
             }
-            let rt = setup.runtime(cwd, mcp.as_ref())?;
+            let rt = setup.runtime(cwd, mcp_bg.as_ref())?;
             let path = match (no_session, path) {
                 (true, _) => None,
                 (false, Some(path)) => Some(path),
@@ -128,10 +128,29 @@ impl Setup {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>((rt, path))
         })
         .await??;
-        Ok(match path {
+        let session = match path {
             Some(path) => rt.open_or_create(path).await?,
             None => rt.open_memory().await?,
-        })
+        };
+        if let Some(mcp) = mcp
+            && let Some(auth) = session.passive_authority().await?
+        {
+            let names: Vec<_> = auth
+                .tools()
+                .iter()
+                .filter(|tool| tool.name.starts_with("mcp__"))
+                .map(|tool| tool.name.clone())
+                .collect();
+            if !names.is_empty()
+                && let Err(err) = mcp.restore_tools(session.catalog(), &names).await
+            {
+                let _ = session
+                    .close_with(ion_runtime::CloseMode::StopAndJoin)
+                    .await;
+                return Err(err.into());
+            }
+        }
+        Ok(session)
     }
 
     pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {

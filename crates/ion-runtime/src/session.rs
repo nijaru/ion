@@ -211,6 +211,10 @@ impl Session {
         self.catalog.stage(tools);
     }
 
+    pub fn catalog(&self) -> &crate::CatalogHandle {
+        &self.catalog
+    }
+
     pub async fn status(&self) -> Result<(Seq, Option<TurnId>), RuntimeError> {
         let status = self.status_detail().await?;
         Ok((status.rev, status.active_turn))
