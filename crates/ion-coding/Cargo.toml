@@ -10,6 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+monty = { workspace = true, optional = true }
+monty-types = { workspace = true, optional = true }
 ion-runtime.workspace = true
 ion-core.workspace = true
 ion-wire.workspace = true
@@ -29,3 +31,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[features]
+code-mode = ["dep:monty", "dep:monty-types"]

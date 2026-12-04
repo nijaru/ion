@@ -2,6 +2,7 @@
 
 mod bash;
 mod child_env;
+pub mod code_mode;
 pub mod config;
 mod edit;
 mod file;
@@ -34,12 +35,21 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
 }
 
 pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
-    vec![
+    let tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ReadTool::default()),
         Arc::new(WriteTool::default()),
         Arc::new(EditTool::default()),
         Arc::new(BashTool::with_env(PathBuf::new(), env)),
-    ]
+    ];
+    #[cfg(feature = "code-mode")]
+    let tools = {
+        let mut tools = tools;
+        let code =
+            code_mode::CodeExecTool::default().with_tools(tools.iter().map(|tool| tool.spec()));
+        tools.push(Arc::new(code));
+        tools
+    };
+    tools
 }
 
 pub fn read_only_tools() -> Vec<Arc<dyn Tool>> {
