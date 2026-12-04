@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Rows, params};
 
-use super::{FORMAT, artifact, reject_hard_links, sqlite, uint};
+use super::{FORMAT, artifact, permissions::verify_regular, sqlite, uint};
 use crate::journal::{apply_entry, input_hash, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
@@ -13,20 +13,34 @@ use crate::{
 
 pub struct SqliteHistory {
     db: Connection,
+    #[cfg(unix)]
+    _reader: super::permissions::unix::Reader,
 }
 
 impl SqliteHistory {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
         let path = super::new_path(path.as_ref())?;
-        reject_hard_links(&path)?;
+        let meta = std::fs::symlink_metadata(&path).map_err(storage)?;
+        verify_regular(&meta)?;
+        #[cfg(unix)]
+        let reader = super::permissions::unix::Reader::register(&meta);
         let db = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(sqlite)?;
+        #[cfg(unix)]
+        {
+            super::permissions::verify_path(&path, &meta)?;
+            super::permissions::verify_db(&db)?;
+        }
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlite)?;
         session(&db)?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            #[cfg(unix)]
+            _reader: reader,
+        })
     }
 
     pub fn rev(&self) -> Result<Seq, JournalError> {
@@ -214,7 +228,10 @@ pub(super) fn boundary(db: &Connection, seq: Seq) -> Result<bool, JournalError> 
     .map_err(sqlite)
 }
 
-pub(super) fn verified_head(db: &Connection) -> Result<JournalHead, JournalError> {
+pub(super) fn verified_head(
+    db: &Connection,
+    mut visit: impl FnMut(Record),
+) -> Result<JournalHead, JournalError> {
     let tx = db.unchecked_transaction().map_err(sqlite)?;
     if tx
         .query_row(
@@ -271,6 +288,7 @@ pub(super) fn verified_head(db: &Connection) -> Result<JournalHead, JournalError
             return Err(storage("journal row metadata does not match its entry"));
         }
         apply_entry(&mut head, &rec, |seq| boundary(&tx, seq))?;
+        visit(rec);
     }
     validate_cut(&head)?;
     if head.next_turn.0 - 1 != uint(meta.last_turn)?

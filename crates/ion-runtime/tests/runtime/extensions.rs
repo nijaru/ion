@@ -1,11 +1,10 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use ion_core::{Event, Journal, MachineError, SqliteJournal, TurnMachine};
 use ion_runtime::{
-    Approval, ChildSession, Entry, Hook, HookDecision, HookFuture, HookPipeline, HttpProvider,
-    PreToolCall, RecoveryProof, ReplayPolicy, Runtime, RuntimeError, ScriptedProvider, Seq, Tool,
-    ToolCatalog, ToolContext, ToolError, ToolOutput, ToolSpec, ToolStatus, TurnOutcome, WallMs,
-    fn_tool,
+    Approval, Entry, Hook, HookDecision, HookFuture, HookPipeline, HttpProvider, PreToolCall,
+    RecoveryProof, ReplayPolicy, Runtime, RuntimeError, ScriptedProvider, Seq, Tool, ToolCatalog,
+    ToolContext, ToolError, ToolOutput, ToolSpec, ToolStatus, TurnOutcome, WallMs, fn_tool,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -13,7 +12,7 @@ use tokio::sync::Semaphore;
 
 use super::{call, calls, input, model, say};
 
-fn spec(name: &str) -> ToolSpec {
+pub(super) fn spec(name: &str) -> ToolSpec {
     ToolSpec {
         name: name.into(),
         description: String::new(),
@@ -27,7 +26,7 @@ fn unit(name: &str) -> Arc<dyn Tool> {
     }))
 }
 
-async fn started(signal: &Semaphore) {
+pub(super) async fn started(signal: &Semaphore) {
     tokio::time::timeout(Duration::from_secs(5), signal.acquire())
         .await
         .unwrap()
@@ -277,111 +276,6 @@ async fn dropped_blocking_wait_keeps_custody_until_the_effect_exits() {
 }
 
 #[tokio::test]
-async fn child_inherits_profile_and_joins_on_parent_cancellation() {
-    let dir = tempdir().unwrap();
-    let cwd = dir.path().join("child");
-    std::fs::create_dir(&cwd).unwrap();
-    let enter = Arc::new(Semaphore::new(0));
-    let cancel = Arc::new(Semaphore::new(0));
-    let exit = Arc::new(Semaphore::new(0));
-    let child: Arc<dyn Tool> = Arc::new(fn_tool(spec("block"), {
-        let (enter, cancel, exit) = (enter.clone(), cancel.clone(), exit.clone());
-        let cwd = cwd.canonicalize().unwrap();
-        move |_: Value, ctx: ToolContext| {
-            assert_eq!(ctx.cwd, cwd);
-            let (enter, cancel, exit) = (enter.clone(), cancel.clone(), exit.clone());
-            async move {
-                enter.add_permits(1);
-                ctx.cancel.cancelled().await;
-                cancel.add_permits(1);
-                started(&exit).await;
-                Err(ToolError::Cancelled)
-            }
-        }
-    }));
-    let parent: Arc<dyn Tool> = Arc::new(fn_tool(
-        spec("parent"),
-        |_: Value, ctx: ToolContext| async move {
-            for spec in [
-                ChildSession {
-                    tools: Some(vec!["missing".into()]),
-                    ..ChildSession::new("child")
-                },
-                ChildSession {
-                    memory: true,
-                    resume: Some("00000000-0000-0000-0000-000000000000".into()),
-                    ..ChildSession::new("child")
-                },
-                ChildSession {
-                    cwd: Some(PathBuf::from("parent.db")),
-                    ..ChildSession::new("child")
-                },
-            ] {
-                assert!(matches!(
-                    ctx.spawn_child(spec).await,
-                    Err(RuntimeError::InvalidConfig(_))
-                ));
-            }
-            let child = ctx.spawn_child(ChildSession {
-                cwd: Some(PathBuf::from("child")),
-                ..ChildSession::new("child")
-            });
-            tokio::select! {
-                _ = ctx.cancel.cancelled() => Err(ToolError::Cancelled),
-                out = child => out.map(|_| ToolOutput::default()).map_err(|e| ToolError::Failed(e.to_string())),
-            }
-        },
-    ));
-    let rt = Runtime::builder(
-        ScriptedProvider::new([
-            calls(vec![call("1", "parent", json!({}))]),
-            calls(vec![call("2", "block", json!({}))]),
-        ]),
-        model(),
-    )
-    .cwd(dir.path())
-    .tools(vec![parent, child])
-    .build()
-    .unwrap();
-    let s = rt
-        .open_or_create(dir.path().join("parent.db"))
-        .await
-        .unwrap();
-    let turn = s.submit(input("parent")).await.unwrap().turn();
-    started(&enter).await;
-    let mut stop = Box::pin(s.interrupt());
-    assert!(futures_util::poll!(&mut stop).is_pending());
-    started(&cancel).await;
-    assert!(futures_util::poll!(&mut stop).is_pending());
-    let child = std::fs::read_dir(dir.path())
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .find(|path| {
-            path.extension().is_some_and(|ext| ext == "db")
-                && path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("child-")
-        })
-        .unwrap();
-    assert!(SqliteJournal::open_existing(&child).is_err());
-    exit.add_permits(1);
-    stop.await.unwrap();
-    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
-    assert!(
-        SqliteJournal::open_existing(&child)
-            .unwrap()
-            .head()
-            .unwrap()
-            .active
-            .is_none()
-    );
-    s.close().await.unwrap();
-}
-
-#[tokio::test]
 async fn changing_cwd_or_http_route_refuses_pending_recovery() {
     let dir = tempdir().unwrap();
     let other = tempdir().unwrap();
@@ -440,4 +334,78 @@ async fn changing_cwd_or_http_route_refuses_pending_recovery() {
         assert_eq!(s.status().await.unwrap().0, rev);
         s.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
+    use futures_util::stream;
+    use ion_runtime::{EventStream, StreamEvent};
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let name = "mcp__example__inspect";
+    let deferred = unit(name);
+    let discover: Arc<dyn Tool> = Arc::new(fn_tool(spec("discover"), {
+        let deferred = deferred.clone();
+        move |_: Value, ctx: ToolContext| {
+            let deferred = deferred.clone();
+            async move {
+                ctx.catalog().unwrap().extend(vec![deferred]).unwrap();
+                Ok(ToolOutput::default())
+            }
+        }
+    }));
+    let first = Box::pin(stream::iter([Ok(StreamEvent::Done(calls(vec![call(
+        "a",
+        "discover",
+        json!({}),
+    )])))])) as EventStream;
+    let lost = Box::pin(stream::poll_fn(|_| {
+        panic!("simulated model worker loss after tool activation")
+    })) as EventStream;
+    let rt = Runtime::builder(
+        ScriptedProvider::from_streams([Ok(first), Ok(lost)]),
+        model(),
+    )
+    .tools(vec![discover.clone()])
+    .build()
+    .unwrap();
+    let s = rt.open_or_create(&path).await.unwrap();
+    assert!(s.passive_authority().await.unwrap().is_none());
+    let turn = s.submit(input("activate tool")).await.unwrap().turn();
+    assert!(matches!(s.close().await, Err(RuntimeError::Io(_))));
+
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![call("b", name, json!({}))]),
+        say("recovered"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![discover.clone()])
+        .build()
+        .unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    let status = s.status_detail().await.unwrap();
+    assert!(status.passive);
+    let authority = s.passive_authority().await.unwrap().unwrap();
+    assert!(authority.tools().iter().any(|tool| tool.name == name));
+    let proof = || RecoveryProof::CustodyLost {
+        session_id: s.id().clone(),
+        turn,
+        generation: status.generation.unwrap(),
+    };
+    assert!(matches!(
+        s.resume(proof()).await,
+        Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
+    ));
+    s.stage_tools(ToolCatalog::new([discover, deferred]).unwrap());
+    assert_eq!(s.resume(proof()).await.unwrap(), Some(turn));
+    assert_eq!(s.wait(turn).await.unwrap().text, "recovered");
+    assert!(s.passive_authority().await.unwrap().is_none());
+    assert!(
+        script.requests()[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == name)
+    );
+    s.close().await.unwrap();
 }

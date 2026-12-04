@@ -189,7 +189,10 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
     })
     .unwrap();
     let records = j.all_records().unwrap();
-    let cfg = projection::config(1000);
+    let cfg = ContextConfig {
+        keep_recent_turns: 0,
+        ..projection::config(1000)
+    };
     let own = project_messages(&records, &ProviderId("provider".into()), &cfg);
     assert_eq!(own.microcompacted, 0);
     assert!(own.needs_compaction);

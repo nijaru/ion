@@ -28,11 +28,12 @@ async fn racing_and_late_waits_report_fencing() {
     let mut observer = session.observe();
     let mut waiter = Box::pin(session.wait(turn));
     assert!(futures_util::poll!(&mut waiter).is_pending());
-    std::fs::rename(
-        dir.path().join("journal.db.lock"),
-        dir.path().join("old.lock"),
-    )
-    .unwrap();
+    let moved = dir.path().join("moved.db");
+    std::fs::rename(&path, &moved).unwrap();
+    assert!(matches!(
+        ion_core::SqliteJournal::open_existing(&moved),
+        Err(JournalError::LeaseHeld)
+    ));
     tx.send(()).unwrap();
 
     let first = tokio::time::timeout(Duration::from_secs(5), waiter)

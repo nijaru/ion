@@ -6,7 +6,9 @@ use std::{
     },
 };
 
-use ion_core::{CommitPlan, Entry, JournalError, OccurrenceId, SessionId, ToolStatus, TurnId};
+use ion_core::{
+    CommitPlan, Entry, JournalError, OccurrenceId, RecoveryProof, SessionId, ToolStatus, TurnId,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore, watch};
@@ -400,7 +402,23 @@ impl Scope {
             let result = tokio::select! {
                 biased;
                 () = signal.cancelled() => Err(ToolError::Cancelled.into()),
-                result = child.prompt(spec.prompt) => result,
+                result = async {
+                    if !create {
+                        let status = child.status_detail().await?;
+                        if status.passive {
+                            let (Some(turn), Some(generation)) = (status.active_turn, status.generation) else {
+                                return Err(JournalError::InvalidTransition("passive child has no turn or generation".into()).into());
+                            };
+                            child.resume(RecoveryProof::CustodyLost {
+                                session_id: child.id().clone(),
+                                turn,
+                                generation,
+                            }).await?;
+                            child.wait(turn).await?;
+                        }
+                    }
+                    child.prompt(spec.prompt).await
+                } => result,
             };
             let report = child.close_with(CloseMode::StopAndJoin).await?;
             if !report.cleanup_errors.is_empty() {

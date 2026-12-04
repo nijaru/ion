@@ -4,7 +4,8 @@ use std::{
 };
 
 use ion_core::{
-    Clock, ContextConfig, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
+    Authority, Clock, ContextConfig, Record, RecoveryProof, RequestKey, Seq, SessionId,
+    SqliteHistory, TurnId,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
@@ -188,6 +189,11 @@ impl Session {
 
     pub async fn resume(&self, proof: RecoveryProof) -> Result<Option<TurnId>, RuntimeError> {
         self.ask(|tx| Command::Resume { proof, tx }).await
+    }
+
+    /// Returns the recorded authority when an unfinished turn is awaiting recovery.
+    pub async fn passive_authority(&self) -> Result<Option<Authority>, RuntimeError> {
+        self.ask(|tx| Command::PassiveAuthority { tx }).await
     }
 
     pub fn observe(&self) -> Observer {

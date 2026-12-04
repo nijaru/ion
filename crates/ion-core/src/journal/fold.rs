@@ -328,6 +328,10 @@ pub(crate) fn apply_entry(
 }
 
 impl ActiveTurnSummary {
+    pub fn authority(&self) -> Option<&crate::Authority> {
+        self.authority.as_ref()
+    }
+
     fn batch_empty(&self) -> bool {
         self.unstarted_calls.is_empty()
             && self.pending_intents.is_empty()

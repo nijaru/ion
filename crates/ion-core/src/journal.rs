@@ -240,6 +240,8 @@ pub enum JournalError {
     InvalidTransition(String),
     #[error("journal writer is fenced")]
     Fenced,
+    #[error("journal writer lease is held")]
+    LeaseHeld,
     #[error("journal busy: {0}")]
     Busy(String),
     #[error("journal storage: {0}")]

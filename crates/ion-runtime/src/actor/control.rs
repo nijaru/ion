@@ -125,6 +125,16 @@ impl SessionActor {
             Command::Wait { turn, tx } => {
                 reply(tx, self.wait(turn).await)?;
             }
+            Command::PassiveAuthority { tx } => {
+                let out = if self.has_active_worker() {
+                    Ok(None)
+                } else {
+                    self.head()
+                        .await
+                        .map(|head| head.active.and_then(|a| a.authority().cloned()))
+                };
+                reply(tx, out)?;
+            }
             Command::Status { tx } => {
                 let out = self.head().await.map(|head| SessionStatus {
                     rev: head.rev,

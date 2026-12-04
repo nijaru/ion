@@ -1,3 +1,7 @@
+mod compact;
+
+pub use compact::{plan_compaction, select_compaction_cut};
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -6,7 +10,7 @@ use ion_wire::{ContentPart, ImageData, Message, OpaqueSig, ProviderId, Role};
 use serde::Serialize;
 
 use crate::journal::tool_calls;
-use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus, TurnId};
+use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextConfig {
@@ -44,7 +48,7 @@ pub fn project_with_envelope(
     cfg: &ContextConfig,
     envelope: usize,
 ) -> ProjectedContext {
-    let req = project(records, target_provider);
+    let req = project(records, target_provider, cfg.keep_recent_turns, None);
     let estimated_bytes = size(&req.messages).saturating_add(envelope);
     ProjectedContext {
         messages: req
@@ -60,12 +64,24 @@ pub fn project_with_envelope(
     }
 }
 
+/// Estimates request bytes when no recent settled turns are reserved from microcompaction.
 pub fn estimate_request_bytes(
     records: &[Record],
     target_provider: &ProviderId,
     envelope: usize,
 ) -> usize {
-    size(&project(records, target_provider).messages).saturating_add(envelope)
+    estimate_with_recent(records, target_provider, 0, envelope)
+}
+
+/// Estimates the same context bytes as projection with the given recent-turn retention.
+pub fn estimate_with_recent(
+    records: &[Record],
+    target_provider: &ProviderId,
+    keep_recent_turns: usize,
+    envelope: usize,
+) -> usize {
+    size(&project(records, target_provider, keep_recent_turns, None).messages)
+        .saturating_add(envelope)
 }
 
 #[derive(Default)]
@@ -75,7 +91,19 @@ struct Projection<'a> {
     microcompacted: usize,
 }
 
-fn project<'a>(records: &'a [Record], target_provider: &ProviderId) -> Projection<'a> {
+fn latest_compaction(records: &[Record]) -> Option<&Record> {
+    records
+        .iter()
+        .rev()
+        .find(|rec| matches!(rec.entry, Entry::Compaction { .. }))
+}
+
+fn project<'a>(
+    records: &'a [Record],
+    target_provider: &ProviderId,
+    keep_recent_turns: usize,
+    compaction: Option<&'a Record>,
+) -> Projection<'a> {
     let mut out = Projection::default();
     let mut covered = Seq(0);
     let mut boundary = Seq(0);
@@ -87,10 +115,7 @@ fn project<'a>(records: &'a [Record], target_provider: &ProviderId) -> Projectio
                 summary,
                 pinned,
             },
-    }) = records
-        .iter()
-        .rev()
-        .find(|rec| matches!(rec.entry, Entry::Compaction { .. }))
+    }) = compaction.or_else(|| latest_compaction(records))
     {
         covered = *covered_through;
         boundary = *seq;
@@ -117,6 +142,15 @@ fn project<'a>(records: &'a [Record], target_provider: &ProviderId) -> Projectio
             _ => {}
         }
     }
+    // Count recent turns at the boundary so later turns cannot change the cached prefix.
+    let recent = keep_recent_turns.checked_sub(1).and_then(|n| {
+        settled
+            .iter()
+            .rev()
+            .nth(n)
+            .or_else(|| settled.first())
+            .copied()
+    });
     let latest = records.iter().rev().find_map(|rec| match &rec.entry {
         Entry::AssistantCommitted { msg, .. }
             if rec.seq > covered
@@ -176,6 +210,7 @@ fn project<'a>(records: &'a [Record], target_provider: &ProviderId) -> Projectio
                             entry,
                             rec.seq < boundary
                                 && settled.contains(turn)
+                                && recent.is_none_or(|first| *turn < first)
                                 && latest != Some(rec.seq)
                                 && signed.is_none_or(|seq| rec.seq > seq),
                         );
@@ -347,42 +382,4 @@ impl Write for ByteCounter {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-pub fn select_compaction_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
-    let covered = records
-        .iter()
-        .rev()
-        .find_map(|rec| match rec.entry {
-            Entry::Compaction {
-                covered_through, ..
-            } => Some(covered_through),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let mut ends = Vec::new();
-    let mut active: Option<TurnId> = None;
-    let mut pending = BTreeSet::new();
-    for rec in records.iter().filter(|rec| rec.seq > covered) {
-        match &rec.entry {
-            Entry::TurnStarted { turn, .. } => active = Some(*turn),
-            Entry::AssistantCommitted { msg, .. } => {
-                pending.extend(tool_calls(rec.seq, msg).map(|(occ, ..)| occ))
-            }
-            Entry::ToolIntent { occ, .. } => {
-                pending.insert(*occ);
-            }
-            Entry::ToolResult { occ, .. } => {
-                pending.remove(occ);
-            }
-            Entry::TurnEnded { turn, .. } if active == Some(*turn) => {
-                ends.push(pending.is_empty().then_some(rec.seq));
-                active = None;
-            }
-            _ => {}
-        }
-    }
-    ends.len()
-        .checked_sub(keep_recent_turns)
-        .and_then(|n| ends[..n].iter().rev().find_map(|seq| *seq))
 }

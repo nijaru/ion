@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+#[path = "sim/compaction.rs"]
+mod compaction;
 #[path = "sim/hardening.rs"]
 mod hardening;
 #[path = "sim/mem.rs"]

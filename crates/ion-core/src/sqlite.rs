@@ -2,13 +2,12 @@ mod artifact;
 mod permissions;
 mod read;
 
-use permissions::private_file;
+use permissions::Lease;
 pub use permissions::{create_private_dir, create_private_dir_all};
 #[cfg(test)]
 mod tests;
 
-use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -57,7 +56,7 @@ const SCHEMA: &str = "
 pub struct SqliteJournal {
     db: Connection,
     head: JournalHead,
-    lease: Option<Lease>,
+    _lease: Option<Lease>,
     fenced: bool,
     #[cfg(test)]
     lose_ack: bool,
@@ -66,56 +65,46 @@ pub struct SqliteJournal {
 impl SqliteJournal {
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
         let path = new_path(path.as_ref())?;
-        let lease = lease(&path)?;
-        Self::create(path, lease, session)
+        let (lease, _) = Lease::open(path, permissions::Open::New)?;
+        Self::create(lease, session, true)
     }
 
     pub fn open_or_create(
         path: impl AsRef<Path>,
         session: SessionId,
     ) -> Result<Self, JournalError> {
-        let path = new_path(path.as_ref())?;
-        let lease = lease(&path)?;
-        match fs::symlink_metadata(&path) {
-            Ok(before) if before.is_file() && before.len() == 0 => {
-                for suffix in ["-wal", "-shm", "-journal"] {
-                    let mut name = path.as_os_str().to_os_string();
-                    name.push(suffix);
-                    match fs::symlink_metadata(name) {
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(err) => return Err(storage(err)),
-                        Ok(_) => return Err(storage("empty journal has SQLite sidecars")),
-                    }
-                }
-                lease.verify()?;
-                permissions::verify_path(&path, &before)?;
-                fs::remove_file(&path).map_err(storage)?;
-                Self::create(path, lease, session)
-            }
-            Ok(before) => Self::reopen(&path, lease, &before),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                Self::create(path, lease, session)
-            }
-            Err(err) => Err(storage(err)),
+        Self::open_or_create_inner(path.as_ref(), session, |_| {})
+    }
+
+    pub fn open_or_create_with_records(
+        path: impl AsRef<Path>,
+        session: SessionId,
+    ) -> Result<(Self, Vec<Record>), JournalError> {
+        let mut records = Vec::new();
+        let db = Self::open_or_create_inner(path.as_ref(), session, |rec| records.push(rec))?;
+        Ok((db, records))
+    }
+
+    fn open_or_create_inner(
+        path: &Path,
+        session: SessionId,
+        visit: impl FnMut(Record),
+    ) -> Result<Self, JournalError> {
+        let (lease, created) = Lease::open(new_path(path)?, permissions::Open::Either)?;
+        if created || fs::metadata(lease.path()).map_err(storage)?.len() == 0 {
+            Self::create(lease, session, created)
+        } else {
+            Self::reopen(lease, visit)
         }
     }
 
-    fn create(path: PathBuf, lease: Lease, session: SessionId) -> Result<Self, JournalError> {
-        let created = private_file()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(storage)?;
-        let before = created.metadata().map_err(storage)?;
-        permissions::verify_path(&path, &before)?;
-        match Self::persistent(&path, Some(&session)).and_then(|db| {
-            permissions::verify_path(&path, &before)?;
-            lease.verify()?;
-            Ok(db)
-        }) {
+    fn create(lease: Lease, session: SessionId, created: bool) -> Result<Self, JournalError> {
+        match ensure_empty_sidecars(lease.path())
+            .and_then(|()| Self::persistent(&lease, Some(&session)))
+        {
             Ok(db) => Ok(Self::new(db, Some(lease), JournalHead::empty(session))),
-            Err(err) if permissions::verify_path(&path, &before).is_err() => Err(err),
-            Err(err) => match fs::remove_file(&path) {
+            Err(err) if !created || lease.verify_lease().is_err() => Err(err),
+            Err(err) => match fs::remove_file(lease.path()) {
                 Ok(()) => Err(err),
                 Err(cleanup) => Err(storage(format!(
                     "{err}; removing new journal failed: {cleanup}"
@@ -125,19 +114,23 @@ impl SqliteJournal {
     }
 
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, JournalError> {
-        let path = new_path(path.as_ref())?;
-        let before = fs::symlink_metadata(&path).map_err(storage)?;
-        reject_hard_links(&path)?;
-        let lease = lease(&path)?;
-        Self::reopen(&path, lease, &before)
+        let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::Existing)?;
+        Self::reopen(lease, |_| {})
     }
 
-    fn reopen(path: &Path, lease: Lease, before: &fs::Metadata) -> Result<Self, JournalError> {
-        permissions::verify_path(path, before)?;
-        let db = Self::persistent(path, None)?;
-        permissions::verify_path(path, before)?;
-        let head = read::verified_head(&db)?;
-        lease.verify()?;
+    pub fn open_existing_with_records(
+        path: impl AsRef<Path>,
+    ) -> Result<(Self, Vec<Record>), JournalError> {
+        let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::Existing)?;
+        let mut records = Vec::new();
+        let db = Self::reopen(lease, |rec| records.push(rec))?;
+        Ok((db, records))
+    }
+
+    fn reopen(lease: Lease, visit: impl FnMut(Record)) -> Result<Self, JournalError> {
+        let db = Self::persistent(&lease, None)?;
+        let head = read::verified_head(&db, visit)?;
+        lease.verify_lease()?;
         permissions::verify_db(&db)?;
         Ok(Self::new(db, Some(lease), head))
     }
@@ -153,19 +146,21 @@ impl SqliteJournal {
         Self {
             db,
             head,
-            lease,
+            _lease: lease,
             fenced: false,
             #[cfg(test)]
             lose_ack: false,
         }
     }
 
-    fn persistent(path: &Path, session: Option<&SessionId>) -> Result<Connection, JournalError> {
+    fn persistent(lease: &Lease, session: Option<&SessionId>) -> Result<Connection, JournalError> {
+        lease.verify_lease()?;
         let mut db = Connection::open_with_flags(
-            path,
+            lease.path(),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(sqlite)?;
+        lease.verify_lease()?;
         permissions::verify_db(&db)?;
         Self::configure(&db)?;
         if let Some(session) = session {
@@ -181,6 +176,8 @@ impl SqliteJournal {
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(storage("SQLite did not enable WAL"));
         }
+        lease.verify_lease()?;
+        permissions::verify_db(&db)?;
         Ok(db)
     }
 
@@ -229,6 +226,7 @@ impl SqliteJournal {
     ) -> Result<ArtifactRef, JournalError> {
         self.writable()?;
         let staged = artifact::stage(id, reader, complete, promised)?;
+        self.writable()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -240,8 +238,8 @@ impl SqliteJournal {
 
     fn writable(&self) -> Result<(), JournalError> {
         if self.fenced
-            || self.lease.as_ref().is_some_and(|lease| {
-                lease.verify().is_err() || permissions::verify_db(&self.db).is_err()
+            || self._lease.as_ref().is_some_and(|lease| {
+                lease.verify_lease().is_err() || permissions::verify_db(&self.db).is_err()
             })
         {
             Err(JournalError::Fenced)
@@ -342,18 +340,16 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn reject_hard_links(path: &Path) -> Result<(), JournalError> {
-    use std::os::unix::fs::MetadataExt;
-
-    if fs::metadata(path).map_err(storage)?.nlink() > 1 {
-        return Err(storage("hard-linked journal database"));
+fn ensure_empty_sidecars(path: &Path) -> Result<(), JournalError> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        match fs::symlink_metadata(name) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(storage(err)),
+            Ok(_) => return Err(storage("empty journal has SQLite sidecars")),
+        }
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn reject_hard_links(_: &Path) -> Result<(), JournalError> {
     Ok(())
 }
 
@@ -366,40 +362,6 @@ fn new_path(path: &Path) -> Result<PathBuf, JournalError> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     Ok(fs::canonicalize(parent).map_err(storage)?.join(name))
-}
-
-struct Lease {
-    path: PathBuf,
-    file: File,
-}
-
-impl Lease {
-    fn verify(&self) -> Result<(), JournalError> {
-        permissions::verify_path(&self.path, &self.file.metadata().map_err(storage)?)
-    }
-}
-
-fn lease(path: &Path) -> Result<Lease, JournalError> {
-    let mut sidecar = OsString::from(path.as_os_str());
-    sidecar.push(".lock");
-    // Keep the inode across writer handoffs so contenders always lock the same file.
-    let file = permissions::lock_file()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&sidecar)
-        .map_err(storage)?;
-    file.try_lock().map_err(|err| match err {
-        fs::TryLockError::WouldBlock => JournalError::Busy("writer lease is held".into()),
-        fs::TryLockError::Error(err) => storage(err),
-    })?;
-    let lease = Lease {
-        path: sidecar.into(),
-        file,
-    };
-    lease.verify()?;
-    Ok(lease)
 }
 
 fn sqlite(err: rusqlite::Error) -> JournalError {

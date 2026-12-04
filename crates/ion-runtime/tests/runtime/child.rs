@@ -1,0 +1,232 @@
+use std::{path::PathBuf, sync::Arc};
+
+use ion_core::{Event, Journal, SqliteJournal, TurnMachine};
+use ion_runtime::*;
+use serde_json::{Value, json};
+use tempfile::tempdir;
+use tokio::sync::Semaphore;
+
+use super::{
+    call, calls,
+    extensions::{spec, started},
+    input, model, say,
+};
+
+#[tokio::test]
+async fn child_inherits_profile_and_joins_on_parent_cancellation() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path().join("child");
+    std::fs::create_dir(&cwd).unwrap();
+    let enter = Arc::new(Semaphore::new(0));
+    let cancel = Arc::new(Semaphore::new(0));
+    let exit = Arc::new(Semaphore::new(0));
+    let child: Arc<dyn Tool> = Arc::new(fn_tool(spec("block"), {
+        let (enter, cancel, exit) = (enter.clone(), cancel.clone(), exit.clone());
+        let cwd = cwd.canonicalize().unwrap();
+        move |_: Value, ctx: ToolContext| {
+            assert_eq!(ctx.cwd, cwd);
+            let (enter, cancel, exit) = (enter.clone(), cancel.clone(), exit.clone());
+            async move {
+                enter.add_permits(1);
+                ctx.cancel.cancelled().await;
+                cancel.add_permits(1);
+                started(&exit).await;
+                Err(ToolError::Cancelled)
+            }
+        }
+    }));
+    let parent: Arc<dyn Tool> = Arc::new(fn_tool(
+        spec("parent"),
+        |_: Value, ctx: ToolContext| async move {
+            for spec in [
+                ChildSession {
+                    tools: Some(vec!["missing".into()]),
+                    ..ChildSession::new("child")
+                },
+                ChildSession {
+                    memory: true,
+                    resume: Some("00000000-0000-0000-0000-000000000000".into()),
+                    ..ChildSession::new("child")
+                },
+                ChildSession {
+                    cwd: Some(PathBuf::from("parent.db")),
+                    ..ChildSession::new("child")
+                },
+            ] {
+                assert!(matches!(
+                    ctx.spawn_child(spec).await,
+                    Err(RuntimeError::InvalidConfig(_))
+                ));
+            }
+            let child = ctx.spawn_child(ChildSession {
+                cwd: Some(PathBuf::from("child")),
+                ..ChildSession::new("child")
+            });
+            tokio::select! {
+                _ = ctx.cancel.cancelled() => Err(ToolError::Cancelled),
+                out = child => out.map(|_| ToolOutput::default()).map_err(|e| ToolError::Failed(e.to_string())),
+            }
+        },
+    ));
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            calls(vec![call("1", "parent", json!({}))]),
+            calls(vec![call("2", "block", json!({}))]),
+        ]),
+        model(),
+    )
+    .cwd(dir.path())
+    .tools(vec![parent, child])
+    .build()
+    .unwrap();
+    let s = rt
+        .open_or_create(dir.path().join("parent.db"))
+        .await
+        .unwrap();
+    let turn = s.submit(input("parent")).await.unwrap().turn();
+    started(&enter).await;
+    let mut stop = Box::pin(s.interrupt());
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    started(&cancel).await;
+    assert!(futures_util::poll!(&mut stop).is_pending());
+    let child = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|path| {
+            path.extension().is_some_and(|ext| ext == "db")
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("child-")
+        })
+        .unwrap();
+    assert!(SqliteJournal::open_existing(&child).is_err());
+    exit.add_permits(1);
+    stop.await.unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    assert!(
+        SqliteJournal::open_existing(&child)
+            .unwrap()
+            .head()
+            .unwrap()
+            .active
+            .is_none()
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempdir().unwrap();
+    let id = "00000000-0000-0000-0000-000000000123";
+    let count = Arc::new(AtomicUsize::new(0));
+    let leaf = Arc::new(fn_tool(spec("unsafe"), {
+        let count = count.clone();
+        move |_: Value, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async { Ok(ToolOutput::default()) }
+        }
+    }));
+    let parent = Arc::new(fn_tool(
+        spec("parent"),
+        move |_: Value, ctx: ToolContext| async move {
+            let out = ctx
+                .spawn_child(ChildSession {
+                    resume: Some(id.into()),
+                    tools: Some(vec!["unsafe".into()]),
+                    ..ChildSession::new("follow up")
+                })
+                .await
+                .map_err(|err| ToolError::Failed(err.to_string()))?;
+            Ok(ToolOutput {
+                model_view: out.summary.text,
+                ..ToolOutput::default()
+            })
+        },
+    ));
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![call("parent", "parent", json!({}))]),
+        say("recovered child"),
+        say("follow-up done"),
+        say("parent done"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .cwd(dir.path())
+        .tools(vec![parent, leaf.clone()])
+        .build()
+        .unwrap();
+    let s = rt
+        .open_or_create(dir.path().join("parent.db"))
+        .await
+        .unwrap();
+
+    let hash = Sha256::digest(s.id().0.as_bytes());
+    let path = dir.path().join(format!("child-{hash:x}-{id}.db"));
+    let mut db = SqliteJournal::open_new(&path, SessionId("lost-child".into())).unwrap();
+    let mut profile = (**rt.profile()).clone();
+    profile.tools = ToolCatalog::new([leaf.clone() as Arc<dyn Tool>]).unwrap();
+    let start = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: input("interrupted child"),
+            authority: profile.authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(start.plan.unwrap()).unwrap();
+    let a = db.head().unwrap().active.unwrap();
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::ModelDone {
+            turn: a.turn,
+            attempt: a.in_flight_attempt.unwrap(),
+            rejected: Vec::new(),
+            wall_ms: WallMs(2),
+            resp: calls(vec![call("lost", "unsafe", json!({}))]),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
+    assert_eq!(db.head().unwrap().active.unwrap().pending_intents.len(), 1);
+    leaf.execute(
+        json!({}),
+        ToolContext::new(dir.path().into(), Default::default(), 0),
+    )
+    .await
+    .unwrap();
+    drop(db);
+
+    assert_eq!(s.prompt("resume child").await.unwrap().text, "parent done");
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    let req = script.requests();
+    assert_eq!(req.len(), 4);
+    assert!(
+        req[1]
+            .messages
+            .iter()
+            .flat_map(|msg| &msg.parts)
+            .any(|part| matches!(
+                part, ContentPart::ToolResult { call_id, is_error: true, .. } if call_id == "lost"
+            ))
+    );
+    assert_eq!(req[2].messages.last(), Some(&input("follow up")));
+    assert!(req[3].messages.iter().flat_map(|msg| &msg.parts).any(|part| matches!(
+        part, ContentPart::ToolResult { text, is_error: false, .. } if text == "follow-up done"
+    )));
+    let h = SqliteHistory::open(&path).unwrap();
+    assert!(h.unfinished_turn().unwrap().is_none());
+    let records = h.page(Seq(0), 64).unwrap();
+    assert!(records.iter().any(|rec| matches!(
+        &rec.entry, Entry::ToolResult { call_id, status: ToolStatus::Unknown, .. } if call_id == "lost"
+    )));
+    s.close().await.unwrap();
+}

@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_core::{Authority, Clock, ContextConfig};
-use ion_wire::{Effort, ModelRef};
+use ion_wire::{Effort, Message, ModelRef, Request};
 
 use crate::{HookPipeline, ModelProvider, RuntimeError, SystemClock, Tool, ToolCatalog};
 
@@ -72,9 +72,20 @@ impl RuntimeProfile {
         Ok(())
     }
 
+    pub(crate) fn request(&self, messages: Vec<Message>) -> Request {
+        Request {
+            model: self.model.clone(),
+            system: self.system.clone(),
+            messages,
+            tools: self.tools.specs().cloned().collect(),
+            max_output: self.max_output,
+            effort: self.effort,
+            continuation: None,
+        }
+    }
+
     pub(crate) fn envelope(&self) -> usize {
-        let tools: Vec<_> = self.tools.specs().collect();
-        serde_json::to_vec(&(&self.system, tools)).map_or(usize::MAX, |buf| buf.len())
+        serde_json::to_vec(&self.request(Vec::new())).map_or(usize::MAX, |buf| buf.len() - 2)
     }
 }
 

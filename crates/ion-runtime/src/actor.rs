@@ -7,8 +7,8 @@ mod work;
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use ion_core::{
-    CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError, Record,
-    RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
+    Authority, CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError,
+    Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
 };
 use ion_wire::{Message, Usage};
 use tokio::{
@@ -86,6 +86,9 @@ pub(crate) enum Command {
     Wait {
         turn: TurnId,
         tx: Reply<Settlement>,
+    },
+    PassiveAuthority {
+        tx: Reply<Option<Authority>>,
     },
     Status {
         tx: Reply<SessionStatus>,
@@ -264,6 +267,7 @@ impl SessionActor {
             return Err(MachineError::TurnActive(a.turn).into());
         }
         let turn = a.turn;
+        self.activate();
         let ev = Event::Resume {
             proof,
             authority: self.profile.authority(),

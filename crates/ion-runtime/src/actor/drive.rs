@@ -3,7 +3,7 @@ use ion_core::{
     AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail, MachineError,
     ToolStatus, TurnId, batch_allowance,
 };
-use ion_wire::{ContentPart, Request, Response, StopReason, WireError};
+use ion_wire::{ContentPart, Response, StopReason, WireError};
 use std::{
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
@@ -68,21 +68,30 @@ impl SessionActor {
                 }
                 let p = self.profile.clone();
                 let cfg = p.clone();
-                let out = self.store.call(move |s| Ok(s.project(&cfg))).await?;
+                let out = self
+                    .store
+                    .call(move |s| {
+                        let envelope = cfg.envelope();
+                        let out = s.project(&cfg, envelope);
+                        if out.needs_compaction
+                            && let Some(entry) = s.plan_compaction(&cfg, envelope)
+                        {
+                            let head = s.journal().head()?;
+                            s.commit(CommitPlan {
+                                expected_rev: head.rev,
+                                entries: vec![entry],
+                            })?;
+                            return Ok(s.project(&cfg, envelope));
+                        }
+                        Ok(out)
+                    })
+                    .await?;
                 self.budget = p
                     .context
                     .max_input_bytes
                     .saturating_sub(p.context.reply_reserve_bytes)
                     .saturating_sub(out.estimated_bytes);
-                let req = Request {
-                    model: p.model.clone(),
-                    system: p.system.clone(),
-                    messages: out.messages,
-                    tools: p.tools.specs().cloned().collect(),
-                    max_output: p.max_output,
-                    effort: p.effort,
-                    continuation: None,
-                };
+                let req = p.request(out.messages);
                 let notices = self.notices.clone();
                 self.work = Some(Work {
                     join: tokio::spawn(async move {

@@ -25,13 +25,16 @@ impl JournalStore {
         Self::Mem(MemJournal::new(id()))
     }
 
-    pub(super) fn open(path: &Path, create: bool) -> Result<(Self, PathBuf), RuntimeError> {
-        let db = if create {
-            SqliteJournal::open_or_create(path, id())?
+    pub(super) fn open(
+        path: &Path,
+        create: bool,
+    ) -> Result<(Self, PathBuf, Vec<Record>), RuntimeError> {
+        let (db, records) = if create {
+            SqliteJournal::open_or_create_with_records(path, id())?
         } else {
-            SqliteJournal::open_existing(path)?
+            SqliteJournal::open_existing_with_records(path)?
         };
-        Ok((Self::Sqlite(db), path.canonicalize()?))
+        Ok((Self::Sqlite(db), path.canonicalize()?, records))
     }
 
     pub(super) fn journal(&self) -> &dyn Journal {
@@ -161,14 +164,17 @@ impl Owner {
         path: Option<(PathBuf, bool)>,
         notices: broadcast::Sender<Notice>,
     ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
-        let (db, path) = match path {
+        let (db, path, records) = match path {
             Some((path, create)) => {
-                let (db, path) = JournalStore::open(&path, create)?;
-                (db, Some(path))
+                let (db, path, records) = JournalStore::open(&path, create)?;
+                (db, Some(path), records)
             }
-            None => (JournalStore::memory(), None),
+            None => (JournalStore::memory(), None, Vec::new()),
         };
-        let index = Index::load(&db)?;
+        let mut index = Index::default();
+        for rec in records {
+            index.apply(&rec);
+        }
         Ok((Self { db, index, notices }, path))
     }
 
@@ -212,17 +218,34 @@ impl Owner {
         self.index.ended.get(&turn).cloned()
     }
 
-    pub(super) fn project(&self, p: &crate::RuntimeProfile) -> ion_core::ProjectedContext {
+    pub(super) fn project(
+        &self,
+        p: &crate::RuntimeProfile,
+        envelope: usize,
+    ) -> ion_core::ProjectedContext {
         ion_core::project_with_envelope(
             &self.index.context,
             &p.model.provider,
             &p.context,
-            p.envelope(),
+            envelope,
         )
     }
 
+    pub(super) fn plan_compaction(
+        &self,
+        p: &crate::RuntimeProfile,
+        envelope: usize,
+    ) -> Option<Entry> {
+        ion_core::plan_compaction(&self.index.context, &p.model.provider, &p.context, envelope)
+    }
+
     pub(super) fn estimate_request_bytes(&self, p: &crate::RuntimeProfile) -> usize {
-        ion_core::estimate_request_bytes(&self.index.context, &p.model.provider, p.envelope())
+        ion_core::context::estimate_with_recent(
+            &self.index.context,
+            &p.model.provider,
+            p.context.keep_recent_turns,
+            p.envelope(),
+        )
     }
 
     pub(super) fn seal(
@@ -273,7 +296,6 @@ fn id() -> SessionId {
 
 #[derive(Default)]
 struct Index {
-    rev: Seq,
     context: Vec<Record>,
     compacted_at: Option<Seq>,
     ended: HashMap<TurnId, TurnSummary>,
@@ -282,21 +304,7 @@ struct Index {
 }
 
 impl Index {
-    fn load(store: &JournalStore) -> Result<Self, RuntimeError> {
-        let mut out = Self::default();
-        loop {
-            let page = store.journal().records_from(out.rev, 256)?;
-            if page.is_empty() {
-                return Ok(out);
-            }
-            for rec in page {
-                out.apply(&rec);
-            }
-        }
-    }
-
     fn apply(&mut self, rec: &Record) {
-        self.rev = rec.seq;
         match &rec.entry {
             Entry::AssistantCommitted { msg, usage, .. } => {
                 for part in &msg.parts {

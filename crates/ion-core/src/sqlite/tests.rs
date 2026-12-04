@@ -53,7 +53,8 @@ fn reopen_after_lost_sqlite_acknowledgment() {
     );
     drop(j);
 
-    let j = SqliteJournal::open_existing(&path).unwrap();
+    let (j, records) = SqliteJournal::open_existing_with_records(&path).unwrap();
+    assert_eq!(records, j.all_records().unwrap());
     let rec = j.lookup_key(&key).unwrap().unwrap();
     assert_eq!(rec.seq, Seq(1));
     assert_eq!(rec.turn, TurnId(1));
@@ -192,13 +193,12 @@ fn writer_lease_rejects_symlinks() {
     let dir = std::env::temp_dir().join(format!("ion-core-lock-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("test.db");
-    let lock = dir.join("test.db.lock");
     let target = dir.join("target");
     fs::write(&target, b"keep").unwrap();
-    std::os::unix::fs::symlink(&target, &lock).unwrap();
-    let out = SqliteJournal::open_new(&path, SessionId("test".into()));
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let out = SqliteJournal::open_or_create(&path, SessionId("test".into()));
     assert!(out.is_err());
-    assert!(!path.exists());
+    assert!(path.is_symlink());
     assert_eq!(fs::read(&target).unwrap(), b"keep");
     fs::remove_dir_all(dir).unwrap();
 }
@@ -285,11 +285,11 @@ fn sqlite_rejects_triggers_and_empty_aborted_create() {
     assert!(!path.exists());
     fs::remove_dir(&rollback).unwrap();
 
-    File::create(&path).unwrap();
-    let held = lease(&path).unwrap();
+    fs::File::create(&path).unwrap();
+    let (held, _) = Lease::open(path.clone(), permissions::Open::Existing).unwrap();
     assert!(matches!(
         SqliteJournal::open_or_create(&path, id.clone()),
-        Err(JournalError::Busy(_))
+        Err(JournalError::LeaseHeld)
     ));
     drop(held);
     assert!(SqliteJournal::open_existing(&path).is_err());
@@ -334,7 +334,7 @@ fn keyed_plan(j: &SqliteJournal) -> CommitPlan {
 fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
     let mut j = SqliteJournal::in_memory(SessionId("indexed".into())).unwrap();
     j.commit(keyed_plan(&j)).unwrap();
-    read::verified_head(&j.db).unwrap();
+    read::verified_head(&j.db, |_| {}).unwrap();
     for sql in [
         "UPDATE entries SET req_key = 'different' WHERE seq = 1",
         "UPDATE entries SET input_hash = zeroblob(32) WHERE seq = 1",
@@ -345,7 +345,10 @@ fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
         j.db.execute_batch("SAVEPOINT tamper").unwrap();
         j.db.execute_batch(sql).unwrap();
         assert!(
-            matches!(read::verified_head(&j.db), Err(JournalError::Storage(_))),
+            matches!(
+                read::verified_head(&j.db, |_| {}),
+                Err(JournalError::Storage(_))
+            ),
             "{sql}"
         );
         j.db.execute_batch("ROLLBACK TO tamper; RELEASE tamper")
@@ -370,4 +373,42 @@ fn sqlite_commit_rolls_back_when_insert_is_ignored() {
     assert_eq!(j.head().unwrap().rev, Seq(0));
     j.db.execute_batch("DROP TRIGGER ignored").unwrap();
     j.commit(plan).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn writer_lease_stays_with_the_database_inode_across_rename_and_unlink() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = std::env::temp_dir().join(format!("ion-core-inode-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("session.db");
+    let moved = dir.join("moved.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("writer".into())).unwrap();
+    let hist = SqliteHistory::open(&path).unwrap();
+    let plan = keyed_plan(&db);
+    db.commit(plan).unwrap();
+    let records = hist.page(Seq(0), 32).unwrap();
+    assert_eq!(hist.rev().unwrap(), db.head().unwrap().rev);
+    assert!(!records.is_empty());
+    assert!(matches!(
+        SqliteJournal::open_existing(&path),
+        Err(JournalError::LeaseHeld)
+    ));
+    drop(hist);
+
+    fs::rename(&path, &moved).unwrap();
+    assert_eq!(db.head(), Err(JournalError::Fenced));
+    assert!(matches!(
+        SqliteJournal::open_existing(&moved),
+        Err(JournalError::LeaseHeld)
+    ));
+    let file = fs::OpenOptions::new().write(true).open(&moved).unwrap();
+    fs::remove_file(&moved).unwrap();
+    assert_eq!(file.metadata().unwrap().nlink(), 0);
+    assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+
+    drop(db);
+    permissions::lock(&file).unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

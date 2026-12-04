@@ -1,6 +1,10 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "runtime/child.rs"]
+mod child;
+#[path = "runtime/compaction.rs"]
+mod compaction;
 #[path = "runtime/custody.rs"]
 mod custody;
 #[path = "runtime/extensions.rs"]
