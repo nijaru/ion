@@ -274,7 +274,8 @@ for mode in ("inline", "fullscreen"):
                     segment_start = len(output)
                     os.write(master, b"!!printf '%s%s\\n\\377' PRIVATE_ OUTPUT\r")
                     step = 4
-                if step == 4 and b"PRIVATE_OUTPUT" in segment and b"not shared with model" in segment and b"Full output (stdout):" in segment and program_ready(output):
+                if step == 4 and b"PRIVATE_OUTPUT" in segment and b"not shared with model" in segment and b"Artifact 0" in segment and program_ready(output):
+                    assert b"Temporary copy" not in segment, "compact output advertised the spill instead of the capture"
                     segment_start = len(output)
                     os.write(master, b"\x1bo")
                     step = 5

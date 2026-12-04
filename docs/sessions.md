@@ -171,7 +171,7 @@ The coding `history` tool searches recorded evidence without rerunning effects. 
 
 ### Read an artifact
 
-If the **Full output** file is gone, open the latest output with Alt-O (or use `/tool N` for a specific tool). Scroll until the capture summary is visible and press `s` (**save output**). Ion saves the selected result’s retained streams. In `/tool all`, it saves the streams from the first visible capture summary. The raw files go in a new private `ion-output-…` directory in the workspace. It does not rerun the command. If the capture is incomplete, only the retained bytes are saved.
+An artifact next to a command means its bytes were captured in the Session. An expanded command can also show a **Temporary copy** path; that file may be gone after reopening. To recover the Session bytes, open the latest output with Alt-O (or use `/tool N` for a specific tool), scroll to the capture summary, and press `s` (**save output**). In `/tool all`, `s` saves the streams from the first visible capture summary. The raw files go in a new private `ion-output-…` directory in the workspace. Saving does not rerun the command. If the capture is incomplete, only the retained bytes are saved.
 
 The model can call `history` with `{"action":"artifact","entry":N,"artifact":0}` to read a referenced capture by one-based source entry and zero-based artifact index. For composed child calls, Code Mode uses `inspectSaved({kind:'artifact',parent,child,artifact:0})`, including committed children of the current invocation.
 

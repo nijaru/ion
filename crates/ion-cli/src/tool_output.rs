@@ -374,16 +374,22 @@ pub(crate) fn render_command(
             };
             note(rows, prefix, &notice, width, detail.theme);
         }
-        if let Some(path) = output[format!("{stream}_file")].as_str() {
+        // The capture index is recorded only when this stream has a Session
+        // receipt. A spill path is a historical convenience, not an availability
+        // check: it may already be gone when these rows are rendered.
+        let retained = output[format!("{stream}_artifact")].as_u64().is_some();
+        if (!retained || detail.detail == OutputDetail::Expanded)
+            && let Some(path) = output[format!("{stream}_file")].as_str()
+        {
             let label = if incomplete {
-                "Partial output"
+                "Temporary partial copy"
             } else {
-                "Full output"
+                "Temporary copy"
             };
             note(
                 rows,
                 prefix,
-                &format!("{label} ({stream}):"),
+                &format!("{label} ({stream}; may be gone):"),
                 width,
                 detail.theme,
             );
@@ -861,43 +867,54 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn successful_truncated_stdout_keeps_a_bounded_tail_in_compact_output() {
+    fn command_prefers_session_capture_but_keeps_temporary_copy_as_fallback() {
         let theme = Theme::default();
-        let detail = RenderOptions::new(
-            OutputDetail::Compact,
-            &theme,
-            ThinkingVisibility::Hidden,
-            std::path::Path::new("/workspace"),
-        );
-        for complete in [true, false] {
-            let output = json!({
-                "stdout": "BEGIN\nprogress 1\nprogress 2\nprogress 3\nPASSED\n",
-                "stdout_truncated": true,
-                "stdout_complete": complete,
-                "stdout_omitted_bytes": 5000,
-                "stdout_file": "/tmp/capture",
-            });
-            let mut rows = vec![];
-            render_command(&mut rows, &output, "", 100, &detail, 3, true);
-            let text = rows
-                .iter()
-                .map(|row| row.line.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(text.contains("PASSED"), "{text}");
-            assert!(
-                !text.contains("BEGIN") && !text.contains("progress 1"),
-                "{text}"
+        for mode in [OutputDetail::Compact, OutputDetail::Expanded] {
+            let detail = RenderOptions::new(
+                mode,
+                &theme,
+                ThinkingVisibility::Hidden,
+                std::path::Path::new("/workspace"),
             );
-            let disclosure = if complete {
-                "Full output"
-            } else {
-                "Partial output"
-            };
-            assert!(
-                text.contains(disclosure) && text.contains("/tmp/capture"),
-                "{text}"
-            );
+            for (complete, retained) in [(true, None), (true, Some(0)), (false, Some(0))] {
+                let output = json!({
+                    "stdout": "BEGIN\nprogress 1\nprogress 2\nprogress 3\nPASSED\n",
+                    "stdout_truncated": true,
+                    "stdout_complete": complete,
+                    "stdout_omitted_bytes": 5000,
+                    "stdout_file": "/tmp/capture",
+                    "stdout_artifact": retained,
+                });
+                let mut rows = vec![];
+                render_command(&mut rows, &output, "", 100, &detail, 3, true);
+                let text = rows
+                    .iter()
+                    .map(|row| row.line.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(text.contains("PASSED"), "{text}");
+                if mode == OutputDetail::Compact {
+                    assert!(
+                        !text.contains("BEGIN") && !text.contains("progress 1"),
+                        "{text}"
+                    );
+                }
+                if retained.is_some() && mode == OutputDetail::Compact {
+                    assert!(!text.contains("/tmp/capture"), "{text}");
+                } else {
+                    let disclosure = if complete {
+                        "Temporary copy"
+                    } else {
+                        "Temporary partial copy"
+                    };
+                    assert!(
+                        text.contains(disclosure)
+                            && text.contains("may be gone")
+                            && text.contains("/tmp/capture"),
+                        "{text}"
+                    );
+                }
+            }
         }
     }
 
