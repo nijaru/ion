@@ -11,15 +11,38 @@ use crate::{
     session::ModelContextSnapshot,
     tool_set::{ToolDispatch, ToolExecution},
 };
-use ion_ai::ToolCall;
+use ion_ai::{Content, Message, Role, ToolCall, ToolResult};
 use std::collections::BTreeSet;
 use tokio_util::sync::CancellationToken;
+
+fn framed_message_bytes(message: &Message) -> Result<usize, serde_json::Error> {
+    Ok(
+        crate::json_size::encoded_len(&crate::prompt_size::NeutralMessage::from(message))?
+            .saturating_add(1),
+    ) // Array separator in the next request.
+}
+
+fn result_frame_bytes(call: &ToolCall) -> Result<usize, serde_json::Error> {
+    let empty = Message {
+        role: Role::Tool,
+        content: vec![Content::ToolResult(ToolResult {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            result: serde_json::Value::Null,
+            images: Vec::new(),
+            is_error: false,
+        })],
+        provider_replay: None,
+    };
+    Ok(framed_message_bytes(&empty)?.saturating_sub(b"null".len()))
+}
 
 pub(super) struct OrderedBatch {
     calls: Vec<ToolCall>,
     entry: u64,
     plan: RequestPlan,
     warmer: Option<PromptCacheWarmer>,
+    result_bytes: Option<usize>,
     never_dispatched: BTreeSet<String>,
 }
 
@@ -31,9 +54,11 @@ impl OrderedBatch {
         policy: Option<PromptCacheWarmingPolicy>,
         usage: ion_ai::Usage,
         started: MonotonicTime,
+        result_bytes: Option<usize>,
     ) -> Self {
         let warmer = policy.and_then(|policy| PromptCacheWarmer::new(policy, usage, started));
         Self {
+            result_bytes,
             never_dispatched: calls.iter().map(|call| call.id.clone()).collect(),
             calls,
             entry,
@@ -61,7 +86,8 @@ impl OrderedBatch {
         let session = io.session();
         let clock = agent.clock.as_ref();
         let catalog = self.plan.catalog();
-        let output_budget = agent.limits.model_tool_output_budget();
+        let route_budget = agent.limits.model_tool_output_budget();
+        let mut remaining_bytes = self.result_bytes;
         let mut activate_tools: Vec<ion_ai::ToolSpec> = Vec::new();
         for (index, call) in self.calls.iter().enumerate() {
             if stop.is_cancelled() {
@@ -82,6 +108,14 @@ impl OrderedBatch {
                 self.plan.reasoning(),
             );
             let (progress, preview) = tokio::sync::watch::channel(Default::default());
+            let slots = self.calls.len() - index;
+            let output_budget = remaining_bytes
+                .and_then(|bytes| {
+                    result_frame_bytes(call)
+                        .ok()
+                        .map(|frame| (bytes / slots).saturating_sub(frame))
+                })
+                .map_or(route_budget, |share| route_budget.min(share));
             let invocation = invocation
                 .with_output_progress(progress)
                 .with_model_output_budget(output_budget)
@@ -183,6 +217,13 @@ impl OrderedBatch {
                 name: call.name.clone(),
                 outcome: outcome.clone(),
             };
+            let next_remaining = remaining_bytes.filter(|_| slots > 1).and_then(|bytes| {
+                // Price the same model message that the journal will expose.
+                // Use the largest possible entry coordinate for a retrieval note.
+                framed_message_bytes(&settlement.message(u64::MAX, false))
+                    .ok()
+                    .map(|cost| bytes.saturating_sub(cost))
+            });
             io.run(move |session| {
                 session.record_tool_settlement_with_context(
                     turn,
@@ -192,6 +233,7 @@ impl OrderedBatch {
                 )
             })
             .await?;
+            remaining_bytes = next_remaining;
             self.never_dispatched.remove(&call.id);
             observe(AgentEvent::ToolFinished {
                 call_id: call.id.clone(),

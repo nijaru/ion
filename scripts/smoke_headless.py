@@ -32,6 +32,7 @@ reserve_diagnostic = "parser.rs:17: expected an unchanged offset\n"
 read_window_requests = []
 read_window_lines = [f'const route_{i:03} = "é🦀"; // Preserve this record\r\n' for i in range(720)]
 read_window_source = "".join(read_window_lines)
+read_batch_requests = {2: [], 4: []}
 edit_window_requests = []
 edit_window_source = "".join(c * 4700 + "\n" for c in "abc") + "routing = off\n" + "".join(c * 4700 + "\n" for c in "def")
 edit_window_updated = edit_window_source.replace("routing = off", "routing = on")
@@ -85,6 +86,20 @@ class Handler(BaseHTTPRequestHandler):
             elif body["model"] == "read-window-model":
                 read_window_requests.append(body)
                 self.read_window_step(body, event)
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            elif body["model"] in ("read-batch-2", "read-batch-4"):
+                count = int(body["model"][-1])
+                requests = read_batch_requests[count]
+                requests.append(body)
+                if len(requests) == 1:
+                    event({"tool_calls": [
+                        {"index": index, "id": f"read-{index}", "type": "function", "function": {
+                            "name": "read", "arguments": json.dumps({"path": f"pkg/part-{index}.txt"}),
+                        }} for index in range(count)
+                    ]}, "tool_calls")
+                else:
+                    event({"content": "READ_BATCH_OK"}, "stop")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif body["model"] == "edit-window-model":
@@ -816,6 +831,62 @@ def exercise_read_window(work, endpoint):
     print("Ion large source read: exact bounded page, advancing cursor, and retained original after reopen: OK")
 
 
+def exercise_read_batch(work, endpoint):
+    for count in (2, 4):
+        workspace = work / f"read-batch-{count}"
+        target = workspace / "pkg"
+        target.mkdir(parents=True)
+        (target / "AGENTS.md").write_text("Retain parcel descriptions exactly.\n")
+        sources = {
+            f"pkg/part-{index}.txt": "".join(
+                f"line-{line:04}: module {index} maps parcels 🦀 using the observed inventory list\r\n"
+                for line in range(90)
+            ) for index in range(count)
+        }
+        for path, source in sources.items():
+            (workspace / path).write_bytes(source.encode())
+        env = {key: os.environ[key] for key in ("PATH", "SHELL", "TMPDIR") if key in os.environ}
+        env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"))
+        database = workspace / "session.sqlite"
+
+        def invoke(*args):
+            result = subprocess.run([binary, *args], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, (result.stdout[-2000:], result.stderr)
+            return result.stdout
+
+        invoke("use", "fixture", f"read-batch-{count}", "--endpoint", endpoint, "--wire", "chat-completions",
+               "--context-window", "8192", "--max-output-tokens", "768")
+        assert invoke("--session", database, "run", "Compare the parcel descriptions.") == "READ_BATCH_OK\n"
+        requests = read_batch_requests[count]
+        assert len(requests) == 2, (count, [bool(request.get("tools")) for request in requests])
+        initial, next_request = requests
+        assert initial["tools"] and next_request["tools"], "an auxiliary summary replaced the batch"
+        results = [message for message in next_request["messages"] if message["role"] == "tool"]
+        before = entries(database)
+        saved = [fact["data"]["result"] for fact in before if fact["kind"] == "tool_result"]
+        assert len(results) == len(saved) == count
+        for (path, source), fact, message in zip(sources.items(), saved, results, strict=True):
+            assert fact["call_id"] == message["tool_call_id"]
+            outcome = fact["outcome"]
+            raw = outcome["output"]["value"]
+            view = json.loads(message["content"])["result"]
+            assert raw["content"] == source and raw["path"] == view["path"] == path
+            assert raw["base_digest"] == view["base_digest"]
+            assert raw["project_instructions"] == view["project_instructions"]
+            if count == 2:
+                assert outcome["projection"] == "observed" and view == raw
+            else:
+                assert outcome["projection"] == {"page": view} and view["has_more"]
+                assert view["start_line"] == 1 and view["next_line"] > 10
+                assert view["content"] == "".join(source.splitlines(keepends=True)[:view["next_line"] - 1])
+        assert not any(fact["kind"] == "compacted" for fact in before)
+        snapshot = database.read_bytes()
+        assert json.loads(invoke("--session", database, "inspect"))["entries"] == before
+        assert database.read_bytes() == snapshot and len(read_batch_requests[count]) == 2
+    print("Ion native read batches: full fitting reads, exact paged prefixes and scoped facts before compaction: OK")
+
+
 def exercise_edit_window(work, endpoint):
     workspace = work / "edit-window"
     target = workspace / "pkg"
@@ -860,6 +931,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         exercise_result_window(work, endpoint)
         exercise_manual_shell_context(work, endpoint)
         exercise_read_window(work, endpoint)
+        exercise_read_batch(work, endpoint)
         exercise_edit_window(work, endpoint)
         exercise_active_result_reserve(work, endpoint)
         exercise_optional_compaction(work, endpoint)

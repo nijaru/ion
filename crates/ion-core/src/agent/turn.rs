@@ -239,6 +239,11 @@ impl Turn<'_> {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
+                let batch_result_bytes = (calls.len() > 1)
+                    .then(|| crate::prompt_size::MessageBytes::measure(&response.message).ok())
+                    .flatten()
+                    .map(|bytes| plan.batch_result_bytes(bytes, response.usage))
+                    .filter(|&bytes| bytes > 0);
                 let assistant = AssistantRecord {
                     message: response.message,
                     tool_activities: tool_activities.clone(),
@@ -319,6 +324,7 @@ impl Turn<'_> {
                             agent.limits.prompt_cache_warming,
                             response.usage,
                             started,
+                            batch_result_bytes,
                         ))
                         .run(agent, io, turn, &instructions, stop, observe)
                         .await?;

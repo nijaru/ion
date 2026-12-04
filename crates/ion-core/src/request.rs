@@ -77,6 +77,7 @@ pub(crate) struct PreparedRequest {
     scope: RequestScope,
     limits: AgentLimits,
     output_budget: Option<u32>,
+    estimated_input_tokens: u64,
 }
 
 pub(crate) struct IssuedRequest {
@@ -243,6 +244,7 @@ impl PreparedRequest {
             scope: metrics.scope,
             limits,
             output_budget: metrics.output_budget,
+            estimated_input_tokens: metrics.estimated_input_tokens,
         })
     }
 
@@ -366,6 +368,44 @@ impl RequestPlan {
     pub fn keep_bytes(&self) -> usize {
         self.prepared.limits.compaction_keep_bytes(
             self.prepared.measurement.fixed_input_tokens() + u64::from(self.output_reserve()),
+        )
+    }
+
+    /// Estimated room for the next batch's framed results. New steering,
+    /// changed declarations and opaque provider context are accounted for
+    /// by the ordinary next-request planner, not promised by this estimate.
+    pub fn batch_result_bytes(
+        &self,
+        assistant: crate::prompt_size::MessageBytes,
+        usage: Usage,
+    ) -> usize {
+        let retained_room = self
+            .prepared
+            .limits
+            .max_request_bytes
+            .saturating_sub(self.prepared.measurement.retained_bytes())
+            .saturating_sub(assistant.retained().saturating_add(1));
+        let Some(window) = self.prepared.limits.context_window_tokens else {
+            return retained_room;
+        };
+        let baseline = self
+            .prepared
+            .estimated_input_tokens
+            .max(usage.input_tokens.unwrap_or_default());
+        let reply = calibration::bytes_to_tokens(assistant.neutral.saturating_add(1))
+            .max(usage.output_tokens.unwrap_or_default());
+        // Protect room for a follow-up action, not the preferred reserve for
+        // a full answer. The normal planner must not trade fresh evidence for
+        // more output tokens when this continuation already fits.
+        let continuation_reserve = self.output_reserve().clamp(1, 128);
+        let token_room = u64::from(window)
+            .saturating_sub(baseline)
+            .saturating_sub(reply)
+            .saturating_sub(u64::from(continuation_reserve));
+        retained_room.min(
+            usize::try_from(token_room)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(3),
         )
     }
 
