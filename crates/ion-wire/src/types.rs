@@ -88,6 +88,7 @@ pub enum StopReason {
     Other(String),
 }
 
+/// Provider token counts where `input` is total prompt tokens (including `cache_read` and `cache_write`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input: u64,
@@ -127,11 +128,12 @@ pub fn is_silent_overflow(resp: &Response, context_window: u64) -> bool {
     let Some(usage) = resp.usage.filter(|_| context_window > 0) else {
         return false;
     };
-    let input = u128::from(usage.input) + u128::from(usage.cache_read);
-    let window = u128::from(context_window);
+    let input = usage
+        .input
+        .max(usage.cache_read.saturating_add(usage.cache_write));
     match resp.stop {
-        StopReason::EndTurn => input > window,
-        StopReason::MaxTokens => usage.output == 0 && input >= window,
+        StopReason::EndTurn => input > context_window,
+        StopReason::MaxTokens => usage.output == 0 && input >= context_window,
         _ => false,
     }
 }
@@ -262,8 +264,8 @@ mod tests {
             parts: vec![],
             stop: StopReason::EndTurn,
             usage: Some(Usage {
-                input: 80,
-                cache_read: 20,
+                input: 100,
+                cache_read: 80,
                 ..Usage::default()
             }),
             response_id: None,
@@ -280,7 +282,8 @@ mod tests {
         assert!(!is_silent_overflow(&resp, 99));
         resp.stop = StopReason::EndTurn;
         resp.usage.as_mut().unwrap().input = u64::MAX;
-        assert!(is_silent_overflow(&resp, u64::MAX));
+        assert!(!is_silent_overflow(&resp, u64::MAX));
+        assert!(is_silent_overflow(&resp, u64::MAX - 1));
         resp.usage = None;
         assert!(!is_silent_overflow(&resp, 100));
     }

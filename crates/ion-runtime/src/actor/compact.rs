@@ -65,9 +65,11 @@ impl SessionActor {
             })
             .await?;
         let window = p.compaction.context_window;
-        let over_tokens = window
-            .zip(tokens)
-            .is_some_and(|(win, n)| n > win.saturating_sub(p.compaction.reserve_tokens));
+        let over_tokens = window.zip(tokens).is_some_and(|(win, n)| {
+            // Keep small local context windows usable even when default reserve_tokens exceeds win.
+            let reserve = p.compaction.reserve_tokens.min(win / 4);
+            n > win.saturating_sub(reserve)
+        });
         if proactive
             && p.compaction.enabled
             && self.pending_compaction.is_none()
@@ -148,10 +150,11 @@ impl SessionActor {
                 if forced {
                     context.keep_recent_turns = 0;
                 } else if let Some(window) = cfg.compaction.context_window {
+                    let reserve = cfg.compaction.reserve_tokens.min(window / 4);
                     let keep = cfg
                         .compaction
                         .keep_recent_tokens
-                        .min(window.saturating_sub(cfg.compaction.reserve_tokens));
+                        .min(window.saturating_sub(reserve) / 2);
                     context.keep_recent_turns =
                         context.keep_recent_turns.max(recent_turns(records, keep));
                 }

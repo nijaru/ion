@@ -319,7 +319,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     assert_eq!(
         estimate_context_tokens(&records, &provider, &cfg, 500),
         ContextUsage {
-            tokens: 190,
+            tokens: 120,
             from_usage: true,
             estimated_bytes: 0,
         }
@@ -329,7 +329,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     let out = estimate_context_tokens(&records, &provider, &cfg, 500);
     let bytes = serde_json::to_vec(&[msg("trailing")]).unwrap().len();
     assert_eq!(out.estimated_bytes, bytes);
-    assert_eq!(out.tokens, 190 + (bytes as u64 * 2).div_ceil(7));
+    assert_eq!(out.tokens, 120 + (bytes as u64 * 2).div_ceil(7));
     assert!(
         !estimate_context_tokens(&records, &ProviderId("foreign".into()), &cfg, 500).from_usage
     );

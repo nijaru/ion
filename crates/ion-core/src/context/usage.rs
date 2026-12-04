@@ -45,10 +45,8 @@ pub(super) fn tokens_for_bytes(bytes: usize) -> u64 {
 
 pub(super) fn reported(stop: &StopReason, usage: Option<Usage>) -> Option<u64> {
     let u = usage.filter(|_| !matches!(stop, StopReason::ContentFilter | StopReason::Other(_)))?;
-    let tokens = u
-        .input
-        .saturating_add(u.output)
-        .saturating_add(u.cache_read)
-        .saturating_add(u.cache_write);
+    // Usage.input already includes cache_read and cache_write across all wire adapters.
+    let input = u.input.max(u.cache_read.saturating_add(u.cache_write));
+    let tokens = input.saturating_add(u.output);
     (tokens > 0).then_some(tokens)
 }
