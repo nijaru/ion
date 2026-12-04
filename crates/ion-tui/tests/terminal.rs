@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    fs::File,
     io::{Read, Write},
     process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
@@ -12,6 +13,12 @@ use std::{
 use ion_runtime::{ModelProvider, Runtime, ScriptedProvider, StreamFuture};
 use ion_tui::run_terminal;
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason};
+use rustix::{
+    fs::{Mode as Perms, OFlags, open},
+    io::{FdFlags, fcntl_getfd, fcntl_setfd},
+    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
+};
 
 struct Provider(ScriptedProvider);
 
@@ -68,43 +75,53 @@ async fn fixture() {
 
 struct Pty {
     child: Child,
+    master: File,
+    slave: File,
+    saved: LocalModes,
     rx: mpsc::Receiver<Vec<u8>>,
     buf: Vec<u8>,
 }
 
 impl Pty {
     fn open(scenario: &str) -> Self {
-        let sh = r#"
-            stty rows 24 cols 100 || exit
-            mode=$(stty -g) || exit
-            printf 'ION_FIXTURE_TTY=%s\n' "$(tty)"
-            "$ION_TUI_TEST_BIN" --exact fixture --nocapture || exit
-            restored=$(stty -g) || exit
-            if [ "$mode" != "$restored" ]; then
-                printf 'ION_MODE_CHANGED: %s -> %s\n' "$mode" "$restored"
-                exit 1
-            fi
-            printf 'ION_MODE_RESTORED\n'
-        "#;
-        let mut cmd = Command::new("script");
-        if cfg!(target_os = "macos") {
-            cmd.args(["-q", "/dev/null", "/bin/sh", "-c", sh]);
-        } else {
-            cmd.args(["-q", "-e", "-c", sh, "/dev/null"]);
-        }
-        let mut child = cmd
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        fcntl_setfd(&master, fcntl_getfd(&master).unwrap() | FdFlags::CLOEXEC).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let path = ptsname(&master, Vec::new()).unwrap();
+        let slave = File::from(
+            open(
+                path,
+                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+                Perms::empty(),
+            )
+            .unwrap(),
+        );
+        tcsetwinsize(
+            &slave,
+            Winsize {
+                ws_col: 100,
+                ws_row: 24,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        let saved = tcgetattr(&slave).unwrap().local_modes;
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fixture", "--nocapture"])
             .env("ION_TUI_PTY_FIXTURE", scenario)
-            .env("ION_TUI_TEST_BIN", std::env::current_exe().unwrap())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let mut out = child.stdout.take().unwrap();
+        let master = File::from(master);
+        let mut reader = master.try_clone().unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let mut buf = [0; 4096];
-            while let Ok(n) = out.read(&mut buf) {
+            while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
                     break;
                 }
@@ -112,18 +129,40 @@ impl Pty {
         });
         Self {
             child,
+            master,
+            slave,
+            saved,
             rx,
             buf: Vec::new(),
         }
     }
 
     fn send(&mut self, s: &str) {
-        self.child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(s.as_bytes())
-            .unwrap();
+        self.master.write_all(s.as_bytes()).unwrap();
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        tcsetwinsize(
+            &self.slave,
+            Winsize {
+                ws_col: cols,
+                ws_row: rows,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        self.signal("-WINCH");
+    }
+
+    fn signal(&self, sig: &str) {
+        assert!(
+            Command::new("kill")
+                .args([sig, &self.child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     fn wait_for(&mut self, s: &str) -> String {
@@ -146,9 +185,9 @@ impl Pty {
         }
     }
 
-    fn field(&mut self, name: &str) -> String {
-        self.wait_for(name);
-        self.wait_for("\n").trim().to_owned()
+    fn finish(mut self) {
+        assert!(self.child.wait().unwrap().success());
+        assert_eq!(tcgetattr(&self.slave).unwrap().local_modes, self.saved);
     }
 }
 
@@ -162,8 +201,6 @@ impl Drop for Pty {
 #[test]
 fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigterm() {
     let mut pty = Pty::open("editor");
-    let device = pty.field("ION_FIXTURE_TTY=");
-    let pid = pty.field("ION_FIXTURE_PID=");
     pty.wait_for("Ion");
     pty.send("BLOCKPROMPT\r");
     pty.wait_for("BLOCKPROMPT");
@@ -180,36 +217,18 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
     pty.wait_for("\x1b[?1049h\x1b[>5u");
     pty.send("\x1b[13;2u\x7f\x1b[13;\x1b[21~");
     pty.wait_for("\x1b[<u\x1b[?1049l");
-    let flag = if cfg!(target_os = "macos") {
-        "-f"
-    } else {
-        "-F"
-    };
-    assert!(
-        Command::new("stty")
-            .args([flag, &device, "cols", "56"])
-            .status()
-            .unwrap()
-            .success()
-    );
+    pty.resize(56, 24);
     pty.send("\x1b");
     pty.send("[A\x1b[97:65;2u\r");
     pty.wait_for("PTYREPLY");
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    pty.signal("-TERM");
     pty.wait_for("ION_FIXTURE_OK");
-    pty.wait_for("ION_MODE_RESTORED");
+    pty.finish();
 }
 
 #[test]
 fn native_pty_queues_followup_and_pops_kitty_in_alt_on_sigquit() {
     let mut pty = Pty::open("followup");
-    let pid = pty.field("ION_FIXTURE_PID=");
     pty.wait_for("Ion");
     pty.send("BLOCKPROMPT\r");
     pty.wait_for("BLOCKPROMPT");
@@ -220,14 +239,8 @@ fn native_pty_queues_followup_and_pops_kitty_in_alt_on_sigquit() {
     pty.send("\x0f");
     pty.wait_for("\x1b[?1049h\x1b[>5u");
     pty.send("\x1b[");
-    assert!(
-        Command::new("kill")
-            .args(["-QUIT", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
+    pty.signal("-QUIT");
     pty.wait_for("\x1b[<u\x1b[?1049l\x1b[<u");
     pty.wait_for("ION_FIXTURE_OK");
-    pty.wait_for("ION_MODE_RESTORED");
+    pty.finish();
 }

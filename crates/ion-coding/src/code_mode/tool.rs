@@ -64,12 +64,15 @@ impl CodeExecTool {
     fn list_tools(&self, ctx: &ToolContext) -> Value {
         let cap = self.limits.max_result_bytes;
         match ctx.catalog() {
-            Some(catalog) => list(
-                catalog
-                    .iter_specs()
-                    .map(|spec| (spec.name.as_str(), spec.description.as_str())),
-                cap,
-            ),
+            Some(catalog) => {
+                let specs = catalog.specs();
+                list(
+                    specs
+                        .iter()
+                        .map(|spec| (spec.name.as_str(), spec.description.as_str())),
+                    cap,
+                )
+            }
             None => list(
                 self.tools
                     .iter()

@@ -18,30 +18,49 @@ use crate::{RuntimeError, Tool, ToolError};
 pub struct CatalogHandle {
     staged: Arc<Mutex<Option<ToolCatalog>>>,
     ceiling: Option<ToolCatalog>,
-    active: ToolCatalog,
+    active: Arc<Mutex<ToolCatalog>>,
 }
 
 impl CatalogHandle {
+    pub(crate) fn new(active: ToolCatalog) -> Self {
+        Self {
+            staged: Arc::default(),
+            ceiling: None,
+            active: Arc::new(Mutex::new(active)),
+        }
+    }
+
     pub(crate) fn with_active(&self, active: ToolCatalog) -> Self {
         Self {
-            active,
-            ..self.clone()
+            staged: self.staged.clone(),
+            ceiling: self.ceiling.clone(),
+            active: Arc::new(Mutex::new(active)),
         }
+    }
+
+    pub(crate) fn set_active(&self, active: ToolCatalog) {
+        *self.active.lock().unwrap_or_else(|err| err.into_inner()) = active;
     }
 
     /// Returns the tools callable in this attempt, excluding staged changes.
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.iter_specs().cloned().collect()
+        self.active
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .specs()
+            .cloned()
+            .collect()
     }
 
-    pub fn iter_specs(&self) -> impl ExactSizeIterator<Item = &ToolSpec> {
-        self.active.specs()
+    pub fn iter_specs(&self) -> impl ExactSizeIterator<Item = ToolSpec> {
+        self.specs().into_iter()
     }
 
     pub(crate) fn restricted(tools: ToolCatalog) -> Self {
         Self {
-            ceiling: Some(tools),
-            ..Self::default()
+            staged: Arc::default(),
+            ceiling: Some(tools.clone()),
+            active: Arc::new(Mutex::new(tools)),
         }
     }
 
@@ -94,7 +113,9 @@ impl CatalogHandle {
     ) -> Result<Vec<String>, RuntimeError> {
         let tools = ToolCatalog::new(tools)?;
         let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = staged.as_ref().unwrap_or(&self.active).0.as_ref().clone();
+        let active = self.active.lock().unwrap_or_else(|err| err.into_inner());
+        let mut next = staged.as_ref().unwrap_or(&active).0.as_ref().clone();
+        drop(active);
         let mut accepted = Vec::new();
         for (name, entry) in tools.0.iter() {
             let entry = if let Some(ceiling) = &self.ceiling {
@@ -134,7 +155,9 @@ impl CatalogHandle {
         mut lookup: impl FnMut(&str) -> Option<Arc<dyn Tool>>,
     ) -> Result<(), RuntimeError> {
         let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = staged.as_ref().unwrap_or(&self.active).0.as_ref().clone();
+        let active = self.active.lock().unwrap_or_else(|err| err.into_inner());
+        let mut next = staged.as_ref().unwrap_or(&active).0.as_ref().clone();
+        drop(active);
         let mut remove = Vec::new();
         let mut update = Vec::new();
         for (name, old) in next

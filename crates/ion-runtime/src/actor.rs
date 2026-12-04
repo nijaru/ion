@@ -155,7 +155,7 @@ impl SessionActor {
         let (control, urgent) = mpsc::channel(COMMANDS);
         let (terminal, error) = watch::channel(None);
         let catalog = if depth == 0 {
-            CatalogHandle::default()
+            CatalogHandle::new(profile.tools.clone())
         } else {
             CatalogHandle::restricted(profile.tools.clone())
         };
@@ -376,6 +376,7 @@ impl SessionActor {
 
     fn activate(&mut self) -> bool {
         if let Some(tools) = self.catalog.take() {
+            self.catalog.set_active(tools.clone());
             Arc::make_mut(&mut self.profile).tools = tools;
             return true;
         }
