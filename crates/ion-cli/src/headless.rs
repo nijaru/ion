@@ -1,9 +1,10 @@
 use std::{
     io::{self, IsTerminal},
+    pin::Pin,
     time::Duration,
 };
 
-use ion_core::{Entry, Record, Seq, TurnId, TurnOutcome};
+use ion_core::{Entry, Record, RecoveryProof, Seq, TurnId, TurnOutcome};
 use ion_proto::stdio;
 use ion_runtime::{CloseMode, Notice, Observer, Session};
 use ion_wire::{ContentPart, Message, Role};
@@ -16,6 +17,10 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
+    #[error(
+        "session has an interrupted turn (turn {turn}, generation {generation}); re-run with --resume to recover"
+    )]
+    Passive { turn: u64, generation: u64 },
     #[error("turn failed: {0}")]
     Failed(String),
     #[error("turn stopped")]
@@ -24,11 +29,20 @@ enum RunError {
     MaxTokens,
 }
 
-pub async fn run(session: Session, prompt: String, json: bool) -> Result<()> {
+pub async fn run(session: Session, prompt: String, json: bool, resume: bool) -> Result<()> {
     let io = || Ok::<_, io::Error>((stdio::shutdown()?, stdio::stdout()?));
     match io() {
         Ok((stop, out)) => {
-            run_to(session, prompt, json, io::stdout().is_terminal(), out, stop).await
+            run_to(
+                session,
+                prompt,
+                json,
+                io::stdout().is_terminal(),
+                resume,
+                out,
+                stop,
+            )
+            .await
         }
         Err(err) => {
             cleanup(session.close_with(CloseMode::StopAndJoin).await?)?;
@@ -42,6 +56,7 @@ async fn run_to(
     prompt: String,
     json: bool,
     tty: bool,
+    resume: bool,
     stdout: impl AsyncWrite + Unpin,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
@@ -54,81 +69,111 @@ async fn run_to(
         frame: Vec::new(),
         sent: 0,
     };
-    let mut obs = session.observe();
-    let turn = match submit(&session, prompt, &mut out.seq).await {
-        Ok(turn) => turn,
-        Err(err) => {
-            cleanup(session.close_with(CloseMode::StopAndJoin).await?)?;
-            return Err(err);
+    let mut stop = std::pin::pin!(stop);
+    let settled = drive(&session, prompt, resume, &mut out, stop.as_mut()).await;
+    let mode = match &settled {
+        Ok(Some(end)) if end.interrupted => CloseMode::StopAndJoin,
+        Err(_) => CloseMode::StopAndJoin,
+        _ => CloseMode::Drain,
+    };
+    cleanup(session.close_with(mode).await?)?;
+    let end = settled?;
+    tokio::time::timeout(OUTPUT_TIMEOUT, async {
+        if let Some(end) = &end {
+            out.settled(end).await?;
         }
-    };
-    let streamed = tokio::select! {
-        biased;
-        () = stop => None,
-        res = notices(&session, &mut obs, turn, &mut out) => Some(res),
-    };
-    let interrupted = streamed.is_none();
-    let settled = match streamed {
-        None => {
-            async {
-                session.interrupt().await?;
-                Ok(session.wait(turn).await?.outcome)
-            }
-            .await
-        }
-        Some(Ok(())) => session
-            .wait(turn)
-            .await
-            .map(|s| s.outcome)
-            .map_err(Into::into),
-        Some(Err(err)) => Err(err),
-    };
-    let mode = if interrupted || settled.is_err() {
-        CloseMode::StopAndJoin
-    } else {
-        CloseMode::Drain
-    };
-    let closed: Result<()> = match session.close_with(mode).await {
-        Ok(report) => cleanup(report).map_err(Into::into),
-        Err(err) => Err(err.into()),
-    };
-    let outcome = match settled {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            closed?;
-            return Err(err);
-        }
-    };
-    let flushed = tokio::time::timeout(OUTPUT_TIMEOUT, async {
-        out.complete_frame().await?;
-        out.event(Event::TurnSettled {
-            turn,
-            outcome: &outcome,
-        })
-        .await?;
         out.finish().await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     })
-    .await;
-    closed?;
-    flushed??;
-    match outcome {
-        TurnOutcome::Completed => Ok(()),
-        TurnOutcome::Failed(err) => Err(RunError::Failed(err).into()),
-        TurnOutcome::Stopped => Err(RunError::Stopped.into()),
-        TurnOutcome::MaxTokens => Err(RunError::MaxTokens.into()),
+    .await??;
+    match end.map(|end| end.outcome) {
+        None | Some(TurnOutcome::Completed) => Ok(()),
+        Some(TurnOutcome::Failed(err)) => Err(RunError::Failed(err).into()),
+        Some(TurnOutcome::Stopped) => Err(RunError::Stopped.into()),
+        Some(TurnOutcome::MaxTokens) => Err(RunError::MaxTokens.into()),
     }
 }
 
-async fn submit(session: &Session, prompt: String, seq: &mut Seq) -> Result<TurnId> {
-    *seq = session.status().await?.0;
-    let admission = session
+struct End {
+    turn: TurnId,
+    outcome: TurnOutcome,
+    interrupted: bool,
+}
+
+async fn drive(
+    session: &Session,
+    prompt: String,
+    resume: bool,
+    out: &mut Output<impl AsyncWrite + Unpin>,
+    mut stop: Pin<&mut impl Future<Output = ()>>,
+) -> Result<Option<End>> {
+    let mut obs = session.observe();
+    let st = session.status_detail().await?;
+    out.seq = st.rev;
+    if st.passive {
+        let (Some(turn), Some(generation)) = (st.active_turn, st.generation) else {
+            return Err(
+                io::Error::other("interrupted session is missing its turn or generation").into(),
+            );
+        };
+        if !resume {
+            return Err(RunError::Passive {
+                turn: turn.0,
+                generation,
+            }
+            .into());
+        }
+        let turn = session
+            .resume(RecoveryProof::CustodyLost {
+                session_id: session.id().clone(),
+                turn,
+                generation,
+            })
+            .await?
+            .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?;
+        let end = wait(session, &mut obs, turn, out, stop.as_mut()).await?;
+        if prompt.is_empty() || end.interrupted {
+            return Ok(Some(end));
+        }
+        out.settled(&end).await?;
+        tokio::time::timeout(OUTPUT_TIMEOUT, out.finish()).await??;
+    } else if resume && prompt.is_empty() {
+        return Ok(None);
+    }
+
+    let turn = session
         .submit(Message {
             role: Role::User,
             parts: vec![ContentPart::Text(prompt)],
         })
-        .await?;
-    Ok(admission.turn())
+        .await?
+        .turn();
+    Ok(Some(wait(session, &mut obs, turn, out, stop).await?))
+}
+
+async fn wait(
+    session: &Session,
+    obs: &mut Observer,
+    turn: TurnId,
+    out: &mut Output<impl AsyncWrite + Unpin>,
+    stop: Pin<&mut impl Future<Output = ()>>,
+) -> Result<End> {
+    let interrupted = tokio::select! {
+        biased;
+        () = stop => true,
+        res = notices(session, obs, turn, out) => {
+            res?;
+            false
+        }
+    };
+    if interrupted {
+        session.interrupt().await?;
+    }
+    Ok(End {
+        turn,
+        outcome: session.wait(turn).await?.outcome,
+        interrupted,
+    })
 }
 
 async fn notices(
@@ -257,6 +302,15 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         Ok(())
     }
 
+    async fn settled(&mut self, end: &End) -> Result<()> {
+        self.complete_frame().await?;
+        self.event(Event::TurnSettled {
+            turn: end.turn,
+            outcome: &end.outcome,
+        })
+        .await
+    }
+
     async fn complete_frame(&mut self) -> io::Result<()> {
         // The cursor survives interruption so settlement can precede finishing the frame.
         while self.sent < self.frame.len() {
@@ -274,6 +328,7 @@ impl<W: AsyncWrite + Unpin> Output<W> {
     async fn finish(&mut self) -> io::Result<()> {
         if self.newline {
             self.stdout.write_all(b"\n").await?;
+            self.newline = false;
         }
         self.stdout.flush().await
     }

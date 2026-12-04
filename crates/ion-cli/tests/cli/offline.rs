@@ -15,6 +15,10 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["use", "openai", "test", "--code-mode"],
         &["--session", "wrong.db", "inspect", "missing.db"],
         &["models", "--no-session"],
+        &["--resume", "doctor"],
+        &["--resume", "--no-session", "-p", "fix"],
+        &["--resume", "run", "fix"],
+        &["--resume", "--session", "wrong.db", "rpc"],
         &["--model", "openai/test", "use", "openai", "test"],
     ] {
         let out = cli.run(args).await;
@@ -195,9 +199,6 @@ async fn protocol_exits_on_sigterm_with_stdin_open_and_private_session_files() {
         };
         assert_eq!(mode(&root), 0o700);
         assert_eq!(mode(&db), 0o600);
-        let mut lock = db.as_os_str().to_owned();
-        lock.push(".lock");
-        assert_eq!(mode(Path::new(&lock)), 0o600);
         kill(
             Pid::from_raw(app.child.id().unwrap().try_into().unwrap()),
             Signal::SIGTERM,
@@ -263,4 +264,106 @@ async fn startup_reports_bad_workspace_instructions_and_supports_opt_out() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("AGENTS.override.md") && err.contains("not a regular file"));
     success(cli.run(&["rpc", "--no-session", "--no-instructions"]).await);
+}
+
+#[tokio::test]
+async fn interrupted_saved_turn_requires_explicit_resume() {
+    use ion_coding::config::IonHome;
+    use ion_core::{Event, Journal, SqliteJournal, TurnMachine, WallMs};
+    use ion_runtime::{HttpProvider, Runtime};
+    use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let home = IonHome::new(cli.home());
+    let route = home.load().unwrap().active.unwrap();
+    let rt = Runtime::builder(
+        HttpProvider::new(home.resolve_endpoint(&route).unwrap()).unwrap(),
+        ModelRef {
+            provider: ProviderId(route.provider),
+            model: ModelId(route.model),
+        },
+    )
+    .cwd(cli.path())
+    .tools(ion_coding::read_only_tools())
+    .build()
+    .unwrap();
+    let path = cli.path().join("passive.db");
+    rt.open_or_create(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let mut db = SqliteJournal::open_existing(&path).unwrap();
+    let start = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("original".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(start.plan.unwrap()).unwrap();
+    let stop = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::StopRequested { wall_ms: WallMs(2) },
+    )
+    .unwrap();
+    db.commit(stop.plan.unwrap()).unwrap();
+    let before = db.head().unwrap();
+    let pending = before.active.as_ref().unwrap();
+    drop(db);
+
+    let args = [
+        "--session",
+        "passive.db",
+        "--no-instructions",
+        "--read-only",
+        "--json",
+    ];
+    let out = run(cli.cmd(args).args(["-p", "follow-up"])).await;
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8(out.stderr).unwrap().contains(&format!(
+        "session has an interrupted turn (turn {}, generation {}); re-run with --resume to recover",
+        pending.turn.0, pending.generation,
+    )));
+    assert_eq!(
+        SqliteJournal::open_existing(&path).unwrap().head().unwrap(),
+        before
+    );
+
+    let out = run(cli.cmd(args).args(["run", "", "--resume"])).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("turn stopped")
+    );
+    let rows: Vec<_> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(decode)
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|row| row["record"]["entry"]["kind"] == "turn_resumed"
+                && row["record"]["entry"]["generation"] == pending.generation + 1)
+    );
+    assert_eq!(rows.last().unwrap()["outcome"], "Stopped");
+    assert!(
+        SqliteJournal::open_existing(path)
+            .unwrap()
+            .head()
+            .unwrap()
+            .active
+            .is_none()
+    );
 }

@@ -43,12 +43,12 @@ struct Args {
 
 impl Tool for BashTool {
     fn execution_identity(&self) -> String {
-        format!(
-            "{}:v1:{:?}:{:?}",
-            std::any::type_name::<Self>(),
-            self.root.as_os_str().as_encoded_bytes(),
-            self.env
-        )
+        let mut id = crate::root_identity("ion-coding:bash:v1", &self.root);
+        if let Some(hash) = self.env.fingerprint() {
+            id.push_str(":env:");
+            id.push_str(&hash);
+        }
+        id
     }
 
     fn spec(&self) -> ToolSpec {

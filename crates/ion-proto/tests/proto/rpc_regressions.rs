@@ -300,3 +300,76 @@ async fn asynchronous_commit_failure_emits_fatal_with_stdin_open() {
     );
     joined(task).await;
 }
+
+#[tokio::test]
+async fn entries_opt_in_can_advance_past_a_record_larger_than_the_frame() {
+    use ion_proto::{
+        framing::MAX_LINE_BYTES,
+        rpc::{Reply, Response},
+    };
+    let dir = Dir::new();
+    let rt = Runtime::builder(ScriptedProvider::new([say("done")]), model())
+        .build()
+        .unwrap();
+    let session = rt.open_or_create(dir.0.join("journal.db")).await.unwrap();
+    session
+        .prompt("x".repeat(MAX_LINE_BYTES + 1))
+        .await
+        .unwrap();
+    let rec = session
+        .history()
+        .unwrap()
+        .page(Seq(0), 1)
+        .unwrap()
+        .remove(0);
+    let bytes = serde_json::to_vec(&rec).unwrap().len();
+    let (mut client, task) = rpc(session, 4096);
+    let mut req = json!({"id":"big", "cmd":"entries", "after":0, "limit":8});
+    client.send(req.clone()).await;
+    let err = client.reply("big").await;
+    assert_eq!(err["code"], "entry_too_large");
+    assert_eq!(err["blocked_seq"], 1);
+
+    req["summarize_oversized"] = json!(true);
+    req["max_bytes"] = json!(110);
+    client.send(req.clone()).await;
+    let err = client.reply("big").await;
+    assert_eq!(err["code"], "page_budget");
+    req["max_bytes"] = err["min_bytes"].clone();
+    client.send(req.clone()).await;
+    let (val, n) = client.recv().await;
+    assert_eq!(Some(n as u64), req["max_bytes"].as_u64());
+    let Reply {
+        response:
+            Response::Entries {
+                records,
+                oversized,
+                next_after,
+                truncated_frame,
+            },
+        ..
+    } = serde_json::from_value(val).unwrap()
+    else {
+        panic!("expected an entries page");
+    };
+    assert!(records.is_empty() && truncated_frame);
+    assert_eq!(next_after, rec.seq);
+    let [summary] = oversized.as_slice() else {
+        panic!("expected one summary");
+    };
+    assert_eq!(summary.seq, rec.seq);
+    assert_eq!(summary.kind, "turn_started");
+    assert_eq!(summary.turn, Some(ion_core::TurnId(1)));
+    assert_eq!(summary.bytes, bytes);
+    assert!(summary.artifact_id.is_none());
+
+    req["after"] = json!(next_after);
+    req["max_bytes"] = Value::Null;
+    client.send(req).await;
+    let page = client.reply("big").await;
+    assert!(page.get("oversized").is_none());
+    assert_eq!(page["records"][0]["seq"], 2);
+    assert!(page["next_after"].as_u64().unwrap() > next_after.0);
+    client.eof().await;
+    joined(task).await;
+}

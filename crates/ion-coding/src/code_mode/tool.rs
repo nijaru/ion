@@ -3,6 +3,7 @@ use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, capture_
 use ion_wire::ToolSpec;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     CodeError, CodeLimits, CodeOutcome, CodeRuntime, CodeStep, HostRequest, MontyRuntime,
@@ -132,18 +133,19 @@ impl Tool for CodeExecTool {
             max_code_bytes,
             require_memory_tracker,
         } = self.limits;
-        // Saved CLI turns use this identity in their recovery proof.
-        let policy = if require_memory_tracker {
-            ""
-        } else {
-            ":allow_untracked_memory"
-        };
+        let limits = json!([
+            max_duration.as_secs(),
+            max_duration.subsec_nanos(),
+            max_recursion_depth,
+            max_suspensions,
+            max_print_bytes,
+            max_result_bytes,
+            max_code_bytes,
+            require_memory_tracker
+        ]);
         format!(
-            "{}:v1:CodeLimits {{ max_duration: {max_duration:?}, max_recursion_depth: {max_recursion_depth}, \
-             max_suspensions: {max_suspensions}, max_print_bytes: {max_print_bytes}, max_result_bytes: {max_result_bytes}, \
-             max_code_bytes: {max_code_bytes} }}:{:?}{policy}",
-            std::any::type_name::<Self>(),
-            self.tools
+            "ion-coding:code_exec:v1:{:x}",
+            Sha256::digest(limits.to_string())
         )
     }
 

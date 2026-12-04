@@ -1,4 +1,4 @@
-use ion_core::{Entry, LiveTail, Record, RequestKey, Seq, TurnId, TurnOutcome};
+use ion_core::{ArtifactId, Entry, LiveTail, Record, RequestKey, Seq, TurnId, TurnOutcome};
 use ion_runtime::CloseMode;
 use ion_wire::ImageData;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub enum Command {
         after: Seq,
         limit: usize,
         max_bytes: Option<usize>,
+        #[serde(default)]
+        summarize_oversized: bool,
     },
     Status,
     Close {
@@ -62,6 +64,8 @@ pub enum Response {
     },
     Entries {
         records: Vec<Record>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        oversized: Vec<OversizedEntry>,
         next_after: Seq,
         truncated_frame: bool,
     },
@@ -83,6 +87,15 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_bytes: Option<usize>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OversizedEntry {
+    pub seq: Seq,
+    pub kind: String,
+    pub turn: Option<TurnId>,
+    pub bytes: usize,
+    pub artifact_id: Option<ArtifactId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

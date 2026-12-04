@@ -30,11 +30,7 @@ struct Args {
 
 impl Tool for WriteTool {
     fn execution_identity(&self) -> String {
-        format!(
-            "{}:v1:{:?}",
-            std::any::type_name::<Self>(),
-            self.root.as_os_str().as_encoded_bytes()
-        )
+        crate::root_identity("ion-coding:write:v1", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {

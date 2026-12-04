@@ -82,25 +82,39 @@ pub(super) fn chunks(
     cancel: &CancellationToken,
     mut apply: impl FnMut(&[u8]),
 ) -> Result<(), ToolError> {
+    chunks_until(file, cap, cancel, |chunk| {
+        apply(chunk);
+        true
+    })
+}
+
+pub(super) fn chunks_until(
+    file: &mut File,
+    cap: u64,
+    cancel: &CancellationToken,
+    mut apply: impl FnMut(&[u8]) -> bool,
+) -> Result<(), ToolError> {
     let before = file.metadata()?;
     if before.len() > cap {
         return Err(too_large(cap));
     }
     let mut total = 0_u64;
     let mut buf = vec![0; 64 * 1024];
-    loop {
+    let eof = loop {
         check_cancel(cancel)?;
         let n = file.read(&mut buf)?;
         if n == 0 {
-            break;
+            break true;
         }
         total += n as u64;
         if total > cap {
             return Err(too_large(cap));
         }
-        apply(&buf[..n]);
-    }
-    if total != before.len() || !same_file(&before, &file.metadata()?)? {
+        if !apply(&buf[..n]) {
+            break false;
+        }
+    };
+    if (eof && total != before.len()) || !same_file(&before, &file.metadata()?)? {
         return Err(ToolError::Failed("file changed during read".into()));
     }
     Ok(())

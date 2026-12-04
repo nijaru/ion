@@ -64,7 +64,7 @@ async fn run(mut cli: Cli) -> Result<bool> {
             setup
                 .close_with(async |mcp| {
                     let session = setup.open(&cli, mcp).await?;
-                    headless::run(session, prompt, cli.json).await
+                    headless::run(session, prompt, cli.json, cli.resume).await
                 })
                 .await?;
         }

@@ -104,3 +104,42 @@ async fn search_stops_early_and_refresh_reconciles_the_capped_catalog() {
     s.close().await.unwrap();
     mcp.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn restores_recorded_names_and_checks_remote_configuration_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = ion_runtime::CatalogHandle::default();
+    let names = [
+        ECHO.into(),
+        ECHO.into(),
+        "mcp__demo__missing".into(),
+        "read".into(),
+    ];
+    let a = stdio(dir.path(), &[]);
+    let ids: Vec<_> = a
+        .discovery_tools()
+        .iter()
+        .map(|tool| tool.execution_identity())
+        .collect();
+    assert_eq!(
+        ids,
+        ["ion-coding:mcp_search:v1", "ion-coding:mcp_activate:v1"]
+    );
+    assert_eq!(a.restore_tools(&catalog, &names).await.unwrap(), [ECHO]);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("pids"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+
+    let b = stdio(dir.path(), &[]);
+    assert_eq!(b.restore_tools(&catalog, &names).await.unwrap(), [ECHO]);
+    let c = stdio(dir.path(), &["MCP_FIXTURE_TOKEN"]);
+    let err = c.restore_tools(&catalog, &names).await.unwrap_err();
+    assert!(err.to_string().contains("conflicting tool"));
+    a.close().await.unwrap();
+    b.close().await.unwrap();
+    c.close().await.unwrap();
+}

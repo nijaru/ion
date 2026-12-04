@@ -16,6 +16,9 @@ pub struct Cli {
     /// Keep the session in memory.
     #[arg(long, global = true, conflicts_with = "session")]
     pub no_session: bool,
+    /// Recover an interrupted turn in the journal named by --session before running a prompt.
+    #[arg(long, global = true, conflicts_with = "no_session")]
+    pub resume: bool,
     /// Skip workspace and agent-home instructions.
     #[arg(long, global = true)]
     pub no_instructions: bool,
@@ -54,6 +57,12 @@ impl Cli {
         }
         if self.cmd.is_some() && self.prompt.is_some() {
             return Err(conflict("--prompt is used without a subcommand"));
+        }
+        if self.resume
+            && (self.session.is_none()
+                || !(self.prompt.is_some() || matches!(self.cmd, Some(Command::Run { .. }))))
+        {
+            return Err(conflict("--resume requires --session and run or --prompt"));
         }
         let tui = self.cmd.is_none() && self.prompt.is_none();
         if self.fullscreen && !tui {

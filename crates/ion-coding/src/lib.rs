@@ -19,6 +19,7 @@ use std::{
 
 use ion_wire::ToolSpec;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use ion_runtime::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -76,6 +77,17 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 
 fn path(cwd: &Path, ctx: &ToolContext, name: &Path) -> PathBuf {
     ctx.cwd.join(cwd).join(name)
+}
+
+fn root_identity(id: &str, root: &Path) -> String {
+    if root.as_os_str().is_empty() {
+        id.into()
+    } else {
+        format!(
+            "{id}:root:{:x}",
+            Sha256::digest(root.as_os_str().as_encoded_bytes())
+        )
+    }
 }
 
 fn text(model_view: String) -> ToolOutput {

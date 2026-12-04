@@ -1,4 +1,8 @@
-use std::path::PathBuf;
+mod cache;
+
+use std::{path::PathBuf, sync::Arc};
+
+use cache::{Cache, FileStamp};
 
 use ion_core::ReplayPolicy;
 use ion_wire::ToolSpec;
@@ -14,11 +18,15 @@ use super::{CAP, args, file, path, spec, text};
 #[derive(Debug, Clone, Default)]
 pub struct ReadTool {
     root: PathBuf,
+    cache: Arc<Cache>,
 }
 
 impl ReadTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { root: cwd }
+        Self {
+            root: cwd,
+            ..Self::default()
+        }
     }
 }
 
@@ -32,11 +40,7 @@ struct Args {
 
 impl Tool for ReadTool {
     fn execution_identity(&self) -> String {
-        format!(
-            "{}:v1:{:?}",
-            std::any::type_name::<Self>(),
-            self.root.as_os_str().as_encoded_bytes()
-        )
+        crate::root_identity("ion-coding:read:v1", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -61,12 +65,13 @@ impl Tool for ReadTool {
         Box::pin(async move {
             let a: Args = args(val)?;
             let path = path(&self.root, &ctx, &a.path);
-            spawn_blocking(move || read(path, a, ctx)).await
+            let cache = self.cache.clone();
+            spawn_blocking(move || read(path, a, ctx, &cache)).await
         })
     }
 }
 
-fn read(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+fn read(path: PathBuf, a: Args, ctx: ToolContext, cache: &Cache) -> Result<ToolOutput, ToolError> {
     let start = a.offset.unwrap_or(1);
     let limit = a.limit.unwrap_or(2000);
     if start == 0 || limit == 0 {
@@ -82,14 +87,19 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolErro
         end: start.saturating_add(limit),
         more: false,
     };
-    let mut hash = Sha256::new();
     let mut at = 0;
     let mut line = 1;
     let mut last = None;
     let mut f = file::open_regular(&path)?;
     let opened = f.metadata()?;
-    file::chunks(&mut f, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
-        hash.update(chunk);
+    let stamp = FileStamp::new(&path, &opened)?;
+    let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
+    let cached = paged.then(|| cache.get(stamp)).flatten();
+    let mut hash = Sha256::new();
+    file::chunks_until(&mut f, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
+        if cached.is_none() {
+            hash.update(chunk);
+        }
         last = chunk.last().copied();
         let mut from = 0;
         for to in memchr_iter(b'\n', chunk)
@@ -121,11 +131,15 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolErro
             from = to;
         }
         at += chunk.len();
+        let page_done = a.byte_offset.is_none_or(|pos| pos < at) && (page.more || line >= page.end);
+        cached.is_none() || !page_done || at as u64 >= opened.len()
     })?;
-    if !file::same_file(&opened, &std::fs::symlink_metadata(&path)?)? {
+    if !file::same_file(&opened, &f.metadata()?)?
+        || !file::same_file(&opened, &std::fs::symlink_metadata(&path)?)?
+    {
         return Err(ToolError::Failed("file changed during read".into()));
     }
-    let total = line - usize::from(last == Some(b'\n'));
+    let total = line - usize::from(at as u64 == opened.len() && last == Some(b'\n'));
     if a.byte_offset.is_some_and(|pos| pos >= at && pos != 0) {
         return Err(ToolError::InvalidArgs(
             "byte_offset is at or beyond EOF".into(),
@@ -137,7 +151,19 @@ fn read(path: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolErro
             page.start
         )));
     }
-    page.render(cap, total, &format!("sha256={:x}", hash.finalize()))
+    let digest = match cached {
+        None => {
+            let digest = hash.finalize().into();
+            cache.insert(stamp, digest);
+            digest
+        }
+        Some(digest) => digest,
+    };
+    page.render(
+        cap,
+        total,
+        &format!("sha256={:x}", sha2::digest::Output::<Sha256>::from(digest)),
+    )
 }
 
 struct Page {
@@ -168,7 +194,8 @@ impl Page {
                 return Ok(text(src.into()));
             }
         }
-        let next_line = "next_line=".len() + total.ilog10() as usize + 1;
+        let last = self.start + memchr_iter(b'\n', src.as_bytes()).count();
+        let next_line = "next_line=".len() + last.ilog10() as usize + 1;
         let pos = self.pos.unwrap_or(0);
         let next_byte =
             " next_byte_offset=".len() + (pos.saturating_add(cap)).max(1).ilog10() as usize + 1;

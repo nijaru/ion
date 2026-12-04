@@ -90,6 +90,10 @@ impl SubagentTool {
 }
 
 impl Tool for SubagentTool {
+    fn execution_identity(&self) -> String {
+        "ion-coding:subagent:v1".into()
+    }
+
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",

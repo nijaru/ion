@@ -1,5 +1,7 @@
 use std::{ffi::OsStr, process::Command};
 
+use sha2::{Digest, Sha256};
+
 #[derive(Debug, Clone, Default)]
 pub struct ChildEnv {
     allow: Vec<String>,
@@ -14,6 +16,20 @@ impl ChildEnv {
     pub(crate) fn with_allow(mut self, allow: &[String]) -> Self {
         self.allow.extend_from_slice(allow);
         self
+    }
+
+    pub(crate) fn fingerprint(&self) -> Option<String> {
+        if self.allow.is_empty() && self.deny.is_empty() {
+            return None;
+        }
+        let keys = |xs: &[String]| {
+            let mut keys: Vec<_> = xs.iter().map(|s| s.to_ascii_uppercase()).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            keys
+        };
+        let cfg = serde_json::json!([keys(&self.allow), keys(&self.deny)]);
+        Some(format!("{:x}", Sha256::digest(cfg.to_string())))
     }
 
     pub fn permits(&self, name: &OsStr) -> bool {

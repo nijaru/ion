@@ -1,0 +1,102 @@
+#![allow(clippy::unwrap_used)]
+
+use std::fs::{self, FileTimes, OpenOptions};
+
+use ion_runtime::{CancellationToken, Tool, ToolContext};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::ReadTool;
+
+#[tokio::test]
+async fn pages_reuse_verified_digest_and_cache_evicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pages");
+    let ctx = ToolContext::new(dir.path().into(), CancellationToken::new(), 4096);
+    let tool = ReadTool::default();
+    let src = "first\nsecond\nthird\n".repeat(20_000);
+    fs::write(&path, &src).unwrap();
+    let opened = fs::metadata(&path).unwrap();
+    let stamp = FileStamp::new(&path, &opened).unwrap();
+    let hash = Sha256::digest(&src);
+    for (offset, line) in [(1, "first"), (2, "second"), (3, "third")] {
+        let out = tool
+            .execute(
+                json!({"path":"pages","offset":offset,"limit":1}),
+                ctx.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out.model_view,
+            format!("sha256={hash:x} next_line={}\n{line}\n", offset + 1)
+        );
+        assert_eq!(tool.cache.get(stamp), Some(hash.into()));
+    }
+
+    let src = src.replacen("first", "newer", 1);
+    fs::write(&path, &src).unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(
+            FileTimes::new()
+                .set_modified(opened.modified().unwrap() + std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+    let out = tool
+        .execute(
+            json!({"path":"pages","byte_offset":0,"limit":1}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        format!("sha256={:x} next_line=2\nnewer\n", Sha256::digest(&src))
+    );
+
+    for i in 0..ENTRIES + 1 {
+        let name = format!("file{i}");
+        fs::write(dir.path().join(&name), name.as_bytes()).unwrap();
+        tool.execute(json!({"path":name,"limit":1}), ctx.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(tool.cache.0.lock().unwrap().len(), ENTRIES);
+    assert_eq!(tool.cache.get(stamp), None);
+}
+
+#[tokio::test]
+async fn cached_pages_handle_chunk_boundaries_and_distant_byte_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = "row\n".repeat(65_536);
+    fs::write(dir.path().join("pages"), &src).unwrap();
+    let ctx = ToolContext::new(dir.path().into(), CancellationToken::new(), 4096);
+    let tool = ReadTool::default();
+    let digest = Sha256::digest(&src);
+    for args in [
+        json!({"path":"pages","offset":16384,"limit":1}),
+        json!({"path":"pages","offset":16384,"limit":1}),
+        json!({"path":"pages","byte_offset":65532,"limit":1}),
+    ] {
+        let out = tool.execute(args, ctx.clone()).await.unwrap();
+        assert_eq!(
+            out.model_view,
+            format!("sha256={digest:x} next_line=16385\nrow\n")
+        );
+    }
+    let out = tool
+        .execute(
+            json!({"path":"pages","offset":1,"byte_offset":200000,"limit":1}),
+            ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.model_view,
+        format!("sha256={digest:x} next_line=50002\nrow\n")
+    );
+}

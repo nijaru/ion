@@ -10,7 +10,8 @@ use crate::spec;
 
 const SEARCH_BYTES: usize = 24 * 1024;
 const MAX_RESULTS: usize = 32;
-const MAX_ACTIVE: usize = 64;
+pub(super) const REMOTE_PREFIX: &str = "ion-coding:mcp:";
+pub(super) const MAX_ACTIVE: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +43,8 @@ struct Activate {
 }
 
 struct RemoteTool {
-    mcp: Arc<McpManager>,
+    mcp: McpManager,
+    identity: String,
     tool: Arc<Descriptor>,
 }
 
@@ -60,7 +62,7 @@ impl McpManager {
                 let mcp = mcp.clone();
                 async move { mcp.search(args, ctx).await }
             },
-        ).with_replay(ReplayPolicy::Idempotent);
+        ).with_replay(ReplayPolicy::Idempotent).with_execution_identity("ion-coding:mcp_search:v1");
         let mcp = self.clone();
         let activate = fn_tool(
             spec(
@@ -75,7 +77,8 @@ impl McpManager {
                 let mcp = mcp.clone();
                 async move { mcp.activate(args, ctx).await }
             },
-        );
+        )
+        .with_execution_identity("ion-coding:mcp_activate:v1");
         vec![Arc::new(search), Arc::new(activate)]
     }
 
@@ -113,7 +116,7 @@ impl McpManager {
         let mut used = serde_json::to_vec(&out).map_err(output_err)?.len() + 1;
         let mut failed = false;
         let mut listed = false;
-        for (name, server) in &self.servers {
+        for (name, server) in self.servers.iter() {
             if args.server.as_ref().is_some_and(|s| s != name) {
                 continue;
             }
@@ -139,7 +142,7 @@ impl McpManager {
             };
             if let Some(handle) = ctx.catalog() {
                 handle
-                    .reconcile(&format!("mcp:{name}:"), |name| {
+                    .reconcile(&format!("{REMOTE_PREFIX}{name}:"), |name| {
                         tools.get(name).map(|tool| self.registration(tool.clone()))
                     })
                     .map_err(catalog_err)?;
@@ -186,7 +189,7 @@ impl McpManager {
         }
         gate.check()?;
         let accepted = handle
-            .extend_bounded(tools, "mcp:", MAX_ACTIVE)
+            .extend_bounded(tools, REMOTE_PREFIX, MAX_ACTIVE)
             .map_err(catalog_err)?;
         let msg = serde_json::to_string(&json!({"activated": accepted})).map_err(output_err)?;
         Ok(ToolOutput {
@@ -195,9 +198,13 @@ impl McpManager {
         })
     }
 
-    fn registration(self: &Arc<Self>, tool: Arc<Descriptor>) -> Arc<dyn Tool> {
+    pub(super) fn registration(&self, tool: Arc<Descriptor>) -> Arc<dyn Tool> {
         Arc::new(RemoteTool {
             mcp: self.clone(),
+            identity: format!(
+                "{REMOTE_PREFIX}{}:{}:v1:{}",
+                tool.server, tool.name, self.servers[&tool.server].identity
+            ),
             tool,
         })
     }
@@ -213,7 +220,7 @@ impl Tool for RemoteTool {
     }
 
     fn execution_identity(&self) -> String {
-        format!("mcp:{}:{}", self.tool.server, self.tool.name)
+        self.identity.clone()
     }
 
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_> {

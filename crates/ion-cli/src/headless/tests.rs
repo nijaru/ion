@@ -86,6 +86,7 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
             "fix".into(),
             json,
             false,
+            false,
             &mut out,
             std::future::pending(),
         )
@@ -151,9 +152,15 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
     .unwrap();
     let (mut rx, tx) = duplex(8);
     let (cancel, stop) = oneshot::channel();
-    let run = run_to(session, "cancel this turn".into(), true, false, tx, async {
-        stop.await.unwrap()
-    });
+    let run = run_to(
+        session,
+        "cancel this turn".into(),
+        true,
+        false,
+        false,
+        tx,
+        async { stop.await.unwrap() },
+    );
     let read = async {
         let first = rx.read_u8().await.unwrap();
         assert_eq!(first, b'{');
@@ -221,6 +228,7 @@ async fn tty_output_strips_terminal_controls_and_pipes_and_json_preserve_them() 
             "render".into(),
             json,
             tty,
+            false,
             &mut out,
             std::future::pending(),
         )
@@ -242,4 +250,82 @@ async fn tty_output_strips_terminal_controls_and_pipes_and_json_preserve_them() 
             assert_eq!(out, format!("{text}\n").as_bytes());
         }
     }
+}
+
+#[tokio::test]
+async fn recovery_settles_before_the_follow_up_is_admitted() {
+    use ion_core::Event as Input;
+    use ion_core::{Journal, TurnMachine, WallMs};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("passive.db");
+    let say = |s: &str| Response {
+        parts: vec![ContentPart::Text(s.into())],
+        stop: StopReason::EndTurn,
+        usage: None,
+        response_id: None,
+    };
+    let rt = Runtime::builder(
+        ScriptedProvider::new([say("recovered"), say("follow-up")]),
+        ModelRef {
+            provider: ProviderId("script".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut db = SqliteJournal::open_new(&path, ion_core::SessionId("recovery".into())).unwrap();
+    let start = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Input::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("original".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(start.plan.unwrap()).unwrap();
+    drop(db);
+
+    let session = rt.open_existing(&path).await.unwrap();
+    let mut out = Vec::new();
+    run_to(
+        session,
+        "follow-up".into(),
+        true,
+        false,
+        true,
+        &mut out,
+        std::future::pending(),
+    )
+    .await
+    .unwrap();
+    let rows: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let ended = rows
+        .iter()
+        .position(|row| row["event"] == "turn_settled" && row["turn"] == 1)
+        .unwrap();
+    let started = rows
+        .iter()
+        .position(|row| row["record"]["entry"]["kind"] == "turn_started")
+        .unwrap();
+    assert!(ended < started);
+    assert_eq!(rows[ended]["outcome"], "Completed");
+    assert_eq!(
+        rows[started]["record"]["entry"]["input"]["parts"],
+        json!([{"Text":"follow-up"}])
+    );
+    assert_eq!(
+        rows.last().unwrap(),
+        &json!({"event":"turn_settled","turn":2,"outcome":"Completed"})
+    );
 }

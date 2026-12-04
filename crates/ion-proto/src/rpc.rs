@@ -1,7 +1,7 @@
 mod history;
 mod types;
 
-pub use types::{Command, ErrorCode, Notification, Reply, Request, Response};
+pub use types::{Command, ErrorCode, Notification, OversizedEntry, Reply, Request, Response};
 
 use std::{future::pending, io};
 
@@ -192,7 +192,8 @@ async fn commands<'a>(
                 after,
                 limit,
                 max_bytes,
-            } => history::entries(session, &id, after, limit, max_bytes)
+                summarize_oversized,
+            } => history::entries(session, &id, after, limit, max_bytes, summarize_oversized)
                 .await
                 .or_else(|err| reply(id, Err(err))),
             cmd => reply(id, run(session, cmd).await),

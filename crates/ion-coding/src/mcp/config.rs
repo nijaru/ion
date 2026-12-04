@@ -143,6 +143,34 @@ impl McpConfig {
     }
 }
 
+impl Server {
+    pub(super) fn fingerprint(&self, env: &crate::ChildEnv) -> String {
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+
+        let cfg = match self {
+            Self::Stdio(cfg) => json!([
+                "stdio",
+                cfg.command,
+                cfg.args,
+                cfg.env,
+                cfg.cwd.as_ref().map(|p| p.as_os_str().as_encoded_bytes()),
+                env.clone().with_allow(&cfg.env_allow).fingerprint()
+            ]),
+            Self::Http(cfg) => {
+                let mut headers: Vec<_> = cfg
+                    .headers
+                    .iter()
+                    .map(|(name, val)| (name.as_str(), val.as_bytes()))
+                    .collect();
+                headers.sort_unstable();
+                json!(["http", cfg.url.as_str(), headers, cfg.bearer_env])
+            }
+        };
+        format!("{:x}", Sha256::digest(cfg.to_string()))
+    }
+}
+
 impl Stdio {
     fn validate(&self) -> Result<(), McpConfigError> {
         if self.command.trim().is_empty()

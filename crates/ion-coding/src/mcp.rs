@@ -8,6 +8,7 @@ mod manager;
 mod stdio;
 
 pub use config::{McpConfig, McpConfigError};
+pub use ion_runtime::ToolError as McpError;
 pub use manager::McpManager;
 
 fn clip(s: &str, cap: usize) -> &str {

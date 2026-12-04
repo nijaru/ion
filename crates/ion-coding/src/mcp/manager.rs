@@ -3,12 +3,15 @@ use std::{
     sync::Arc,
 };
 
-use ion_runtime::{CancellationToken, ToolContext, ToolError, ToolOutput, capture_limit};
+use ion_runtime::{
+    CancellationToken, CatalogHandle, ToolContext, ToolError, ToolOutput, capture_limit,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::{
+    McpError,
     client::{Client, FRAME_LIMIT, Fault, Gate, Reply, Secrets},
     clip,
     config::{McpConfig, Server},
@@ -19,8 +22,9 @@ const MAX_PAGES: usize = 16;
 const MAX_TOOLS: usize = 512;
 const CATALOG_BYTES: usize = 2 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct McpManager {
-    pub(super) servers: BTreeMap<String, Remote>,
+    pub(super) servers: Arc<BTreeMap<String, Remote>>,
     pub(super) closed: CancellationToken,
 }
 
@@ -28,6 +32,7 @@ pub(super) struct Remote {
     cfg: Server,
     env: ChildEnv,
     state: Mutex<State>,
+    pub(super) identity: String,
 }
 
 #[derive(Default)]
@@ -60,6 +65,7 @@ impl McpManager {
             .into_iter()
             .map(|(name, cfg)| {
                 let remote = Remote {
+                    identity: cfg.fingerprint(&env),
                     cfg,
                     env: env.clone(),
                     state: Mutex::default(),
@@ -68,9 +74,45 @@ impl McpManager {
             })
             .collect();
         Self {
-            servers,
+            servers: Arc::new(servers),
             closed: CancellationToken::new(),
         }
+    }
+
+    /// Rediscovers and stages the requested MCP tools for a session.
+    pub async fn restore_tools(
+        &self,
+        catalog: &CatalogHandle,
+        names: &[String],
+    ) -> Result<Vec<String>, McpError> {
+        let gate = Gate::new(&self.closed, &self.closed);
+        gate.check()?;
+        let mut tools = Vec::new();
+        let names: BTreeSet<_> = names.iter().map(String::as_str).collect();
+        for (server, remote) in self.servers.iter() {
+            let mut wanted = names
+                .iter()
+                .copied()
+                .filter(|name| belongs_to(name, server))
+                .peekable();
+            if wanted.peek().is_none() {
+                continue;
+            }
+            let listed = remote.list(server, false, &gate).await?;
+            tools.extend(
+                wanted
+                    .filter_map(|name| listed.get(name))
+                    .map(|tool| self.registration(tool.clone())),
+            );
+        }
+        gate.check()?;
+        catalog
+            .extend_bounded(
+                tools,
+                super::discovery::REMOTE_PREFIX,
+                super::discovery::MAX_ACTIVE,
+            )
+            .map_err(|err| ToolError::InvalidArgs(err.to_string()))
     }
 
     /// Stops new requests and joins the owned stdio subprocesses.
@@ -149,13 +191,8 @@ impl McpManager {
         name: &str,
         gate: &Gate<'_>,
     ) -> Result<Arc<Descriptor>, ToolError> {
-        for (server, remote) in &self.servers {
-            if name
-                .strip_prefix("mcp__")
-                .and_then(|s| s.strip_prefix(server))
-                .and_then(|s| s.strip_prefix("__"))
-                .is_none_or(|s| s.is_empty() || s.starts_with('_'))
-            {
+        for (server, remote) in self.servers.iter() {
+            if !belongs_to(name, server) {
                 continue;
             }
             let state = gate.wait(remote.state.lock()).await?;
@@ -167,6 +204,13 @@ impl McpManager {
             "unknown MCP tool; use mcp_search first".into(),
         ))
     }
+}
+
+fn belongs_to(name: &str, server: &str) -> bool {
+    name.strip_prefix("mcp__")
+        .and_then(|s| s.strip_prefix(server))
+        .and_then(|s| s.strip_prefix("__"))
+        .is_some_and(|s| !s.is_empty() && !s.starts_with('_'))
 }
 
 impl Remote {
