@@ -1,6 +1,9 @@
-use super::{Effect, MachineError, PlanBuilder, Step, invalid, next, tools};
+use std::collections::BTreeMap;
+
+use super::{Effect, MachineError, PlanBuilder, RejectedCall, Step, invalid, next, tools};
 use crate::{
-    ActiveTurnSummary, AttemptId, Entry, JournalHead, Seq, TurnOutcome, WallMs, journal::calls,
+    ActiveTurnSummary, AttemptId, Entry, JournalHead, Seq, ToolStatus, TurnOutcome, WallMs,
+    journal::calls,
 };
 use ion_wire::{ContentPart, Message, Response, Role, StopReason};
 
@@ -9,6 +12,7 @@ pub(super) fn done(
     active: &ActiveTurnSummary,
     attempt: AttemptId,
     mut resp: Response,
+    rejected: Vec<RejectedCall>,
     wall_ms: WallMs,
 ) -> Result<Step, MachineError> {
     let turn = active.turn;
@@ -25,6 +29,7 @@ pub(super) fn done(
         role: Role::Assistant,
         parts: resp.parts,
     };
+    let mut rejected_by_idx = BTreeMap::new();
     let batch = if !dispatch {
         Vec::new()
     } else {
@@ -36,6 +41,12 @@ pub(super) fn done(
         if n > usize::from(u16::MAX) + 1 {
             return Err(invalid("tool batch exceeds occurrence capacity"));
         }
+        for call in rejected {
+            if usize::from(call.idx) >= n || rejected_by_idx.insert(call.idx, call.reason).is_some()
+            {
+                return Err(invalid("invalid rejected call index"));
+            }
+        }
         let seq = Seq(head
             .rev
             .0
@@ -43,10 +54,14 @@ pub(super) fn done(
             .ok_or_else(|| invalid("sequence exhausted"))?);
         calls(seq, &msg)
             .map(|call| {
-                let replay = active
-                    .policy(&call.tool)
-                    .ok_or_else(|| invalid("undeclared tool"))?;
-                Ok((call, replay))
+                let disposition = if let Some(reason) = rejected_by_idx.remove(&call.occ.idx) {
+                    Err(reason)
+                } else {
+                    Ok(active
+                        .policy(&call.tool)
+                        .ok_or_else(|| invalid("undeclared tool"))?)
+                };
+                Ok((call, disposition))
             })
             .collect::<Result<Vec<_>, MachineError>>()?
     };
@@ -71,11 +86,33 @@ pub(super) fn done(
     }
 
     if !batch.is_empty() {
-        let calls = batch
-            .into_iter()
-            .map(|(call, policy)| tools::dispatch(&mut step, turn, active.generation, call, policy))
-            .collect();
-        step.effects.push(Effect::RunTools { turn, calls });
+        let mut calls = Vec::new();
+        for (call, disposition) in batch {
+            match disposition {
+                Ok(policy) => calls.push(tools::dispatch(
+                    &mut step,
+                    turn,
+                    active.generation,
+                    call,
+                    policy,
+                )),
+                Err(reason) => step.push(Entry::ToolResult {
+                    turn,
+                    occ: call.occ,
+                    call_id: call.call_id,
+                    tool: call.tool,
+                    status: ToolStatus::Error,
+                    model_view: reason,
+                    artifact: None,
+                    images: Vec::new(),
+                }),
+            }
+        }
+        if calls.is_empty() {
+            step.model(turn, next(attempt)?);
+        } else {
+            step.effects.push(Effect::RunTools { turn, calls });
+        }
         return Ok(step.build());
     }
 

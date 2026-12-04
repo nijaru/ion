@@ -1,1 +1,35 @@
-//! Tokio Turn driver, sole-writer Session actor, composable runtime profile, and Rust SDK.
+//! Tokio session driver and embeddable Rust SDK.
+
+mod actor;
+mod clock;
+mod error;
+mod hook;
+mod observer;
+mod profile;
+mod provider;
+mod session;
+mod tool;
+
+pub use actor::{Admission, CloseMode, CloseReport, InterruptReport, TurnSummary};
+pub use clock::SystemClock;
+pub use error::{HookError, RuntimeError, ToolError};
+pub use hook::{Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
+pub use ion_core::{
+    ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, KeyReceipt,
+    LiveTail, OccurrenceId, Record, RecoveryProof, ReplayPolicy, RequestKey, Seq, SqliteHistory,
+    ToolStatus, TurnId, TurnOutcome, WallMs,
+};
+pub use ion_wire::http::{Endpoint, HttpClient, WireFormat};
+pub use ion_wire::{
+    ContentPart, Effort, ImageData, Message, ModelId, ModelRef, ProviderId, Request, Response,
+    Role, StopReason, StreamEvent, ToolSpec, Usage, WireError,
+};
+pub use observer::{Notice, Observer};
+pub use profile::{RuntimeProfile, RuntimeProfileBuilder};
+pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
+pub use session::{Runtime, RuntimeBuilder, Session};
+pub use tokio_util::sync::CancellationToken;
+pub use tool::{
+    Tool, ToolCapture, ToolCatalog, ToolContext, ToolFuture, ToolOutput, TypedTool, capture_limit,
+    fn_tool, spawn_blocking,
+};

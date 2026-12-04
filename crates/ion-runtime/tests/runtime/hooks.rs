@@ -1,0 +1,328 @@
+use std::sync::{Arc, Mutex};
+
+use ion_runtime::{
+    Entry, Hook, HookDecision, HookFuture, HookPipeline, PreToolCall, Runtime, ScriptedProvider,
+    Seq, Tool, ToolCatalog, ToolOutput, ToolSpec, ToolStatus, fn_tool,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+use super::{call, calls, model, say};
+
+struct Gate {
+    seen: Mutex<Vec<Value>>,
+    deny: bool,
+}
+
+impl Hook for Gate {
+    fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(call.args.clone());
+            let d = if self.deny {
+                HookDecision::Deny("denied".into())
+            } else {
+                HookDecision::ModifyArgs(json!({"n": 7}))
+            };
+            Ok(d)
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Args {
+    n: usize,
+}
+
+fn spec(schema: Value) -> ToolSpec {
+    ToolSpec {
+        name: "typed".into(),
+        description: String::new(),
+        schema,
+    }
+}
+
+#[tokio::test]
+async fn typed_tool_observes_final_args_and_hook_denial_is_ordered() {
+    let gate = Arc::new(Gate {
+        seen: Mutex::new(Vec::new()),
+        deny: false,
+    });
+    let deny = Arc::new(Gate {
+        seen: Mutex::new(Vec::new()),
+        deny: true,
+    });
+    let after = Arc::new(Gate {
+        seen: Mutex::new(Vec::new()),
+        deny: true,
+    });
+    let tool: Arc<dyn Tool> = Arc::new(fn_tool(
+        spec(json!({"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]})),
+        |a: Args, _| async move {
+            Ok(ToolOutput {
+                model_view: a.n.to_string(),
+                ..ToolOutput::default()
+            })
+        },
+    ));
+    let dir = tempdir().unwrap();
+    for (i, hooks) in [
+        vec![gate.clone() as Arc<dyn Hook>],
+        vec![gate.clone() as Arc<dyn Hook>, deny.clone(), after.clone()],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rt = Runtime::builder(
+            ScriptedProvider::new([calls(vec![call("a", "typed", json!({"n":1}))]), say("ok")]),
+            model(),
+        )
+        .tools(vec![tool.clone()])
+        .hooks(HookPipeline::new(hooks))
+        .build()
+        .unwrap();
+        let s = rt
+            .open_or_create(dir.path().join(format!("{i}.db")))
+            .await
+            .unwrap();
+        s.prompt("test").await.unwrap();
+        let recs = s.history().unwrap().page(Seq(0), 32).unwrap();
+        let events: Vec<_> = recs
+            .iter()
+            .filter_map(|rec| match &rec.entry {
+                Entry::ToolIntent { args, .. } => Some(args.clone()),
+                _ => None,
+            })
+            .collect();
+        if i == 0 {
+            assert_eq!(events, [json!({"n":7})]);
+            assert!(recs.iter().any(|rec| matches!(&rec.entry, Entry::ToolResult { model_view, status: ToolStatus::Ok, .. } if model_view == "7")));
+        } else {
+            assert!(events.is_empty());
+            assert!(recs.iter().any(|rec| matches!(&rec.entry, Entry::ToolResult { model_view, status: ToolStatus::Error, .. } if model_view == "denied")));
+        }
+        s.close().await.unwrap();
+    }
+    assert_eq!(*deny.seen.lock().unwrap(), [json!({"n":7})]);
+    assert!(after.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn schema_diagnostics_exclude_argument_values_and_fingerprints_are_canonical() {
+    let schema = json!({"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]});
+    let make = |schema| -> Arc<dyn Tool> {
+        Arc::new(fn_tool(spec(schema), |_: Args, _| async {
+            Ok(ToolOutput::default())
+        }))
+    };
+    let a = ToolCatalog::new([make(schema.clone())]).unwrap();
+    let b = ToolCatalog::new([make(
+        json!({"required":["n"],"properties":{"n":{"type":"integer"}},"type":"object"}),
+    )])
+    .unwrap();
+    assert_eq!(a.authority(model()), b.authority(model()));
+    assert!(ToolCatalog::new([make(schema.clone()), make(schema)]).is_err());
+    let err = a
+        .validate("typed", &json!({"n":"value to keep private"}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("/n") && err.to_lowercase().contains("integer"));
+    assert!(!err.contains("value to keep private"));
+}
+
+#[tokio::test]
+async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
+    use ion_runtime::{RecoveryProof, ReplayPolicy, RuntimeError, TurnOutcome};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Deny;
+    impl Hook for Deny {
+        fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
+            Box::pin(async move {
+                Ok(if call.tool == "typed" {
+                    HookDecision::Deny("denied".into())
+                } else {
+                    HookDecision::Allow
+                })
+            })
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let count = Arc::new(AtomicUsize::new(0));
+    let denied: Arc<dyn Tool> = Arc::new(
+        fn_tool(spec(json!({"type":"object"})), {
+            let count = count.clone();
+            move |_: Value, _| {
+                count.fetch_add(1, Ordering::Relaxed);
+                async { Ok(ToolOutput::default()) }
+            }
+        })
+        .with_replay(ReplayPolicy::Idempotent),
+    );
+    let lost: Arc<dyn Tool> = Arc::new(fn_tool(
+        ToolSpec {
+            name: "lost".into(),
+            ..spec(json!({"type":"object"}))
+        },
+        |_: Value, _| async { panic!("simulated execution owner loss") },
+    ));
+    let tools = vec![lost, denied];
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![
+            call("a", "lost", json!({})),
+            call("b", "typed", json!({})),
+        ])]),
+        model(),
+    )
+    .tools(tools.clone())
+    .hooks(HookPipeline::new(vec![Arc::new(Deny)]))
+    .build()
+    .unwrap();
+
+    let s = rt.open_or_create(&path).await.unwrap();
+    let h = s.history().unwrap();
+    let turn = s.submit(super::input("run")).await.unwrap().turn();
+    assert!(matches!(s.close().await, Err(RuntimeError::Io(_))));
+    let cut = h.unfinished_turn().unwrap().unwrap();
+    assert_eq!(cut.pending_intents.len(), 1);
+    assert_eq!(cut.pending_intents.values().next().unwrap().call_id, "a");
+    let records = h.page(Seq(0), 32).unwrap();
+    assert!(records.iter().any(|rec| matches!(&rec.entry,
+        Entry::ToolResult {call_id, status: ToolStatus::Error, model_view, ..}
+        if call_id == "b" && model_view == "denied"
+    )));
+    assert!(!records.iter().any(|rec| matches!(&rec.entry,
+        Entry::ToolIntent {call_id, ..} if call_id == "b"
+    )));
+
+    let rt = Runtime::builder(ScriptedProvider::new([say("Recovered.")]), model())
+        .tools(tools)
+        .build()
+        .unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    assert_eq!(
+        s.resume(RecoveryProof::CustodyLost {
+            turn,
+            generation: cut.generation,
+        })
+        .await
+        .unwrap(),
+        Some(turn)
+    );
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Completed);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    s.close().await.unwrap();
+}
+
+struct Reentrant {
+    session: Mutex<std::sync::Weak<ion_runtime::Session>>,
+}
+
+impl Hook for Reentrant {
+    fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
+        let s = self.session.lock().unwrap().upgrade().unwrap();
+        Box::pin(async move {
+            s.steer(call.turn, None, super::input("from preflight"))
+                .await
+                .unwrap();
+            Ok(HookDecision::Allow)
+        })
+    }
+
+    fn on_stop(&self, turn: ion_runtime::TurnId) -> HookFuture<'_> {
+        let s = self.session.lock().unwrap().upgrade().unwrap();
+        Box::pin(async move {
+            let _observer = s.observe();
+            assert!(matches!(
+                s.steer(turn, None, super::input("from stop")).await,
+                Err(ion_runtime::RuntimeError::Machine(_))
+            ));
+            Err(ion_runtime::HookError("stop warning".into()))
+        })
+    }
+}
+
+#[tokio::test]
+async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
+    use ion_runtime::{EventStream, StreamEvent, TurnOutcome};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let hook = Arc::new(Reentrant {
+        session: Mutex::default(),
+    });
+    let started = Arc::new(Notify::new());
+    let stream = futures_util::stream::once({
+        let started = started.clone();
+        async move {
+            started.notify_one();
+            std::future::pending().await
+        }
+    });
+    let first = calls(vec![call("a", "typed", json!({}))]);
+    let provider = Arc::new(ScriptedProvider::from_streams([
+        Ok(Box::pin(futures_util::stream::iter([Ok(StreamEvent::Done(first))])) as EventStream),
+        Ok(Box::pin(stream) as EventStream),
+    ]));
+    let tool = fn_tool(spec(json!({"type":"object"})), |_: Value, _| async {
+        Ok(ToolOutput::default())
+    });
+    let rt = Runtime::builder(provider.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .hooks(HookPipeline::new(vec![hook.clone()]))
+        .build()
+        .unwrap();
+    let s = Arc::new(rt.open_memory().await.unwrap());
+    *hook.session.lock().unwrap() = Arc::downgrade(&s);
+    let turn = s.submit(super::input("run")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    assert!(
+        provider.requests()[1]
+            .messages
+            .contains(&super::input("from preflight"))
+    );
+    let report = tokio::time::timeout(Duration::from_secs(5), s.interrupt())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.cleanup_errors, ["stop warning"]);
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    let s = Arc::try_unwrap(s).ok().unwrap();
+    assert_eq!(s.close().await.unwrap().cleanup_errors, ["stop warning"]);
+}
+
+#[tokio::test]
+async fn stop_hook_timeout_is_reported_on_interrupt() {
+    use ion_runtime::EventStream;
+    use std::{future::pending, time::Duration};
+
+    struct Stalled;
+    impl Hook for Stalled {
+        fn on_stop(&self, _: ion_runtime::TurnId) -> HookFuture<'_> {
+            Box::pin(pending())
+        }
+    }
+
+    let provider = ScriptedProvider::from_streams([Ok(
+        Box::pin(futures_util::stream::pending()) as EventStream
+    )]);
+    let rt = Runtime::builder(provider, model())
+        .hooks(HookPipeline::new(vec![Arc::new(Stalled)]))
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.submit(super::input("run")).await.unwrap();
+    let report = tokio::time::timeout(Duration::from_secs(5), s.interrupt())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.cleanup_errors, ["stop hook timed out"]);
+    assert_eq!(
+        s.close().await.unwrap().cleanup_errors,
+        report.cleanup_errors
+    );
+}

@@ -40,6 +40,15 @@ pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
                 "recovery must resolve or redispatch every pending intent",
             ));
         }
+        if active
+            .unstarted_calls
+            .values()
+            .any(|call| active.policy(&call.tool).is_none())
+        {
+            return Err(transition(
+                "undeclared tool must be rejected in the assistant commit",
+            ));
+        }
         if active.batch_empty() && active.in_flight_attempt.is_none() {
             return Err(transition("turn must settle when no work remains"));
         }
@@ -169,7 +178,6 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                     for call in calls(seq, msg) {
                         if active.stopping
                             || !matches!(stop, StopReason::ToolUse | StopReason::EndTurn)
-                            || active.policy(&call.tool).is_none()
                         {
                             return Err(transition(
                                 "tool call is outside the frozen authority or stop reason",
@@ -247,6 +255,8 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                     call_id,
                     tool,
                     status,
+                    artifact,
+                    images,
                     ..
                 } => {
                     let valid = if let Some(p) = active.pending_intents.remove(occ) {
@@ -258,8 +268,11 @@ pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), Jo
                             && p.tool == *tool
                             && (current || *status == ToolStatus::Unknown)
                     } else if let Some(call) = active.unstarted_calls.remove(occ) {
-                        active.stopping
-                            && *status == ToolStatus::Skipped
+                        ((active.stopping && *status == ToolStatus::Skipped)
+                            || (!active.stopping
+                                && *status == ToolStatus::Error
+                                && artifact.is_none()
+                                && images.is_empty()))
                             && call.call_id == *call_id
                             && call.tool == *tool
                     } else {

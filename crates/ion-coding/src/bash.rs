@@ -1,0 +1,83 @@
+#[cfg(unix)]
+mod capture;
+#[cfg(unix)]
+mod process;
+
+use std::{path::PathBuf, time::Duration};
+
+use ion_wire::ToolSpec;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[cfg(not(unix))]
+use ion_runtime::ToolOutput;
+use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture};
+
+use super::{args, path, spec};
+
+#[derive(Debug, Clone)]
+pub struct BashTool {
+    cwd: PathBuf,
+}
+
+impl BashTool {
+    pub fn new(cwd: PathBuf) -> Self {
+        Self { cwd }
+    }
+}
+
+#[derive(Deserialize)]
+struct Args {
+    command: String,
+    timeout_secs: Option<f64>,
+}
+
+impl Tool for BashTool {
+    fn spec(&self) -> ToolSpec {
+        spec(
+            "bash",
+            "Run a shell command and capture its stdout, stderr, and exit status.",
+            json!({
+                "command": {"type": "string"},
+                "timeout_secs": {"type": ["number", "null"], "exclusiveMinimum": 0}
+            }),
+            &["command"],
+        )
+    }
+
+    fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async move {
+            let a: Args = args(val)?;
+            let timeout = a
+                .timeout_secs
+                .map(|n| {
+                    Duration::try_from_secs_f64(n)
+                        .ok()
+                        .filter(|t| !t.is_zero())
+                        .ok_or_else(|| {
+                            ToolError::InvalidArgs(
+                                "timeout must be positive and representable".into(),
+                            )
+                        })
+                })
+                .transpose()?;
+            let cwd = path(&self.cwd, &ctx, std::path::Path::new(""));
+            run(a.command, cwd, timeout, ctx).await
+        })
+    }
+}
+
+#[cfg(unix)]
+use process::run;
+
+#[cfg(not(unix))]
+async fn run(
+    _: String,
+    _: PathBuf,
+    _: Option<Duration>,
+    _: ToolContext,
+) -> Result<ToolOutput, ToolError> {
+    Err(ToolError::Failed(
+        "bash requires Unix process groups".into(),
+    ))
+}

@@ -1,0 +1,52 @@
+use std::{io, sync::Arc};
+
+use ion_core::{JournalError, MachineError};
+use ion_wire::WireError;
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Wire(#[from] WireError),
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    #[error(transparent)]
+    Machine(#[from] MachineError),
+    #[error(transparent)]
+    Tool(#[from] ToolError),
+    #[error(transparent)]
+    Hook(#[from] HookError),
+    #[error("session is closed")]
+    Closed,
+    #[error("invalid runtime configuration: {0}")]
+    InvalidConfig(String),
+    #[error(transparent)]
+    Io(Arc<io::Error>),
+}
+
+impl From<io::Error> for RuntimeError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(Arc::new(err))
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ToolError {
+    #[error("{0}")]
+    Failed(String),
+    #[error("{0}")]
+    InvalidArgs(String),
+    #[error("tool cancelled")]
+    Cancelled,
+    #[error("tool cleanup failed: {0}")]
+    Cleanup(String),
+}
+
+impl From<io::Error> for ToolError {
+    fn from(err: io::Error) -> Self {
+        Self::Failed(err.to_string())
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{0}")]
+pub struct HookError(pub String);

@@ -8,8 +8,6 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
-
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use crate::journal::{Prepared, input_hash, prepare, storage};
@@ -154,18 +152,21 @@ impl SqliteJournal {
         bytes: &[u8],
         complete: bool,
     ) -> Result<ArtifactRef, JournalError> {
+        self.write_artifact_reader(id, bytes, complete)
+    }
+
+    pub fn write_artifact_reader(
+        &mut self,
+        id: ArtifactId,
+        reader: impl std::io::Read,
+        complete: bool,
+    ) -> Result<ArtifactRef, JournalError> {
         self.writable()?;
-        let span = ArtifactRef {
-            id,
-            bytes: bytes.len() as u64,
-            sha256: Sha256::digest(bytes).into(),
-            complete,
-        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let span = artifact::write(&tx, span, bytes)?;
+        let span = artifact::write(&tx, id, reader, complete)?;
         finish(&mut self.fenced, tx.commit())?;
         Ok(span)
     }

@@ -1,0 +1,56 @@
+#![cfg(test)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "runtime/custody.rs"]
+mod custody;
+#[path = "runtime/hooks.rs"]
+mod hooks;
+
+use ion_runtime::{
+    ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,
+};
+use serde_json::Value;
+
+fn model() -> ModelRef {
+    ModelRef {
+        provider: ProviderId("script".into()),
+        model: ModelId("test".into()),
+    }
+}
+
+fn input(s: &str) -> Message {
+    Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text(s.into())],
+    }
+}
+
+fn say(s: &str) -> Response {
+    Response {
+        parts: vec![ContentPart::Text(s.into())],
+        stop: StopReason::EndTurn,
+        usage: Some(Usage {
+            input: 3,
+            output: 1,
+            ..Usage::default()
+        }),
+        response_id: None,
+    }
+}
+
+fn call(id: &str, name: &str, args: Value) -> ContentPart {
+    ContentPart::ToolCall {
+        id: id.into(),
+        name: name.into(),
+        args,
+    }
+}
+
+fn calls(parts: Vec<ContentPart>) -> Response {
+    Response {
+        parts,
+        stop: StopReason::ToolUse,
+        usage: None,
+        response_id: None,
+    }
+}

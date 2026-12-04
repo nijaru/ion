@@ -109,6 +109,7 @@ fn done_for(turn: TurnId, attempt: AttemptId, stop: StopReason, parts: Vec<Conte
             usage: None,
             response_id: None,
         },
+        rejected: Vec::new(),
         wall_ms: WallMs(130),
     }
 }

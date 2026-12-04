@@ -1,0 +1,22 @@
+use ion_core::{LiveTail, Record, TurnId, TurnOutcome};
+use tokio::sync::broadcast::{Receiver, error::RecvError};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    Committed(Record),
+    Live(LiveTail),
+    TurnSettled { turn: TurnId, outcome: TurnOutcome },
+    Lagged { dropped: u64 },
+}
+
+pub struct Observer(pub(crate) Receiver<Notice>);
+
+impl Observer {
+    pub async fn recv(&mut self) -> Option<Notice> {
+        match self.0.recv().await {
+            Ok(notice) => Some(notice),
+            Err(RecvError::Lagged(dropped)) => Some(Notice::Lagged { dropped }),
+            Err(RecvError::Closed) => None,
+        }
+    }
+}

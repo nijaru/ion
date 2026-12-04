@@ -1,4 +1,7 @@
+use std::io::{self, Read};
+
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use super::{int, uint};
 use crate::journal::storage;
@@ -8,10 +11,47 @@ const CHUNK: usize = 64 * 1024;
 
 pub(super) fn write(
     db: &Connection,
-    span: ArtifactRef,
-    bytes: &[u8],
+    id: ArtifactId,
+    mut reader: impl Read,
+    complete: bool,
 ) -> Result<ArtifactRef, JournalError> {
-    if let Some(old) = metadata(db, &span.id)? {
+    let old = metadata(db, &id)?;
+    if old.is_none() {
+        db.execute(
+            "INSERT INTO artifacts (id, bytes, sha256, complete) VALUES (?1, 0, ?2, ?3)",
+            params![id.0, [0_u8; 32], complete],
+        )
+        .map_err(storage)?;
+    }
+    let mut stmt = db
+        .prepare("INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) VALUES (?1, ?2, ?3)")
+        .map_err(storage)?;
+    let mut hash = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buf = vec![0; CHUNK];
+    loop {
+        let n = io::copy(&mut reader.by_ref().take(CHUNK as u64), &mut &mut buf[..])
+            .map_err(storage)?;
+        if n == 0 {
+            break;
+        }
+        let data = &buf[..n as usize];
+        hash.update(data);
+        if old.is_none() {
+            stmt.execute(params![id.0, int(bytes / CHUNK as u64)?, data])
+                .map_err(storage)?;
+        }
+        bytes = bytes
+            .checked_add(n)
+            .ok_or_else(|| storage("artifact is too large"))?;
+    }
+    let span = ArtifactRef {
+        id,
+        bytes,
+        sha256: hash.finalize().into(),
+        complete,
+    };
+    if let Some(old) = old {
         return if old == span {
             Ok(old)
         } else {
@@ -19,17 +59,10 @@ pub(super) fn write(
         };
     }
     db.execute(
-        "INSERT INTO artifacts (id, bytes, sha256, complete) VALUES (?1, ?2, ?3, ?4)",
-        params![span.id.0, int(span.bytes)?, span.sha256, span.complete],
+        "UPDATE artifacts SET bytes = ?2, sha256 = ?3 WHERE id = ?1",
+        params![span.id.0, int(span.bytes)?, span.sha256],
     )
     .map_err(storage)?;
-    let mut stmt = db
-        .prepare("INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) VALUES (?1, ?2, ?3)")
-        .map_err(storage)?;
-    for (i, buf) in bytes.chunks(CHUNK).enumerate() {
-        stmt.execute(params![span.id.0, int(i as u64)?, buf])
-            .map_err(storage)?;
-    }
     Ok(span)
 }
 

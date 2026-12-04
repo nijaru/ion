@@ -82,6 +82,12 @@ pub struct DispatchedCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedCall {
+    pub idx: u16,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Submit {
         key: Option<RequestKey>,
@@ -104,6 +110,7 @@ pub enum Event {
         turn: TurnId,
         attempt: AttemptId,
         resp: Response,
+        rejected: Vec<RejectedCall>,
         wall_ms: WallMs,
     },
     ModelFailed {
@@ -276,11 +283,12 @@ impl TurnMachine {
             Event::ModelDone {
                 attempt,
                 resp,
+                rejected,
                 wall_ms,
                 ..
             } => {
                 require_attempt(active, attempt)?;
-                return model::done(head, active, attempt, resp, wall_ms);
+                return model::done(head, active, attempt, resp, rejected, wall_ms);
             }
             Event::ModelFailed {
                 attempt,
