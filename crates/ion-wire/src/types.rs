@@ -1,0 +1,262 @@
+use std::io::{self, Write};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProviderId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModelId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModelRef {
+    pub provider: ProviderId,
+    pub model: ModelId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageData {
+    pub media_type: String,
+    pub data_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpaqueSig {
+    pub provider: ProviderId,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContentPart {
+    Text(String),
+    Image(ImageData),
+    Reasoning {
+        text: String,
+        sig: Option<OpaqueSig>,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        args: Value,
+    },
+    ToolResult {
+        call_id: String,
+        name: String,
+        text: String,
+        images: Vec<ImageData>,
+        is_error: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub parts: Vec<ContentPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    ContentFilter,
+    Other(String),
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Continuation {
+    pub response_id: String,
+    pub prefix_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub model: ModelRef,
+    pub system: Vec<String>,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub max_output: u32,
+    pub effort: Option<Effort>,
+    pub continuation: Option<Continuation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Response {
+    pub parts: Vec<ContentPart>,
+    pub stop: StopReason,
+    pub usage: Option<Usage>,
+    pub response_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamEvent {
+    TextDelta(String),
+    ReasoningDelta(String),
+    ToolCallDelta {
+        id: String,
+        name: Option<String>,
+        args_delta: String,
+    },
+    Done(Response),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireError {
+    #[error("authentication failed: {0}")]
+    Auth(String),
+    #[error("rate limited: {msg}")]
+    RateLimit {
+        retry_after_ms: Option<u64>,
+        msg: String,
+    },
+    #[error("context overflow: {0}")]
+    ContextOverflow(String),
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    #[error("truncated stream: {0}")]
+    TruncatedStream(String),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("transport error: {0}")]
+    Transport(String),
+}
+
+pub fn prefix_hash(req: &Request) -> [u8; 32] {
+    let mut hash = hash_params(req);
+    for msg in &req.messages {
+        frame(&mut hash, json!(msg));
+    }
+    hash.finalize().into()
+}
+
+pub(crate) fn prefix_len(req: &Request, want: &[u8; 32]) -> Option<usize> {
+    let mut hash = hash_params(req);
+    for (i, msg) in req.messages.iter().enumerate() {
+        if hash.clone().finalize().as_slice() == want {
+            return Some(i);
+        }
+        frame(&mut hash, json!(msg));
+    }
+    (hash.finalize().as_slice() == want).then_some(req.messages.len())
+}
+
+fn hash_params(req: &Request) -> Sha256 {
+    let mut hash = Sha256::new();
+    hash.update(b"ion-wire request prefix v1\0");
+    frame(
+        &mut hash,
+        json!([req.model, req.system, req.tools, req.max_output, req.effort]),
+    );
+    hash
+}
+
+fn frame(hash: &mut Sha256, mut val: Value) {
+    val.sort_all_objects();
+    // The existing prefix format puts the serialized length before each value.
+    let mut len = ByteCounter(0);
+    serde_json::to_writer(&mut len, &val)
+        .unwrap_or_else(|err| unreachable!("JSON value could not be counted: {err}"));
+    hash.update(len.0.to_be_bytes());
+    serde_json::to_writer(HashWriter(hash), &val)
+        .unwrap_or_else(|err| unreachable!("JSON value could not be hashed: {err}"));
+}
+
+struct ByteCounter(u64);
+
+impl Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct HashWriter<'a>(&'a mut Sha256);
+
+impl Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::tests::request;
+
+    #[test]
+    fn frame_preserves_length_prefixed_json() {
+        let mut val = json!({"z": ["line\n", "🦀"], "a": {"b": -0.5, "a": null}});
+        let mut got = Sha256::new();
+        frame(&mut got, val.clone());
+
+        val.sort_all_objects();
+        let buf = val.to_string();
+        let mut want = Sha256::new();
+        want.update((buf.len() as u64).to_be_bytes());
+        want.update(buf);
+        assert_eq!(got.finalize(), want.finalize());
+    }
+
+    #[test]
+    fn canonical_prefix() {
+        let mut req = request("openai");
+        let mut tool = ToolSpec {
+            name: "test".into(),
+            description: String::new(),
+            schema: json!({"properties":{"a":{},"b":{}},"type":"object"}),
+        };
+        req.tools.push(tool.clone());
+        let hash = prefix_hash(&req);
+        tool.schema = json!({"type":"object","properties":{"b":{},"a":{}}});
+        req.tools[0] = tool;
+        req.continuation = Some(Continuation {
+            response_id: "r".into(),
+            prefix_hash: hash,
+        });
+        assert_eq!(prefix_hash(&req), hash);
+        req.max_output += 1;
+        assert_ne!(prefix_hash(&req), hash);
+    }
+}

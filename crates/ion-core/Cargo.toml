@@ -5,36 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Ion durable agent and Session runtime"
-
-[features]
-cloudflare-journal = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "uuid/js"]
-
-[dependencies]
-base64 = "0.22.1"
-futures-util = "0.3.34"
-ion-ai.workspace = true
-jsonschema.workspace = true
-rusqlite = { version = "0.41.1", features = ["bundled"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-sha2 = "0.10.9"
-thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }
-tokio-util.workspace = true
-uuid = { version = "1.24.1", features = ["v4", "v7", "serde"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["time"] }
-
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-js-sys = { version = "0.3.104", optional = true }
-wasm-bindgen = { version = "0.2.127", optional = true }
-wasm-bindgen-futures = { version = "0.4.77", optional = true }
-
-[dev-dependencies]
-rusqlite = { version = "0.41.1", features = ["hooks"] }
-tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+[features]
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+ion-wire = { workspace = true, default-features = false }
+rusqlite = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,284 @@
+use super::*;
+
+pub(super) fn config(max_input_bytes: usize) -> ContextConfig {
+    ContextConfig {
+        max_input_bytes,
+        reply_reserve_bytes: 16,
+        keep_recent_turns: 1,
+    }
+}
+
+#[test]
+fn allowance_reserves_capacity_for_later_slots() {
+    assert_eq!(batch_allowance(10, 3, 9), 3);
+    assert_eq!(batch_allowance(30, 3, 5), 5);
+    assert_eq!(batch_allowance(3, 0, 9), 0);
+    assert_eq!(batch_allowance(2, 3, 9), 0);
+}
+
+fn context(j: &mut impl Journal, span: ArtifactRef) {
+    let old = model(&run(j, submit("old")));
+    let old_call = run(j, batch(old, ReplayPolicy::Unsafe, 1));
+    let next = run(
+        j,
+        observe(&calls(&old_call)[0], &"A".repeat(10_000), Some(span)),
+    );
+    let step = run(
+        j,
+        done(
+            model(&next),
+            StopReason::EndTurn,
+            vec![reasoning(), ContentPart::Text("answer".into())],
+        ),
+    );
+    assert_eq!(step.settled, Some(TurnOutcome::Completed));
+    let cut = j.head().unwrap().rev;
+    let new = run(
+        j,
+        Event::Submit {
+            key: None,
+            input: msg("new"),
+            authority: auth("model"),
+            wall_ms: WallMs(121),
+        },
+    );
+    let call = run(j, batch(model(&new), ReplayPolicy::Unsafe, 1));
+    let next = run(j, observe(&calls(&call)[0], &"B".repeat(2_000), None));
+    finish(j, model(&next));
+    run(
+        j,
+        Event::Submit {
+            key: None,
+            input: msg("  active\n"),
+            authority: auth("model"),
+            wall_ms: WallMs(80),
+        },
+    );
+
+    let cfg = config(1_000);
+    let records = j.all_records().unwrap();
+    assert_eq!(
+        select_compaction_cut(&records, cfg.keep_recent_turns),
+        Some(cut)
+    );
+    let out = project_messages(&records, &ProviderId("foreign".into()), &cfg);
+    assert!(out.needs_compaction);
+    assert_eq!(out.microcompacted, 1);
+    assert_eq!(
+        out.estimated_bytes,
+        serde_json::to_vec(&out.messages).unwrap().len()
+    );
+    let view: Vec<_> = out
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.parts)
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        view,
+        ["[Artifact retained (10000 bytes)]", &"B".repeat(2_000)]
+    );
+    assert!(
+        out.messages
+            .iter()
+            .flat_map(|msg| &msg.parts)
+            .any(|part| matches!(
+                part, ContentPart::Reasoning { text, sig: None } if text == "private analysis"
+            ))
+    );
+    let own = project_messages(&records, &ProviderId("provider".into()), &cfg);
+    assert!(
+        own.messages
+            .iter()
+            .flat_map(|msg| &msg.parts)
+            .any(|part| *part == reasoning())
+    );
+    assert_eq!(out.messages.last(), Some(&msg("  active\n")));
+
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![Entry::Compaction {
+            covered_through: cut,
+            summary: "prior work".into(),
+            pinned: vec!["keep me".into()],
+        }],
+    })
+    .unwrap();
+    let records = j.all_records().unwrap();
+    let out = project_messages(&records, &ProviderId("provider".into()), &config(5_000));
+    assert_eq!(
+        out.messages[0],
+        Message {
+            role: Role::System,
+            parts: vec![
+                ContentPart::Text("prior work".into()),
+                ContentPart::Text("keep me".into())
+            ],
+        }
+    );
+    assert_eq!(out.pinned, ["keep me"]);
+    assert!(!out.needs_compaction);
+    assert_eq!(out.microcompacted, 0);
+    assert_eq!(select_compaction_cut(&records, 1), None);
+    assert!(matches!(
+        records
+            .iter()
+            .find(|rec| rec.seq == select_compaction_cut(&records, 0).unwrap())
+            .unwrap()
+            .entry,
+        Entry::TurnEnded {
+            turn: TurnId(2),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn memory_context() {
+    context(
+        &mut MemJournal::new(sid()),
+        ArtifactRef {
+            id: ArtifactId("retained".into()),
+            bytes: 10_000,
+            sha256: [0; 32],
+            complete: true,
+        },
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_context() {
+    let mut j = SqliteJournal::in_memory(sid()).unwrap();
+    let artifact = j
+        .write_artifact(ArtifactId("retained".into()), &[b'A'; 10_000], true)
+        .unwrap();
+    context(&mut j, artifact);
+}
+
+#[test]
+fn transcript_clears_live_tail_at_committed_boundaries() {
+    let mut j = MemJournal::new(sid());
+    let mut transcript = Transcript::new();
+    let attempt = model(&run(&mut j, submit("start")));
+    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 1));
+    let live = LiveTail {
+        text: "preview".into(),
+        reasoning: "draft".into(),
+        active_tools: vec!["tool".into()],
+    };
+    transcript.set_live(live.clone());
+    for rec in j.all_records().unwrap() {
+        transcript.apply(&rec);
+    }
+    assert_eq!(transcript.live(), &LiveTail::default());
+    assert!(matches!(transcript.items()[0].kind, ItemKind::User(_)));
+    assert_eq!(transcript.items()[1].id.seq, calls(&step)[0].occ.seq);
+    assert!(matches!(transcript.items()[1].kind, ItemKind::Assistant(_)));
+
+    let stop = run(
+        &mut j,
+        Event::StopRequested {
+            wall_ms: WallMs(110),
+        },
+    );
+    assert!(stop.settled.is_none());
+    run(&mut j, observe(&calls(&step)[0], "cancelled", None));
+    transcript.set_live(live);
+    for rec in j.all_records().unwrap() {
+        transcript.apply(&rec);
+    }
+    assert_eq!(transcript.live(), &LiveTail::default());
+    assert_eq!(transcript.rev(), j.head().unwrap().rev);
+    assert_eq!(
+        transcript
+            .items()
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::Tool { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn steer_during_model_keeps_turn_open_without_a_tool_batch() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("start")));
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: msg("follow this"),
+            wall_ms: WallMs(101),
+        },
+    );
+    let step = run(
+        &mut j,
+        done(
+            first,
+            StopReason::EndTurn,
+            vec![ContentPart::Text("working".into())],
+        ),
+    );
+    assert!(step.settled.is_none());
+    let second = model(&step);
+    assert_eq!(
+        j.head().unwrap().active.unwrap().in_flight_attempt,
+        Some(second)
+    );
+    finish(&mut j, second);
+}
+
+#[test]
+fn active_older_tool_result_is_protected_from_microcompaction() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("start")));
+    let a = run(&mut j, batch(first, ReplayPolicy::Unsafe, 1));
+    let next = run(&mut j, observe(&calls(&a)[0], &"A".repeat(5_000), None));
+    run(&mut j, batch(model(&next), ReplayPolicy::Unsafe, 1));
+    let records = j.all_records().unwrap();
+    let out = project_messages(&records, &ProviderId("provider".into()), &config(1_000));
+    assert!(out.needs_compaction);
+    assert_eq!(out.microcompacted, 0);
+    assert_eq!(select_compaction_cut(&records, 0), None);
+}
+
+#[test]
+fn mid_batch_steer_projects_after_all_tool_results() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("start")));
+    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 2));
+    let batch = calls(&step);
+    run(&mut j, observe(&batch[1], "second", None));
+    let steer = msg("follow this");
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: steer.clone(),
+            wall_ms: WallMs(121),
+        },
+    );
+    run(&mut j, observe(&batch[0], "first", None));
+
+    let out = project_messages(
+        &j.all_records().unwrap(),
+        &ProviderId("provider".into()),
+        &config(5_000),
+    );
+    let [input, assistant, first, second, projected] = out.messages.as_slice() else {
+        panic!("expected input, tool batch, and steering");
+    };
+    assert_eq!(*input, msg("start"));
+    assert_eq!(assistant.parts, [call(), call()]);
+    for (msg, want) in [(first, "first"), (second, "second")] {
+        assert_eq!(msg.role, Role::Tool);
+        assert!(matches!(&msg.parts[..], [ContentPart::ToolResult { text, .. }] if text == want));
+    }
+    assert_eq!(*projected, steer);
+}

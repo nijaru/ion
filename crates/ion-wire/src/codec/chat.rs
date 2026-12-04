@@ -1,0 +1,295 @@
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{Request, StopReason, Usage};
+
+pub(crate) fn validate_token_field(token_field: &str) -> Result<(), WireError> {
+    if !matches!(token_field, "max_tokens" | "max_completion_tokens") {
+        return Err(WireError::InvalidRequest(
+            "invalid Chat Completions token field".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireError> {
+    validate_token_field(token_field)?;
+    let mut msgs: Vec<_> = req
+        .system
+        .iter()
+        .map(|s| json!({"role":"system","content":s}))
+        .collect();
+    let mut tool_media = Vec::new();
+    for msg in &req.messages {
+        if msg.role != Role::Tool && !tool_media.is_empty() {
+            msgs.push(json!({"role":"user","content":std::mem::take(&mut tool_media)}));
+        }
+        let mut content = Vec::new();
+        let mut calls = Vec::new();
+        for part in &msg.parts {
+            match part {
+                ContentPart::Text(s) => content.push(text(s)),
+                ContentPart::Image(img) => content.push(image(img)),
+                ContentPart::Reasoning {
+                    text: s,
+                    sig: Some(sig),
+                } if sig.provider != req.model.provider && !s.is_empty() => content.push(text(s)),
+                ContentPart::Reasoning { .. } => {}
+                ContentPart::ToolCall { id, name, args } => calls.push(json!({
+                    "type":"function","id":id,"function":{"name":name,"arguments":args.to_string()}
+                })),
+                ContentPart::ToolResult {
+                    call_id,
+                    text: s,
+                    images,
+                    ..
+                } => {
+                    msgs.push(json!({"role":"tool","tool_call_id":call_id,"content":s}));
+                    content.extend(images.iter().map(image));
+                }
+            }
+        }
+        if msg.role == Role::Tool {
+            // Image follow-ups must come after the entire parallel batch of tool responses.
+            tool_media.extend(content);
+        } else if !content.is_empty() || !calls.is_empty() {
+            let mut val = json!({"role":role(msg.role)});
+            if content.iter().all(|v| v["type"] == "text") && !content.is_empty() {
+                val["content"] = json!(
+                    content
+                        .iter()
+                        .filter_map(|v| v["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            } else if !content.is_empty() {
+                val["content"] = json!(content);
+            }
+            if !calls.is_empty() {
+                val["tool_calls"] = json!(calls);
+            }
+            msgs.push(val);
+        }
+    }
+    if !tool_media.is_empty() {
+        msgs.push(json!({"role":"user","content":tool_media}));
+    }
+    let mut out = json!({
+        "model":req.model.model.0,"stream":true,"stream_options":{"include_usage":true},"messages":msgs
+    });
+    out[token_field] = json!(req.max_output);
+    if let Some(e) = req.effort {
+        out["reasoning_effort"] = json!(effort(e));
+    }
+    if !req.tools.is_empty() {
+        out["tools"] = json!(req.tools.iter().map(|t| json!({
+            "type":"function","function":{"name":t.name,"description":t.description,"parameters":t.schema}
+        })).collect::<Vec<_>>());
+    }
+    Ok(out)
+}
+
+fn text(s: &str) -> Value {
+    json!({"type":"text","text":s})
+}
+
+fn image(img: &ImageData) -> Value {
+    json!({"type":"image_url","image_url":{"url":data_url(img)}})
+}
+
+#[derive(Debug, Default)]
+pub struct ChatDecoder {
+    parts: Vec<ContentPart>,
+    calls: BTreeMap<u64, Call>,
+    usage: Option<Usage>,
+    id: Option<String>,
+    stop: Option<StopReason>,
+    terminal: Terminal,
+}
+
+#[derive(Debug, Default)]
+struct Call {
+    id: String,
+    name: String,
+    raw: String,
+}
+
+impl ChatDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+        if let Some(out) = self.terminal.replay() {
+            return out;
+        }
+        let out = self.decode(ev);
+        self.terminal.record(&out);
+        out
+    }
+
+    fn decode(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+        if ev.data.trim() == "[DONE]" {
+            let resp = self.complete()?;
+            return Ok(vec![StreamEvent::Done(resp)]);
+        }
+        let val = packet(ev)?;
+        if self.id.is_none() {
+            self.id = val["id"].as_str().map(str::to_owned);
+        }
+        let usage = &val["usage"];
+        if usage.is_object() {
+            self.usage = Some(Usage {
+                input: num(&usage["prompt_tokens"]),
+                output: num(&usage["completion_tokens"]),
+                cache_read: num(usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .unwrap_or(&usage["prompt_cache_hit_tokens"])),
+                cache_write: num(&usage["prompt_tokens_details"]["cache_write_tokens"]),
+            });
+        }
+        let mut out = Vec::new();
+        for c in array(&val["choices"]) {
+            if c["index"].as_u64().is_some_and(|i| i != 0) {
+                continue;
+            }
+            let val = &c["delta"];
+            let reason = c["finish_reason"].as_str();
+            if self.stop.is_some()
+                && (val.as_object().is_some_and(|v| !v.is_empty()) || reason.is_some())
+            {
+                return Err(protocol(
+                    "Chat Completions choice changed after finish_reason",
+                ));
+            }
+            if let Some(s) = val["reasoning_content"]
+                .as_str()
+                .or_else(|| val["reasoning"].as_str())
+            {
+                match self.parts.last_mut() {
+                    Some(ContentPart::Reasoning { text, .. }) => text.push_str(s),
+                    _ => self.parts.push(ContentPart::Reasoning {
+                        text: s.into(),
+                        sig: None,
+                    }),
+                }
+                out.push(StreamEvent::ReasoningDelta(s.into()));
+            }
+            for s in [val["content"].as_str(), val["refusal"].as_str()]
+                .into_iter()
+                .flatten()
+            {
+                match self.parts.last_mut() {
+                    Some(ContentPart::Text(buf)) => buf.push_str(s),
+                    _ => self.parts.push(ContentPart::Text(s.into())),
+                }
+                if !s.is_empty() {
+                    out.push(StreamEvent::TextDelta(s.into()));
+                }
+            }
+            if let Some(calls) = val.get("tool_calls").filter(|v| !v.is_null()) {
+                let calls = calls
+                    .as_array()
+                    .ok_or_else(|| protocol("invalid Chat Completions tool_calls"))?;
+                for call in calls {
+                    out.push(self.update(call)?);
+                }
+            }
+            if let Some(s) = reason {
+                self.stop = Some(match s {
+                    "stop" => StopReason::EndTurn,
+                    "tool_calls" | "function_call" => StopReason::ToolUse,
+                    "length" => StopReason::MaxTokens,
+                    "content_filter" => StopReason::ContentFilter,
+                    _ => StopReason::Other(s.into()),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn finish(mut self) -> Result<Response, WireError> {
+        match self.terminal.0.take() {
+            Some(res) => res,
+            None => self.complete(),
+        }
+    }
+
+    fn update(&mut self, val: &Value) -> Result<StreamEvent, WireError> {
+        let i = index(val, "index")?;
+        let call = self.calls.entry(i).or_default();
+        if let Some(id) = val.get("id").filter(|v| !v.is_null()) {
+            let id = id
+                .as_str()
+                .ok_or_else(|| protocol("invalid Chat Completions call ID"))?;
+            if !call.id.is_empty() && call.id != id {
+                return Err(protocol("Chat Completions call ID changed"));
+            }
+            call.id = id.into();
+        }
+        if call.id.is_empty() {
+            return Err(protocol("missing Chat Completions call ID"));
+        }
+        if let Some(kind) = val["type"].as_str()
+            && kind != "function"
+        {
+            return Err(protocol("unsupported Chat Completions tool type"));
+        }
+        let f = &val["function"];
+        let name = f
+            .get("name")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| protocol("invalid Chat Completions function name"))
+            })
+            .transpose()?;
+        if let Some(s) = name {
+            call.name.push_str(s);
+        }
+        let raw = match f.get("arguments").filter(|v| !v.is_null()) {
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| protocol("invalid Chat Completions arguments delta"))?,
+            None => "",
+        };
+        call.raw.push_str(raw);
+        Ok(delta(&call.id, name, raw))
+    }
+
+    fn complete(&mut self) -> Result<Response, WireError> {
+        let mut stop = self
+            .stop
+            .clone()
+            .ok_or_else(|| truncated("missing Chat Completions finish_reason"))?;
+        if !self.calls.is_empty() && stop == StopReason::MaxTokens {
+            return Err(truncated(
+                "Chat Completions stopped at the token limit during a tool call",
+            ));
+        }
+        for call in self.calls.values() {
+            self.parts
+                .push(tool(&call.id, &call.name, args(&call.raw)?)?);
+        }
+        if unique(&self.parts)? {
+            if stop == StopReason::EndTurn {
+                stop = StopReason::ToolUse;
+            }
+        } else if stop == StopReason::ToolUse {
+            return Err(truncated(
+                "Chat Completions reported tool calls without a call",
+            ));
+        }
+        Ok(Response {
+            parts: std::mem::take(&mut self.parts),
+            stop,
+            usage: self.usage,
+            response_id: self.id.take(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

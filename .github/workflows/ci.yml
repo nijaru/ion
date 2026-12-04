@@ -1,13 +1,10 @@
 name: CI
 
-# Required repository gates run on every push and pull request; the scheduled
-# job performs the separate dependency advisory sweep.
 on:
   push:
     branches: [main]
   pull_request:
   schedule:
-    # Weekly advisory sweep, Monday 06:00 UTC.
     - cron: "0 6 * * 1"
 
 env:
@@ -18,8 +15,6 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     env:
-      # Keep debug assertions and the complete test set without linking DWARF
-      # into every ephemeral developer-profile smoke and test executable.
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
@@ -27,140 +22,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
-        # Leave room for a cold build without letting a stuck test hold the runner for hours.
-        timeout-minutes: 25
-      - name: Build client smoke binaries
-        run: cargo build --locked -p ion --bins --example embedded --example restricted --example service --example delegation
-      - name: Restricted application smoke
-        run: target/debug/examples/restricted "$(mktemp -d)"
-      - name: Explicit Turn recovery SDK smoke
-        run: python3 scripts/smoke_recovery.py
-      - name: Managed delegation and owner-loss SDK smoke
-        run: python3 scripts/smoke_delegation.py
-      - name: Coding subagent consumer smoke
-        run: python3 scripts/smoke_subagent.py
-      - name: Receiver-owned managed completion smoke
-        run: python3 scripts/smoke_completion.py
-      - name: Managed process wakes its idle Session
-        run: python3 -B scripts/smoke_process_wake.py
-      - name: Coding child route and reasoning smoke
-        run: python3 scripts/smoke_subagent_routing.py
-      - name: Bounded coding child wait-any smoke
-        run: python3 scripts/smoke_subagent_wait.py
-      - name: Coding child execution deadline smoke
-        run: python3 scripts/smoke_subagent_deadline.py
-      - name: Live coding child steering smoke
-        run: python3 scripts/smoke_subagent_steering.py
-      - name: Retained coding child conversation resume smoke
-        run: python3 scripts/smoke_subagent_resume.py
-      - name: Bounded coding foreground join smoke
-        run: python3 scripts/smoke_subagent_join.py
-      - name: Retained service attachment SDK smoke
-        run: target/debug/examples/service "$(mktemp -d)"
-      - name: Embedded SDK custody smoke
-        run: python3 scripts/smoke_embedded.py
-      - name: Install native-scrollback test terminal
-        run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Installed CLI coding and recovery smoke
-        run: |
-          install_root="$(mktemp -d)"
-          trap 'rm -rf "$install_root"' EXIT
-          cargo install --debug --locked --path crates/ion-cli --root "$install_root" --target-dir "$GITHUB_WORKSPACE/target"
-          export ION_SMOKE_BIN="$install_root/bin/ion"
-          "$ION_SMOKE_BIN" --version
-          cd "$install_root"
-          bash "$GITHUB_WORKSPACE/scripts/smoke.sh"
-          python3 "$GITHUB_WORKSPACE/scripts/smoke_headless.py"
-      - name: CLI invocation and input boundary smoke
-        run: python3 scripts/smoke_cli.py
-      - name: Anthropic signed replay and migration smoke
-        run: python3 scripts/smoke_anthropic.py
-      - name: Responses stateless replay and effect-fence smoke
-        run: python3 scripts/smoke_responses.py
-      - name: Gemini GenerateContent wire smoke
-        run: python3 scripts/smoke_gemini.py
-      - name: Custom gateway request and credential isolation smoke
-        run: python3 scripts/smoke_gateway.py
-      - name: Shared TUI, CLI, and SDK coding qualification smoke
-        run: python3 scripts/smoke_coding.py
-      - name: Native web retrieval smoke
-        run: python3 scripts/smoke_web.py
-      - name: Native file boundary smoke
-        run: python3 scripts/smoke_file_io.py
-      - name: Image input, recovery and inspection smoke
-        run: python3 scripts/smoke_images.py
-      - name: Terminal PTY smoke
-        run: python3 scripts/test_terminal_style.py && python3 scripts/smoke_terminal.py
-      - name: Keyboard surface custody smoke
-        run: python3 scripts/smoke_keyboard.py
-      - name: Unix shell job-control smoke
-        run: python3 scripts/smoke_job_control.py
-      - name: Inline native-scrollback smoke
-        run: python3 scripts/smoke_scrollback.py
-      - name: Direct shell PTY smoke
-        run: python3 scripts/smoke_shell.py
-      - name: Terminal Session and direct shell recovery smokes
-        run: python3 scripts/smoke_terminal_recovery.py && python3 scripts/smoke_shell_recovery.py
-      - name: RPC smoke
-        run: python3 scripts/smoke_rpc.py
-      - name: RPC same-Turn question smoke
-        run: python3 scripts/smoke_rpc_questions.py
-      - name: RPC bounded committed reconciliation smoke
-        run: python3 -B scripts/smoke_rpc_entries.py
-      - name: RPC durable request admission and process-loss smoke
-        run: python3 scripts/smoke_rpc_requests.py
-      - name: Nonpersistent CLI, RPC and terminal smoke
-        run: python3 -B scripts/smoke_no_session.py
-      - name: RPC direct-shell authority and recovery smoke
-        run: python3 scripts/smoke_rpc_shell.py
-      - name: Operator tool veto smoke
-        run: python3 scripts/smoke_tool_veto.py
-      - name: Code Mode effect and inspection smoke
-        run: python3 scripts/smoke_code_mode.py
-      - name: MCP refresh smoke
-        run: python3 scripts/smoke_mcp.py
-      - name: Stateless MCP HTTP smoke
-        run: python3 scripts/smoke_mcp_stateless.py
-      - name: Explicit shared MCP reconnect smoke
-        run: python3 scripts/smoke_mcp_reconnect.py
-      - name: MCP configuration helper smoke
-        run: python3 scripts/smoke_mcp_values.py
-      - name: MCP output conformance smoke
-        run: python3 scripts/smoke_mcp_schema.py
-      - name: Selected-point fork smoke
-        run: python3 scripts/smoke_fork.py
-      - name: Input custody smoke
-        run: python3 scripts/smoke_input.py
-      - name: Resource reload smoke
-        run: python3 scripts/smoke_resources.py
-
-  worker-journal:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: hosts/cloudflare
-    env:
-      WRANGLER_SEND_METRICS: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: hosts/cloudflare/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - name: Install the Wasm C toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang llvm
-      - run: cargo install --locked wasm-bindgen-cli --version 0.2.127
-      - run: npm ci --no-audit --no-fund
-      - run: npm run test:bridge
+      - run: cargo check --locked -p ion-core --no-default-features --target wasm32-unknown-unknown
 
   audit:
     if: github.event_name == 'schedule'

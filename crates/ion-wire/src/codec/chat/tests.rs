@@ -1,0 +1,147 @@
+use super::*;
+use crate::codec::tests as fixture;
+use crate::{Message, Role, ToolSpec};
+
+fn chunk(delta: Value) -> SseEvent {
+    fixture::event(
+        json!({"id":"chat_1","choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
+    )
+}
+
+fn stop(reason: &str) -> SseEvent {
+    fixture::event(json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]}))
+}
+
+fn end() -> SseEvent {
+    SseEvent {
+        event: None,
+        data: "[DONE]".into(),
+    }
+}
+
+#[test]
+fn encodes_both_token_fields_and_tools() {
+    let mut req = fixture::request("openai");
+    req.tools.push(ToolSpec {
+        name: "one".into(),
+        description: "One".into(),
+        schema: json!({"type":"object"}),
+    });
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![ContentPart::ToolCall {
+            id: "a".into(),
+            name: "one".into(),
+            args: json!({"x":1}),
+        }],
+    });
+    for field in ["max_tokens", "max_completion_tokens"] {
+        let val = encode_request(&req, field).unwrap();
+        assert_eq!(val[field], 100);
+        assert_eq!(val["messages"][0]["role"], "system");
+        assert_eq!(
+            val["messages"][2]["tool_calls"][0]["function"]["arguments"],
+            "{\"x\":1}"
+        );
+        assert_eq!(val["tools"][0]["function"]["parameters"]["type"], "object");
+        assert_eq!(val["stream_options"]["include_usage"], true);
+    }
+    assert!(matches!(
+        encode_request(&req, "stream"),
+        Err(WireError::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn puts_images_after_parallel_tool_replies() {
+    let mut req = fixture::request("openai");
+    for id in ["a", "b"] {
+        req.messages.push(Message {
+            role: Role::Tool,
+            parts: vec![ContentPart::ToolResult {
+                call_id: id.into(),
+                name: "one".into(),
+                text: "result".into(),
+                images: vec![ImageData {
+                    media_type: "image/png".into(),
+                    data_b64: "AA==".into(),
+                }],
+                is_error: false,
+            }],
+        });
+    }
+    let val = encode_request(&req, "max_completion_tokens").unwrap();
+    assert_eq!(val["messages"][2]["tool_call_id"], "a");
+    assert_eq!(val["messages"][3]["tool_call_id"], "b");
+    assert_eq!(val["messages"][4]["role"], "user");
+    assert_eq!(val["messages"][4]["content"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn streams_interleaved_tool_calls_and_late_usage() {
+    let mut dec = ChatDecoder::new();
+    assert_eq!(
+        dec.feed(&chunk(json!({"content":"hello"}))).unwrap(),
+        vec![StreamEvent::TextDelta("hello".into())]
+    );
+    for tool in [
+        json!({"index":0,"id":"a","function":{"name":"one","arguments":"{\"x\":"}}),
+        json!({"index":1,"id":"b","function":{"name":"two","arguments":"{}"}}),
+        json!({"index":0,"function":{"arguments":"1}"}}),
+    ] {
+        assert!(matches!(
+            dec.feed(&chunk(json!({"tool_calls":[tool]})))
+                .unwrap()
+                .as_slice(),
+            [StreamEvent::ToolCallDelta { .. }]
+        ));
+    }
+    assert!(dec.feed(&stop("tool_calls")).unwrap().is_empty());
+    dec.feed(&fixture::event(
+        json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,
+        "prompt_tokens_details":{"cached_tokens":8,"cache_write_tokens":1}}}),
+    ))
+    .unwrap();
+    let out = dec.feed(&end()).unwrap();
+    let resp = dec.finish().unwrap();
+    assert_eq!(out, vec![StreamEvent::Done(resp.clone())]);
+    assert_eq!(resp.stop, StopReason::ToolUse);
+    assert_eq!(
+        resp.usage.unwrap(),
+        Usage {
+            input: 10,
+            output: 5,
+            cache_read: 8,
+            cache_write: 1
+        }
+    );
+    assert_eq!(resp.response_id.as_deref(), Some("chat_1"));
+    assert!(
+        matches!(&resp.parts[1], ContentPart::ToolCall { id, args, .. } if id == "a" && args == &json!({"x":1}))
+    );
+    assert!(matches!(&resp.parts[2], ContentPart::ToolCall { id, .. } if id == "b"));
+}
+
+#[test]
+fn refuses_malformed_duplicate_and_truncated_calls() {
+    let call = |i, raw| json!({"index":i,"id":"a","function":{"name":"one","arguments":raw}});
+    for vals in [
+        json!([call(0, "{")]),
+        json!([call(0, "[]")]),
+        json!([call(0, "{}"), call(1, "{}")]),
+    ] {
+        let mut dec = ChatDecoder::new();
+        dec.feed(&chunk(json!({"tool_calls":vals}))).unwrap();
+        dec.feed(&stop("tool_calls")).unwrap();
+        assert!(matches!(dec.feed(&end()), Err(WireError::Protocol(_))));
+    }
+    for finish in [None, Some("length")] {
+        let mut dec = ChatDecoder::new();
+        dec.feed(&chunk(json!({"tool_calls":[call(0, "{}")]})))
+            .unwrap();
+        if let Some(s) = finish {
+            dec.feed(&stop(s)).unwrap();
+        }
+        assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+    }
+}

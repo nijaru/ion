@@ -1,23 +1,26 @@
 # Ion development
 
-- Keep one model-directed engine and one Session writer. Commit accepted input
-  and observed effects before publishing them. An unknown effect is not safe to
-  replay.
-- This is unreleased v0. Replace obsolete APIs with their callers rather than
-  adding compatibility shims.
-- Ion is not complete until its everyday coding workflows match stock Pi
-  within the agreed scope and its Rust embedding works. Match observable
-  behavior and usability, not Pi's internals or ABI. Use Pi by default;
-  justify departures with a concrete benefit.
-- Follow the [Ion implementation skill](.agents/skills/ion-reference-implementation/SKILL.md)
-  when resuming, selecting, changing, or assessing a workflow. Read the active
-  plan and accepted design. Keep unverified in-scope behavior open: green CI or
-  a successful task is progress, not completion. If the plan is unavailable,
-  report the gap.
+## Architecture invariants
 
-## Checks
+- **One sans-I/O engine (`ion-core`), one SQLite WAL writer per Session.** Commit accepted input, assistant output, tool intent, and observed outcomes before publishing them. Surface lost commit acknowledgments as `CommitUncertain`; never silently replay an unknown effect.
+- **Strict one-way crate layering:** `ion-wire` → `ion-core` → `ion-runtime` → `ion-proto` / `ion-tui` → `ion-cli`. `ion-core` stays free of Tokio, OS shell, HTTP, and UI so `--no-default-features --target wasm32-unknown-unknown` always builds.
+- **Separate custody from reading and display:** `SessionActor` owns the writer lease; detached `History` reads SQLite snapshots without retaining writer custody; `Observer` is disposable and never cancels work on drop.
+- **Observable Pi usability, not ABI parity:** match stock Pi defaults and ergonomics across everyday coding workflows and provide a clean embedded Rust SDK; justify departures by concrete benefit or stronger custody.
 
-Use the checks in [CI](.github/workflows/ci.yml) relevant to the change.
-After building `ion`, `scripts/smoke.sh` exercises offline coding and reopen.
-Use offline provider fixtures by default; get maintainer approval before live
-model tests.
+## Code quality & anti-slop rules
+
+- **Rob Pike naming:** short, idiomatic names in tight scopes (`i`, `n`, `tx`, `rx`, `buf`, `rev`, `seq`, `doc`, `out`, `err`, `cfg`, `cwd`); descriptive names only where scope is wide or exported. Never stutter module/type names (`session::Store`, not `session::SessionStoreManager`).
+- **Comments only for *why*:** document non-obvious invariants, ordering constraints, or OS/terminal quirks. Never narrate what obvious code does.
+- **Keep modules small and concrete:** soft ceiling ~400–600 LOC per file; split by ownership, never `util.rs` dumping grounds. Prefer concrete types and enums over premature generics or `dyn Trait`. Unreleased v0: replace obsolete APIs with their callers rather than adding shims.
+- **Rust tests, not script sprawl:** verify custody with deterministic simulation over `TurnMachine`, and verify clients with fast Rust integration/loopback/PTY tests plus one minimal `scripts/smoke.sh`. No live model tests without maintainer approval.
+
+## Workflow & checks
+
+Follow [the Ion implementation skill](.agents/skills/ion-reference-implementation/SKILL.md) and read the active plan before choosing work.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace
+cargo check --locked -p ion-core --no-default-features --target wasm32-unknown-unknown
+```

@@ -2,14 +2,6 @@
 /target/
 **/*.rs.bk
 
-# Local Cloudflare test tooling
-/hosts/cloudflare/node_modules/
-/hosts/cloudflare/.wrangler/
-/hosts/cloudflare/test/generated/
-
-# Python smoke tools
-__pycache__/
-
 # Editor / OS
 .DS_Store
 .idea/

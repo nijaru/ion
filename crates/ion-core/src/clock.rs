@@ -1,54 +1,51 @@
-//! Host monotonic time for waits within a live operation.
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use ion_ai::BoxFuture;
+use serde::{Deserialize, Serialize};
 
-/// Elapsed time from a host-defined monotonic origin. Timestamps are only
-/// comparable within the same clock and are never persisted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct MonotonicTime(Duration);
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InstantMs(pub u64);
 
-impl MonotonicTime {
-    pub const fn from_elapsed(elapsed: Duration) -> Self {
-        Self(elapsed)
-    }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct WallMs(pub u64);
 
-    pub fn checked_add(self, duration: Duration) -> Option<Self> {
-        self.0.checked_add(duration).map(Self)
-    }
-
-    pub fn saturating_duration_since(self, earlier: Self) -> Duration {
-        self.0.saturating_sub(earlier.0)
-    }
-}
-
-/// A host's monotonic clock and timer driver.
-///
-/// `now` must be nondecreasing. Waits use the same origin, complete at or
-/// after their deadline, and release their timer on drop.
 pub trait Clock: Send + Sync {
-    fn now(&self) -> MonotonicTime;
+    fn now_mono(&self) -> InstantMs;
+    fn now_wall(&self) -> WallMs;
+}
 
-    fn sleep_until(&self, deadline: MonotonicTime) -> BoxFuture<'_, ()>;
+#[derive(Debug, Default)]
+pub struct FakeClock {
+    mono: AtomicU64,
+    wall: AtomicU64,
+}
 
-    /// Sample a deadline, allowing a timer driver to reject durations outside
-    /// its supported range before admitting work that depends on the deadline.
-    fn deadline_after(&self, duration: Duration) -> Option<MonotonicTime> {
-        self.now().checked_add(duration)
+impl FakeClock {
+    pub fn new(mono: InstantMs, wall: WallMs) -> Self {
+        Self {
+            mono: AtomicU64::new(mono.0),
+            wall: AtomicU64::new(wall.0),
+        }
+    }
+
+    pub fn advance_mono(&self, ms: u64) {
+        let _ = self
+            .mono
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
+                Some(now.saturating_add(ms))
+            });
+    }
+
+    pub fn set_wall(&self, wall: WallMs) {
+        self.wall.store(wall.0, Ordering::Relaxed);
     }
 }
 
-pub(crate) fn sleep(clock: &dyn Clock, duration: Duration) -> BoxFuture<'_, ()> {
-    match clock.deadline_after(duration) {
-        Some(deadline) => clock.sleep_until(deadline),
-        None => Box::pin(std::future::pending()),
+impl Clock for FakeClock {
+    fn now_mono(&self) -> InstantMs {
+        InstantMs(self.mono.load(Ordering::Relaxed))
+    }
+
+    fn now_wall(&self) -> WallMs {
+        WallMs(self.wall.load(Ordering::Relaxed))
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-mod tokio_clock;
-#[cfg(not(target_arch = "wasm32"))]
-pub use tokio_clock::TokioClock;
-
-#[cfg(test)]
-pub(crate) mod test_clock;
