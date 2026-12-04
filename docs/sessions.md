@@ -21,6 +21,8 @@ In chat, `/name Fix parser tests` names the current Session. Use `/resume` to se
 
 Press Tab in either picker to switch between the current folder and all folders. In an idle chat, select a Session from another folder to adopt its saved workspace and model without starting tools or sending a request. You can also type `/resume ID` or `/resume PATH`. If the target cannot open, your current Session stays bound. Ion does not carry project-resource approval to a different checkout.
 
+The picker shows saved Sessions as it finishes checking them. You can already search or select a displayed result while it discovers the rest. Moving the selection keeps you on that Session as more results arrive.
+
 The picker, `ion sessions`, and `--continue` rank Sessions by their last committed conversation or manual shell activity. Opening, renaming, or touching the database file does not move it to the top. Older journals without recorded activity still use file time until new work commits.
 
 An unsent draft, its caret and attachments stay with the Session you leave. Ion restores them when you return in the same process. To open the picker without replacing the draft, bind `app.session.resume` in `keybindings.json`. Parked drafts are not saved on exit.

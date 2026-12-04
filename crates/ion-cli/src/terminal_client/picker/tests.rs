@@ -40,6 +40,7 @@ fn held_job(
             held.blocking_recv().unwrap();
             result
         }),
+        session_batches: None,
     });
     (pickers, release)
 }
@@ -135,10 +136,10 @@ fn files(path: &str) -> Result<PickerOutput> {
     })
 }
 
-fn sessions(path: &str) -> Result<PickerOutput> {
-    Ok(PickerOutput::Sessions(vec![SessionBrowseEntry {
+fn session_row(path: &str, updated: SystemTime) -> SessionBrowseEntry {
+    SessionBrowseEntry {
         summary: ion_app::SessionSummary {
-            id: "019abcde-f012-3456-789a-bcdef0123456".parse().unwrap(),
+            id: uuid::Uuid::new_v4(),
             path: path.into(),
             cwd: Some("/workspace".into()),
             name: Some("saved task".into()),
@@ -146,10 +147,16 @@ fn sessions(path: &str) -> Result<PickerOutput> {
             latest_prompt: None,
             model: None,
             turns: 2,
-            updated: UNIX_EPOCH,
+            updated,
         },
         conversation: String::new(),
-    }]))
+    }
+}
+
+fn sessions(path: &str) -> Result<PickerOutput> {
+    let mut row = session_row(path, UNIX_EPOCH);
+    row.summary.id = "019abcde-f012-3456-789a-bcdef0123456".parse().unwrap();
+    Ok(PickerOutput::Sessions(vec![row]))
 }
 
 fn open_labels(labels: &[&str]) -> Pickers {
@@ -749,7 +756,8 @@ async fn named_sessions_filter_metadata_without_rescanning_or_accepting_stale_ro
         ("/blank", Some(" \t")),
     ]
     .into_iter()
-    .map(|(path, name)| SessionBrowseEntry {
+    .enumerate()
+    .map(|(index, (path, name))| SessionBrowseEntry {
         summary: ion_app::SessionSummary {
             id: uuid::Uuid::new_v4(),
             path: path.into(),
@@ -760,7 +768,7 @@ async fn named_sessions_filter_metadata_without_rescanning_or_accepting_stale_ro
             latest_prompt: None,
             model: None,
             turns: 1,
-            updated: UNIX_EPOCH,
+            updated: UNIX_EPOCH + Duration::from_secs(3 - index as u64),
         },
         conversation: String::new(),
     })
@@ -833,6 +841,52 @@ async fn named_sessions_filter_metadata_without_rescanning_or_accepting_stale_ro
 }
 
 #[tokio::test]
+async fn partial_resume_rows_can_be_chosen_without_replacing_a_navigated_identity() {
+    let (mut pickers, release) = held_session_job(sessions("/never published"));
+    let job = pickers.job.as_mut().unwrap();
+    let PickerRequest::Sessions(request) = &job.request else {
+        unreachable!()
+    };
+    pickers.sessions = Some(request.clone());
+    let (send, receive) = mpsc::channel(1);
+    job.session_batches = Some(receive);
+    pickers.active.as_mut().unwrap().query = "saved".into();
+    let clock = |s| UNIX_EPOCH + Duration::from_secs(s);
+    send.send(vec![
+        session_row("/first", clock(2)),
+        session_row("/chosen", clock(1)),
+    ])
+    .await
+    .unwrap();
+    assert!(pickers.complete().await.is_none());
+    assert!(pickers.loading());
+    pickers.move_selection(true, 1);
+    pickers.painted_rows(100, 10, &Theme::default());
+    send.send(vec![session_row("/newest", clock(3))])
+        .await
+        .unwrap();
+    assert!(pickers.complete().await.is_none());
+    let picker = pickers.active().unwrap();
+    assert_eq!(picker.query, "saved");
+    assert_eq!(picker.selected, 2);
+    let enter = KeyEvent::new(KeyCode::Enter, Modifiers::NONE);
+    let keys = KeyBindings::default();
+    assert!(
+        pickers.key(enter, &keys).is_none(),
+        "old paint confers no authority"
+    );
+    pickers.painted_rows(100, 10, &Theme::default());
+    assert!(
+        matches!(pickers.key(enter, &keys), Some(PickerValue::Session {path, ..}) if path == Path::new("/chosen"))
+    );
+    assert!(pickers.has_job());
+    assert!(send.is_closed());
+    release.send(()).unwrap();
+    pickers.shutdown().await.unwrap();
+    assert!(!pickers.has_job());
+}
+
+#[tokio::test]
 async fn session_scope_switch_keeps_query_and_joins_before_replacement() {
     let (mut pickers, release) = held_session_job(sessions("/stale"));
     let PickerRequest::Sessions(request) = &pickers.job.as_ref().unwrap().request else {
@@ -841,6 +895,10 @@ async fn session_scope_switch_keeps_query_and_joins_before_replacement() {
     let mut request = request.clone();
     request.browser = SessionBrowser::Launch;
     pickers.sessions = Some(request);
+    let (send, receive) = mpsc::channel(1);
+    send.try_send(vec![session_row("/unpublished", UNIX_EPOCH)])
+        .unwrap();
+    pickers.job.as_mut().unwrap().session_batches = Some(receive);
     let scope = KeyEvent::new(KeyCode::Tab, Modifiers::NONE);
     let held = KeyEvent {
         repeat: true,
@@ -868,6 +926,7 @@ async fn session_scope_switch_keeps_query_and_joins_before_replacement() {
             .contains("named only")
     );
     assert!(pickers.job.as_ref().unwrap().stop.is_cancelled());
+    assert!(send.is_closed());
     assert!(pickers.waiting.is_some());
     release.send(()).unwrap();
     assert!(pickers.complete().await.is_none());

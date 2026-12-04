@@ -6,7 +6,7 @@ use super::paint::{Prepared, Visibility};
 use crate::presentation_style::{Role, Theme};
 use ratatui::text::Line;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use super::file_discovery::{MAX_ENTRIES, MAX_PATHS, discover};
 use crate::display_text::{fit_line_with_status, push_wrapped};
@@ -19,7 +19,7 @@ use ion_app::{SessionBrowseEntry, SessionCatalog};
 use ion_terminal::KeyEvent;
 #[cfg(test)]
 use ion_terminal::{KeyCode, Modifiers};
-use tokio::task::JoinHandle;
+use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use super::navigation::{ForkPickerValue, session_items};
@@ -29,6 +29,7 @@ pub(super) enum PickerValue {
     Session {
         path: PathBuf,
         id: uuid::Uuid,
+        updated: SystemTime,
         search: SessionSearch,
     },
     Model {
@@ -74,6 +75,17 @@ pub(super) struct PickerItem {
     pub label: String,
     pub detail: Option<String>,
     pub value: PickerValue,
+}
+
+impl PickerItem {
+    fn session_rank(&self) -> Option<(SystemTime, uuid::Uuid, &std::path::Path)> {
+        match &self.value {
+            PickerValue::Session {
+                updated, id, path, ..
+            } => Some((*updated, *id, path)),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct Picker {
@@ -192,6 +204,7 @@ struct PickerJob {
     request: PickerRequest,
     stop: CancellationToken,
     task: JoinHandle<Result<PickerOutput>>,
+    session_batches: Option<mpsc::Receiver<Vec<SessionBrowseEntry>>>,
 }
 
 pub(super) enum PickerOutput {
@@ -226,6 +239,7 @@ pub(super) struct Pickers {
     sessions: Option<SessionRequest>,
     // Presentation-only state; never captured by discovery jobs or persisted.
     named_only: bool,
+    session_selection_moved: bool,
     pub(super) models: Option<ModelScope>,
     pub(super) save_model_default: bool,
     pub(super) scope_editor: Option<ScopeEditor>,
@@ -617,10 +631,14 @@ impl Pickers {
         self.files = None;
         self.sessions = None;
         self.named_only = false;
+        self.session_selection_moved = false;
         self.models = None;
         self.scope_editor = None;
-        if let Some(job) = &self.job {
+        if let Some(job) = &mut self.job {
             job.stop.cancel();
+            // Drop queued rows and unblock a producer waiting for room.
+            // The read-only worker remains owned until it has joined.
+            job.session_batches = None;
         }
     }
 
@@ -723,6 +741,7 @@ impl Pickers {
         };
         let stop = CancellationToken::new();
         let worker_stop = stop.clone();
+        let mut session_batches = None;
         let task = match &request {
             PickerRequest::Files(files) => {
                 let scope = files.clone();
@@ -733,28 +752,72 @@ impl Pickers {
                 tokio::spawn(request.run(host, worker_stop))
             }
             PickerRequest::Sessions(sessions) => {
-                let catalog = sessions.catalog.clone();
-                let all_workspaces = sessions.all_workspaces;
-                tokio::task::spawn_blocking(move || {
-                    catalog
-                        .browse(all_workspaces, &worker_stop)
-                        .map(|sessions| {
-                            sessions.map_or(PickerOutput::Cancelled, PickerOutput::Sessions)
-                        })
-                })
+                let (send, receive) = mpsc::channel(1);
+                session_batches = Some(receive);
+                let sessions = sessions.clone();
+                tokio::task::spawn_blocking(move || scan_sessions(sessions, worker_stop, send))
             }
         };
         self.job = Some(PickerJob {
             request,
             stop,
             task,
+            session_batches,
         });
     }
 
-    // Await by reference: losing a select race leaves custody here, including
-    // the completed result. Only remove the handle after its join has resolved.
+    fn add_sessions(&mut self, request: &SessionRequest, sessions: Vec<SessionBrowseEntry>) {
+        let Some(picker) = &mut self.active else {
+            return;
+        };
+        if sessions.is_empty() {
+            return;
+        }
+        let selected = self
+            .session_selection_moved
+            .then(|| picker.matches(self.named_only, None))
+            .and_then(|matching| matching.get(picker.selected).copied())
+            .map(|index| PickerCandidate::of(&picker.items[index]));
+        picker.items.extend(session_items(
+            sessions,
+            match &request.browser {
+                SessionBrowser::Launch => None,
+                SessionBrowser::Active(id) => Some(id.as_str()),
+            },
+            request.all_workspaces,
+            SystemTime::now(),
+        ));
+        picker
+            .items
+            .sort_by(|a, b| b.session_rank().cmp(&a.session_rank()));
+        picker.selected = selected
+            .and_then(|selected| {
+                picker
+                    .matches(self.named_only, None)
+                    .iter()
+                    .position(|&index| PickerCandidate::of(&picker.items[index]) == selected)
+            })
+            .unwrap_or(0);
+        self.invalidate_visibility();
+    }
+
+    // Await by reference: losing a select race leaves custody here. Drain
+    // validated batches before the final result. Join before replacing a job.
     pub async fn complete(&mut self) -> Option<String> {
-        let result = (&mut self.job.as_mut()?.task).await;
+        let job = self.job.as_mut()?;
+        if let Some(batches) = &mut job.session_batches {
+            if let Some(sessions) = batches.recv().await {
+                if !job.stop.is_cancelled()
+                    && let PickerRequest::Sessions(request) = &job.request
+                {
+                    let request = request.clone();
+                    self.add_sessions(&request, sessions);
+                }
+                return None;
+            }
+            job.session_batches = None;
+        }
+        let result = (&mut job.task).await;
         let job = self.job.take().expect("joined picker work is still owned");
         let publish = !job.stop.is_cancelled();
         if let PickerRequest::Account(_, request) = &job.request
@@ -802,26 +865,11 @@ impl Pickers {
                 let PickerRequest::Sessions(request) = job.request else {
                     unreachable!("Session output has a Session request")
                 };
-                let items = session_items(
-                    sessions,
-                    match &request.browser {
-                        SessionBrowser::Launch => None,
-                        SessionBrowser::Active(id) => Some(id.as_str()),
-                    },
-                    request.all_workspaces,
-                    SystemTime::now(),
-                );
-                let empty = items.is_empty();
-                if let Some(picker) = &mut self.active {
-                    picker.items = items;
-                    picker.selected = picker.selected.min(
-                        picker
-                            .matches(self.named_only, None)
-                            .len()
-                            .saturating_sub(1),
-                    );
-                }
-                self.invalidate_visibility();
+                self.add_sessions(&request, sessions);
+                let empty = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|picker| picker.items.is_empty());
                 empty.then(|| {
                     if request.all_workspaces {
                         "No saved coding Sessions".into()
@@ -875,6 +923,7 @@ impl Pickers {
         picker.query.replace_range(range, text);
         self.query_cursor = Some(editing::grapheme_boundary(&picker.query, cursor, true));
         picker.selected = 0;
+        self.session_selection_moved = false;
         self.invalidate_visibility();
     }
 
@@ -904,6 +953,9 @@ impl Pickers {
 
     pub fn move_selection(&mut self, down: bool, steps: usize) {
         let matching = self.matching();
+        if self.sessions.is_some() && !matching.is_empty() {
+            self.session_selection_moved = true;
+        }
         if let Some(picker) = &mut self.active {
             picker.selected = if down {
                 picker
@@ -1032,7 +1084,7 @@ impl Pickers {
             }
             return None;
         }
-        let loading = self.loading();
+        let can_choose = !self.loading() || self.sessions.is_some();
         let matching = self.matching();
         let picker = self.active.as_mut().expect("picker is active");
         match action {
@@ -1052,7 +1104,7 @@ impl Pickers {
                 | KeyAction::Toggle
                 | KeyAction::ScopeSave
                 | KeyAction::ReasoningSave,
-            ) if !loading
+            ) if can_choose
                 && (matches!(action, Some(KeyAction::Confirm | KeyAction::ReasoningSave))
                     || (action == Some(KeyAction::ScopeSave) && self.save_model_default)
                     || (picker.query.is_empty()
@@ -1121,6 +1173,29 @@ impl Pickers {
         }
         None
     }
+}
+
+fn scan_sessions(
+    request: SessionRequest,
+    stop: CancellationToken,
+    send: mpsc::Sender<Vec<SessionBrowseEntry>>,
+) -> Result<PickerOutput> {
+    let mut batch = Vec::new();
+    let mut last: Option<Instant> = None;
+    let finished = request
+        .catalog
+        .browse(request.all_workspaces, &stop, |candidate| {
+            batch.push(candidate);
+            if batch.len() >= 32
+                || last.is_none_or(|time| time.elapsed() >= Duration::from_millis(50))
+            {
+                if send.blocking_send(std::mem::take(&mut batch)).is_err() {
+                    stop.cancel();
+                }
+                last = Some(Instant::now());
+            }
+        })?;
+    Ok(finished.map_or(PickerOutput::Cancelled, |()| PickerOutput::Sessions(batch)))
 }
 
 pub(super) struct PickerFrame {

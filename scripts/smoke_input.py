@@ -2652,7 +2652,8 @@ def exercise_resume(work, base_env, endpoint):
             terminal.output.clear()
             terminal.send(b"\t")
             terminal.wait(lambda: selected(terminal))
-            assert "named only · 1 match(es)" in terminal.text()
+            # A validated row can paint before the scan has its final count.
+            terminal.wait(lambda: "named only · 1 match(es)" in terminal.text())
             terminal.send(b"\x03")  # Startup chooser dismissal is not guarded.
             terminal.wait_exit()
             assert {path: path.read_bytes() for path in paths} == snapshots

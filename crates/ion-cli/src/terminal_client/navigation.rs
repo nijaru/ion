@@ -335,6 +335,7 @@ pub(super) fn session_items(
                         search: super::session_search::SessionSearch::new(&session, conversation),
                         path: session.path,
                         id: session.id,
+                        updated: session.updated,
                     },
                 }
             },
