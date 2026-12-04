@@ -48,7 +48,7 @@ impl OpenedStore {
     ) -> Result<Self, SessionError> {
         // Validate and encode the prefix before reserving a path or touching disk.
         let seed = StoreSeed::prepare(entries)?;
-        let header = Header::new(id, cwd)?;
+        let mut header = Header::new(id, cwd)?;
         let filename = path.file_name().ok_or(SessionError::InvalidPath)?;
         let parent = path
             .parent()
@@ -64,7 +64,7 @@ impl OpenedStore {
         let connection = Connection::open(&path)?;
         configure_connection(&connection)?;
         prepare_writer(&connection)?;
-        let store = seed.initialize(connection, &header, |tx| {
+        let store = seed.initialize(connection, &mut header, |tx| {
             match artifact_source {
                 Some(ArtifactSource::Pinned(source)) => artifacts::copy(source, tx, entries)?,
                 Some(ArtifactSource::Saved {

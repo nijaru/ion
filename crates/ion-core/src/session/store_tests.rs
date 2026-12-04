@@ -29,19 +29,20 @@ impl Drop for Fixture {
 
 #[test]
 fn seed_append_and_reopen_use_only_the_acquired_connection() {
-    let header = Header {
+    let mut header = Header {
         version: FORMAT_VERSION,
         id: uuid::Uuid::new_v4(),
         provider_session_id: uuid::Uuid::now_v7(),
         cwd: None,
         name: None,
+        activity_at: None,
     };
     let initial = [SessionEntry::ModelSelected {
         model: model("fixture"),
     }];
     let mut working = store::StoreSeed::prepare(&initial)
         .unwrap()
-        .initialize_in_memory(&header, |_| Ok(()))
+        .initialize_in_memory(&mut header, |_| Ok(()))
         .unwrap();
     let key = RequestKey::new("connection".into(), "once".into()).unwrap();
     let input = Message::user_input("accepted once".into(), []);
@@ -478,6 +479,74 @@ fn statement_failure_rolls_back_partial_batch_preserves_projection_and_allows_re
         reopened.view().unwrap().unfinished,
         Some(crate::UnfinishedWork::Turn { turn: 2, .. })
     ));
+}
+
+#[test]
+fn recent_activity_commits_with_work_and_survives_passive_changes() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let session = fixture.session();
+    assert_eq!(Session::inspect_location(&path).unwrap().activity_at, None);
+    session.select_model(model("first")).unwrap();
+    assert_eq!(Session::inspect_metadata(&path).unwrap().activity_at, None);
+    session.begin_turn("first".into(), model("first")).unwrap();
+    let recorded = Session::inspect_metadata(&path).unwrap().activity_at;
+    assert!(recorded.is_some());
+    session.set_name(Some("a display name")).unwrap();
+    let entries = session.view().unwrap().entries;
+    assert_eq!(
+        Session::inspect_location(&path).unwrap().activity_at,
+        recorded
+    );
+
+    fail_commit(&session, "AFTER INSERT ON entries");
+    assert!(
+        session
+            .begin_turn("second".into(), model("next"))
+            .unwrap_err()
+            .is_commit_uncertain()
+    );
+    assert_eq!(Session::inspect(&path).unwrap().entries, entries);
+    assert_eq!(
+        Session::inspect_location(&path).unwrap().activity_at,
+        recorded
+    );
+    drop(session);
+    let reopened = Session::open(&path).unwrap();
+    assert_eq!(
+        Session::inspect_metadata(&path).unwrap().activity_at,
+        recorded
+    );
+    assert_eq!(reopened.view().unwrap().entries, entries);
+}
+
+#[test]
+fn untimed_saved_work_acquires_activity_only_when_new_work_commits() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let session = fixture.session();
+    session
+        .begin_turn("old input".into(), model("first"))
+        .unwrap();
+    // Simulate a journal written before the optional header member existed.
+    sql(
+        &session,
+        "UPDATE session SET header = CAST(json_remove(header, '$.activity_at') AS BLOB) WHERE id = 1;",
+    );
+    drop(session);
+    let reopened = Session::open(&path).unwrap();
+    assert_eq!(Session::inspect_metadata(&path).unwrap().activity_at, None);
+    assert_eq!(reopened.entry_count().unwrap(), 1);
+    reopened
+        .begin_turn("new input".into(), model("first"))
+        .unwrap();
+    assert!(
+        Session::inspect_metadata(&path)
+            .unwrap()
+            .activity_at
+            .is_some()
+    );
+    assert_eq!(reopened.entry_count().unwrap(), 3);
 }
 
 #[test]

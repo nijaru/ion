@@ -274,6 +274,15 @@ pub struct TurnSummary {
     pub end: Option<TurnEndReason>,
 }
 
+/// Header-only discovery. The journal has not been validated.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionLocation {
+    pub id: uuid::Uuid,
+    pub cwd: Option<PathBuf>,
+    /// Recorded activity on native journals, if any.
+    pub activity_at: Option<std::time::SystemTime>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct SessionMetadata {
     pub id: uuid::Uuid,
@@ -284,6 +293,8 @@ pub struct SessionMetadata {
     pub first_input: Option<SessionInputPreview>,
     /// Bounded preview of the most recent Turn input with text in the journal.
     pub latest_prompt: Option<String>,
+    /// Recorded activity sampled from the same cut as the validated history.
+    pub activity_at: Option<std::time::SystemTime>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

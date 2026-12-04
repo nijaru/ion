@@ -797,7 +797,7 @@ impl BindingSource {
                         },
                     );
                 }
-                let (id, cwd) = Session::inspect_location(&path)?;
+                let ion_core::SessionLocation { id, cwd, .. } = Session::inspect_location(&path)?;
                 ensure!(
                     expected_id.is_none_or(|expected| id == expected),
                     "saved Session changed since it was selected; reopen the picker"

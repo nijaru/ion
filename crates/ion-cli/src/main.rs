@@ -569,7 +569,8 @@ async fn run_cli(cli: Invocation) -> Result<()> {
             let location = if let Some(metadata) = &metadata {
                 Some((metadata.id, metadata.cwd.clone()))
             } else if saved {
-                Some(Session::inspect_location(saved_path()?)?)
+                let location = Session::inspect_location(saved_path()?)?;
+                Some((location.id, location.cwd))
             } else {
                 None
             };

@@ -210,7 +210,8 @@ impl SessionCatalog {
         if stop.is_cancelled() {
             return Ok(None);
         }
-        sessions.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+        sessions
+            .sort_by(|(a, _), (b, _)| (b.updated, b.id, &b.path).cmp(&(a.updated, a.id, &a.path)));
         Ok((!stop.is_cancelled()).then_some(sessions))
     }
 
@@ -241,15 +242,29 @@ impl SessionCatalog {
     }
 
     pub fn latest(&self) -> Result<SessionSummary> {
+        // Rank header snapshots first so continuing does not replay every
+        // saved history in the workspace. Validate the chosen journal below.
         let mut recent = self
             .paths()?
             .into_iter()
-            .filter_map(|path| modified(&path).ok().map(|updated| (path, updated)))
+            .filter_map(|path| {
+                let location = Session::inspect_location(&path).ok()?;
+                if location.cwd != self.cwd {
+                    return None;
+                }
+                let updated = activity_or_file_time(&path, location.activity_at)?;
+                Some((updated, location.id, path))
+            })
             .collect::<Vec<_>>();
-        recent.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        recent.sort_unstable_by(|a, b| b.cmp(a));
         recent
             .into_iter()
-            .find_map(|(path, _)| self.local_summary(path).ok().flatten())
+            .find_map(|(_, id, path)| {
+                self.local_summary(path)
+                    .ok()
+                    .flatten()
+                    .filter(|summary| summary.id == id)
+            })
             .context("no saved session for this directory")
     }
 
@@ -311,7 +326,7 @@ impl SessionCatalog {
                 bail!("Session lookup interrupted");
             }
             if Session::inspect_location(&path)
-                .is_ok_and(|(identity, cwd)| identity == id && cwd.is_some())
+                .is_ok_and(|location| location.id == id && location.cwd.is_some())
             {
                 ensure!(
                     matched.is_none(),
@@ -362,7 +377,7 @@ fn paths_in(directory: &Path, stop: Option<&CancellationToken>) -> Result<Option
 }
 
 fn summary(path: PathBuf, view: SessionMetadata) -> Option<SessionSummary> {
-    let updated = modified(&path).ok()?;
+    let updated = activity_or_file_time(&path, view.activity_at)?;
     let plain = |text: &str| {
         text.chars()
             .map(|ch| if ch.is_control() { ' ' } else { ch })
@@ -390,6 +405,11 @@ fn summary(path: PathBuf, view: SessionMetadata) -> Option<SessionSummary> {
     })
 }
 
+fn activity_or_file_time(path: &Path, activity_at: Option<SystemTime>) -> Option<SystemTime> {
+    activity_at.or_else(|| modified(path).ok())
+}
+
+// Approximate recency only for journals that have no recorded activity yet.
 fn modified(path: &Path) -> Result<SystemTime> {
     let database = fs::metadata(path)?.modified()?;
     let wal = path.with_extension("sqlite-wal");
@@ -514,6 +534,57 @@ mod tests {
         fs::write(first.with_file_name("damaged.sqlite"), b"partial database").unwrap();
         assert_eq!(catalog.list().unwrap().len(), 1);
         assert_eq!(catalog.latest().unwrap().path, listed[0].path);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn catalog_ranks_activity_above_copied_or_touched_file_times() {
+        use std::{fs::FileTimes, time::Duration};
+
+        let (root, catalog) = fixture();
+        let old = catalog.new_path().unwrap();
+        let new = catalog.new_path().unwrap();
+        for (path, prompt) in [(&old, "earlier work"), (&new, "later work")] {
+            let session = Arc::new(Session::create(path, catalog.cwd.as_deref()).unwrap());
+            agent(&catalog, 1)
+                .submit(
+                    session.clone(),
+                    prompt.into(),
+                    String::new(),
+                    CancellationToken::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            session.shutdown().await.unwrap();
+        }
+        let older = Session::inspect_location(&old).unwrap();
+        let newer = Session::inspect_location(&new).unwrap();
+        let (old_activity, new_activity) = (older.activity_at.unwrap(), newer.activity_at.unwrap());
+        assert!(old_activity < new_activity);
+        let retimestamped = new_activity + Duration::from_secs(600);
+        fs::File::open(&old)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(retimestamped))
+            .unwrap();
+        let copy = catalog.directory().join("physical-copy.sqlite");
+        fs::copy(&old, &copy).unwrap();
+        assert_eq!(catalog.latest().unwrap().id, newer.id);
+        let listed = catalog.list().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].id, newer.id);
+        assert_eq!(listed[0].updated, new_activity);
+        assert!(
+            listed[1..]
+                .iter()
+                .all(|row| row.id == older.id && row.updated == old_activity)
+        );
+        let browse = catalog
+            .browse(false, &CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(browse[0].summary.id, newer.id);
+        assert_eq!(browse[0].conversation, "later work done");
         fs::remove_dir_all(root).unwrap();
     }
 

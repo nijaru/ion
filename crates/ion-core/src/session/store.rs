@@ -1,7 +1,10 @@
 //! The Session's SQLite store: prepare a candidate, commit, then publish it.
 //! The Store holds derived in-memory projections beside the authoritative journal.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -24,6 +27,8 @@ pub(super) struct Header {
     pub(super) cwd: Option<PathBuf>,
     #[serde(default)]
     pub(super) name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) activity_at: Option<SystemTime>,
 }
 
 impl Header {
@@ -40,6 +45,7 @@ impl Header {
             provider_session_id: uuid::Uuid::now_v7(),
             cwd,
             name: None,
+            activity_at: None,
         })
     }
 
@@ -55,6 +61,32 @@ impl Header {
             return Err(SessionError::UnsupportedFormat(format.version));
         }
         Ok(serde_json::from_slice(encoded)?)
+    }
+
+    /// Session recency is advisory metadata, not a journal timestamp or a
+    /// reason to refuse work when a native wall clock has moved backward.
+    fn record_activity(&mut self, entries: &[SessionEntry]) -> bool {
+        if cfg!(target_arch = "wasm32")
+            || !entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    SessionEntry::TurnStarted { .. }
+                        | SessionEntry::Steering { .. }
+                        | SessionEntry::Assistant { .. }
+                        | SessionEntry::UserShellAdmitted { .. }
+                        | SessionEntry::UserShellSettled { .. }
+                )
+            })
+        {
+            return false;
+        }
+        let now = SystemTime::now();
+        if now < SystemTime::UNIX_EPOCH || self.activity_at.is_some_and(|previous| previous >= now)
+        {
+            return false;
+        }
+        self.activity_at = Some(now);
+        true
     }
 
     pub(super) fn identity(&self) -> JournalIdentity {
@@ -90,7 +122,7 @@ impl<'a> StoreSeed<'a> {
 
     pub fn initialize_in_memory(
         self,
-        header: &Header,
+        header: &mut Header,
         install_artifacts: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SessionError>,
     ) -> Result<Store, SessionError> {
         let connection = Connection::open_in_memory()?;
@@ -110,7 +142,7 @@ impl<'a> StoreSeed<'a> {
     pub fn initialize(
         self,
         mut connection: Connection,
-        header: &Header,
+        header: &mut Header,
         install_artifacts: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SessionError>,
     ) -> Result<Store, SessionError> {
         write_transaction(&mut connection, |tx| {
@@ -119,6 +151,7 @@ impl<'a> StoreSeed<'a> {
             for reference in self.entries.iter().flat_map(artifacts::references) {
                 artifacts::validate(tx, reference)?;
             }
+            header.record_activity(self.entries);
             tx.execute(
                 "INSERT INTO session(id, header) VALUES (1, ?1)",
                 params![serde_json::to_vec(header)?],
@@ -259,7 +292,7 @@ impl Store {
             |entry| read_entry(&self.connection, entry),
             |reference| artifacts::validate(&self.connection, reference),
         )?;
-        let committed = self.commit_append(prepared)?;
+        let committed = self.commit_append(prepared, entries)?;
         self.working.publish(committed);
         Ok(())
     }
@@ -267,14 +300,19 @@ impl Store {
     fn commit_append<'a>(
         &mut self,
         prepared: PreparedAppend<'a>,
+        entries: &[SessionEntry],
     ) -> Result<CommittedAppend<'a>, SessionError> {
-        let staged = self.transaction_with_header(|tx, header| {
+        let staged = self.transaction_with_header(|tx, mut header| {
             let tail = tx.query_row("SELECT MAX(seq) FROM entries", [], |row| row.get(0))?;
             let mut insert = tx.prepare("INSERT INTO entries(seq, body) VALUES (?1, ?2)")?;
-            prepared.stage(header.identity(), tail, |sequence, body| {
+            let staged = prepared.stage(header.identity(), tail, |sequence, body| {
                 insert.execute(params![sequence, body])?;
                 Ok(())
-            })
+            })?;
+            if header.record_activity(entries) {
+                update_header(tx, &header)?;
+            }
+            Ok(staged)
         })?;
         Ok(staged.acknowledge())
     }
@@ -580,6 +618,14 @@ pub(super) fn read_header(connection: &Connection) -> Result<Header, SessionErro
         .optional()?
         .ok_or(SessionError::InvalidDatabase)?;
     Header::decode(&encoded)
+}
+
+pub(super) fn update_header(connection: &Connection, header: &Header) -> Result<(), SessionError> {
+    connection.execute(
+        "UPDATE session SET header = ?1 WHERE id = 1",
+        params![serde_json::to_vec(header)?],
+    )?;
+    Ok(())
 }
 
 pub(super) fn configure_connection(connection: &Connection) -> Result<(), SessionError> {

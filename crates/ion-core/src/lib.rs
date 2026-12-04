@@ -109,10 +109,10 @@ pub use session::{
     ModelContextSnapshot, ModelUsagePurpose, PendingToolEvidence, PreparedNavigation,
     PresentationCursor, RecoveryBinding, RecoveryPoint, RecoveryState, RequestKey, RequestReceipt,
     Session, SessionEntry, SessionError, SessionHistory, SessionInputPreview, SessionIo,
-    SessionMetadata, SessionPresentation, SessionReader, SessionRetirement, SessionRetirements,
-    SessionStatus, SessionView, StoredToolActivity, SubmissionRequest, ToolCapturePage,
-    ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget, TranscriptCursor, TranscriptPage,
-    TurnEndReason, TurnListing, TurnSummary, UnfinishedWork, UserShellOutcome,
+    SessionLocation, SessionMetadata, SessionPresentation, SessionReader, SessionRetirement,
+    SessionRetirements, SessionStatus, SessionView, StoredToolActivity, SubmissionRequest,
+    ToolCapturePage, ToolEvidence, ToolEvidenceCursor, ToolEvidenceTarget, TranscriptCursor,
+    TranscriptPage, TurnEndReason, TurnListing, TurnSummary, UnfinishedWork, UserShellOutcome,
 };
 pub use session_usage::{ModelUsage, SessionUsage, SessionUsageSnapshot, TokenCount, UsageTotals};
 pub use tool_policy::{ToolDecision, ToolPolicy, ToolPolicyRequest};

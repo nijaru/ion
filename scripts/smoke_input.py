@@ -2601,8 +2601,11 @@ def exercise_resume(work, base_env, endpoint):
         # history. The remapped resume action leaves an edited draft in custody.
         with closing(sqlite3.connect(by_cwd[a.resolve()])) as connection:
             alpha_id = json.loads(connection.execute("SELECT header FROM session WHERE id=1").fetchone()[0])["id"]
+        # A filesystem-only change must not make Alpha newer than Beta.
+        alpha_path = by_cwd[a.resolve()]
+        os.utime(alpha_path, ns=(alpha_path.stat().st_atime_ns, time.time_ns() + 60_000_000_000))
         keymap.write_text(json.dumps({"app.session.resume": "alt+r"}))
-        terminal = Terminal(a, env, mode, ["--session", by_cwd[a.resolve()], "--tui-mode", mode, "chat"])
+        terminal = Terminal(a, env, mode, ["--session", alpha_path, "--tui-mode", mode, "chat"])
         try:
             terminal.wait_ready(lambda: "resume-saved/saved-model" in terminal.text())
             terminal.send("PARKED_RESUME_ALPHA")

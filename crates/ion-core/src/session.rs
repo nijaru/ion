@@ -112,8 +112,8 @@ use projection::{
 pub(crate) use records::valid_user_message;
 pub use records::{
     ForkPoint, ModelContextSnapshot, ModelUsagePurpose, PendingToolEvidence, SessionEntry,
-    SessionInputPreview, SessionMetadata, SessionStatus, SessionView, StoredToolActivity,
-    TurnEndReason, TurnListing, TurnSummary, UnfinishedWork, UserShellOutcome,
+    SessionInputPreview, SessionLocation, SessionMetadata, SessionStatus, SessionView,
+    StoredToolActivity, TurnEndReason, TurnListing, TurnSummary, UnfinishedWork, UserShellOutcome,
 };
 pub use recovery::{AuthorityScope, RecoveryBinding, RecoveryPoint, RecoveryState};
 #[cfg(test)]
@@ -902,8 +902,8 @@ impl Session {
         executor: Executor,
     ) -> Result<Self, SessionError> {
         let seed = store::StoreSeed::prepare(entries)?;
-        let header = Header::new(uuid::Uuid::new_v4(), cwd)?;
-        let store = seed.initialize_in_memory(&header, |_| Ok(()))?;
+        let mut header = Header::new(uuid::Uuid::new_v4(), cwd)?;
+        let store = seed.initialize_in_memory(&mut header, |_| Ok(()))?;
         Ok(Self::from_store(store, header, None, executor))
     }
 
@@ -1025,8 +1025,8 @@ impl Session {
             .transpose()?;
         let entries = copy_entries(&store.connection, revision, boundary.as_ref())?;
         let seed = store::StoreSeed::prepare(&entries)?;
-        let header = Header::new(uuid::Uuid::new_v4(), self.cwd())?;
-        let destination = seed.initialize_in_memory(&header, |tx| {
+        let mut header = Header::new(uuid::Uuid::new_v4(), self.cwd())?;
+        let destination = seed.initialize_in_memory(&mut header, |tx| {
             artifacts::copy(&store.connection, tx, &entries)
         })?;
         Ok(Self::from_store(
@@ -1092,19 +1092,21 @@ impl Session {
     /// Read only the immutable logical identity, not execution status or history
     /// validity. Catalog lookup can filter headers before validating full history.
     pub fn inspect_id(path: impl AsRef<Path>) -> Result<uuid::Uuid, SessionError> {
-        Ok(Self::inspect_location(path)?.0)
+        Ok(Self::inspect_location(path)?.id)
     }
 
-    /// Inspect only the saved identity and workspace, before writer acquisition.
-    /// This does not validate the journal or authorize execution.
-    pub fn inspect_location(
-        path: impl AsRef<Path>,
-    ) -> Result<(uuid::Uuid, Option<PathBuf>), SessionError> {
+    /// Read the saved location and advisory activity without replaying history
+    /// or acquiring a writer lease. This does not authorize execution.
+    pub fn inspect_location(path: impl AsRef<Path>) -> Result<SessionLocation, SessionError> {
         let path = database_path(path.as_ref())?;
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         configure_connection(&connection)?;
         let header = read_header(&connection)?;
-        Ok((header.id, header.cwd))
+        Ok(SessionLocation {
+            id: header.id,
+            cwd: header.cwd,
+            activity_at: header.activity_at,
+        })
     }
 
     /// Validate committed history without accumulating historical payloads. Labels
@@ -1208,6 +1210,7 @@ impl Session {
             turns: projection.turns,
             first_input: projection.first_input,
             latest_prompt: projection.latest_prompt,
+            activity_at: header.activity_at,
         })
     }
 
@@ -1782,10 +1785,7 @@ impl Session {
         let mut store = self.lock_store()?;
         store.transaction(|tx, mut header| {
             header.name = name.map(str::to_owned);
-            tx.execute(
-                "UPDATE session SET header = ?1 WHERE id = 1",
-                params![serde_json::to_vec(&header)?],
-            )?;
+            store::update_header(tx, &header)?;
             Ok(header.name)
         })
     }
