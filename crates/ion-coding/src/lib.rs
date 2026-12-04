@@ -7,6 +7,7 @@ pub mod config;
 mod edit;
 mod file;
 pub mod instructions;
+pub mod mcp;
 mod read;
 pub mod subagent;
 mod write;
