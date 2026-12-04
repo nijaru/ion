@@ -1,6 +1,6 @@
 use super::*;
 use crate::codec::tests as fixture;
-use crate::{Continuation, Message, Role, ToolSpec, prefix_hash};
+use crate::{Continuation, Message, Role, StopReason, ToolSpec, Usage, prefix_hash};
 
 #[test]
 fn encodes_controls_and_exact_suffix() {
@@ -14,6 +14,8 @@ fn encodes_controls_and_exact_suffix() {
     req.continuation = Some(Continuation {
         response_id: "resp_0".into(),
         prefix_hash: hash,
+        prefix_len: req.messages.len(),
+        stateful: true,
     });
     let val = encode_request(&req).unwrap();
     assert_eq!(val["previous_response_id"], "resp_0");
@@ -27,7 +29,7 @@ fn encodes_controls_and_exact_suffix() {
         val["input"],
         json!([{"role":"user","content":[{"type":"input_text","text":"next"}]}])
     );
-    assert_eq!(val["store"], false);
+    assert_eq!(val["store"], true);
     assert_eq!(val["reasoning"]["effort"], "high");
     assert_eq!(val["tools"][0]["parameters"], json!({"type":"object"}));
     req.messages[0].parts[0] = ContentPart::Text("changed".into());
@@ -74,8 +76,8 @@ fn decodes_text_parallel_calls_usage_and_signed_replay() {
             call("a", "one", "{\"x\":1}"), call("b", "two", "{}")],
         "usage":{"input_tokens":7,"output_tokens":4,"input_tokens_details":{"cached_tokens":3}}
     }}))).unwrap();
-    let resp = dec.finish().unwrap();
-    assert_eq!(out, vec![StreamEvent::Done(resp.clone())]);
+    let resp = fixture::done(out);
+    assert!(matches!(dec.finish(), Err(WireError::Protocol(_))));
     assert_eq!(resp.stop, StopReason::ToolUse);
     assert_eq!(resp.response_id.as_deref(), Some("resp_1"));
     assert_eq!(
@@ -141,13 +143,52 @@ fn token_limit_keeps_only_public_text() {
         "item":{"type":"function_call","call_id":"a","name":"run","arguments":"{"}
     })))
     .unwrap();
-    dec.feed(&fixture::event(json!({"type":"response.incomplete","response":{
+    let out = dec.feed(&fixture::event(json!({"type":"response.incomplete","response":{
         "output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]},
             {"type":"reasoning","summary":[{"text":"private"}]},
             {"type":"function_call","call_id":"a","name":"run","arguments":"{","status":"incomplete"}],
         "incomplete_details":{"reason":"max_output_tokens"}
     }}))).unwrap();
-    let resp = dec.finish().unwrap();
+    let resp = fixture::done(out);
     assert_eq!(resp.stop, StopReason::MaxTokens);
     assert_eq!(resp.parts, vec![ContentPart::Text("partial".into())]);
+}
+
+#[test]
+fn stateless_and_out_of_range_continuations_keep_full_input() {
+    use crate::prefix_hash_of;
+    let mut req = fixture::request("openai");
+    req.continuation = Some(Continuation {
+        response_id: "prior".into(),
+        prefix_hash: prefix_hash(&req),
+        prefix_len: req.messages.len(),
+        stateful: false,
+    });
+    let out = encode_request(&req).unwrap();
+    assert_eq!(out["store"], false);
+    assert!(out.get("previous_response_id").is_none());
+    assert_eq!(array(&out["input"]).len(), 1);
+    assert_eq!(prefix_hash_of(&req, usize::MAX), None);
+    if let Some(c) = &mut req.continuation {
+        c.prefix_len += 1;
+        c.stateful = true;
+    }
+    let out = encode_request(&req).unwrap();
+    assert!(out.get("previous_response_id").is_none());
+    assert_eq!(array(&out["input"]).len(), 1);
+}
+
+#[test]
+fn final_output_and_streamed_fallback_share_one_assembled_budget() {
+    let mut dec = ResponsesDecoder::default();
+    dec.feed(&fixture::event(json!({
+        "type":"response.output_text.delta","output_index":1,"delta":"a".repeat(9 * 1024 * 1024)
+    })))
+    .unwrap();
+    let out = dec.feed(&fixture::event(json!({
+        "type":"response.completed","response":{"output":[
+            {"type":"message","content":[{"type":"output_text","text":"b".repeat(8 * 1024 * 1024)}]}
+        ]}
+    })));
+    assert!(matches!(out, Err(WireError::Protocol(_))));
 }

@@ -22,8 +22,8 @@ fn signs_the_original_parts_and_rebases_foreign_signatures() {
         "responseId":"r","candidates":[{"finishReason":"STOP"}],
         "usageMetadata":{"promptTokenCount":23,"cachedContentTokenCount":17,"candidatesTokenCount":2,"thoughtsTokenCount":3}
     }))).unwrap();
-    let resp = dec.finish().unwrap();
-    assert_eq!(out, vec![StreamEvent::Done(resp.clone())]);
+    let resp = fixture::done(out);
+    assert!(matches!(dec.finish(), Err(WireError::Protocol(_))));
     assert_eq!(resp.stop, StopReason::ToolUse);
     assert_eq!(
         resp.usage.unwrap(),
@@ -135,18 +135,53 @@ fn models_without_wire_call_ids_replay_without_ids() {
         json!([{"functionCall":{"name":"one"}}]),
     )))
     .unwrap();
-    dec.feed(&fixture::event(
-        json!({"candidates":[{"finishReason":"STOP"}]}),
-    ))
-    .unwrap();
+    let out = dec
+        .feed(&fixture::event(
+            json!({"candidates":[{"finishReason":"STOP"}]}),
+        ))
+        .unwrap();
     let mut req = fixture::request("gemini");
     req.messages.push(Message {
         role: Role::Assistant,
-        parts: dec.finish().unwrap().parts,
+        parts: fixture::done(out).parts,
     });
     let val = encode_request(&req).unwrap();
     assert_eq!(
         val["contents"][1]["parts"][0],
         json!({"functionCall":{"name":"one","args":{}}})
+    );
+}
+
+#[test]
+fn thought_images_round_trip_as_opaque_parts() {
+    let images = json!([
+        {"thought":true,"inlineData":{"mimeType":"image/png","data":"AA=="},"thoughtSignature":"signed"},
+        {"thought":true,"inlineData":{"mimeType":"image/png","data":"AQ=="}}
+    ]);
+    let mut dec = GeminiDecoder::default();
+    assert!(
+        dec.feed(&fixture::event(frame(images.clone())))
+            .unwrap()
+            .is_empty()
+    );
+    let out = dec
+        .feed(&fixture::event(
+            json!({"candidates":[{"finishReason":"STOP"}]}),
+        ))
+        .unwrap();
+    let resp = fixture::done(out);
+    for (part, want) in resp.parts.iter().zip(images.as_array().unwrap()) {
+        assert!(
+            matches!(part, ContentPart::Reasoning { text, sig: Some(sig) } if text.is_empty() && sig.payload == *want)
+        );
+    }
+    let mut req = fixture::request("gemini");
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: resp.parts,
+    });
+    assert_eq!(
+        encode_request(&req).unwrap()["contents"][1]["parts"],
+        images
     );
 }

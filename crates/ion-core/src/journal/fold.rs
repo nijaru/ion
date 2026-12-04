@@ -1,130 +1,326 @@
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use ion_wire::{ContentPart, Message, StopReason};
+use ion_wire::{ContentPart, Message, Role, StopReason};
 
-use super::{ActiveTurnSummary, Entry, JournalHead, PendingIntent, QueuedCall, Record};
+use super::{
+    ActiveTurnSummary, Entry, JournalError, JournalHead, PendingIntent, QueuedCall, Record,
+    ReplayPolicy, ToolStatus, TurnOutcome, next_seq, transition,
+};
 use crate::{AttemptId, OccurrenceId, Seq, SessionId, TurnId};
 
-pub fn fold_head(session: SessionId, records: &[Record]) -> JournalHead {
-    let mut head = JournalHead {
-        session,
-        rev: Seq(0),
-        next_turn: TurnId(1),
-        last_activity_ms: None,
-        active: None,
-        authority_hash: None,
-    };
-    let mut batch = Batch::default();
-    let mut steered = false;
+impl JournalHead {
+    pub(crate) fn empty(session: SessionId) -> Self {
+        Self {
+            session,
+            rev: Seq(0),
+            next_turn: TurnId(1),
+            last_activity_ms: None,
+            active: None,
+            authority_hash: None,
+        }
+    }
+}
+
+pub fn fold_head(session: SessionId, records: &[Record]) -> Result<JournalHead, JournalError> {
+    let mut head = JournalHead::empty(session);
     for rec in records {
-        head.rev = rec.seq;
-        head.last_activity_ms = head.last_activity_ms.max(rec.entry.activity());
-        if let Entry::TurnStarted { turn, .. } = rec.entry {
-            head.next_turn = head.next_turn.max(TurnId(turn.0.saturating_add(1)));
+        apply_entry(&mut head, rec)?;
+    }
+    validate_cut(&head)?;
+    Ok(head)
+}
+
+pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
+    if let Some(active) = &head.active {
+        if active.generation == 0 {
+            return Err(transition("start must bind authority in the same commit"));
+        }
+        if active.unrecovered != 0 {
+            return Err(transition(
+                "recovery must resolve or redispatch every pending intent",
+            ));
+        }
+        if active.batch_empty() && active.in_flight_attempt.is_none() {
+            return Err(transition("turn must settle when no work remains"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_entry(head: &mut JournalHead, rec: &Record) -> Result<(), JournalError> {
+    let seq = rec.seq;
+    if seq != next_seq(head.rev)? {
+        return Err(transition("nonconsecutive journal revision"));
+    }
+    match &rec.entry {
+        Entry::TurnStarted { turn, input, .. } => {
+            if head.active.is_some() || *turn != head.next_turn || input.role != Role::User {
+                return Err(transition("invalid turn start"));
+            }
+            head.next_turn = TurnId(
+                turn.0
+                    .checked_add(1)
+                    .ok_or_else(|| transition("turn ID exhausted"))?,
+            );
             head.authority_hash = None;
-            head.active = Some(ActiveTurnSummary {
-                turn,
+            head.active = Some(Arc::new(ActiveTurnSummary {
+                turn: *turn,
                 next_attempt: AttemptId(1),
                 stopping: false,
-                pending_intents: Vec::new(),
-                unstarted_calls: Vec::new(),
-                in_flight_attempt: Some(AttemptId(1)),
-            });
-            batch = Batch::default();
-            steered = false;
-            continue;
+                generation: 0,
+                pending_intents: Default::default(),
+                unstarted_calls: Default::default(),
+                steer_pending: false,
+                last_attempt_input_rev: Seq(0),
+                authority: None,
+                started_at: seq,
+                unrecovered: 0,
+                assistant_stop: None,
+                model_aborted: false,
+                in_flight_attempt: None,
+            }));
         }
-        let Some(active) = &mut head.active else {
-            continue;
-        };
-        match &rec.entry {
-            Entry::SteerAdmitted { turn, .. } if *turn == active.turn => {
-                steered |= active.in_flight_attempt.is_some();
+        Entry::Compaction {
+            covered_through, ..
+        } => {
+            if *covered_through > head.rev
+                || head
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| *covered_through >= a.started_at)
+            {
+                return Err(transition("compaction exceeds settled history"));
             }
-            Entry::TurnResumed {
-                turn,
-                authority_hash,
-                ..
-            } if *turn == active.turn => {
-                if !active.stopping
-                    && head.authority_hash.is_some()
-                    && active.in_flight_attempt.is_some()
+        }
+        entry => {
+            let active = head
+                .active
+                .as_mut()
+                .filter(|a| Some(a.turn) == entry.turn())
+                .ok_or_else(|| transition("entry does not match the active turn"))?;
+            let active = Arc::make_mut(active);
+            if active.generation == 0 && !matches!(entry, Entry::TurnResumed { .. }) {
+                return Err(transition("turn authority is missing"));
+            }
+            match entry {
+                Entry::TurnEnded { outcome, .. } => {
+                    if !active.batch_empty()
+                        || active.in_flight_attempt.is_some()
+                        || !active.can_end(outcome)
+                    {
+                        return Err(transition("turn cannot end with this outcome"));
+                    }
+                    head.active = None;
+                    head.authority_hash = None;
+                }
+                Entry::TurnResumed {
+                    authority,
+                    generation,
+                    ..
+                } => {
+                    let hash = authority.hash();
+                    if !authority.valid()
+                        || active.generation.checked_add(1) != Some(*generation)
+                        || head.authority_hash.is_some_and(|old| old != hash)
+                    {
+                        return Err(transition("invalid recovery generation or authority"));
+                    }
+                    head.authority_hash = Some(hash);
+                    active.authority = Some(authority.clone());
+                    active.generation = *generation;
+                    active.unrecovered = active.pending_intents.len();
+                    if let Some(attempt) = active.in_flight_attempt.take() {
+                        active.next_attempt = next_attempt(attempt)?;
+                    }
+                    if active.batch_empty() && !active.stopping {
+                        active.start_attempt(seq);
+                    }
+                }
+                Entry::SteerAdmitted { input, .. } => {
+                    if active.stopping || input.role != Role::User {
+                        return Err(transition("invalid steering input"));
+                    }
+                    active.steer_pending = true;
+                }
+                Entry::AssistantCommitted {
+                    attempt,
+                    input_rev,
+                    msg,
+                    stop,
+                    ..
+                } => {
+                    if active.in_flight_attempt != Some(*attempt)
+                        || active.last_attempt_input_rev != *input_rev
+                        || msg.role != Role::Assistant
+                    {
+                        return Err(transition(
+                            "assistant does not match the dispatched attempt",
+                        ));
+                    }
+                    if msg
+                        .parts
+                        .iter()
+                        .filter(|part| matches!(part, ContentPart::ToolCall { .. }))
+                        .count()
+                        > usize::from(u16::MAX) + 1
+                    {
+                        return Err(transition("tool batch exceeds occurrence capacity"));
+                    }
+                    for call in calls(seq, msg) {
+                        if active.stopping
+                            || !matches!(stop, StopReason::ToolUse | StopReason::EndTurn)
+                            || active.policy(&call.tool).is_none()
+                        {
+                            return Err(transition(
+                                "tool call is outside the frozen authority or stop reason",
+                            ));
+                        }
+                        active.unstarted_calls.insert(call.occ, call);
+                    }
+                    active.next_attempt = next_attempt(*attempt)?;
+                    active.in_flight_attempt = None;
+                    active.assistant_stop = Some(stop.clone());
+                    if !active.stopping
+                        && active.steer_pending
+                        && *stop == StopReason::EndTurn
+                        && active.batch_empty()
+                    {
+                        active.start_attempt(seq);
+                    }
+                }
+                Entry::ModelAborted { attempt, .. }
+                    if active.in_flight_attempt == Some(*attempt) =>
                 {
-                    active.next_attempt = AttemptId(active.next_attempt.0.saturating_add(1));
-                    active.in_flight_attempt = Some(active.next_attempt);
+                    active.in_flight_attempt = None;
+                    active.model_aborted = true;
                 }
-                head.authority_hash = Some(*authority_hash);
-                steered = false;
-            }
-            Entry::AssistantCommitted {
-                turn,
-                attempt,
-                msg,
-                stop,
-                ..
-            } if *turn == active.turn => {
-                active.next_attempt = AttemptId(attempt.0.saturating_add(1));
-                batch.queued = calls(rec.seq, msg).map(|call| (call.occ, call)).collect();
-                active.in_flight_attempt = (!active.stopping
-                    && steered
-                    && *stop == StopReason::EndTurn
-                    && batch.is_empty())
-                .then_some(active.next_attempt);
-                steered = false;
-            }
-            Entry::ToolIntent {
-                turn,
-                occ,
-                call_id,
-                tool,
-                args,
-                replay,
-            } if *turn == active.turn => {
-                batch.queued.remove(occ);
-                batch.pending.insert(
-                    *occ,
-                    PendingIntent {
-                        occ: *occ,
-                        call_id: call_id.clone(),
-                        tool: tool.clone(),
-                        args: args.clone(),
-                        replay: *replay,
-                    },
-                );
-                active.in_flight_attempt = None;
-            }
-            Entry::ToolResult { turn, occ, .. } if *turn == active.turn => {
-                let resolved =
-                    batch.pending.remove(occ).is_some() | batch.queued.remove(occ).is_some();
-                if resolved && batch.is_empty() && !active.stopping {
-                    active.in_flight_attempt = Some(active.next_attempt);
+                Entry::ToolIntent {
+                    occ,
+                    call_id,
+                    tool,
+                    args,
+                    replay,
+                    generation,
+                    ..
+                } => {
+                    if active.stopping
+                        || *generation != active.generation
+                        || active.policy(tool) != Some(*replay)
+                    {
+                        return Err(transition("invalid tool dispatch custody"));
+                    }
+                    if let Some(call) = active.unstarted_calls.remove(occ) {
+                        if call.call_id != *call_id || call.tool != *tool || call.args != *args {
+                            return Err(transition(
+                                "tool intent does not match the assistant call",
+                            ));
+                        }
+                    } else {
+                        let old = active.pending_intents.get(occ).filter(|p| {
+                            p.generation < *generation
+                                && p.replay == ReplayPolicy::Idempotent
+                                && p.call_id == *call_id
+                                && p.tool == *tool
+                                && p.args == *args
+                        });
+                        if old.is_none() {
+                            return Err(transition(
+                                "tool intent does not match queued or recoverable work",
+                            ));
+                        }
+                        active.unrecovered -= 1;
+                    }
+                    active.pending_intents.insert(
+                        *occ,
+                        PendingIntent {
+                            occ: *occ,
+                            call_id: call_id.clone(),
+                            tool: tool.clone(),
+                            args: args.clone(),
+                            replay: *replay,
+                            generation: *generation,
+                        },
+                    );
                 }
+                Entry::ToolResult {
+                    occ,
+                    call_id,
+                    tool,
+                    status,
+                    ..
+                } => {
+                    let valid = if let Some(p) = active.pending_intents.remove(occ) {
+                        let current = p.generation == active.generation;
+                        if !current {
+                            active.unrecovered -= 1;
+                        }
+                        p.call_id == *call_id
+                            && p.tool == *tool
+                            && (current || *status == ToolStatus::Unknown)
+                    } else if let Some(call) = active.unstarted_calls.remove(occ) {
+                        active.stopping
+                            && *status == ToolStatus::Skipped
+                            && call.call_id == *call_id
+                            && call.tool == *tool
+                    } else {
+                        false
+                    };
+                    if !valid {
+                        return Err(transition("tool result does not match dispatched work"));
+                    }
+                    if active.batch_empty() && !active.stopping {
+                        active.start_attempt(seq);
+                    }
+                }
+                Entry::TurnStopRequested { .. } if !active.stopping => active.stopping = true,
+                _ => return Err(transition("unexpected journal entry")),
             }
-            Entry::TurnStopRequested { turn, .. } if *turn == active.turn => {
-                // The current attempt still has to report completion after cancellation.
-                active.stopping = true;
-            }
-            Entry::TurnEnded { turn, .. } if *turn == active.turn => head.active = None,
-            _ => {}
         }
     }
-    if let Some(active) = &mut head.active {
-        active.pending_intents = batch.pending.into_values().collect();
-        active.unstarted_calls = batch.queued.into_values().collect();
-    }
-    head
+    head.rev = seq;
+    head.last_activity_ms = head.last_activity_ms.max(rec.entry.activity());
+    Ok(())
 }
 
-#[derive(Default)]
-struct Batch {
-    pending: BTreeMap<OccurrenceId, PendingIntent>,
-    queued: BTreeMap<OccurrenceId, QueuedCall>,
+impl ActiveTurnSummary {
+    fn batch_empty(&self) -> bool {
+        self.unstarted_calls.is_empty() && self.pending_intents.is_empty()
+    }
+
+    fn start_attempt(&mut self, seq: Seq) {
+        self.in_flight_attempt = Some(self.next_attempt);
+        self.last_attempt_input_rev = seq;
+        self.steer_pending = false;
+        self.assistant_stop = None;
+        self.model_aborted = false;
+    }
+
+    fn can_end(&self, outcome: &TurnOutcome) -> bool {
+        match (outcome, &self.assistant_stop) {
+            (TurnOutcome::Stopped, _) => self.stopping,
+            _ if self.stopping => false,
+            (TurnOutcome::Completed, Some(StopReason::EndTurn)) => !self.steer_pending,
+            (TurnOutcome::MaxTokens, Some(StopReason::MaxTokens)) => true,
+            (
+                TurnOutcome::Failed(_),
+                Some(StopReason::ContentFilter | StopReason::ToolUse | StopReason::Other(_)),
+            ) => true,
+            (TurnOutcome::Failed(_), None) => self.model_aborted,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn policy(&self, name: &str) -> Option<ReplayPolicy> {
+        self.authority.as_ref()?.policy(name)
+    }
 }
 
-impl Batch {
-    fn is_empty(&self) -> bool {
-        self.pending.is_empty() && self.queued.is_empty()
-    }
+fn next_attempt(attempt: AttemptId) -> Result<AttemptId, JournalError> {
+    attempt
+        .0
+        .checked_add(1)
+        .map(AttemptId)
+        .ok_or_else(|| transition("attempt ID exhausted"))
 }
 
 pub(crate) fn calls(seq: Seq, msg: &Message) -> impl Iterator<Item = QueuedCall> {

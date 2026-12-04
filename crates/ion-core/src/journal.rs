@@ -1,15 +1,20 @@
 mod fold;
 mod mem;
 
+use std::{collections::BTreeMap, sync::Arc};
+
 use ion_wire::{ImageData, Message, StopReason, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId, WallMs};
+use crate::{
+    ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId, WallMs,
+    machine::Authority,
+};
 
-pub(crate) use fold::calls;
 pub use fold::fold_head;
+pub(crate) use fold::{apply_entry, calls, validate_cut};
 pub use mem::MemJournal;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,13 +58,19 @@ pub enum Entry {
     AssistantCommitted {
         turn: TurnId,
         attempt: AttemptId,
+        input_rev: Seq,
         msg: Message,
         stop: StopReason,
         usage: Option<Usage>,
         response_id: Option<String>,
     },
+    ModelAborted {
+        turn: TurnId,
+        attempt: AttemptId,
+    },
     ToolIntent {
         turn: TurnId,
+        generation: u64,
         occ: OccurrenceId,
         call_id: String,
         tool: String,
@@ -83,7 +94,8 @@ pub enum Entry {
     },
     TurnResumed {
         turn: TurnId,
-        authority_hash: [u8; 32],
+        authority: Authority,
+        generation: u64,
         wall_ms: WallMs,
     },
     TurnStopRequested {
@@ -103,6 +115,7 @@ impl Entry {
             Self::TurnStarted { .. } => "turn_started",
             Self::SteerAdmitted { .. } => "steer_admitted",
             Self::AssistantCommitted { .. } => "assistant_committed",
+            Self::ModelAborted { .. } => "model_aborted",
             Self::ToolIntent { .. } => "tool_intent",
             Self::ToolResult { .. } => "tool_result",
             Self::Compaction { .. } => "compaction",
@@ -112,14 +125,18 @@ impl Entry {
         }
     }
 
-    pub(crate) fn admission(&self) -> Option<(&RequestKey, &Message, TurnId)> {
+    pub(crate) fn admission(&self) -> Option<(&RequestKey, AdmissionKind, &Message, TurnId)> {
         match self {
             Self::TurnStarted {
                 turn, key, input, ..
-            }
-            | Self::SteerAdmitted {
+            } => key
+                .as_ref()
+                .map(|key| (key, AdmissionKind::Start, input, *turn)),
+            Self::SteerAdmitted {
                 turn, key, input, ..
-            } => key.as_ref().map(|key| (key, input, *turn)),
+            } => key
+                .as_ref()
+                .map(|key| (key, AdmissionKind::Steer(*turn), input, *turn)),
             _ => None,
         }
     }
@@ -135,12 +152,12 @@ impl Entry {
         }
     }
 
-    #[cfg(feature = "sqlite")]
     pub(crate) fn turn(&self) -> Option<TurnId> {
         match self {
             Self::TurnStarted { turn, .. }
             | Self::SteerAdmitted { turn, .. }
             | Self::AssistantCommitted { turn, .. }
+            | Self::ModelAborted { turn, .. }
             | Self::ToolIntent { turn, .. }
             | Self::ToolResult { turn, .. }
             | Self::TurnResumed { turn, .. }
@@ -167,6 +184,18 @@ pub struct KeyReceipt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitOutcome {
+    Applied(Seq),
+    Existing(KeyReceipt),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AdmissionKind {
+    Start,
+    Steer(TurnId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitPlan {
     pub expected_rev: Seq,
     pub entries: Vec<Entry>,
@@ -180,6 +209,8 @@ pub enum JournalError {
     CommitUncertain(String),
     #[error("request key already used for different input: {key:?}")]
     KeyConflict { key: RequestKey },
+    #[error("invalid journal transition: {0}")]
+    InvalidTransition(String),
     #[error("journal writer is fenced")]
     Fenced,
     #[error("journal storage: {0}")]
@@ -196,6 +227,7 @@ pub struct QueuedCall {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingIntent {
+    pub generation: u64,
     pub occ: OccurrenceId,
     pub call_id: String,
     pub tool: String,
@@ -208,8 +240,16 @@ pub struct ActiveTurnSummary {
     pub turn: TurnId,
     pub next_attempt: AttemptId,
     pub stopping: bool,
-    pub pending_intents: Vec<PendingIntent>,
-    pub unstarted_calls: Vec<QueuedCall>,
+    pub generation: u64,
+    pub pending_intents: BTreeMap<OccurrenceId, PendingIntent>,
+    pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
+    pub steer_pending: bool,
+    pub last_attempt_input_rev: Seq,
+    pub(crate) authority: Option<Authority>,
+    pub(crate) started_at: Seq,
+    pub(crate) unrecovered: usize,
+    pub(crate) assistant_stop: Option<StopReason>,
+    pub(crate) model_aborted: bool,
     pub in_flight_attempt: Option<AttemptId>,
 }
 
@@ -219,13 +259,13 @@ pub struct JournalHead {
     pub rev: Seq,
     pub next_turn: TurnId,
     pub last_activity_ms: Option<WallMs>,
-    pub active: Option<ActiveTurnSummary>,
+    pub active: Option<Arc<ActiveTurnSummary>>,
     pub authority_hash: Option<[u8; 32]>,
 }
 
 pub trait Journal {
     fn head(&self) -> Result<JournalHead, JournalError>;
-    fn commit(&mut self, plan: CommitPlan) -> Result<Seq, JournalError>;
+    fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError>;
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError>;
     fn records_from(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError>;
     fn all_records(&self) -> Result<Vec<Record>, JournalError> {
@@ -237,8 +277,8 @@ pub(crate) fn storage(err: impl std::fmt::Display) -> JournalError {
     JournalError::Storage(err.to_string())
 }
 
-pub(crate) fn input_hash(input: &Message) -> [u8; 32] {
-    let mut val = serde_json::json!(input);
+pub(crate) fn input_hash(kind: AdmissionKind, input: &Message) -> [u8; 32] {
+    let mut val = serde_json::json!([kind, input]);
     val.sort_all_objects();
     Sha256::digest(val.to_string()).into()
 }
@@ -252,76 +292,95 @@ pub(crate) fn outcome(records: &[Record], want: TurnId) -> Option<TurnOutcome> {
 
 pub(crate) fn receipt(records: &[Record], key: &RequestKey) -> Option<KeyReceipt> {
     records.iter().find_map(|rec| {
-        let (k, input, turn) = rec.entry.admission()?;
+        let (k, kind, input, turn) = rec.entry.admission()?;
         (k == key).then(|| KeyReceipt {
             key: key.clone(),
             seq: rec.seq,
             turn,
-            input_hash: input_hash(input),
+            input_hash: input_hash(kind, input),
             ended: outcome(records, turn),
         })
     })
 }
 
-pub(crate) fn prepare(
-    actual: Seq,
-    plan: &CommitPlan,
-    mut lookup: impl FnMut(&RequestKey) -> Result<Option<[u8; 32]>, JournalError>,
-) -> Result<Vec<Record>, JournalError> {
-    if actual != plan.expected_rev {
-        return Err(JournalError::StaleRev {
-            expected: plan.expected_rev,
-            actual,
-        });
-    }
+pub(crate) enum Prepared {
+    Apply {
+        head: JournalHead,
+        records: Vec<Record>,
+    },
+    Existing(KeyReceipt),
+}
 
-    let mut keys = std::collections::HashMap::new();
-    let mut duplicates = 0;
-    let mut admissions = 0;
-    for (key, input, _) in plan.entries.iter().filter_map(Entry::admission) {
-        admissions += 1;
-        let hash = input_hash(input);
-        if let Some(old) = keys.insert(key, hash) {
-            if old != hash {
-                return Err(JournalError::KeyConflict { key: key.clone() });
-            }
-            return Err(storage("repeated request key within commit"));
+pub(crate) fn prepare(
+    head: &JournalHead,
+    plan: CommitPlan,
+    mut lookup: impl FnMut(&RequestKey) -> Result<Option<KeyReceipt>, JournalError>,
+) -> Result<Prepared, JournalError> {
+    let mut keys = std::collections::HashSet::new();
+    let mut existing = None;
+    for (key, kind, input, _) in plan.entries.iter().filter_map(Entry::admission) {
+        if !keys.insert(key) {
+            return Err(transition("repeated request key within commit"));
         }
         if let Some(old) = lookup(key)? {
-            if old != hash {
+            if old.input_hash != input_hash(kind, input) {
                 return Err(JournalError::KeyConflict { key: key.clone() });
             }
-            duplicates += 1;
+            existing = Some(old);
         }
     }
-
-    if duplicates != 0 {
-        let admission_only = plan.entries.iter().all(|entry| {
-            entry.admission().is_some()
-                || matches!(entry, Entry::TurnResumed { turn, .. } if plan.entries.iter().any(|start| {
-                    matches!(start, Entry::TurnStarted { turn: t, key: Some(_), .. } if t == turn)
-                }))
-        });
-        return if duplicates == admissions && admission_only {
-            Ok(Vec::new())
+    if let Some(old) = existing {
+        let retry = match plan.entries.as_slice() {
+            [entry] => entry.admission().is_some(),
+            [
+                Entry::TurnStarted { turn, .. },
+                Entry::TurnResumed {
+                    turn: resumed,
+                    generation: 1,
+                    ..
+                },
+            ] => turn == resumed,
+            _ => false,
+        };
+        return if retry {
+            Ok(Prepared::Existing(old))
         } else {
-            Err(storage(
-                "commit mixes duplicate admissions with new entries",
+            Err(transition(
+                "commit mixes duplicate admissions with other entries",
             ))
         };
     }
+    if head.rev != plan.expected_rev {
+        return Err(JournalError::StaleRev {
+            expected: plan.expected_rev,
+            actual: head.rev,
+        });
+    }
+    if plan.entries.is_empty() {
+        return Err(transition("empty commit"));
+    }
 
-    let mut rev = actual.0;
-    plan.entries
-        .iter()
-        .map(|entry| {
-            rev = rev
-                .checked_add(1)
-                .ok_or_else(|| storage("sequence exhausted"))?;
-            Ok(Record {
-                seq: Seq(rev),
-                entry: entry.clone(),
-            })
-        })
-        .collect()
+    let mut head = head.clone();
+    let mut records = Vec::with_capacity(plan.entries.len());
+    for entry in plan.entries {
+        let rec = Record {
+            seq: next_seq(head.rev)?,
+            entry,
+        };
+        apply_entry(&mut head, &rec)?;
+        records.push(rec);
+    }
+    validate_cut(&head)?;
+    Ok(Prepared::Apply { head, records })
+}
+
+pub(crate) fn next_seq(rev: Seq) -> Result<Seq, JournalError> {
+    rev.0
+        .checked_add(1)
+        .map(Seq)
+        .ok_or_else(|| transition("sequence exhausted"))
+}
+
+pub(crate) fn transition(msg: &str) -> JournalError {
+    JournalError::InvalidTransition(msg.into())
 }

@@ -1,5 +1,4 @@
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 use super::{int, uint};
 use crate::journal::storage;
@@ -9,17 +8,9 @@ const CHUNK: usize = 64 * 1024;
 
 pub(super) fn write(
     db: &Connection,
-    id: ArtifactId,
+    span: ArtifactRef,
     bytes: &[u8],
-    complete: bool,
 ) -> Result<ArtifactRef, JournalError> {
-    let sha256 = Sha256::digest(bytes).into();
-    let span = ArtifactRef {
-        id,
-        bytes: bytes.len() as u64,
-        sha256,
-        complete,
-    };
     if let Some(old) = metadata(db, &span.id)? {
         return if old == span {
             Ok(old)

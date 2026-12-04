@@ -98,6 +98,10 @@ fn encode_parts(parts: &[ContentPart], provider: &ProviderId) -> Vec<Value> {
                         attached = Some((target, s));
                         continue;
                     }
+                    if sig.payload["thought"] == true && sig.payload["inlineData"].is_object() {
+                        out.push(sig.payload.clone());
+                        continue;
+                    }
                     let mut val = json!({"thought":true,"text":text});
                     if let Some(s) = sig.payload.as_str() {
                         val["thoughtSignature"] = json!(s);
@@ -158,6 +162,7 @@ pub struct GeminiDecoder {
     thoughts: u64,
     id: Option<String>,
     terminal: Terminal,
+    budget: Budget,
 }
 
 impl Default for GeminiDecoder {
@@ -179,6 +184,7 @@ impl GeminiDecoder {
             thoughts: 0,
             id: None,
             terminal: Terminal::default(),
+            budget: Budget::default(),
         }
     }
 
@@ -249,6 +255,18 @@ impl GeminiDecoder {
             .transpose()?;
         let thought = part["thought"] == true;
         self.thinking |= thought || sig.is_some();
+        if let Some(img) = part.get("inlineData").filter(|_| thought) {
+            field(img, "mimeType")?;
+            field(img, "data")?;
+            self.budget.add(1, 0)?;
+            self.budget.metadata(serialized_len(part)?)?;
+            self.parts.push(ContentPart::Reasoning {
+                text: String::new(),
+                sig: self.sig(Some(part.clone())),
+            });
+            return self.check_signature();
+        }
+        self.budget.metadata(sig.map_or(0, str::len))?;
         if let Some(call) = part.get("functionCall") {
             if call["willContinue"] == true
                 || call.get("partialArgs").is_some()
@@ -262,17 +280,21 @@ impl GeminiDecoder {
             };
             let name = field(call, "name")?;
             let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
-            let p = tool(&id, name, args.clone())?;
+            let raw = args.to_string();
+            self.budget.add(1, raw.len())?;
+            self.budget.metadata(id.len().saturating_add(name.len()))?;
+            let p = tool(&id, name, args)?;
             if !self.ids.insert(id.clone()) {
                 return Err(protocol("duplicate tool call ID"));
             }
             self.first_signed.get_or_insert(sig.is_some());
             self.check_signature()?;
-            self.attach(&id, sig);
-            out.push(delta(&id, Some(name), &args.to_string()));
+            self.attach(&id, sig)?;
+            out.push(delta(&id, Some(name), &raw));
             self.parts.push(p);
         } else if thought {
             let s = part["text"].as_str().unwrap_or_default();
+            self.budget.add(1, s.len())?;
             if !s.is_empty() {
                 out.push(StreamEvent::ReasoningDelta(s.into()));
             }
@@ -281,19 +303,26 @@ impl GeminiDecoder {
                 sig: self.sig(sig.map(|s| json!(s))),
             });
         } else if let Some(s) = part["text"].as_str() {
-            self.attach("text", sig);
+            self.budget.add(1, s.len())?;
+            self.attach("text", sig)?;
             if !s.is_empty() {
                 out.push(StreamEvent::TextDelta(s.into()));
             }
             self.parts.push(ContentPart::Text(s.into()));
         } else if let Some(img) = part.get("inlineData") {
-            self.attach("image", sig);
+            let media_type = field(img, "mimeType")?;
+            let data = field(img, "data")?;
+            self.budget.add(1, 0)?;
+            self.budget
+                .metadata(media_type.len().saturating_add(data.len()))?;
+            self.attach("image", sig)?;
             self.parts.push(ContentPart::Image(ImageData {
-                media_type: field(img, "mimeType")?.into(),
-                data_b64: field(img, "data")?.into(),
+                media_type: media_type.into(),
+                data_b64: data.into(),
             }));
         } else if sig.is_some() {
-            self.attach("text", sig);
+            self.budget.add(1, 0)?;
+            self.attach("text", sig)?;
             self.parts.push(ContentPart::Text(String::new()));
         }
         self.check_signature()
@@ -306,8 +335,9 @@ impl GeminiDecoder {
         })
     }
 
-    fn attach(&mut self, target: &str, sig: Option<&str>) {
+    fn attach(&mut self, target: &str, sig: Option<&str>) -> Result<(), WireError> {
         if let Some(s) = sig {
+            self.budget.add(1, 0)?;
             // Gemini binds signatures to the original part. An adjacent marker keeps public text
             // and tool calls in their neutral forms without moving the signature on replay.
             self.parts.push(ContentPart::Reasoning {
@@ -315,6 +345,7 @@ impl GeminiDecoder {
                 sig: self.sig(Some(json!({"target":target,"thoughtSignature":s}))),
             });
         }
+        Ok(())
     }
 
     fn check_signature(&self) -> Result<(), WireError> {

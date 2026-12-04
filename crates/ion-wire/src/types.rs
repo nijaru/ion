@@ -100,6 +100,8 @@ pub struct Usage {
 pub struct Continuation {
     pub response_id: String,
     pub prefix_hash: [u8; 32],
+    pub prefix_len: usize,
+    pub stateful: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +146,8 @@ pub enum WireError {
     },
     #[error("context overflow: {0}")]
     ContextOverflow(String),
+    #[error("previous response not found: {0}")]
+    PreviousResponseNotFound(String),
     #[error("invalid request: {0}")]
     InvalidRequest(String),
     #[error("truncated stream: {0}")]
@@ -155,22 +159,19 @@ pub enum WireError {
 }
 
 pub fn prefix_hash(req: &Request) -> [u8; 32] {
+    hash_prefix(req, &req.messages)
+}
+
+pub fn prefix_hash_of(req: &Request, len: usize) -> Option<[u8; 32]> {
+    Some(hash_prefix(req, req.messages.get(..len)?))
+}
+
+fn hash_prefix(req: &Request, messages: &[Message]) -> [u8; 32] {
     let mut hash = hash_params(req);
-    for msg in &req.messages {
+    for msg in messages {
         frame(&mut hash, json!(msg));
     }
     hash.finalize().into()
-}
-
-pub(crate) fn prefix_len(req: &Request, want: &[u8; 32]) -> Option<usize> {
-    let mut hash = hash_params(req);
-    for (i, msg) in req.messages.iter().enumerate() {
-        if hash.clone().finalize().as_slice() == want {
-            return Some(i);
-        }
-        frame(&mut hash, json!(msg));
-    }
-    (hash.finalize().as_slice() == want).then_some(req.messages.len())
 }
 
 fn hash_params(req: &Request) -> Sha256 {
@@ -185,7 +186,6 @@ fn hash_params(req: &Request) -> Sha256 {
 
 fn frame(hash: &mut Sha256, mut val: Value) {
     val.sort_all_objects();
-    // The existing prefix format puts the serialized length before each value.
     let mut len = ByteCounter(0);
     serde_json::to_writer(&mut len, &val)
         .unwrap_or_else(|err| unreachable!("JSON value could not be counted: {err}"));
@@ -254,6 +254,8 @@ mod tests {
         req.continuation = Some(Continuation {
             response_id: "r".into(),
             prefix_hash: hash,
+            prefix_len: req.messages.len(),
+            stateful: true,
         });
         assert_eq!(prefix_hash(&req), hash);
         req.max_output += 1;

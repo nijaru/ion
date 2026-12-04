@@ -1,11 +1,11 @@
 use super::{
-    CommitPlan, Journal, JournalError, JournalHead, KeyReceipt, Record, fold_head, prepare,
-    receipt, storage,
+    CommitOutcome, CommitPlan, Journal, JournalError, JournalHead, KeyReceipt, Prepared, Record,
+    prepare, receipt, storage,
 };
 use crate::{RequestKey, Seq, SessionId};
 
 pub struct MemJournal {
-    session: SessionId,
+    head: JournalHead,
     records: Vec<Record>,
     fault: Option<Fault>,
     fenced: bool,
@@ -19,7 +19,7 @@ enum Fault {
 impl MemJournal {
     pub fn new(session: SessionId) -> Self {
         Self {
-            session,
+            head: JournalHead::empty(session),
             records: Vec::new(),
             fault: None,
             fenced: false,
@@ -36,7 +36,7 @@ impl MemJournal {
 
     pub fn reopen(&self) -> Self {
         Self {
-            session: self.session.clone(),
+            head: self.head.clone(),
             records: self.records.clone(),
             fault: None,
             fenced: false,
@@ -46,20 +46,20 @@ impl MemJournal {
 
 impl Journal for MemJournal {
     fn head(&self) -> Result<JournalHead, JournalError> {
-        Ok(fold_head(self.session.clone(), &self.records))
+        if self.fenced {
+            return Err(JournalError::Fenced);
+        }
+        Ok(self.head.clone())
     }
 
-    fn commit(&mut self, plan: CommitPlan) -> Result<Seq, JournalError> {
+    fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError> {
         if self.fenced {
             return Err(JournalError::Fenced);
         }
 
-        let rev = self.records.last().map_or(Seq(0), |rec| rec.seq);
-        let records = prepare(rev, &plan, |key| {
-            Ok(receipt(&self.records, key).map(|rec| rec.input_hash))
-        })?;
-        let Some(last) = records.last().map(|rec| rec.seq) else {
-            return Ok(rev);
+        let (head, records) = match prepare(&self.head, plan, |key| self.lookup_key(key))? {
+            Prepared::Apply { head, records } => (head, records),
+            Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
 
         let fault = self.fault.take();
@@ -67,13 +67,14 @@ impl Journal for MemJournal {
             return Err(storage("simulated clean failure"));
         }
         self.records.extend(records);
+        self.head = head;
         if matches!(fault, Some(Fault::Uncertain)) {
             self.fenced = true;
             return Err(JournalError::CommitUncertain(
                 "simulated lost acknowledgment".into(),
             ));
         }
-        Ok(last)
+        Ok(CommitOutcome::Applied(self.head.rev))
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {

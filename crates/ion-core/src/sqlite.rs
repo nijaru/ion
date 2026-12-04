@@ -8,23 +8,25 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
-use crate::journal::{input_hash, prepare, storage};
+use crate::journal::{Prepared, input_hash, prepare, storage};
 use crate::{
-    ArtifactId, ArtifactRef, CommitPlan, Entry, Journal, JournalError, JournalHead, KeyReceipt,
-    Record, RequestKey, Seq, SessionId,
+    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, JournalError, JournalHead,
+    KeyReceipt, Record, RequestKey, Seq, SessionId,
 };
 
 pub use read::SqliteHistory;
 
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         session_id TEXT NOT NULL,
         format_version INTEGER NOT NULL,
-        authority_hash BLOB,
+        last_turn INTEGER NOT NULL DEFAULT 0,
         last_activity_ms INTEGER
     );
     CREATE TABLE entries (
@@ -52,6 +54,7 @@ const SCHEMA: &str = "
 
 pub struct SqliteJournal {
     db: Connection,
+    head: JournalHead,
     _lease: Option<File>,
     fenced: bool,
     #[cfg(test)]
@@ -68,7 +71,7 @@ impl SqliteJournal {
             .open(&path)
             .map_err(storage)?;
         match Self::persistent(&path, Some(&session)) {
-            Ok(db) => Ok(Self::new(db, Some(lease))),
+            Ok(db) => Ok(Self::new(db, Some(lease), JournalHead::empty(session))),
             Err(err) => match fs::remove_file(&path) {
                 Ok(()) => Err(err),
                 Err(cleanup) => Err(storage(format!(
@@ -80,21 +83,24 @@ impl SqliteJournal {
 
     pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, JournalError> {
         let path = fs::canonicalize(path).map_err(storage)?;
+        reject_hard_links(&path)?;
         let lease = lease(&path)?;
         let db = Self::persistent(&path, None)?;
-        Ok(Self::new(db, Some(lease)))
+        let head = read::head(&db)?;
+        Ok(Self::new(db, Some(lease), head))
     }
 
     pub fn in_memory(session: SessionId) -> Result<Self, JournalError> {
         let mut db = Connection::open_in_memory().map_err(storage)?;
         Self::configure(&db)?;
         Self::init(&mut db, &session)?;
-        Ok(Self::new(db, None))
+        Ok(Self::new(db, None, JournalHead::empty(session)))
     }
 
-    fn new(db: Connection, lease: Option<File>) -> Self {
+    fn new(db: Connection, lease: Option<File>, head: JournalHead) -> Self {
         Self {
             db,
+            head,
             _lease: lease,
             fenced: false,
             #[cfg(test)]
@@ -149,11 +155,17 @@ impl SqliteJournal {
         complete: bool,
     ) -> Result<ArtifactRef, JournalError> {
         self.writable()?;
+        let span = ArtifactRef {
+            id,
+            bytes: bytes.len() as u64,
+            sha256: Sha256::digest(bytes).into(),
+            complete,
+        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let span = artifact::write(&tx, id, bytes, complete)?;
+        let span = artifact::write(&tx, span, bytes)?;
         finish(&mut self.fenced, tx.commit())?;
         Ok(span)
     }
@@ -169,36 +181,34 @@ impl SqliteJournal {
 
 impl Journal for SqliteJournal {
     fn head(&self) -> Result<JournalHead, JournalError> {
-        read::head(&self.db)
+        self.writable()?;
+        Ok(self.head.clone())
     }
 
-    fn commit(&mut self, plan: CommitPlan) -> Result<Seq, JournalError> {
+    fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError> {
         self.writable()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let rev = read::rev(&tx)?;
-        let records = prepare(rev, &plan, |key| read::key_hash(&tx, key))?;
-        let Some(last) = records.last().map(|rec| rec.seq) else {
-            return Ok(rev);
+        let (head, records) = match prepare(&self.head, plan, |key| read::lookup_key(&tx, key))? {
+            Prepared::Apply { head, records } => (head, records),
+            Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
         for rec in &records {
             insert(&tx, rec)?;
         }
-        if let Some(ms) = records.iter().filter_map(|rec| rec.entry.activity()).max() {
+        if self.head.last_activity_ms != head.last_activity_ms
+            || self.head.next_turn != head.next_turn
+        {
             tx.execute(
-                "UPDATE meta SET last_activity_ms = max(coalesce(last_activity_ms, ?1), ?1) WHERE id = 1",
-                [int(ms.0)?],
-            ).map_err(storage)?;
-        }
-        if let Some(hash) = records.iter().rev().find_map(|rec| match &rec.entry {
-            Entry::TurnResumed { authority_hash, .. } => Some(Some(authority_hash)),
-            Entry::TurnStarted { .. } => Some(None),
-            _ => None,
-        }) {
-            tx.execute("UPDATE meta SET authority_hash = ?1 WHERE id = 1", [hash])
-                .map_err(storage)?;
+                "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2 WHERE id = 1",
+                params![
+                    int(head.next_turn.0 - 1)?,
+                    head.last_activity_ms.map(|ms| int(ms.0)).transpose()?
+                ],
+            )
+            .map_err(storage)?;
         }
         let ack = tx.commit();
         #[cfg(test)]
@@ -211,7 +221,8 @@ impl Journal for SqliteJournal {
             ack
         };
         finish(&mut self.fenced, ack)?;
-        Ok(last)
+        self.head = head;
+        Ok(CommitOutcome::Applied(self.head.rev))
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {
@@ -235,8 +246,8 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
     let (key, hash) = rec
         .entry
         .admission()
-        .map_or((None, None), |(key, input, _)| {
-            (Some(&key.0), Some(input_hash(input)))
+        .map_or((None, None), |(key, kind, input, _)| {
+            (Some(&key.0), Some(input_hash(kind, input)))
         });
     let kind = rec.entry.kind();
     let body = serde_json::to_vec(&rec.entry).map_err(storage)?;
@@ -244,6 +255,21 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
         "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![int(rec.seq.0)?, kind, rec.entry.turn().map(|turn| int(turn.0)).transpose()?, key, hash, body],
     ).map_err(storage)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn reject_hard_links(path: &Path) -> Result<(), JournalError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if fs::metadata(path).map_err(storage)?.nlink() > 1 {
+        return Err(storage("hard-linked journal database"));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn reject_hard_links(_: &Path) -> Result<(), JournalError> {
     Ok(())
 }
 

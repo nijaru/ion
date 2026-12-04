@@ -1,51 +1,79 @@
+mod model;
 mod tools;
 
-use ion_wire::{ContentPart, ImageData, Message, ModelRef, Response, Role, StopReason, WireError};
+use ion_wire::{ImageData, Message, ModelRef, Response, Role, WireError};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::journal::{calls, receipt};
+use crate::journal::{AdmissionKind, input_hash};
 use crate::{
-    ActiveTurnSummary, ArtifactRef, AttemptId, CommitPlan, Entry, JournalHead, OccurrenceId,
-    Record, ReplayPolicy, RequestKey, Seq, ToolStatus, TurnId, TurnOutcome, WallMs,
+    ActiveTurnSummary, ArtifactRef, AttemptId, CommitPlan, Entry, JournalHead, KeyReceipt,
+    OccurrenceId, ReplayPolicy, RequestKey, Seq, ToolStatus, TurnId, TurnOutcome, WallMs,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolFingerprint {
+    pub name: String,
+    pub schema_hash: [u8; 32],
+    pub replay: ReplayPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authority {
     model: ModelRef,
-    tool_names: Vec<String>,
-    hash: [u8; 32],
+    tools: Vec<ToolFingerprint>,
 }
 
 impl Authority {
-    pub fn new(model: ModelRef, mut tool_names: Vec<String>) -> Self {
-        tool_names.sort_unstable();
-        tool_names.dedup();
-        let mut hash = Sha256::new();
-        hash.update(b"ion authority v1\0");
-        hash.update(serde_json::json!([model, tool_names]).to_string());
-        Self {
-            model,
-            tool_names,
-            hash: hash.finalize().into(),
-        }
+    pub fn new(model: ModelRef, mut tools: Vec<ToolFingerprint>) -> Self {
+        tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Self { model, tools }
     }
 
     pub fn model(&self) -> &ModelRef {
         &self.model
     }
 
-    pub fn tool_names(&self) -> &[String] {
-        &self.tool_names
+    pub fn tools(&self) -> &[ToolFingerprint] {
+        &self.tools
     }
 
     pub fn hash(&self) -> [u8; 32] {
-        self.hash
+        let mut hash = Sha256::new();
+        hash.update(b"ion authority v2\0");
+        hash.update(serde_json::json!([self.model, self.tools]).to_string());
+        hash.finalize().into()
     }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.tools.iter().all(|tool| !tool.name.is_empty())
+            && self
+                .tools
+                .windows(2)
+                .all(|pair| pair[0].name < pair[1].name)
+    }
+
+    pub(crate) fn policy(&self, name: &str) -> Option<ReplayPolicy> {
+        let i = self
+            .tools
+            .binary_search_by(|tool| tool.name.as_str().cmp(name))
+            .ok()?;
+        Some(self.tools[i].replay)
+    }
+}
+
+/// The execution owner attests that the named generation can no longer run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The driver attests that the named generation no longer owns live execution.
+pub enum RecoveryProof {
+    CustodyLost { turn: TurnId, generation: u64 },
+    Joined { turn: TurnId, generation: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchedCall {
+    pub generation: u64,
     pub occ: OccurrenceId,
     pub call_id: String,
     pub tool: String,
@@ -68,21 +96,24 @@ pub enum Event {
         wall_ms: WallMs,
     },
     Resume {
+        proof: RecoveryProof,
         authority: Authority,
         wall_ms: WallMs,
     },
     ModelDone {
+        turn: TurnId,
         attempt: AttemptId,
         resp: Response,
-        replay_for: Vec<(String, ReplayPolicy)>,
         wall_ms: WallMs,
     },
     ModelFailed {
+        turn: TurnId,
         attempt: AttemptId,
         err: WireError,
         wall_ms: WallMs,
     },
     ToolObserved {
+        generation: u64,
         occ: OccurrenceId,
         call_id: String,
         tool: String,
@@ -133,6 +164,8 @@ pub enum MachineError {
     },
     #[error("stale model attempt")]
     StaleAttempt,
+    #[error("stale execution generation")]
+    StaleGeneration,
     #[error("authority does not match the active turn")]
     AuthorityMismatch,
     #[error("request key already used for different input: {0:?}")]
@@ -144,7 +177,11 @@ pub enum MachineError {
 pub struct TurnMachine;
 
 impl TurnMachine {
-    pub fn step(head: &JournalHead, records: &[Record], ev: Event) -> Result<Step, MachineError> {
+    pub fn step(
+        head: &JournalHead,
+        receipt: Option<&KeyReceipt>,
+        ev: Event,
+    ) -> Result<Step, MachineError> {
         match ev {
             Event::Submit {
                 key,
@@ -152,17 +189,21 @@ impl TurnMachine {
                 authority,
                 wall_ms,
             } => {
-                if let Some(step) = duplicate(records, key.as_ref(), &input)? {
+                if let Some(step) = duplicate(receipt, key.as_ref(), AdmissionKind::Start, &input)?
+                {
                     return Ok(step);
                 }
                 if let Some(active) = &head.active {
                     return Err(MachineError::TurnActive(active.turn));
                 }
+                if !authority.valid() || input.role != Role::User {
+                    return Err(invalid("invalid authority or input"));
+                }
                 let turn = head.next_turn;
                 if turn.0 == u64::MAX {
                     return Err(invalid("turn ID exhausted"));
                 }
-                let mut step = Step::new(
+                let mut step = PlanBuilder::new(
                     head.rev,
                     vec![
                         Entry::TurnStarted {
@@ -174,14 +215,15 @@ impl TurnMachine {
                         // Binding authority in the admission commit makes the first dispatch recoverable.
                         Entry::TurnResumed {
                             turn,
-                            authority_hash: authority.hash(),
+                            authority,
+                            generation: 1,
                             wall_ms,
                         },
                     ],
                 );
                 step.receipt = Some(turn);
                 step.model(turn, AttemptId(1));
-                Ok(step)
+                Ok(step.build())
             }
             Event::Steer {
                 turn,
@@ -189,20 +231,19 @@ impl TurnMachine {
                 input,
                 wall_ms,
             } => {
-                let active = head.active.as_ref().map(|active| active.turn);
-                if active != Some(turn) {
-                    return Err(MachineError::StaleTurn {
-                        expected: turn,
-                        active,
-                    });
-                }
-                if let Some(step) = duplicate(records, key.as_ref(), &input)? {
+                let existing =
+                    duplicate(receipt, key.as_ref(), AdmissionKind::Steer(turn), &input)?;
+                require_turn(head, turn)?;
+                if let Some(step) = existing {
                     return Ok(step);
+                }
+                if input.role != Role::User {
+                    return Err(invalid("invalid steering input"));
                 }
                 if head.active.as_ref().is_some_and(|active| active.stopping) {
                     return Err(invalid("turn is stopping"));
                 }
-                let mut step = Step::new(
+                let mut step = PlanBuilder::new(
                     head.rev,
                     vec![Entry::SteerAdmitted {
                         turn,
@@ -212,11 +253,14 @@ impl TurnMachine {
                     }],
                 );
                 step.receipt = Some(turn);
-                Ok(step)
+                Ok(step.build())
             }
             ev => {
+                if let Event::ModelDone { turn, .. } | Event::ModelFailed { turn, .. } = &ev {
+                    require_turn(head, *turn)?;
+                }
                 let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-                Self::advance(head, active, records, ev)
+                Self::advance(head, active, ev)
             }
         }
     }
@@ -224,25 +268,25 @@ impl TurnMachine {
     fn advance(
         head: &JournalHead,
         active: &ActiveTurnSummary,
-        records: &[Record],
         ev: Event,
     ) -> Result<Step, MachineError> {
         let turn = active.turn;
-        let mut step = Step::new(head.rev, Vec::new());
+        let mut step = PlanBuilder::new(head.rev, Vec::new());
         match ev {
             Event::ModelDone {
                 attempt,
                 resp,
-                replay_for,
                 wall_ms,
+                ..
             } => {
                 require_attempt(active, attempt)?;
-                return model_done(head, records, active, attempt, resp, replay_for, wall_ms);
+                return model::done(head, active, attempt, resp, wall_ms);
             }
             Event::ModelFailed {
                 attempt,
                 err,
                 wall_ms,
+                ..
             } => {
                 require_attempt(active, attempt)?;
                 let outcome = if active.stopping {
@@ -250,13 +294,19 @@ impl TurnMachine {
                 } else {
                     TurnOutcome::Failed(err.to_string())
                 };
+                step.push(Entry::ModelAborted { turn, attempt });
                 step.end(turn, outcome, wall_ms);
             }
-            Event::Resume { authority, wall_ms } => {
-                return tools::resume(head, active, authority, wall_ms);
+            Event::Resume {
+                proof,
+                authority,
+                wall_ms,
+            } => {
+                return tools::resume(head, active, proof, authority, wall_ms);
             }
             Event::StopRequested { wall_ms } => return Ok(tools::stop(head.rev, active, wall_ms)),
             Event::ToolObserved {
+                generation,
                 occ,
                 call_id,
                 tool,
@@ -266,12 +316,16 @@ impl TurnMachine {
                 images,
                 wall_ms,
             } => {
-                let matches = active
+                if generation != active.generation {
+                    return Err(MachineError::StaleGeneration);
+                }
+                let intent = active
                     .pending_intents
-                    .iter()
-                    .any(|p| p.occ == occ && p.call_id == call_id && p.tool == tool);
-                if !matches {
-                    return Err(invalid("tool observation does not match a pending intent"));
+                    .get(&occ)
+                    .filter(|p| p.call_id == call_id && p.tool == tool)
+                    .ok_or_else(|| invalid("tool observation does not match a pending intent"))?;
+                if intent.generation != generation {
+                    return Err(MachineError::StaleGeneration);
                 }
                 step.push(Entry::ToolResult {
                     turn,
@@ -283,26 +337,27 @@ impl TurnMachine {
                     artifact,
                     images,
                 });
-                tools::after_observation(&mut step, active, wall_ms);
+                tools::after_observation(&mut step, active, wall_ms)?;
             }
             Event::Submit { .. } | Event::Steer { .. } => {
                 return Err(invalid("unexpected admission"));
             }
         }
-        Ok(step)
+        Ok(step.build())
     }
 }
 
 fn duplicate(
-    records: &[Record],
+    receipt: Option<&KeyReceipt>,
     key: Option<&RequestKey>,
+    kind: AdmissionKind,
     input: &Message,
 ) -> Result<Option<Step>, MachineError> {
-    let Some(rec) = key.and_then(|key| receipt(records, key)) else {
+    let Some(rec) = receipt.filter(|rec| key == Some(&rec.key)) else {
         return Ok(None);
     };
-    if rec.input_hash != crate::journal::input_hash(input) {
-        return Err(MachineError::KeyConflict(rec.key));
+    if rec.input_hash != input_hash(kind, input) {
+        return Err(MachineError::KeyConflict(rec.key.clone()));
     }
     Ok(Some(Step {
         receipt: Some(rec.turn),
@@ -310,106 +365,23 @@ fn duplicate(
     }))
 }
 
+fn require_turn(head: &JournalHead, turn: TurnId) -> Result<(), MachineError> {
+    let active = head.active.as_ref().map(|a| a.turn);
+    if active == Some(turn) {
+        Ok(())
+    } else {
+        Err(MachineError::StaleTurn {
+            expected: turn,
+            active,
+        })
+    }
+}
+
 fn require_attempt(active: &ActiveTurnSummary, attempt: AttemptId) -> Result<(), MachineError> {
     if active.in_flight_attempt != Some(attempt) {
         return Err(MachineError::StaleAttempt);
     }
     Ok(())
-}
-
-fn model_done(
-    head: &JournalHead,
-    records: &[Record],
-    active: &ActiveTurnSummary,
-    attempt: AttemptId,
-    mut resp: Response,
-    replay_for: Vec<(String, ReplayPolicy)>,
-    wall_ms: WallMs,
-) -> Result<Step, MachineError> {
-    let turn = active.turn;
-    if active.stopping || resp.stop == StopReason::MaxTokens {
-        resp.parts
-            .retain(|part| matches!(part, ContentPart::Text(_)));
-    }
-    let msg = Message {
-        role: Role::Assistant,
-        parts: resp.parts,
-    };
-    let batch = if active.stopping {
-        Vec::new()
-    } else {
-        let n = msg
-            .parts
-            .iter()
-            .filter(|part| matches!(part, ContentPart::ToolCall { .. }))
-            .count();
-        if n > usize::from(u16::MAX) + 1 {
-            return Err(invalid("tool batch exceeds occurrence capacity"));
-        }
-        let seq = Seq(head
-            .rev
-            .0
-            .checked_add(1)
-            .ok_or_else(|| invalid("sequence exhausted"))?);
-        calls(seq, &msg).collect()
-    };
-    let mut step = Step::new(head.rev, Vec::new());
-    if !active.stopping || !msg.parts.is_empty() {
-        step.push(Entry::AssistantCommitted {
-            turn,
-            attempt,
-            msg,
-            stop: resp.stop.clone(),
-            usage: resp.usage,
-            response_id: resp.response_id,
-        });
-    }
-    if active.stopping {
-        step.end(turn, TurnOutcome::Stopped, wall_ms);
-        return Ok(step);
-    }
-
-    if !batch.is_empty() {
-        next(attempt)?;
-        let replay: std::collections::HashMap<_, _> = replay_for.into_iter().collect();
-        let calls = batch
-            .into_iter()
-            .map(|call| {
-                let policy = replay.get(&call.tool).copied().unwrap_or_default();
-                tools::dispatch(&mut step, turn, call, policy)
-            })
-            .collect();
-        step.effects.push(Effect::RunTools { turn, calls });
-        return Ok(step);
-    }
-
-    let outcome = match resp.stop {
-        StopReason::MaxTokens => TurnOutcome::MaxTokens,
-        StopReason::ContentFilter => TurnOutcome::Failed("model response filtered".into()),
-        StopReason::ToolUse => TurnOutcome::Failed("model requested tools without a call".into()),
-        StopReason::Other(reason) => TurnOutcome::Failed(reason),
-        StopReason::EndTurn if has_steer(records, turn) => {
-            step.model(turn, next(attempt)?);
-            return Ok(step);
-        }
-        StopReason::EndTurn => TurnOutcome::Completed,
-    };
-    step.end(turn, outcome, wall_ms);
-    Ok(step)
-}
-
-fn has_steer(records: &[Record], turn: TurnId) -> bool {
-    for rec in records.iter().rev() {
-        match rec.entry {
-            Entry::SteerAdmitted { turn: t, .. } if t == turn => return true,
-            Entry::TurnStarted { .. }
-            | Entry::TurnResumed { .. }
-            | Entry::AssistantCommitted { .. }
-            | Entry::ToolResult { .. } => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 fn invalid(msg: &str) -> MachineError {
@@ -424,20 +396,36 @@ fn next(attempt: AttemptId) -> Result<AttemptId, MachineError> {
         .ok_or_else(|| invalid("attempt ID exhausted"))
 }
 
-impl Step {
+struct PlanBuilder {
+    plan: CommitPlan,
+    effects: Vec<Effect>,
+    settled: Option<TurnOutcome>,
+    receipt: Option<TurnId>,
+}
+
+impl PlanBuilder {
     fn new(rev: Seq, entries: Vec<Entry>) -> Self {
         Self {
-            plan: Some(CommitPlan {
+            plan: CommitPlan {
                 expected_rev: rev,
                 entries,
-            }),
-            ..Self::default()
+            },
+            effects: Vec::new(),
+            settled: None,
+            receipt: None,
         }
     }
 
     fn push(&mut self, entry: Entry) {
-        if let Some(plan) = &mut self.plan {
-            plan.entries.push(entry);
+        self.plan.entries.push(entry);
+    }
+
+    fn build(self) -> Step {
+        Step {
+            plan: Some(self.plan),
+            effects: self.effects,
+            settled: self.settled,
+            receipt: self.receipt,
         }
     }
 

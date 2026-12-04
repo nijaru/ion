@@ -48,13 +48,13 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     ] {
         out.extend(dec.feed(&fixture::event(val)).unwrap());
     }
-    let resp = dec.finish().unwrap();
+
     assert_eq!(
         out.first(),
         Some(&StreamEvent::ReasoningDelta("plan".into()))
     );
     assert_eq!(out.get(1), Some(&StreamEvent::TextDelta("hi".into())));
-    assert_eq!(out.last(), Some(&StreamEvent::Done(resp.clone())));
+    let resp = fixture::done(out);
     assert_eq!(resp.stop, StopReason::ToolUse);
     assert_eq!(
         resp.usage.unwrap(),

@@ -2,6 +2,8 @@
 
 #[path = "sim/projection.rs"]
 mod projection;
+#[path = "sim/review.rs"]
+mod review;
 #[cfg(feature = "sqlite")]
 #[path = "sim/sqlite.rs"]
 mod sqlite;
@@ -17,12 +19,20 @@ fn sid() -> SessionId {
 }
 
 fn auth(name: &str) -> Authority {
+    auth_with(name, [0; 32], ReplayPolicy::Unsafe)
+}
+
+fn auth_with(name: &str, schema_hash: [u8; 32], replay: ReplayPolicy) -> Authority {
     Authority::new(
         ModelRef {
             provider: ProviderId("provider".into()),
             model: ModelId(name.into()),
         },
-        vec!["tool".into()],
+        vec![ToolFingerprint {
+            name: "tool".into(),
+            schema_hash,
+            replay,
+        }],
     )
 }
 
@@ -44,19 +54,29 @@ fn submit(text: &str) -> Event {
 
 fn resume(model: &str) -> Event {
     Event::Resume {
+        proof: RecoveryProof::CustodyLost {
+            turn: TurnId(1),
+            generation: 1,
+        },
         authority: auth(model),
         wall_ms: WallMs(90),
     }
 }
 
 fn plan(j: &impl Journal, ev: Event) -> Result<Step, MachineError> {
-    TurnMachine::step(&j.head().unwrap(), &j.all_records().unwrap(), ev)
+    let receipt = match &ev {
+        Event::Submit { key: Some(key), .. } | Event::Steer { key: Some(key), .. } => {
+            j.lookup_key(key).unwrap()
+        }
+        _ => None,
+    };
+    TurnMachine::step(&j.head().unwrap(), receipt.as_ref(), ev)
 }
 
 fn run(j: &mut impl Journal, ev: Event) -> Step {
     let mut step = plan(j, ev).unwrap();
     if let Some(plan) = step.plan.take() {
-        j.commit(plan).unwrap();
+        assert!(matches!(j.commit(plan).unwrap(), CommitOutcome::Applied(_)));
     }
     step
 }
@@ -76,7 +96,12 @@ fn calls(step: &Step) -> &[DispatchedCall] {
 }
 
 fn done(attempt: AttemptId, stop: StopReason, parts: Vec<ContentPart>) -> Event {
+    done_for(TurnId(1), attempt, stop, parts)
+}
+
+fn done_for(turn: TurnId, attempt: AttemptId, stop: StopReason, parts: Vec<ContentPart>) -> Event {
     Event::ModelDone {
+        turn,
         attempt,
         resp: Response {
             parts,
@@ -84,7 +109,6 @@ fn done(attempt: AttemptId, stop: StopReason, parts: Vec<ContentPart>) -> Event 
             usage: None,
             response_id: None,
         },
-        replay_for: Vec::new(),
         wall_ms: WallMs(130),
     }
 }
@@ -107,16 +131,13 @@ fn reasoning() -> ContentPart {
     }
 }
 
-fn batch(attempt: AttemptId, replay: ReplayPolicy, n: usize) -> Event {
-    let mut ev = done(attempt, StopReason::ToolUse, vec![call(); n]);
-    if let Event::ModelDone { replay_for, .. } = &mut ev {
-        replay_for.push(("tool".into(), replay));
-    }
-    ev
+fn batch(attempt: AttemptId, n: usize) -> Event {
+    done(attempt, StopReason::ToolUse, vec![call(); n])
 }
 
 fn observe(call: &DispatchedCall, view: &str, artifact: Option<ArtifactRef>) -> Event {
     Event::ToolObserved {
+        generation: call.generation,
         occ: call.occ,
         call_id: call.call_id.clone(),
         tool: call.tool.clone(),
@@ -129,9 +150,11 @@ fn observe(call: &DispatchedCall, view: &str, artifact: Option<ArtifactRef>) -> 
 }
 
 fn finish(j: &mut impl Journal, attempt: AttemptId) {
+    let turn = j.head().unwrap().active.unwrap().turn;
     let step = run(
         j,
-        done(
+        done_for(
+            turn,
             attempt,
             StopReason::EndTurn,
             vec![ContentPart::Text("answer".into())],
@@ -159,7 +182,7 @@ fn crash_before_model<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
 
 fn unsafe_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     let attempt = model(&run(&mut j, submit("start")));
-    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 1));
+    let step = run(&mut j, batch(attempt, 1));
     let mut side_effects = calls(&step).len();
     let mut j = reopen(j);
     let resumed = run(&mut j, resume("model"));
@@ -176,17 +199,54 @@ fn unsafe_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
 }
 
 fn idempotent_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
-    let attempt = model(&run(&mut j, submit("start")));
-    let step = run(&mut j, batch(attempt, ReplayPolicy::Idempotent, 1));
+    let auth = |schema, replay| auth_with("model", schema, replay);
+    let initial = auth([0; 32], ReplayPolicy::Idempotent);
+    let attempt = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("start"),
+            authority: initial.clone(),
+            wall_ms: WallMs(100),
+        },
+    ));
+    let step = run(&mut j, batch(attempt, 1));
     let mut j = reopen(j);
     let rev = j.head().unwrap().rev;
-    assert_eq!(
-        plan(&j, resume("changed")),
-        Err(MachineError::AuthorityMismatch)
-    );
+    let mut recovery = resume("model");
+    for authority in [
+        auth([1; 32], ReplayPolicy::Idempotent),
+        auth([0; 32], ReplayPolicy::Unsafe),
+        auth_with("changed", [0; 32], ReplayPolicy::Idempotent),
+    ] {
+        if let Event::Resume {
+            authority: target, ..
+        } = &mut recovery
+        {
+            *target = authority;
+        }
+        assert_eq!(
+            plan(&j, recovery.clone()),
+            Err(MachineError::AuthorityMismatch)
+        );
+    }
     assert_eq!(j.head().unwrap().rev, rev);
-    let resumed = run(&mut j, resume("model"));
-    assert_eq!(calls(&step), calls(&resumed));
+    if let Event::Resume { authority, .. } = &mut recovery {
+        *authority = initial;
+    }
+    let resumed = run(&mut j, recovery);
+    let before = &calls(&step)[0];
+    let after = &calls(&resumed)[0];
+    assert_eq!(before.occ, after.occ);
+    assert_eq!(after.generation, 2);
+    assert_eq!(
+        plan(&j, observe(before, "late", None)),
+        Err(MachineError::StaleGeneration)
+    );
+    assert_eq!(
+        j.head().unwrap().active.unwrap().pending_intents[&after.occ].generation,
+        2
+    );
     let follow = run(&mut j, observe(&calls(&resumed)[0], "done", None));
     finish(&mut j, model(&follow));
 }
@@ -221,7 +281,7 @@ fn max_tokens(mut j: impl Journal) {
 
 fn steering(mut j: impl Journal) {
     let attempt = model(&run(&mut j, submit("start")));
-    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 1));
+    let step = run(&mut j, batch(attempt, 1));
     let steer = |turn| Event::Steer {
         turn,
         key: Some(RequestKey("steer".into())),
@@ -260,7 +320,7 @@ fn steering(mut j: impl Journal) {
 
 fn stop_mid_tool<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
     let attempt = model(&run(&mut j, submit("start")));
-    let mut step = plan(&j, batch(attempt, ReplayPolicy::Unsafe, 3)).unwrap();
+    let mut step = plan(&j, batch(attempt, 3)).unwrap();
     let mut plan = step.plan.take().unwrap();
     let full = calls(&step);
     assert_eq!(full[0].call_id, full[1].call_id);
@@ -324,7 +384,10 @@ fn key_receipt(mut j: impl Journal) {
             wall_ms: WallMs(200),
         }],
     };
-    assert_eq!(j.commit(plan.clone()), Ok(rev));
+    assert_eq!(
+        j.commit(plan.clone()),
+        Ok(CommitOutcome::Existing(receipt.clone()))
+    );
     if let Entry::TurnStarted { input, .. } = &mut plan.entries[0] {
         *input = msg("changed");
     }
@@ -335,6 +398,9 @@ fn key_receipt(mut j: impl Journal) {
         })
     );
     finish(&mut j, attempt);
+    if let Entry::TurnStarted { key, .. } = &mut plan.entries[0] {
+        *key = None;
+    }
     assert!(matches!(j.commit(plan), Err(JournalError::StaleRev { .. })));
     let ended = j.lookup_key(&receipt.key).unwrap().unwrap();
     assert_eq!(ended.ended, Some(TurnOutcome::Completed));
@@ -406,67 +472,4 @@ mod mem {
             Err(MachineError::KeyConflict(key))
         );
     }
-}
-
-#[test]
-fn model_completion_after_stop_never_dispatches_tools() {
-    let mut j = MemJournal::new(sid());
-    let attempt = model(&run(&mut j, submit("start")));
-    run(
-        &mut j,
-        Event::Steer {
-            turn: TurnId(1),
-            key: None,
-            input: msg("keep going"),
-            wall_ms: WallMs(105),
-        },
-    );
-    let stop = run(
-        &mut j,
-        Event::StopRequested {
-            wall_ms: WallMs(110),
-        },
-    );
-    assert_eq!(stop.effects, [Effect::CancelActive { turn: TurnId(1) }]);
-    assert_eq!(stop.settled, None);
-
-    let text = ContentPart::Text("partial answer".into());
-    let step = run(
-        &mut j,
-        done(
-            attempt,
-            StopReason::ToolUse,
-            vec![text.clone(), reasoning(), call()],
-        ),
-    );
-    assert!(step.effects.is_empty());
-    assert_eq!(step.settled, Some(TurnOutcome::Stopped));
-    let records = j.all_records().unwrap();
-    let [
-        Record {
-            entry: Entry::AssistantCommitted { msg, .. },
-            ..
-        },
-        Record {
-            entry:
-                Entry::TurnEnded {
-                    outcome: TurnOutcome::Stopped,
-                    wall_ms: WallMs(130),
-                    ..
-                },
-            ..
-        },
-    ] = &records[records.len() - 2..]
-    else {
-        panic!("expected assistant text and Stopped");
-    };
-    assert_eq!(msg.parts, [text]);
-    assert!(
-        !records
-            .iter()
-            .any(|rec| matches!(rec.entry, Entry::ToolIntent { .. }))
-    );
-    let head = j.head().unwrap();
-    assert!(head.active.is_none());
-    assert_eq!(head.last_activity_ms, Some(WallMs(130)));
 }

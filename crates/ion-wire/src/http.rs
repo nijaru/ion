@@ -1,3 +1,5 @@
+mod exchange;
+
 use std::{
     collections::VecDeque,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -6,7 +8,6 @@ use std::{
 
 use bytes::Bytes;
 use futures_core::Stream;
-use futures_util::stream;
 use reqwest::{
     Client, StatusCode,
     header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
@@ -16,7 +17,7 @@ use url::{Host, Url};
 
 use crate::{
     ProviderId, Request, Response, SseDecoder, SseEvent, StreamEvent, WireError,
-    codec::{anthropic, chat, gemini, responses},
+    codec::{anthropic, chat, context_overflow, gemini, responses, truncated},
 };
 
 const DIAGNOSTIC_BYTES: usize = 4096;
@@ -102,30 +103,34 @@ impl HttpClient {
                     .unwrap_or("max_completion_tokens"),
             )?,
         };
+        let client = self.clone();
+        let provider = req.model.provider.clone();
+        exchange::stream(req, url, body, move |url, body| {
+            let client = client.clone();
+            let provider = provider.clone();
+            async move { client.send(url, &body, &provider).await }
+        })
+        .await
+    }
+
+    async fn send(
+        &self,
+        url: Url,
+        body: &serde_json::Value,
+        provider: &ProviderId,
+    ) -> Result<Incoming, WireError> {
         let resp = self
             .client
             .post(url)
             .headers(self.headers.clone())
-            .json(&body)
+            .json(body)
             .send()
             .await
             .map_err(transport)?;
         if !resp.status().is_success() {
             return Err(status(resp, self.api_key.as_deref()).await);
         }
-        let rx = Incoming::new(resp, self.wire, req.model.provider.clone());
-        Ok(stream::unfold(rx, |mut rx| async move {
-            match rx.next().await {
-                Ok(Some(ev)) => Some((Ok(ev), rx)),
-                Ok(None) => None,
-                Err(err) => {
-                    rx.codec = None;
-                    rx.frames.clear();
-                    rx.out.clear();
-                    Some((Err(err), rx))
-                }
-            }
-        }))
+        Ok(Incoming::new(resp, self.wire, provider.clone()))
     }
 
     fn url(&self, model: &str) -> Result<Url, WireError> {
@@ -282,9 +287,8 @@ impl Incoming {
                 match self.body.chunk().await.map_err(transport)? {
                     Some(chunk) => self.chunk = chunk,
                     None => {
-                        if let Some(ev) = self.sse.finish() {
-                            self.frames.push_back(ev);
-                            continue;
+                        if self.sse.buffered() != 0 {
+                            return Err(truncated("provider closed an incomplete SSE event"));
                         }
                         return self
                             .codec
@@ -385,8 +389,7 @@ async fn status(mut resp: reqwest::Response, key: Option<&str>) -> WireError {
         .pointer("/error/code")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    let overflow = matches!(code, "context_length_exceeded" | "context_window_exceeded")
-        || context_overflow(text);
+    let overflow = context_overflow(code) || context_overflow(text);
     let text = match key.filter(|k| !k.is_empty()) {
         Some(key) => text.replace(key, "[redacted]"),
         None => text.into(),
@@ -404,23 +407,11 @@ async fn status(mut resp: reqwest::Response, key: Option<&str>) -> WireError {
             msg,
         },
         StatusCode::PAYLOAD_TOO_LARGE => WireError::ContextOverflow(msg),
+        _ if code == "previous_response_not_found" => WireError::PreviousResponseNotFound(msg),
         StatusCode::BAD_REQUEST if overflow => WireError::ContextOverflow(msg),
         StatusCode::BAD_REQUEST => WireError::InvalidRequest(msg),
         _ => WireError::Transport(msg),
     }
-}
-
-fn context_overflow(s: &str) -> bool {
-    let s = s.to_ascii_lowercase();
-    s.contains("maximum context length")
-        || s.contains("context length exceeded")
-        || s.contains("prompt is too long")
-        || s.contains("input is too long")
-        || s.contains("input token count exceeds")
-        || (s.contains("context window")
-            && ["exceed", "too long", "limit", "maximum"]
-                .iter()
-                .any(|p| s.contains(p)))
 }
 
 #[cfg(test)]

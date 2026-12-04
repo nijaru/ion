@@ -1,0 +1,256 @@
+use super::*;
+use crate::{Continuation, Message, prefix_hash};
+use serde_json::{Value, json};
+
+const MISSING: &str = r#"{"error":{"code":"previous_response_not_found","message":"expired"}}"#;
+const DONE: &str = "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n";
+const DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n";
+
+fn reply(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn stateful_request() -> Request {
+    let mut req = request("openai");
+    req.continuation = Some(Continuation {
+        response_id: "previous".into(),
+        prefix_hash: prefix_hash(&req),
+        prefix_len: req.messages.len(),
+        stateful: true,
+    });
+    req.messages.push(Message {
+        role: crate::Role::User,
+        parts: vec![crate::ContentPart::Text("suffix".into())],
+    });
+    req
+}
+
+#[test]
+fn undelimited_terminal_events_are_discarded_at_eof() {
+    let chat = concat!(
+        "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n",
+    );
+    for (wire, raw) in [
+        (WireFormat::ChatCompletions, chat),
+        (WireFormat::Responses, DONE.trim_end()),
+    ] {
+        let Some(sock) = listener() else { return };
+        let (url, join) = server(sock, reply("200 OK", raw));
+        let client = HttpClient::new(endpoint(url.as_str(), wire)).unwrap();
+        runtime().block_on(async {
+            let rx = client.stream(&request("openai")).await.unwrap();
+            pin_mut!(rx);
+            assert!(matches!(
+                rx.next().await,
+                Some(Err(WireError::TruncatedStream(_)))
+            ));
+            assert!(rx.next().await.is_none());
+        });
+        join.join().unwrap();
+    }
+}
+
+#[test]
+fn sse_invalid_request_context_errors_use_the_http_classification() {
+    for msg in ["The prompt is too long.", "Context length exceeded"] {
+        let Some(sock) = listener() else { return };
+        let err = json!({"type":"error","error":{"type":"invalid_request_error","message":msg}});
+        let (url, join) = server(sock, reply("200 OK", &format!("data: {err}\n\n")));
+        let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
+        runtime().block_on(async {
+            let rx = client.stream(&request("openai")).await.unwrap();
+            pin_mut!(rx);
+            assert_eq!(
+                rx.next().await,
+                Some(Err(WireError::ContextOverflow(msg.into())))
+            );
+            assert!(rx.next().await.is_none());
+        });
+        join.join().unwrap();
+    }
+}
+
+#[test]
+fn stale_continuations_retry_with_full_input_for_http_and_early_sse_errors() {
+    for (status, failure) in [
+        ("400 Bad Request", MISSING.into()),
+        ("200 OK", format!("data: {MISSING}\n\n")),
+    ] {
+        let Some(sock) = listener() else { return };
+        let url = format!("http://{}", sock.local_addr().unwrap());
+        let join = thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for response in [reply(status, &failure), reply("200 OK", DONE)] {
+                let (mut conn, _) = sock.accept().unwrap();
+                let (_, body) = read_request(&mut conn);
+                bodies.push(serde_json::from_str::<Value>(&body).unwrap());
+                conn.write_all(response.as_bytes()).unwrap();
+            }
+            bodies
+        });
+        let client = HttpClient::new(endpoint(&url, WireFormat::Responses)).unwrap();
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                let rx = client.stream(&stateful_request()).await.unwrap();
+                pin_mut!(rx);
+                assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
+                assert!(rx.next().await.is_none());
+            })
+            .await
+            .unwrap();
+        });
+        let bodies = join.join().unwrap();
+        assert_eq!(bodies[0]["previous_response_id"], "previous");
+        assert_eq!(bodies[0]["store"], true);
+        assert_eq!(bodies[0]["input"].as_array().unwrap().len(), 1);
+        assert!(bodies[1].get("previous_response_id").is_none());
+        assert_eq!(bodies[1]["store"], false);
+        assert_eq!(bodies[1]["input"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn stale_continuation_fails_without_a_retry_after_a_delta() {
+    let Some(sock) = listener() else { return };
+    let check = sock.try_clone().unwrap();
+    let (url, join) = server(
+        sock,
+        reply("200 OK", &format!("{DELTA}data: {MISSING}\n\n")),
+    );
+    let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
+    runtime().block_on(async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let rx = client.stream(&stateful_request()).await.unwrap();
+            pin_mut!(rx);
+            assert_eq!(
+                rx.next().await,
+                Some(Ok(StreamEvent::TextDelta("hi".into())))
+            );
+            assert!(matches!(
+                rx.next().await,
+                Some(Err(WireError::PreviousResponseNotFound(_)))
+            ));
+            assert!(rx.next().await.is_none());
+        })
+        .await
+        .unwrap();
+    });
+    join.join().unwrap();
+    check.set_nonblocking(true).unwrap();
+    assert_eq!(
+        check.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+async fn synthetic_response(code: u16, body: String) -> Result<Incoming, WireError> {
+    let resp = ::http::Response::builder().status(code).body(body).unwrap();
+    if code == 200 {
+        Ok(Incoming::new(
+            resp.into(),
+            WireFormat::Responses,
+            ProviderId("openai".into()),
+        ))
+    } else {
+        Err(status(resp.into(), None).await)
+    }
+}
+
+#[test]
+fn synthetic_responses_cover_retry_boundaries_without_sockets() {
+    for (first, fallback, outputs) in [
+        ((400, MISSING.into()), Some((200, DONE)), vec!["done"]),
+        (
+            (200, format!("data: {MISSING}\n\n")),
+            Some((200, DONE)),
+            vec!["done"],
+        ),
+        (
+            (200, format!("data: {MISSING}\n\n")),
+            Some((400, MISSING)),
+            vec!["missing"],
+        ),
+        (
+            (200, format!("{DELTA}data: {MISSING}\n\n")),
+            None,
+            vec!["delta", "missing"],
+        ),
+        ((200, DONE.trim_end().into()), None, vec!["truncated"]),
+    ] {
+        let req = stateful_request();
+        let first_body = responses::encode_request(&req).unwrap();
+        let url = Url::parse("https://example.com/v1/responses").unwrap();
+        let mut replies =
+            std::iter::once(first).chain(fallback.map(|(code, body)| (code, body.into())));
+        let mut bodies = Vec::new();
+        runtime().block_on(async {
+            let rx = exchange::stream(&req, url, first_body, |_, body| {
+                bodies.push(body);
+                let (code, reply) = replies.next().expect("unexpected extra attempt");
+                synthetic_response(code, reply)
+            })
+            .await
+            .unwrap();
+            pin_mut!(rx);
+            for want in outputs {
+                let ev = rx.next().await.unwrap();
+                assert_eq!(
+                    match ev {
+                        Ok(StreamEvent::Done(_)) => "done",
+                        Ok(StreamEvent::TextDelta(s)) if s == "hi" => "delta",
+                        Err(WireError::PreviousResponseNotFound(_)) => "missing",
+                        Err(WireError::TruncatedStream(_)) => "truncated",
+                        other => panic!("unexpected event: {other:?}"),
+                    },
+                    want
+                );
+            }
+            assert!(rx.next().await.is_none());
+        });
+        assert!(replies.next().is_none());
+        assert_eq!(bodies[0]["previous_response_id"], "previous");
+        if let Some(full) = bodies.get(1) {
+            assert!(full.get("previous_response_id").is_none());
+            assert_eq!(full["input"].as_array().unwrap().len(), 2);
+            assert_eq!(full["store"], false);
+        }
+    }
+}
+
+#[test]
+fn synthetic_invalid_request_sse_maps_context_overflow_without_sockets() {
+    for msg in ["The prompt is too long.", "Context length exceeded"] {
+        let err = json!({"type":"error","error":{"type":"invalid_request_error","message":msg}});
+        runtime().block_on(async {
+            let mut rx = synthetic_response(200, format!("data: {err}\n\n"))
+                .await
+                .unwrap();
+            assert_eq!(rx.next().await, Err(WireError::ContextOverflow(msg.into())));
+        });
+    }
+}
+
+#[test]
+fn clean_chat_eof_and_partial_done_are_distinct_without_sockets() {
+    let stop = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n";
+    runtime().block_on(async {
+        for tail in ["", "data: [DONE]"] {
+            let resp = ::http::Response::new(format!("{stop}{tail}"));
+            let mut rx = Incoming::new(
+                resp.into(),
+                WireFormat::ChatCompletions,
+                ProviderId("openai".into()),
+            );
+            let ev = rx.next().await;
+            if tail.is_empty() {
+                assert!(matches!(ev, Ok(Some(StreamEvent::Done(_)))));
+            } else {
+                assert!(matches!(ev, Err(WireError::TruncatedStream(_))));
+            }
+        }
+    });
+}

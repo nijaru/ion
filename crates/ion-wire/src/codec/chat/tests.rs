@@ -103,8 +103,8 @@ fn streams_interleaved_tool_calls_and_late_usage() {
     ))
     .unwrap();
     let out = dec.feed(&end()).unwrap();
-    let resp = dec.finish().unwrap();
-    assert_eq!(out, vec![StreamEvent::Done(resp.clone())]);
+    let resp = fixture::done(out);
+    assert!(matches!(dec.finish(), Err(WireError::Protocol(_))));
     assert_eq!(resp.stop, StopReason::ToolUse);
     assert_eq!(
         resp.usage.unwrap(),

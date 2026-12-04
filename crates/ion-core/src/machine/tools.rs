@@ -1,29 +1,44 @@
-use super::{Authority, DispatchedCall, Effect, MachineError, Step, next};
+use super::{
+    Authority, DispatchedCall, Effect, MachineError, PlanBuilder, RecoveryProof, Step, invalid,
+    next, require_turn,
+};
 use crate::{
-    ActiveTurnSummary, Entry, JournalHead, OccurrenceId, PendingIntent, QueuedCall, ReplayPolicy,
-    Seq, ToolStatus, TurnId, TurnOutcome, WallMs,
+    ActiveTurnSummary, Entry, JournalHead, OccurrenceId, QueuedCall, ReplayPolicy, Seq, ToolStatus,
+    TurnId, TurnOutcome, WallMs,
 };
 
 pub(super) fn resume(
     head: &JournalHead,
     active: &ActiveTurnSummary,
+    proof: RecoveryProof,
     auth: Authority,
     wall_ms: WallMs,
 ) -> Result<Step, MachineError> {
+    let (turn, generation) = match proof {
+        RecoveryProof::CustodyLost { turn, generation }
+        | RecoveryProof::Joined { turn, generation } => (turn, generation),
+    };
+    require_turn(head, turn)?;
+    if generation != active.generation {
+        return Err(MachineError::StaleGeneration);
+    }
+    let generation = generation
+        .checked_add(1)
+        .ok_or_else(|| invalid("generation exhausted"))?;
     if head.authority_hash != Some(auth.hash()) {
         return Err(MachineError::AuthorityMismatch);
     }
-    let turn = active.turn;
-    let mut step = Step::new(
+    let mut step = PlanBuilder::new(
         head.rev,
         vec![Entry::TurnResumed {
             turn,
-            authority_hash: auth.hash(),
+            authority: auth,
+            generation,
             wall_ms,
         }],
     );
     let mut calls = Vec::new();
-    for p in &active.pending_intents {
+    for p in active.pending_intents.values() {
         if active.stopping || p.replay == ReplayPolicy::Unsafe {
             step.push(result(
                 turn,
@@ -33,20 +48,20 @@ pub(super) fn resume(
                 ToolStatus::Unknown,
             ));
         } else {
-            calls.push(replay(p));
+            let call = QueuedCall {
+                occ: p.occ,
+                call_id: p.call_id.clone(),
+                tool: p.tool.clone(),
+                args: p.args.clone(),
+            };
+            calls.push(dispatch(&mut step, turn, generation, call, p.replay));
         }
     }
     if active.stopping {
         skip(&mut step, active);
         step.end(turn, TurnOutcome::Stopped, wall_ms);
     } else {
-        calls.extend(
-            active
-                .unstarted_calls
-                .iter()
-                .cloned()
-                .map(|call| dispatch(&mut step, turn, call, ReplayPolicy::Unsafe)),
-        );
+        calls.extend(dispatch_queued(&mut step, active, generation)?);
         if calls.is_empty() {
             let attempt = match active.in_flight_attempt {
                 Some(attempt) => next(attempt)?,
@@ -58,7 +73,7 @@ pub(super) fn resume(
             step.effects.push(Effect::RunTools { turn, calls });
         }
     }
-    Ok(step)
+    Ok(step.build())
 }
 
 pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Step {
@@ -66,18 +81,22 @@ pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Ste
         return Step::default();
     }
     let turn = active.turn;
-    let mut step = Step::new(rev, vec![Entry::TurnStopRequested { turn, wall_ms }]);
+    let mut step = PlanBuilder::new(rev, vec![Entry::TurnStopRequested { turn, wall_ms }]);
     step.effects.push(Effect::CancelActive { turn });
     skip(&mut step, active);
     if active.pending_intents.is_empty() && active.in_flight_attempt.is_none() {
         step.end(turn, TurnOutcome::Stopped, wall_ms);
     }
-    step
+    step.build()
 }
 
-pub(super) fn after_observation(step: &mut Step, active: &ActiveTurnSummary, wall_ms: WallMs) {
+pub(super) fn after_observation(
+    step: &mut PlanBuilder,
+    active: &ActiveTurnSummary,
+    wall_ms: WallMs,
+) -> Result<(), MachineError> {
     if active.pending_intents.len() != 1 {
-        return;
+        return Ok(());
     }
     let turn = active.turn;
     if active.stopping {
@@ -86,19 +105,34 @@ pub(super) fn after_observation(step: &mut Step, active: &ActiveTurnSummary, wal
     } else if active.unstarted_calls.is_empty() {
         step.model(turn, active.next_attempt);
     } else {
-        let calls = active
-            .unstarted_calls
-            .iter()
-            .cloned()
-            .map(|call| dispatch(step, turn, call, ReplayPolicy::Unsafe))
-            .collect();
+        let calls = dispatch_queued(step, active, active.generation)?;
         step.effects.push(Effect::RunTools { turn, calls });
     }
+    Ok(())
+}
+
+fn dispatch_queued(
+    step: &mut PlanBuilder,
+    active: &ActiveTurnSummary,
+    generation: u64,
+) -> Result<Vec<DispatchedCall>, MachineError> {
+    active
+        .unstarted_calls
+        .values()
+        .cloned()
+        .map(|call| {
+            let replay = active
+                .policy(&call.tool)
+                .ok_or_else(|| invalid("undeclared queued tool"))?;
+            Ok(dispatch(step, active.turn, generation, call, replay))
+        })
+        .collect()
 }
 
 pub(super) fn dispatch(
-    step: &mut Step,
+    step: &mut PlanBuilder,
     turn: TurnId,
+    generation: u64,
     call: QueuedCall,
     replay: ReplayPolicy,
 ) -> DispatchedCall {
@@ -110,6 +144,7 @@ pub(super) fn dispatch(
     } = call;
     step.push(Entry::ToolIntent {
         turn,
+        generation,
         occ,
         call_id: call_id.clone(),
         tool: tool.clone(),
@@ -117,6 +152,7 @@ pub(super) fn dispatch(
         replay,
     });
     DispatchedCall {
+        generation,
         occ,
         call_id,
         tool,
@@ -125,18 +161,8 @@ pub(super) fn dispatch(
     }
 }
 
-fn replay(p: &PendingIntent) -> DispatchedCall {
-    DispatchedCall {
-        occ: p.occ,
-        call_id: p.call_id.clone(),
-        tool: p.tool.clone(),
-        args: p.args.clone(),
-        replay: p.replay,
-    }
-}
-
-fn skip(step: &mut Step, active: &ActiveTurnSummary) {
-    for call in &active.unstarted_calls {
+fn skip(step: &mut PlanBuilder, active: &ActiveTurnSummary) {
+    for call in active.unstarted_calls.values() {
         step.push(result(
             active.turn,
             call.occ,

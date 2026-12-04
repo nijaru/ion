@@ -36,14 +36,6 @@ impl SseDecoder {
         out
     }
 
-    pub fn finish(&mut self) -> Option<SseEvent> {
-        self.cr = false;
-        if !self.line.is_empty() {
-            self.line();
-        }
-        self.dispatch()
-    }
-
     #[cfg(feature = "http")]
     pub(crate) fn buffered(&self) -> usize {
         self.line.len() + self.data.len() + self.event.as_ref().map_or(0, String::len)
@@ -94,7 +86,6 @@ mod tests {
             let mut dec = SseDecoder::new();
             let mut out = dec.feed(&raw.as_bytes()[..i]);
             out.extend(dec.feed(&raw.as_bytes()[i..]));
-            out.extend(dec.finish());
             assert_eq!(
                 out,
                 [
@@ -106,13 +97,8 @@ mod tests {
                         event: None,
                         data: String::new()
                     },
-                    SseEvent {
-                        event: None,
-                        data: "tail".into()
-                    },
                 ]
             );
-            assert!(dec.finish().is_none());
         }
     }
 }

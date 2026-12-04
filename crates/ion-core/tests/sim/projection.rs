@@ -18,7 +18,7 @@ fn allowance_reserves_capacity_for_later_slots() {
 
 fn context(j: &mut impl Journal, span: ArtifactRef) {
     let old = model(&run(j, submit("old")));
-    let old_call = run(j, batch(old, ReplayPolicy::Unsafe, 1));
+    let old_call = run(j, batch(old, 1));
     let next = run(
         j,
         observe(&calls(&old_call)[0], &"A".repeat(10_000), Some(span)),
@@ -42,7 +42,10 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
             wall_ms: WallMs(121),
         },
     );
-    let call = run(j, batch(model(&new), ReplayPolicy::Unsafe, 1));
+    let call = run(
+        j,
+        done_for(TurnId(2), model(&new), StopReason::ToolUse, vec![call()]),
+    );
     let next = run(j, observe(&calls(&call)[0], &"B".repeat(2_000), None));
     finish(j, model(&next));
     run(
@@ -164,7 +167,7 @@ fn transcript_clears_live_tail_at_committed_boundaries() {
     let mut j = MemJournal::new(sid());
     let mut transcript = Transcript::new();
     let attempt = model(&run(&mut j, submit("start")));
-    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 1));
+    let step = run(&mut j, batch(attempt, 1));
     let live = LiveTail {
         text: "preview".into(),
         reasoning: "draft".into(),
@@ -237,9 +240,9 @@ fn steer_during_model_keeps_turn_open_without_a_tool_batch() {
 fn active_older_tool_result_is_protected_from_microcompaction() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));
-    let a = run(&mut j, batch(first, ReplayPolicy::Unsafe, 1));
+    let a = run(&mut j, batch(first, 1));
     let next = run(&mut j, observe(&calls(&a)[0], &"A".repeat(5_000), None));
-    run(&mut j, batch(model(&next), ReplayPolicy::Unsafe, 1));
+    run(&mut j, batch(model(&next), 1));
     let records = j.all_records().unwrap();
     let out = project_messages(&records, &ProviderId("provider".into()), &config(1_000));
     assert!(out.needs_compaction);
@@ -251,7 +254,7 @@ fn active_older_tool_result_is_protected_from_microcompaction() {
 fn mid_batch_steer_projects_after_all_tool_results() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("start")));
-    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 2));
+    let step = run(&mut j, batch(attempt, 2));
     let batch = calls(&step);
     run(&mut j, observe(&batch[1], "second", None));
     let steer = msg("follow this");
@@ -281,4 +284,42 @@ fn mid_batch_steer_projects_after_all_tool_results() {
         assert!(matches!(&msg.parts[..], [ContentPart::ToolResult { text, .. }] if text == want));
     }
     assert_eq!(*projected, steer);
+}
+
+#[test]
+fn steer_admitted_during_generation_preserves_signed_assistant_and_tool_prefix() {
+    let mut j = MemJournal::new(sid());
+    let attempt = model(&run(&mut j, submit("start")));
+    let input_rev = j.head().unwrap().rev;
+    let steer = msg("follow this");
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: steer.clone(),
+            wall_ms: WallMs(110),
+        },
+    );
+    let step = run(
+        &mut j,
+        done(attempt, StopReason::ToolUse, vec![reasoning(), call()]),
+    );
+    let next = run(&mut j, observe(&calls(&step)[0], "done", None));
+    let records = j.all_records().unwrap();
+    assert!(records.iter().any(|rec| matches!(rec.entry,
+        Entry::AssistantCommitted { input_rev: rev, .. } if rev == input_rev
+    )));
+    let provider = ProviderId("provider".into());
+    let out = project_messages(&records, &provider, &config(50_000));
+    let [input, assistant, result, projected] = out.messages.as_slice() else {
+        panic!("expected input, signed assistant, result, and steering");
+    };
+    assert_eq!(*input, msg("start"));
+    assert_eq!(assistant.parts, [reasoning(), call()]);
+    assert_eq!(result.role, Role::Tool);
+    assert_eq!(*projected, steer);
+    finish(&mut j, model(&next));
+    let later = project_messages(&j.all_records().unwrap(), &provider, &config(50_000));
+    assert!(later.messages.starts_with(&out.messages));
 }

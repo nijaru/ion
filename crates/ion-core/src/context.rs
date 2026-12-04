@@ -84,12 +84,24 @@ pub fn project_messages(
     });
 
     let mut old = Vec::new();
+    let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
-            Entry::TurnStarted { input, .. } | Entry::SteerAdmitted { input, .. } => {
+            Entry::TurnStarted { input, .. } => {
+                out.messages
+                    .extend(steers.drain(..).map(|(_, input)| input.clone()));
                 out.messages.push(input.clone());
             }
-            Entry::AssistantCommitted { turn, msg, .. } => {
+            Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
+            Entry::AssistantCommitted {
+                turn,
+                input_rev,
+                msg,
+                ..
+            } => {
+                let n = steers.partition_point(|(seq, _)| seq <= input_rev);
+                out.messages
+                    .extend(steers.drain(..n).map(|(_, input)| input.clone()));
                 out.messages.push(rebase(msg.clone(), target_provider));
                 // Results must stay adjacent to their calls even when steering lands mid-batch.
                 for call in calls(rec.seq, msg) {
@@ -102,10 +114,14 @@ pub fn project_messages(
                         );
                     }
                 }
+                out.messages
+                    .extend(steers.drain(..).map(|(_, input)| input.clone()));
             }
             _ => {}
         }
     }
+    out.messages
+        .extend(steers.into_iter().map(|(_, input)| input.clone()));
 
     let budget = cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes);
     let mut bytes = size(&out.messages);

@@ -17,11 +17,14 @@ pub use ids::{
     ArtifactId, ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId,
 };
 pub use journal::{
-    ActiveTurnSummary, CommitPlan, Entry, Journal, JournalError, JournalHead, KeyReceipt,
-    MemJournal, PendingIntent, QueuedCall, Record, ReplayPolicy, ToolStatus, TurnOutcome,
-    fold_head,
+    ActiveTurnSummary, AdmissionKind, CommitOutcome, CommitPlan, Entry, Journal, JournalError,
+    JournalHead, KeyReceipt, MemJournal, PendingIntent, QueuedCall, Record, ReplayPolicy,
+    ToolStatus, TurnOutcome, fold_head,
 };
-pub use machine::{Authority, DispatchedCall, Effect, Event, MachineError, Step, TurnMachine};
+pub use machine::{
+    Authority, DispatchedCall, Effect, Event, MachineError, RecoveryProof, Step, ToolFingerprint,
+    TurnMachine,
+};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteHistory, SqliteJournal};
 pub use transcript::{Item, ItemId, ItemKind, LiveTail, Transcript};

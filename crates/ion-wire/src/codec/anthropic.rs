@@ -107,6 +107,7 @@ pub struct AnthropicDecoder {
     started: bool,
     stop: Option<StopReason>,
     terminal: Terminal,
+    budget: Budget,
 }
 
 #[derive(Debug)]
@@ -120,6 +121,7 @@ enum Block {
         id: String,
         name: String,
         input: Value,
+        input_len: usize,
         raw: String,
     },
     Redacted(Value),
@@ -145,6 +147,7 @@ impl AnthropicDecoder {
             started: false,
             stop: None,
             terminal: Terminal::default(),
+            budget: Budget::default(),
         }
     }
 
@@ -227,9 +230,11 @@ impl AnthropicDecoder {
         }
         let val = &val["content_block"];
         let mut out = Vec::new();
+        self.budget.add(1, 0)?;
         let block = match val["type"].as_str() {
             Some("text") => {
                 let s = field(val, "text")?;
+                self.budget.add(0, s.len())?;
                 if !s.is_empty() {
                     out.push(StreamEvent::TextDelta(s.into()));
                 }
@@ -237,16 +242,20 @@ impl AnthropicDecoder {
             }
             Some("thinking") => {
                 let s = field(val, "thinking")?;
+                self.budget.add(0, s.len())?;
                 if !s.is_empty() {
                     out.push(StreamEvent::ReasoningDelta(s.into()));
                 }
+                let sig = val["signature"].as_str().unwrap_or_default();
+                self.budget.metadata(sig.len())?;
                 Block::Thinking {
                     text: s.into(),
-                    sig: val["signature"].as_str().unwrap_or_default().into(),
+                    sig: sig.into(),
                 }
             }
             Some("redacted_thinking") => {
                 field(val, "data")?;
+                self.budget.metadata(serialized_len(val)?)?;
                 Block::Redacted(val.clone())
             }
             Some("tool_use") => {
@@ -255,12 +264,16 @@ impl AnthropicDecoder {
                 if id.is_empty() || name.is_empty() || !self.ids.insert(id.into()) {
                     return Err(protocol("invalid or duplicate Claude tool call"));
                 }
+                self.budget.metadata(id.len().saturating_add(name.len()))?;
                 let input = object_args(val["input"].clone())?;
+                let input_len = serialized_len(&input)?;
+                self.budget.add(0, input_len)?;
                 out.push(delta(id, Some(name), ""));
                 Block::Tool {
                     id: id.into(),
                     name: name.into(),
                     input,
+                    input_len,
                     raw: String::new(),
                 }
             }
@@ -279,20 +292,38 @@ impl AnthropicDecoder {
         let ev = match (val["type"].as_str(), block) {
             (Some("text_delta"), Block::Text(buf)) => {
                 let s = field(val, "text")?;
+                self.budget.add(0, s.len())?;
                 buf.push_str(s);
                 StreamEvent::TextDelta(s.into())
             }
             (Some("thinking_delta"), Block::Thinking { text, .. }) => {
                 let s = field(val, "thinking")?;
+                self.budget.add(0, s.len())?;
                 text.push_str(s);
                 StreamEvent::ReasoningDelta(s.into())
             }
             (Some("signature_delta"), Block::Thinking { sig, .. }) => {
-                sig.push_str(field(val, "signature")?);
+                let s = field(val, "signature")?;
+                self.budget.metadata(s.len())?;
+                sig.push_str(s);
                 return Ok(Vec::new());
             }
-            (Some("input_json_delta"), Block::Tool { id, raw, .. }) => {
+            (
+                Some("input_json_delta"),
+                Block::Tool {
+                    id,
+                    raw,
+                    input,
+                    input_len,
+                    ..
+                },
+            ) => {
                 let s = field(val, "partial_json")?;
+                if !s.is_empty() && raw.is_empty() {
+                    self.budget.release_bytes(*input_len);
+                    *input = Value::Null;
+                }
+                self.budget.add(0, s.len())?;
                 raw.push_str(s);
                 delta(id, None, s)
             }
@@ -331,6 +362,7 @@ impl AnthropicDecoder {
                 name,
                 input,
                 raw,
+                ..
             } => Some(tool(
                 &id,
                 &name,

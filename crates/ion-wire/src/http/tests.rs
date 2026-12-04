@@ -5,9 +5,11 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use futures_util::{StreamExt, pin_mut};
+use futures_util::{StreamExt, pin_mut, stream};
 
 use super::*;
+mod review;
+
 use crate::{StopReason, codec::tests::request};
 
 fn endpoint(url: &str, wire: WireFormat) -> Endpoint {
@@ -180,7 +182,7 @@ fn streams_sse_through_the_http_entry_point() {
     let sse = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"hi 🦀\"}}]}\r\n\r\n",
         "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
-        "data: [DONE]",
+        "data: [DONE]\n\n",
     );
     let (url, join) = server(
         sock,
@@ -264,7 +266,9 @@ fn decodes_split_http_body_without_sockets() {
     let data = r#"event: response.output_text.delta
 data: {"delta":"héllo 🦀"}
 
-data: {"type":"response.completed","response":{"id":"r"}}"#;
+data: {"type":"response.completed","response":{"id":"r"}}
+
+"#;
     let chunks = data
         .as_bytes()
         .iter()

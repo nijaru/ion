@@ -1,11 +1,22 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+mod complete;
+
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{OpaqueSig, ProviderId, Request, StopReason, Usage, types::prefix_len};
+use crate::{ProviderId, Request, prefix_hash_of};
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
+    encode(req, req.continuation.as_ref())
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn encode_full(req: &Request) -> Result<Value, WireError> {
+    encode(req, None)
+}
+
+fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
     let mut out = json!({
         "model": req.model.model.0, "store": false, "stream": true,
         "max_output_tokens": req.max_output,
@@ -18,12 +29,12 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         out["reasoning"] = json!({"effort": effort(e)});
     }
     let mut start = 0;
-    if let Some(c) = &req.continuation
-        && !c.response_id.is_empty()
-        && let Some(n) = prefix_len(req, &c.prefix_hash)
-    {
-        out["previous_response_id"] = json!(c.response_id);
-        start = n;
+    if let Some(c) = continuation.filter(|c| c.stateful) {
+        out["store"] = json!(true);
+        if !c.response_id.is_empty() && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash) {
+            out["previous_response_id"] = json!(c.response_id);
+            start = c.prefix_len;
+        }
     }
     out["input"] = json!(input(req, start));
     if !req.tools.is_empty() {
@@ -117,6 +128,8 @@ pub struct ResponsesDecoder {
     text: BTreeMap<(u64, u64), String>,
     reasoning: BTreeMap<u64, String>,
     terminal: Terminal,
+    draft: Budget,
+    closed: Budget,
 }
 
 #[derive(Debug)]
@@ -142,6 +155,8 @@ impl ResponsesDecoder {
             text: BTreeMap::new(),
             reasoning: BTreeMap::new(),
             terminal: Terminal::default(),
+            draft: Budget::default(),
+            closed: Budget::default(),
         }
     }
 
@@ -162,12 +177,16 @@ impl ResponsesDecoder {
                 let i = val["output_index"].as_u64().unwrap_or_default();
                 let j = val["content_index"].as_u64().unwrap_or_default();
                 let s = field(&val, "delta")?;
+                self.draft
+                    .add(usize::from(!self.text.contains_key(&(i, j))), s.len())?;
                 self.text.entry((i, j)).or_default().push_str(s);
                 StreamEvent::TextDelta(s.into())
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 let i = val["output_index"].as_u64().unwrap_or_default();
                 let s = field(&val, "delta")?;
+                self.draft
+                    .add(usize::from(!self.reasoning.contains_key(&i)), s.len())?;
                 self.reasoning.entry(i).or_default().push_str(s);
                 StreamEvent::ReasoningDelta(s.into())
             }
@@ -180,6 +199,8 @@ impl ResponsesDecoder {
                 }
                 self.register(i, id)?;
                 let raw = item["arguments"].as_str().unwrap_or_default();
+                self.draft.add(1, raw.len())?;
+                self.draft.metadata(id.len().saturating_add(name.len()))?;
                 self.calls.insert(
                     i,
                     Call {
@@ -204,10 +225,14 @@ impl ResponsesDecoder {
                     if !call.raw.is_empty() && call.raw != s {
                         return Err(protocol("Responses arguments changed at completion"));
                     }
-                    call.raw = s.into();
+                    if call.raw.is_empty() {
+                        self.draft.add(0, s.len())?;
+                        call.raw = s.into();
+                    }
                     return Ok(Vec::new());
                 }
                 let s = field(&val, "delta")?;
+                self.draft.add(0, s.len())?;
                 call.raw.push_str(s);
                 delta(&call.id, None, s)
             }
@@ -219,6 +244,7 @@ impl ResponsesDecoder {
                 if item["type"] == "function_call" {
                     self.register(i, field(item, "call_id")?)?;
                 }
+                complete::bound_item(&mut self.closed, item)?;
                 self.items.insert(i, item.clone());
                 return Ok(Vec::new());
             }
@@ -243,158 +269,6 @@ impl ResponsesDecoder {
         self.ids.insert(id.into(), i);
         Ok(())
     }
-
-    fn call_part(&self, i: u64, item: &Value) -> Result<ContentPart, WireError> {
-        let id = field(item, "call_id")?;
-        let name = field(item, "name")?;
-        let raw = field(item, "arguments")?;
-        if let Some(call) = self.calls.get(&i)
-            && (call.id != id || call.name != name || (!call.raw.is_empty() && call.raw != raw))
-        {
-            return Err(protocol("Responses call changed at completion"));
-        }
-        tool(id, name, args(raw)?)
-    }
-
-    fn complete(&self, val: &Value, incomplete: bool) -> Result<Response, WireError> {
-        if !val.is_object() {
-            return Err(protocol("missing Responses terminal response"));
-        }
-        let status = if incomplete {
-            "incomplete"
-        } else {
-            "completed"
-        };
-        if val["status"].as_str().is_some_and(|s| s != status) {
-            return Err(protocol(
-                "Responses terminal status disagrees with its event",
-            ));
-        }
-        let reason = val
-            .pointer("/incomplete_details/reason")
-            .and_then(Value::as_str);
-        let mut stop = match (incomplete, reason) {
-            (false, _) => StopReason::EndTurn,
-            (true, Some("content_filter")) => StopReason::ContentFilter,
-            (true, Some("max_output_tokens") | None) => StopReason::MaxTokens,
-            (true, Some(s)) => StopReason::Other(s.into()),
-        };
-
-        let items: BTreeMap<_, _> = if let Some(out) = val["output"].as_array() {
-            out.iter().enumerate().map(|(i, v)| (i as u64, v)).collect()
-        } else {
-            self.items.iter().map(|(&i, v)| (i, v)).collect()
-        };
-        let order: BTreeSet<_> = items
-            .keys()
-            .copied()
-            .chain(self.text.keys().map(|&(i, _)| i))
-            .chain(self.reasoning.keys().copied())
-            .collect();
-        let mut parts = Vec::new();
-        let mut ids = HashSet::new();
-        for i in order {
-            let item = items.get(&i).copied().unwrap_or(&Value::Null);
-            match item["type"].as_str() {
-                Some("function_call") => {
-                    let id = field(item, "call_id")?;
-                    if !ids.insert(id) || self.ids.get(id).is_some_and(|&j| j != i) {
-                        return Err(protocol("duplicate tool call ID"));
-                    }
-                    if incomplete {
-                        continue;
-                    }
-                    if unfinished(item) {
-                        return Err(truncated("Responses function call is incomplete"));
-                    }
-                    let part = self.call_part(i, item)?;
-                    if let Some(prev) = self.items.get(&i)
-                        && (prev["type"] != "function_call"
-                            || unfinished(prev)
-                            || self.call_part(i, prev)? != part)
-                    {
-                        return Err(protocol(
-                            "Responses completed call disagrees with output_item.done",
-                        ));
-                    }
-                    parts.push(part);
-                }
-                Some("message") | None => {
-                    let content = array(&item["content"]);
-                    if !incomplete
-                        && item.is_null()
-                        && let Some(text) = self.reasoning.get(&i)
-                    {
-                        parts.push(ContentPart::Reasoning {
-                            text: text.clone(),
-                            sig: None,
-                        });
-                    }
-                    for part in content {
-                        let s = match part["type"].as_str() {
-                            Some("output_text") => field(part, "text")?,
-                            Some("refusal") => field(part, "refusal")?,
-                            _ => continue,
-                        };
-                        parts.push(ContentPart::Text(s.into()));
-                    }
-                    parts.extend(
-                        self.text
-                            .range((i, content.len() as u64)..=(i, u64::MAX))
-                            .map(|(_, s)| ContentPart::Text(s.clone())),
-                    );
-                }
-                Some("reasoning") if !incomplete => {
-                    let text = array(&item["summary"])
-                        .iter()
-                        .filter_map(|v| v["text"].as_str())
-                        .collect::<String>();
-                    let text = if text.is_empty() {
-                        self.reasoning.get(&i).cloned().unwrap_or_default()
-                    } else {
-                        text
-                    };
-                    let sig = item["encrypted_content"].as_str().map(|_| OpaqueSig {
-                        provider: self.provider.clone(),
-                        payload: item.clone(),
-                    });
-                    parts.push(ContentPart::Reasoning { text, sig });
-                }
-                _ => {}
-            }
-        }
-        if !incomplete
-            && self.ids.iter().any(|(id, i)| {
-                items
-                    .get(i)
-                    .is_none_or(|v| v["type"] != "function_call" || v["call_id"] != *id)
-            })
-        {
-            return Err(truncated("Responses terminal event omitted an open call"));
-        }
-        if !incomplete && !ids.is_empty() {
-            stop = StopReason::ToolUse;
-        }
-        let usage = &val["usage"];
-        Ok(Response {
-            parts,
-            stop,
-            response_id: val["id"].as_str().map(str::to_owned),
-            usage: usage.is_object().then(|| Usage {
-                input: num(&usage["input_tokens"]),
-                output: num(&usage["output_tokens"]),
-                cache_read: num(&usage["input_tokens_details"]["cached_tokens"]),
-                cache_write: num(&usage["input_tokens_details"]["cache_write_tokens"]),
-            }),
-        })
-    }
-}
-
-fn unfinished(item: &Value) -> bool {
-    matches!(
-        item["status"].as_str(),
-        Some("incomplete" | "in_progress" | "failed")
-    )
 }
 
 #[cfg(test)]

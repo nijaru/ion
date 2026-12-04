@@ -1,11 +1,16 @@
 pub mod anthropic;
+mod budget;
 pub mod chat;
 pub mod gemini;
+#[cfg(test)]
+mod limits;
 pub mod responses;
 
 use std::collections::HashSet;
 
 use serde_json::Value;
+
+use budget::{Budget, serialized_len};
 
 use crate::{ContentPart, Effort, ImageData, Response, Role, SseEvent, StreamEvent, WireError};
 
@@ -52,6 +57,7 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
 
 fn provider_error(err: &Value) -> WireError {
     let msg = err["message"].as_str().unwrap_or("provider stream error");
+    let overflow = context_overflow(msg);
     let msg: String = msg.chars().take(512).collect();
     for code in [&err["code"], &err["type"], &err["status"]] {
         match code.as_str() {
@@ -68,20 +74,41 @@ fn provider_error(err: &Value) -> WireError {
                     msg,
                 };
             }
-            Some("context_length_exceeded" | "context_window_exceeded") => {
+            Some("previous_response_not_found") => return WireError::PreviousResponseNotFound(msg),
+            Some(code) if context_overflow(code) => {
                 return WireError::ContextOverflow(msg);
             }
             _ => {}
         }
     }
-    protocol(msg)
+    if overflow {
+        WireError::ContextOverflow(msg)
+    } else {
+        protocol(msg)
+    }
+}
+
+pub(crate) fn context_overflow(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    matches!(
+        s.as_str(),
+        "context_length_exceeded" | "context_window_exceeded"
+    ) || s.contains("maximum context length")
+        || s.contains("context length exceeded")
+        || s.contains("prompt is too long")
+        || s.contains("input is too long")
+        || s.contains("input token count exceeds")
+        || (s.contains("context window")
+            && ["exceed", "too long", "limit", "maximum"]
+                .iter()
+                .any(|p| s.contains(p)))
 }
 
 fn protocol(msg: impl Into<String>) -> WireError {
     WireError::Protocol(msg.into())
 }
 
-fn truncated(msg: &str) -> WireError {
+pub(crate) fn truncated(msg: &str) -> WireError {
     WireError::TruncatedStream(msg.into())
 }
 
@@ -157,27 +184,36 @@ fn delta(id: &str, name: Option<&str>, raw: &str) -> StreamEvent {
 }
 
 #[derive(Debug, Default)]
-struct Terminal(Option<Result<Response, WireError>>);
+enum Terminal {
+    #[default]
+    Open,
+    Done,
+    Failed(WireError),
+}
 
 impl Terminal {
     fn replay(&self) -> Option<Result<Vec<StreamEvent>, WireError>> {
-        self.0
-            .as_ref()
-            .map(|res| res.as_ref().map(|_| Vec::new()).map_err(Clone::clone))
+        match self {
+            Self::Open => None,
+            Self::Done => Some(Ok(Vec::new())),
+            Self::Failed(err) => Some(Err(err.clone())),
+        }
     }
 
     fn record(&mut self, out: &Result<Vec<StreamEvent>, WireError>) {
-        self.0 = match out {
-            Err(err) => Some(Err(err.clone())),
-            Ok(events) => match events.last() {
-                Some(StreamEvent::Done(resp)) => Some(Ok(resp.clone())),
-                _ => None,
-            },
-        };
+        match out {
+            Err(err) => *self = Self::Failed(err.clone()),
+            Ok(events) if matches!(events.last(), Some(StreamEvent::Done(_))) => *self = Self::Done,
+            _ => {}
+        }
     }
 
     fn finish(self, msg: &str) -> Result<Response, WireError> {
-        self.0.unwrap_or_else(|| Err(truncated(msg)))
+        Err(match self {
+            Self::Open => truncated(msg),
+            Self::Done => protocol("response already delivered"),
+            Self::Failed(err) => err,
+        })
     }
 }
 
@@ -204,6 +240,13 @@ pub(crate) mod tests {
             effort: Some(Effort::High),
             continuation: None,
         }
+    }
+
+    pub(crate) fn done(mut out: Vec<StreamEvent>) -> Response {
+        let Some(StreamEvent::Done(resp)) = out.pop() else {
+            panic!("expected terminal response");
+        };
+        resp
     }
 
     pub(crate) fn event(val: Value) -> SseEvent {

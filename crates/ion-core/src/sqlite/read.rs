@@ -1,13 +1,14 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Rows, params};
 
-use super::{FORMAT, artifact, uint};
-use crate::journal::storage;
+use super::{FORMAT, artifact, reject_hard_links, uint};
+use crate::journal::{apply_entry, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
-    RequestKey, Seq, SessionId, TurnId, WallMs, fold_head,
+    RequestKey, Seq, SessionId, TurnId, WallMs,
 };
 
 pub struct SqliteHistory {
@@ -16,6 +17,8 @@ pub struct SqliteHistory {
 
 impl SqliteHistory {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
+        let path = path.as_ref();
+        reject_hard_links(path)?;
         let db =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)?;
         db.busy_timeout(Duration::from_secs(5)).map_err(storage)?;
@@ -45,23 +48,30 @@ impl SqliteHistory {
         artifact::slice(&tx, id, offset, len)
     }
 
-    pub fn unfinished_turn(&self) -> Result<Option<ActiveTurnSummary>, JournalError> {
+    pub fn unfinished_turn(&self) -> Result<Option<Arc<ActiveTurnSummary>>, JournalError> {
         Ok(self.head()?.active)
     }
 }
 
 struct Meta {
     session: SessionId,
-    authority_hash: Option<[u8; 32]>,
+    last_turn: i64,
     last_activity_ms: Option<WallMs>,
 }
 
 fn meta(db: &Connection) -> Result<Meta, JournalError> {
-    let (id, format, hash, ms) = db
+    let (id, format, last_turn, ms) = db
         .query_row(
-            "SELECT session_id, format_version, authority_hash, last_activity_ms FROM meta WHERE id = 1",
+            "SELECT session_id, format_version, last_turn, last_activity_ms FROM meta WHERE id = 1",
             [],
-            |row| Ok((row.get(0)?, row.get::<_, i64>(1)?, row.get(2)?, row.get::<_, Option<i64>>(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
         )
         .map_err(storage)?;
     if format != FORMAT {
@@ -69,7 +79,7 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
     }
     Ok(Meta {
         session: SessionId(id),
-        authority_hash: hash,
+        last_turn,
         last_activity_ms: ms.map(uint).transpose()?.map(WallMs),
     })
 }
@@ -91,44 +101,41 @@ pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
     let tx = db.unchecked_transaction().map_err(storage)?;
     let Meta {
         session,
-        authority_hash,
+        last_turn,
         last_activity_ms,
     } = meta(&tx)?;
     let rev = rev(&tx)?;
-    let turn: Option<i64> = tx
-        .query_row("SELECT max(turn) FROM entries", [], |row| row.get(0))
+    let mut head = JournalHead::empty(session);
+    head.rev = rev;
+    head.next_turn = TurnId(
+        uint(last_turn)?
+            .checked_add(1)
+            .ok_or_else(|| storage("turn ID exhausted"))?,
+    );
+    head.last_activity_ms = last_activity_ms;
+    let start = tx
+        .query_row(
+            "SELECT seq FROM entries WHERE turn = ?1 AND kind = 'turn_started'
+         AND NOT EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')",
+            [last_turn],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
         .map_err(storage)?;
-    let next_turn = TurnId(turn.map(uint).transpose()?.unwrap_or(0).saturating_add(1));
-    let mut head = JournalHead {
-        session,
-        rev,
-        next_turn,
-        last_activity_ms,
-        active: None,
-        authority_hash,
-    };
-    if let Some(turn) = turn {
-        let ended: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')",
-                [turn],
-                |row| row.get(0),
-            )
+    if let Some(start) = start {
+        head.rev = Seq(uint(start)?
+            .checked_sub(1)
+            .ok_or_else(|| storage("invalid turn start revision"))?);
+        head.next_turn = TurnId(uint(last_turn)?);
+        let mut stmt = tx
+            .prepare("SELECT seq, body FROM entries WHERE seq >= ?1 ORDER BY seq")
             .map_err(storage)?;
-        if !ended {
-            // A rowid range preserves journal order without sorting the turn's payloads.
-            let mut stmt = tx
-                .prepare(
-                    "SELECT seq, body FROM entries NOT INDEXED
-                     WHERE seq >= (SELECT seq FROM entries WHERE turn = ?1 AND kind = 'turn_started'
-                                   ORDER BY seq DESC LIMIT 1)
-                       AND turn = ?1 ORDER BY seq",
-                )
-                .map_err(storage)?;
-            let records = read_records(stmt.query([turn]).map_err(storage)?)?;
-            head.active = fold_head(head.session.clone(), &records).active;
+        let mut rows = stmt.query([start]).map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            apply_entry(&mut head, &record(row)?)?;
         }
     }
+    validate_cut(&head)?;
     Ok(head)
 }
 
@@ -146,31 +153,22 @@ pub(super) fn page(db: &Connection, after: Seq, limit: usize) -> Result<Vec<Reco
 fn read_records(mut rows: Rows<'_>) -> Result<Vec<Record>, JournalError> {
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(storage)? {
-        let seq = Seq(uint(row.get(0).map_err(storage)?)?);
-        let buf = row
-            .get_ref(1)
-            .map_err(storage)?
-            .as_blob()
-            .map_err(storage)?;
-        out.push(Record {
-            seq,
-            entry: serde_json::from_slice(buf).map_err(storage)?,
-        });
+        out.push(record(row)?);
     }
     Ok(out)
 }
 
-pub(super) fn key_hash(
-    db: &Connection,
-    key: &RequestKey,
-) -> Result<Option<[u8; 32]>, JournalError> {
-    db.query_row(
-        "SELECT input_hash FROM entries WHERE req_key = ?1",
-        [&key.0],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(storage)
+fn record(row: &rusqlite::Row<'_>) -> Result<Record, JournalError> {
+    let seq = Seq(uint(row.get(0).map_err(storage)?)?);
+    let buf = row
+        .get_ref(1)
+        .map_err(storage)?
+        .as_blob()
+        .map_err(storage)?;
+    Ok(Record {
+        seq,
+        entry: serde_json::from_slice(buf).map_err(storage)?,
+    })
 }
 
 pub(super) fn lookup_key(

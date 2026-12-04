@@ -107,6 +107,7 @@ pub struct ChatDecoder {
     id: Option<String>,
     stop: Option<StopReason>,
     terminal: Terminal,
+    budget: Budget,
 }
 
 #[derive(Debug, Default)]
@@ -168,6 +169,8 @@ impl ChatDecoder {
                 .as_str()
                 .or_else(|| val["reasoning"].as_str())
             {
+                let new = !matches!(self.parts.last(), Some(ContentPart::Reasoning { .. }));
+                self.budget.add(usize::from(new), s.len())?;
                 match self.parts.last_mut() {
                     Some(ContentPart::Reasoning { text, .. }) => text.push_str(s),
                     _ => self.parts.push(ContentPart::Reasoning {
@@ -181,6 +184,8 @@ impl ChatDecoder {
                 .into_iter()
                 .flatten()
             {
+                let new = !matches!(self.parts.last(), Some(ContentPart::Text(_)));
+                self.budget.add(usize::from(new), s.len())?;
                 match self.parts.last_mut() {
                     Some(ContentPart::Text(buf)) => buf.push_str(s),
                     _ => self.parts.push(ContentPart::Text(s.into())),
@@ -211,14 +216,16 @@ impl ChatDecoder {
     }
 
     pub fn finish(mut self) -> Result<Response, WireError> {
-        match self.terminal.0.take() {
-            Some(res) => res,
-            None => self.complete(),
+        match self.terminal {
+            Terminal::Open => self.complete(),
+            terminal => terminal.finish("missing Chat Completions finish_reason"),
         }
     }
 
     fn update(&mut self, val: &Value) -> Result<StreamEvent, WireError> {
         let i = index(val, "index")?;
+        self.budget
+            .add(usize::from(!self.calls.contains_key(&i)), 0)?;
         let call = self.calls.entry(i).or_default();
         if let Some(id) = val.get("id").filter(|v| !v.is_null()) {
             let id = id
@@ -227,7 +234,10 @@ impl ChatDecoder {
             if !call.id.is_empty() && call.id != id {
                 return Err(protocol("Chat Completions call ID changed"));
             }
-            call.id = id.into();
+            if call.id.is_empty() {
+                self.budget.metadata(id.len())?;
+                call.id = id.into();
+            }
         }
         if call.id.is_empty() {
             return Err(protocol("missing Chat Completions call ID"));
@@ -247,6 +257,7 @@ impl ChatDecoder {
             })
             .transpose()?;
         if let Some(s) = name {
+            self.budget.metadata(s.len())?;
             call.name.push_str(s);
         }
         let raw = match f.get("arguments").filter(|v| !v.is_null()) {
@@ -255,6 +266,7 @@ impl ChatDecoder {
                 .ok_or_else(|| protocol("invalid Chat Completions arguments delta"))?,
             None => "",
         };
+        self.budget.add(0, raw.len())?;
         call.raw.push_str(raw);
         Ok(delta(&call.id, name, raw))
     }

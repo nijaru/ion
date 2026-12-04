@@ -116,7 +116,9 @@ impl Transcript {
                     }
                 }
             }
-            Entry::TurnResumed { .. } | Entry::ToolIntent { .. } => None,
+            Entry::TurnResumed { .. } | Entry::ToolIntent { .. } | Entry::ModelAborted { .. } => {
+                None
+            }
         };
         if let Some(kind) = kind {
             self.items.push(Item {

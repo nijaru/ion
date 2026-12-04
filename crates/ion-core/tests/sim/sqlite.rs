@@ -79,7 +79,7 @@ fn detached_history_and_sealed_artifacts() {
     assert!(SqliteJournal::open_new(&path, sid()).is_err());
     assert_eq!(history.rev().unwrap(), Seq(0));
     let attempt = model(&run(&mut j, submit("start")));
-    let step = run(&mut j, batch(attempt, ReplayPolicy::Unsafe, 1));
+    let step = run(&mut j, batch(attempt, 1));
     let key = ArtifactId("output".into());
     let bytes: Vec<_> = (0..140_000usize).map(|i| (i % 251) as u8).collect();
     let span = j.write_artifact(key.clone(), &bytes, true).unwrap();
@@ -121,4 +121,22 @@ fn detached_history_and_sealed_artifacts() {
     assert!(history.rev().unwrap() > before.rev);
     assert_eq!(history.page(before.rev, 2).unwrap().len(), 2);
     assert_eq!(history.unfinished_turn().unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_are_rejected_for_writers_and_history() {
+    let db = Db::new();
+    drop(db.create());
+    let path = db.0.join("session.db");
+    let alias = db.0.join("alias.db");
+    std::fs::hard_link(&path, &alias).unwrap();
+    for path in [path, alias] {
+        assert!(
+            matches!(SqliteJournal::open_existing(&path), Err(JournalError::Storage(s)) if s.contains("hard-linked"))
+        );
+        assert!(
+            matches!(SqliteHistory::open(&path), Err(JournalError::Storage(s)) if s.contains("hard-linked"))
+        );
+    }
 }
