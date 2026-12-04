@@ -335,6 +335,7 @@ impl TranscriptProjection {
                 SessionEntry::UserShellSettled {
                     admission_entry,
                     outcome,
+                    ..
                 } => {
                     let index = shells[admission_entry];
                     let TranscriptItem::UserShell(shell) = &mut builder.projection.items[index]

@@ -161,6 +161,7 @@ impl WorkingJournal {
                         &UserShellOutcome::Unknown,
                         false,
                         shell.admission_entry,
+                        None,
                     ),
                 )
             });

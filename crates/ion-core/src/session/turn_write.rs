@@ -396,6 +396,7 @@ impl WorkingJournal {
             entries.push(SessionEntry::UserShellSettled {
                 admission_entry: shell.admission_entry,
                 outcome: UserShellOutcome::Unknown,
+                model_text: None,
             });
         }
         if let Some(turn) = state.active {

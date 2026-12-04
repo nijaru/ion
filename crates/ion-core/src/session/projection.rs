@@ -17,8 +17,13 @@ pub(super) fn append_message(
             &UserShellOutcome::Unknown,
             false,
             coordinate,
+            None,
         )),
-        SessionEntry::UserShellSettled { outcome, .. } => {
+        SessionEntry::UserShellSettled {
+            outcome,
+            model_text,
+            ..
+        } => {
             let shell = closed_shell.expect("validated shell settlement owns its admission");
             if !shell.exclude_from_context {
                 *messages
@@ -26,7 +31,13 @@ pub(super) fn append_message(
                     .expect("shared shell owns the final projected message") =
                     ProjectedMessage::new(
                         shell.admission_entry,
-                        shell_message(&shell.command, outcome, false, shell.admission_entry),
+                        shell_message(
+                            &shell.command,
+                            outcome,
+                            false,
+                            shell.admission_entry,
+                            model_text.as_ref(),
+                        ),
                     );
             }
             None
@@ -54,7 +65,10 @@ pub(super) fn valid_model_context(context: &ModelContextSnapshot) -> bool {
         .all(|tool| !tool.name.trim().is_empty() && names.insert(tool.name.as_str()))
 }
 
-pub(super) fn shell_outcome_at(entries: &[SessionEntry], admission: u64) -> &UserShellOutcome {
+pub(super) fn shell_result_at(
+    entries: &[SessionEntry],
+    admission: u64,
+) -> (&UserShellOutcome, Option<&crate::ToolModelText>) {
     let suffix = usize::try_from(admission)
         .ok()
         .and_then(|start| entries.get(start..))
@@ -67,10 +81,11 @@ pub(super) fn shell_outcome_at(entries: &[SessionEntry], admission: u64) -> &Use
             SessionEntry::UserShellSettled {
                 admission_entry,
                 outcome,
-            } if *admission_entry == admission => Some(outcome),
+                model_text,
+            } if *admission_entry == admission => Some((outcome, model_text.as_ref())),
             _ => None,
         })
-        .unwrap_or(&UserShellOutcome::Unknown)
+        .unwrap_or((&UserShellOutcome::Unknown, None))
 }
 
 #[derive(Clone, Copy)]
@@ -90,12 +105,16 @@ pub(super) fn selected_messages(
             SessionEntry::UserShellAdmitted {
                 command,
                 exclude_from_context,
-            } if display || !exclude_from_context => Some(shell_message(
-                command,
-                shell_outcome_at(entries, coordinate),
-                *exclude_from_context,
-                coordinate,
-            )),
+            } if display || !exclude_from_context => {
+                let (outcome, model_text) = shell_result_at(entries, coordinate);
+                Some(shell_message(
+                    command,
+                    outcome,
+                    *exclude_from_context,
+                    coordinate,
+                    if display { None } else { model_text },
+                ))
+            }
             SessionEntry::ToolResult { result, .. } if display => {
                 Some(result.message(coordinate, true))
             }
@@ -157,6 +176,7 @@ pub(super) fn shell_message(
     outcome: &UserShellOutcome,
     excluded: bool,
     admission_entry: u64,
+    model_text: Option<&crate::ToolModelText>,
 ) -> Message {
     let mut body = format!(
         "User {} shell command{}:\n$ {command}",
@@ -172,33 +192,41 @@ pub(super) fn shell_message(
     );
     match outcome {
         UserShellOutcome::Observed { output } => {
-            // Preserve opaque host JSON and typed references, but never stringify
-            // typed image bytes into model/history text.
-            #[derive(Serialize)]
-            struct SharedOutput<'a> {
-                value: &'a serde_json::Value,
-                images: &'a [ion_ai::ImageContent],
-                artifacts: &'a [crate::ArtifactRef],
-                is_error: bool,
+            if let Some(model_text) = model_text {
+                body.push_str("\nObserved shell result:\n");
+                body.push_str(&model_text.text);
+                if model_text.truncated {
+                    body.push_str(&format!("\n\nOutput truncated. The original observation is saved at Session entry {admission_entry}. If available, use history action read with that entry and a small limit. Do not rerun the command to recover output."));
+                }
+            } else {
+                // Preserve opaque host JSON and typed references, but never
+                // stringify typed image bytes into model/history text.
+                #[derive(Serialize)]
+                struct SharedOutput<'a> {
+                    value: &'a serde_json::Value,
+                    images: &'a [ion_ai::ImageContent],
+                    artifacts: &'a [crate::ArtifactRef],
+                    is_error: bool,
+                }
+                #[derive(Serialize)]
+                struct Observation<'a> {
+                    kind: &'static str,
+                    output: SharedOutput<'a>,
+                }
+                body.push_str("\nObserved host result:\n");
+                body.push_str(
+                    &serde_json::to_string(&Observation {
+                        kind: "observed",
+                        output: SharedOutput {
+                            value: &output.value,
+                            images: &[],
+                            artifacts: &output.artifacts,
+                            is_error: output.is_error,
+                        },
+                    })
+                    .expect("a shell observation contains serializable JSON"),
+                );
             }
-            #[derive(Serialize)]
-            struct Observation<'a> {
-                kind: &'static str,
-                output: SharedOutput<'a>,
-            }
-            body.push_str("\nObserved host result:\n");
-            body.push_str(
-                &serde_json::to_string(&Observation {
-                    kind: "observed",
-                    output: SharedOutput {
-                        value: &output.value,
-                        images: &[],
-                        artifacts: &output.artifacts,
-                        is_error: output.is_error,
-                    },
-                })
-                .expect("a shell observation contains serializable JSON"),
-            );
             if !output.artifacts.is_empty() {
                 body.push_str(&format!("\nRetained artifacts: history action artifact, entry {admission_entry}, zero-based artifact index. Pages contain data with encoding utf8 or base64 and raw-byte next_offset; do not rerun the command to recover them."));
             }

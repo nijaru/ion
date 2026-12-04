@@ -78,6 +78,8 @@ enum EntryInspection {
         admission_entry: u64,
         #[serde(serialize_with = "omit")]
         outcome: UserShellOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model_text: Option<ion_core::ToolModelText>,
     },
     Steering {
         turn: u64,
@@ -547,6 +549,10 @@ mod tests {
             SessionEntry::UserShellSettled {
                 admission_entry: 12,
                 outcome: UserShellOutcome::Observed { output },
+                model_text: Some(ion_core::ToolModelText {
+                    text: "bounded shell result".into(),
+                    truncated: true,
+                }),
             },
         ];
         SessionView {

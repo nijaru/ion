@@ -88,11 +88,30 @@ impl crate::UserShell for LocalTools {
     fn prepare(&self, command: &str) -> anyhow::Result<crate::PreparedShell> {
         let tools = Self::with_environment(&self.cwd, self.environment.clone())?;
         let command = command.to_owned();
-        Ok(Box::new(move |stop, artifacts, progress| {
+        Ok(Box::new(move |stop, artifacts, progress, model_limits| {
             Box::pin(async move {
-                tools
-                    .run_user_shell(&command, stop, Some(artifacts), progress)
-                    .await
+                let Some(limits) = model_limits else {
+                    return tools
+                        .run_user_shell(&command, stop, Some(artifacts), progress)
+                        .await
+                        .into();
+                };
+                let (output, text) = command::run_for_model(
+                    &tools.environment,
+                    &tools.cwd,
+                    &json!({"command": command}),
+                    stop,
+                    Some(artifacts),
+                    progress,
+                    limits.model_tool_output_budget(),
+                )
+                .await;
+                match text {
+                    Some(text) => {
+                        ion_core::UserShellObservation::with_model_text(output, text, limits)
+                    }
+                    None => output.into(),
+                }
             })
         }))
     }

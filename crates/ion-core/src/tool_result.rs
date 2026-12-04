@@ -211,7 +211,8 @@ pub struct ToolModelText {
 }
 
 impl AgentLimits {
-    pub(crate) fn model_tool_output_budget(self) -> usize {
+    /// Encoded byte budget for a bounded model-facing result from an executor.
+    pub fn model_tool_output_budget(self) -> usize {
         // At the cold estimate of three bytes per token, this leaves two
         // thirds of a known window for instructions, history and the reply.
         // Executors can impose a smaller presentation cap.

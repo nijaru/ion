@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use ion_ai::{BoxFuture, ModelRef, Reasoning};
-use ion_core::{Agent, Session, ToolOutput, ToolSelection, ToolSource};
+use ion_core::{Agent, AgentLimits, Session, ToolSelection, ToolSource, UserShellObservation};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -97,12 +97,15 @@ pub trait UserShell: Send + Sync {
 /// A nonblocking, provisional observation of bytes read from a direct shell.
 pub type ShellOutputObserver = Arc<dyn Fn(ion_core::OutputStream, &[u8]) + Send + Sync>;
 
+/// The model limits are present only for commands shared with model context.
+/// An executor can keep its result opaque or supply a bounded model view.
 pub type PreparedShell = Box<
     dyn FnOnce(
             CancellationToken,
             ion_core::ArtifactSink,
             Option<ShellOutputObserver>,
-        ) -> BoxFuture<'static, ToolOutput>
+            Option<AgentLimits>,
+        ) -> BoxFuture<'static, UserShellObservation>
         + Send,
 >;
 

@@ -201,12 +201,26 @@ mod tests {
         ).unwrap());
         let tools =
             LocalTools::with_environment(std::env::temp_dir(), environment.clone()).unwrap();
-        let prepared = tools
-            .prepare("helper; printf '|'; probe; printf '|%s' '$(false)'")
-            .unwrap();
+        let literal = "helper; printf '|'; probe; printf '|%s' '$(false)'";
+        let prepared = tools.prepare(literal).unwrap();
         drop(tools);
-        let owner = crate::test_support::ArtifactFixture::new();
-        let output = prepared(CancellationToken::new(), owner.sink(), None).await;
+        let owner = Arc::new(ion_core::Session::in_memory(None).unwrap());
+        let output = owner
+            .run_user_shell(
+                literal.into(),
+                false,
+                CancellationToken::new(),
+                move |_, stop, artifacts| {
+                    prepared(
+                        stop,
+                        artifacts,
+                        None,
+                        Some(ion_core::AgentLimits::default()),
+                    )
+                },
+            )
+            .await
+            .unwrap();
         assert!(!output.is_error, "{}", output.value);
         assert_eq!(output.value["stdout"], "/chosen/venv:bound|alias|$(false)");
         let native = Arc::new(

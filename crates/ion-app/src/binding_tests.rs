@@ -140,7 +140,7 @@ async fn direct_shell_preflights_before_recovery_or_admission() {
     let path = host.sessions(Some(cwd.clone())).new_path().unwrap();
     let session = Arc::new(Session::create(&path, Some(&cwd)).unwrap());
     let interrupted = session
-        .run_user_shell(
+        .run_user_shell::<_, _, ion_core::ToolOutput>(
             "old command".into(),
             false,
             CancellationToken::new(),

@@ -449,6 +449,7 @@ fn midstream_flush_preserves_bytes_and_copy_integrity() {
                 artifacts: vec![reference.clone()],
                 ..crate::ToolOutput::success(json!({}))
             },
+            None,
         )
         .unwrap();
     let copy = session.clone_to(root.join("flushed-copy.sqlite")).unwrap();
@@ -474,6 +475,7 @@ fn copy_pins_artifact_bytes_and_history_without_holding_the_source_writer() {
                 artifacts: vec![reference.clone()],
                 ..crate::ToolOutput::success(json!({}))
             },
+            None,
         )
         .unwrap();
     let reader = session.open_file_reader().unwrap();
@@ -519,6 +521,7 @@ fn failed_copy_removes_only_its_new_database_and_preserves_lock_identity() {
                 artifacts: vec![reference.clone()],
                 ..crate::ToolOutput::success(json!({}))
             },
+            None,
         )
         .unwrap();
     session
@@ -720,6 +723,7 @@ fn shared_shell_typed_images_remain_durable_but_not_model_or_history_text() {
                 images: vec![image.clone()],
                 ..crate::ToolOutput::success(json!({"opaque":{"data":"OPAQUE_VALUE_PRESERVED"}}))
             },
+            None,
         )
         .unwrap();
     let private = session
@@ -732,6 +736,7 @@ fn shared_shell_typed_images_remain_durable_but_not_model_or_history_text() {
                 images: vec![image.clone()],
                 ..crate::ToolOutput::success(json!({"private":"not model-facing"}))
             },
+            None,
         )
         .unwrap();
     let check = |session: &Session| {

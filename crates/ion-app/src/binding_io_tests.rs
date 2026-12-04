@@ -628,12 +628,14 @@ async fn native_new_session_preflight_holds_lease_without_blocking_runtime() {
         fixture.session.ensure_idle(),
         Err(ion_core::SessionError::OperationActive)
     ));
-    let external = fixture.session.run_user_shell(
-        "must not dispatch".into(),
-        false,
-        CancellationToken::new(),
-        |_, _, _| async { panic!("external engine work must be excluded by the native lease") },
-    );
+    let external = fixture
+        .session
+        .run_user_shell::<_, _, ion_core::ToolOutput>(
+            "must not dispatch".into(),
+            false,
+            CancellationToken::new(),
+            |_, _, _| async { panic!("external engine work must be excluded by the native lease") },
+        );
     assert!(matches!(
         external.await,
         Err(ion_core::SessionError::OperationActive)

@@ -256,7 +256,7 @@ async fn user_shell_operation_rejects_overlap_and_commits_before_release() {
         },
     );
     admission.await.unwrap();
-    let rejected = session.run_user_shell(
+    let rejected = session.run_user_shell::<_, _, crate::ToolOutput>(
         "must not run".into(),
         false,
         CancellationToken::new(),
@@ -370,6 +370,7 @@ fn shell_admission_recovers_before_authority_and_rejects_failed_recovery() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout":"new","exit_code":0})),
+            None,
         )
         .unwrap();
     drop(session);
@@ -436,7 +437,8 @@ fn shell_admission_and_result_faults_leave_only_committed_authority() {
     assert!(matches!(
         session.record_user_shell(
             admission,
-            crate::ToolOutput::success(serde_json::json!({"stdout":"observed", "exit_code":0}))
+            crate::ToolOutput::success(serde_json::json!({"stdout":"observed", "exit_code":0})),
+            None,
         ),
         Err(SessionError::Sqlite(_))
     ));
@@ -526,6 +528,7 @@ fn interrupted_shell_recovery_is_atomic_private_and_never_replayed() {
                 .record_user_shell(
                     admission,
                     crate::ToolOutput::success(serde_json::json!({"stdout":"new"})),
+                    None,
                 )
                 .unwrap();
         } else {
@@ -551,7 +554,8 @@ fn interrupted_shell_recovery_is_atomic_private_and_never_replayed() {
             &recovered.entries[1],
             SessionEntry::UserShellSettled {
                 admission_entry: 1,
-                outcome: UserShellOutcome::Unknown
+                outcome: UserShellOutcome::Unknown,
+                model_text: None,
             }
         ));
         assert_eq!(recovered.entries.iter().filter(|entry| matches!(entry, SessionEntry::UserShellAdmitted { command, .. } if command == "interrupted-command")).count(), 1);
@@ -763,6 +767,7 @@ fn metadata_validation_needs_no_projected_shell_payload() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout": "x".repeat(65536)})),
+            None,
         )
         .unwrap();
     let settlement = session.view().unwrap().entries.pop().unwrap();
@@ -1006,7 +1011,7 @@ fn shared_shell_context_preserves_host_metadata_after_reopen() {
         .unwrap();
     let provisional_bytes = projected_bytes(&session);
     session
-        .record_user_shell(admission, crate::ToolOutput::success(output))
+        .record_user_shell(admission, crate::ToolOutput::success(output), None)
         .unwrap();
     let observed_bytes = projected_bytes(&session);
     assert_ne!(provisional_bytes, observed_bytes);
@@ -1028,6 +1033,7 @@ fn user_shell_context_choice_survives_reopen_and_compaction() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout":"visible"})),
+            None,
         )
         .unwrap();
     let admission = session.admit_user_shell("secret".into(), true).unwrap();
@@ -1035,6 +1041,7 @@ fn user_shell_context_choice_survives_reopen_and_compaction() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout":"private"})),
+            None,
         )
         .unwrap();
     let view = session.view().unwrap();
@@ -1086,11 +1093,23 @@ fn user_shell_context_choice_survives_reopen_and_compaction() {
     reopened
         .record_user_shell(
             admission,
-            crate::ToolOutput::success(serde_json::json!({"stdout":"suffix-observation"})),
+            crate::ToolOutput::success(serde_json::json!({"stdout":"full-suffix-observation"})),
+            Some(crate::ToolModelText {
+                text: "suffix-observation".into(),
+                truncated: true,
+            }),
         )
         .unwrap();
     let context = serde_json::to_string(&reopened.context_messages().unwrap()).unwrap();
     assert!(context.contains("suffix-observation"));
+    assert!(context.contains(&format!("saved at Session entry {admission}")));
+    assert!(!context.contains("full-suffix-observation"));
+    let view = reopened.view().unwrap();
+    assert!(
+        serde_json::to_string(&view.display_messages())
+            .unwrap()
+            .contains("full-suffix-observation")
+    );
     assert!(!context.contains("external effect unknown"));
     assert!(!context.contains("private"));
     let CompactionPlanning::Plan(plan) = reopened
@@ -3866,6 +3885,7 @@ fn context_timeline_tracks_committed_message_boundaries() {
             .record_user_shell(
                 admission,
                 crate::ToolOutput::success(serde_json::json!({"stdout":"observed","exit_code":0})),
+                None,
             )
             .unwrap();
     }

@@ -158,11 +158,13 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
                     });
                     publish
                 });
+                let model_limits =
+                    (!exclude_from_context).then(|| self.setup.runtime.agent.limits());
                 let work = self.setup.session.run_user_shell(
                     command,
                     exclude_from_context,
                     stop,
-                    move |_, stop, artifacts| prepared(stop, artifacts, output),
+                    move |_, stop, artifacts| prepared(stop, artifacts, output, model_limits),
                 );
                 // Do not rearm or clear a stop requested during preparation.
                 self.active = Some(Active {

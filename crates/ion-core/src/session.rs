@@ -107,13 +107,14 @@ use native::OpenedStore;
 use native::{FileBinding, database_path};
 use projection::{
     MessageAudience, ProjectionMode, model_context_state, project, selected_messages,
-    shell_message, shell_outcome_at, valid_model_context,
+    shell_message, shell_result_at, valid_model_context,
 };
 pub(crate) use records::valid_user_message;
 pub use records::{
     ForkPoint, ModelContextSnapshot, ModelUsagePurpose, PendingToolEvidence, SessionEntry,
     SessionInputPreview, SessionLocation, SessionMetadata, SessionStatus, SessionView,
-    StoredToolActivity, TurnEndReason, TurnListing, TurnSummary, UnfinishedWork, UserShellOutcome,
+    StoredToolActivity, TurnEndReason, TurnListing, TurnSummary, UnfinishedWork,
+    UserShellObservation, UserShellOutcome,
 };
 pub use recovery::{AuthorityScope, RecoveryBinding, RecoveryPoint, RecoveryState};
 #[cfg(test)]
@@ -264,7 +265,7 @@ impl SessionView {
 
     /// Missing settlement is passively projected as unknown, never repaired here.
     pub fn user_shell_outcome(&self, admission_entry: u64) -> &UserShellOutcome {
-        shell_outcome_at(&self.entries, admission_entry)
+        shell_result_at(&self.entries, admission_entry).0
     }
 
     pub fn turns(&self) -> Vec<TurnSummary> {
@@ -492,13 +493,20 @@ impl State {
                 });
             }
             SessionEntry::UserShellSettled {
-                admission_entry, ..
+                admission_entry,
+                outcome,
+                model_text,
             } => {
                 let shell = self
                     .pending_shell
                     .as_ref()
                     .ok_or(SessionError::InvalidHistory)?;
-                if self.active.is_some() || shell.admission_entry != *admission_entry {
+                if self.active.is_some()
+                    || shell.admission_entry != *admission_entry
+                    || (model_text.is_some()
+                        && (shell.exclude_from_context
+                            || matches!(outcome, UserShellOutcome::Unknown)))
+                {
                     return Err(SessionError::InvalidHistory);
                 }
                 transition.closed_shell = self.pending_shell.take();
@@ -1282,7 +1290,7 @@ impl Session {
     /// The host must preflight its executor before calling this entry point.
     /// Its owned callback respects stop before new effects and joins all work
     /// already started before returning the observed output.
-    pub fn run_user_shell<F, W>(
+    pub fn run_user_shell<F, W, O>(
         self: &Arc<Self>,
         command: String,
         exclude_from_context: bool,
@@ -1291,7 +1299,8 @@ impl Session {
     ) -> Operation<crate::ToolOutput, SessionError>
     where
         F: FnOnce(String, CancellationToken, ArtifactSink) -> W + Send + 'static,
-        W: std::future::Future<Output = crate::ToolOutput> + Send + 'static,
+        W: std::future::Future<Output = O> + Send + 'static,
+        O: Into<UserShellObservation>,
     {
         let stop = stop.child_token();
         let session = self.clone();
@@ -1313,9 +1322,13 @@ impl Session {
             if stop.is_cancelled() {
                 return Err(SessionError::UserShellCancelled);
             }
-            let output = execute(command, stop, session.artifact_sink().for_shell(entry)).await;
+            let UserShellObservation { output, model_text } =
+                execute(command, stop, session.artifact_sink().for_shell(entry))
+                    .await
+                    .into();
+            let model_text = model_text.filter(|_| !exclude_from_context);
             io.run(move |session| {
-                session.record_user_shell(entry, output.clone())?;
+                session.record_user_shell(entry, output.clone(), model_text)?;
                 Ok(output)
             })
             .await
@@ -1341,11 +1354,13 @@ impl Session {
         &self,
         admission_entry: u64,
         output: crate::ToolOutput,
+        model_text: Option<crate::ToolModelText>,
     ) -> Result<(), SessionError> {
         let mut store = self.lock_store()?;
         store.append(&[SessionEntry::UserShellSettled {
             admission_entry,
             outcome: UserShellOutcome::Observed { output },
+            model_text,
         }])
     }
 

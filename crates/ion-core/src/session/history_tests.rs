@@ -1214,6 +1214,7 @@ fn private_shell_thinking_replay_and_image_bytes_are_excluded_from_search_and_re
         .record_user_shell(
             private,
             crate::ToolOutput::success(json!({"stdout":"PRIVATE_SHELL_OUTPUT"})),
+            None,
         )
         .unwrap();
     let public = session
@@ -1223,6 +1224,7 @@ fn private_shell_thinking_replay_and_image_bytes_are_excluded_from_search_and_re
         .record_user_shell(
             public,
             crate::ToolOutput::success(json!({"stdout":"PUBLIC_SHELL_OUTPUT"})),
+            None,
         )
         .unwrap();
     let (turn, _) = session
@@ -1366,6 +1368,7 @@ fn search_cursor_scan_bound_and_committed_upper_snapshot_are_truthful() {
         .record_user_shell(
             needle,
             crate::ToolOutput::success(json!({"stdout":"OLD_UNIQUE_NEEDLE"})),
+            None,
         )
         .unwrap();
     for index in 0..(super::MAX_SCAN_ENTRIES + 8) {
@@ -1376,6 +1379,7 @@ fn search_cursor_scan_bound_and_committed_upper_snapshot_are_truthful() {
             .record_user_shell(
                 admission,
                 crate::ToolOutput::success(json!({"stdout":format!("filler-{index}")})),
+                None,
             )
             .unwrap();
     }
@@ -1420,6 +1424,7 @@ fn search_cursor_scan_bound_and_committed_upper_snapshot_are_truthful() {
         .record_user_shell(
             later,
             crate::ToolOutput::success(json!({"stdout":"LATER_COMMIT"})),
+            None,
         )
         .unwrap();
     let bounded = prepared.read(&CancellationToken::new()).unwrap().value;
@@ -1529,6 +1534,7 @@ fn prepared_history_does_not_join_shell_settlement_committed_after_its_bound() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(json!({"stdout":"PREPARED_SHELL_OUTPUT"})),
+            None,
         )
         .unwrap();
 
@@ -1563,6 +1569,7 @@ fn search_charges_a_shell_settlement_outside_its_cursor_window() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(json!({"stdout":output})),
+            None,
         )
         .unwrap();
     let page = history_query(
@@ -1624,6 +1631,7 @@ fn search_previews_show_the_matching_message_part_and_shell_output() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(json!({"stdout":text})),
+            None,
         )
         .unwrap();
     let found =
@@ -1652,6 +1660,7 @@ fn list_is_newest_first_and_pages_without_repeating_or_skipping_entries() {
             .record_user_shell(
                 admission,
                 crate::ToolOutput::success(json!({"stdout":format!("list-{index}")})),
+                None,
             )
             .unwrap();
     }

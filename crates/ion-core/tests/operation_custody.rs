@@ -395,7 +395,7 @@ async fn stop_before_admission_is_inert_and_genuine_task_panic_closes_live_execu
     let stop = CancellationToken::new();
     stop.cancel();
     let cancelled = session
-        .run_user_shell("must not admit".into(), false, stop, |_, _, _| async {
+        .run_user_shell::<_, _, ToolOutput>("must not admit".into(), false, stop, |_, _, _| async {
             panic!("pre-stopped work executed")
         })
         .await;
@@ -404,7 +404,7 @@ async fn stop_before_admission_is_inert_and_genuine_task_panic_closes_live_execu
     let stop = CancellationToken::new();
     let (started, running) = tokio::sync::oneshot::channel();
     let failed = session
-        .run_user_shell(
+        .run_user_shell::<_, _, ToolOutput>(
             "interrupted".into(),
             false,
             stop.clone(),
@@ -416,7 +416,7 @@ async fn stop_before_admission_is_inert_and_genuine_task_panic_closes_live_execu
         .await;
     let actual_stop = running.await.unwrap();
     let denied = session
-        .run_user_shell(
+        .run_user_shell::<_, _, ToolOutput>(
             "must not resume".into(),
             false,
             CancellationToken::new(),
@@ -493,7 +493,7 @@ async fn unread_settlement_failure_survives_shutdown_and_blocks_silent_replaceme
         let preference = session.select_model(model());
         let before = session.entry_count().unwrap();
         let denied = session
-            .run_user_shell(
+            .run_user_shell::<_, _, ToolOutput>(
                 "must not rerun".into(),
                 false,
                 CancellationToken::new(),
@@ -555,7 +555,7 @@ async fn idle_reservation_excludes_concurrent_admission_and_releases_on_preparat
     let denied = std::thread::spawn(move || {
         let _runtime = runtime.enter();
         contender
-            .run_user_shell(
+            .run_user_shell::<_, _, ToolOutput>(
                 "must not admit".into(),
                 false,
                 CancellationToken::new(),
@@ -656,7 +656,7 @@ async fn abandoned_shutdown_keeps_admission_closed_and_started_work_holds_writer
     let incomplete = tokio::time::timeout(Duration::from_millis(5), session.shutdown()).await;
     let before = session.entry_count().unwrap();
     let denied = session
-        .run_user_shell(
+        .run_user_shell::<_, _, ToolOutput>(
             "must not start".into(),
             false,
             CancellationToken::new(),

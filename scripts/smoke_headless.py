@@ -36,6 +36,7 @@ edit_window_requests = []
 edit_window_source = "".join(c * 4700 + "\n" for c in "abc") + "routing = off\n" + "".join(c * 4700 + "\n" for c in "def")
 edit_window_updated = edit_window_source.replace("routing = off", "routing = on")
 result_window_requests = []
+manual_shell_requests = []
 result_diagnostic = "FAIL parser expected an untouched byte offset, saw byte 191"
 result_stderr = "parser.rs:17: integration test failed\n"
 result_log = "".join(
@@ -94,6 +95,11 @@ class Handler(BaseHTTPRequestHandler):
             elif body["model"] == "result-window-model":
                 result_window_requests.append(body)
                 self.result_window_step(body, event)
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            elif body["model"] == "manual-shell-model":
+                manual_shell_requests.append(body)
+                event({"content": "MANUAL_FAILURE_OBSERVED"}, "stop")
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
             elif body["model"] == "reserve-model":
@@ -687,6 +693,85 @@ def exercise_result_window(work, endpoint):
     print("Ion oversized test result: inline diagnostic, exact saved output after reopen, no replay: OK")
 
 
+def exercise_manual_shell_context(work, endpoint):
+    workspace = work / "manual-shell"
+    workspace.mkdir()
+    database = workspace / "session.sqlite"
+    env = {key: os.environ[key] for key in ("PATH", "SHELL") if key in os.environ}
+    env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"), TMPDIR=str(workspace))
+    diagnostic = "packing_test: expected 5 bundles, observed 4 🦀\n"
+    log = "".join(f"checked case {i:04}: the packing assignment kept its stripe unchanged\n" for i in range(1200)) + diagnostic
+    (workspace / "test.log").write_bytes(log.encode())
+
+    def invoke(*args):
+        return subprocess.run([binary, *args], cwd=workspace, env=env, check=True,
+                              capture_output=True, text=True, timeout=20).stdout
+
+    invoke("use", "fixture", "manual-shell-model", "--endpoint", endpoint, "--wire", "chat-completions",
+           "--context-window", "8192", "--max-output-tokens", "512")
+    with subprocess.Popen([binary, "--session", database, "rpc"], cwd=workspace, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as rpc:
+        def read():
+            assert select.select([rpc.stdout], [], [], 8)[0], "shell RPC timed out"
+            return json.loads(rpc.stdout.readline())
+
+        def shell(command, *, excluded=False):
+            request = {"type": "shell", "id": "test", "command": command, "exclude_from_context": excluded}
+            rpc.stdin.write(json.dumps(request).encode() + b"\n")
+            response = read()
+            assert response["success"] and response["data"]["disposition"] == "started", response
+            record = read()
+            while record["type"] != "shell_end":
+                record = read()
+            assert record["id"] == "test"
+            return record
+
+        try:
+            assert read()["type"] == "ready"
+            short = shell("printf 'SMALL_RECEIPT\\n'")
+            long = shell("printf 'ran\\n' >> test-ran; printf 'TEST_STDOUT\\n'; cat test.log >&2; exit 7")
+            private = shell("printf 'PRIVATE_RECEIPT\\n'", excluded=True)
+            rpc.stdin.close()
+            assert rpc.wait(timeout=8) == 0, rpc.stderr.read()
+        finally:
+            if rpc.poll() is None:
+                rpc.kill()
+                rpc.wait(timeout=8)
+
+    assert short["status"] == private["status"] == "completed" and long["status"] == "failed"
+    output = long["outcome"]["output"]
+    assert output["value"]["exit_code"] == 7 and output["value"]["stdout"] == "TEST_STDOUT\n"
+    reference = output["artifacts"][output["value"]["stderr_artifact"]]
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        retained = b"".join(chunk for chunk, in db.execute(
+            "SELECT body FROM artifact_chunks WHERE artifact=? ORDER BY byte_offset", (reference["id"],)))
+    assert reference["label"] == "stderr" and retained == log.encode()
+    Path(output["value"]["stderr_file"]).unlink()
+    before = entries(database)
+    settled = [entry["data"] for entry in before if entry["kind"] == "user_shell_settled"]
+    assert [item["outcome"] for item in settled] == [item["outcome"] for item in (short, long, private)]
+    assert not settled[0]["model_text"]["truncated"] and "model_text" not in settled[2]
+    tail = settled[1]["model_text"]
+    assert tail["truncated"] and len(tail["text"].encode()) <= 8192
+    assert not manual_shell_requests
+    saved = database.read_bytes()
+    assert json.loads(invoke("--session", database, "inspect"))["entries"] == before
+    assert database.read_bytes() == saved and not manual_shell_requests
+    assert invoke("--session", database, "run", "Why did my tests fail?") == "MANUAL_FAILURE_OBSERVED\n"
+    request, = manual_shell_requests
+    transcript = [message["content"] for message in request["messages"] if message["role"] == "user"]
+    assert len(transcript) == 3 and "SMALL_RECEIPT" in transcript[0] and transcript[2] == "Why did my tests fail?"
+    text = transcript[1]
+    assert tail["text"] in text and diagnostic in text and "Command exited with code 7" in text
+    assert "checked case 1199" in text and "checked case 0000" not in text
+    assert f"Output truncated. The original observation is saved at Session entry {settled[1]['admission_entry']}" in text
+    assert "PRIVATE_RECEIPT" not in json.dumps(request) and "stderr_file" not in text
+    after = entries(database)
+    assert after[:len(before)] == before and not any(item["kind"] == "compacted" for item in after)
+    assert (workspace / "test-ran").read_text() == "ran\n"
+    print("Ion shared manual shell: bounded failure after reopen, exact saved artifact, private elision and no replay: OK")
+
+
 def exercise_read_window(work, endpoint):
     workspace = work / "read-window"
     target = workspace / "pkg"
@@ -765,6 +850,7 @@ with tempfile.TemporaryDirectory(prefix="ion-headless-") as temporary:
         endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         subprocess.run([binary, "use", "headless-smoke", "model", "--endpoint", endpoint, "--wire", "chat-completions"], env=env, check=True, capture_output=True)
         exercise_result_window(work, endpoint)
+        exercise_manual_shell_context(work, endpoint)
         exercise_read_window(work, endpoint)
         exercise_edit_window(work, endpoint)
         exercise_active_result_reserve(work, endpoint)

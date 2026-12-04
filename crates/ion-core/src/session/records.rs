@@ -49,6 +49,9 @@ pub enum SessionEntry {
         /// Sequence of the admitted command, never a host-supplied identity.
         admission_entry: u64,
         outcome: UserShellOutcome,
+        /// Model presentation, separate from the exact observed host result.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_text: Option<crate::ToolModelText>,
     },
     Steering {
         turn: u64,
@@ -153,6 +156,39 @@ pub enum SessionEntry {
 pub enum ModelUsagePurpose {
     Assistant,
     Compaction,
+}
+
+/// A joined host result with an optional, separately bounded model view.
+/// Opaque executors can return a `ToolOutput` without proposing a model view.
+pub struct UserShellObservation {
+    pub(super) output: crate::ToolOutput,
+    pub(super) model_text: Option<crate::ToolModelText>,
+}
+
+impl UserShellObservation {
+    /// Keep the supplied text only when it fits the same delivery budget as
+    /// a model-run tool result. The original observation is never replaced.
+    pub fn with_model_text(
+        output: crate::ToolOutput,
+        model_text: crate::ToolModelText,
+        limits: crate::AgentLimits,
+    ) -> Self {
+        let fits = crate::json_size::encoded_len(&model_text.text)
+            .is_ok_and(|bytes| bytes <= limits.model_tool_output_budget());
+        Self {
+            output,
+            model_text: fits.then_some(model_text),
+        }
+    }
+}
+
+impl From<crate::ToolOutput> for UserShellObservation {
+    fn from(output: crate::ToolOutput) -> Self {
+        Self {
+            output,
+            model_text: None,
+        }
+    }
 }
 
 /// An observed host result is distinct from closure after lost observation.

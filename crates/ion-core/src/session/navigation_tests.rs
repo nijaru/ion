@@ -459,6 +459,7 @@ fn terminal_refresh_reuses_only_idle_cuts_and_catches_up_in_selected_order() {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout":"done"})),
+            None,
         )
         .unwrap();
     // A gap larger than an Alt-T page is a suffix to catch up, not a seed
@@ -601,6 +602,7 @@ fn terminal_snapshot_streams_selected_facts_but_keeps_global_recall_and_usage() 
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout": "selected"})),
+            None,
         )
         .unwrap();
     finish(&session, "selected prompt", "selected reply");
@@ -675,6 +677,7 @@ fn transcript_page_cut(mut session: Session, path: Option<&Path>) {
         .record_user_shell(
             admission,
             crate::ToolOutput::success(serde_json::json!({"stdout":"settled"})),
+            None,
         )
         .unwrap();
     let same_cut = session

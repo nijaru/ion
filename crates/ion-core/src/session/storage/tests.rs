@@ -250,7 +250,7 @@ async fn stop_during_admission_never_dispatches_the_shell() {
     let (root, session) = fixture();
     let hold = StoreHold::new(&session).await;
     let stop = CancellationToken::new();
-    let operation = session.run_user_shell(
+    let operation = session.run_user_shell::<_, _, crate::ToolOutput>(
         "must not dispatch".into(),
         false,
         stop.clone(),

@@ -45,50 +45,80 @@ impl Tail {
             &bytes[..]
         };
         let text = String::from_utf8_lossy(text);
-        let line_start = text
-            .strip_suffix('\n')
-            .unwrap_or(&text)
-            .rmatch_indices('\n')
-            .nth(MAX_LINES - 1)
-            .map_or(0, |(i, _)| i + 1);
-        let mut tail_bytes = (text.len() - line_start).min(MAX_BYTES);
-        loop {
-            let mut start = text.ceil_char_boundary(text.len() - tail_bytes);
-            let truncated = self.previous.is_some() || start > 0;
-            // Prefer whole lines. Keep a partial last line when that line
-            // itself exceeds the byte limit (including single-line output).
-            let previous = start
-                .checked_sub(1)
-                .map(|i| text.as_bytes()[i])
-                .or(self.previous);
-            if truncated
-                && previous != Some(b'\n')
-                && let Some(end) = text[start..].find('\n')
-                && start + end + 1 < text.len()
-            {
-                start += end + 1;
+        let combined = render_tail(&text, self.previous, &status, self.budget)?;
+        if output.is_error
+            && combined.truncated
+            && let Some(stderr) = output
+                .value
+                .get("stderr")
+                .and_then(serde_json::Value::as_str)
+            && !stderr.trim().is_empty()
+            && let Some(stderr) = render_tail(stderr, None, "", (self.budget / 4).min(2048))
+            && !combined.text.contains(&stderr.text)
+        {
+            // Pipe-read order is not write order. A small failure can be read
+            // before a backlog on stdout; preserve the separate diagnostic.
+            let status = format!(
+                "End of stderr (separate stream):\n{}\n\n{status}",
+                stderr.text
+            );
+            if let Some(result) = render_tail(&text, self.previous, &status, self.budget) {
+                return Some(result);
             }
-            let tail = &text[start..];
-            let rendered = match (tail.is_empty(), status.is_empty()) {
-                (false, false) => format!("{tail}\n\n{status}"),
-                (false, true) => tail.to_owned(),
-                (true, false) => status.clone(),
-                (true, true) => "(no output)".into(),
-            };
-            let encoded = serde_json::to_vec(&rendered).ok()?.len();
-            if encoded <= self.budget {
-                return Some(ToolModelText {
-                    text: rendered,
-                    truncated,
-                });
-            }
-            if tail.is_empty() {
-                return None;
-            }
-            // Leave room for escaped text and the exit status under the same
-            // encoded ceiling. Each iteration removes at least one byte.
-            tail_bytes = (tail.len() / 2).min(tail_bytes.saturating_sub(1));
         }
+        Some(combined)
+    }
+}
+
+fn render_tail(
+    text: &str,
+    previous: Option<u8>,
+    status: &str,
+    budget: usize,
+) -> Option<ToolModelText> {
+    let line_start = text
+        .strip_suffix('\n')
+        .unwrap_or(text)
+        .rmatch_indices('\n')
+        .nth(MAX_LINES - 1)
+        .map_or(0, |(i, _)| i + 1);
+    let mut tail_bytes = (text.len() - line_start).min(MAX_BYTES);
+    loop {
+        let mut start = text.ceil_char_boundary(text.len() - tail_bytes);
+        let truncated = previous.is_some() || start > 0;
+        // Prefer whole lines. Keep a partial last line when that line
+        // itself exceeds the byte limit (including single-line output).
+        let previous = start
+            .checked_sub(1)
+            .map(|i| text.as_bytes()[i])
+            .or(previous);
+        if truncated
+            && previous != Some(b'\n')
+            && let Some(end) = text[start..].find('\n')
+            && start + end + 1 < text.len()
+        {
+            start += end + 1;
+        }
+        let tail = &text[start..];
+        let rendered = match (tail.is_empty(), status.is_empty()) {
+            (false, false) => format!("{tail}\n\n{status}"),
+            (false, true) => tail.to_owned(),
+            (true, false) => status.to_owned(),
+            (true, true) => "(no output)".into(),
+        };
+        let encoded = serde_json::to_vec(&rendered).ok()?.len();
+        if encoded <= budget {
+            return Some(ToolModelText {
+                text: rendered,
+                truncated,
+            });
+        }
+        if tail.is_empty() {
+            return None;
+        }
+        // Leave room for escaped text and the exit status under the same
+        // encoded ceiling. Each iteration removes at least one byte.
+        tail_bytes = (tail.len() / 2).min(tail_bytes.saturating_sub(1));
     }
 }
 
@@ -142,6 +172,31 @@ mod tests {
         let (output, status) = result.text.split_once("\n\n\n").unwrap();
         assert_eq!(output.lines().count(), MAX_LINES);
         assert_eq!(status, "Command exited with code 7");
+    }
+
+    #[test]
+    fn failed_combined_excerpt_includes_stderr_even_when_read_early() {
+        let diagnostic = "expected 5 bundles, observed 4 🦀\n";
+        let flood = "successful test setup\n".repeat(200);
+        let mut output = exited(7);
+        output.is_error = true;
+        output.value["stderr"] = json!(diagnostic);
+        for diagnostic_first in [true, false] {
+            let mut tail = Tail::new(1024);
+            if diagnostic_first {
+                tail.append(diagnostic.as_bytes());
+            }
+            tail.append(flood.as_bytes());
+            if !diagnostic_first {
+                tail.append(diagnostic.as_bytes());
+            }
+            let result = tail.finish(&output).unwrap();
+            assert!(result.truncated && result.text.contains("successful test setup"));
+            assert_eq!(result.text.matches(diagnostic).count(), 1);
+            assert_eq!(result.text.contains("End of stderr"), diagnostic_first);
+            assert!(result.text.ends_with("Command exited with code 7"));
+            assert!(serde_json::to_vec(&result.text).unwrap().len() <= 1024);
+        }
     }
 
     #[test]

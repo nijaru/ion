@@ -94,6 +94,7 @@ fn fork_copies_literal_prefix_and_coordinates_but_not_parent_ownership_or_config
                     artifacts: vec![retained.clone()],
                     ..crate::ToolOutput::success(serde_json::json!({"stdout": "historical result"}))
                 },
+                None,
             )
             .unwrap();
         let old_key = RequestKey::new("source-delivery".into(), "accepted".into()).unwrap();

@@ -3783,7 +3783,7 @@ async fn idle_preferences_survive_unfinished_shell_without_recovering_it() {
     first.select_model(&session).unwrap();
     let (admitted, admission) = tokio::sync::oneshot::channel();
     let (fail, failure) = tokio::sync::oneshot::channel();
-    let operation = session.run_user_shell(
+    let operation = session.run_user_shell::<_, _, ToolOutput>(
         "touch should-not-execute".into(),
         false,
         CancellationToken::new(),
