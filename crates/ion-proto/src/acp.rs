@@ -7,7 +7,7 @@ mod wire;
 
 pub use factory::SessionFactory;
 
-use std::{future::pending, path::PathBuf};
+use std::{collections::VecDeque, future::pending, path::PathBuf};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -54,7 +54,7 @@ async fn serve_until(
 ) -> Result<(), ProtoError> {
     let mut server = Server {
         factory,
-        bound: None,
+        sessions: VecDeque::new(),
         initialized: false,
     };
     let (tx, rx) = mpsc::channel(QUEUE);
@@ -90,7 +90,7 @@ async fn serve_until(
 
 struct Server {
     factory: SessionFactory,
-    bound: Option<Bound>,
+    sessions: VecDeque<Bound>,
     initialized: bool,
 }
 
@@ -110,6 +110,9 @@ impl Server {
             let (id, res) = match req {
                 Request::Call(id, call) => {
                     let res = match call {
+                        Ok(call) if !self.initialized && !matches!(call, Call::Initialize(_)) => {
+                            Err(Fault::invalid("initialize the connection first"))
+                        }
                         Ok(Call::Load(p)) => self.load(p, input, tx).await?,
                         Ok(Call::Prompt(p)) => self.prompt(p, input, tx).await?,
                         Ok(call) => self.call(call).await,
@@ -143,11 +146,11 @@ impl Server {
                 self.setup(&params)?;
                 let (id, cwd, opened) = self
                     .factory
-                    .create(params.cwd)
+                    .create(params.cwd, Self::make_room(&mut self.sessions))
                     .await
                     .map_err(Fault::runtime)?;
                 let res = json!({"sessionId": id});
-                self.replace(Bound { id, cwd, opened }).await?;
+                self.sessions.push_back(Bound { id, cwd, opened });
                 Ok(res)
             }
             _ => Err(Fault::method()),
@@ -161,13 +164,16 @@ impl Server {
         tx: &output::Sender,
     ) -> Result<Result<Value, Fault>, ProtoError> {
         let Some(bound) = self
-            .bound
-            .as_ref()
-            .filter(|b| b.id == params.target.session_id)
+            .sessions
+            .iter()
+            .find(|b| b.id == params.target.session_id)
         else {
             return Ok(Err(Fault::params("unknown session ID")));
         };
         let cancel = CancellationToken::new();
+        if params.cancelled || input.eof() {
+            cancel.cancel();
+        }
         input
             .during(
                 Some((&bound.id, &cancel)),
@@ -190,20 +196,28 @@ impl Server {
         }
         let id = params.target.session_id;
         let cwd = params.setup.cwd;
-        if let Some(bound) = self.bound.as_ref().filter(|b| b.id == id) {
-            match cwd.canonicalize() {
+        if let Some(bound) = self.sessions.iter().find(|b| b.id == id) {
+            match crate::blocking(move || Ok(cwd.canonicalize()?)).await {
                 Ok(cwd) if cwd == bound.cwd => {}
                 _ => return Ok(Err(Fault::params("cwd must match the bound session"))),
             }
             return replay_load(bound, input, tx).await;
         }
-        let (cwd, opened) = match self.factory.load(&id, cwd).await {
+        let (cwd, opened) = match self
+            .factory
+            .load(&id, cwd, Self::make_room(&mut self.sessions))
+            .await
+        {
             Ok(session) => session,
+            Err(ProtoError::InvalidRequest(msg)) => return Ok(Err(Fault::params(msg))),
             Err(err) => return Ok(Err(Fault::runtime(err))),
         };
         let candidate = Bound { id, cwd, opened };
         match replay_load(&candidate, input, tx).await {
-            Ok(Ok(res)) => Ok(self.replace(candidate).await.map(|()| res)),
+            Ok(Ok(res)) => {
+                self.sessions.push_back(candidate);
+                Ok(Ok(res))
+            }
             err => {
                 candidate.opened.close().await?;
                 err
@@ -212,9 +226,6 @@ impl Server {
     }
 
     fn setup(&self, params: &Setup) -> Result<(), Fault> {
-        if !self.initialized {
-            return Err(Fault::runtime("initialize the connection first"));
-        }
         if !params.cwd.is_absolute() {
             return Err(Fault::params("cwd must be an absolute path"));
         }
@@ -224,22 +235,23 @@ impl Server {
         Ok(())
     }
 
-    async fn replace(&mut self, bound: Bound) -> Result<(), Fault> {
-        if let Some(prev) = self.bound.take()
-            && let Err(err) = prev.opened.close().await
+    async fn make_room(sessions: &mut VecDeque<Bound>) -> Result<(), ProtoError> {
+        const MAX_SESSIONS: usize = 8;
+        // Requests run serially, so every retained session is idle at insertion.
+        if sessions.len() == MAX_SESSIONS
+            && let Some(prev) = sessions.pop_front()
         {
-            let cleanup = bound.opened.close().await;
-            return Err(Fault::runtime(cleanup.err().unwrap_or(err)));
+            prev.opened.close().await?;
         }
-        self.bound = Some(bound);
         Ok(())
     }
 
     async fn close(&mut self) -> Result<(), ProtoError> {
-        if let Some(bound) = self.bound.take() {
-            bound.opened.close().await?;
+        let mut res = Ok(());
+        while let Some(bound) = self.sessions.pop_front() {
+            res = res.and(bound.opened.close().await);
         }
-        Ok(())
+        res
     }
 }
 

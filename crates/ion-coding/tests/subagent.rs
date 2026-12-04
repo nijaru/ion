@@ -227,7 +227,11 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
                 "subagent",
                 json!({"prompt":"inspect", "model":"oracle/m2"}),
             ),
-            call("d", "subagent", json!({"prompt":"inspect", "max_steps":5})),
+            call(
+                "zero",
+                "subagent",
+                json!({"prompt":"inspect", "max_steps":0}),
+            ),
             call(
                 "e",
                 "subagent",
@@ -240,6 +244,12 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
             json!({"path":"marker", "content":"bad"}),
         )]),
         say("inspected"),
+        calls(vec![call(
+            "d",
+            "subagent",
+            json!({"prompt":"inspect", "max_steps":5}),
+        )]),
+        say("clamped child finished"),
         say("parent finished"),
     ]));
     let mut ts = tools();
@@ -263,17 +273,26 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
     );
     assert!(!dir.path().join("marker").exists());
     let rows = results(&s).await;
-    assert_eq!(rows[0].0, ToolStatus::Ok);
-    for ((status, view), msg) in rows[1..].iter().zip([
+    for want in ["inspected", "clamped child finished"] {
+        assert!(
+            rows.iter()
+                .any(|(status, view)| *status == ToolStatus::Ok && view.contains(want)),
+            "{rows:?}"
+        );
+    }
+    for want in [
         "unlisted",
         "no model route resolver",
-        "between 1 and 4",
+        "minimum",
         "requires a persisted parent",
-    ]) {
-        assert_eq!(*status, ToolStatus::Error);
-        assert!(view.contains(msg), "{view}");
+    ] {
+        assert!(
+            rows.iter()
+                .any(|(status, view)| *status == ToolStatus::Error && view.contains(want)),
+            "{rows:?}"
+        );
     }
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 6);
     s.close().await.unwrap();
 }
 

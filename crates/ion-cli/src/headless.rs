@@ -107,7 +107,7 @@ async fn run_to(
         })
         .await?;
         out.finish().await?;
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     })
     .await;
     closed?;

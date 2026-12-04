@@ -19,7 +19,7 @@ use setup::Setup;
 #[global_allocator]
 static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -60,7 +60,7 @@ async fn run(mut cli: Cli) -> Result<bool> {
         Some(Command::Use(args)) => local::activate(args, cli.json)?,
         Some(Command::Doctor) => return local::doctor(cli.json),
         Some(Command::Run { prompt }) => {
-            let setup = Setup::new(&cli)?;
+            let setup = Setup::new(&cli).await?;
             setup
                 .close_with(async |mcp| {
                     let session = setup.open(&cli, mcp).await?;
@@ -69,7 +69,7 @@ async fn run(mut cli: Cli) -> Result<bool> {
                 .await?;
         }
         Some(Command::Rpc) => {
-            let setup = Setup::new(&cli)?;
+            let setup = Setup::new(&cli).await?;
             setup
                 .close_with(async |mcp| {
                     ion_proto::rpc::serve_stdio(setup.open(&cli, mcp).await?).await?;
@@ -78,11 +78,11 @@ async fn run(mut cli: Cli) -> Result<bool> {
                 .await?;
         }
         Some(Command::Acp) => {
-            let setup = Setup::new(&cli)?;
-            ion_proto::acp::serve_stdio(setup.acp(&cli)?).await?;
+            let setup = Setup::new(&cli).await?;
+            ion_proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
         }
         None => {
-            let setup = Setup::new(&cli)?;
+            let setup = Setup::new(&cli).await?;
             setup
                 .close_with(async |mcp| {
                     let session = setup.open(&cli, mcp).await?;
@@ -112,9 +112,9 @@ fn cleanup(report: ion_runtime::CloseReport) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use ion_coding::code_mode::{CodeError, CodeLimits, CodeRuntime, MontyRuntime};
-    use ion_runtime::{CancellationToken, ToolContext};
-    use serde_json::Value;
+    use ion_coding::code_mode::{CodeError, CodeExecTool, CodeLimits, CodeRuntime, MontyRuntime};
+    use ion_runtime::{CancellationToken, Tool, ToolContext};
+    use serde_json::{Value, json};
 
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
@@ -125,6 +125,11 @@ mod tests {
             CancellationToken::new(),
             1024,
         );
+        let out = CodeExecTool::default()
+            .execute(json!({"code":"42"}), ctx.clone())
+            .await
+            .unwrap();
+        assert!(out.model_view.contains("result=42"));
         let code = "
 keep = []
 for i in range(250000):

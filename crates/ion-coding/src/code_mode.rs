@@ -19,6 +19,7 @@ pub struct CodeLimits {
     pub max_print_bytes: usize,
     pub max_result_bytes: usize,
     pub max_code_bytes: usize,
+    pub require_memory_tracker: bool,
 }
 
 impl Default for CodeLimits {
@@ -30,7 +31,16 @@ impl Default for CodeLimits {
             max_print_bytes: 64 * 1024,
             max_result_bytes: 128 * 1024,
             max_code_bytes: 128 * 1024,
+            require_memory_tracker: true,
         }
+    }
+}
+
+impl CodeLimits {
+    /// Allows execution without the 16 MiB memory limit when the process lacks a tracking allocator.
+    pub fn allow_untracked_memory(mut self) -> Self {
+        self.require_memory_tracker = false;
+        self
     }
 }
 
@@ -53,6 +63,10 @@ pub enum CodeError {
     HostCall(String),
     #[error("{0}")]
     Unknown(String),
+    #[error(
+        "code execution requires monty-alloc as the global allocator or explicit allow_untracked_memory()"
+    )]
+    MemoryTrackerUnavailable,
     #[error("script cancelled")]
     Cancelled,
     #[error("conversion error: {0}")]

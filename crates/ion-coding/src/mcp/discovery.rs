@@ -10,6 +10,7 @@ use crate::spec;
 
 const SEARCH_BYTES: usize = 24 * 1024;
 const MAX_RESULTS: usize = 32;
+const MAX_ACTIVE: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +87,11 @@ impl McpManager {
         base
     }
 
-    async fn search(&self, args: Search, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn search(
+        self: &Arc<Self>,
+        args: Search,
+        ctx: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
         let gate = Gate::new(&ctx.cancel, &self.closed);
         gate.check()?;
         if args
@@ -112,6 +117,10 @@ impl McpManager {
             if args.server.as_ref().is_some_and(|s| s != name) {
                 continue;
             }
+            if out.tools.len() == limit && !args.refresh {
+                out.truncated = true;
+                break;
+            }
             let tools = match server.list(name, args.refresh, &gate).await {
                 Ok(tools) => {
                     listed = true;
@@ -128,6 +137,13 @@ impl McpManager {
                     continue;
                 }
             };
+            if let Some(handle) = ctx.catalog() {
+                handle
+                    .reconcile(&format!("mcp:{name}:"), |name| {
+                        tools.get(name).map(|tool| self.registration(tool.clone()))
+                    })
+                    .map_err(catalog_err)?;
+            }
             for tool in tools.values().filter(|t| t.matches(&query)) {
                 if out.tools.len() == limit {
                     out.truncated = true;
@@ -166,21 +182,23 @@ impl McpManager {
         let mut tools = Vec::new();
         for name in args.tools.into_iter().collect::<BTreeSet<_>>() {
             let tool = self.descriptor(&name, &gate).await?;
-            tools.push(Arc::new(RemoteTool {
-                mcp: self.clone(),
-                tool,
-            }) as Arc<dyn Tool>);
+            tools.push(self.registration(tool));
         }
         gate.check()?;
-        let accepted = handle.extend(tools).map_err(|_| {
-            ToolError::InvalidArgs(
-                "MCP activation conflicts with the active catalog or uses an invalid schema".into(),
-            )
-        })?;
+        let accepted = handle
+            .extend_bounded(tools, "mcp:", MAX_ACTIVE)
+            .map_err(catalog_err)?;
         let msg = serde_json::to_string(&json!({"activated": accepted})).map_err(output_err)?;
         Ok(ToolOutput {
             model_view: clip(&msg, ctx.byte_budget).into(),
             ..ToolOutput::default()
+        })
+    }
+
+    fn registration(self: &Arc<Self>, tool: Arc<Descriptor>) -> Arc<dyn Tool> {
+        Arc::new(RemoteTool {
+            mcp: self.clone(),
+            tool,
         })
     }
 }
@@ -210,6 +228,10 @@ impl Descriptor {
                 .iter()
                 .any(|s| s.to_lowercase().contains(query))
     }
+}
+
+fn catalog_err(err: ion_runtime::RuntimeError) -> ToolError {
+    ToolError::InvalidArgs(err.to_string())
 }
 
 fn output_err(_: serde_json::Error) -> ToolError {

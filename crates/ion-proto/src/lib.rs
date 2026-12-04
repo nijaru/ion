@@ -15,6 +15,8 @@ pub enum ProtoError {
     Journal(#[from] ion_core::JournalError),
     #[error(transparent)]
     Runtime(#[from] ion_runtime::RuntimeError),
+    #[error("{0}")]
+    InvalidRequest(&'static str),
     #[error("outgoing frame exceeds the byte limit")]
     FrameTooLarge,
     #[error("entry at sequence {0:?} exceeds the page byte limit")]
@@ -40,15 +42,16 @@ async fn stop(session: ion_runtime::Session) -> Result<(), ProtoError> {
     settled(
         session
             .close_with(ion_runtime::CloseMode::StopAndJoin)
-            .await?,
+            .await?
+            .cleanup_errors,
     )
 }
 
-fn settled(report: ion_runtime::CloseReport) -> Result<(), ProtoError> {
-    if report.cleanup_errors.is_empty() {
+fn settled(errors: Vec<String>) -> Result<(), ProtoError> {
+    if errors.is_empty() {
         Ok(())
     } else {
-        Err(std::io::Error::other(report.cleanup_errors.join("\n")).into())
+        Err(std::io::Error::other(errors.join("\n")).into())
     }
 }
 

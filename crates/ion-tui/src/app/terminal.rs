@@ -16,7 +16,7 @@ mod local {
         time::{Duration, Instant},
     };
 
-    use ion_core::{MachineError, TurnId};
+    use ion_core::{MachineError, RecoveryProof, TurnId};
     use ion_runtime::{Notice, RuntimeError, Session};
     use ion_wire::{ContentPart, Message, Role};
     use tokio::time::MissedTickBehavior;
@@ -33,6 +33,7 @@ mod local {
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
         app.set_mode(mode);
+        open_status(session, &mut app).await?;
         let mut replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.probe_geometry(Terminal::probe);
@@ -110,6 +111,31 @@ mod local {
         }
     }
 
+    async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(), RuntimeError> {
+        let st = session.status_detail().await?;
+        app.passive = st.passive;
+        if let Some(turn) = st.active_turn {
+            app.activate(turn);
+        }
+        Ok(())
+    }
+
+    async fn resume(session: &Session) -> Result<Option<TurnId>, RuntimeError> {
+        let st = session.status_detail().await?;
+        match (st.passive, st.active_turn, st.generation) {
+            (true, Some(turn), Some(generation)) => {
+                session
+                    .resume(RecoveryProof::CustodyLost {
+                        session_id: session.id().clone(),
+                        turn,
+                        generation,
+                    })
+                    .await
+            }
+            _ => Ok(None),
+        }
+    }
+
     async fn execute(
         session: &Session,
         action: Action,
@@ -135,6 +161,7 @@ mod local {
                     )))
                 }
             }),
+            Action::Resume => resume(session).await,
             Action::Exit => Ok(None),
         };
         (action, res)
@@ -147,13 +174,26 @@ mod local {
     ) -> Result<(), TuiError> {
         app.scheduler.immediate();
         match (action, res) {
+            (Action::Resume, Ok(turn)) => {
+                app.passive = false;
+                app.stopping = false;
+                if let Some(turn) = turn {
+                    app.admitted(turn);
+                } else {
+                    app.status = Some("No paused turn to recover");
+                }
+            }
             (_, Ok(Some(turn))) => app.admitted(turn),
             (Action::Interrupt, Ok(None)) => app.stopping = false,
             (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
                 app.stopping = false;
-                app.status = Some("Turn paused after interruption");
+                app.passive = true;
             }
-
+            (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
+                app.activate(turn);
+                app.passive = true;
+                app.restore(text, "Prompt saved; type /resume to recover");
+            }
             (
                 Action::Submit { intent, text },
                 Err(RuntimeError::Machine(MachineError::TurnActive(turn))),
@@ -244,6 +284,72 @@ mod local {
             s.close().await.unwrap();
         }
 
+        #[tokio::test]
+        async fn slash_resume_recovers_a_passive_reopened_turn() {
+            use ion_core::{Event, Journal, SessionId, SqliteJournal, TurnMachine, WallMs};
+
+            let rt = Runtime::builder(
+                ScriptedProvider::new([Response {
+                    parts: vec![ContentPart::Text("recovered".into())],
+                    stop: StopReason::EndTurn,
+                    response_id: None,
+                    usage: None,
+                }]),
+                ModelRef {
+                    model: ModelId("model".into()),
+                    provider: ProviderId("test".into()),
+                },
+            )
+            .build()
+            .unwrap();
+            let dir = std::env::temp_dir().join(format!("ion-tui-resume-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("journal.db");
+            let mut db = SqliteJournal::open_new(&path, SessionId("resume".into())).unwrap();
+            let step = TurnMachine::step(
+                &db.head().unwrap(),
+                None,
+                Event::Submit {
+                    key: None,
+                    input: Message {
+                        role: Role::User,
+                        parts: vec![ContentPart::Text("saved".into())],
+                    },
+                    authority: rt.profile().authority(),
+                    wall_ms: WallMs(1),
+                },
+            )
+            .unwrap();
+            db.commit(step.plan.unwrap()).unwrap();
+            let turn = db.head().unwrap().active.unwrap().turn;
+            drop(db);
+
+            let session = rt.open_existing(&path).await.unwrap();
+            let mut app = TuiApp::new(80, 24);
+            open_status(&session, &mut app).await.unwrap();
+            assert!(app.passive);
+            assert_eq!(app.active, Some(turn));
+            let mut out = ShadowDiff::new(Vec::new());
+            app.render(Instant::now(), &mut out).unwrap();
+            let frame = out.shadow().unwrap();
+            let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
+            assert!(screen.contains("Interrupted turn paused; type /resume to recover"));
+            app.composer.insert("/resume");
+            app.key(crate::Key::Enter);
+            let act = app.next_action().unwrap();
+            assert_eq!(act, Action::Resume);
+            let (act, res) = execute(&session, act).await;
+            assert!(matches!(res, Ok(Some(id)) if id == turn));
+            completed(&mut app, act, res).unwrap();
+            assert!(!app.passive);
+            assert_eq!(
+                session.wait(turn).await.unwrap().outcome,
+                ion_core::TurnOutcome::Completed
+            );
+            session.close().await.unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
         #[test]
         fn passive_interrupt_keeps_the_turn_visible() {
             let mut app = TuiApp::new(80, 24);
@@ -258,7 +364,7 @@ mod local {
             .unwrap();
             assert_eq!(app.active, Some(turn));
             assert!(!app.stopping);
-            assert_eq!(app.status, Some("Turn paused after interruption"));
+            assert!(app.passive);
         }
     }
 }

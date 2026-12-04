@@ -1119,6 +1119,7 @@ dependencies = [
  "ion-runtime",
  "ion-wire",
  "nix",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror",

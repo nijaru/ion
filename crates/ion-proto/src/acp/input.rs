@@ -3,7 +3,7 @@ use std::{collections::VecDeque, io};
 use tokio::io::AsyncBufRead;
 use tokio_util::sync::CancellationToken;
 
-use super::wire::{Fault, Request};
+use super::wire::{Call, Fault, Request};
 use crate::{
     ProtoError,
     framing::{Line, QUEUE},
@@ -14,6 +14,7 @@ pub(super) struct Input<R> {
     line: Line,
     pending: VecDeque<Request>,
     stop: CancellationToken,
+    eof: bool,
 }
 
 impl<R: AsyncBufRead + Unpin> Input<R> {
@@ -23,6 +24,7 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
             line: Line::default(),
             pending: VecDeque::new(),
             stop,
+            eof: false,
         }
     }
 
@@ -32,8 +34,13 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         }
         match self.pending.pop_front() {
             Some(req) => Ok(Some(req)),
+            None if self.eof => Ok(None),
             None => self.read().await,
         }
+    }
+
+    pub fn eof(&self) -> bool {
+        self.eof
     }
 
     pub async fn during<T>(
@@ -41,18 +48,32 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         target: Option<(&str, &CancellationToken)>,
         work: impl Future<Output = T>,
     ) -> Result<T, ProtoError> {
-        let mut stale_partial = self.line.pending();
+        let stop = self.stop.clone();
         tokio::pin!(work);
         loop {
             tokio::select! {
                 biased;
-                req = self.read() => {
-                    let req = req?.ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                    let stale = std::mem::take(&mut stale_partial);
+                () = stop.cancelled() => return Err(super::output::disconnected().into()),
+                req = self.read(), if !self.eof => {
+                    let Some(req) = req? else {
+                        self.eof = true;
+                        if target.is_some() {
+                            return Err(super::output::disconnected().into());
+                        }
+                        continue;
+                    };
                     match req {
                         Request::Cancel(req) => {
-                            if !stale && let Some((id, token)) = target && req.session_id == id {
+                            if let Some((id, token)) = target && req.session_id == id {
                                 token.cancel();
+                            } else if let Some(prompt) = self.pending.iter_mut().find_map(|queued| {
+                                match queued {
+                                    Request::Call(_, Ok(Call::Prompt(p)))
+                                        if p.target.session_id == req.session_id => Some(p),
+                                    _ => None,
+                                }
+                            }) {
+                                prompt.cancelled = true;
                             }
                         }
                         Request::Ignore => {}
@@ -82,7 +103,12 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
                 self.line.buf.clear();
                 Ok(Some(req))
             }
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
                 Ok(Some(Request::Invalid(Fault::parse(err))))
             }
             Err(err) => Err(err.into()),

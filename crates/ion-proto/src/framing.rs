@@ -31,10 +31,6 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    pub(crate) fn pending(&self) -> bool {
-        self.discard || !self.buf.is_empty()
-    }
-
     // The cursor belongs to the caller so selecting away from a read preserves partial input.
     pub(crate) async fn read(
         &mut self,

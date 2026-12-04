@@ -99,6 +99,18 @@ impl McpManager {
             .ok_or(Fault("unknown MCP server"))?;
         let gate = Gate::new(&ctx.cancel, &self.closed);
         let mut state = gate.wait(remote.state.lock()).await?;
+        if !state
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.get(&tool.ion_name))
+            .is_some_and(|current| {
+                current.name == tool.name && current.input_schema == tool.input_schema
+            })
+        {
+            return Err(ToolError::InvalidArgs(
+                "MCP tool changed after discovery".into(),
+            ));
+        }
         let mut client = remote.connect(&mut state, &gate).await?;
         let params = json!({"name": tool.name, "arguments": args});
         let reply = match client.request("tools/call", params, &gate).await {

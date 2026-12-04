@@ -29,6 +29,7 @@ pub enum Command {
     Interrupt,
     Resume {
         expected_generation: u64,
+        turn: Option<TurnId>,
     },
     Entries {
         after: Seq,
@@ -67,6 +68,8 @@ pub enum Response {
     Status {
         rev: Seq,
         active_turn: Option<TurnId>,
+        passive: bool,
+        generation: Option<u64>,
     },
     Closed {
         cleanup_errors: Vec<String>,
@@ -87,6 +90,8 @@ pub enum Response {
 pub enum ErrorCode {
     InvalidRequest,
     Runtime,
+    CommitUncertain,
+    Fenced,
     FrameTooLarge,
     HistoryGap,
     EntryTooLarge,
@@ -103,6 +108,10 @@ pub struct Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Notification {
+    Fatal {
+        code: ErrorCode,
+        message: String,
+    },
     Committed {
         seq: Seq,
         entry: Entry,

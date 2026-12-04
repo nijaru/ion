@@ -176,9 +176,9 @@ async fn drain_close_finishes_a_turn_that_predates_rpc() {
             TurnOutcome::Stopped
         } else {
             go.add_permits(1);
-            assert_eq!(client.reply("close").await["type"], "closed");
             TurnOutcome::Completed
         };
+        assert_eq!(client.reply("close").await["type"], "closed");
         joined(task).await;
         let db = SqliteJournal::open_existing(&path).unwrap();
         assert!(db.head().unwrap().active.is_none());
@@ -264,4 +264,39 @@ async fn broken_stdout_escalates_drain_while_stdin_stays_open() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn asynchronous_commit_failure_emits_fatal_with_stdin_open() {
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let (provider, start, go) = gated(vec![say("done")]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_or_create(&path).await.unwrap(), 8192);
+    client
+        .send(json!({"id":"submit","cmd":"submit","text":"start"}))
+        .await;
+    assert_eq!(client.reply("submit").await["type"], "admitted");
+    started(&start).await;
+
+    // Defer the failure until COMMIT so the actor loses a definite acknowledgment.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("
+        CREATE TABLE fault_parent (id INTEGER PRIMARY KEY);
+        CREATE TABLE fault_child (id INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_commit AFTER INSERT ON entries
+        BEGIN INSERT INTO fault_child VALUES (1); END;
+    ").unwrap();
+    drop(db);
+    go.add_permits(1);
+
+    let msg = client.find(|msg| msg["type"] == "fatal").await.0;
+    assert_eq!(msg["code"], "commit_uncertain");
+    assert!(
+        msg["message"]
+            .as_str()
+            .unwrap()
+            .contains("commit outcome uncertain")
+    );
+    joined(task).await;
 }

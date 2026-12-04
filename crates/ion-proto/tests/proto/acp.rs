@@ -225,11 +225,23 @@ async fn json_rpc_errors_have_standard_codes_and_cancel_notification_has_no_repl
     client.send(req("x", "session/new", json!({}))).await;
     assert_eq!(client.reply("x").await["error"]["code"], -32602);
     client.send(req("x", "session/new", setup(&dir))).await;
-    assert_eq!(client.reply("x").await["error"]["code"], -32000);
+    assert_eq!(client.reply("x").await["error"]["code"], -32600);
     client
         .send(json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":"unknown"}}))
         .await;
     init(&mut client).await;
+    client
+        .send(prompt("unknown", &json!("unknown"), "work"))
+        .await;
+    assert_eq!(client.reply("unknown").await["error"]["code"], -32602);
+    client
+        .send(req(
+            "missing",
+            "session/load",
+            json!({"sessionId":"dead","cwd":dir.0}),
+        ))
+        .await;
+    assert_eq!(client.reply("missing").await["error"]["code"], -32603);
     client.eof().await;
     joined(task).await;
 }
@@ -252,7 +264,7 @@ async fn prompt_maps_max_tokens_and_model_failure() {
 
     client.send(prompt("p", &id, "work")).await;
     let err = client.reply("p").await;
-    assert_eq!(err["error"]["code"], -32000);
+    assert_eq!(err["error"]["code"], -32603);
     assert!(err.get("result").is_none());
     client.eof().await;
     joined(task).await;
@@ -260,3 +272,6 @@ async fn prompt_maps_max_tokens_and_model_failure() {
 
 #[path = "acp_regressions.rs"]
 mod regressions;
+
+#[path = "acp_sessions.rs"]
+mod sessions;

@@ -34,8 +34,13 @@ pub(super) async fn run(
         res = &mut stream => res,
         () = cancel.cancelled() => {
             // Keep stdout ordered while the runtime joins cancellation, even if a send is blocked.
-            let (res, _) = tokio::join!(stream, bound.opened.session.interrupt());
-            res
+            let (res, stopped) = tokio::join!(stream, bound.opened.session.interrupt());
+            match stopped.map_err(Fault::runtime).and_then(|report| {
+                crate::settled(report.cleanup_errors).map_err(Fault::runtime)
+            }) {
+                Ok(()) => res,
+                Err(err) => Ok(Err(err)),
+            }
         }
     }
 }

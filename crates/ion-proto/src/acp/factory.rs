@@ -3,7 +3,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -32,7 +35,7 @@ impl Opened {
 }
 
 pub struct SessionFactory {
-    runtime: Box<Build>,
+    runtime: Arc<Build>,
     dir: Option<PathBuf>,
 }
 
@@ -49,7 +52,7 @@ impl SessionFactory {
         runtime: impl Fn(PathBuf) -> Result<Runtime, ProtoError> + Send + Sync + 'static,
     ) -> Self {
         Self {
-            runtime: Box::new(move |cwd| Ok((runtime(cwd)?, None))),
+            runtime: Arc::new(move |cwd| Ok((runtime(cwd)?, None))),
             dir,
         }
     }
@@ -63,7 +66,7 @@ impl SessionFactory {
         F: Future<Output = Result<(), ProtoError>> + Send + 'static,
     {
         Self {
-            runtime: Box::new(move |cwd| {
+            runtime: Arc::new(move |cwd| {
                 let (runtime, cleanup) = runtime(cwd)?;
                 Ok((runtime, Some(Box::new(move || Box::pin(cleanup())))))
             }),
@@ -78,43 +81,64 @@ impl SessionFactory {
     pub(super) async fn create(
         &self,
         cwd: PathBuf,
+        room: impl Future<Output = Result<(), ProtoError>>,
     ) -> Result<(String, PathBuf, Opened), ProtoError> {
-        let cwd = canonical_workspace(&cwd)?;
-        let (runtime, cleanup) = (self.runtime)(cwd.clone())?;
-        let Some(dir) = self.dir.clone() else {
-            let id = id()?;
-            let session = runtime.open_memory().await?;
-            return Ok((id, cwd, Opened { session, cleanup }));
-        };
-        let bound = cwd.clone();
-        let (id, dir) = crate::blocking(move || Ok(allocate(&dir, &bound)?)).await?;
-        let session = runtime.open_or_create(dir.join("journal.db")).await?;
-        Ok((id, cwd, Opened { session, cleanup }))
+        let build = self.runtime.clone();
+        let dir = self.dir.clone();
+        let (cwd, path, runtime, cleanup) = crate::blocking(move || {
+            let cwd = canonical_workspace(&cwd)?;
+            let (runtime, cleanup) = build(cwd.clone())?;
+            let path = match dir {
+                Some(dir) => {
+                    allocate(&dir, &cwd).map(|(id, dir)| (id, Some(dir.join("journal.db"))))
+                }
+                None => id().map(|id| (id, None)),
+            };
+            Ok((cwd, path, runtime, cleanup))
+        })
+        .await?;
+        finish_open(cleanup, async {
+            let (id, path) = path?;
+            room.await?;
+            let session = match path {
+                Some(path) => runtime.open_or_create(path).await,
+                None => runtime.open_memory().await,
+            }?;
+            Ok(((id, cwd), session))
+        })
+        .await
+        .map(|((id, cwd), opened)| (id, cwd, opened))
     }
 
     pub(super) async fn load(
         &self,
         id: &str,
         cwd: PathBuf,
+        room: impl Future<Output = Result<(), ProtoError>>,
     ) -> Result<(PathBuf, Opened), ProtoError> {
         if id.is_empty() || id.len() > 96 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid session ID").into());
+            return Err(ProtoError::InvalidRequest("invalid session ID"));
         }
         let dir = self
             .dir
             .as_ref()
             .ok_or_else(|| io::Error::other("session storage is disabled"))?
             .join(id);
-        let (dir, cwd, pinned) = crate::blocking(move || {
+        let build = self.runtime.clone();
+        let (dir, cwd, pinned, runtime, cleanup) = crate::blocking(move || {
             let cwd = canonical_workspace(&cwd)?;
             let pin = pin(&dir, &cwd)?;
-            Ok((dir, cwd, pin))
+            let (runtime, cleanup) = build(cwd.clone())?;
+            Ok((dir, cwd, pin, runtime, cleanup))
         })
         .await?;
-        let (runtime, cleanup) = (self.runtime)(cwd.clone())?;
-        let session = runtime.open_existing(dir.join("journal.db")).await?;
-        let opened = Opened { session, cleanup };
+        let ((), opened) = finish_open(cleanup, async {
+            room.await?;
+            let session = runtime.open_existing(dir.join("journal.db")).await?;
+            Ok(((), session))
+        })
+        .await?;
         let workspace = cwd.clone();
         let verified = crate::blocking(move || {
             let after = pin(&dir, &workspace)?;
@@ -129,6 +153,21 @@ impl SessionFactory {
             return Err(err);
         }
         Ok((cwd, opened))
+    }
+}
+
+async fn finish_open<T>(
+    cleanup: Option<Cleanup>,
+    open: impl Future<Output = Result<(T, Session), ProtoError>>,
+) -> Result<(T, Opened), ProtoError> {
+    match open.await {
+        Ok((out, session)) => Ok((out, Opened { session, cleanup })),
+        Err(err) => {
+            if let Some(cleanup) = cleanup {
+                cleanup().await?;
+            }
+            Err(err)
+        }
     }
 }
 

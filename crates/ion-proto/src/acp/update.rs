@@ -41,7 +41,10 @@ impl Updates {
             Entry::TurnStarted { input, .. } | Entry::SteerAdmitted { input, .. } if replay => {
                 for part in &input.parts {
                     let content = match part {
-                        ContentPart::Text(s) => json!({"type": "text", "text": s}),
+                        ContentPart::Text(s) => {
+                            text(tx, id, "user_message_chunk", s).await?;
+                            continue;
+                        }
                         ContentPart::Image(img) => image(img),
                         _ => continue,
                     };
@@ -176,16 +179,34 @@ fn image(img: &ion_wire::ImageData) -> Value {
     json!({"type": "image", "mimeType": img.media_type, "data": img.data_b64})
 }
 
-async fn text(tx: &Sender, id: &str, kind: &str, s: &str) -> Result<(), ProtoError> {
-    if !s.is_empty() {
+async fn text(tx: &Sender, id: &str, kind: &str, mut s: &str) -> Result<(), ProtoError> {
+    while !s.is_empty() {
+        // A JSON control character can take six bytes after escaping.
+        let mut bytes = 0;
+        let chunk = &s[..s.floor_char_boundary(s.len().min(1024 * 1024))];
+        let end = chunk
+            .char_indices()
+            .find_map(|(i, ch)| {
+                bytes += if ch <= '\u{1f}' {
+                    6
+                } else if matches!(ch, '"' | '\\') {
+                    2
+                } else {
+                    ch.len_utf8()
+                };
+                (bytes > crate::framing::MAX_LINE_BYTES - 1024).then_some(i)
+            })
+            .unwrap_or(chunk.len());
+        let (chunk, rest) = s.split_at(end);
         update(
             tx,
             id,
             json!({
-                "sessionUpdate": kind, "content": {"type": "text", "text": s}
+                "sessionUpdate": kind, "content": {"type": "text", "text": chunk}
             }),
         )
         .await?;
+        s = rest;
     }
     Ok(())
 }

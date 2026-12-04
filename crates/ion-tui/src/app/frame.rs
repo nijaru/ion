@@ -78,6 +78,8 @@ impl TuiApp {
                 "Stopping"
             } else if let Some(status) = self.status {
                 status
+            } else if self.passive {
+                "Interrupted turn paused; type /resume to recover"
             } else if !self.follow_ups.is_empty() {
                 "Prompt queued"
             } else if self.active.is_some() {

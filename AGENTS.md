@@ -2,7 +2,7 @@
 
 ## Architecture invariants
 
-- **One sans-I/O engine (`ion-core`), one SQLite WAL writer per Session.** Commit accepted input, assistant output, tool intent, and observed outcomes before publishing them. Surface lost commit acknowledgments as `CommitUncertain`; never silently replay an unknown effect.
+- **One sans-I/O engine (`ion-core`), one journal writer per Session.** Saved sessions use `SqliteJournal` in WAL mode. In-memory (`--no-session`) sessions use `MemJournal`. Commit accepted input, assistant output, tool intent, and observed outcomes before publishing them. Surface lost commit acknowledgments as `CommitUncertain`; never silently replay an unknown effect.
 - **Strict one-way crate layering:** `ion-wire` → `ion-core` → `ion-runtime` → `ion-coding` / `ion-proto` / `ion-tui` → `ion-cli`. `ion-core` stays free of Tokio, OS shell, HTTP, and UI so `--no-default-features --target wasm32-unknown-unknown` always builds.
 - **Separate custody from reading and display:** `SessionActor` owns the writer lease; detached `History` reads SQLite snapshots without retaining writer custody; `Observer` is disposable and never cancels work on drop.
 - **Observable Pi usability, not ABI parity:** match stock Pi defaults and ergonomics across everyday coding workflows and provide a clean embedded Rust SDK; justify departures by concrete benefit or stronger custody.

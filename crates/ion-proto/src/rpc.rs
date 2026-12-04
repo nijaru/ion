@@ -5,8 +5,8 @@ pub use types::{Command, ErrorCode, Notification, Reply, Request, Response};
 
 use std::{future::pending, io};
 
-use ion_core::RecoveryProof;
-use ion_runtime::{Admission, CloseMode, Notice, Observer, Session};
+use ion_core::{JournalError, MachineError, RecoveryProof};
+use ion_runtime::{Admission, CloseMode, Notice, Observer, RuntimeError, Session};
 use ion_wire::{ContentPart, Message, Role};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader},
@@ -48,7 +48,12 @@ async fn serve_until(
     let (tx, rx) = mpsc::channel(QUEUE);
     let mut out = std::pin::pin!(pump(writer, rx));
     {
-        let mut obs = std::pin::pin!(forward(session.observe(), &tx));
+        let fatal_slot = tx
+            .reserve()
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        let mut obs = session.observe();
+        let mut notices = std::pin::pin!(forward(&mut obs, &tx));
         let end = tokio::select! {
             biased;
             () = &mut shutdown => {
@@ -59,7 +64,7 @@ async fn serve_until(
                 stop(session).await?;
                 return disconnected(out);
             }
-            err = &mut obs => Err(err),
+            end = &mut notices => end.map(|()| End::ObserverClosed),
             end = commands(&session, &mut reader, &tx) => end,
         };
         match end {
@@ -71,12 +76,12 @@ async fn serve_until(
                             CloseMode::Drain => {
                                 session
                                     .drain_until(async {
-                                        lost = Some(tokio::select! {
+                                        lost = tokio::select! {
                                             biased;
-                                            () = &mut shutdown => Ok(()),
-                                            out = &mut out => out,
-                                            input = eof(&mut reader) => input,
-                                        });
+                                            () = &mut shutdown => Some(Ok(())),
+                                            out = &mut out => Some(out),
+                                            input = eof(&mut reader) => input.err().map(Err),
+                                        };
                                     })
                                     .await
                             }
@@ -85,16 +90,27 @@ async fn serve_until(
                     });
                     tokio::select! {
                         biased;
-                        err = &mut obs => {
-                            settled(close.await?)?;
-                            return disconnected(Err(err));
+                        end = &mut notices => {
+                            let report = close.await;
+                            disconnected(end)?;
+                            report
                         }
                         report = &mut close => report,
                     }
                 };
                 if let Some(end) = lost {
-                    settled(report?)?;
+                    settled(report?.cleanup_errors)?;
                     return disconnected(end);
+                }
+                if let Err(err) = &report
+                    && matches!(
+                        err,
+                        RuntimeError::Journal(
+                            JournalError::CommitUncertain(_) | JournalError::Fenced
+                        )
+                    )
+                {
+                    fatal_slot.send(fatal(err)?);
                 }
                 slot.send(reply(
                     id,
@@ -104,6 +120,15 @@ async fn serve_until(
                         })
                         .map_err(Into::into),
                 )?);
+            }
+            Ok(End::ObserverClosed) => {
+                if let Some(err) = session.terminal_error() {
+                    fatal_slot.send(fatal(&err)?);
+                    // The actor's terminal error is already queued for the client.
+                    let _ = session.close_with(CloseMode::StopAndJoin).await;
+                } else {
+                    stop(session).await?;
+                }
             }
             end => {
                 stop(session).await?;
@@ -119,6 +144,7 @@ async fn serve_until(
 
 enum End<'a> {
     Eof,
+    ObserverClosed,
     Close {
         id: Option<String>,
         mode: CloseMode,
@@ -217,8 +243,21 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
         },
         Command::Resume {
             expected_generation: generation,
+            turn,
         } => {
-            let turn = match session.status().await?.1 {
+            let status = session.status_detail().await?;
+            let active = status.active_turn.filter(|_| status.passive);
+            if turn.is_some() && turn != active {
+                return Err(ProtoError::InvalidRequest(
+                    "turn must match the passive turn",
+                ));
+            }
+            if !status.passive
+                && let Some(turn) = status.active_turn
+            {
+                return Err(RuntimeError::from(MachineError::TurnActive(turn)).into());
+            }
+            let turn = match active {
                 Some(turn) => {
                     session
                         .resume(RecoveryProof::CustodyLost {
@@ -233,8 +272,13 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             Response::Resumed { turn }
         }
         Command::Status => {
-            let (rev, active_turn) = session.status().await?;
-            Response::Status { rev, active_turn }
+            let st = session.status_detail().await?;
+            Response::Status {
+                rev: st.rev,
+                active_turn: st.active_turn,
+                passive: st.passive,
+                generation: st.generation,
+            }
         }
         Command::Entries { .. } | Command::Close { .. } => {
             return Err(io::Error::other("request was routed to the wrong handler").into());
@@ -253,18 +297,10 @@ fn input(text: String, images: Vec<ion_wire::ImageData>) -> Message {
     }
 }
 
-async fn forward(mut obs: Observer, tx: &mpsc::Sender<Vec<u8>>) -> ProtoError {
-    match notices(&mut obs, tx).await {
-        Ok(()) => std::future::pending().await,
-        Err(err) => err,
-    }
-}
-
-async fn notices(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), ProtoError> {
+async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), ProtoError> {
     const RESERVED: usize = 4;
     let mut dropped = 0u64;
-    let mut open = true;
-    while open || dropped > 0 {
+    loop {
         tokio::select! {
             biased;
             room = tx.reserve_many(RESERVED + 1), if dropped > 0 => {
@@ -274,7 +310,7 @@ async fn notices(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
                     dropped = 0;
                 }
             }
-            msg = obs.recv(), if open => {
+            msg = obs.recv() => {
                 let msg = match msg {
                     Some(Notice::Committed(rec)) => Notification::Committed { seq: rec.seq, entry: rec.entry },
                     Some(Notice::TurnSettled { turn, outcome }) => Notification::TurnSettled { turn, outcome },
@@ -283,7 +319,7 @@ async fn notices(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
                         dropped = dropped.saturating_add(n);
                         continue;
                     }
-                    None => { open = false; continue; }
+                    None => return Ok(()),
                 };
                 let sent = if dropped == 0 && tx.capacity() > RESERVED {
                     match encode(&msg, MAX_LINE_BYTES) {
@@ -300,7 +336,6 @@ async fn notices(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
             }
         }
     }
-    Ok(())
 }
 
 fn queue_error(err: mpsc::error::TrySendError<Vec<u8>>) -> ProtoError {
@@ -310,12 +345,31 @@ fn queue_error(err: mpsc::error::TrySendError<Vec<u8>>) -> ProtoError {
     }
 }
 
+fn runtime_code(err: &RuntimeError) -> ErrorCode {
+    match err {
+        RuntimeError::Journal(JournalError::CommitUncertain(_)) => ErrorCode::CommitUncertain,
+        RuntimeError::Journal(JournalError::Fenced) => ErrorCode::Fenced,
+        _ => ErrorCode::Runtime,
+    }
+}
+
+fn fatal(err: &RuntimeError) -> Result<Vec<u8>, ProtoError> {
+    encode(
+        &Notification::Fatal {
+            code: runtime_code(err),
+            message: err.to_string(),
+        },
+        MAX_LINE_BYTES,
+    )
+}
+
 fn reply(id: Option<String>, out: Result<Response, ProtoError>) -> Result<Vec<u8>, ProtoError> {
     let response = match out {
         Ok(response) => response,
         Err(err) => Response::Error {
             code: match err {
-                ProtoError::Json(_) => ErrorCode::InvalidRequest,
+                ProtoError::Json(_) | ProtoError::InvalidRequest(_) => ErrorCode::InvalidRequest,
+                ProtoError::Runtime(ref err) => runtime_code(err),
                 ProtoError::FrameTooLarge => ErrorCode::FrameTooLarge,
                 ProtoError::HistoryGap(_) => ErrorCode::HistoryGap,
                 ProtoError::EntryTooLarge(_) => ErrorCode::EntryTooLarge,

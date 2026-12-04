@@ -143,9 +143,9 @@ async fn unobserved_mcp_call_propagates_through_code_exec() {
             "code":format!("try:\n    call_tool('{ECHO}', {{'text':'crash'}})\nexcept Exception:\n    pass")
         }),
     );
-    let tools = mcp.tools_with_discovery(vec![Arc::new(
-        ion_coding::code_mode::CodeExecTool::default(),
-    )]);
+    let tools = mcp.tools_with_discovery(vec![Arc::new(ion_coding::code_mode::CodeExecTool::new(
+        ion_coding::code_mode::CodeLimits::default().allow_untracked_memory(),
+    ))]);
     let (rt, _) = runtime(tools, vec![batch(vec![code])]);
     let s = rt.open_memory().await.unwrap();
     s.prompt("crash").await.unwrap();

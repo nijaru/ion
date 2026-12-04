@@ -62,6 +62,36 @@ impl CatalogHandle {
 
     /// Merges registrations into this session's staged or current catalog.
     pub fn extend(&self, tools: Vec<Arc<dyn Tool>>) -> Result<Vec<String>, RuntimeError> {
+        self.extend_checked(tools, |_| Ok(()))
+    }
+
+    /// Applies a namespace limit to the staged catalog, including extensions from this attempt.
+    pub fn extend_bounded(
+        &self,
+        tools: Vec<Arc<dyn Tool>>,
+        identity_prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, RuntimeError> {
+        self.extend_checked(tools, |next| {
+            if next
+                .values()
+                .filter(|entry| entry.identity.starts_with(identity_prefix))
+                .count()
+                > limit
+            {
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "catalog limit of {limit} active tools for {identity_prefix}"
+                )));
+            }
+            Ok(())
+        })
+    }
+
+    fn extend_checked(
+        &self,
+        tools: Vec<Arc<dyn Tool>>,
+        check: impl FnOnce(&BTreeMap<String, Arc<Registered>>) -> Result<(), RuntimeError>,
+    ) -> Result<Vec<String>, RuntimeError> {
         let tools = ToolCatalog::new(tools)?;
         let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
         let mut next = staged.as_ref().unwrap_or(&self.active).0.as_ref().clone();
@@ -91,9 +121,52 @@ impl CatalogHandle {
             accepted.push(name.clone());
         }
         if !accepted.is_empty() {
+            check(&next)?;
             *staged = Some(ToolCatalog(Arc::new(next)));
         }
         Ok(accepted)
+    }
+
+    /// Refreshes existing registrations in a namespace and retires missing names.
+    pub fn reconcile(
+        &self,
+        identity_prefix: &str,
+        mut lookup: impl FnMut(&str) -> Option<Arc<dyn Tool>>,
+    ) -> Result<(), RuntimeError> {
+        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
+        let mut next = staged.as_ref().unwrap_or(&self.active).0.as_ref().clone();
+        let mut remove = Vec::new();
+        let mut update = Vec::new();
+        for (name, old) in next
+            .iter()
+            .filter(|(_, old)| old.identity.starts_with(identity_prefix))
+        {
+            let Some(tool) = lookup(name).filter(|tool| tool.execution_identity() == old.identity)
+            else {
+                remove.push(name.clone());
+                continue;
+            };
+            let spec = tool.spec();
+            if self.ceiling.is_none() && spec.name == *name && spec != old.spec {
+                update.push(tool);
+            } else if spec != old.spec {
+                remove.push(name.clone());
+            }
+        }
+        if !remove.is_empty() || !update.is_empty() {
+            for name in remove {
+                next.remove(&name);
+            }
+            let update = ToolCatalog::new(update)?;
+            next.extend(
+                update
+                    .0
+                    .iter()
+                    .map(|(name, entry)| (name.clone(), entry.clone())),
+            );
+            *staged = Some(ToolCatalog(Arc::new(next)));
+        }
+        Ok(())
     }
 
     pub(crate) fn take(&self) -> Option<ToolCatalog> {

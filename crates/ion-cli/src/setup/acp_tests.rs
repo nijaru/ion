@@ -36,7 +36,7 @@ async fn request(
 }
 
 #[tokio::test]
-async fn acp_replaces_and_reaps_the_previous_mcp_process() {
+async fn acp_keeps_both_mcp_processes_until_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let cli = Cli::parse_from(["ion", "--no-session", "acp"]);
     let python = env::split_paths(&env::var_os("PATH").unwrap())
@@ -103,7 +103,7 @@ for line in sys.stdin:
     let (front, back) = tokio::io::duplex(8192);
     let (rx, tx) = tokio::io::split(back);
     let task = tokio::spawn(ion_proto::acp::serve(
-        setup.acp(&cli).unwrap(),
+        setup.acp(&cli).await.unwrap(),
         BufReader::new(rx),
         tx,
     ));
@@ -137,7 +137,7 @@ for line in sys.stdin:
             )
             .await;
             if let Some(pid) = prev {
-                assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+                assert_eq!(kill(pid, None), Ok(()));
             }
             let res = request(
                 &mut rx,
@@ -159,7 +159,9 @@ for line in sys.stdin:
         }
         tx.shutdown().await.unwrap();
         task.await.unwrap().unwrap();
-        assert_eq!(kill(prev.unwrap(), None), Err(Errno::ESRCH));
+        for pid in pids() {
+            assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+        }
     })
     .await
     .unwrap();

@@ -302,12 +302,19 @@ async fn resume_checks_generation_on_a_passive_journal() {
     let generation = active.generation;
     drop(db);
     let (mut client, task) = rpc(rt.open_existing(&path).await.unwrap(), 4096);
+    client.send(json!({"id":"status", "cmd":"status"})).await;
+    let status = client.reply("status").await;
+    assert_eq!(status["passive"], true);
+    assert_eq!(status["generation"], generation);
+    assert_eq!(status["active_turn"], json!(active.turn));
+    client.send(json!({"id":"other", "cmd":"resume", "turn":active.turn.0 + 1, "expected_generation":generation})).await;
+    assert_eq!(client.reply("other").await["code"], "invalid_request");
     client
         .send(json!({"id":"bad", "cmd":"resume", "expected_generation":generation + 1}))
         .await;
     assert_eq!(client.reply("bad").await["type"], "error");
     client
-        .send(json!({"id":"ok", "cmd":"resume", "expected_generation":generation}))
+        .send(json!({"id":"ok", "cmd":"resume", "turn":active.turn, "expected_generation":generation}))
         .await;
     assert_eq!(client.reply("ok").await["turn"], json!(active.turn));
     client

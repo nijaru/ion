@@ -19,6 +19,8 @@ pub struct CodeExecTool {
 }
 
 impl CodeExecTool {
+    /// Execution requires a tracking allocator by default. Embedders can install
+    /// `monty_alloc::LimitedAllocator` globally or use [CodeLimits::allow_untracked_memory].
     pub fn new(limits: CodeLimits) -> Self {
         Self {
             limits,
@@ -121,10 +123,26 @@ impl Tool for CodeExecTool {
     }
 
     fn execution_identity(&self) -> String {
+        let CodeLimits {
+            max_duration,
+            max_recursion_depth,
+            max_suspensions,
+            max_print_bytes,
+            max_result_bytes,
+            max_code_bytes,
+            require_memory_tracker,
+        } = self.limits;
+        // Saved CLI turns use this identity in their recovery proof.
+        let policy = if require_memory_tracker {
+            ""
+        } else {
+            ":allow_untracked_memory"
+        };
         format!(
-            "{}:v1:{:?}:{:?}",
+            "{}:v1:CodeLimits {{ max_duration: {max_duration:?}, max_recursion_depth: {max_recursion_depth}, \
+             max_suspensions: {max_suspensions}, max_print_bytes: {max_print_bytes}, max_result_bytes: {max_result_bytes}, \
+             max_code_bytes: {max_code_bytes} }}:{:?}{policy}",
             std::any::type_name::<Self>(),
-            self.limits,
             self.tools
         )
     }

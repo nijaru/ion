@@ -75,7 +75,11 @@ impl TuiApp {
         }
         let text = self.composer.take();
         self.status = None;
-        if self.active.is_none() {
+        if text.trim() == "/resume" {
+            self.actions.push_back(Action::Resume);
+            return;
+        }
+        if self.active.is_none() || self.passive {
             match text.trim() {
                 "/quit" | "/exit" => {
                     self.actions.push_back(Action::Exit);

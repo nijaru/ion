@@ -41,6 +41,7 @@ pub enum Mode {
 pub enum Action {
     Submit { intent: Intent, text: String },
     Interrupt,
+    Resume,
     Exit,
 }
 
@@ -80,6 +81,7 @@ pub struct TuiApp {
     active: Option<TurnId>,
     settled: Option<TurnId>,
     stopping: bool,
+    passive: bool,
     follow_ups: VecDeque<String>,
     status: Option<&'static str>,
     actions: VecDeque<Action>,
@@ -110,6 +112,7 @@ impl TuiApp {
             active: None,
             settled: None,
             stopping: false,
+            passive: false,
             follow_ups: VecDeque::new(),
             status: None,
             actions: VecDeque::new(),
@@ -331,7 +334,7 @@ impl TuiApp {
             }
             Entry::TurnEnded { turn, .. } => self.settle(*turn),
             Entry::TurnStopRequested { turn, .. } if self.active == Some(*turn) => {
-                self.stopping = true
+                self.stopping = !self.passive
             }
             _ => {}
         }
@@ -375,6 +378,7 @@ impl TuiApp {
         }
         if self.active == Some(turn) {
             self.active = None;
+            self.passive = false;
             self.stopping = false;
         }
     }

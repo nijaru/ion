@@ -50,7 +50,7 @@ async fn method_direction_and_raw_id_round_trip() {
                 .contains(&format!("\"id\":{raw},"))
         );
         if raw.starts_with('"') {
-            assert_eq!(msg["error"]["code"], -32000);
+            assert_eq!(msg["error"]["code"], -32603);
         } else {
             assert_eq!(msg["result"]["stopReason"], "end_turn");
         }
@@ -65,7 +65,13 @@ async fn failed_load_keeps_prior_binding_and_releases_candidate() {
     let target = "ca";
     let path = make_path(&dir, target);
     let script = ScriptedProvider::new([
-        say(&"x".repeat(MAX_LINE_BYTES)),
+        response(
+            StopReason::EndTurn,
+            vec![ContentPart::Image(ion_wire::ImageData {
+                media_type: "image/png".into(),
+                data_b64: "a".repeat(MAX_LINE_BYTES),
+            })],
+        ),
         say("first"),
         say("still bound"),
     ]);
@@ -97,9 +103,9 @@ async fn failed_load_keeps_prior_binding_and_releases_candidate() {
     assert_eq!(client.reply("load").await["error"]["code"], -32602);
 
     client.send(load(&dir, json!("invalid/id"))).await;
-    assert_eq!(client.reply("load").await["error"]["code"], -32000);
+    assert_eq!(client.reply("load").await["error"]["code"], -32602);
     client.send(load(&dir, json!(target))).await;
-    assert_eq!(client.reply("load").await["error"]["code"], -32000);
+    assert_eq!(client.reply("load").await["error"]["code"], -32603);
     let _db = SqliteJournal::open_existing(&path).unwrap();
     client.send(prompt("again", &id, "again")).await;
     assert_eq!(
@@ -281,7 +287,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for Tracked<W> {
 }
 
 #[tokio::test]
-async fn late_cancel_while_response_flushes_cannot_cancel_queued_prompt() {
+async fn cancel_while_response_flushes_targets_the_queued_prompt() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let script = Arc::new(ScriptedProvider::new([say("first"), say("second")]));
@@ -315,9 +321,9 @@ async fn late_cancel_while_response_flushes_cannot_cancel_queued_prompt() {
     );
     assert_eq!(
         client.reply("second").await["result"]["stopReason"],
-        "end_turn"
+        "cancelled"
     );
-    assert_eq!(script.requests().len(), 2);
+    assert_eq!(script.requests().len(), 1);
     client.eof().await;
     joined(task).await;
 }

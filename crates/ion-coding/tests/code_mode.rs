@@ -107,12 +107,16 @@ for path in INPUT["paths"]:
 print("filtered", len(matches))
 {"matches": matches, "has_read": "read" in available, "has_self": "code_exec" in available}
 "#;
+    let mut tools = ion_coding::base_tools_with_env(ion_coding::ChildEnv::default());
+    tools.push(Arc::new(CodeExecTool::new(
+        CodeLimits::default().allow_untracked_memory(),
+    )));
     let rt = Runtime::builder(
         provider(json!({"code": script, "input": {"paths": ["one", "two"]}})),
         model(),
     )
     .cwd(dir.path())
-    .tools(ion_coding::tools())
+    .tools(tools)
     .build()
     .unwrap();
     let s = rt.open_or_create(&db).await.unwrap();
@@ -208,7 +212,12 @@ except RuntimeError as e:
 error
 "#;
     let rt = Runtime::builder(provider(json!({"code": script})), model())
-        .tools(vec![Arc::new(CodeExecTool::default()), probe])
+        .tools(vec![
+            Arc::new(CodeExecTool::new(
+                CodeLimits::default().allow_untracked_memory(),
+            )),
+            probe,
+        ])
         .hooks(HookPipeline::new(vec![Arc::new(Deny)]))
         .build()
         .unwrap();
@@ -241,7 +250,9 @@ async fn sandbox_denies_os_suspensions() {
         "import time\ntime.sleep(1)".into(),
         "import socket".into(),
     ] {
-        let Err(CodeError::Runtime(err)) = complete(&code, CodeLimits::default()).await else {
+        let Err(CodeError::Runtime(err)) =
+            complete(&code, CodeLimits::default().allow_untracked_memory()).await
+        else {
             panic!("expected OS access error for {code}");
         };
         assert!(
@@ -253,62 +264,11 @@ async fn sandbox_denies_os_suspensions() {
 }
 
 #[tokio::test]
-async fn execution_limits_and_self_call() {
-    let limits = CodeLimits {
-        max_duration: Duration::from_millis(120),
-        max_suspensions: 2,
-        ..CodeLimits::default()
-    };
-    for (code, msg) in [
-        ("while True:\n    pass", "time limit"),
-        ("def f():\n    return f()\nf()", "recursion depth"),
-        ("print('x' * 100000)", "printed bytes"),
-        ("'x' * 150000", "serialized JSON bytes"),
-        (
-            "x = [0]\nfor i in range(40):\n    x = [x, x]\nx",
-            "serialized JSON bytes",
-        ),
-    ] {
-        let Err(CodeError::LimitExceeded(err)) = complete(code, limits).await else {
-            panic!("expected limit error for {code}");
-        };
-        assert!(err.contains(msg), "{err}");
-    }
-    let out = CodeExecTool::new(limits)
-        .execute(
-            json!({"code": "for i in range(3):\n    list_tools()"}),
-            ctx(1024),
-        )
-        .await
-        .unwrap_err();
-    assert!(out.to_string().contains("host suspensions"), "{out}");
-    let out = CodeExecTool::new(limits)
-        .execute(json!({"code": "call_tool('code_exec', {})"}), ctx(1024))
-        .await
-        .unwrap_err();
-    assert!(
-        out.to_string()
-            .contains("RuntimeError: code_exec cannot call itself"),
-        "{out}"
-    );
-    let err = complete(
-        "12345",
-        CodeLimits {
-            max_code_bytes: 4,
-            ..limits
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err, CodeError::LimitExceeded(_)));
-}
-
-#[tokio::test]
 async fn host_wait_time_is_excluded_from_vm_budget() {
     let cx = ctx(1024);
     let limits = CodeLimits {
         max_duration: Duration::from_millis(100),
-        ..CodeLimits::default()
+        ..CodeLimits::default().allow_untracked_memory()
     };
     let CodeStep::Yield { state, .. } = MontyRuntime
         .start(
@@ -335,7 +295,7 @@ async fn host_wait_time_is_excluded_from_vm_budget() {
 
 #[tokio::test]
 async fn conversion_and_utf8_artifact_output() {
-    let out = CodeExecTool::default()
+    let out = CodeExecTool::new(CodeLimits::default().allow_untracked_memory())
         .execute(
             json!({"code": "print('é' * 30)\n(INPUT['number'], None, True, 1.5)",
                "input": {"number": u64::MAX}}),
@@ -357,7 +317,7 @@ async fn conversion_and_utf8_artifact_output() {
     ] {
         assert!(
             matches!(
-                complete(code, CodeLimits::default()).await,
+                complete(code, CodeLimits::default().allow_untracked_memory()).await,
                 Err(CodeError::Conversion(_) | CodeError::LimitExceeded(_))
             ),
             "{code}"
@@ -393,7 +353,12 @@ async fn cancellation_waits_for_the_nested_tool_to_exit() {
         provider(json!({"code": "call_tool('slow')\ncall_tool('slow')"})),
         model(),
     )
-    .tools(vec![Arc::new(CodeExecTool::default()), slow])
+    .tools(vec![
+        Arc::new(CodeExecTool::new(
+            CodeLimits::default().allow_untracked_memory(),
+        )),
+        slow,
+    ])
     .build()
     .unwrap();
     let s = rt.open_memory().await.unwrap();

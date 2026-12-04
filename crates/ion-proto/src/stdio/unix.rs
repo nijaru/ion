@@ -27,7 +27,7 @@ pub fn stdout() -> io::Result<impl AsyncWrite + Unpin> {
 
 enum Stdio {
     Pollable(AsyncFd<Nonblock>),
-    File(Nonblock),
+    File(tokio::fs::File),
 }
 
 struct Nonblock {
@@ -39,6 +39,9 @@ impl Stdio {
     fn new(file: File, interest: Interest) -> io::Result<Self> {
         let ty = file.metadata()?.file_type();
         let tty = isatty(&file).unwrap_or(false);
+        if !ty.is_fifo() && !ty.is_socket() && !tty {
+            return Ok(Self::File(tokio::fs::File::from_std(file)));
+        }
         let flags = OFlag::from_bits_retain(fcntl(&file, FcntlArg::F_GETFL)?);
         let restore_blocking = !flags.contains(OFlag::O_NONBLOCK);
         if restore_blocking {
@@ -48,11 +51,7 @@ impl Stdio {
             file,
             restore_blocking,
         };
-        if ty.is_fifo() || ty.is_socket() || tty {
-            Ok(Self::Pollable(register(fd, interest)?))
-        } else {
-            Ok(Self::File(fd))
-        }
+        Ok(Self::Pollable(register(fd, interest)?))
     }
 }
 
@@ -89,16 +88,17 @@ impl AsyncRead for Stdio {
         if dst.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+        let fd = match self.get_mut() {
+            Self::File(file) => return Pin::new(file).poll_read(cx, dst),
+            Self::Pollable(fd) => fd,
+        };
         let coop = ready!(poll_proceed(cx));
         let buf = dst.initialize_unfilled();
-        let n = match self.get_mut() {
-            Self::File(fd) => fd.file.read(buf)?,
-            Self::Pollable(fd) => loop {
-                let mut ready = ready!(fd.poll_read_ready(cx))?;
-                if let Ok(out) = ready.try_io(|fd| (&fd.get_ref().file).read(buf)) {
-                    break out?;
-                }
-            },
+        let n = loop {
+            let mut ready = ready!(fd.poll_read_ready(cx))?;
+            if let Ok(out) = ready.try_io(|fd| (&fd.get_ref().file).read(buf)) {
+                break out?;
+            }
         };
         dst.advance(n);
         coop.made_progress();
@@ -112,25 +112,68 @@ impl AsyncWrite for Stdio {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        let fd = match self.get_mut() {
+            Self::File(file) => return Pin::new(file).poll_write(cx, buf),
+            Self::Pollable(fd) => fd,
+        };
         let coop = ready!(poll_proceed(cx));
-        let n = match self.get_mut() {
-            Self::File(fd) => fd.file.write(buf)?,
-            Self::Pollable(fd) => loop {
-                let mut ready = ready!(fd.poll_write_ready(cx))?;
-                if let Ok(out) = ready.try_io(|fd| (&fd.get_ref().file).write(buf)) {
-                    break out?;
-                }
-            },
+        let n = loop {
+            let mut ready = ready!(fd.poll_write_ready(cx))?;
+            if let Ok(out) = ready.try_io(|fd| (&fd.get_ref().file).write(buf)) {
+                break out?;
+            }
         };
         coop.made_progress();
         Poll::Ready(Ok(n))
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::File(file) => Pin::new(file).poll_flush(cx),
+            Self::Pollable(_) => Poll::Ready(Ok(())),
+        }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.poll_flush(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::poll_fn, sync::mpsc};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    #[test]
+    fn regular_file_stdio_uses_the_blocking_pool_and_flushes() {
+        let path = std::env::temp_dir().join(format!("ion-stdio-test-{}", std::process::id()));
+        let file = File::create_new(&path).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut out = Stdio::new(file, Interest::WRITABLE).unwrap();
+            let (release, wait) = mpsc::channel();
+            let busy = tokio::task::spawn_blocking(move || wait.recv().unwrap());
+            out.write_all(b"redirected").await.unwrap();
+            poll_fn(|cx| {
+                assert!(Pin::new(&mut out).poll_flush(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            release.send(()).unwrap();
+            busy.await.unwrap();
+            out.shutdown().await.unwrap();
+
+            let mut input = Stdio::new(File::open(&path).unwrap(), Interest::READABLE).unwrap();
+            let mut buf = Vec::new();
+            input.read_to_end(&mut buf).await.unwrap();
+            assert_eq!(buf, b"redirected");
+        });
+        std::fs::remove_file(path).unwrap();
     }
 }

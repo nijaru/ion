@@ -13,6 +13,9 @@ use tokio::time::timeout;
 
 #[path = "mcp/custody.rs"]
 mod custody;
+#[path = "mcp/discovery.rs"]
+mod discovery;
+
 #[path = "mcp/http.rs"]
 mod http;
 

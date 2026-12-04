@@ -112,7 +112,7 @@ impl Fault {
         Self::new(-32700, err.to_string())
     }
 
-    fn invalid(err: impl std::fmt::Display) -> Self {
+    pub fn invalid(err: impl std::fmt::Display) -> Self {
         Self::new(-32600, err.to_string())
     }
 
@@ -125,7 +125,7 @@ impl Fault {
     }
 
     pub fn runtime(err: impl std::fmt::Display) -> Self {
-        Self::new(-32000, err.to_string())
+        Self::new(-32603, err.to_string())
     }
 }
 
@@ -162,6 +162,8 @@ pub(super) struct Prompt {
     #[serde(flatten)]
     pub target: Target,
     prompt: Vec<Block>,
+    #[serde(skip)]
+    pub cancelled: bool,
 }
 
 impl Prompt {
@@ -173,6 +175,9 @@ impl Prompt {
                 .into_iter()
                 .map(|block| match block {
                     Block::Text { text } => ContentPart::Text(text),
+                    Block::ResourceLink { uri, name } => {
+                        ContentPart::Text(format!("{name} ({uri})"))
+                    }
                     Block::Image { data, mime_type } => ContentPart::Image(ImageData {
                         data_b64: data,
                         media_type: mime_type,
@@ -188,6 +193,10 @@ impl Prompt {
 enum Block {
     Text {
         text: String,
+    },
+    ResourceLink {
+        uri: String,
+        name: String,
     },
     Image {
         data: String,

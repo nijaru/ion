@@ -35,10 +35,28 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(cli: &Cli) -> Result<Self> {
+    pub async fn new(cli: &Cli) -> Result<Self> {
+        let (model, read_only, code_mode, no_instructions) = (
+            cli.model.clone(),
+            cli.read_only,
+            cli.code_mode,
+            cli.no_instructions,
+        );
+        tokio::task::spawn_blocking(move || {
+            Self::load(model.as_deref(), read_only, code_mode, no_instructions)
+        })
+        .await?
+    }
+
+    fn load(
+        model: Option<&str>,
+        read_only: bool,
+        code_mode: bool,
+        no_instructions: bool,
+    ) -> Result<Self> {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
-        let route = select(&cfg, cli.model.as_deref())?;
+        let route = select(&cfg, model)?;
         let client = HttpProvider::new(home.resolve_endpoint(&route)?)?;
         let scrub_env = cfg
             .active
@@ -48,7 +66,7 @@ impl Setup {
             .filter_map(|r| r.api_key_env.clone())
             .collect();
         let env = ChildEnv::new(Vec::new(), scrub_env);
-        let mcp_cfg = if cli.read_only {
+        let mcp_cfg = if read_only {
             McpConfig::default()
         } else {
             McpConfig::load(&home)?
@@ -58,9 +76,9 @@ impl Setup {
             client: Arc::new(client),
             model: model_ref(route),
             cfg: Arc::new(cfg),
-            read_only: cli.read_only,
-            code_mode: cli.code_mode,
-            no_instructions: cli.no_instructions,
+            read_only,
+            code_mode,
+            no_instructions,
             env,
             mcp_cfg,
         })
@@ -84,32 +102,43 @@ impl Setup {
     }
 
     pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
-        let cwd = match &cli.cwd {
-            Some(path) => path.canonicalize()?,
-            None => env::current_dir()?,
-        };
-        if !cwd.metadata()?.is_dir() {
-            return Err(
-                io::Error::new(io::ErrorKind::NotADirectory, "cwd is not a directory").into(),
-            );
-        }
-        let rt = self.runtime(cwd, mcp)?;
-        if cli.no_session {
-            return Ok(rt.open_memory().await?);
-        }
-        let path = match &cli.session {
-            Some(path) => path.clone(),
-            None => {
-                let dir = self.home.sessions();
-                ion_core::sqlite::create_private_dir_all(&dir)?;
-                dir.join(format!("{}.db", Uuid::now_v7()))
+        let setup = self.clone();
+        let mcp = mcp.cloned();
+        let (cwd, no_session, path) = (cli.cwd.clone(), cli.no_session, cli.session.clone());
+        let (rt, path) = tokio::task::spawn_blocking(move || {
+            let cwd = match cwd {
+                Some(path) => path.canonicalize()?,
+                None => env::current_dir()?,
+            };
+            if !cwd.metadata()?.is_dir() {
+                return Err(
+                    io::Error::new(io::ErrorKind::NotADirectory, "cwd is not a directory").into(),
+                );
             }
-        };
-        Ok(rt.open_or_create(path).await?)
+            let rt = setup.runtime(cwd, mcp.as_ref())?;
+            let path = match (no_session, path) {
+                (true, _) => None,
+                (false, Some(path)) => Some(path),
+                (false, None) => {
+                    let dir = setup.home.sessions();
+                    ion_core::sqlite::create_private_dir_all(&dir)?;
+                    Some(dir.join(format!("{}.db", Uuid::now_v7())))
+                }
+            };
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((rt, path))
+        })
+        .await??;
+        Ok(match path {
+            Some(path) => rt.open_or_create(path).await?,
+            None => rt.open_memory().await?,
+        })
     }
 
-    pub fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
-        let limit = cli.cwd.as_deref().map(Path::canonicalize).transpose()?;
+    pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
+        let cwd = cli.cwd.clone();
+        let limit =
+            tokio::task::spawn_blocking(move || cwd.as_deref().map(Path::canonicalize).transpose())
+                .await??;
         let dir = (!cli.no_session).then(|| self.home.sessions());
         let setup = self.clone();
         Ok(SessionFactory::with_runtime_cleanup(dir, move |cwd| {

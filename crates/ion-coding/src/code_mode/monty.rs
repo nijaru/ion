@@ -1,14 +1,15 @@
 use std::{
     borrow::Cow,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::atomic::Ordering,
 };
 
 use ::monty::{FunctionCall, MontyRun, RunProgress};
 use ion_runtime::ToolContext;
 use monty_types::{
-    CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, MontyException, MontyObject,
-    NameLookupResult, OsPolicy, PrintWriter, PrintWriterCallback, RandomStart, ResourceLimits,
-    ResourceTracker, SleepMode,
+    CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, LIVE_MEMORY, MontyException,
+    MontyObject, NameLookupResult, OsPolicy, PrintWriter, PrintWriterCallback, RandomStart,
+    ResourceLimits, ResourceTracker, SleepMode,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +47,10 @@ impl CodeRuntime for MontyRuntime {
         ctx: &ToolContext,
     ) -> Result<CodeStep<Self::State>, CodeError> {
         check_cancel(ctx)?;
+        let tracked = LIVE_MEMORY.load(Ordering::Relaxed) != 0;
+        if limits.require_memory_tracker && !tracked {
+            return Err(CodeError::MemoryTrackerUnavailable);
+        }
         if code.len() > limits.max_code_bytes {
             return Err(CodeError::LimitExceeded("source bytes".into()));
         }
@@ -63,13 +68,14 @@ impl CodeRuntime for MontyRuntime {
                 random_start: RandomStart::CallHost,
                 ..OsPolicy::default()
             });
-            let tracker = ResourceTracker::new(
-                ResourceLimits::default()
-                    .max_feed_duration(limits.max_duration)
-                    .max_recursion_depth(limits.max_recursion_depth)
-                    .max_memory(VM_ALLOCATION_LIMIT)
-                    .max_suspensions(limits.max_suspensions),
-            );
+            let mut budget = ResourceLimits::default()
+                .max_feed_duration(limits.max_duration)
+                .max_recursion_depth(limits.max_recursion_depth)
+                .max_suspensions(limits.max_suspensions);
+            if tracked {
+                budget = budget.max_memory(VM_ALLOCATION_LIMIT);
+            }
+            let tracker = ResourceTracker::new(budget);
             let input = vec![
                 convert::from_json(input, limits)?,
                 MontyObject::function(CALL_TOOL, None),
