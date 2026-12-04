@@ -8,7 +8,8 @@ use crate::{OpaqueSig, ProviderId, Request, StopReason, Usage};
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let mut sys: Vec<_> = req.system.iter().map(|s| text(s)).collect();
     let mut msgs = Vec::new();
-    for msg in &req.messages {
+    let mut input = req.messages.iter().peekable();
+    while let Some(msg) = input.next() {
         if msg.role == Role::System {
             sys.extend(msg.parts.iter().filter_map(|part| match part {
                 ContentPart::Text(s) => Some(text(s)),
@@ -16,11 +17,13 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             }));
             continue;
         }
-        let parts: Vec<_> = msg
-            .parts
-            .iter()
-            .filter_map(|part| encode_part(part, &req.model.provider))
-            .collect();
+        let encode = |part| encode_part(part, &req.model.provider);
+        let mut parts: Vec<_> = msg.parts.iter().filter_map(encode).collect();
+        if msg.role == Role::Tool {
+            while let Some(msg) = input.next_if(|msg| msg.role == Role::Tool) {
+                parts.extend(msg.parts.iter().filter_map(encode));
+            }
+        }
         if !parts.is_empty() {
             let role = if msg.role == Role::Assistant {
                 "assistant"
@@ -120,7 +123,7 @@ enum Block {
     Tool {
         id: String,
         name: String,
-        input: Value,
+        input: Option<Value>,
         input_len: usize,
         raw: String,
     },
@@ -152,6 +155,10 @@ impl AnthropicDecoder {
     }
 
     pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+        self.frame(ev).map(Frame::events)
+    }
+
+    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         if let Some(out) = self.terminal.replay() {
             return out;
         }
@@ -160,9 +167,29 @@ impl AnthropicDecoder {
         out
     }
 
-    fn decode(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+    fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
-        match tag(ev, &val) {
+        let kind = tag(ev, &val);
+        if matches!(
+            kind,
+            "content_block_start"
+                | "content_block_delta"
+                | "content_block_stop"
+                | "message_delta"
+                | "message_stop"
+        ) && !self.started
+        {
+            return Err(protocol("Claude event before message_start"));
+        }
+        if self.stop.is_some()
+            && matches!(
+                kind,
+                "content_block_start" | "content_block_delta" | "content_block_stop"
+            )
+        {
+            return Err(protocol("Claude block event after stop reason"));
+        }
+        match kind {
             "message_start" => {
                 if self.started {
                     return Err(protocol("duplicate Claude message start"));
@@ -176,10 +203,16 @@ impl AnthropicDecoder {
             "content_block_stop" => self.close(index(&val, "index")?)?,
             "message_delta" => {
                 if let Some(s) = val["delta"]["stop_reason"].as_str() {
+                    if self.stop.is_some() {
+                        return Err(protocol("duplicate Claude stop reason"));
+                    }
                     self.stop = Some(match s {
                         "end_turn" | "stop_sequence" => StopReason::EndTurn,
                         "tool_use" => StopReason::ToolUse,
-                        "max_tokens" | "model_context_window_exceeded" => StopReason::MaxTokens,
+                        "max_tokens" => StopReason::MaxTokens,
+                        "model_context_window_exceeded" => {
+                            return Err(WireError::ContextOverflow(s.into()));
+                        }
                         "refusal" => StopReason::ContentFilter,
                         _ => StopReason::Other(s.into()),
                     });
@@ -207,23 +240,23 @@ impl AnthropicDecoder {
                 if stop == StopReason::ToolUse && self.ids.is_empty() {
                     return Err(truncated("Claude reported tool use without a call"));
                 }
-                return Ok(vec![StreamEvent::Done(Response {
+                return Ok(Frame::Progress(vec![StreamEvent::Done(Response {
                     parts,
                     stop,
                     usage: self.usage,
                     response_id: self.id.take(),
-                })]);
+                })]));
             }
-            _ => {}
+            _ => return Ok(Frame::Ignored),
         }
-        Ok(Vec::new())
+        Ok(Frame::Progress(Vec::new()))
     }
 
     pub fn finish(self) -> Result<Response, WireError> {
         self.terminal.finish("missing Claude message_stop")
     }
 
-    fn start(&mut self, val: &Value) -> Result<Vec<StreamEvent>, WireError> {
+    fn start(&mut self, val: &Value) -> Result<Frame, WireError> {
         let i = index(val, "index")?;
         if self.blocks.contains_key(&i) {
             return Err(protocol("duplicate Claude block index"));
@@ -265,8 +298,12 @@ impl AnthropicDecoder {
                     return Err(protocol("invalid or duplicate Claude tool call"));
                 }
                 self.budget.metadata(id.len().saturating_add(name.len()))?;
-                let input = object_args(val["input"].clone())?;
-                let input_len = serialized_len(&input)?;
+                let input = val.get("input").cloned().map(object_args).transpose()?;
+                let input_len = input
+                    .as_ref()
+                    .map(serialized_len)
+                    .transpose()?
+                    .unwrap_or_default();
                 self.budget.add(0, input_len)?;
                 out.push(delta(id, Some(name), ""));
                 Block::Tool {
@@ -280,10 +317,10 @@ impl AnthropicDecoder {
             _ => Block::Other,
         };
         self.blocks.insert(i, block);
-        Ok(out)
+        Ok(Frame::Progress(out))
     }
 
-    fn update(&mut self, val: &Value) -> Result<Vec<StreamEvent>, WireError> {
+    fn update(&mut self, val: &Value) -> Result<Frame, WireError> {
         let block = self
             .blocks
             .get_mut(&index(val, "index")?)
@@ -306,7 +343,7 @@ impl AnthropicDecoder {
                 let s = field(val, "signature")?;
                 self.budget.metadata(s.len())?;
                 sig.push_str(s);
-                return Ok(Vec::new());
+                return Ok(Frame::Progress(Vec::new()));
             }
             (
                 Some("input_json_delta"),
@@ -321,7 +358,7 @@ impl AnthropicDecoder {
                 let s = field(val, "partial_json")?;
                 if !s.is_empty() && raw.is_empty() {
                     self.budget.release_bytes(*input_len);
-                    *input = Value::Null;
+                    *input = None;
                 }
                 self.budget.add(0, s.len())?;
                 raw.push_str(s);
@@ -331,9 +368,9 @@ impl AnthropicDecoder {
             | (_, Block::Ready(_)) => {
                 return Err(protocol("Claude delta does not match its block"));
             }
-            _ => return Ok(Vec::new()),
+            _ => return Ok(Frame::Ignored),
         };
-        Ok(vec![ev])
+        Ok(Frame::Progress(vec![ev]))
     }
 
     fn close(&mut self, i: u64) -> Result<(), WireError> {
@@ -366,7 +403,11 @@ impl AnthropicDecoder {
             } => Some(tool(
                 &id,
                 &name,
-                if raw.is_empty() { input } else { args(&raw)? },
+                if raw.is_empty() {
+                    input.ok_or_else(|| protocol("missing Claude tool arguments"))?
+                } else {
+                    args(&raw)?
+                },
             )?),
             Block::Other => None,
             Block::Ready(_) => return Err(protocol("duplicate Claude block stop")),

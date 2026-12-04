@@ -22,8 +22,8 @@ fn signs_the_original_parts_and_rebases_foreign_signatures() {
         "responseId":"r","candidates":[{"finishReason":"STOP"}],
         "usageMetadata":{"promptTokenCount":23,"cachedContentTokenCount":17,"candidatesTokenCount":2,"thoughtsTokenCount":3}
     }))).unwrap();
-    let resp = fixture::done(out);
-    assert!(matches!(dec.finish(), Err(WireError::Protocol(_))));
+    assert!(out.is_empty());
+    let resp = dec.finish().unwrap();
     assert_eq!(resp.stop, StopReason::ToolUse);
     assert_eq!(
         resp.usage.unwrap(),
@@ -135,15 +135,14 @@ fn models_without_wire_call_ids_replay_without_ids() {
         json!([{"functionCall":{"name":"one"}}]),
     )))
     .unwrap();
-    let out = dec
-        .feed(&fixture::event(
-            json!({"candidates":[{"finishReason":"STOP"}]}),
-        ))
-        .unwrap();
+    dec.feed(&fixture::event(
+        json!({"candidates":[{"finishReason":"STOP"}]}),
+    ))
+    .unwrap();
     let mut req = fixture::request("gemini");
     req.messages.push(Message {
         role: Role::Assistant,
-        parts: fixture::done(out).parts,
+        parts: dec.finish().unwrap().parts,
     });
     let val = encode_request(&req).unwrap();
     assert_eq!(
@@ -164,12 +163,11 @@ fn thought_images_round_trip_as_opaque_parts() {
             .unwrap()
             .is_empty()
     );
-    let out = dec
-        .feed(&fixture::event(
-            json!({"candidates":[{"finishReason":"STOP"}]}),
-        ))
-        .unwrap();
-    let resp = fixture::done(out);
+    dec.feed(&fixture::event(
+        json!({"candidates":[{"finishReason":"STOP"}]}),
+    ))
+    .unwrap();
+    let resp = dec.finish().unwrap();
     for (part, want) in resp.parts.iter().zip(images.as_array().unwrap()) {
         assert!(
             matches!(part, ContentPart::Reasoning { text, sig: Some(sig) } if text.is_empty() && sig.payload == *want)
@@ -183,5 +181,40 @@ fn thought_images_round_trip_as_opaque_parts() {
     assert_eq!(
         encode_request(&req).unwrap()["contents"][1]["parts"],
         images
+    );
+}
+
+#[test]
+fn coalesces_unsigned_text_without_changing_signed_boundaries() {
+    let mut dec = GeminiDecoder::default();
+    let ev = fixture::event(frame(json!([{"text":"x"}])));
+    for _ in 0..5000 {
+        assert_eq!(dec.feed(&ev).unwrap(), [StreamEvent::TextDelta("x".into())]);
+    }
+    dec.feed(&fixture::event(frame(json!([
+        {"text":"a","thoughtSignature":"a-sig"}, {"text":"b","thoughtSignature":"b-sig"},
+        {"text":"c"}, {"text":"d"},
+    ]))))
+    .unwrap();
+    assert!(
+        dec.feed(&fixture::event(
+            json!({"candidates":[{"finishReason":"STOP"}]})
+        ))
+        .unwrap()
+        .is_empty()
+    );
+    let resp = dec.finish().unwrap();
+    let mut req = fixture::request("gemini");
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: resp.parts,
+    });
+    assert_eq!(
+        encode_request(&req).unwrap()["contents"][1]["parts"],
+        json!([
+            {"text":"x".repeat(5000)},
+            {"text":"a","thoughtSignature":"a-sig"}, {"text":"b","thoughtSignature":"b-sig"},
+            {"text":"cd"}
+        ])
     );
 }

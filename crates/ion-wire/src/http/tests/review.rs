@@ -154,10 +154,11 @@ async fn synthetic_response(code: u16, body: String) -> Result<Incoming, WireErr
             resp.into(),
             WireFormat::Responses,
             ProviderId("openai".into()),
-            None,
+            Secrets::default(),
+            Duration::from_secs(1),
         ))
     } else {
-        Err(status(resp.into(), None).await)
+        Err(status(resp.into(), &Secrets::default(), Duration::from_secs(1)).await)
     }
 }
 
@@ -245,7 +246,8 @@ fn clean_chat_eof_and_partial_done_are_distinct_without_sockets() {
                 resp.into(),
                 WireFormat::ChatCompletions,
                 ProviderId("openai".into()),
-                None,
+                Secrets::default(),
+                Duration::from_secs(1),
             );
             let ev = rx.next().await;
             if tail.is_empty() {
@@ -279,7 +281,11 @@ fn http_200_stream_errors_redact_the_key() {
                     resp.into(),
                     WireFormat::Responses,
                     ProviderId("openai".into()),
-                    Some(key.into()),
+                    Secrets::new(&Endpoint {
+                        api_key: Some(key.into()),
+                        ..endpoint("https://example.com", WireFormat::Responses)
+                    }),
+                    Duration::from_secs(1),
                 )))
             })
             .await

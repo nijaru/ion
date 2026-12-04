@@ -8,10 +8,14 @@ impl ResponsesDecoder {
         let id = field(item, "call_id")?;
         let name = field(item, "name")?;
         let raw = field(item, "arguments")?;
-        if let Some(call) = self.calls.get(&i)
-            && (call.id != id || call.name != name || (!call.raw.is_empty() && call.raw != raw))
-        {
-            return Err(protocol("Responses call changed at completion"));
+        if let Some(call) = self.calls.get(&i) {
+            call.check_item(item)?;
+            if call.id != id
+                || call.name != name
+                || ((call.args_done || !call.raw.is_empty()) && call.raw != raw)
+            {
+                return Err(protocol("Responses call changed at completion"));
+            }
         }
         tool(id, name, args(raw)?)
     }
@@ -75,6 +79,9 @@ impl ResponsesDecoder {
                     let part = self.call_part(i, item)?;
                     if let Some(prev) = self.items.get(&i)
                         && (prev["type"] != "function_call"
+                            || (prev.get("id").is_some()
+                                && item.get("id").is_some()
+                                && prev["id"] != item["id"])
                             || unfinished(prev)
                             || self.call_part(i, prev)? != part)
                     {
@@ -169,37 +176,12 @@ fn unfinished(item: &Value) -> bool {
 }
 
 pub(super) fn bound_item(budget: &mut Budget, item: &Value) -> Result<(), WireError> {
-    match item["type"].as_str() {
-        Some("message") => {
-            let content = array(&item["content"]);
-            budget.add(content.len().max(1), 0)?;
-            for part in content {
-                match part["type"].as_str() {
-                    Some("output_text") => budget.add(0, field(part, "text")?.len())?,
-                    Some("refusal") => budget.add(0, field(part, "refusal")?.len())?,
-                    _ => budget.metadata(serialized_len(part)?)?,
-                }
-            }
-        }
-        Some("function_call") => bound_call(budget, item)?,
-        Some("reasoning") => {
-            budget.add(1, 0)?;
-            for s in array(&item["summary"])
-                .iter()
-                .filter_map(|v| v["text"].as_str())
-            {
-                budget.add(0, s.len())?;
-            }
-            if item["encrypted_content"].is_string() {
-                budget.metadata(serialized_len(item)?)?;
-            }
-        }
-        _ => {
-            budget.add(1, 0)?;
-            budget.metadata(serialized_len(item)?)?;
-        }
-    }
-    Ok(())
+    let n = if item["type"] == "message" {
+        array(&item["content"]).len().max(1)
+    } else {
+        1
+    };
+    budget.add(n, serialized_len(item)?)
 }
 
 fn bound_call(budget: &mut Budget, item: &Value) -> Result<(), WireError> {

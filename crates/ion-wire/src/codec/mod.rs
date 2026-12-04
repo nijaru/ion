@@ -37,6 +37,9 @@ fn data_url(img: &ImageData) -> String {
 }
 
 fn packet(ev: &SseEvent) -> Result<Value, WireError> {
+    if ev.data == crate::sse::INVALID_DATA {
+        return Err(WireError::Codec("invalid UTF-8 in SSE data".into()));
+    }
     let val: Value = serde_json::from_str(&ev.data).map_err(|err| protocol(err.to_string()))?;
     if !val.is_object() {
         return Err(protocol("expected an SSE JSON object"));
@@ -57,9 +60,17 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
 
 fn provider_error(err: &Value) -> WireError {
     let msg = err["message"].as_str().unwrap_or("provider stream error");
-    let overflow = context_overflow(msg);
-    let msg: String = msg.chars().take(512).collect();
-    for code in [&err["code"], &err["type"], &err["status"]] {
+    let codes = [&err["code"], &err["type"], &err["status"]];
+    if context_overflow(msg)
+        || codes
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(context_overflow)
+    {
+        return WireError::ContextOverflow(msg.into());
+    }
+    let msg = msg.to_owned();
+    for code in codes {
         match code.as_str() {
             Some(
                 "authentication_error"
@@ -75,30 +86,29 @@ fn provider_error(err: &Value) -> WireError {
                 };
             }
             Some("previous_response_not_found") => return WireError::PreviousResponseNotFound(msg),
-            Some(code) if context_overflow(code) => {
-                return WireError::ContextOverflow(msg);
-            }
             _ => {}
         }
     }
-    if overflow {
-        WireError::ContextOverflow(msg)
-    } else {
-        protocol(msg)
-    }
+    protocol(msg)
 }
 
 pub(crate) fn context_overflow(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
     matches!(
         s.as_str(),
-        "context_length_exceeded" | "context_window_exceeded"
-    ) || s.contains("maximum context length")
-        || s.contains("context length exceeded")
-        || s.contains("prompt is too long")
-        || s.contains("input is too long")
-        || s.contains("input token count exceeds")
-        || (s.contains("context window")
+        "context_length_exceeded" | "context_window_exceeded" | "model_context_window_exceeded"
+    ) || ["prompt is too long", "prompt too long", "input is too long"]
+        .iter()
+        .any(|p| s.contains(p))
+        || ([
+            "context window",
+            "context length",
+            "prompt length",
+            "input token count",
+            "prompt tokens",
+        ]
+        .iter()
+        .any(|p| s.contains(p))
             && ["exceed", "too long", "limit", "maximum"]
                 .iter()
                 .any(|p| s.contains(p)))
@@ -183,6 +193,20 @@ fn delta(id: &str, name: Option<&str>, raw: &str) -> StreamEvent {
     }
 }
 
+pub(crate) enum Frame {
+    Ignored,
+    Progress(Vec<StreamEvent>),
+}
+
+impl Frame {
+    fn events(self) -> Vec<StreamEvent> {
+        match self {
+            Self::Ignored => Vec::new(),
+            Self::Progress(out) => out,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 enum Terminal {
     #[default]
@@ -192,18 +216,20 @@ enum Terminal {
 }
 
 impl Terminal {
-    fn replay(&self) -> Option<Result<Vec<StreamEvent>, WireError>> {
+    fn replay(&self) -> Option<Result<Frame, WireError>> {
         match self {
             Self::Open => None,
-            Self::Done => Some(Ok(Vec::new())),
+            Self::Done => Some(Ok(Frame::Ignored)),
             Self::Failed(err) => Some(Err(err.clone())),
         }
     }
 
-    fn record(&mut self, out: &Result<Vec<StreamEvent>, WireError>) {
+    fn record(&mut self, out: &Result<Frame, WireError>) {
         match out {
             Err(err) => *self = Self::Failed(err.clone()),
-            Ok(events) if matches!(events.last(), Some(StreamEvent::Done(_))) => *self = Self::Done,
+            Ok(Frame::Progress(events)) if matches!(events.last(), Some(StreamEvent::Done(_))) => {
+                *self = Self::Done
+            }
             _ => {}
         }
     }
@@ -254,5 +280,20 @@ pub(crate) mod tests {
             event: None,
             data: val.to_string(),
         }
+    }
+
+    #[test]
+    fn recognizes_context_overflow_before_resource_exhausted() {
+        for err in [
+            serde_json::json!({"status":"RESOURCE_EXHAUSTED","message":"input token count exceeds maximum"}),
+            serde_json::json!({"code":"RESOURCE_EXHAUSTED","type":"model_context_window_exceeded"}),
+        ] {
+            assert!(matches!(
+                provider_error(&err),
+                WireError::ContextOverflow(_)
+            ));
+        }
+        let err = serde_json::json!({"status":"RESOURCE_EXHAUSTED","message":"requests per minute exceeded"});
+        assert!(matches!(provider_error(&err), WireError::RateLimit { .. }));
     }
 }

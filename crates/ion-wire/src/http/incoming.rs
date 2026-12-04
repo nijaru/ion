@@ -1,19 +1,20 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use bytes::Bytes;
+use tokio::time::{Instant, timeout, timeout_at};
 
-use super::{SSE_BYTES, WireFormat, redact_error, transport};
+use super::{SSE_BYTES, Secrets, WireFormat, transport};
 use crate::{
     ProviderId, Response, SseDecoder, SseEvent, StreamEvent, WireError,
-    codec::{anthropic, chat, gemini, responses, truncated},
+    codec::{Frame, anthropic, chat, gemini, responses, truncated},
 };
 
 pub(super) struct Incoming {
-    api_key: Option<String>,
-    body: reqwest::Response,
+    secrets: Secrets,
+    idle: Duration,
+    active: Option<(reqwest::Response, Decoder)>,
     chunk: Bytes,
     sse: SseDecoder,
-    codec: Option<Decoder>,
     frames: VecDeque<SseEvent>,
     out: VecDeque<StreamEvent>,
 }
@@ -23,21 +24,22 @@ impl Incoming {
         body: reqwest::Response,
         wire: WireFormat,
         provider: ProviderId,
-        api_key: Option<String>,
+        secrets: Secrets,
+        idle: Duration,
     ) -> Self {
         Self {
-            api_key,
-            body,
+            secrets,
+            idle,
+            active: Some((body, Decoder::new(wire, provider))),
             chunk: Bytes::new(),
             sse: SseDecoder::new(),
-            codec: Some(Decoder::new(wire, provider)),
             frames: VecDeque::new(),
             out: VecDeque::new(),
         }
     }
 
     pub(super) fn redact(&self, err: WireError) -> WireError {
-        redact_error(err, self.api_key.as_deref())
+        self.secrets.error(err)
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<StreamEvent>, WireError> {
@@ -45,39 +47,51 @@ impl Incoming {
     }
 
     async fn receive(&mut self) -> Result<Option<StreamEvent>, WireError> {
+        let mut deadline = Instant::now() + self.idle;
         loop {
             if let Some(ev) = self.out.pop_front() {
                 return Ok(Some(ev));
             }
-            let Some(codec) = &mut self.codec else {
+            let Some((body, codec)) = &mut self.active else {
                 return Ok(None);
             };
+            if Instant::now() >= deadline {
+                return Err(idle_timeout());
+            }
             if let Some(ev) = self.frames.pop_front() {
                 if ev.data.len() + ev.event.as_ref().map_or(0, String::len) > SSE_BYTES {
                     return Err(frame_limit());
                 }
-                let out = codec.feed(&ev)?;
-                if matches!(out.last(), Some(StreamEvent::Done(_))) {
-                    self.codec = None;
-                    self.frames.clear();
+                if let Frame::Progress(out) = codec.frame(&ev)? {
+                    deadline = Instant::now() + self.idle;
+                    if matches!(out.last(), Some(StreamEvent::Done(_)))
+                        && let Some((body, _)) = self.active.take()
+                    {
+                        self.frames.clear();
+                        drain(body, std::mem::take(&mut self.chunk).len()).await;
+                    }
+                    self.out = out.into();
                 }
-                self.out.extend(out);
                 continue;
             }
             if self.sse.buffered() > SSE_BYTES {
                 return Err(frame_limit());
             }
             if self.chunk.is_empty() {
-                match self.body.chunk().await.map_err(transport)? {
+                match timeout_at(deadline, body.chunk())
+                    .await
+                    .map_err(|_| idle_timeout())?
+                    .map_err(transport)?
+                {
                     Some(chunk) => self.chunk = chunk,
                     None => {
                         if self.sse.buffered() != 0 {
                             return Err(truncated("provider closed an incomplete SSE event"));
                         }
                         return self
-                            .codec
+                            .active
                             .take()
-                            .map(|codec| codec.finish().map(StreamEvent::Done))
+                            .map(|(_, codec)| codec.finish().map(StreamEvent::Done))
                             .transpose();
                     }
                 }
@@ -86,6 +100,19 @@ impl Incoming {
             self.frames.extend(self.sse.feed(&buf));
         }
     }
+}
+
+async fn drain(mut body: reqwest::Response, buffered: usize) {
+    let mut left = 8192usize.saturating_sub(buffered);
+    let _ = timeout(Duration::from_millis(50), async {
+        while left > 0 {
+            let Ok(Some(chunk)) = body.chunk().await else {
+                break;
+            };
+            left = left.saturating_sub(chunk.len());
+        }
+    })
+    .await;
 }
 
 enum Decoder {
@@ -105,12 +132,12 @@ impl Decoder {
         }
     }
 
-    fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+    fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         match self {
-            Self::Responses(d) => d.feed(ev),
-            Self::Anthropic(d) => d.feed(ev),
-            Self::Gemini(d) => d.feed(ev),
-            Self::Chat(d) => d.feed(ev),
+            Self::Responses(d) => d.frame(ev),
+            Self::Anthropic(d) => d.frame(ev),
+            Self::Gemini(d) => d.frame(ev),
+            Self::Chat(d) => d.frame(ev),
         }
     }
 
@@ -126,4 +153,8 @@ impl Decoder {
 
 fn frame_limit() -> WireError {
     WireError::Protocol("provider SSE event exceeds 16 MiB".into())
+}
+
+fn idle_timeout() -> WireError {
+    WireError::Transport("provider SSE stream timed out without progress".into())
 }

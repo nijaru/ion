@@ -19,6 +19,9 @@ fn bytes(mut feed: impl FnMut(&SseEvent) -> Result<Vec<StreamEvent>, WireError>,
 fn providers_bound_aggregate_bytes_before_more_deltas_are_emitted() {
     let s = "x".repeat(budget::MAX_BYTES / 16);
     let mut claude = AnthropicDecoder::default();
+    claude
+        .feed(&event(json!({"type":"message_start"})))
+        .unwrap();
     claude.feed(&event(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}))).unwrap();
     bytes(
         |ev| claude.feed(ev),
@@ -49,6 +52,9 @@ fn providers_bound_aggregate_bytes_before_more_deltas_are_emitted() {
 #[test]
 fn providers_bound_aggregate_parts_even_when_empty() {
     let mut claude = AnthropicDecoder::default();
+    claude
+        .feed(&event(json!({"type":"message_start"})))
+        .unwrap();
     let mut chat = ChatDecoder::default();
     let mut gemini = GeminiDecoder::default();
     let mut responses = ResponsesDecoder::default();
@@ -58,7 +64,7 @@ fn providers_bound_aggregate_parts_even_when_empty() {
             chat.feed(&event(json!({"choices":[{"delta":{"tool_calls":[
                 {"index":i,"id":format!("call-{i}"),"function":{"name":"f","arguments":"{}"}}
             ]}}]}))),
-            gemini.feed(&event(json!({"candidates":[{"content":{"parts":[{"text":""}]}}]}))),
+            gemini.feed(&event(json!({"candidates":[{"content":{"parts":[{"thought":true,"text":""}]}}]}))),
             responses.feed(&event(json!({"type":"response.output_text.delta","output_index":i,"delta":""}))),
         ];
         for out in frames {

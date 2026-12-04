@@ -145,3 +145,63 @@ fn refuses_malformed_duplicate_and_truncated_calls() {
         assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
     }
 }
+
+#[test]
+fn replays_assistant_reasoning_and_ignores_empty_deltas() {
+    let mut dec = ChatDecoder::new();
+    let empty =
+        fixture::event(json!({"choices":[{"delta":{"content":"","reasoning_content":""}}]}));
+    for _ in 0..5000 {
+        assert!(dec.feed(&empty).unwrap().is_empty());
+    }
+    let out = dec
+        .feed(&fixture::event(
+            json!({"choices":[{"delta":{"reasoning_content":"plan"}}]}),
+        ))
+        .unwrap();
+    assert_eq!(out, [StreamEvent::ReasoningDelta("plan".into())]);
+    let out = dec.feed(&fixture::event(json!({"choices":[{"delta":{"reasoning_content":"","content":"answer"},"finish_reason":"stop"}]}))).unwrap();
+    assert_eq!(out, [StreamEvent::TextDelta("answer".into())]);
+    let resp = dec.finish().unwrap();
+    assert_eq!(
+        resp.parts,
+        [
+            ContentPart::Reasoning {
+                text: "plan".into(),
+                sig: None
+            },
+            ContentPart::Text("answer".into()),
+        ]
+    );
+    let mut req = fixture::request("llama.cpp");
+    req.messages.push(crate::Message {
+        role: Role::Assistant,
+        parts: resp.parts,
+    });
+    let val = encode_request(&req, "max_tokens").unwrap();
+    assert_eq!(
+        val["messages"][2],
+        json!({"role":"assistant","reasoning_content":"plan","content":"answer"})
+    );
+}
+
+#[test]
+fn limits_call_id_bytes_and_repeated_id_copies_per_frame() {
+    let start = |id: &str| {
+        fixture::event(json!({
+            "choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":"f"}}]}}]
+        }))
+    };
+    let id = "é".repeat(MAX_CALL_ID / 2);
+    let mut dec = ChatDecoder::new();
+    let err = dec.feed(&start(&format!("{id}x"))).unwrap_err();
+    assert!(matches!(err, WireError::Protocol(s) if s.contains("call ID")));
+
+    let mut dec = ChatDecoder::new();
+    dec.feed(&start(&id)).unwrap();
+    let calls = vec![json!({"index":0}); budget::MAX_BYTES / id.len() + 1];
+    let ev = fixture::event(json!({"choices":[{"delta":{"tool_calls":calls}}]}));
+    assert!(ev.data.len() < budget::MAX_BYTES);
+    let err = dec.feed(&ev).unwrap_err();
+    assert!(matches!(err, WireError::Protocol(s) if s.contains("queued")));
+}

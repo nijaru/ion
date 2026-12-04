@@ -8,7 +8,10 @@ use std::{
 
 use futures_util::{StreamExt, pin_mut, stream};
 
-use super::*;
+use super::{diagnostic::retry_after, *};
+use reqwest::header::RETRY_AFTER;
+
+mod hardening;
 mod review;
 
 use crate::{StopReason, codec::tests::request};
@@ -220,6 +223,7 @@ fn maps_http_errors_with_bounded_diagnostics() {
         (401, "", "bad key secret".into()),
         (403, "", "forbidden".into()),
         (413, "", "request too large".into()),
+        (413, "", "prompt is too long".into()),
         (429, "Retry-After: 2\r\n", "x".repeat(8000)),
         (
             400,
@@ -227,18 +231,25 @@ fn maps_http_errors_with_bounded_diagnostics() {
             r#"{"error":{"code":"context_length_exceeded","message":"too long"}}"#.into(),
         ),
     ] {
+        let overflow = body.contains("prompt") || status == 400;
         let mut resp = ::http::Response::builder().status(status);
         if let Some((k, v)) = hdr.trim().split_once(": ") {
             resp = resp.header(k, v);
         }
         let resp = reqwest::Response::from(resp.body(body).unwrap());
-        let err = rt.block_on(super::status(resp, Some("secret")));
+        let ep = endpoint("https://api.example", WireFormat::Responses);
+        let err = rt.block_on(super::status(
+            resp,
+            &Secrets::new(&ep),
+            Duration::from_secs(1),
+        ));
         match status {
             401 | 403 => assert!(matches!(err, WireError::Auth(s) if !s.contains("secret"))),
             429 => assert!(
                 matches!(err, WireError::RateLimit { retry_after_ms: Some(2000), msg } if msg.len() < 600)
             ),
-            400 | 413 => assert!(matches!(err, WireError::ContextOverflow(_))),
+            400 | 413 if overflow => assert!(matches!(err, WireError::ContextOverflow(_))),
+            413 => assert!(matches!(err, WireError::Transport(_))),
             _ => unreachable!(),
         }
     }
@@ -252,7 +263,11 @@ fn refuses_redirect_response_and_remote_plain_http() {
         .header("location", "https://other.example")
         .body("")
         .unwrap();
-    let err = rt.block_on(status(resp.into(), None));
+    let err = rt.block_on(status(
+        resp.into(),
+        &Secrets::default(),
+        Duration::from_secs(1),
+    ));
     assert!(matches!(err, WireError::Transport(s) if s.contains("redirect refused")));
 
     let ep = endpoint("http://remote.example", WireFormat::Responses);
@@ -280,7 +295,8 @@ data: {"type":"response.completed","response":{"id":"r"}}
         resp.into(),
         WireFormat::Responses,
         ProviderId("openai".into()),
-        None,
+        Secrets::default(),
+        Duration::from_secs(1),
     );
     runtime().block_on(async {
         assert_eq!(rx.next().await.unwrap(), Some(StreamEvent::TextDelta("héllo 🦀".into())));
@@ -301,9 +317,6 @@ fn rejects_reserved_and_duplicate_custom_headers() {
         "Transfer-Encoding",
         "Connection",
         "Accept",
-        "Authorization",
-        "X-Api-Key",
-        "X-Goog-Api-Key",
         "Anthropic-Version",
     ] {
         ep.headers = vec![(name.into(), "value".into())];
@@ -337,10 +350,12 @@ fn reuses_the_connection_for_a_second_stream() {
             assert!(hdr.starts_with("POST /v1/chat/completions HTTP/1.1"));
             write!(
                 conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
                 body.len()
             )
             .unwrap();
+            thread::sleep(Duration::from_millis(10));
+            conn.write_all(b"0\r\n\r\n").unwrap();
         }
     });
     let client = HttpClient::new(endpoint(&url, WireFormat::ChatCompletions)).unwrap();

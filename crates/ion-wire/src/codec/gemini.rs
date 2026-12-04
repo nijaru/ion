@@ -157,6 +157,8 @@ pub struct GeminiDecoder {
     ids: HashSet<String>,
     first_signed: Option<bool>,
     thinking: bool,
+    unsigned_text: bool,
+    stop: Option<StopReason>,
     usage: Option<Usage>,
     output: u64,
     thoughts: u64,
@@ -179,6 +181,8 @@ impl GeminiDecoder {
             ids: HashSet::new(),
             first_signed: None,
             thinking: false,
+            unsigned_text: false,
+            stop: None,
             usage: None,
             output: 0,
             thoughts: 0,
@@ -189,6 +193,10 @@ impl GeminiDecoder {
     }
 
     pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+        self.frame(ev).map(Frame::events)
+    }
+
+    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         if let Some(out) = self.terminal.replay() {
             return out;
         }
@@ -197,12 +205,13 @@ impl GeminiDecoder {
         out
     }
 
-    fn decode(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+    fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
         if self.id.is_none() {
             self.id = val["responseId"].as_str().map(str::to_owned);
         }
         let u = &val["usageMetadata"];
+        let mut progress = u.is_object();
         if u.is_object() {
             let prior = self.usage.unwrap_or_default();
             self.output = u["candidatesTokenCount"].as_u64().unwrap_or(self.output);
@@ -222,26 +231,48 @@ impl GeminiDecoder {
             if c["index"].as_u64().is_some_and(|i| i != 0) {
                 continue;
             }
-            for part in array(&c["content"]["parts"]) {
+            let parts = array(&c["content"]["parts"]);
+            let reason = c["finishReason"]
+                .as_str()
+                .filter(|s| *s != "FINISH_REASON_UNSPECIFIED");
+            if self.stop.is_some() && (!parts.is_empty() || reason.is_some()) {
+                return Err(protocol("Gemini candidate changed after finishReason"));
+            }
+            progress |= !parts.is_empty() || reason.is_some();
+            for part in parts {
                 self.part(part, &mut out)?;
             }
-            if let Some(s) = c["finishReason"].as_str()
-                && s != "FINISH_REASON_UNSPECIFIED"
-            {
-                out.push(StreamEvent::Done(self.complete(s)?));
-                return Ok(out);
+            if let Some(s) = reason {
+                self.stop = Some(self.stop_reason(s)?);
             }
         }
         if let Some(s) = val["promptFeedback"]["blockReason"].as_str()
             && s != "BLOCK_REASON_UNSPECIFIED"
         {
-            out.push(StreamEvent::Done(self.complete("SAFETY")?));
+            if self.stop.is_some() {
+                return Err(protocol("Gemini block reason after finishReason"));
+            }
+            self.stop = Some(StopReason::ContentFilter);
+            progress = true;
         }
-        Ok(out)
+        self.check_signature()?;
+        Ok(if progress {
+            Frame::Progress(out)
+        } else {
+            Frame::Ignored
+        })
     }
 
     pub fn finish(self) -> Result<Response, WireError> {
-        self.terminal.finish("missing Gemini finishReason")
+        match (self.terminal, self.stop) {
+            (Terminal::Open, Some(stop)) => Ok(Response {
+                parts: self.parts,
+                stop,
+                usage: self.usage,
+                response_id: self.id,
+            }),
+            (terminal, _) => terminal.finish("missing Gemini finishReason"),
+        }
     }
 
     fn part(&mut self, part: &Value, out: &mut Vec<StreamEvent>) -> Result<(), WireError> {
@@ -255,6 +286,15 @@ impl GeminiDecoder {
             .transpose()?;
         let thought = part["thought"] == true;
         self.thinking |= thought || sig.is_some();
+        if sig.is_none()
+            && !thought
+            && part["text"] == ""
+            && part.get("functionCall").is_none()
+            && part.get("inlineData").is_none()
+        {
+            return Ok(());
+        }
+        let prior = std::mem::take(&mut self.unsigned_text);
         if let Some(img) = part.get("inlineData").filter(|_| thought) {
             field(img, "mimeType")?;
             field(img, "data")?;
@@ -303,12 +343,18 @@ impl GeminiDecoder {
                 sig: self.sig(sig.map(|s| json!(s))),
             });
         } else if let Some(s) = part["text"].as_str() {
-            self.budget.add(1, s.len())?;
+            self.unsigned_text = sig.is_none();
+            let merge = prior && self.unsigned_text;
+            self.budget.add(usize::from(!merge), s.len())?;
             self.attach("text", sig)?;
             if !s.is_empty() {
                 out.push(StreamEvent::TextDelta(s.into()));
             }
-            self.parts.push(ContentPart::Text(s.into()));
+            if merge && let Some(ContentPart::Text(buf)) = self.parts.last_mut() {
+                buf.push_str(s);
+            } else {
+                self.parts.push(ContentPart::Text(s.into()));
+            }
         } else if let Some(img) = part.get("inlineData") {
             let media_type = field(img, "mimeType")?;
             let data = field(img, "data")?;
@@ -357,9 +403,8 @@ impl GeminiDecoder {
         Ok(())
     }
 
-    fn complete(&mut self, s: &str) -> Result<Response, WireError> {
-        self.check_signature()?;
-        let stop = match s {
+    fn stop_reason(&self, s: &str) -> Result<StopReason, WireError> {
+        Ok(match s {
             "STOP" if !self.ids.is_empty() => StopReason::ToolUse,
             "STOP" => StopReason::EndTurn,
             "MAX_TOKENS" if !self.ids.is_empty() => {
@@ -374,12 +419,6 @@ impl GeminiDecoder {
                 return Err(protocol("Gemini rejected a function call"));
             }
             _ => StopReason::Other(s.into()),
-        };
-        Ok(Response {
-            parts: std::mem::take(&mut self.parts),
-            stop,
-            usage: self.usage,
-            response_id: self.id.take(),
         })
     }
 }

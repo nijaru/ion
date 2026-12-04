@@ -192,3 +192,64 @@ fn final_output_and_streamed_fallback_share_one_assembled_budget() {
     })));
     assert!(matches!(out, Err(WireError::Protocol(_))));
 }
+
+#[test]
+fn validates_argument_event_identity_and_seals_arguments_on_done() {
+    let make = || {
+        let mut dec = ResponsesDecoder::default();
+        for i in 0..2 {
+            dec.feed(&fixture::event(json!({
+                "type":"response.output_item.added","output_index":i,
+                "item":{"type":"function_call","id":format!("item{i}"),"call_id":format!("call{i}"),"name":"f"}
+            }))).unwrap();
+        }
+        dec
+    };
+    let done = |id| {
+        fixture::event(json!({
+            "type":"response.function_call_arguments.done","output_index":0,"item_id":id,"arguments":"{}"
+        }))
+    };
+    let delta = |i, id| {
+        fixture::event(json!({
+            "type":"response.function_call_arguments.delta","output_index":i,"item_id":id,"delta":" "
+        }))
+    };
+    assert!(
+        matches!(make().feed(&done("item1")), Err(WireError::Protocol(s)) if s.contains("item_id"))
+    );
+    assert!(
+        matches!(make().feed(&delta(1, "item0")), Err(WireError::Protocol(s)) if s.contains("item_id"))
+    );
+
+    let mut dec = make();
+    assert!(dec.feed(&done("item0")).unwrap().is_empty());
+    assert!(dec.feed(&delta(1, "item1")).is_ok());
+    assert!(
+        matches!(dec.feed(&delta(0, "item0")), Err(WireError::Protocol(s)) if s.contains("completion"))
+    );
+}
+
+#[test]
+fn retained_completed_items_charge_fields_ignored_by_response_conversion() {
+    for item in [
+        json!({"type":"function_call","call_id":"a","name":"f","arguments":"{}"}),
+        json!({"type":"message","content":[{"type":"output_text","text":"ok"}]}),
+        json!({"type":"reasoning","summary":[{"type":"summary_text","text":"plan"}]}),
+    ] {
+        let mut dec = ResponsesDecoder::default();
+        let mut item = item;
+        item["ignored"] = json!("x".repeat(budget::MAX_BYTES / 2));
+        let first = fixture::event(
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        );
+        if item["type"] == "function_call" {
+            item["call_id"] = json!("b");
+        }
+        let second = fixture::event(
+            json!({"type":"response.output_item.done","output_index":1,"item":item}),
+        );
+        assert!(dec.feed(&first).unwrap().is_empty());
+        assert!(matches!(dec.feed(&second), Err(WireError::Protocol(s)) if s.contains("16 MiB")));
+    }
+}

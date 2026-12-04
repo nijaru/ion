@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{Request, StopReason, Usage};
 
+const MAX_CALL_ID: usize = 256;
+
 pub(crate) fn validate_token_field(token_field: &str) -> Result<(), WireError> {
     if !matches!(token_field, "max_tokens" | "max_completion_tokens") {
         return Err(WireError::InvalidRequest(
@@ -28,6 +30,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         }
         let mut content = Vec::new();
         let mut calls = Vec::new();
+        let mut reasoning = Vec::new();
         for part in &msg.parts {
             match part {
                 ContentPart::Text(s) => content.push(text(s)),
@@ -36,6 +39,11 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                     text: s,
                     sig: Some(sig),
                 } if sig.provider != req.model.provider && !s.is_empty() => content.push(text(s)),
+                ContentPart::Reasoning { text, .. }
+                    if msg.role == Role::Assistant && !text.is_empty() =>
+                {
+                    reasoning.push(text.as_str())
+                }
                 ContentPart::Reasoning { .. } => {}
                 ContentPart::ToolCall { id, name, args } => calls.push(json!({
                     "type":"function","id":id,"function":{"name":name,"arguments":args.to_string()}
@@ -54,7 +62,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         if msg.role == Role::Tool {
             // Image follow-ups must come after the entire parallel batch of tool responses.
             tool_media.extend(content);
-        } else if !content.is_empty() || !calls.is_empty() {
+        } else if !content.is_empty() || !calls.is_empty() || !reasoning.is_empty() {
             let mut val = json!({"role":role(msg.role)});
             if content.iter().all(|v| v["type"] == "text") && !content.is_empty() {
                 val["content"] = json!(
@@ -69,6 +77,9 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
             }
             if !calls.is_empty() {
                 val["tool_calls"] = json!(calls);
+            }
+            if !reasoning.is_empty() {
+                val["reasoning_content"] = json!(reasoning.join("\n"));
             }
             msgs.push(val);
         }
@@ -123,6 +134,10 @@ impl ChatDecoder {
     }
 
     pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+        self.frame(ev).map(Frame::events)
+    }
+
+    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         if let Some(out) = self.terminal.replay() {
             return out;
         }
@@ -131,16 +146,17 @@ impl ChatDecoder {
         out
     }
 
-    fn decode(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+    fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         if ev.data.trim() == "[DONE]" {
             let resp = self.complete()?;
-            return Ok(vec![StreamEvent::Done(resp)]);
+            return Ok(Frame::Progress(vec![StreamEvent::Done(resp)]));
         }
         let val = packet(ev)?;
         if self.id.is_none() {
             self.id = val["id"].as_str().map(str::to_owned);
         }
         let usage = &val["usage"];
+        let prior = self.stop.is_some();
         if usage.is_object() {
             self.usage = Some(Usage {
                 input: num(&usage["prompt_tokens"]),
@@ -151,7 +167,7 @@ impl ChatDecoder {
                 cache_write: num(&usage["prompt_tokens_details"]["cache_write_tokens"]),
             });
         }
-        let mut out = Vec::new();
+        let mut out = Events::default();
         for c in array(&val["choices"]) {
             if c["index"].as_u64().is_some_and(|i| i != 0) {
                 continue;
@@ -167,7 +183,8 @@ impl ChatDecoder {
             }
             if let Some(s) = val["reasoning_content"]
                 .as_str()
-                .or_else(|| val["reasoning"].as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| val["reasoning"].as_str().filter(|s| !s.is_empty()))
             {
                 let new = !matches!(self.parts.last(), Some(ContentPart::Reasoning { .. }));
                 self.budget.add(usize::from(new), s.len())?;
@@ -178,11 +195,12 @@ impl ChatDecoder {
                         sig: None,
                     }),
                 }
-                out.push(StreamEvent::ReasoningDelta(s.into()));
+                out.push(s.len(), || StreamEvent::ReasoningDelta(s.into()))?;
             }
             for s in [val["content"].as_str(), val["refusal"].as_str()]
                 .into_iter()
                 .flatten()
+                .filter(|s| !s.is_empty())
             {
                 let new = !matches!(self.parts.last(), Some(ContentPart::Text(_)));
                 self.budget.add(usize::from(new), s.len())?;
@@ -190,16 +208,14 @@ impl ChatDecoder {
                     Some(ContentPart::Text(buf)) => buf.push_str(s),
                     _ => self.parts.push(ContentPart::Text(s.into())),
                 }
-                if !s.is_empty() {
-                    out.push(StreamEvent::TextDelta(s.into()));
-                }
+                out.push(s.len(), || StreamEvent::TextDelta(s.into()))?;
             }
             if let Some(calls) = val.get("tool_calls").filter(|v| !v.is_null()) {
                 let calls = calls
                     .as_array()
                     .ok_or_else(|| protocol("invalid Chat Completions tool_calls"))?;
                 for call in calls {
-                    out.push(self.update(call)?);
+                    self.update(call, &mut out)?;
                 }
             }
             if let Some(s) = reason {
@@ -212,7 +228,11 @@ impl ChatDecoder {
                 });
             }
         }
-        Ok(out)
+        if out.events.is_empty() && !usage.is_object() && prior == self.stop.is_some() {
+            Ok(Frame::Ignored)
+        } else {
+            Ok(Frame::Progress(out.events))
+        }
     }
 
     pub fn finish(mut self) -> Result<Response, WireError> {
@@ -222,7 +242,7 @@ impl ChatDecoder {
         }
     }
 
-    fn update(&mut self, val: &Value) -> Result<StreamEvent, WireError> {
+    fn update(&mut self, val: &Value, out: &mut Events) -> Result<(), WireError> {
         let i = index(val, "index")?;
         self.budget
             .add(usize::from(!self.calls.contains_key(&i)), 0)?;
@@ -231,6 +251,9 @@ impl ChatDecoder {
             let id = id
                 .as_str()
                 .ok_or_else(|| protocol("invalid Chat Completions call ID"))?;
+            if id.len() > MAX_CALL_ID {
+                return Err(protocol("Chat Completions call ID exceeds 256 bytes"));
+            }
             if !call.id.is_empty() && call.id != id {
                 return Err(protocol("Chat Completions call ID changed"));
             }
@@ -268,7 +291,9 @@ impl ChatDecoder {
         };
         self.budget.add(0, raw.len())?;
         call.raw.push_str(raw);
-        Ok(delta(&call.id, name, raw))
+        out.push(call.id.len() + name.map_or(0, str::len) + raw.len(), || {
+            delta(&call.id, name, raw)
+        })
     }
 
     fn complete(&mut self) -> Result<Response, WireError> {
@@ -300,6 +325,32 @@ impl ChatDecoder {
             usage: self.usage,
             response_id: self.id.take(),
         })
+    }
+}
+
+#[derive(Default)]
+struct Events {
+    events: Vec<StreamEvent>,
+    bytes: usize,
+}
+
+impl Events {
+    fn push(&mut self, bytes: usize, event: impl FnOnce() -> StreamEvent) -> Result<(), WireError> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        let n = self.events.len();
+        let capacity = (n + 1).next_power_of_two().max(4);
+        if self
+            .bytes
+            .saturating_add(capacity * size_of::<StreamEvent>())
+            > budget::MAX_BYTES
+        {
+            return Err(protocol("queued Chat Completions deltas exceed 16 MiB"));
+        }
+        if self.events.capacity() < capacity {
+            self.events.reserve_exact(capacity - n);
+        }
+        self.events.push(event());
+        Ok(())
     }
 }
 

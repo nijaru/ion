@@ -4,11 +4,15 @@ pub struct SseEvent {
     pub data: String,
 }
 
+// A bare NUL cannot be JSON model data. Keep the existing infallible framing API.
+pub(crate) const INVALID_DATA: &str = "\0";
+
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     line: Vec<u8>,
     data: String,
     event: Option<String>,
+    invalid: bool,
     cr: bool,
     started: bool,
 }
@@ -38,7 +42,10 @@ impl SseDecoder {
 
     #[cfg(feature = "http")]
     pub(crate) fn buffered(&self) -> usize {
-        self.line.len() + self.data.len() + self.event.as_ref().map_or(0, String::len)
+        self.line.len()
+            + self.data.len()
+            + usize::from(self.invalid)
+            + self.event.as_ref().map_or(0, String::len)
     }
 
     fn line(&mut self) -> Option<SseEvent> {
@@ -50,15 +57,25 @@ impl SseDecoder {
             self.line.clear();
             return self.dispatch();
         }
-        let s = String::from_utf8_lossy(raw);
-        let (key, val) = s.split_once(':').unwrap_or((&s, ""));
-        let val = val.strip_prefix(' ').unwrap_or(val);
+        let (key, val) = raw
+            .iter()
+            .position(|&b| b == b':')
+            .map_or((raw, b"".as_slice()), |i| (&raw[..i], &raw[i + 1..]));
+        let val = val.strip_prefix(b" ").unwrap_or(val);
         match key {
-            "event" => self.event = (!val.is_empty()).then(|| val.to_owned()),
-            "data" => {
-                self.data.push_str(val);
-                self.data.push('\n');
+            b"event" => {
+                self.event = str::from_utf8(val)
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
             }
+            b"data" if !self.invalid => match str::from_utf8(val) {
+                Ok(s) => {
+                    self.data.push_str(s);
+                    self.data.push('\n');
+                }
+                Err(_) => self.invalid = true,
+            },
             _ => {}
         }
         self.line.clear();
@@ -67,6 +84,13 @@ impl SseDecoder {
 
     fn dispatch(&mut self) -> Option<SseEvent> {
         let event = self.event.take();
+        if std::mem::take(&mut self.invalid) {
+            self.data.clear();
+            return Some(SseEvent {
+                event,
+                data: INVALID_DATA.into(),
+            });
+        }
         self.data.pop()?;
         Some(SseEvent {
             event,
@@ -99,6 +123,19 @@ mod tests {
                     },
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn malformed_utf8_inside_arguments_is_rejected_at_every_split() {
+        let raw = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"x\\\":\\\"\xc3(\\\"}\"}}]}}]}\n\n";
+        for i in 0..=raw.len() {
+            let mut sse = SseDecoder::new();
+            let mut out = sse.feed(&raw[..i]);
+            out.extend(sse.feed(&raw[i..]));
+            assert_eq!(out.len(), 1);
+            let mut dec = crate::codec::chat::ChatDecoder::new();
+            assert!(matches!(dec.feed(&out[0]), Err(crate::WireError::Codec(_))));
         }
     }
 }

@@ -137,6 +137,19 @@ struct Call {
     id: String,
     name: String,
     raw: String,
+    item_id: Option<String>,
+    args_done: bool,
+}
+
+impl Call {
+    fn check_item(&self, item: &Value) -> Result<(), WireError> {
+        if let (Some(id), Some(got)) = (&self.item_id, item.get("id"))
+            && got.as_str() != Some(id)
+        {
+            return Err(protocol("Responses item ID changed at completion"));
+        }
+        Ok(())
+    }
 }
 
 impl Default for ResponsesDecoder {
@@ -161,6 +174,10 @@ impl ResponsesDecoder {
     }
 
     pub fn feed(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+        self.frame(ev).map(Frame::events)
+    }
+
+    pub(crate) fn frame(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         if let Some(out) = self.terminal.replay() {
             return out;
         }
@@ -169,7 +186,7 @@ impl ResponsesDecoder {
         out
     }
 
-    fn decode(&mut self, ev: &SseEvent) -> Result<Vec<StreamEvent>, WireError> {
+    fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
         let item = &val["item"];
         let event = match tag(ev, &val) {
@@ -197,16 +214,20 @@ impl ResponsesDecoder {
                 if id.is_empty() || name.is_empty() || self.calls.contains_key(&i) {
                     return Err(protocol("invalid or duplicate Responses call start"));
                 }
+                let item_id = item.get("id").map(|_| field(item, "id")).transpose()?;
                 self.register(i, id)?;
                 let raw = item["arguments"].as_str().unwrap_or_default();
                 self.draft.add(1, raw.len())?;
-                self.draft.metadata(id.len().saturating_add(name.len()))?;
+                self.draft
+                    .metadata(id.len() + name.len() + item_id.map_or(0, str::len))?;
                 self.calls.insert(
                     i,
                     Call {
                         id: id.into(),
                         name: name.into(),
                         raw: raw.into(),
+                        item_id: item_id.map(str::to_owned),
+                        args_done: false,
                     },
                 );
                 delta(id, Some(name), raw)
@@ -217,10 +238,18 @@ impl ResponsesDecoder {
                     .calls
                     .get_mut(&i)
                     .ok_or_else(|| protocol("unknown Responses call index"))?;
-                if self.items.contains_key(&i) {
+                if let Some(id) = val.get("item_id")
+                    && (id.as_str().is_none() || id.as_str() != call.item_id.as_deref())
+                {
+                    return Err(protocol(
+                        "Responses arguments item_id does not match its output index",
+                    ));
+                }
+                if call.args_done || self.items.contains_key(&i) {
                     return Err(protocol("arguments after Responses call completion"));
                 }
                 if tag(ev, &val).ends_with(".done") {
+                    call.args_done = true;
                     let s = field(&val, "arguments")?;
                     if !call.raw.is_empty() && call.raw != s {
                         return Err(protocol("Responses arguments changed at completion"));
@@ -229,7 +258,7 @@ impl ResponsesDecoder {
                         self.draft.add(0, s.len())?;
                         call.raw = s.into();
                     }
-                    return Ok(Vec::new());
+                    return Ok(Frame::Progress(Vec::new()));
                 }
                 let s = field(&val, "delta")?;
                 self.draft.add(0, s.len())?;
@@ -241,21 +270,24 @@ impl ResponsesDecoder {
                 if self.items.contains_key(&i) {
                     return Err(protocol("duplicate Responses output item"));
                 }
+                complete::bound_item(&mut self.closed, item)?;
                 if item["type"] == "function_call" {
                     self.register(i, field(item, "call_id")?)?;
+                    if let Some(call) = self.calls.get(&i) {
+                        call.check_item(item)?;
+                    }
                 }
-                complete::bound_item(&mut self.closed, item)?;
                 self.items.insert(i, item.clone());
-                return Ok(Vec::new());
+                return Ok(Frame::Progress(Vec::new()));
             }
             "response.completed" | "response.incomplete" => {
                 let resp =
                     self.complete(&val["response"], tag(ev, &val) == "response.incomplete")?;
-                return Ok(vec![StreamEvent::Done(resp)]);
+                return Ok(Frame::Progress(vec![StreamEvent::Done(resp)]));
             }
-            _ => return Ok(Vec::new()),
+            _ => return Ok(Frame::Ignored),
         };
-        Ok(vec![event])
+        Ok(Frame::Progress(vec![event]))
     }
 
     pub fn finish(self) -> Result<Response, WireError> {

@@ -89,6 +89,16 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
             is_error: true,
         }],
     });
+    req.messages.push(Message {
+        role: Role::Tool,
+        parts: vec![ContentPart::ToolResult {
+            call_id: "b".into(),
+            name: "two".into(),
+            text: "ok".into(),
+            images: vec![],
+            is_error: false,
+        }],
+    });
     req.tools.push(ToolSpec {
         name: "one".into(),
         description: "One".into(),
@@ -100,7 +110,9 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
         val["messages"][1]["content"][0],
         json!({"type":"thinking","thinking":"plan","signature":"signed"})
     );
+    assert_eq!(array(&val["messages"]).len(), 3);
     assert_eq!(val["messages"][2]["role"], "user");
+    assert_eq!(val["messages"][2]["content"][1]["tool_use_id"], "b");
     assert_eq!(val["messages"][2]["content"][0]["tool_use_id"], "a");
     assert_eq!(
         val["messages"][2]["content"][0]["content"][1]["source"]["media_type"],
@@ -119,6 +131,8 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
 fn rejects_malformed_duplicate_and_unclosed_calls() {
     let make = || {
         let mut dec = AnthropicDecoder::default();
+        dec.feed(&fixture::event(json!({"type":"message_start"})))
+            .unwrap();
         dec.feed(&fixture::event(start(
             0,
             json!({"type":"tool_use","id":"a","name":"one","input":{}}),
@@ -171,4 +185,78 @@ fn encodes_output_effort_when_requested() {
     }
     req.effort = None;
     assert!(encode_request(&req).unwrap().get("output_config").is_none());
+}
+
+#[test]
+fn requires_message_start_and_disallows_blocks_after_stop_reason() {
+    let block = start(0, json!({"type":"text","text":""}));
+    for ev in [
+        block.clone(),
+        update(0, json!({"type":"text_delta","text":"x"})),
+        close(0),
+    ] {
+        let mut dec = AnthropicDecoder::default();
+        for kind in ["ping", "vendor_extension"] {
+            assert!(
+                dec.feed(&fixture::event(json!({"type":kind})))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let err = dec.feed(&fixture::event(ev)).unwrap_err();
+        assert!(matches!(err, WireError::Protocol(s) if s.contains("before message_start")));
+    }
+    let mut dec = AnthropicDecoder::default();
+    for ev in [
+        json!({"type":"message_start"}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+        json!({"type":"ping"}),
+        json!({"type":"vendor_extension"}),
+    ] {
+        assert!(dec.feed(&fixture::event(ev)).unwrap().is_empty());
+    }
+    let err = dec.feed(&fixture::event(block)).unwrap_err();
+    assert!(matches!(err, WireError::Protocol(s) if s.contains("after stop reason")));
+}
+
+#[test]
+fn omitted_tool_input_requires_object_arguments_at_stop() {
+    for raw in ["{\"x\":1}", "[]", ""] {
+        let mut dec = AnthropicDecoder::default();
+        for ev in [
+            json!({"type":"message_start"}),
+            start(0, json!({"type":"tool_use","id":"a","name":"f"})),
+            update(0, json!({"type":"input_json_delta","partial_json":raw})),
+        ] {
+            dec.feed(&fixture::event(ev)).unwrap();
+        }
+        let out = dec.feed(&fixture::event(close(0)));
+        if raw.starts_with('{') {
+            out.unwrap();
+            dec.feed(&fixture::event(json!({
+                "type":"message_delta","delta":{"stop_reason":"tool_use"}
+            })))
+            .unwrap();
+            let resp = fixture::done(
+                dec.feed(&fixture::event(json!({"type":"message_stop"})))
+                    .unwrap(),
+            );
+            assert!(
+                matches!(&resp.parts[0], ContentPart::ToolCall { args, .. } if args == &json!({"x":1}))
+            );
+        } else {
+            assert!(matches!(out, Err(WireError::Protocol(_))));
+        }
+    }
+}
+
+#[test]
+fn maps_model_context_window_stop_to_context_overflow() {
+    let mut dec = AnthropicDecoder::default();
+    dec.feed(&fixture::event(json!({"type":"message_start"})))
+        .unwrap();
+    let out = dec.feed(&fixture::event(json!({
+        "type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"}
+    })));
+    assert!(matches!(out, Err(WireError::ContextOverflow(_))));
 }

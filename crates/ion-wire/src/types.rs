@@ -154,6 +154,8 @@ pub enum WireError {
     TruncatedStream(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("codec error: {0}")]
+    Codec(String),
     #[error("transport error: {0}")]
     Transport(String),
 }
