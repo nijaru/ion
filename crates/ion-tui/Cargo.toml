@@ -10,3 +10,19 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ion-core.workspace = true
+ion-runtime.workspace = true
+ion-wire.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+crossterm = { version = "0.29.0", default-features = false }
+unicode-width = "0.2.2"
+unicode-segmentation = "1.13.3"
+
+[target.'cfg(unix)'.dependencies]
+tokio = { workspace = true, features = ["signal"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm = { version = "0.29.0", default-features = false, features = ["bracketed-paste", "events", "windows"] }
+tokio = { workspace = true, features = ["signal"] }

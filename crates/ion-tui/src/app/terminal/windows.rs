@@ -1,0 +1,107 @@
+use std::{
+    collections::VecDeque,
+    io::{self, Write},
+    time::{Duration, Instant},
+};
+
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    terminal,
+};
+
+use crate::{FrameScheduler, Key, TermEvent, screen::Modes};
+
+pub(super) struct Terminal {
+    modes: Modes,
+    size: (u16, u16),
+}
+
+impl Terminal {
+    pub fn open() -> io::Result<Self> {
+        let size = terminal::size()?;
+        terminal::enable_raw_mode()?;
+        let tty = Self {
+            size,
+            modes: Modes::default(),
+        };
+        let mut out = io::stdout().lock();
+        out.write_all(b"\x1b[?2004h\x1b[>5u")?;
+        tty.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
+        out.flush()?;
+        Ok(tty)
+    }
+
+    pub fn output(&self) -> io::Result<io::Stdout> {
+        Ok(io::stdout())
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    pub fn probe(_: &io::Stdout) -> Option<(u16, u16)> {
+        terminal::size().ok()
+    }
+
+    pub fn modes(&self) -> Modes {
+        self.modes.clone()
+    }
+
+    pub fn read(&mut self, _: Instant, events: &mut VecDeque<TermEvent>) -> io::Result<bool> {
+        for _ in events.len()..FrameScheduler::INPUT_BATCH {
+            if !event::poll(Duration::ZERO)? {
+                break;
+            }
+            events.extend(translate(event::read()?));
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+        let _ = io::stdout().write_all(&self.modes.reset());
+    }
+}
+
+pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
+}
+
+fn translate(ev: Event) -> Option<TermEvent> {
+    let key = match ev {
+        Event::Resize(w, h) => return Some(TermEvent::Resize(w, h)),
+        Event::Paste(s) => return Some(TermEvent::Paste(s)),
+        Event::Key(key) if key.kind != KeyEventKind::Release => key,
+        _ => return None,
+    };
+    let mods = key.modifiers;
+    let key = match key.code {
+        KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => {
+            Key::Ctrl(c.to_ascii_lowercase())
+        }
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Enter if mods.contains(KeyModifiers::ALT) => Key::AltEnter,
+        KeyCode::Enter if mods.contains(KeyModifiers::SHIFT) => Key::ShiftEnter,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Esc => Key::Escape,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::F(10) => Key::ToggleFullscreen,
+        _ => return None,
+    };
+    Some(TermEvent::Key(key))
+}
+
+pub(super) fn disconnected(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::BrokenPipe
+}

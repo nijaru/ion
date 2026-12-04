@@ -1,0 +1,161 @@
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    io::{self, Write},
+    rc::Rc,
+    time::Instant,
+};
+
+use ion_core::{Entry, Record, Seq, TurnId, WallMs};
+use ion_runtime::Notice;
+use ion_tui::{Key, Paint, ShadowDiff, TermEvent, TuiApp};
+use ion_wire::{ContentPart, Message, Role};
+
+#[derive(Default)]
+struct Out {
+    buf: Vec<u8>,
+    armed: bool,
+    blocked: bool,
+    accept_lf: bool,
+    at: Option<usize>,
+}
+
+struct Writer(Rc<RefCell<Out>>);
+
+impl Write for Writer {
+    fn write(&mut self, s: &[u8]) -> io::Result<usize> {
+        let mut out = self.0.borrow_mut();
+        if out.blocked {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if out.armed && s.starts_with(b"\n") {
+            out.armed = false;
+            out.blocked = true;
+            out.at = Some(out.buf.len());
+            if !out.accept_lf {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            out.buf.push(b'\n');
+            return Ok(1);
+        }
+        out.buf.extend_from_slice(s);
+        Ok(s.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn add(app: &mut TuiApp, s: &str) {
+    app.notice(Notice::Committed(Record {
+        seq: Seq(1),
+        entry: Entry::TurnStarted {
+            turn: TurnId(1),
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text(s.into())],
+            },
+            wall_ms: WallMs(0),
+        },
+    }))
+    .unwrap();
+}
+
+#[test]
+fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
+    for accept_lf in [false, true] {
+        let mut app = TuiApp::new(40, 10);
+        let writer = Rc::new(RefCell::new(Out::default()));
+        let mut out = ShadowDiff::new(Writer(writer.clone()));
+        let now = Instant::now();
+        let mut events = VecDeque::new();
+        app.pump(&mut events, now, &mut out).unwrap();
+        {
+            let mut writer = writer.borrow_mut();
+            writer.armed = true;
+            writer.accept_lf = accept_lf;
+        }
+        add(&mut app, "FIRSTROW\nSECONDROW");
+        assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+        events.push_back(TermEvent::Resize(22, 10));
+        assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+        assert!(out.shadow().is_none());
+
+        writer.borrow_mut().blocked = false;
+        assert_eq!(
+            app.pump(&mut events, now, &mut out).unwrap(),
+            Some(Paint::Immediate)
+        );
+        assert_eq!(out.shadow().unwrap().size(), (22, 10));
+        let writer = writer.borrow();
+        let rest = std::str::from_utf8(&writer.buf[writer.at.unwrap()..]).unwrap();
+        assert_eq!(rest.matches("FIRSTROW").count(), usize::from(!accept_lf));
+        assert_eq!(rest.matches("SECONDROW").count(), 1);
+        assert_eq!(rest.matches('\n').count(), 2);
+    }
+}
+
+#[test]
+fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
+    let mut app = TuiApp::new(40, 10);
+    let writer = Rc::new(RefCell::new(Out::default()));
+    let mut out = ShadowDiff::new(Writer(writer.clone()));
+    let now = Instant::now();
+    let mut events = VecDeque::new();
+    app.pump(&mut events, now, &mut out).unwrap();
+    let start = writer.borrow().buf.len();
+    let text = (0..24)
+        .map(|i| format!("publish:{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    add(&mut app, &text);
+    events.push_back(TermEvent::Key(Key::Char('x')));
+    assert_eq!(
+        app.pump(&mut events, now, &mut out).unwrap(),
+        Some(Paint::Immediate)
+    );
+    assert_eq!(app.composer().text(), "x");
+    assert!(out.shadow().unwrap().cells().iter().any(|c| c.ch == 'x'));
+    assert_eq!(
+        writer.borrow().buf[start..]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count(),
+        8
+    );
+    for _ in 0..3 {
+        app.pump(&mut events, now, &mut out).unwrap();
+    }
+    let writer = writer.borrow();
+    let s = std::str::from_utf8(&writer.buf[start..]).unwrap();
+    assert_eq!(s.matches("publish:").count(), 24);
+    assert_eq!(s.matches('\n').count(), 24);
+}
+
+#[test]
+fn one_large_row_is_written_in_byte_budgeted_chunks() {
+    let mut app = TuiApp::new(4200, 8);
+    let writer = Rc::new(RefCell::new(Out::default()));
+    let mut out = ShadowDiff::new(Writer(writer.clone()));
+    let now = Instant::now();
+    let mut events = VecDeque::new();
+    app.pump(&mut events, now, &mut out).unwrap();
+    add(&mut app, &"👩🏽‍💻".repeat(2048));
+    let start = writer.borrow().buf.len();
+    events.push_back(TermEvent::Key(Key::Ctrl('c')));
+    assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+    assert_eq!(app.next_action(), Some(ion_tui::Action::Interrupt));
+    assert_eq!(writer.borrow().buf.len() - start, 16 * 1024);
+
+    for _ in 0..8 {
+        app.pump(&mut events, now, &mut out).unwrap();
+    }
+    let writer = writer.borrow();
+    let s = std::str::from_utf8(&writer.buf[start..]).unwrap();
+    assert_eq!(s.matches('\n').count(), 1);
+    assert_eq!(s.matches("👩🏽‍💻").count(), 2048);
+}

@@ -1,0 +1,135 @@
+use crate::display::glyph;
+pub use crossterm::style::Color;
+use unicode_segmentation::UnicodeSegmentation;
+
+mod modes;
+mod output;
+pub(crate) use modes::Modes;
+pub(crate) use output::RowStatus;
+pub use output::{ShadowDiff, WriteStatus};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Style {
+    pub fg: Option<Color>,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub reverse: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Cell {
+    pub ch: char,
+    pub width: u8,
+    pub style: Style,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            ch: ' ',
+            width: 1,
+            style: Style::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Frame {
+    w: u16,
+    h: u16,
+    cells: Vec<Cell>,
+    extra: std::collections::HashMap<usize, String>,
+    cursor: Option<(u16, u16)>,
+    pub(crate) picker: Option<u64>,
+}
+
+impl Frame {
+    pub fn new(w: u16, h: u16) -> Self {
+        Self {
+            w,
+            h,
+            cells: vec![Cell::default(); usize::from(w) * usize::from(h)],
+            extra: Default::default(),
+            cursor: None,
+            picker: None,
+        }
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.w, self.h)
+    }
+
+    pub fn cells(&self) -> &[Cell] {
+        &self.cells
+    }
+
+    pub fn cursor(&self) -> Option<(u16, u16)> {
+        self.cursor
+    }
+
+    pub fn set_cursor(&mut self, cursor: Option<(u16, u16)>) {
+        self.cursor = cursor.filter(|&(x, y)| x < self.w && y < self.h);
+    }
+
+    pub fn clear(&mut self) {
+        self.cells.fill(Cell::default());
+        self.extra.clear();
+        self.cursor = None;
+        self.picker = None;
+    }
+
+    pub fn put_str(&mut self, x: u16, y: u16, s: &str, style: Style) {
+        self.put_str_width(x, y, s, style, self.w.saturating_sub(x));
+    }
+
+    pub(crate) fn put_str_width(&mut self, mut x: u16, y: u16, s: &str, style: Style, width: u16) {
+        if y >= self.h {
+            return;
+        }
+        let row = usize::from(y) * usize::from(self.w);
+        for g in s.graphemes(true) {
+            if g == "\n" || g == "\r\n" {
+                break;
+            }
+            let (g, w) = glyph(g, width);
+            if w == 0 {
+                continue;
+            }
+            if w > usize::from(self.w.saturating_sub(x)) {
+                break;
+            }
+            let i = row + usize::from(x);
+            for j in i..i + w {
+                self.erase(j);
+            }
+            if let Some(ch) = g.chars().next() {
+                self.cells[i] = Cell {
+                    ch,
+                    width: w as u8,
+                    style,
+                };
+                if ch.len_utf8() != g.len() {
+                    self.extra.insert(i, g.into());
+                }
+            }
+            for cell in &mut self.cells[i + 1..i + w] {
+                *cell = Cell {
+                    ch: ' ',
+                    width: 0,
+                    style,
+                };
+            }
+            x += w as u16;
+        }
+    }
+
+    fn erase(&mut self, mut i: usize) {
+        while self.cells[i].width == 0 {
+            i -= 1;
+        }
+        let end = i + usize::from(self.cells[i].width);
+        self.cells[i..end].fill(Cell::default());
+        self.extra.remove(&i);
+    }
+}

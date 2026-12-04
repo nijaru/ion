@@ -1,0 +1,39 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+
+#[derive(Clone, Default)]
+pub(crate) struct Modes(Arc<AtomicU8>);
+
+impl Modes {
+    pub(crate) const INLINE_KITTY: u8 = 1;
+    pub(crate) const ALT: u8 = 2;
+    pub(crate) const ALT_KITTY: u8 = 4;
+    pub(crate) const PASTE: u8 = 8;
+
+    pub(crate) fn get(&self) -> u8 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set(&self, flags: u8) {
+        self.0.store(flags, Ordering::Relaxed);
+    }
+
+    pub(crate) fn reset(&self) -> Vec<u8> {
+        let flags = self.get();
+        let mut buf = b"\x18\x1b[?2026l".to_vec();
+        for (flag, seq) in [
+            (Modes::ALT_KITTY, b"\x1b[<u".as_slice()),
+            (Modes::ALT, b"\x1b[?1049l"),
+            (Modes::INLINE_KITTY, b"\x1b[<u"),
+            (Modes::PASTE, b"\x1b[?2004l"),
+        ] {
+            if flags & flag != 0 {
+                buf.extend_from_slice(seq);
+            }
+        }
+        buf.extend_from_slice(b"\x1b[?7h\x1b[0m\x1b[?25h\r\n");
+        buf
+    }
+}
