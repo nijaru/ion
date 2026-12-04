@@ -8,6 +8,21 @@ use ion_core::AgentEvent;
 
 use super::{EditorDraft, Frontend};
 
+/// These updates affect only the live preview, not facts or input custody.
+pub(super) fn is_preview<M>(update: &ControlUpdate<M>) -> bool {
+    match update {
+        ControlUpdate::Activity(Observation::ShellOutput { .. }) => true,
+        ControlUpdate::Activity(Observation::Event { event, .. }) => matches!(
+            event.as_ref(),
+            AgentEvent::TextDelta { .. }
+                | AgentEvent::ThinkingDelta { .. }
+                | AgentEvent::ToolOutputProgress { .. }
+                | AgentEvent::ModelOutputObserved
+        ),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum OperationKind {
     Coding,

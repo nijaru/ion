@@ -27,7 +27,7 @@ use ion_terminal::{
     TerminalSession,
 };
 use ratatui::text::Line;
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use unicode_width::UnicodeWidthStr;
 mod activity;
@@ -80,6 +80,7 @@ use question::{QuestionAction, QuestionModal};
 pub use setup::{SetupSelection, choose_session, setup_model};
 
 pub(crate) const MAX_DRAFT: usize = ion_core::MAX_RECALL_PROMPT_BYTES;
+const PREVIEW_PAINT_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Default)]
 pub(super) struct ProgramStatusState {
@@ -308,6 +309,8 @@ pub async fn chat(init: ChatInit) -> Result<()> {
         theme_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut spinner = tokio::time::interval(Duration::from_millis(100));
         spinner.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut next_preview_paint: Option<Instant> = None;
+        let mut preview_only = false;
         loop {
             terminal.check_active().context("terminal lifecycle failed")?;
             ui.provider_usage.bind(runtime.provider_usage().filter(|source| ui.footer.shows_provider_usage(source.kind())));
@@ -325,13 +328,23 @@ pub async fn chat(init: ChatInit) -> Result<()> {
             program.blocked_question = ui.question_owns_input();
             program.blocked_auth = ui.pickers.account_busy();
             program.publish(terminal, runtime.is_busy() || ui.session_io.reports_work())?;
-            let queued = runtime.queued_inputs(terminal.size()?.0 as usize);
-            let operation = ActiveOperation::from_state(runtime.state());
-            ui.spinner_visible = false;
-            let painted = draw(terminal, screen, &mut ui, operation, Some(runtime.agent().model()), &queued).await?;
-            #[cfg(debug_assertions)]
-            if std::env::var_os("ION_SMOKE_PANIC_AFTER_FIRST_DRAW").is_some() {
-                panic!("ION smoke panic after first terminal draw");
+            // Only another provisional update can defer a paint. A key,
+            // resize, or committed update bypasses this deadline.
+            let preview_deadline = if std::mem::take(&mut preview_only) {
+                next_preview_paint.filter(|deadline| *deadline > Instant::now())
+            } else {
+                None
+            };
+            if preview_deadline.is_none() {
+                let queued = runtime.queued_inputs(terminal.size()?.0 as usize);
+                let operation = ActiveOperation::from_state(runtime.state());
+                ui.spinner_visible = false;
+                let painted = draw(terminal, screen, &mut ui, operation, Some(runtime.agent().model()), &queued).await?;
+                next_preview_paint = painted.then(|| Instant::now() + PREVIEW_PAINT_INTERVAL);
+                #[cfg(debug_assertions)]
+                if std::env::var_os("ION_SMOKE_PANIC_AFTER_FIRST_DRAW").is_some() {
+                    panic!("ION smoke panic after first terminal draw");
+                }
             }
             // CLI text is not simulated editor input. Admit the ordered batch
             // once after first draw, without interpreting terminal commands.
@@ -346,7 +359,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                 poll_control = true;
                 continue;
             }
-            let retry_paint = !painted;
+            let retry_paint = next_preview_paint.is_none();
             let readiness = runtime.completion_changes();
             let gesture_deadline = ui.gestures.deadline();
             let usage_deadline = ui.provider_usage.deadline();
@@ -374,6 +387,7 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                     if matches!(&update, ion_app::ControlUpdate::BindingFinished(finished) if matches!(&finished.result, Ok(ion_app::BindingResult::SessionSwitched { .. }))) {
                         mcp_changes = runtime.mcp_changes();
                     }
+                    preview_only = activity::is_preview(&update);
                     let _visible_settlement_error = activity::apply(&mut ui, &runtime, update)?;
                     continue;
                 },
@@ -387,12 +401,13 @@ pub async fn chat(init: ChatInit) -> Result<()> {
                     continue;
                 },
                 _ = tokio::time::sleep(Duration::from_millis(50)), if retry_paint => continue,
+                _ = tokio::time::sleep_until(preview_deadline.unwrap_or_else(Instant::now)), if preview_deadline.is_some() => continue,
                 _ = tokio::time::sleep_until(usage_deadline.unwrap_or_else(tokio::time::Instant::now)), if usage_deadline.is_some() => {
                     ui.provider_usage.start();
                     continue;
                 },
                 () = ui.provider_usage.complete(), if ui.provider_usage.pending() => continue,
-                _ = spinner.tick(), if painted && ui.spinner_visible => {
+                _ = spinner.tick(), if !retry_paint && ui.spinner_visible => {
                     ui.spinner_frame = ui.spinner_frame.wrapping_add(1);
                     continue;
                 },

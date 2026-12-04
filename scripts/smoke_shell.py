@@ -18,7 +18,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from terminal_style import program_ready
+from terminal_style import painted_text, program_ready
 
 
 root = Path(__file__).resolve().parent.parent
@@ -255,19 +255,26 @@ for mode in ("inline", "fullscreen"):
                 if step == "editor_failure" and b"Editor failed" in segment and b"original draft retained" in segment and b"edited-from-editor" in segment:
                     (workspace / "editor.fail").unlink()
                     segment_start = len(output)
-                    os.write(master, b"\x03\x03!printf '%s%s\\n' VISIBLE_ OUTPUT; while ! test -e release; do sleep 0.05; done\r")
+                    os.write(master, b"\x03\x03!printf '%s%s\\n' VISIBLE_ OUTPUT; while ! test -e preview; do sleep 0.05; done; printf '%s%s\\n' LAST_ PREVIEW; while ! test -e release; do sleep 0.05; done\r")
                     step = "running"
                 if step == "running" and b"VISIBLE_OUTPUT" in segment and b"Running shell" in segment:
                     assert b"exit 0" not in segment, "output was not visible until settlement"
+                    segment_start = len(output)
+                    os.write(master, "unsent🦀".encode())
+                    step = "typing"
+                if step == "typing" and "› unsent🦀" in painted_text(output):
+                    (workspace / "preview").touch()
+                    step = "preview"
+                if step == "preview" and b"LAST_PREVIEW" in segment:
+                    # No new keystroke or settlement was needed to show the tail.
                     (workspace / "release").touch()
                     segment_start = len(output)
                     step = 2
                 if step == 2 and b"exit 0" in segment and program_ready(output):
-                    assert b"VISIBLE_OUTPUT" in segment, "compact settlement hid short stdout"
+                    assert b"LAST_PREVIEW" in segment, "compact settlement hid short stdout"
+                    assert "› unsent🦀" in painted_text(output)
                     segment_start = len(output)
-                    # Both adjacent commands retain raw bytes. Alt-O must
-                    # select the second command, not the first visible capture.
-                    os.write(master, b"!printf '%s%s\\n\\376' FAILED_ STDERR >&2; exit 7\r")
+                    os.write(master, b"\x15!printf '%s%s\\n\\376' FAILED_ STDERR >&2; exit 7\r")
                     step = 3
                 # A settled row can paint while Session refresh still fences input.
                 if step == 3 and b"FAILED_STDERR" in segment and b"exit 7" in segment and b"\x1b]7501;state=error:app=ion\x1b\\" in segment:
@@ -310,7 +317,8 @@ for mode in ("inline", "fullscreen"):
             assert view["entries"][0]["kind"] == "tool_selection", view
             entries = observed_shells(view)
             assert len(entries) == 3, entries
-            assert entries[0][1]["output"]["value"]["stdout"] == "VISIBLE_OUTPUT\n" and not entries[0][0]["exclude_from_context"]
+            assert entries[0][1]["output"]["value"]["stdout"] == "VISIBLE_OUTPUT\nLAST_PREVIEW\n" and not entries[0][0]["exclude_from_context"]
+            assert all(entry["kind"] != "turn_started" for entry in view["entries"]), "unsent draft entered the Session"
             assert entries[1][1]["output"]["value"]["stderr"] == "FAILED_STDERR\n\ufffd" and entries[1][1]["output"]["value"]["exit_code"] == 7 and entries[1][1]["output"]["is_error"]
             assert entries[1][1]["output"]["artifacts"][0]["label"] == "stderr"
             assert entries[2][1]["output"]["value"]["stdout"] == "PRIVATE_OUTPUT\n\ufffd" and entries[2][0]["exclude_from_context"]
