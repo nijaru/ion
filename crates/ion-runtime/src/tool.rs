@@ -256,9 +256,9 @@ where
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_> {
         match serde_json::from_value(args) {
             Ok(args) => Box::pin((self.exec)(args, ctx)),
-            Err(_) => Box::pin(std::future::ready(Err(ToolError::InvalidArgs(
-                "arguments do not match the tool input type".into(),
-            )))),
+            Err(err) => Box::pin(std::future::ready(Err(ToolError::InvalidArgs(format!(
+                "arguments do not match the tool input type: {err}"
+            ))))),
         }
     }
 }

@@ -158,7 +158,10 @@ pub(super) async fn authorize(
     )
     .await
     .map_err(|_| ToolError::Cancelled)?
-    .map_err(|err| ToolError::InvalidArgs(err.to_string()))
+    .map_err(|err| match err {
+        crate::RuntimeError::Tool(err) => err,
+        err => ToolError::Failed(err.to_string()),
+    })
 }
 
 pub(super) async fn run_scoped(
@@ -259,6 +262,14 @@ async fn tool(
         },
         Err(err) => failed(err),
     };
+    let limit = crate::capture_limit();
+    if let Some(raw) = &mut done.out.raw
+        && raw.len() > limit
+    {
+        raw.truncate(limit);
+        raw.shrink_to_fit();
+        done.out.raw_truncated = true;
+    }
     bound(&mut done.out, budget);
     done
 }

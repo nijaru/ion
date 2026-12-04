@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use ion_wire::{ContentPart, Message, ProviderId, Role};
+use ion_wire::{ContentPart, ImageData, Message, OpaqueSig, ProviderId, Role};
+use serde::Serialize;
 
-use crate::journal::calls;
+use crate::journal::tool_calls;
 use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus, TurnId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +44,39 @@ pub fn project_with_envelope(
     cfg: &ContextConfig,
     envelope: usize,
 ) -> ProjectedContext {
-    let mut out = ProjectedContext::default();
+    let req = project(records, target_provider);
+    let estimated_bytes = size(&req.messages).saturating_add(envelope);
+    ProjectedContext {
+        messages: req
+            .messages
+            .into_iter()
+            .map(MessageView::into_owned)
+            .collect(),
+        pinned: req.pinned.to_vec(),
+        microcompacted: req.microcompacted,
+        needs_compaction: estimated_bytes
+            > cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes),
+        estimated_bytes,
+    }
+}
+
+pub fn estimate_request_bytes(
+    records: &[Record],
+    target_provider: &ProviderId,
+    envelope: usize,
+) -> usize {
+    size(&project(records, target_provider).messages).saturating_add(envelope)
+}
+
+#[derive(Default)]
+struct Projection<'a> {
+    messages: Vec<MessageView<'a>>,
+    pinned: &'a [String],
+    microcompacted: usize,
+}
+
+fn project<'a>(records: &'a [Record], target_provider: &ProviderId) -> Projection<'a> {
+    let mut out = Projection::default();
     let mut covered = Seq(0);
     let mut boundary = Seq(0);
     if let Some(Record {
@@ -60,13 +94,12 @@ pub fn project_with_envelope(
     {
         covered = *covered_through;
         boundary = *seq;
-        out.pinned.clone_from(pinned);
-        out.messages.push(Message {
+        out.pinned = pinned;
+        out.messages.push(MessageView {
             role: Role::System,
             parts: std::iter::once(summary)
                 .chain(pinned)
-                .cloned()
-                .map(ContentPart::Text)
+                .map(|text| Part::View(View::Text(text)))
                 .collect(),
         });
     }
@@ -111,14 +144,16 @@ pub fn project_with_envelope(
             _ => None,
         }
     });
-    let mut old = Vec::new();
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
             Entry::TurnStarted { input, .. } => {
-                out.messages
-                    .extend(steers.drain(..).map(|(_, input)| input.clone()));
-                out.messages.push(input.clone());
+                out.messages.extend(
+                    steers
+                        .drain(..)
+                        .map(|(_, input)| MessageView::borrow(input)),
+                );
+                out.messages.push(MessageView::borrow(input));
             }
             Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
             Entry::AssistantCommitted {
@@ -128,15 +163,16 @@ pub fn project_with_envelope(
                 ..
             } => {
                 let n = steers.partition_point(|(seq, _)| seq <= input_rev);
-                out.messages
-                    .extend(steers.drain(..n).map(|(_, input)| input.clone()));
-                out.messages.push(rebase(msg.clone(), target_provider));
+                out.messages.extend(
+                    steers
+                        .drain(..n)
+                        .map(|(_, input)| MessageView::borrow(input)),
+                );
+                out.messages.push(MessageView::rebase(msg, target_provider));
                 // Results must stay adjacent to their calls even when steering lands mid-batch.
-                for call in calls(rec.seq, msg) {
-                    if let Some(entry) = results.get(&call.occ) {
-                        add_result(
-                            &mut out.messages,
-                            &mut old,
+                for (occ, ..) in tool_calls(rec.seq, msg) {
+                    if let Some(entry) = results.get(&occ) {
+                        out.add_result(
                             entry,
                             rec.seq < boundary
                                 && settled.contains(turn)
@@ -145,90 +181,145 @@ pub fn project_with_envelope(
                         );
                     }
                 }
-                out.messages
-                    .extend(steers.drain(..).map(|(_, input)| input.clone()));
+                out.messages.extend(
+                    steers
+                        .drain(..)
+                        .map(|(_, input)| MessageView::borrow(input)),
+                );
             }
             _ => {}
         }
     }
-    out.messages
-        .extend(steers.into_iter().map(|(_, input)| input.clone()));
-
-    let budget = cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes);
-    let mut bytes = size(&out.messages).saturating_add(envelope);
-    for (i, stub) in old {
-        let msg = &mut out.messages[i];
-        let before = size(msg);
-        let after = size(&stub);
-        if after < before {
-            *msg = stub;
-            bytes -= before - after;
-            out.microcompacted += 1;
-        }
-    }
-    out.estimated_bytes = bytes;
-    out.needs_compaction = bytes > budget;
+    out.messages.extend(
+        steers
+            .into_iter()
+            .map(|(_, input)| MessageView::borrow(input)),
+    );
     out
 }
 
-fn rebase(mut msg: Message, provider: &ProviderId) -> Message {
-    msg.parts.retain_mut(|part| {
-        if let ContentPart::Reasoning { text, sig } = part
-            && sig.as_ref().is_some_and(|sig| sig.provider != *provider)
+impl<'a> Projection<'a> {
+    fn add_result(&mut self, entry: &'a Entry, compact: bool) {
+        if let Entry::ToolResult {
+            call_id,
+            tool,
+            model_view,
+            images,
+            status,
+            artifact,
+            ..
+        } = entry
         {
-            *sig = None;
-            return !text.is_empty();
+            let result = |text, images| View::ToolResult {
+                call_id,
+                name: tool,
+                text,
+                images,
+                is_error: *status != ToolStatus::Ok,
+            };
+            let mut part = result(Cow::Borrowed(model_view.as_str()), images.as_slice());
+            if compact {
+                let text = artifact
+                    .as_ref()
+                    .map_or(Cow::Borrowed("[Tool output omitted]"), |artifact| {
+                        Cow::Owned(stub(artifact))
+                    });
+                let stub = result(text, &[]);
+                if size(&stub) < size(&part) {
+                    part = stub;
+                    self.microcompacted += 1;
+                }
+            }
+            self.messages.push(MessageView {
+                role: Role::Tool,
+                parts: vec![Part::View(part)],
+            });
         }
-        true
-    });
-    msg
+    }
 }
 
-fn add_result(
-    messages: &mut Vec<Message>,
-    old: &mut Vec<(usize, Message)>,
-    entry: &Entry,
-    compact: bool,
-) {
-    if let Entry::ToolResult {
-        call_id,
-        tool,
-        model_view,
-        images,
-        status,
-        artifact,
-        ..
-    } = entry
-    {
-        let part = ContentPart::ToolResult {
-            call_id: call_id.clone(),
-            name: tool.clone(),
-            text: model_view.clone(),
-            images: images.clone(),
-            is_error: *status != ToolStatus::Ok,
-        };
-        if compact {
-            let text = artifact
-                .as_ref()
-                .map_or_else(|| "[Tool output omitted]".into(), stub);
-            old.push((
-                messages.len(),
-                Message {
-                    role: Role::Tool,
-                    parts: vec![ContentPart::ToolResult {
-                        call_id: call_id.clone(),
-                        name: tool.clone(),
-                        text,
-                        images: Vec::new(),
-                        is_error: *status != ToolStatus::Ok,
-                    }],
-                },
-            ));
+#[derive(Serialize)]
+struct MessageView<'a> {
+    role: Role,
+    parts: Vec<Part<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Part<'a> {
+    Borrowed(&'a ContentPart),
+    View(View<'a>),
+}
+
+#[derive(Serialize)]
+enum View<'a> {
+    Text(&'a str),
+    Reasoning {
+        text: &'a str,
+        sig: Option<&'a OpaqueSig>,
+    },
+    ToolResult {
+        call_id: &'a str,
+        name: &'a str,
+        text: Cow<'a, str>,
+        images: &'a [ImageData],
+        is_error: bool,
+    },
+}
+
+impl<'a> MessageView<'a> {
+    fn borrow(msg: &'a Message) -> Self {
+        Self {
+            role: msg.role,
+            parts: msg.parts.iter().map(Part::Borrowed).collect(),
         }
-        messages.push(Message {
-            role: Role::Tool,
-            parts: vec![part],
+    }
+
+    fn rebase(msg: &'a Message, provider: &ProviderId) -> Self {
+        let parts = msg.parts.iter().filter_map(|part| match part {
+            ContentPart::Reasoning {
+                text,
+                sig: Some(sig),
+            } if sig.provider != *provider => {
+                (!text.is_empty()).then_some(Part::View(View::Reasoning { text, sig: None }))
+            }
+            _ => Some(Part::Borrowed(part)),
         });
+        Self {
+            role: msg.role,
+            parts: parts.collect(),
+        }
+    }
+
+    fn into_owned(self) -> Message {
+        Message {
+            role: self.role,
+            parts: self
+                .parts
+                .into_iter()
+                .map(|part| match part {
+                    Part::Borrowed(part) => part.clone(),
+                    Part::View(View::Text(text)) => ContentPart::Text(text.into()),
+                    Part::View(View::Reasoning { text, sig }) => ContentPart::Reasoning {
+                        text: text.into(),
+                        sig: sig.cloned(),
+                    },
+                    Part::View(View::ToolResult {
+                        call_id,
+                        name,
+                        text,
+                        images,
+                        is_error,
+                    }) => ContentPart::ToolResult {
+                        call_id: call_id.into(),
+                        name: name.into(),
+                        text: text.into_owned(),
+                        images: images.to_vec(),
+                        is_error,
+                    },
+                })
+                .collect(),
+        }
     }
 }
 
@@ -276,7 +367,7 @@ pub fn select_compaction_cut(records: &[Record], keep_recent_turns: usize) -> Op
         match &rec.entry {
             Entry::TurnStarted { turn, .. } => active = Some(*turn),
             Entry::AssistantCommitted { msg, .. } => {
-                pending.extend(calls(rec.seq, msg).map(|call| call.occ))
+                pending.extend(tool_calls(rec.seq, msg).map(|(occ, ..)| occ))
             }
             Entry::ToolIntent { occ, .. } => {
                 pending.insert(*occ);

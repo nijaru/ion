@@ -58,8 +58,18 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
         },
     );
 
+    let assert_size = |records: &[Record]| {
+        for provider in [ProviderId("foreign".into()), ProviderId("provider".into())] {
+            let out = project_with_envelope(records, &provider, &config(1_000), 17);
+            let want = 17 + serde_json::to_vec(&out.messages).unwrap().len();
+            assert_eq!(out.estimated_bytes, want);
+            assert_eq!(estimate_request_bytes(records, &provider, 17), want);
+        }
+    };
+    assert_size(&[]);
     let cfg = config(1_000);
     let records = j.all_records().unwrap();
+    assert_size(&records);
     assert_eq!(
         select_compaction_cut(&records, cfg.keep_recent_turns),
         Some(cut)
@@ -108,6 +118,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
     })
     .unwrap();
     let records = j.all_records().unwrap();
+    assert_size(&records);
     let out = project_messages(&records, &ProviderId("provider".into()), &config(5_000));
     assert_eq!(
         out.messages[0],

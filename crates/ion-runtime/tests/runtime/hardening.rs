@@ -1,0 +1,294 @@
+use std::{sync::Arc, time::Duration};
+
+use futures_util::stream;
+use ion_core::{Event, Journal, SqliteJournal, TurnMachine};
+use ion_runtime::*;
+use serde_json::{Value, json};
+use tokio::{sync::oneshot, time::timeout};
+
+use super::{call, calls, input, model, say};
+
+fn spec(name: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        description: String::new(),
+        schema: json!({"type": "object"}),
+    }
+}
+
+#[tokio::test]
+async fn passive_steer_and_wait_return_passive_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let (tx, rx) = oneshot::channel();
+    let provider = ScriptedProvider::from_streams([Ok(Box::pin(stream::once(async {
+        rx.await.unwrap();
+        Ok(StreamEvent::Done(say("resumed")))
+    })) as EventStream)]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let mut db = SqliteJournal::open_new(&path, SessionId("lost".into())).unwrap();
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: input("begin"),
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
+    drop(db);
+
+    let s = rt.open_existing(&path).await.unwrap();
+    let status = s.status_detail().await.unwrap();
+    let turn = status.active_turn.unwrap();
+    assert!(status.passive);
+    assert_eq!(status.generation, Some(1));
+    for key in [None, Some(RequestKey("draft".into()))] {
+        assert!(matches!(s.steer(turn, key, input("draft")).await,
+            Err(RuntimeError::PassiveTurn(t)) if t == turn));
+    }
+    assert!(matches!(s.interrupt().await, Err(RuntimeError::PassiveTurn(t)) if t == turn));
+    assert!(matches!(
+        timeout(Duration::from_secs(2), s.wait(turn)).await.unwrap(),
+        Err(RuntimeError::PassiveTurn(t)) if t == turn
+    ));
+    assert_eq!(s.status_detail().await.unwrap(), status);
+
+    let proof = RecoveryProof::CustodyLost {
+        session_id: s.id().clone(),
+        turn,
+        generation: status.generation.unwrap(),
+    };
+    assert_eq!(s.resume(proof).await.unwrap(), Some(turn));
+    let status = s.status_detail().await.unwrap();
+    assert!(!status.passive);
+    assert_eq!(status.active_turn, Some(turn));
+    assert_eq!(status.generation, Some(2));
+    tx.send(()).unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().text, "resumed");
+    let status = s.status_detail().await.unwrap();
+    assert!(!status.passive);
+    assert_eq!(status.active_turn, None);
+    assert_eq!(status.generation, None);
+    assert!(s.terminal_error().is_none());
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn open_validates_mutated_profile_before_creating_a_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let profile = RuntimeProfile::builder(ScriptedProvider::default(), model())
+        .build()
+        .unwrap();
+    for change in [
+        (|p: &mut RuntimeProfile| p.max_steps = 0) as fn(&mut RuntimeProfile),
+        |p| p.max_output = 0,
+        |p| p.model.provider.0.clear(),
+        |p| p.context.reply_reserve_bytes = p.context.max_input_bytes,
+    ] {
+        let mut profile = profile.clone();
+        change(&mut profile);
+        let rt = Runtime::new(profile);
+        assert!(matches!(
+            rt.open_memory().await,
+            Err(RuntimeError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            rt.open_or_create(&path).await,
+            Err(RuntimeError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            rt.open_existing(&path).await,
+            Err(RuntimeError::InvalidConfig(_))
+        ));
+        assert!(!path.exists());
+    }
+    std::fs::File::create(&path).unwrap();
+    let s = Runtime::new(profile).open_or_create(&path).await.unwrap();
+    assert_eq!(s.status().await.unwrap(), (Seq(0), None));
+    s.close().await.unwrap();
+}
+
+struct Gate(HookDecision);
+
+impl Hook for Gate {
+    fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
+        Box::pin(async {
+            Ok(if call.parent.is_some() {
+                self.0.clone()
+            } else {
+                HookDecision::Allow
+            })
+        })
+    }
+}
+
+struct Refuse;
+
+impl Approval for Refuse {
+    fn approve<'a>(&'a self, _: &'a PreToolCall, _: &'a str) -> HookFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
+#[tokio::test]
+async fn hook_denial_returns_typed_denied_error() {
+    for (decision, check) in [
+        (HookDecision::Deny("denied".into()), false),
+        (
+            HookDecision::RequireApproval {
+                reason: "denied".into(),
+            },
+            true,
+        ),
+        (
+            HookDecision::RequireApproval {
+                reason: "denied".into(),
+            },
+            false,
+        ),
+    ] {
+        let probe = fn_tool(spec("probe"), |_: Value, ctx: ToolContext| async move {
+            let err = ctx.invoke_tool("denied", json!({})).await.unwrap_err();
+            let invalid = ctx.invoke_tool("denied", json!(null)).await.unwrap_err();
+            let ok = matches!(err, ToolError::Denied(s) if s == "denied")
+                && matches!(invalid, ToolError::InvalidArgs(_));
+            Ok(ToolOutput {
+                model_view: ok.to_string(),
+                ..ToolOutput::default()
+            })
+        });
+        let denied = fn_tool(spec("denied"), |_: Value, _| async {
+            panic!("denied tool ran")
+        });
+        let mut b = Runtime::builder(
+            ScriptedProvider::new([calls(vec![call("a", "probe", json!({}))]), say("done")]),
+            model(),
+        )
+        .hooks(HookPipeline::new(vec![Arc::new(Gate(decision))]))
+        .tools(vec![Arc::new(probe), Arc::new(denied)]);
+        if check {
+            b = b.approval(Refuse);
+        }
+        let s = b.build().unwrap().open_memory().await.unwrap();
+        s.prompt("probe").await.unwrap();
+        let recs = s.page(Seq(0), 32).await.unwrap();
+        assert!(
+            !recs
+                .iter()
+                .any(|r| matches!(r.entry, Entry::ChildToolIntent { .. }))
+        );
+        assert!(recs.iter().any(
+            |r| matches!(&r.entry, Entry::ToolResult { model_view, .. } if model_view == "true")
+        ));
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn fn_tool_reports_the_serde_argument_error() {
+    #[derive(serde::Deserialize)]
+    struct Args {
+        number: u64,
+    }
+    let tool = fn_tool(spec("typed"), |args: Args, _| async move {
+        Ok(ToolOutput {
+            model_view: args.number.to_string(),
+            ..ToolOutput::default()
+        })
+    });
+    let ctx = ToolContext::new(std::env::temp_dir(), CancellationToken::new(), 1024);
+    assert!(matches!(tool.execute(json!({}), ctx).await,
+        Err(ToolError::InvalidArgs(err)) if err.contains("missing field `number`")));
+}
+
+#[tokio::test]
+async fn custom_raw_output_obeys_the_memory_capture_limit() {
+    let cap = 2 * 1024 * 1024;
+    let tool = fn_tool(spec("capture"), move |_: Value, _| async move {
+        Ok(ToolOutput {
+            raw: Some(vec![1; cap + 1]),
+            ..ToolOutput::default()
+        })
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("a", "capture", json!({}))]), say("done")]),
+        model(),
+    )
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("capture").await.unwrap();
+    let recs = s.page(Seq(0), 32).await.unwrap();
+    assert!(recs.iter().any(|r| matches!(&r.entry,
+        Entry::ToolResult { artifact: Some(span), .. } if span.bytes == cap as u64 && !span.complete)));
+    s.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_cwd_and_step_limits_follow_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let cwd = sub.canonicalize().unwrap();
+    let child_tool = fn_tool(spec("leaf"), move |_: Value, ctx: ToolContext| {
+        let cwd = cwd.clone();
+        async move {
+            assert_eq!(ctx.cwd, cwd);
+            Ok(ToolOutput::default())
+        }
+    });
+    let probe = fn_tool(spec("child"), |_: Value, ctx: ToolContext| async move {
+        for max_steps in [None, Some(64)] {
+            let provider = Arc::new(ScriptedProvider::new([
+                calls(vec![call("leaf", "leaf", json!({}))]),
+                say("step two"),
+            ]));
+            let mut child = ChildSession::new("child");
+            child.cwd = Some("sub/../sub".into());
+            child.model = Some((provider.clone(), model()));
+            child.max_steps = max_steps;
+            let out = ctx.spawn_child(child).await.unwrap();
+            assert!(matches!(out.summary.outcome,
+                TurnOutcome::Failed(reason) if reason.contains("turn step limit reached")));
+            assert_eq!(provider.requests().len(), 1);
+        }
+
+        let mut child = ChildSession::new("child");
+        child.max_steps = Some(0);
+        assert!(matches!(
+            ctx.spawn_child(child).await,
+            Err(RuntimeError::InvalidConfig(_))
+        ));
+        let mut child = ChildSession::new("child");
+        child.cwd = Some("missing".into());
+        assert!(matches!(
+            ctx.spawn_child(child).await,
+            Err(RuntimeError::Io(_))
+        ));
+        Ok(ToolOutput {
+            model_view: "checked".into(),
+            ..ToolOutput::default()
+        })
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("child", "child", json!({}))])]),
+        model(),
+    )
+    .cwd(dir.path())
+    .max_steps(1)
+    .tools(vec![Arc::new(probe), Arc::new(child_tool)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("child").await.unwrap();
+    assert!(s.page(Seq(0), 32).await.unwrap().iter().any(
+        |r| matches!(&r.entry, Entry::ToolResult { model_view, .. } if model_view == "checked")
+    ));
+    s.close().await.unwrap();
+}

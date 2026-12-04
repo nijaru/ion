@@ -37,7 +37,12 @@ pub struct HttpProvider {
 
 impl HttpProvider {
     pub fn new(endpoint: Endpoint) -> Result<Self, WireError> {
-        let mut url = endpoint.base_url.clone();
+        Ok(Self::from_client(HttpClient::new(endpoint)?))
+    }
+
+    pub fn from_client(client: HttpClient) -> Self {
+        let (base_url, wire, chat_token_field) = client.route();
+        let mut url = base_url.clone();
         url.set_fragment(None);
         let query: Vec<_> = url
             .query_pairs()
@@ -60,17 +65,8 @@ impl HttpProvider {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
         url.set_query(None);
-        let route = serde_json::json!([
-            url.as_str(),
-            query,
-            endpoint.wire,
-            endpoint.chat_token_field,
-        ])
-        .to_string();
-        Ok(Self {
-            client: HttpClient::new(endpoint)?,
-            route,
-        })
+        let route = serde_json::json!([url.as_str(), query, wire, chat_token_field,]).to_string();
+        Self { client, route }
     }
 }
 

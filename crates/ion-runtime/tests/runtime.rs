@@ -5,6 +5,8 @@
 mod custody;
 #[path = "runtime/extensions.rs"]
 mod extensions;
+#[path = "runtime/hardening.rs"]
+mod hardening;
 #[path = "runtime/hooks.rs"]
 mod hooks;
 #[path = "runtime/scheduling.rs"]

@@ -67,6 +67,40 @@ impl SqliteJournal {
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
         let path = new_path(path.as_ref())?;
         let lease = lease(&path)?;
+        Self::create(path, lease, session)
+    }
+
+    pub fn open_or_create(
+        path: impl AsRef<Path>,
+        session: SessionId,
+    ) -> Result<Self, JournalError> {
+        let path = new_path(path.as_ref())?;
+        let lease = lease(&path)?;
+        match fs::symlink_metadata(&path) {
+            Ok(before) if before.is_file() && before.len() == 0 => {
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    let mut name = path.as_os_str().to_os_string();
+                    name.push(suffix);
+                    match fs::symlink_metadata(name) {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => return Err(storage(err)),
+                        Ok(_) => return Err(storage("empty journal has SQLite sidecars")),
+                    }
+                }
+                lease.verify()?;
+                permissions::verify_path(&path, &before)?;
+                fs::remove_file(&path).map_err(storage)?;
+                Self::create(path, lease, session)
+            }
+            Ok(before) => Self::reopen(&path, lease, &before),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Self::create(path, lease, session)
+            }
+            Err(err) => Err(storage(err)),
+        }
+    }
+
+    fn create(path: PathBuf, lease: Lease, session: SessionId) -> Result<Self, JournalError> {
         let created = private_file()
             .write(true)
             .create_new(true)
@@ -95,8 +129,13 @@ impl SqliteJournal {
         let before = fs::symlink_metadata(&path).map_err(storage)?;
         reject_hard_links(&path)?;
         let lease = lease(&path)?;
-        let db = Self::persistent(&path, None)?;
-        permissions::verify_path(&path, &before)?;
+        Self::reopen(&path, lease, &before)
+    }
+
+    fn reopen(path: &Path, lease: Lease, before: &fs::Metadata) -> Result<Self, JournalError> {
+        permissions::verify_path(path, before)?;
+        let db = Self::persistent(path, None)?;
+        permissions::verify_path(path, before)?;
         let head = read::verified_head(&db)?;
         lease.verify()?;
         permissions::verify_db(&db)?;
@@ -129,7 +168,9 @@ impl SqliteJournal {
         .map_err(sqlite)?;
         permissions::verify_db(&db)?;
         Self::configure(&db)?;
-        if session.is_none() {
+        if let Some(session) = session {
+            Self::init(&mut db, session)?;
+        } else {
             read::session(&db)?;
         }
         db.pragma_update(None, "journal_mode", "WAL")
@@ -139,9 +180,6 @@ impl SqliteJournal {
             .map_err(sqlite)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(storage("SQLite did not enable WAL"));
-        }
-        if let Some(session) = session {
-            Self::init(&mut db, session)?;
         }
         Ok(db)
     }
@@ -294,10 +332,13 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
         });
     let kind = rec.entry.kind();
     let body = serde_json::to_vec(&rec.entry).map_err(storage)?;
-    db.execute(
+    let n = db.execute(
         "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![int(rec.seq.0)?, kind, rec.entry.turn().map(|turn| int(turn.0)).transpose()?, key, hash, body],
     ).map_err(sqlite)?;
+    if n != 1 {
+        return Err(storage("journal entry insert did not affect one row"));
+    }
     Ok(())
 }
 

@@ -5,8 +5,9 @@ use std::{sync::Arc, time::Duration};
 #[tokio::test]
 async fn racing_and_late_waits_report_fencing() {
     use futures_util::stream;
-    use ion_core::JournalError;
-    use ion_runtime::{EventStream, Runtime, RuntimeError, ScriptedProvider, StreamEvent};
+    use ion_runtime::{
+        EventStream, JournalError, Runtime, RuntimeError, ScriptedProvider, StreamEvent,
+    };
     use tokio::sync::oneshot;
 
     use super::{input, model, say};
@@ -24,6 +25,7 @@ async fn racing_and_late_waits_report_fencing() {
     let session = rt.open_or_create(&path).await.unwrap();
     let turn = session.submit(input("begin")).await.unwrap().turn();
 
+    let mut observer = session.observe();
     let mut waiter = Box::pin(session.wait(turn));
     assert!(futures_util::poll!(&mut waiter).is_pending());
     std::fs::rename(
@@ -43,6 +45,15 @@ async fn racing_and_late_waits_report_fencing() {
     assert!(matches!(
         session.wait(turn).await,
         Err(RuntimeError::Journal(JournalError::Fenced))
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while observer.recv().await.is_some() {}
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        session.terminal_error(),
+        Some(RuntimeError::Journal(JournalError::Fenced))
     ));
     assert!(matches!(
         session.close().await,

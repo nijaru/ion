@@ -10,7 +10,6 @@ use ion_core::{
     SessionId, SqliteJournal, TurnId,
 };
 use ion_wire::{ContentPart, Usage};
-use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -27,14 +26,8 @@ impl JournalStore {
     }
 
     pub(super) fn open(path: &Path, create: bool) -> Result<(Self, PathBuf), RuntimeError> {
-        let db = if create && !path.try_exists()? {
-            match SqliteJournal::open_new(path, id()) {
-                Ok(db) => db,
-                Err(err) if path.try_exists()? => {
-                    SqliteJournal::open_existing(path).map_err(|_| err)?
-                }
-                Err(err) => return Err(err.into()),
-            }
+        let db = if create {
+            SqliteJournal::open_or_create(path, id())?
         } else {
             SqliteJournal::open_existing(path)?
         };
@@ -66,7 +59,7 @@ pub(super) struct Store {
     capture_limit: usize,
 }
 
-const MEMORY_CAPTURE: usize = 2 * 1024 * 1024;
+const MEMORY_CAPTURE: usize = MemJournal::ARTIFACT_LIMIT;
 const DISK_CAPTURE: usize = 32 * 1024 * 1024;
 
 pub(super) struct Owner {
@@ -215,10 +208,6 @@ impl Owner {
         Ok((out, records))
     }
 
-    pub(super) fn status(&self) -> (Seq, Option<TurnId>) {
-        (self.index.rev, self.index.active)
-    }
-
     pub(super) fn summary(&self, turn: TurnId) -> Option<TurnSummary> {
         self.index.ended.get(&turn).cloned()
     }
@@ -230,6 +219,10 @@ impl Owner {
             &p.context,
             p.envelope(),
         )
+    }
+
+    pub(super) fn estimate_request_bytes(&self, p: &crate::RuntimeProfile) -> usize {
+        ion_core::estimate_request_bytes(&self.index.context, &p.model.provider, p.envelope())
     }
 
     pub(super) fn seal(
@@ -263,21 +256,14 @@ impl Owner {
                 }
             }
         } else if let Some(raw) = raw {
-            if let JournalStore::Sqlite(db) = &mut self.db {
-                return Ok(Some(db.write_artifact(id, &raw, complete)?));
-            }
             (raw, complete)
         } else {
             return Ok(None);
         };
-        let span = ArtifactRef {
-            id: id.clone(),
-            bytes: raw.len() as u64,
-            sha256: Sha256::digest(&raw).into(),
-            complete,
-        };
-        self.index.artifacts.insert(id, raw);
-        Ok(Some(span))
+        match &mut self.db {
+            JournalStore::Mem(db) => Ok(Some(db.write_artifact(id, raw, complete)?)),
+            JournalStore::Sqlite(db) => Ok(Some(db.write_artifact(id, &raw, complete)?)),
+        }
     }
 }
 
@@ -288,11 +274,9 @@ fn id() -> SessionId {
 #[derive(Default)]
 struct Index {
     rev: Seq,
-    active: Option<TurnId>,
     context: Vec<Record>,
     compacted_at: Option<Seq>,
     ended: HashMap<TurnId, TurnSummary>,
-    artifacts: HashMap<ArtifactId, Vec<u8>>,
     text: String,
     usage: Usage,
 }
@@ -314,7 +298,6 @@ impl Index {
     fn apply(&mut self, rec: &Record) {
         self.rev = rec.seq;
         match &rec.entry {
-            Entry::TurnStarted { turn, .. } => self.active = Some(*turn),
             Entry::AssistantCommitted { msg, usage, .. } => {
                 for part in &msg.parts {
                     if let ContentPart::Text(text) = part {
@@ -330,7 +313,6 @@ impl Index {
                 }
             }
             Entry::TurnEnded { turn, outcome, .. } => {
-                self.active = None;
                 self.ended.insert(
                     *turn,
                     TurnSummary {

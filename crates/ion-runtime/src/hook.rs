@@ -8,7 +8,7 @@ use ion_core::{OccurrenceId, ToolStatus, TurnId};
 use ion_wire::Request;
 use serde_json::Value;
 
-use crate::{HookError, RuntimeError, ToolCatalog};
+use crate::{HookError, RuntimeError, ToolCatalog, ToolError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookDecision {
@@ -113,14 +113,14 @@ impl HookPipeline {
         for hook in self.0.iter() {
             match hook.pre_tool(&call).await? {
                 HookDecision::Allow => {}
-                HookDecision::Deny(reason) => return Err(HookError(reason).into()),
+                HookDecision::Deny(reason) => return Err(ToolError::Denied(reason).into()),
                 HookDecision::RequireApproval { reason } => {
                     if let Some(approval) = approval
                         && approval.approve(&call, &reason).await?
                     {
                         continue;
                     }
-                    return Err(HookError(reason).into());
+                    return Err(ToolError::Denied(reason).into());
                 }
             }
         }

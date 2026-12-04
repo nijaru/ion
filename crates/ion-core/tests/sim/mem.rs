@@ -62,3 +62,57 @@ fn clean_failure_and_commit_uncertain() {
         Err(MachineError::KeyConflict(key))
     );
 }
+
+#[test]
+fn mem_journal_bounds_artifacts_and_indexes_keys() {
+    let mut j = MemJournal::new(sid());
+    let id = |i| ArtifactId(format!("capture-{i}"));
+    let cap = MemJournal::ARTIFACT_LIMIT;
+    let span = j.write_artifact(id(0), vec![7; cap + 1], true).unwrap();
+    assert_eq!(span.bytes, cap as u64);
+    assert!(!span.complete);
+    assert_eq!(j.artifact(&id(0)).unwrap(), vec![7; cap]);
+
+    for i in 1..1_000 {
+        let raw = if i < 32 { vec![0; cap] } else { vec![0; 10] };
+        j.write_artifact(id(i), raw, true).unwrap();
+    }
+    assert!(j.artifact(&id(0)).is_none());
+    assert!(j.artifact(&id(999)).is_some());
+    let bytes: usize = (0..1_000)
+        .filter_map(|i| j.artifact(&id(i)))
+        .map(<[u8]>::len)
+        .sum();
+    assert!(bytes <= 32 * 1024 * 1024);
+
+    let retry = plan(&j, submit("start")).unwrap().plan.unwrap();
+    let key = RequestKey("request".into());
+    j.fail_next_clean();
+    assert!(j.commit(retry.clone()).is_err());
+    assert_eq!(j.lookup_key(&key).unwrap(), None);
+    let attempt = model(&run(&mut j, submit("start")));
+    let steer = RequestKey("steer".into());
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: Some(steer.clone()),
+            input: msg("queued"),
+            wall_ms: WallMs(110),
+        },
+    );
+    let rec = j.lookup_key(&steer).unwrap().unwrap();
+    assert_eq!(rec.ended, None);
+    let next = run(&mut j, done(attempt, StopReason::EndTurn, vec![]));
+    finish(&mut j, model(&next));
+    let mut j = j.reopen();
+    assert_eq!(
+        j.lookup_key(&steer).unwrap().unwrap().ended,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        j.commit(retry).unwrap(),
+        CommitOutcome::Existing(j.lookup_key(&key).unwrap().unwrap())
+    );
+    assert_eq!(j.artifact(&id(999)), Some(&[0; 10][..]));
+}

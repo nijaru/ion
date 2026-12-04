@@ -196,6 +196,10 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
     let foreign = project_messages(&records, &ProviderId("other".into()), &cfg);
     assert_eq!(foreign.microcompacted, 1);
     assert!(!foreign.needs_compaction);
+    assert_eq!(
+        estimate_request_bytes(&records, &ProviderId("other".into()), 0),
+        serde_json::to_vec(&foreign.messages).unwrap().len()
+    );
 }
 
 #[test]

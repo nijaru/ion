@@ -58,6 +58,20 @@ impl RuntimeProfile {
             .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into())
     }
 
+    pub(crate) fn validate(&self) -> Result<(), RuntimeError> {
+        if self.model.model.0.is_empty()
+            || self.model.provider.0.is_empty()
+            || self.max_output == 0
+            || self.max_steps == 0
+            || self.context.max_input_bytes <= self.context.reply_reserve_bytes
+        {
+            return Err(RuntimeError::InvalidConfig(
+                "invalid model or context limits".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn envelope(&self) -> usize {
         let tools: Vec<_> = self.tools.specs().collect();
         serde_json::to_vec(&(&self.system, tools)).map_or(usize::MAX, |buf| buf.len())
@@ -158,16 +172,7 @@ impl RuntimeProfileBuilder {
 
     pub fn build(mut self) -> Result<RuntimeProfile, RuntimeError> {
         let p = &mut self.profile;
-        if p.model.model.0.is_empty()
-            || p.model.provider.0.is_empty()
-            || p.max_output == 0
-            || p.max_steps == 0
-            || p.context.max_input_bytes <= p.context.reply_reserve_bytes
-        {
-            return Err(RuntimeError::InvalidConfig(
-                "invalid model or context limits".into(),
-            ));
-        }
+        p.validate()?;
         p.cwd = canonical_cwd(&p.cwd)?;
         if let Some(tools) = self.tools {
             p.tools = ToolCatalog::new(tools)?;

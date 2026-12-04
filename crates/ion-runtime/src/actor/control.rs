@@ -2,7 +2,7 @@ use ion_core::Event;
 use tokio::sync::mpsc;
 
 use super::{CloseMode, Command, Control, InterruptReport, SessionActor, join_error, reply};
-use crate::RuntimeError;
+use crate::{RuntimeError, SessionStatus};
 
 impl SessionActor {
     pub(super) async fn drive(
@@ -105,6 +105,11 @@ impl SessionActor {
                 input,
                 tx,
             } => {
+                if !self.has_active_worker()
+                    && self.head().await?.active.is_some_and(|a| a.turn == turn)
+                {
+                    return reply(tx, Err(RuntimeError::PassiveTurn(turn)));
+                }
                 let ev = Event::Steer {
                     turn,
                     key: key.clone(),
@@ -121,7 +126,12 @@ impl SessionActor {
                 reply(tx, self.wait(turn).await)?;
             }
             Command::Status { tx } => {
-                let out = self.store.call(|s| Ok(s.status())).await;
+                let out = self.head().await.map(|head| SessionStatus {
+                    rev: head.rev,
+                    active_turn: head.active.as_ref().map(|a| a.turn),
+                    passive: head.active.is_some() && !self.has_active_worker(),
+                    generation: head.active.as_ref().map(|a| a.generation),
+                });
                 reply(tx, out)?;
             }
             Command::Page { after, limit, tx } => {

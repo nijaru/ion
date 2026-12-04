@@ -76,6 +76,10 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    pub fn route(&self) -> (&Url, WireFormat, Option<&str>) {
+        (&self.base_url, self.wire, self.chat_token_field.as_deref())
+    }
+
     pub fn new(endpoint: Endpoint) -> Result<Self, WireError> {
         Self::with_timeouts(endpoint, HttpTimeouts::default())
     }

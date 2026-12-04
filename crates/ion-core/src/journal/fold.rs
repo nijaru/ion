@@ -370,25 +370,37 @@ fn next_attempt(attempt: AttemptId) -> Result<AttemptId, JournalError> {
         .ok_or_else(|| transition("attempt ID exhausted"))
 }
 
-pub(crate) fn calls(seq: Seq, msg: &Message) -> impl Iterator<Item = QueuedCall> {
+pub(crate) fn tool_calls(
+    seq: Seq,
+    msg: &Message,
+) -> impl Iterator<Item = (OccurrenceId, &str, &str, &serde_json::Value)> {
     msg.parts
         .iter()
         .filter_map(|part| match part {
-            ContentPart::ToolCall { id, name, args } => Some((id, name, args)),
+            ContentPart::ToolCall { id, name, args } => Some((id.as_str(), name.as_str(), args)),
             _ => None,
         })
         .enumerate()
         .map_while(move |(idx, (id, name, args))| {
-            Some(QueuedCall {
-                occ: OccurrenceId {
+            Some((
+                OccurrenceId {
                     seq,
                     idx: u16::try_from(idx).ok()?,
                 },
-                call_id: id.clone(),
-                tool: name.clone(),
-                args: args.clone(),
-            })
+                id,
+                name,
+                args,
+            ))
         })
+}
+
+pub(crate) fn calls(seq: Seq, msg: &Message) -> impl Iterator<Item = QueuedCall> {
+    tool_calls(seq, msg).map(|(occ, id, name, args)| QueuedCall {
+        occ,
+        call_id: id.into(),
+        tool: name.into(),
+        args: args.clone(),
+    })
 }
 
 pub fn validate_tool_batch(parts: &[ContentPart]) -> Result<usize, &'static str> {

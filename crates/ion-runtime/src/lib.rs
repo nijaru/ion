@@ -17,19 +17,19 @@ pub use clock::SystemClock;
 pub use error::{HookError, RuntimeError, ToolError};
 pub use hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
 pub use ion_core::{
-    ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, KeyReceipt,
-    LiveTail, OccurrenceId, Record, RecoveryProof, ReplayPolicy, RequestKey, Seq, SessionId,
-    SqliteHistory, ToolStatus, TurnId, TurnOutcome, WallMs,
+    ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,
+    KeyReceipt, LiveTail, MachineError, OccurrenceId, Record, RecoveryProof, ReplayPolicy,
+    RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome, WallMs,
 };
-pub use ion_wire::http::{Endpoint, HttpClient, WireFormat};
+pub use ion_wire::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
 pub use ion_wire::{
-    ContentPart, Effort, ImageData, Message, ModelId, ModelRef, ProviderId, Request, Response,
-    Role, StopReason, StreamEvent, ToolSpec, Usage, WireError,
+    ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
+    ProviderId, Request, Response, Role, StopReason, StreamEvent, ToolSpec, Usage, WireError,
 };
 pub use observer::{Notice, Observer};
 pub use profile::{RuntimeProfile, RuntimeProfileBuilder};
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
-pub use session::{Runtime, RuntimeBuilder, Session};
+pub use session::{Runtime, RuntimeBuilder, Session, SessionStatus};
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
     CatalogHandle, ChildOutcome, ChildSession, Tool, ToolCapture, ToolCatalog, ToolContext,

@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session};
+use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionStatus};
 pub(crate) use scope::{EFFECT, Scope};
 pub use scope::{EffectGuard, EffectTracker};
 use store::Store;
@@ -88,7 +88,7 @@ pub(crate) enum Command {
         tx: Reply<Settlement>,
     },
     Status {
-        tx: Reply<(Seq, Option<TurnId>)>,
+        tx: Reply<SessionStatus>,
     },
     Page {
         after: Seq,
@@ -141,6 +141,7 @@ impl SessionActor {
         children: Arc<Semaphore>,
         depth: u8,
     ) -> Result<Session, RuntimeError> {
+        profile.validate()?;
         let (notices, _) = broadcast::channel(256);
         let (store, path) = Store::open(path, notices.clone()).await?;
         let id = store.call(|s| Ok(s.journal().head()?.session)).await?;
@@ -217,7 +218,10 @@ impl SessionActor {
             let _ = self.store.close().await;
             return Err(err);
         }
-        self.store.close().await?;
+        if let Err(err) = self.store.close().await {
+            self.terminal.send_replace(Some(err.clone()));
+            return Err(err);
+        }
         Ok(self.report)
     }
 
@@ -276,6 +280,7 @@ impl SessionActor {
         let head = self.head().await?;
         let active = head.active.as_ref().map(|a| a.turn);
         if active == Some(turn) {
+            self.require_worker(turn)?;
             return Ok(self.settled.subscribe());
         }
         Err(MachineError::StaleTurn {
@@ -290,14 +295,24 @@ impl SessionActor {
         let Some(active) = head.active else {
             return Ok(self.stop_hook.is_some());
         };
-        if self.cancel.is_none() {
-            return Err(RuntimeError::PassiveTurn(active.turn));
-        }
+        self.require_worker(active.turn)?;
         self.advance(Event::StopRequested {
             wall_ms: self.profile.clock.now_wall(),
         })
         .await?;
         Ok(true)
+    }
+
+    fn has_active_worker(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    fn require_worker(&self, turn: TurnId) -> Result<(), RuntimeError> {
+        if self.has_active_worker() {
+            Ok(())
+        } else {
+            Err(RuntimeError::PassiveTurn(turn))
+        }
     }
 
     async fn head(&self) -> Result<ion_core::JournalHead, RuntimeError> {

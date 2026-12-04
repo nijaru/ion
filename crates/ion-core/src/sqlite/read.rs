@@ -5,7 +5,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Rows, params};
 
 use super::{FORMAT, artifact, reject_hard_links, sqlite, uint};
-use crate::journal::{apply_entry, storage, validate_cut};
+use crate::journal::{apply_entry, input_hash, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
     RequestKey, Seq, SessionId, TurnId, WallMs,
@@ -216,6 +216,18 @@ pub(super) fn boundary(db: &Connection, seq: Seq) -> Result<bool, JournalError> 
 
 pub(super) fn verified_head(db: &Connection) -> Result<JournalHead, JournalError> {
     let tx = db.unchecked_transaction().map_err(sqlite)?;
+    if tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'trigger' LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(sqlite)?
+        .is_some()
+    {
+        return Err(storage("journal contains a trigger"));
+    }
     for (table, index, cols) in [
         ("entries", "entries_turn_kind", "turn,kind"),
         ("entries", "sqlite_autoindex_entries_1", "req_key"),
@@ -238,14 +250,24 @@ pub(super) fn verified_head(db: &Connection) -> Result<JournalHead, JournalError
     let meta = meta(&tx)?;
     let mut head = JournalHead::empty(meta.session);
     let mut stmt = tx
-        .prepare("SELECT seq, body, kind, turn FROM entries ORDER BY seq")
+        .prepare("SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq")
         .map_err(sqlite)?;
     let mut rows = stmt.query([]).map_err(sqlite)?;
     while let Some(row) = rows.next().map_err(sqlite)? {
         let rec = record(row)?;
         let kind: String = row.get(2).map_err(sqlite)?;
         let turn: Option<i64> = row.get(3).map_err(sqlite)?;
-        if kind != rec.entry.kind() || turn.map(uint).transpose()?.map(TurnId) != rec.entry.turn() {
+        let key: Option<String> = row.get(4).map_err(sqlite)?;
+        let hash: Option<[u8; 32]> = row.get(5).map_err(sqlite)?;
+        let expected = rec
+            .entry
+            .admission()
+            .map(|(key, kind, input, _)| (key.0.as_str(), input_hash(kind, input)));
+        if kind != rec.entry.kind()
+            || turn.map(uint).transpose()?.map(TurnId) != rec.entry.turn()
+            || key.as_deref() != expected.map(|(key, _)| key)
+            || hash != expected.map(|(_, hash)| hash)
+        {
             return Err(storage("journal row metadata does not match its entry"));
         }
         apply_entry(&mut head, &rec, |seq| boundary(&tx, seq))?;

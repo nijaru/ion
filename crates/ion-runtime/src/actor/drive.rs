@@ -96,11 +96,14 @@ impl SessionActor {
                 if !self.approved {
                     let cfg = &self.profile.context;
                     let p = self.profile.clone();
-                    let out = self.store.call(move |s| Ok(s.project(&p))).await?;
+                    let bytes = self
+                        .store
+                        .call(move |s| Ok(s.estimate_request_bytes(&p)))
+                        .await?;
                     self.budget = cfg
                         .max_input_bytes
                         .saturating_sub(cfg.reply_reserve_bytes)
-                        .saturating_sub(out.estimated_bytes);
+                        .saturating_sub(bytes);
                 }
             }
             Effect::CancelActive { turn } => {

@@ -15,7 +15,7 @@ use crate::{
 
 pub use fold::fold_head;
 pub use fold::validate_tool_batch;
-pub(crate) use fold::{apply_entry, calls, validate_cut};
+pub(crate) use fold::{apply_entry, calls, tool_calls, validate_cut};
 pub use mem::MemJournal;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,26 +319,6 @@ pub(crate) fn input_hash(kind: AdmissionKind, input: &Message) -> [u8; 32] {
     let mut val = serde_json::json!([kind, input]);
     val.sort_all_objects();
     Sha256::digest(val.to_string()).into()
-}
-
-pub(crate) fn outcome(records: &[Record], want: TurnId) -> Option<TurnOutcome> {
-    records.iter().rev().find_map(|rec| match &rec.entry {
-        Entry::TurnEnded { turn, outcome, .. } if *turn == want => Some(outcome.clone()),
-        _ => None,
-    })
-}
-
-pub(crate) fn receipt(records: &[Record], key: &RequestKey) -> Option<KeyReceipt> {
-    records.iter().find_map(|rec| {
-        let (k, kind, input, turn) = rec.entry.admission()?;
-        (k == key).then(|| KeyReceipt {
-            key: key.clone(),
-            seq: rec.seq,
-            turn,
-            input_hash: input_hash(kind, input),
-            ended: outcome(records, turn),
-        })
-    })
 }
 
 pub(crate) enum Prepared {

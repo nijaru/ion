@@ -107,6 +107,14 @@ impl RuntimeBuilder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub rev: Seq,
+    pub active_turn: Option<TurnId>,
+    pub passive: bool,
+    pub generation: Option<u64>,
+}
+
 pub struct Session {
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
@@ -198,7 +206,16 @@ impl Session {
     }
 
     pub async fn status(&self) -> Result<(Seq, Option<TurnId>), RuntimeError> {
+        let status = self.status_detail().await?;
+        Ok((status.rev, status.active_turn))
+    }
+
+    pub async fn status_detail(&self) -> Result<SessionStatus, RuntimeError> {
         self.ask(|tx| Command::Status { tx }).await
+    }
+
+    pub fn terminal_error(&self) -> Option<RuntimeError> {
+        self.error.borrow().clone()
     }
 
     pub async fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, RuntimeError> {
@@ -246,7 +263,7 @@ impl Session {
     }
 
     fn closed(&self) -> RuntimeError {
-        self.error.borrow().clone().unwrap_or(RuntimeError::Closed)
+        self.terminal_error().unwrap_or(RuntimeError::Closed)
     }
 
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, RuntimeError> {

@@ -338,7 +338,9 @@ impl Scope {
         let mut profile = (*self.profile).clone();
         if let Some(cwd) = spec.cwd {
             let path = profile.cwd.join(cwd);
-            profile = profile.with_cwd(path)?;
+            profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
+                .await
+                .map_err(super::join_error)??;
         }
         if let Some(tools) = spec.tools {
             profile.tools = profile.tools.subset(tools)?;
@@ -353,15 +355,13 @@ impl Scope {
             profile.provider = provider;
             profile.model = model;
         }
-        if let Some(max) = spec.max_steps.map(u64::from) {
-            if max == 0 || max > profile.max_steps {
-                return Err(RuntimeError::InvalidConfig(format!(
-                    "child max_steps must be between 1 and {}",
-                    profile.max_steps
-                )));
-            }
-            profile.max_steps = max;
+        let max = spec.max_steps.map(u64::from).unwrap_or(profile.max_steps);
+        if max == 0 {
+            return Err(RuntimeError::InvalidConfig(
+                "child max_steps must be positive".into(),
+            ));
         }
+        profile.max_steps = max.min(profile.max_steps);
         let parent = self.path.as_ref().filter(|_| !spec.memory);
         let (id, create) = match spec.resume {
             Some(id) => {

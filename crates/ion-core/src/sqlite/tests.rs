@@ -265,3 +265,109 @@ fn artifact_stages_before_lock_and_busy_does_not_fence() {
     drop(db);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sqlite_rejects_triggers_and_empty_aborted_create() {
+    let path = std::env::temp_dir().join(format!("ion-core-create-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let dir = Temp(path);
+    let path = dir.0.join("session.db");
+    let id = SessionId("recovered".into());
+    let rollback = dir.0.join("session.db-journal");
+    fs::create_dir(&rollback).unwrap();
+    assert!(SqliteJournal::open_new(&path, id.clone()).is_err());
+    assert!(!path.exists());
+    fs::remove_dir(&rollback).unwrap();
+
+    File::create(&path).unwrap();
+    let held = lease(&path).unwrap();
+    assert!(matches!(
+        SqliteJournal::open_or_create(&path, id.clone()),
+        Err(JournalError::Busy(_))
+    ));
+    drop(held);
+    assert!(SqliteJournal::open_existing(&path).is_err());
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    let db = SqliteJournal::open_or_create(&path, id.clone()).unwrap();
+    assert_eq!(db.head().unwrap(), JournalHead::empty(id.clone()));
+    db.db
+        .execute_batch(
+            "CREATE TRIGGER ignored BEFORE INSERT ON entries BEGIN SELECT raise(IGNORE); END;",
+        )
+        .unwrap();
+    drop(db);
+    assert!(matches!(SqliteJournal::open_existing(&path),
+        Err(JournalError::Storage(err)) if err.contains("trigger")));
+    assert!(SqliteJournal::open_or_create(&path, id).is_err());
+}
+
+fn keyed_plan(j: &SqliteJournal) -> CommitPlan {
+    let ev = Event::Submit {
+        key: Some(RequestKey("original".into())),
+        input: Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("start".into())],
+        },
+        authority: Authority::new(
+            ModelRef {
+                provider: ProviderId("p".into()),
+                model: ModelId("m".into()),
+            },
+            Vec::new(),
+            [0; 32],
+        ),
+        wall_ms: WallMs(1),
+    };
+    TurnMachine::step(&j.head().unwrap(), None, ev)
+        .unwrap()
+        .plan
+        .unwrap()
+}
+
+#[test]
+fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
+    let mut j = SqliteJournal::in_memory(SessionId("indexed".into())).unwrap();
+    j.commit(keyed_plan(&j)).unwrap();
+    read::verified_head(&j.db).unwrap();
+    for sql in [
+        "UPDATE entries SET req_key = 'different' WHERE seq = 1",
+        "UPDATE entries SET input_hash = zeroblob(32) WHERE seq = 1",
+        "UPDATE entries SET req_key = NULL, input_hash = NULL WHERE seq = 1",
+        "UPDATE entries SET req_key = 'fake' WHERE seq = 2",
+        "UPDATE entries SET input_hash = zeroblob(32) WHERE seq = 2",
+    ] {
+        j.db.execute_batch("SAVEPOINT tamper").unwrap();
+        j.db.execute_batch(sql).unwrap();
+        assert!(
+            matches!(read::verified_head(&j.db), Err(JournalError::Storage(_))),
+            "{sql}"
+        );
+        j.db.execute_batch("ROLLBACK TO tamper; RELEASE tamper")
+            .unwrap();
+    }
+}
+
+#[test]
+fn sqlite_commit_rolls_back_when_insert_is_ignored() {
+    let mut j = SqliteJournal::in_memory(SessionId("indexed".into())).unwrap();
+    let plan = keyed_plan(&j);
+    j.db.execute_batch(
+        "CREATE TEMP TRIGGER ignored BEFORE INSERT ON entries
+         WHEN new.seq = 2 BEGIN SELECT raise(IGNORE); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        j.commit(plan.clone()),
+        Err(JournalError::Storage(_))
+    ));
+    assert!(j.all_records().unwrap().is_empty());
+    assert_eq!(j.head().unwrap().rev, Seq(0));
+    j.db.execute_batch("DROP TRIGGER ignored").unwrap();
+    j.commit(plan).unwrap();
+}

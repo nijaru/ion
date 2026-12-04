@@ -1,12 +1,21 @@
+use std::collections::{HashMap, VecDeque};
+
+use sha2::{Digest, Sha256};
+
 use super::{
-    CommitOutcome, CommitPlan, Journal, JournalError, JournalHead, KeyReceipt, Prepared, Record,
-    prepare, receipt, storage,
+    CommitOutcome, CommitPlan, Entry, Journal, JournalError, JournalHead, KeyReceipt, Prepared,
+    Record, TurnOutcome, input_hash, prepare, storage,
 };
-use crate::{RequestKey, Seq, SessionId};
+use crate::{ArtifactId, ArtifactRef, RequestKey, Seq, SessionId, TurnId};
+
+const ARTIFACT_BUDGET: usize = 32 * 1024 * 1024;
 
 pub struct MemJournal {
     head: JournalHead,
     records: Vec<Record>,
+    keys: HashMap<RequestKey, KeyReceipt>,
+    outcomes: HashMap<TurnId, TurnOutcome>,
+    artifacts: Artifacts,
     fault: Option<Fault>,
     fenced: bool,
 }
@@ -17,10 +26,47 @@ enum Fault {
 }
 
 impl MemJournal {
+    pub const ARTIFACT_LIMIT: usize = 2 * 1024 * 1024;
+
+    pub fn write_artifact(
+        &mut self,
+        id: ArtifactId,
+        mut raw: Vec<u8>,
+        complete: bool,
+    ) -> Result<ArtifactRef, JournalError> {
+        if self.fenced {
+            return Err(JournalError::Fenced);
+        }
+        let complete = complete && raw.len() <= Self::ARTIFACT_LIMIT;
+        raw.truncate(Self::ARTIFACT_LIMIT);
+        if id.0.len() > 256 || self.artifact(&id).is_some() {
+            return Err(storage("oversized or duplicate memory artifact ID"));
+        }
+        let id = ArtifactId(id.0.into_boxed_str().into_string());
+        let span = ArtifactRef {
+            id: id.clone(),
+            bytes: raw.len() as u64,
+            sha256: Sha256::digest(&raw).into(),
+            complete,
+        };
+        self.artifacts.insert(id, raw.into_boxed_slice());
+        Ok(span)
+    }
+
+    pub fn artifact(&self, id: &ArtifactId) -> Option<&[u8]> {
+        self.artifacts
+            .blobs
+            .iter()
+            .find_map(|(key, raw)| (key == id).then_some(raw.as_ref()))
+    }
+
     pub fn new(session: SessionId) -> Self {
         Self {
             head: JournalHead::empty(session),
             records: Vec::new(),
+            keys: HashMap::new(),
+            outcomes: HashMap::new(),
+            artifacts: Artifacts::default(),
             fault: None,
             fenced: false,
         }
@@ -38,6 +84,9 @@ impl MemJournal {
         Self {
             head: self.head.clone(),
             records: self.records.clone(),
+            keys: self.keys.clone(),
+            outcomes: self.outcomes.clone(),
+            artifacts: self.artifacts.clone(),
             fault: None,
             fenced: false,
         }
@@ -76,6 +125,23 @@ impl Journal for MemJournal {
         if matches!(fault, Some(Fault::Clean)) {
             return Err(storage("simulated clean failure"));
         }
+        for rec in &records {
+            if let Some((key, kind, input, turn)) = rec.entry.admission() {
+                self.keys.insert(
+                    key.clone(),
+                    KeyReceipt {
+                        key: key.clone(),
+                        seq: rec.seq,
+                        turn,
+                        input_hash: input_hash(kind, input),
+                        ended: None,
+                    },
+                );
+            }
+            if let Entry::TurnEnded { turn, outcome, .. } = &rec.entry {
+                self.outcomes.insert(*turn, outcome.clone());
+            }
+        }
         self.records.extend(records);
         self.head = head;
         if matches!(fault, Some(Fault::Uncertain)) {
@@ -88,11 +154,34 @@ impl Journal for MemJournal {
     }
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {
-        Ok(receipt(&self.records, key))
+        Ok(self.keys.get(key).cloned().map(|mut rec| {
+            rec.ended = self.outcomes.get(&rec.turn).cloned();
+            rec
+        }))
     }
 
     fn records_from(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
         let i = self.records.partition_point(|rec| rec.seq <= after);
         Ok(self.records[i..].iter().take(limit).cloned().collect())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Artifacts {
+    blobs: VecDeque<(ArtifactId, Box<[u8]>)>,
+    bytes: usize,
+}
+
+impl Artifacts {
+    fn insert(&mut self, id: ArtifactId, raw: Box<[u8]>) {
+        // Charge metadata even for empty captures.
+        let n = raw.len() + 1024;
+        while self.bytes + n > ARTIFACT_BUDGET
+            && let Some((_, raw)) = self.blobs.pop_front()
+        {
+            self.bytes -= raw.len() + 1024;
+        }
+        self.bytes += n;
+        self.blobs.push_back((id, raw));
     }
 }

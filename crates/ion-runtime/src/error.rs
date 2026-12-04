@@ -39,6 +39,8 @@ pub enum ToolError {
     Unknown(String),
     #[error("{0}")]
     InvalidArgs(String),
+    #[error("{0}")]
+    Denied(String),
     #[error("tool cancelled")]
     Cancelled,
     #[error("tool cleanup failed: {0}")]
