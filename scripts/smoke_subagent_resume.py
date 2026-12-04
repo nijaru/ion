@@ -220,6 +220,10 @@ try {
         assert third["outcome"]["answer"] == "FOLLOW3_DONE" and third["outcome"]["receipt"]["turn"] == 3
         assert not failures, failures
         header, entries = facts(resumed_path)
+        # The new Turn advances recency, not identity or the committed prefix.
+        time_fields = ("secs_since_epoch", "nanos_since_epoch")
+        previous_activity, activity = before_header.pop("activity_at"), header.pop("activity_at")
+        assert tuple(activity[k] for k in time_fields) > tuple(previous_activity[k] for k in time_fields)
         assert header == before_header and entries[:len(before_entries)] == before_entries, "resume rewrote the conversation"
         links = [e["data"]["record"] for e in entries if e["kind"] == "child_session_of"]
         assert [r["run"] for r in links] == [first["id"], second["id"], third["id"]]
