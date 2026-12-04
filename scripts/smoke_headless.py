@@ -700,8 +700,13 @@ def exercise_manual_shell_context(work, endpoint):
     env = {key: os.environ[key] for key in ("PATH", "SHELL") if key in os.environ}
     env.update(HOME=str(workspace / "home"), ION_HOME=str(workspace / "ion"), TMPDIR=str(workspace))
     diagnostic = "packing_test: expected 5 bundles, observed 4 🦀\n"
-    log = "".join(f"checked case {i:04}: the packing assignment kept its stripe unchanged\n" for i in range(1200)) + diagnostic
+    colored_diagnostic = "\x1b[31;1m" + diagnostic.rstrip("\n") + "\x1b[0m\r\n"
+    log = "".join(f"checked case {i:04}: the packing assignment kept its stripe unchanged\n" for i in range(1200)) + colored_diagnostic
     (workspace / "test.log").write_bytes(log.encode())
+    # More invisible bytes than fit in the route's raw tail, but only two
+    # visible lines. A late scrub would lose the first line.
+    short_log = "FIRST_VISIBLE\r\n" + "\x1b[0m" * 4000 + "\x1b]8;;link-target\x07SMALL_RECEIPT\x1b]8;;\x1b\\\r\n"
+    (workspace / "short.log").write_bytes(short_log.encode())
 
     def invoke(*args):
         return subprocess.run([binary, *args], cwd=workspace, env=env, check=True,
@@ -728,7 +733,7 @@ def exercise_manual_shell_context(work, endpoint):
 
         try:
             assert read()["type"] == "ready"
-            short = shell("printf 'SMALL_RECEIPT\\n'")
+            short = shell("cat short.log")
             long = shell("printf 'ran\\n' >> test-ran; printf 'TEST_STDOUT\\n'; cat test.log >&2; exit 7")
             private = shell("printf 'PRIVATE_RECEIPT\\n'", excluded=True)
             rpc.stdin.close()
@@ -739,6 +744,7 @@ def exercise_manual_shell_context(work, endpoint):
                 rpc.wait(timeout=8)
 
     assert short["status"] == private["status"] == "completed" and long["status"] == "failed"
+    assert short["outcome"]["output"]["value"]["stdout"] == short_log
     output = long["outcome"]["output"]
     assert output["value"]["exit_code"] == 7 and output["value"]["stdout"] == "TEST_STDOUT\n"
     reference = output["artifacts"][output["value"]["stderr_artifact"]]
@@ -750,7 +756,8 @@ def exercise_manual_shell_context(work, endpoint):
     before = entries(database)
     settled = [entry["data"] for entry in before if entry["kind"] == "user_shell_settled"]
     assert [item["outcome"] for item in settled] == [item["outcome"] for item in (short, long, private)]
-    assert not settled[0]["model_text"]["truncated"] and "model_text" not in settled[2]
+    assert settled[0]["model_text"] == {"text": "FIRST_VISIBLE\nSMALL_RECEIPT\n", "truncated": False}
+    assert "model_text" not in settled[2]
     tail = settled[1]["model_text"]
     assert tail["truncated"] and len(tail["text"].encode()) <= 8192
     assert not manual_shell_requests
@@ -760,7 +767,8 @@ def exercise_manual_shell_context(work, endpoint):
     assert invoke("--session", database, "run", "Why did my tests fail?") == "MANUAL_FAILURE_OBSERVED\n"
     request, = manual_shell_requests
     transcript = [message["content"] for message in request["messages"] if message["role"] == "user"]
-    assert len(transcript) == 3 and "SMALL_RECEIPT" in transcript[0] and transcript[2] == "Why did my tests fail?"
+    assert len(transcript) == 3 and "FIRST_VISIBLE\nSMALL_RECEIPT\n" in transcript[0] and transcript[2] == "Why did my tests fail?"
+    assert all("\x1b" not in message and "\r" not in message for message in transcript)
     text = transcript[1]
     assert tail["text"] in text and diagnostic in text and "Command exited with code 7" in text
     assert "checked case 1199" in text and "checked case 0000" not in text

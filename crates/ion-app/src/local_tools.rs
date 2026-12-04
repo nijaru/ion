@@ -103,7 +103,7 @@ impl crate::UserShell for LocalTools {
                     stop,
                     Some(artifacts),
                     progress,
-                    limits.model_tool_output_budget(),
+                    command::ModelView::Manual(limits.model_tool_output_budget()),
                 )
                 .await;
                 match text {
@@ -228,7 +228,7 @@ impl LocalExecutor {
                     stop,
                     artifacts,
                     progress,
-                    budget,
+                    command::ModelView::Bash(budget),
                 )
                 .await
             }

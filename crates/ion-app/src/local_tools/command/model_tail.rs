@@ -1,28 +1,22 @@
 //! Pi-style model output: one bounded tail, not the retained stream records.
-use std::collections::VecDeque;
+use std::{borrow::Cow, collections::VecDeque};
 
-use ion_core::{ToolModelText, ToolOutput};
+use ion_core::{OutputStream, ToolModelText, ToolOutput};
+
+use super::plain_shell_text::PlainShellText;
 
 const MAX_BYTES: usize = 50 * 1024;
 const MAX_LINES: usize = 2000;
 
-pub(super) struct Tail {
+#[derive(Default)]
+struct TailBytes {
     bytes: VecDeque<u8>,
     previous: Option<u8>,
-    budget: usize,
 }
 
-impl Tail {
-    pub(super) fn new(text_budget: usize) -> Self {
-        Self {
-            bytes: VecDeque::new(),
-            previous: None,
-            budget: text_budget,
-        }
-    }
-
-    pub(super) fn append(&mut self, chunk: &[u8]) {
-        let discard = (self.bytes.len() + chunk.len()).saturating_sub(self.budget.min(MAX_BYTES));
+impl TailBytes {
+    fn append(&mut self, chunk: &[u8], budget: usize) {
+        let discard = (self.bytes.len() + chunk.len()).saturating_sub(budget.min(MAX_BYTES));
         let old = discard.min(self.bytes.len());
         let new = discard - old;
         if new > 0 {
@@ -34,8 +28,7 @@ impl Tail {
         self.bytes.extend(&chunk[new..]);
     }
 
-    pub(super) fn finish(mut self, output: &ToolOutput) -> Option<ToolModelText> {
-        let status = command_status(output)?;
+    fn text(&mut self) -> Cow<'_, str> {
         let bytes = self.bytes.make_contiguous();
         // A byte bound can leave continuation bytes of a dropped scalar.
         let text = if self.previous.is_some() {
@@ -44,16 +37,97 @@ impl Tail {
         } else {
             &bytes[..]
         };
-        let text = String::from_utf8_lossy(text);
-        let combined = render_tail(&text, self.previous, &status, self.budget)?;
-        if output.is_error
-            && combined.truncated
-            && let Some(stderr) = output
-                .value
-                .get("stderr")
-                .and_then(serde_json::Value::as_str)
-            && !stderr.trim().is_empty()
-            && let Some(stderr) = render_tail(stderr, None, "", (self.budget / 4).min(2048))
+        String::from_utf8_lossy(text)
+    }
+}
+
+#[derive(Default)]
+struct PlainStreams {
+    stdout: PlainShellText,
+    stderr: PlainShellText,
+    stderr_tail: TailBytes,
+    scratch: String,
+}
+
+pub(super) struct Tail {
+    combined: TailBytes,
+    plain: Option<PlainStreams>,
+    budget: usize,
+}
+
+impl Tail {
+    pub(super) fn new(budget: usize) -> Self {
+        Self {
+            combined: TailBytes::default(),
+            plain: None,
+            budget,
+        }
+    }
+
+    pub(super) fn manual(budget: usize) -> Self {
+        Self {
+            plain: Some(PlainStreams::default()),
+            ..Self::new(budget)
+        }
+    }
+
+    pub(super) fn append(&mut self, stream: OutputStream, chunk: &[u8]) {
+        if self.plain.is_some() {
+            self.append_plain(stream, |decoder, text| decoder.append(chunk, text));
+        } else {
+            self.combined.append(chunk, self.budget);
+        }
+    }
+
+    fn append_plain(
+        &mut self,
+        stream: OutputStream,
+        decode: impl FnOnce(&mut PlainShellText, &mut String),
+    ) {
+        if let Some(plain) = &mut self.plain {
+            plain.scratch.clear();
+            match stream {
+                OutputStream::Stdout => decode(&mut plain.stdout, &mut plain.scratch),
+                OutputStream::Stderr => {
+                    decode(&mut plain.stderr, &mut plain.scratch);
+                    plain
+                        .stderr_tail
+                        .append(plain.scratch.as_bytes(), stderr_budget(self.budget));
+                }
+            }
+            self.combined.append(plain.scratch.as_bytes(), self.budget);
+        }
+    }
+
+    pub(super) fn finish(mut self, output: &ToolOutput) -> Option<ToolModelText> {
+        let status = command_status(output)?;
+        self.append_plain(OutputStream::Stdout, PlainShellText::finish);
+        self.append_plain(OutputStream::Stderr, PlainShellText::finish);
+        let previous = self.combined.previous;
+        let text = self.combined.text();
+        let combined = render_tail(&text, previous, &status, self.budget)?;
+        if !output.is_error || !combined.truncated {
+            return Some(combined);
+        }
+        let (stderr, stderr_previous) = match &mut self.plain {
+            Some(plain) => {
+                let previous = plain.stderr_tail.previous;
+                (plain.stderr_tail.text(), previous)
+            }
+            None => (
+                Cow::Borrowed(
+                    output
+                        .value
+                        .get("stderr")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                ),
+                None,
+            ),
+        };
+        if !stderr.trim().is_empty()
+            && let Some(stderr) =
+                render_tail(&stderr, stderr_previous, "", stderr_budget(self.budget))
             && !combined.text.contains(&stderr.text)
         {
             // Pipe-read order is not write order. A small failure can be read
@@ -62,12 +136,16 @@ impl Tail {
                 "End of stderr (separate stream):\n{}\n\n{status}",
                 stderr.text
             );
-            if let Some(result) = render_tail(&text, self.previous, &status, self.budget) {
+            if let Some(result) = render_tail(&text, previous, &status, self.budget) {
                 return Some(result);
             }
         }
         Some(combined)
     }
+}
+
+fn stderr_budget(budget: usize) -> usize {
+    (budget / 4).min(2048)
 }
 
 fn render_tail(
@@ -164,9 +242,12 @@ mod tests {
     #[test]
     fn keeps_last_two_thousand_lines_and_exit_status() {
         let mut tail = Tail::new(usize::MAX);
-        tail.append(b"discard\n");
-        tail.append("line\n".repeat(MAX_LINES - 1).as_bytes());
-        tail.append(b"last\n");
+        tail.append(OutputStream::Stdout, b"discard\n");
+        tail.append(
+            OutputStream::Stdout,
+            "line\n".repeat(MAX_LINES - 1).as_bytes(),
+        );
+        tail.append(OutputStream::Stdout, b"last\n");
         let result = tail.finish(&exited(7)).unwrap();
         assert!(result.truncated && !result.text.contains("discard"));
         let (output, status) = result.text.split_once("\n\n\n").unwrap();
@@ -184,11 +265,11 @@ mod tests {
         for diagnostic_first in [true, false] {
             let mut tail = Tail::new(1024);
             if diagnostic_first {
-                tail.append(diagnostic.as_bytes());
+                tail.append(OutputStream::Stderr, diagnostic.as_bytes());
             }
-            tail.append(flood.as_bytes());
+            tail.append(OutputStream::Stdout, flood.as_bytes());
             if !diagnostic_first {
-                tail.append(diagnostic.as_bytes());
+                tail.append(OutputStream::Stderr, diagnostic.as_bytes());
             }
             let result = tail.finish(&output).unwrap();
             assert!(result.truncated && result.text.contains("successful test setup"));
@@ -200,10 +281,50 @@ mod tests {
     }
 
     #[test]
+    fn manual_shell_drops_controls_before_bounding_the_independent_streams() {
+        let mut output = exited(7);
+        output.is_error = true;
+        output.value["stderr"] = json!("\x1b[31mfailed 🦀\x1b[0m\r\n");
+        let mut tail = Tail::manual(512);
+        tail.append(OutputStream::Stdout, b"start\r\n\x1b]8;;");
+        tail.append(
+            OutputStream::Stderr,
+            output.value["stderr"].as_str().unwrap().as_bytes(),
+        );
+        tail.append(OutputStream::Stdout, "x".repeat(800).as_bytes());
+        tail.append(OutputStream::Stdout, b"\x1b\\end\r\n");
+        let result = tail.finish(&output).unwrap();
+        assert!(!result.truncated);
+        assert_eq!(
+            result.text,
+            "start\nfailed 🦀\nend\n\n\nCommand exited with code 7"
+        );
+
+        let mut tail = Tail::manual(512);
+        tail.append(
+            OutputStream::Stderr,
+            output.value["stderr"].as_str().unwrap().as_bytes(),
+        );
+        tail.append(
+            OutputStream::Stdout,
+            "check passed\r\n".repeat(200).as_bytes(),
+        );
+        let result = tail.finish(&output).unwrap();
+        assert!(result.truncated);
+        assert!(
+            result
+                .text
+                .contains("End of stderr (separate stream):\nfailed 🦀\n")
+        );
+        assert!(result.text.ends_with("Command exited with code 7"));
+        assert!(!result.text.contains(['\r', '\x1b']));
+    }
+
+    #[test]
     fn keeps_tail_of_one_long_line_with_valid_utf8_and_escaping() {
         let mut tail = Tail::new(192);
-        tail.append("🦀\u{0007}".repeat(200).as_bytes());
-        tail.append(b"last");
+        tail.append(OutputStream::Stdout, "🦀\u{0007}".repeat(200).as_bytes());
+        tail.append(OutputStream::Stdout, b"last");
         let result = tail.finish(&exited(3)).unwrap();
         assert!(result.truncated && result.text.contains("🦀\u{0007}last"));
         assert!(result.text.ends_with("Command exited with code 3"));

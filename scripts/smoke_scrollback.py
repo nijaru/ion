@@ -636,7 +636,9 @@ with tempfile.TemporaryDirectory(prefix="ion-scrollback-") as temporary:
                     "command": f"PAGED_SHELL_{index:03}", "exclude_from_context": True,
                 }}
                 admission = history.execute("INSERT INTO entries(body) VALUES (?)", (json.dumps(entry).encode(),)).lastrowid
-                record = {"kind": settlement["kind"], "data": {**settlement["data"], "admission_entry": admission}}
+                record = {"kind": settlement["kind"], "data": {
+                    "admission_entry": admission, "outcome": settlement["data"]["outcome"],
+                }}  # Private shells retain the raw outcome, not model text.
                 if index == 57:
                     outcome = record["data"]["outcome"]
                     output = outcome["output"]

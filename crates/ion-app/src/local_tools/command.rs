@@ -16,6 +16,7 @@ use crate::ShellOutputObserver;
 use ion_core::OutputStream;
 
 mod model_tail;
+mod plain_shell_text;
 
 /// Raw bytes retained per stream in the bounded preview.
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
@@ -210,6 +211,11 @@ pub(super) async fn run(
     }
 }
 
+pub(super) enum ModelView {
+    Bash(usize),
+    Manual(usize),
+}
+
 /// Capture the model's bounded combined tail as the pipes are read, alongside
 /// the separate Session observation. Neither consumes the other's records.
 pub(super) async fn run_for_model(
@@ -219,15 +225,18 @@ pub(super) async fn run_for_model(
     stop: CancellationToken,
     artifacts: Option<ion_core::ArtifactSink>,
     progress: Option<ShellOutputObserver>,
-    text_budget: usize,
+    view: ModelView,
 ) -> (ToolOutput, Option<ion_core::ToolModelText>) {
     use std::sync::{Arc, Mutex};
 
-    let tail = Arc::new(Mutex::new(model_tail::Tail::new(text_budget)));
+    let tail = Arc::new(Mutex::new(match view {
+        ModelView::Bash(budget) => model_tail::Tail::new(budget),
+        ModelView::Manual(budget) => model_tail::Tail::manual(budget),
+    }));
     let collect: ShellOutputObserver = Arc::new({
         let tail = tail.clone();
         move |stream, chunk| {
-            tail.lock().unwrap().append(chunk);
+            tail.lock().unwrap().append(stream, chunk);
             if let Some(progress) = &progress {
                 progress(stream, chunk);
             }
