@@ -192,8 +192,18 @@ pub struct RecoveryDecision<M> {
 /// A committed continuation and its local owner; no new input was accepted.
 #[derive(Debug)]
 pub struct RecoveryAdmission {
-    pub operation: OperationId,
-    pub point: ion_core::RecoveryPoint,
+    pub(super) operation: OperationId,
+    pub(super) point: ion_core::RecoveryPoint,
+}
+
+impl RecoveryAdmission {
+    pub fn operation(&self) -> OperationId {
+        self.operation
+    }
+
+    pub fn point(&self) -> ion_core::RecoveryPoint {
+        self.point
+    }
 }
 
 /// No input in this batch was queued. Originals and metadata retain their order.

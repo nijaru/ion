@@ -15,8 +15,8 @@ use ion_ai::{
     Role, Script, ScriptedModelService, ToolCall, ToolSpec, Usage,
 };
 use ion_app::{
-    Application, ApplicationRuntime, ControlUpdate, OperationOutcome, RequestAdmission, Resources,
-    SessionCatalog, SessionControl, SessionOptions, SessionSetup, SessionTarget, TurnResult,
+    Application, ApplicationRuntime, OperationOutcome, RequestAdmission, Resources, SessionCatalog,
+    SessionControl, SessionOptions, SessionSetup, SessionTarget, TurnResult,
 };
 use ion_core::{
     Agent, AuthorityScope, RequestKey, Session, SessionEntry, ToolDefinition, ToolExecutor,
@@ -201,13 +201,7 @@ async fn main() -> Result<()> {
             ensure!(!snapshot.state.busy && service.requests().is_empty(), "inspection restarted work");
             let state = control.session().recovery_state()?.context("no recoverable Turn")?;
             let admission = control.resume_turn(state.point, ()).await.map_err(|failure| failure.reason)?;
-            loop {
-                match control.next().await {
-                    ControlUpdate::Settled(result) if result.operation == admission.operation => break result,
-                    ControlUpdate::Idle => return Err(anyhow!("continuation ended without settlement")),
-                    _ => {}
-                }
-            }
+            control.wait_recovery(&admission).await?
         } else {
             let RequestAdmission::Started { id, .. } = control
                 .submit_request(&key, literal.clone(), ()).await.map_err(|input| input.reason)?

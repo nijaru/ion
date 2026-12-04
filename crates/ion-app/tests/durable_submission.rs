@@ -229,13 +229,15 @@ async fn worker(root: &Path, mode: &str, endpoint: String, observed: bool) {
     let mut control = SessionSetup::new(
         session.clone(),
         SessionCatalog::new(root.to_path_buf(), None),
-        application,
+        application.clone(),
         None,
         None,
         None,
     )
     .unwrap()
     .into_control::<String>();
+    let mut recovery = None;
+    let mut steer = None;
     if mode == "effect" {
         let RequestAdmission::Started { receipt, .. } = control
             .submit_request(&key, message(), "original".into())
@@ -363,11 +365,11 @@ async fn worker(root: &Path, mode: &str, endpoint: String, observed: bool) {
             let snapshot = control.snapshot(String::clone).await.unwrap();
             assert_eq!(
                 snapshot.operation_metadata,
-                Some((resumed.operation, "continuation".into()))
+                Some((resumed.operation(), "continuation".into()))
             );
             assert_eq!(snapshot.state.operation.unwrap().turn, Some(1));
-            assert_eq!(resumed.point.turn, 1);
-            assert!(resumed.point.checkpoint > saved.point.checkpoint);
+            assert_eq!(resumed.point().turn, 1);
+            assert!(resumed.point().checkpoint > saved.point.checkpoint);
             assert!(
                 control
                     .resume_turn(saved.point, "duplicate".into())
@@ -375,21 +377,47 @@ async fn worker(root: &Path, mode: &str, endpoint: String, observed: bool) {
                     .is_err()
             );
             if mode == "cancel" {
+                let mut wait = Box::pin(control.wait_recovery(&resumed));
+                std::future::poll_fn(|cx| {
+                    assert!(wait.as_mut().poll(cx).is_pending(), "provider is held");
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                drop(wait);
+                assert!(!control.state().stop_requested);
                 control.request_stop();
             }
             if mode == "resume" {
-                control
-                    .submit(
-                        Delivery::Steer(resumed.operation),
-                        UserInput::Message(Message::user_input(
-                            "steering after recovery".into(),
-                            [],
-                        )),
-                        "steering".into(),
-                    )
-                    .unwrap();
+                let other_session = Arc::new(Session::in_memory(None).unwrap());
+                let mut other = SessionSetup::new(
+                    other_session.clone(),
+                    SessionCatalog::new(root.to_path_buf(), None),
+                    application.clone(),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .into_control::<String>();
+                let before = other_session.view().unwrap().entries;
+                assert!(other.wait_recovery(&resumed).await.is_err());
+                assert_eq!(other_session.view().unwrap().entries, before);
+                assert!(other.shutdown().await.cleanup_errors.is_empty());
+                steer = Some(
+                    control
+                        .submit(
+                            Delivery::Steer(resumed.operation()),
+                            UserInput::Message(Message::user_input(
+                                "steering after recovery".into(),
+                                [],
+                            )),
+                            "steering".into(),
+                        )
+                        .unwrap(),
+                );
                 service.release.add_permits(1);
             }
+            recovery = Some(resumed);
         } else {
             let next = RequestKey::new("authorized-inbox".into(), "delivery-2".into()).unwrap();
             assert!(matches!(
@@ -405,30 +433,62 @@ async fn worker(root: &Path, mode: &str, endpoint: String, observed: bool) {
             ));
         }
     }
-    loop {
-        if let ControlUpdate::Settled(settlement) = control.next().await {
-            match settlement.outcome {
-                OperationOutcome::Turn(result) => {
-                    if mode == "cancel" {
-                        assert!(matches!(result, Err(ion_core::AgentError::Cancelled)));
-                    } else if mode == "prefix" {
-                        assert!(matches!(
-                            result,
-                            Err(ion_core::AgentError::ReplayContextChanged)
-                        ));
-                    } else {
-                        result.unwrap();
-                    }
+    let settlement = if let Some(recovery) = recovery {
+        let settled = if mode == "prefix" {
+            // The event consumer also owns the same settlement exactly once.
+            loop {
+                match control.next().await {
+                    ControlUpdate::Settled(result) => break result,
+                    ControlUpdate::Idle => panic!("missing recovery settlement"),
+                    _ => {}
                 }
-                _ => panic!("unexpected work"),
             }
-            if mode == "resume" {
-                assert_eq!(settlement.metadata.as_deref(), Some("continuation"));
-                assert_eq!(settlement.accepted.len(), 1);
-                assert_eq!(settlement.accepted[0].metadata, "steering");
+        } else {
+            control.wait_recovery(&recovery).await.unwrap()
+        };
+        assert_eq!(settled.operation, recovery.operation());
+        assert_eq!(settled.turn, Some(1));
+        assert_eq!(settled.metadata.as_deref(), Some("continuation"));
+        assert!(control.wait_recovery(&recovery).await.is_err());
+        if let Some(steer) = steer {
+            assert_eq!(settled.accepted.len(), 1);
+            assert_eq!(settled.accepted[0].metadata, "steering");
+            let mut steering_updates = Vec::new();
+            while let Some(update) = control.take_update() {
+                match update {
+                    ControlUpdate::Input { id, .. } if id == steer => {
+                        steering_updates.push("queued")
+                    }
+                    ControlUpdate::Accepted { id, turn: 1, .. } if id == steer => {
+                        steering_updates.push("accepted")
+                    }
+                    ControlUpdate::Settled(_) => panic!("settlement transferred twice"),
+                    _ => {}
+                }
             }
-            break;
+            assert_eq!(steering_updates, ["queued", "accepted"]);
         }
+        settled
+    } else {
+        loop {
+            if let ControlUpdate::Settled(settlement) = control.next().await {
+                break settlement;
+            }
+        }
+    };
+    let OperationOutcome::Turn(result) = settlement.outcome else {
+        panic!("unexpected work")
+    };
+    if mode == "cancel" {
+        assert!(settlement.stop_requested);
+        assert!(matches!(result, Err(ion_core::AgentError::Cancelled)));
+    } else if mode == "prefix" {
+        assert!(matches!(
+            result,
+            Err(ion_core::AgentError::ReplayContextChanged)
+        ));
+    } else {
+        result.unwrap();
     }
     let old = session.request_receipt(&key).unwrap().unwrap();
     assert_eq!(

@@ -752,6 +752,36 @@ impl<M: Serialize + Send + 'static> SessionControl<M> {
         }
     }
 
+    /// Drive and claim the joined result of a recovery already admitted on
+    /// this control. This never admits work or accepts another input.
+    ///
+    /// Skips provisional activity while waiting; queued updates other than
+    /// the matching settlement retain their order. Independent observers are
+    /// unaffected. Dropping the wait does not request Stop or claim a result.
+    /// To stop active recovery, call `request_stop` and wait for settlement.
+    /// A foreign admission or already-claimed settlement is an error.
+    pub async fn wait_recovery(&mut self, admission: &RecoveryAdmission) -> Result<Settlement<M>> {
+        let operation = admission.operation();
+        let turn = Some(admission.point().turn);
+        loop {
+            let update = lock(&self.custody).take_matching(|update| {
+                matches!(update, ControlUpdate::Settled(result)
+                    if result.operation == operation && result.turn == turn)
+            });
+            if let Some(ControlUpdate::Settled(result)) = update {
+                return Ok(result);
+            }
+            ensure!(
+                self.active
+                    .as_ref()
+                    .is_some_and(|active| active.id == operation && active.turn == turn),
+                "no pending or unclaimed recovery result for {operation:?}"
+            );
+            self.advance();
+            drop(self.drive(ActivityRetention::Discard).await);
+        }
+    }
+
     /// Close admission and request stop without waiting or consuming results.
     pub fn request_shutdown(&mut self) {
         self.closed = true;

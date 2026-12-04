@@ -165,8 +165,8 @@ pub(super) async fn worker(root: &Path, mode: &str, endpoint: String) {
         else {
             panic!("expected scheduled recovery")
         };
-        assert_eq!(resumed.point.turn, receipt.turn);
-        assert!(resumed.point.checkpoint > saved.checkpoint);
+        assert_eq!(resumed.point().turn, receipt.turn);
+        assert!(resumed.point().checkpoint > saved.checkpoint);
         if mode == "wake-interrupt" {
             tokio::time::timeout(Duration::from_secs(5), service.entered.notified())
                 .await
@@ -184,15 +184,11 @@ pub(super) async fn worker(root: &Path, mode: &str, endpoint: String) {
             std::future::pending::<()>().await;
             unreachable!("the parent kills this generation");
         }
-        loop {
-            if let ControlUpdate::Settled(settlement) = control.next().await {
-                let OperationOutcome::Turn(result) = settlement.outcome else {
-                    panic!("expected a Turn")
-                };
-                assert_eq!(result.unwrap(), "recovered");
-                break;
-            }
-        }
+        let settlement = control.wait_recovery(&resumed).await.unwrap();
+        let OperationOutcome::Turn(result) = settlement.outcome else {
+            panic!("expected a Turn")
+        };
+        assert_eq!(result.unwrap(), "recovered");
         assert!(matches!(
             control.recover_from_wake(target, never_arm).await.unwrap(),
             WakeRecovery::Quiescent
