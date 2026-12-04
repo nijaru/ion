@@ -165,7 +165,7 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
     let device = pty.field("ION_FIXTURE_TTY=");
     let pid = pty.field("ION_FIXTURE_PID=");
     pty.wait_for("Ion");
-    pty.send("\x03BLOCKPROMPT\r");
+    pty.send("BLOCKPROMPT\r");
     pty.wait_for("BLOCKPROMPT");
     pty.send("\x1b[200~draft\nlast\x1b[20");
     pty.send("1~\x1b[D");

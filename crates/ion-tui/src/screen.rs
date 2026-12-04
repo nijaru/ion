@@ -8,6 +8,14 @@ pub(crate) use modes::Modes;
 pub(crate) use output::RowStatus;
 pub use output::{ShadowDiff, WriteStatus};
 
+pub(crate) fn geometry(w: u16, h: u16) -> (u16, u16) {
+    if w == 0 || h == 0 {
+        (80, 24)
+    } else {
+        (w.min(512), h.min(256))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Style {
     pub fg: Option<Color>,
@@ -46,6 +54,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(w: u16, h: u16) -> Self {
+        let (w, h) = geometry(w, h);
         Self {
             w,
             h,
@@ -87,12 +96,13 @@ impl Frame {
         if y >= self.h {
             return;
         }
+        let start = x;
         let row = usize::from(y) * usize::from(self.w);
         for g in s.graphemes(true) {
             if g == "\n" || g == "\r\n" {
                 break;
             }
-            let (g, w) = glyph(g, width);
+            let (g, w) = glyph(g, width, usize::from(x - start));
             if w == 0 {
                 continue;
             }
@@ -102,6 +112,14 @@ impl Frame {
             let i = row + usize::from(x);
             for j in i..i + w {
                 self.erase(j);
+            }
+            if g.as_bytes().iter().all(|&b| b == b' ') {
+                self.cells[i..i + w].fill(Cell {
+                    style,
+                    ..Cell::default()
+                });
+                x += w as u16;
+                continue;
             }
             if let Some(ch) = g.chars().next() {
                 self.cells[i] = Cell {

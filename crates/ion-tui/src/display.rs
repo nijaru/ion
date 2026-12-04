@@ -3,7 +3,11 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub(crate) fn glyph(g: &str, w: u16) -> (&str, usize) {
+pub(crate) fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
+    if g == "\t" {
+        let n = (4 - col % 4).min(usize::from(w).saturating_sub(col));
+        return (&"    "[..n], n);
+    }
     let n = g.width();
     if n > usize::from(w).min(usize::from(u8::MAX))
         || g.len() > 256
@@ -16,7 +20,7 @@ pub(crate) fn glyph(g: &str, w: u16) -> (&str, usize) {
 }
 
 pub(crate) fn width(s: &str, w: u16) -> usize {
-    s.graphemes(true).map(|g| glyph(g, w).1).sum()
+    s.graphemes(true).fold(0, |col, g| col + glyph(g, w, col).1)
 }
 
 pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
@@ -29,7 +33,7 @@ pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
                 col = 0;
                 return Some(i);
             }
-            let n = glyph(g, w).1;
+            let n = glyph(g, w, if col == usize::from(w) { 0 } else { col }).1;
             if col != 0 && col + n > usize::from(w) {
                 col = n;
                 return Some(i);

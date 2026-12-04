@@ -11,6 +11,9 @@ impl Modes {
     pub(crate) const ALT: u8 = 2;
     pub(crate) const ALT_KITTY: u8 = 4;
     pub(crate) const PASTE: u8 = 8;
+    pub(crate) const MOUSE: u8 = 16;
+    pub(crate) const MOUSE_FORMAT_ON: &[u8] = b"\x1b[?1006h";
+    pub(crate) const MOUSE_OFF: &[u8] = b"\x1b[?1000l\x1b[?1006l";
 
     pub(crate) fn get(&self) -> u8 {
         self.0.load(Ordering::Relaxed)
@@ -24,6 +27,7 @@ impl Modes {
         let flags = self.get();
         let mut buf = b"\x18\x1b[?2026l".to_vec();
         for (flag, seq) in [
+            (Modes::MOUSE, Modes::MOUSE_OFF),
             (Modes::ALT_KITTY, b"\x1b[<u".as_slice()),
             (Modes::ALT, b"\x1b[?1049l"),
             (Modes::INLINE_KITTY, b"\x1b[<u"),

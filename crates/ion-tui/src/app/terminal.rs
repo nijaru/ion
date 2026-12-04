@@ -6,6 +6,9 @@ mod tty;
 mod tty;
 
 #[cfg(any(unix, windows))]
+mod replay;
+
+#[cfg(any(unix, windows))]
 mod local {
     use std::{
         collections::VecDeque,
@@ -13,33 +16,24 @@ mod local {
         time::{Duration, Instant},
     };
 
-    use ion_core::{MachineError, SqliteHistory, TurnId};
+    use ion_core::{MachineError, TurnId};
     use ion_runtime::{Notice, RuntimeError, Session};
     use ion_wire::{ContentPart, Message, Role};
     use tokio::time::MissedTickBehavior;
 
-    use super::super::Cursor;
+    use super::replay;
     use super::tty::{self, Terminal, shutdown};
     use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError};
 
     pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
         let mut observer = session.observe();
-        let history = match session.history() {
-            Ok(history) => Some(history),
-            Err(RuntimeError::InvalidConfig(_)) => None,
-            Err(err) => return Err(err.into()),
-        };
         let signal = shutdown()?;
         tokio::pin!(signal);
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
         app.set_mode(mode);
-        if let Some(history) = &history {
-            replay(&mut app, history)?;
-        } else {
-            replay_memory(&mut app, session).await?;
-        }
+        let mut replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.probe_geometry(Terminal::probe);
         let mut events = VecDeque::new();
@@ -82,19 +76,24 @@ mod local {
 
             tokio::select! {
                 res = &mut signal => return res.map_err(TuiError::from),
-                notice = observer.recv() => {
+                page = async {
+                    match &mut replay {
+                        Some(read) => read.await,
+                        None => pending().await,
+                    }
+                } => {
+                    let next = replay::apply(&mut app, page?);
+                    replay = next.map(|snapshot| {
+                        Box::pin(replay::read(session, Some(snapshot), app.transcript.rev()))
+                    });
+                }
+                notice = observer.recv(), if replay.is_none() => {
                     let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
-                    if matches!(notice, Notice::Lagged { .. }) {
-                        app.notice(notice)?;
-                        if let Some(history) = &history {
-                            observer = session.observe();
-                            replay(&mut app, history)?;
-                        } else {
-                            observer = session.observe();
-                            replay_memory(&mut app, session).await?;
-                        }
-                    } else {
-                        app.notice(notice)?;
+                    let lagged = matches!(notice, Notice::Lagged { .. });
+                    app.notice(notice)?;
+                    if lagged {
+                        observer = session.observe();
+                        replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
                     }
                 }
                 (action, res) = async {
@@ -194,53 +193,6 @@ mod local {
         Ok(())
     }
 
-    async fn replay_memory(app: &mut TuiApp, session: &Session) -> Result<(), TuiError> {
-        let (through, _) = session.status().await?;
-        while app.transcript.rev() < through {
-            let after = app.transcript.rev();
-            let page = session.page(after, 256).await?;
-            for rec in page.iter().take_while(|rec| rec.seq <= through) {
-                app.committed(rec);
-            }
-            if app.transcript.rev() == after {
-                return Err(
-                    std::io::Error::other("committed memory history has a revision gap").into(),
-                );
-            }
-        }
-        app.observed = Cursor {
-            turn: app.active,
-            rev: app.transcript.rev(),
-        };
-        Ok(())
-    }
-
-    fn replay(app: &mut TuiApp, history: &SqliteHistory) -> Result<(), TuiError> {
-        replay_committed(app, history)?;
-        app.observed = Cursor {
-            turn: app.active,
-            rev: app.transcript.rev(),
-        };
-        Ok(())
-    }
-
-    fn replay_committed(app: &mut TuiApp, history: &SqliteHistory) -> Result<(), TuiError> {
-        let rev = history.rev()?;
-        while app.transcript.rev() < rev {
-            let after = app.transcript.rev();
-            let records = history.page(after, 256)?;
-            for rec in records.iter().take_while(|rec| rec.seq <= rev) {
-                app.committed(rec);
-            }
-            if app.transcript.rev() == after {
-                return Err(
-                    std::io::Error::other("committed disk history has a revision gap").into(),
-                );
-            }
-        }
-        Ok(())
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -275,7 +227,16 @@ mod local {
             let notice = obs.recv().await.unwrap();
             assert!(matches!(notice, Notice::Lagged { .. }));
             app.notice(notice).unwrap();
-            replay_memory(&mut app, &s).await.unwrap();
+            let mut snapshot = None;
+            loop {
+                let page = replay::read(&s, snapshot, app.transcript.rev())
+                    .await
+                    .unwrap();
+                snapshot = replay::apply(&mut app, page);
+                if snapshot.is_none() {
+                    break;
+                }
+            }
             assert_eq!(app.transcript.rev(), s.status().await.unwrap().0);
             assert_eq!(app.transcript.items().len(), 132);
             assert_eq!(app.composer.text(), "draft");

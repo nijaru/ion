@@ -25,12 +25,16 @@ pub enum Key {
 pub enum TermEvent {
     Key(Key),
     Paste(String),
+    PasteTooLarge,
+    PasteAborted,
+    MouseWheel(i16),
     Resize(u16, u16),
 }
 
-const PASTE_LIMIT: usize = 1024 * 1024;
+pub(crate) const PASTE_LIMIT: usize = 1024 * 1024;
 const SEQUENCE_LIMIT: usize = 64;
 const PASTE_END: &[u8] = b"\x1b[201~";
+const PASTE_ABORT: &[u8] = b"\x1b[99;5u";
 
 #[derive(Default)]
 pub struct Decoder {
@@ -42,7 +46,9 @@ pub struct Decoder {
 #[derive(Default)]
 struct Paste {
     text: Vec<u8>,
-    marker: usize,
+    marker: [u8; PASTE_ABORT.len()],
+    len: usize,
+    overflow: bool,
 }
 
 impl Decoder {
@@ -54,22 +60,9 @@ impl Decoder {
             if let Some(paste) = &mut self.paste {
                 let c = self.buf[i];
                 i += 1;
-                if c == PASTE_END[paste.marker] {
-                    paste.marker += 1;
-                    if paste.marker == PASTE_END.len() {
-                        events.push(TermEvent::Paste(
-                            String::from_utf8_lossy(&paste.text).into_owned(),
-                        ));
-                        self.paste = None;
-                    }
-                } else {
-                    for &b in &PASTE_END[..paste.marker] {
-                        paste.push(b);
-                    }
-                    paste.marker = usize::from(c == PASTE_END[0]);
-                    if paste.marker == 0 {
-                        paste.push(c);
-                    }
+                if let Some(event) = paste.feed(c) {
+                    events.push(event);
+                    self.paste = None;
                 }
                 continue;
             }
@@ -90,13 +83,13 @@ impl Decoder {
                 i += SEQUENCE_LIMIT + 2;
                 continue;
             }
-            let Some((n, key)) = decode(s) else {
+            let Some((n, event)) = decode(s) else {
                 break;
             };
             if &s[..n] == b"\x1b[200~" {
                 self.paste = Some(Paste::default());
-            } else if let Some(key) = key {
-                events.push(TermEvent::Key(key));
+            } else if let Some(event) = event {
+                events.push(event);
             }
             i += n;
         }
@@ -106,8 +99,7 @@ impl Decoder {
 
     pub fn expire_escape(&mut self) -> Option<TermEvent> {
         let escape = self.buf == b"\x1b";
-        self.discarding_csi = false;
-        if self.buf.starts_with(b"\x1b") {
+        if self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<") {
             self.buf.clear();
         }
         escape.then_some(TermEvent::Key(Key::Escape))
@@ -115,45 +107,68 @@ impl Decoder {
 
     #[cfg(unix)]
     pub(crate) fn awaiting_escape(&self) -> bool {
-        self.discarding_csi || self.buf.starts_with(b"\x1b")
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn awaiting_paste(&self) -> bool {
-        self.paste.is_some()
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn expire_paste(&mut self) -> Option<TermEvent> {
-        let mut paste = self.paste.take()?;
-        for &b in &PASTE_END[..paste.marker] {
-            paste.push(b);
-        }
-        Some(TermEvent::Paste(
-            String::from_utf8_lossy(&paste.text).into_owned(),
-        ))
+        self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<")
     }
 
     #[cfg(unix)]
     pub(crate) fn finish(&mut self) -> Option<TermEvent> {
-        self.expire_paste()
-            .or_else(|| self.expire_escape())
-            .or_else(|| {
-                (!std::mem::take(&mut self.buf).is_empty())
-                    .then_some(TermEvent::Key(Key::Char('�')))
-            })
+        if self.paste.take().is_some() {
+            return Some(TermEvent::PasteAborted);
+        }
+        self.expire_escape().or_else(|| {
+            (!self.buf.starts_with(b"\x1b") && !std::mem::take(&mut self.buf).is_empty())
+                .then_some(TermEvent::Key(Key::Char('�')))
+        })
     }
 }
 
 impl Paste {
+    fn feed(&mut self, b: u8) -> Option<TermEvent> {
+        if b == 3 {
+            return Some(TermEvent::PasteAborted);
+        }
+        if self.len == 0 && b != 27 {
+            self.push(b);
+            return None;
+        }
+        self.marker[self.len] = b;
+        self.len += 1;
+        let prefix = &self.marker[..self.len];
+        if prefix == PASTE_ABORT {
+            return Some(TermEvent::PasteAborted);
+        }
+        if prefix == PASTE_END {
+            return Some(if self.overflow {
+                TermEvent::PasteTooLarge
+            } else {
+                TermEvent::Paste(String::from_utf8_lossy(&self.text).into_owned())
+            });
+        }
+        if !PASTE_END.starts_with(prefix) && !PASTE_ABORT.starts_with(prefix) {
+            let len = self.len - usize::from(b == 27);
+            for i in 0..len {
+                self.push(self.marker[i]);
+            }
+            self.len = usize::from(b == 27);
+            self.marker[0] = 27;
+        }
+        None
+    }
+
     fn push(&mut self, b: u8) {
-        if self.text.len() < PASTE_LIMIT {
+        if self.overflow {
+            return;
+        }
+        if self.text.len() == PASTE_LIMIT {
+            self.text.clear();
+            self.overflow = true;
+        } else {
             self.text.push(b);
         }
     }
 }
 
-fn decode(s: &[u8]) -> Option<(usize, Option<Key>)> {
+fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
     match s {
         [27] => None,
         [27, b'[' | b'O', rest @ ..] => {
@@ -167,21 +182,21 @@ fn decode(s: &[u8]) -> Option<(usize, Option<Key>)> {
             }
             None
         }
-        [27, b'\r' | b'\n', ..] => Some((2, Some(Key::AltEnter))),
-        [27, ..] => Some((1, Some(Key::Escape))),
-        [c, ..] if *c < 0x80 => Some((1, code(u32::from(*c), 0))),
+        [27, b'\r' | b'\n', ..] => Some((2, Some(TermEvent::Key(Key::AltEnter)))),
+        [27, ..] => Some((1, Some(TermEvent::Key(Key::Escape)))),
+        [c, ..] if *c < 0x80 => Some((1, code(u32::from(*c), 0).map(TermEvent::Key))),
         [c, ..] => {
             let n = match c {
                 0xc2..=0xdf => 2,
                 0xe0..=0xef => 3,
                 0xf0..=0xf4 => 4,
-                _ => return Some((1, Some(Key::Char('�')))),
+                _ => return Some((1, Some(TermEvent::Key(Key::Char('�'))))),
             };
             let len = n.min(s.len());
             match std::str::from_utf8(&s[..len]) {
-                Ok(v) => Some((n, v.chars().next().map(Key::Char))),
+                Ok(v) => Some((n, v.chars().next().map(|c| TermEvent::Key(Key::Char(c))))),
                 Err(err) if err.error_len().is_some() => {
-                    Some((err.error_len()?, Some(Key::Char('�'))))
+                    Some((err.error_len()?, Some(TermEvent::Key(Key::Char('�')))))
                 }
                 Err(_) => None,
             }
@@ -190,8 +205,24 @@ fn decode(s: &[u8]) -> Option<(usize, Option<Key>)> {
     }
 }
 
-fn sequence(params: &[u8], end: u8) -> Option<Key> {
-    let mut parts = std::str::from_utf8(params).ok()?.split(';');
+fn sequence(params: &[u8], end: u8) -> Option<TermEvent> {
+    let params = std::str::from_utf8(params).ok()?;
+    if let Some(mouse) = params.strip_prefix('<') {
+        let mut parts = mouse.split(';');
+        let button = parts.next()?.parse::<u8>().ok()?;
+        let _: u16 = parts.next()?.parse().ok()?;
+        let _: u16 = parts.next()?.parse().ok()?;
+        return match (end, button & !(4 | 8 | 16), parts.next()) {
+            (b'M', 64, None) => Some(TermEvent::MouseWheel(-1)),
+            (b'M', 65, None) => Some(TermEvent::MouseWheel(1)),
+            _ => None,
+        };
+    }
+    key_sequence(params, end).map(TermEvent::Key)
+}
+
+fn key_sequence(params: &str, end: u8) -> Option<Key> {
+    let mut parts = params.split(';');
     let first = parts.next().unwrap_or_default();
     let mut mods = parts.next().unwrap_or("1").split(':');
     let flags = mods.next()?.parse::<u32>().ok()?.saturating_sub(1);

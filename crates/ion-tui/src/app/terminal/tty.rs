@@ -8,14 +8,21 @@ use std::{
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, open},
-    termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr, ttyname},
+    termios::{tcgetattr, tcgetwinsize, ttyname},
 };
 
-use crate::{Decoder, FrameScheduler, TermEvent, screen::Modes};
+use crate::{
+    Decoder, FrameScheduler, TermEvent,
+    screen::{Modes, geometry},
+};
+
+mod restore;
+
+use restore::Guard;
 
 pub(super) struct Terminal {
     fd: File,
-    saved: Termios,
+    guard: Guard,
     modes: Modes,
     size: (u16, u16),
     decoder: Decoder,
@@ -38,19 +45,21 @@ impl Terminal {
         let size = size(&fd)?;
         let mut raw = saved.clone();
         raw.make_raw();
-        let mut tty = Self {
+        let modes = Modes::default();
+        let guard = Guard::new(fd.try_clone()?, saved, modes.clone())?;
+        guard.enable(&raw)?;
+        let tty = Self {
             fd,
-            saved,
+            guard,
             size,
-            modes: Modes::default(),
+            modes,
             decoder: Decoder::default(),
             deadline: None,
             eof: false,
         };
-        tcsetattr(&tty.fd, OptionalActions::Now, &raw)?;
-        write(&mut tty.fd, b"\x1b[?2004h")?;
+        write(&tty.fd, b"\x1b[?2004h", Duration::from_millis(100))?;
         tty.modes.set(Modes::PASTE);
-        write(&mut tty.fd, b"\x1b[>5u")?;
+        write(&tty.fd, b"\x1b[>5u", Duration::from_millis(100))?;
         tty.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
         Ok(tty)
     }
@@ -72,7 +81,7 @@ impl Terminal {
     }
 
     pub fn read(&mut self, now: Instant, events: &mut VecDeque<TermEvent>) -> io::Result<bool> {
-        if self.eof {
+        if self.eof || !self.guard.active() {
             return Ok(false);
         }
         let (w, h) = match size(&self.fd) {
@@ -90,20 +99,12 @@ impl Terminal {
                 Ok(0) => return Ok(self.finish(events)),
                 Ok(n) => {
                     events.extend(self.decoder.feed(&buf[..n]));
-                    self.deadline = if self.decoder.awaiting_paste() {
-                        Some(now + Duration::from_secs(2))
-                    } else {
-                        self.decoder.awaiting_escape().then_some(now + Self::ESCAPE)
-                    };
+                    self.deadline = self.decoder.awaiting_escape().then_some(now + Self::ESCAPE);
                 }
                 Err(e) if disconnected(&e) => return Ok(self.finish(events)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if self.deadline.is_some_and(|at| now >= at) {
-                        events.extend(
-                            self.decoder
-                                .expire_paste()
-                                .or_else(|| self.decoder.expire_escape()),
-                        );
+                        events.extend(self.decoder.expire_escape());
                         self.deadline = None;
                     }
                 }
@@ -121,31 +122,9 @@ impl Terminal {
     }
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        restore(&self.fd, &self.saved);
-        let _ = write(&mut self.fd, &self.modes.reset());
-    }
-}
-
-fn restore(fd: &File, saved: &Termios) {
-    for _ in 0..4 {
-        match tcsetattr(fd, OptionalActions::Now, saved) {
-            Ok(()) => break,
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(_) => return,
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // Darwin processes pending input on FIONREAD after switching back to canonical mode.
-        let _ = rustix::io::ioctl_fionread(fd);
-    }
-}
-
 fn size(fd: &File) -> io::Result<(u16, u16)> {
     let size = tcgetwinsize(fd)?;
-    Ok((size.ws_col.max(1), size.ws_row.max(1)))
+    Ok(geometry(size.ws_col, size.ws_row))
 }
 
 pub(super) fn disconnected(e: &io::Error) -> bool {
@@ -155,8 +134,8 @@ pub(super) fn disconnected(e: &io::Error) -> bool {
     )
 }
 
-fn write(fd: &mut File, mut buf: &[u8]) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_millis(100);
+fn write(mut fd: &File, mut buf: &[u8], timeout: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
     while !buf.is_empty() {
         match fd.write(buf) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -173,8 +152,10 @@ fn write(fd: &mut File, mut buf: &[u8]) -> io::Result<()> {
                     tv_sec: 0,
                     tv_nsec: left.subsec_nanos().into(),
                 };
-                if poll(&mut [PollFd::new(fd, PollFlags::OUT)], Some(&timeout))? == 0 {
-                    return Err(e);
+                match poll(&mut [PollFd::new(&fd, PollFlags::OUT)], Some(&timeout)) {
+                    Ok(0) => return Err(e),
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(err) => return Err(err.into()),
                 }
             }
             Err(e) => return Err(e),

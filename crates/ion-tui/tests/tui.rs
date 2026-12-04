@@ -309,7 +309,7 @@ fn prompt_history_direction_and_literal_paste() {
 
 #[test]
 fn decoder_preserves_split_utf8_csi_ss3_kitty_and_paste() {
-    let buf = "🦀é\x1b[A\x1bOB\x1bOH\x1b[4~\x1b[3~\x1b[99;5u\x0f\r\x1b[13;2u\x1b\r\x1b[955;1u\x1b[97:65;2u\x1b[97;1:3u\x1b[200~a\n界\x03\x1b[A\x1b[201~";
+    let buf = "🦀é\x1b[A\x1bOB\x1bOH\x1b[4~\x1b[3~\x1b[99;5u\x0f\r\x1b[13;2u\x1b\r\x1b[955;1u\x1b[97:65;2u\x1b[97;1:3u\x1b[200~a\n界\x1b[A\x1b[201~";
     let expected = [
         key(Key::Char('🦀')),
         key(Key::Char('é')),
@@ -325,7 +325,7 @@ fn decoder_preserves_split_utf8_csi_ss3_kitty_and_paste() {
         key(Key::AltEnter),
         key(Key::Char('λ')),
         key(Key::Char('A')),
-        TermEvent::Paste("a\n界\x03\x1b[A".into()),
+        TermEvent::Paste("a\n界\x1b[A".into()),
     ];
     for split in 0..=buf.len() {
         let (a, b) = buf.as_bytes().split_at(split);

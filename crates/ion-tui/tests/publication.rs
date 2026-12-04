@@ -138,13 +138,14 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
 
 #[test]
 fn one_large_row_is_written_in_byte_budgeted_chunks() {
-    let mut app = TuiApp::new(4200, 8);
+    let mut app = TuiApp::new(512, 8);
     let writer = Rc::new(RefCell::new(Out::default()));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
     let now = Instant::now();
     let mut events = VecDeque::new();
     app.pump(&mut events, now, &mut out).unwrap();
-    add(&mut app, &"👩🏽‍💻".repeat(2048));
+    let glyph = format!("a{}", "\u{0301}".repeat(80));
+    add(&mut app, &glyph.repeat(200));
     let start = writer.borrow().buf.len();
     events.push_back(TermEvent::Key(Key::Ctrl('c')));
     assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
@@ -157,5 +158,5 @@ fn one_large_row_is_written_in_byte_budgeted_chunks() {
     let writer = writer.borrow();
     let s = std::str::from_utf8(&writer.buf[start..]).unwrap();
     assert_eq!(s.matches('\n').count(), 1);
-    assert_eq!(s.matches("👩🏽‍💻").count(), 2048);
+    assert_eq!(s.matches(&glyph).count(), 200);
 }

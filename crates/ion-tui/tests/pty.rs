@@ -1,0 +1,326 @@
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Read, Write},
+    panic::{self, AssertUnwindSafe},
+    process::{Child, Command, Stdio},
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ion_runtime::{Runtime, ScriptedProvider};
+use ion_tui::{Mode, run_terminal_with_mode};
+use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason};
+use rustix::{
+    fs::{Mode as Perms, OFlags, fcntl_getfl, fcntl_setfl, open},
+    io::{FdFlags, fcntl_getfd, fcntl_setfd},
+    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize, ttyname},
+};
+use tokio::signal::unix::{SignalKind, signal};
+
+const MODE_ON: &str = "\x1b[?1049h\x1b[>5u\x1b[?1006h\x1b[?1000h";
+const MODE_OFF: &str = "\x1b[?1000l\x1b[?1006l\x1b[<u\x1b[?1049l\x1b[<u\x1b[?2004l";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[test]
+fn fixture() {
+    let Ok(case) = std::env::var("ION_TUI_NATIVE_FIXTURE") else {
+        return;
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if case == "panic" {
+        let saved = tcgetattr(io::stdin()).unwrap().local_modes;
+        panic::set_hook(Box::new(move |_| {
+            assert_eq!(tcgetattr(io::stdin()).unwrap().local_modes, saved);
+            eprintln!("PREVIOUS_HOOK");
+            println!("PANIC_PRINT");
+        }));
+        assert!(panic::catch_unwind(AssertUnwindSafe(|| rt.block_on(run(&case)))).is_err());
+        assert!(panic::catch_unwind(|| panic!("after terminal drop")).is_err());
+    } else {
+        rt.block_on(run(&case));
+    }
+    eprintln!("FIXTURE_OK");
+}
+
+async fn run(case: &str) {
+    let provider = Arc::new(ScriptedProvider::new([Response {
+        parts: vec![ContentPart::Text("REPLIED".into())],
+        stop: StopReason::EndTurn,
+        response_id: None,
+        usage: None,
+    }]));
+    let rt = Runtime::builder(
+        provider.clone(),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let mut trigger = signal(SignalKind::user_defined1()).unwrap();
+    let mode = if matches!(case, "panic" | "full") {
+        Mode::Fullscreen
+    } else {
+        Mode::Inline
+    };
+    tokio::select! {
+        result = run_terminal_with_mode(&session, mode) => result.unwrap(),
+        _ = async {
+            trigger.recv().await;
+            if case == "panic" {
+                panic!("while raw");
+            }
+            let path = ttyname(io::stdin(), Vec::new()).unwrap();
+            let mut fd = File::from(open(path, OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY, Perms::empty()).unwrap());
+            for buf in [&[b'x'; 4096][..], b"x"] {
+                loop {
+                    match fd.write(buf) {
+                        Ok(n) => assert!(n != 0),
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(err) => panic!("{err}"),
+                    }
+                }
+            }
+            eprintln!("OUTPUT_FULL");
+            std::future::pending::<()>().await;
+        } => {}
+    }
+    session.close().await.unwrap();
+    let requests = provider.requests();
+    if case == "paste" {
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].messages.last().unwrap().parts,
+            [ContentPart::Text("draft\nlast".into())]
+        );
+    } else {
+        assert!(requests.is_empty());
+    }
+}
+
+struct Pty {
+    child: Child,
+    master: File,
+    slave: File,
+    saved: LocalModes,
+    err: mpsc::Receiver<String>,
+    buf: Vec<u8>,
+}
+
+impl Pty {
+    fn open(case: &str, w: u16, h: u16) -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        fcntl_setfd(&master, fcntl_getfd(&master).unwrap() | FdFlags::CLOEXEC).unwrap();
+        fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let path = ptsname(&master, Vec::new()).unwrap();
+        let slave = File::from(
+            open(
+                path,
+                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+                Perms::empty(),
+            )
+            .unwrap(),
+        );
+        tcsetwinsize(
+            &slave,
+            Winsize {
+                ws_col: w,
+                ws_row: h,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        let saved = tcgetattr(&slave).unwrap().local_modes;
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fixture", "--nocapture"])
+            .env("ION_TUI_NATIVE_FIXTURE", case)
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx, err) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            master: master.into(),
+            slave,
+            saved,
+            err,
+            buf: Vec::new(),
+        }
+    }
+
+    fn resize(&self, w: u16, h: u16) {
+        tcsetwinsize(
+            &self.slave,
+            Winsize {
+                ws_col: w,
+                ws_row: h,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+    }
+
+    fn signal(&self, sig: &str) {
+        assert!(
+            Command::new("kill")
+                .args([sig, &self.child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    fn send(&mut self, s: &str) {
+        self.master.write_all(s.as_bytes()).unwrap();
+    }
+
+    fn until(&mut self, s: &str) -> String {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
+                return String::from_utf8_lossy(&self.buf.drain(..i + s.len()).collect::<Vec<_>>())
+                    .into_owned();
+            }
+            let mut buf = [0; 8192];
+            match self.master.read(&mut buf) {
+                Ok(n) if n != 0 => self.buf.extend_from_slice(&buf[..n]),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < end,
+                        "waiting for {s:?}, tail {:?}",
+                        String::from_utf8_lossy(&self.buf[self.buf.len().saturating_sub(400)..])
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                result => panic!("{result:?} waiting for {s:?}"),
+            }
+        }
+    }
+
+    fn check(&self, s: &str) {
+        assert_eq!(self.err.recv_timeout(TIMEOUT).unwrap(), s);
+    }
+
+    fn done(&self) {
+        self.check("FIXTURE_OK");
+        assert_eq!(tcgetattr(&self.slave).unwrap().local_modes, self.saved);
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn zero_pty_size_defaults_to_80x24() {
+    for (w, h) in [(0, 0), (0, 40), (100, 0)] {
+        let mut pty = Pty::open("geometry", w, h);
+        let out = pty.until("\x1b[24;3H\x1b[?25h");
+        assert!(out.contains(&" ".repeat(80)));
+        pty.send("/quit\r");
+        pty.done();
+    }
+}
+
+#[test]
+fn huge_geometry_is_clamped_without_oom() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[24;3H\x1b[?25h");
+    pty.resize(u16::MAX, u16::MAX);
+    let out = pty.until("\x1b[256;3H\x1b[?25h");
+    assert!(out.contains(&" ".repeat(512)));
+    pty.send("/exit\r");
+    pty.done();
+
+    let frame = ion_tui::Frame::new(u16::MAX, u16::MAX);
+    assert_eq!(frame.size(), (512, 256));
+    assert_eq!(frame.cells().len(), 131_072);
+}
+
+#[test]
+fn inline_resize_clears_old_dock() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[24;3H\x1b[?25h");
+    pty.send("old-draft");
+    pty.until("old-draft");
+    pty.resize(80, 36);
+    let out = pty.until("old-draft");
+    assert!(out.contains("\x1b[17;1H\r\x1b[J"));
+    assert!(out.find("\x1b[J").unwrap() < out.find("\x1b[29;1H").unwrap());
+    pty.resize(65, 36);
+    let out = pty.until("old-draft");
+    assert!(out.contains("\x1b[29;1H\r\x1b[J"));
+    pty.send("\x03");
+    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.send("\x03");
+    pty.done();
+}
+
+#[test]
+fn paste_survives_idle_pause() {
+    let mut pty = Pty::open("paste", 80, 24);
+    pty.until("\x1b[24;3H\x1b[?25h");
+    pty.send("\x1b[200~draft");
+    thread::sleep(Duration::from_millis(2200));
+    pty.send("\nlast\x1b[201~");
+    let out = pty.until("last");
+    assert!(!out.contains("REPLIED"));
+    pty.send("\r");
+    pty.until("REPLIED");
+    pty.send("\x04");
+    pty.done();
+}
+
+#[test]
+fn sigterm_retries_reset_while_the_pty_is_full() {
+    let mut pty = Pty::open("full", 80, 24);
+    pty.until(MODE_ON);
+    pty.signal("-USR1");
+    pty.check("OUTPUT_FULL");
+    pty.signal("-TERM");
+    // Keep the master paused beyond the old 100 ms write deadline.
+    thread::sleep(Duration::from_millis(150));
+    assert_ne!(tcgetattr(&pty.slave).unwrap().local_modes, pty.saved);
+    pty.until(MODE_OFF);
+    pty.until("\x1b[0m\x1b[?25h");
+    pty.done();
+}
+
+#[test]
+fn panic_restores_terminal_before_calling_previous_hook() {
+    let mut pty = Pty::open("panic", 80, 24);
+    pty.until(MODE_ON);
+    pty.signal("-USR1");
+    let out = pty.until("PANIC_PRINT");
+    assert!(out.contains(MODE_OFF));
+    pty.check("PREVIOUS_HOOK");
+    pty.check("PREVIOUS_HOOK");
+    pty.done();
+}

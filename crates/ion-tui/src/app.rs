@@ -5,11 +5,12 @@ use ion_runtime::{Notice, RuntimeError};
 use ion_wire::ContentPart;
 
 use crate::{
-    Composer, Frame, FrameScheduler, Key, Paint, ShadowDiff, Style, TermEvent, Viewport,
-    screen::{RowStatus, WriteStatus},
+    Composer, Frame, FrameScheduler, Paint, ShadowDiff, Style, TermEvent, Viewport,
+    screen::{RowStatus, WriteStatus, geometry},
     view::{Compact, LiveRows},
 };
 
+mod controls;
 mod cursor;
 mod frame;
 mod inline;
@@ -91,7 +92,7 @@ impl TuiApp {
             composer: Composer::default(),
             viewport: Viewport::default(),
             scheduler: FrameScheduler::default(),
-            size: (w.max(1), h.max(1)),
+            size: geometry(w, h),
             resized: false,
             mode: Mode::Inline,
             previous: Mode::Inline,
@@ -186,6 +187,18 @@ impl TuiApp {
                 self.composer.insert(&text);
                 true
             }
+            TermEvent::PasteAborted => {
+                self.status = Some("Paste discarded");
+                true
+            }
+            TermEvent::PasteTooLarge => {
+                self.status = Some("Paste exceeded 1 MiB limit and was discarded");
+                true
+            }
+            TermEvent::MouseWheel(n) if self.mode != Mode::Inline => {
+                self.scroll(isize::from(n) * 3);
+                true
+            }
             TermEvent::Resize(w, h) => {
                 self.resize(w, h);
                 true
@@ -199,7 +212,8 @@ impl TuiApp {
     }
 
     fn resize(&mut self, w: u16, h: u16) {
-        let size = (w.max(1), h.max(1));
+        let (w, h) = geometry(w, h);
+        let size = (w, h);
         self.resized |= self.size != size;
         self.size = size;
         self.composer.set_wrap_width(if w > 2 { w - 2 } else { w });
@@ -291,70 +305,6 @@ impl TuiApp {
             return Ok(None);
         }
         Ok(Some(paint))
-    }
-
-    fn key(&mut self, key: Key) -> bool {
-        match key {
-            Key::Ctrl('c') => self.actions.push_back(Action::Interrupt),
-            Key::Ctrl('d') if self.composer.text().is_empty() => {
-                self.actions.push_back(Action::Exit)
-            }
-            Key::Ctrl('o') if self.mode == Mode::Viewer => self.set_mode(self.previous),
-            Key::Ctrl('o') => self.set_mode(Mode::Viewer),
-            Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
-            Key::ToggleFullscreen => {
-                let mode = if self.mode == Mode::Fullscreen {
-                    Mode::Inline
-                } else {
-                    Mode::Fullscreen
-                };
-                self.set_mode(mode);
-            }
-            Key::Enter | Key::AltEnter if self.mode != Mode::Viewer => {
-                if !self.composer.text().trim().is_empty() {
-                    let text = self.composer.take();
-                    let intent = match self.active {
-                        Some(_) if key == Key::AltEnter => Intent::FollowUp,
-                        Some(turn) => Intent::Steer(turn),
-                        None => Intent::Start,
-                    };
-                    self.status = None;
-                    self.actions.push_back(Action::Submit { intent, text });
-                }
-            }
-            Key::PageUp | Key::PageDown if self.mode != Mode::Inline => {
-                let h = self.history_height();
-                let n = isize::try_from(h.max(1)).unwrap_or(isize::MAX);
-                self.scroll(if key == Key::PageUp { -n } else { n });
-            }
-            Key::Up | Key::Down if self.mode == Mode::Viewer => {
-                self.scroll(if key == Key::Up { -1 } else { 1 });
-            }
-            Key::End if self.mode == Mode::Viewer => self.viewport.follow(),
-            _ if self.mode != Mode::Viewer => return self.composer.key(key),
-            _ => return false,
-        }
-        true
-    }
-
-    fn scroll(&mut self, by: isize) {
-        self.viewport.set_geometry(self.size.0, true);
-        let h = self.history_height();
-        self.viewport.scroll(
-            self.transcript.items(),
-            self.live_rows.slices().iter().map(|rows| rows.len()).sum(),
-            h,
-            by,
-        );
-    }
-
-    fn history_height(&mut self) -> usize {
-        let h = usize::from(self.size.1);
-        if self.mode == Mode::Viewer {
-            h
-        } else {
-            h.saturating_sub(1 + self.composer.visible_rows(h.div_ceil(2)))
-        }
     }
 
     fn committed(&mut self, rec: &Record) {

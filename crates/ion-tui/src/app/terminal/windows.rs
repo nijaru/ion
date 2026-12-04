@@ -5,11 +5,15 @@ use std::{
 };
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind},
     terminal,
 };
 
-use crate::{FrameScheduler, Key, TermEvent, screen::Modes};
+use crate::{
+    FrameScheduler, Key, TermEvent,
+    input::PASTE_LIMIT,
+    screen::{Modes, geometry},
+};
 
 pub(super) struct Terminal {
     modes: Modes,
@@ -18,7 +22,8 @@ pub(super) struct Terminal {
 
 impl Terminal {
     pub fn open() -> io::Result<Self> {
-        let size = terminal::size()?;
+        let (w, h) = terminal::size()?;
+        let size = geometry(w, h);
         terminal::enable_raw_mode()?;
         let tty = Self {
             size,
@@ -40,7 +45,7 @@ impl Terminal {
     }
 
     pub fn probe(_: &io::Stdout) -> Option<(u16, u16)> {
-        terminal::size().ok()
+        terminal::size().ok().map(|(w, h)| geometry(w, h))
     }
 
     pub fn modes(&self) -> Modes {
@@ -60,8 +65,8 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
         let _ = io::stdout().write_all(&self.modes.reset());
+        let _ = terminal::disable_raw_mode();
     }
 }
 
@@ -72,6 +77,14 @@ pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {
 fn translate(ev: Event) -> Option<TermEvent> {
     let key = match ev {
         Event::Resize(w, h) => return Some(TermEvent::Resize(w, h)),
+        Event::Paste(s) if s.len() > PASTE_LIMIT => return Some(TermEvent::PasteTooLarge),
+        Event::Mouse(mouse) => {
+            return match mouse.kind {
+                MouseEventKind::ScrollUp => Some(TermEvent::MouseWheel(-1)),
+                MouseEventKind::ScrollDown => Some(TermEvent::MouseWheel(1)),
+                _ => None,
+            };
+        }
         Event::Paste(s) => return Some(TermEvent::Paste(s)),
         Event::Key(key) if key.kind != KeyEventKind::Release => key,
         _ => return None,

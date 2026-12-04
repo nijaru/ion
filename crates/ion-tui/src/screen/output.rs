@@ -1,9 +1,11 @@
 use std::io::{self, Write};
 
-use crossterm::style::SetForegroundColor;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Frame, Modes, Style, glyph};
+
+mod ansi;
+use ansi::{attributes, mode, position};
 
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
@@ -54,6 +56,7 @@ pub struct ShadowDiff<W> {
     surface: Surface,
     geometry: (u16, u16),
     modes: Modes,
+    inline_geometry: Option<(u16, u16, u16)>,
     row: Option<RowStatus>,
     row_bytes: usize,
     rows_left: u8,
@@ -69,6 +72,7 @@ impl<W: Write> ShadowDiff<W> {
         Self {
             out,
             modes,
+            inline_geometry: None,
             shadow: None,
             pending: None,
             surface: Surface::Screen,
@@ -159,6 +163,12 @@ impl<W: Write> ShadowDiff<W> {
             match self.out.write(&p.buf[p.off..end]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
+                    if let Surface::Inline(rows) = self.surface
+                        && (p.frame.is_some() || p.lf.is_some())
+                    {
+                        let (w, h) = p.geometry;
+                        self.inline_geometry = Some((w, h, rows));
+                    }
                     if p.lf.is_some_and(|lf| p.off <= lf && lf < p.off + n) {
                         p.lf_written = true;
                         self.rows_left -= 1;
@@ -293,6 +303,26 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(Surface::Inline(rows)), Vec::new(), None)
     }
 
+    pub(crate) fn clear_resized_dock(&mut self) -> io::Result<WriteStatus> {
+        let (Surface::Inline(rows), Some((w, h, old_rows))) = (self.surface, self.inline_geometry)
+        else {
+            return Ok(WriteStatus::Drained);
+        };
+        if (w, h, old_rows) == (self.geometry.0, self.geometry.1, rows) {
+            return Ok(WriteStatus::Drained);
+        }
+        self.require_idle()?;
+        self.inline_geometry = None;
+        let top = h.saturating_sub(old_rows);
+        if top >= self.geometry.1 {
+            return Ok(WriteStatus::Drained);
+        }
+        let mut buf = BEGIN.to_vec();
+        position(&mut buf, 0, top)?;
+        buf.extend_from_slice(b"\r\x1b[J");
+        self.start(buf, None, Some(self.surface), Vec::new(), None)
+    }
+
     pub(crate) fn commit_row(&mut self, line: &str) -> io::Result<Option<WriteStatus>> {
         self.require_idle()?;
         if self.rows_left == 0 {
@@ -313,7 +343,7 @@ impl<W: Write> ShadowDiff<W> {
         let mut at = Some(0);
         position(&mut buf, 0, top)?;
         for (x, (g, n)) in line.graphemes(true).scan(0, |x, g| {
-            let (g, n) = glyph(g, old.w);
+            let (g, n) = glyph(g, old.w, *x);
             let at = *x;
             *x += n;
             (*x <= usize::from(old.w)).then_some((at, (g, n)))
@@ -325,7 +355,7 @@ impl<W: Write> ShadowDiff<W> {
                 position(&mut buf, x as u16, top)?;
             }
             buf.extend_from_slice(g.as_bytes());
-            at = (n == 1 && g.is_ascii()).then_some(x + n);
+            at = g.is_ascii().then_some(x + n);
         }
         position(&mut buf, 0, old.h - 1)?;
         // Only LF at the physical bottom publishes one row above the inline dock.
@@ -352,7 +382,13 @@ impl<W: Write> ShadowDiff<W> {
             b"\x1b[>5u",
             flags | Modes::ALT | Modes::ALT_KITTY,
         );
-        buf.extend_from_slice(b"\x1b[2J");
+        mode(
+            &mut buf,
+            &mut marks,
+            Modes::MOUSE_FORMAT_ON,
+            flags | Modes::ALT | Modes::ALT_KITTY | Modes::MOUSE,
+        );
+        buf.extend_from_slice(b"\x1b[?1000h\x1b[2J");
         let surface = Surface::Alt {
             inline: matches!(self.surface, Surface::Inline(_)),
         };
@@ -366,7 +402,9 @@ impl<W: Write> ShadowDiff<W> {
         };
         let mut buf = BEGIN.to_vec();
         let mut marks = Vec::new();
-        let flags = self.modes.get() & !Modes::ALT_KITTY;
+        let flags = self.modes.get() & !Modes::MOUSE;
+        mode(&mut buf, &mut marks, Modes::MOUSE_OFF, flags);
+        let flags = flags & !Modes::ALT_KITTY;
         mode(&mut buf, &mut marks, b"\x1b[<u", flags);
         mode(&mut buf, &mut marks, b"\x1b[?1049l", flags & !Modes::ALT);
         if !inline {
@@ -407,31 +445,4 @@ impl<W: Write> ShadowDiff<W> {
         });
         self.drain()
     }
-}
-
-fn mode(buf: &mut Vec<u8>, marks: &mut Vec<(usize, u8)>, seq: &[u8], flags: u8) {
-    buf.extend_from_slice(seq);
-    marks.push((buf.len(), flags));
-}
-
-fn position(buf: &mut Vec<u8>, x: u16, y: u16) -> io::Result<()> {
-    write!(buf, "\x1b[{};{}H", u32::from(y) + 1, u32::from(x) + 1)
-}
-
-fn attributes(buf: &mut Vec<u8>, style: Style) -> io::Result<()> {
-    buf.extend_from_slice(b"\x1b[0m");
-    if let Some(fg) = style.fg {
-        write!(buf, "{}", SetForegroundColor(fg))?;
-    }
-    for (on, code) in [
-        (style.bold, 1),
-        (style.dim, 2),
-        (style.italic, 3),
-        (style.reverse, 7),
-    ] {
-        if on {
-            write!(buf, "\x1b[{code}m")?;
-        }
-    }
-    Ok(())
 }

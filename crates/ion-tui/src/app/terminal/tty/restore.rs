@@ -1,0 +1,111 @@
+use std::{
+    fs::File,
+    io,
+    panic::{self, PanicHookInfo},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use rustix::termios::{OptionalActions, Termios, tcsetattr};
+
+use super::write;
+use crate::screen::Modes;
+
+type Hook = dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(super) struct Guard {
+    tty: Arc<Restore>,
+    prior: Option<Arc<Box<Hook>>>,
+}
+
+struct Restore {
+    fd: File,
+    saved: Termios,
+    modes: Modes,
+    raw: Mutex<bool>,
+}
+
+impl Guard {
+    pub(super) fn new(fd: File, saved: Termios, modes: Modes) -> io::Result<Self> {
+        if ACTIVE.swap(true, Ordering::AcqRel) {
+            return Err(io::Error::other("a raw Ion terminal is already active"));
+        }
+        let tty = Arc::new(Restore {
+            fd,
+            saved,
+            modes,
+            raw: Mutex::new(false),
+        });
+        let prior = Arc::new(panic::take_hook());
+        let reset = tty.clone();
+        let hook = prior.clone();
+        panic::set_hook(Box::new(move |info| {
+            reset.run();
+            hook(info);
+        }));
+        Ok(Self {
+            tty,
+            prior: Some(prior),
+        })
+    }
+
+    pub(super) fn enable(&self, raw: &Termios) -> io::Result<()> {
+        let mut active = self.tty.raw.lock().unwrap_or_else(|err| err.into_inner());
+        tcsetattr(&self.tty.fd, OptionalActions::Now, raw)?;
+        *active = true;
+        Ok(())
+    }
+
+    pub(super) fn active(&self) -> bool {
+        *self.tty.raw.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.tty.run();
+        let Some(prior) = self.prior.take() else {
+            return;
+        };
+        let restore = move || {
+            drop(panic::take_hook());
+            let hook =
+                Arc::try_unwrap(prior).unwrap_or_else(|prior| Box::new(move |info| prior(info)));
+            panic::set_hook(hook);
+            ACTIVE.store(false, Ordering::Release);
+        };
+        // Rust forbids changing the hook from a thread that is unwinding.
+        if thread::panicking() {
+            thread::scope(|scope| {
+                let _ = scope.spawn(restore).join();
+            });
+        } else {
+            restore();
+        }
+    }
+}
+
+impl Restore {
+    fn run(&self) {
+        let mut raw = self.raw.lock().unwrap_or_else(|err| err.into_inner());
+        if !*raw {
+            return;
+        }
+        *raw = false;
+        let _ = write(&self.fd, &self.modes.reset(), Duration::from_millis(500));
+        while let Err(rustix::io::Errno::INTR) =
+            tcsetattr(&self.fd, OptionalActions::Now, &self.saved)
+        {}
+        #[cfg(target_os = "macos")]
+        {
+            // Darwin processes pending input on FIONREAD after switching back to canonical mode.
+            let _ = rustix::io::ioctl_fionread(&self.fd);
+        }
+    }
+}

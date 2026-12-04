@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::VecDeque, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -22,7 +22,8 @@ pub struct Composer {
     rows: Vec<Range<usize>>,
     affinity: RowAffinity,
     col: Option<usize>,
-    history: Vec<String>,
+    history: VecDeque<String>,
+    history_bytes: usize,
     recall: Option<usize>,
     saved: Option<(String, usize)>,
     before_history: Option<usize>,
@@ -57,9 +58,25 @@ impl Composer {
     }
 
     pub fn remember(&mut self, text: String) {
-        if !text.trim().is_empty() && self.history.last() != Some(&text) {
-            self.history.push(text);
+        const ENTRIES: usize = 200;
+        const BYTES: usize = 512 * 1024;
+        if text.len() > BYTES || text.trim().is_empty() || self.history.back() == Some(&text) {
+            return;
         }
+        while self.history.len() == ENTRIES || self.history_bytes + text.len() > BYTES {
+            if let Some(old) = self.history.pop_front() {
+                self.history_bytes -= old.len();
+            }
+            if let Some(i) = self.recall {
+                if let Some(i) = i.checked_sub(1) {
+                    self.recall = Some(i);
+                } else {
+                    self.detach();
+                }
+            }
+        }
+        self.history_bytes += text.len();
+        self.history.push_back(text);
     }
 
     pub fn take(&mut self) -> String {
@@ -246,7 +263,7 @@ impl Composer {
         self.caret = r.start;
         self.affinity = RowAffinity::Leading;
         for (j, g) in self.text[r.clone()].grapheme_indices(true) {
-            x += glyph(g, self.wrap_width.max(1)).1;
+            x += glyph(g, self.wrap_width.max(1), x).1;
             let end = r.start + j + g.len();
             if x > col {
                 break;
