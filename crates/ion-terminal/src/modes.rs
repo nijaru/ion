@@ -368,10 +368,14 @@ impl<W: Write> TerminalState<W> {
         result
     }
 
-    pub(crate) fn set_keyboard_support(&mut self, support: CapabilitySupport) -> io::Result<()> {
+    pub(crate) fn set_keyboard_support(&mut self, observed: Option<bool>) -> io::Result<()> {
         self.usable()?;
-        self.capabilities.kitty_keyboard = support;
-        if support == CapabilitySupport::Supported
+        self.capabilities.kitty_keyboard = match observed {
+            Some(true) => CapabilitySupport::Supported,
+            Some(false) => CapabilitySupport::Unsupported,
+            None => CapabilitySupport::Unknown,
+        };
+        if observed == Some(true)
             && let Err(error) = self.push_keyboard(false)
         {
             self.fail();
@@ -530,9 +534,7 @@ mod tests {
                 state.mouse,
                 "foreign recovery must retain configured root mouse input"
             );
-            state
-                .set_keyboard_support(CapabilitySupport::Supported)
-                .unwrap();
+            state.set_keyboard_support(Some(true)).unwrap();
             state.restore().unwrap();
             let text = String::from_utf8_lossy(&state.output.output);
             assert_eq!(

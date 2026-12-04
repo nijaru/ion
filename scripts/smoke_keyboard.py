@@ -30,6 +30,7 @@ class KeyboardTerminal:
         self.grapheme_changes = []
         self.typeahead = typeahead
         self.keyboard_queries = self.cursor_queries = 0
+        self.initial_keyboard_pending = False
         self.alternate = False
         self.cursor_reply = b"\x1b[2;1R"
         # The caller already owns entries on both independent surfaces.
@@ -42,7 +43,11 @@ class KeyboardTerminal:
             parameters, intermediate, final = match.groups()
             self.pending = self.pending[match.end():]
             if final == b"p" and intermediate == b"$" and parameters == b"?2027":
-                os.write(self.master, f"\x1b[?2027;{self.grapheme_mode}$y".encode())
+                reply = f"\x1b[?2027;{self.grapheme_mode}$y"
+                if self.initial_keyboard_pending:
+                    self.initial_keyboard_pending = False
+                    reply += f"\x1b[?{self.stacks[self.alternate][-1]}u"
+                os.write(self.master, reply.encode())
             elif final in (b"h", b"l") and parameters == b"?2027":
                 assert self.grapheme_mode in (1, 2), "changed an unchangeable terminal mode"
                 self.grapheme_mode = 1 if final == b"h" else 2
@@ -52,8 +57,12 @@ class KeyboardTerminal:
                     self.keyboard_queries += 1
                     if self.supported:
                         if self.typeahead and self.keyboard_queries == 1:
+                            # Reply only after observing the visual query too.
+                            # Sequential startup would exhaust keyboard detection.
+                            self.initial_keyboard_pending = True
                             os.write(self.master, b"START_")
-                        os.write(self.master, f"\x1b[?{self.stacks[self.alternate][-1]}u".encode())
+                        else:
+                            os.write(self.master, f"\x1b[?{self.stacks[self.alternate][-1]}u".encode())
                 elif parameters.startswith(b">"):
                     self.stacks[self.alternate].append(int(parameters[1:] or b"0"))
                 elif parameters.startswith(b"<"):

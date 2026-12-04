@@ -169,6 +169,13 @@ impl Reader {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct TerminalObservations {
+    pub(crate) keyboard: Option<bool>,
+    pub(crate) appearance: Option<u8>,
+    pub(crate) graphemes: Option<u8>,
+}
+
 /// The single terminal input reader for a live frontend.
 #[derive(Debug)]
 pub(crate) struct InputStream {
@@ -359,18 +366,25 @@ impl InputStream {
         self.replies.begin_color_probe(query_mode)
     }
 
-    pub(crate) async fn visual_observations(
+    pub(crate) async fn terminal_observations(
         &mut self,
         appearance: bool,
         graphemes: bool,
-    ) -> io::Result<(Option<u8>, Option<u8>)> {
-        // DA1 is untagged: a keyboard query can have completed on flags while
-        // its DA1 is still in flight. Do not mistake that old reply for a color
-        // fence. All eighteen replies settle early; otherwise use one 100ms
-        // absolute budget, including the optional DECRQM observation.
+        keyboard: bool,
+    ) -> io::Result<TerminalObservations> {
+        // DA1 settles keyboard detection only. It is untagged and cannot
+        // prove that the following color or DECRQM queries have settled.
+        let mut keyboard_support = None;
+        if keyboard {
+            self.replies.keyboard = None;
+        }
         self.await_reply(
             |replies| {
-                (replies.color_probe_complete(appearance)
+                if keyboard && keyboard_support.is_none() {
+                    keyboard_support = replies.keyboard.take();
+                }
+                ((!keyboard || keyboard_support.is_some())
+                    && replies.color_probe_complete(appearance)
                     && (!graphemes || replies.grapheme_mode.value.is_some()))
                 .then_some(())
             },
@@ -379,10 +393,11 @@ impl InputStream {
         )
         .await?;
         self.replies.finish_color_probe();
-        Ok((
-            self.replies.appearance_mode.value.filter(|_| appearance),
-            self.replies.grapheme_mode.value.filter(|_| graphemes),
-        ))
+        Ok(TerminalObservations {
+            keyboard: keyboard_support,
+            appearance: self.replies.appearance_mode.value.filter(|_| appearance),
+            graphemes: self.replies.grapheme_mode.value.filter(|_| graphemes),
+        })
     }
 
     pub(crate) fn begin_grapheme_probe(&mut self) -> bool {
@@ -458,7 +473,7 @@ impl InputStream {
 
     async fn await_reply<T>(
         &mut self,
-        reply: impl Fn(&mut TerminalReplyFilter) -> Option<T>,
+        mut reply: impl FnMut(&mut TerminalReplyFilter) -> Option<T>,
         cursor_query: bool,
         timeout: Duration,
     ) -> io::Result<(Option<T>, bool)> {

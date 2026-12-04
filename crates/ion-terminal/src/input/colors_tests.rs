@@ -154,7 +154,11 @@ async fn late_mode_report_wakes_one_safe_fresh_capture_without_authorizing_stale
     let mut input = stream(chunks);
     assert!(input.begin_color_probe(true));
     assert_eq!(
-        input.visual_observations(true, false).await.unwrap().0,
+        input
+            .terminal_observations(true, false, false)
+            .await
+            .unwrap()
+            .appearance,
         None
     );
     assert!(
@@ -165,7 +169,10 @@ async fn late_mode_report_wakes_one_safe_fresh_capture_without_authorizing_stale
     // RGB, but cannot send another DECRQM or keep the refresh flag set.
     assert!(!input.begin_color_probe(true));
     sender.send(Ok(all_replies())).await.unwrap();
-    input.visual_observations(false, false).await.unwrap();
+    input
+        .terminal_observations(false, false, false)
+        .await
+        .unwrap();
     input.pending.clear();
     assert!(!input.colors_need_refresh());
     sender
@@ -188,7 +195,11 @@ async fn late_mode_report_wakes_one_safe_fresh_capture_without_authorizing_stale
     );
     sender.send(Ok(b"\x1b[?2031;1$y".to_vec())).await.unwrap();
     assert_eq!(
-        input.visual_observations(true, false).await.unwrap().0,
+        input
+            .terminal_observations(true, false, false)
+            .await
+            .unwrap()
+            .appearance,
         Some(1)
     );
     assert!(!input.colors_need_refresh());
@@ -207,7 +218,7 @@ async fn cancelled_mode_capture_can_drain_in_ordinary_or_secret_intake_then_retr
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(5),
-                input.visual_observations(true, false)
+                input.terminal_observations(true, false, false)
             )
             .await
             .is_err()
@@ -236,7 +247,11 @@ async fn cancelled_mode_capture_can_drain_in_ordinary_or_secret_intake_then_retr
         fresh.extend_from_slice(b"\x1b[?2031;1$y");
         sender.send(Ok(fresh)).await.unwrap();
         assert_eq!(
-            input.visual_observations(true, false).await.unwrap().0,
+            input
+                .terminal_observations(true, false, false)
+                .await
+                .unwrap()
+                .appearance,
             Some(1)
         );
         assert!(!input.colors_need_refresh());
@@ -257,11 +272,17 @@ async fn unsupported_and_malformed_mode_answers_do_not_rearm_capture() {
         let mut input = stream(chunks);
         assert!(input.begin_color_probe(true));
         if late {
-            input.visual_observations(true, false).await.unwrap();
+            input
+                .terminal_observations(true, false, false)
+                .await
+                .unwrap();
             input.parse(report, false);
         } else {
             sender.send(Ok(report.to_vec())).await.unwrap();
-            input.visual_observations(true, false).await.unwrap();
+            input
+                .terminal_observations(true, false, false)
+                .await
+                .unwrap();
         }
         assert!(!input.colors_need_refresh());
         assert!(
@@ -305,7 +326,11 @@ async fn grapheme_reports_preserve_typeahead_and_cannot_claim_another_modes_capt
     replies.extend_from_slice(b"\x1b[?2027;2$y\x1b[?2031;1$y");
     sender.send(Ok(replies)).await.unwrap();
     assert_eq!(
-        input.visual_observations(true, false).await.unwrap().0,
+        input
+            .terminal_observations(true, false, false)
+            .await
+            .unwrap()
+            .appearance,
         Some(1)
     );
     assert_eq!(input.replies.grapheme_mode.value, None);
@@ -537,21 +562,22 @@ async fn full_probe_settles_early_with_typeahead_and_protocol_event_order() {
     assert!(input.begin_grapheme_probe());
     let mut bytes = b"a\x1b[?2031;2$y".to_vec();
     bytes.extend(all_replies());
+    bytes.extend(b"\x1b[?2027;1$y\x1b[?0");
     sender.send(Ok(bytes)).await.unwrap();
-    let mut probe = Box::pin(input.visual_observations(true, true));
+    let mut probe = Box::pin(input.terminal_observations(true, true, true));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(probe.as_mut().poll(cx).is_pending()))
             .await
     );
-    sender.send(Ok(b"\x1b[?2027;1$yb".to_vec())).await.unwrap();
+    sender.send(Ok(b"u\x1b[?1;2cb".to_vec())).await.unwrap();
     // Keep the channel open: completion cannot depend on EOF or the timeout.
-    assert_eq!(
-        tokio::time::timeout(Duration::from_millis(50), &mut probe)
-            .await
-            .unwrap()
-            .unwrap(),
-        (Some(2), Some(1))
-    );
+    let observed = tokio::time::timeout(Duration::from_millis(50), &mut probe)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(observed.keyboard, Some(true));
+    assert_eq!(observed.appearance, Some(2));
+    assert_eq!(observed.graphemes, Some(1));
     drop(probe);
     assert!(!input.colors_need_refresh());
     assert_eq!(input.colors().foreground, Some([255; 3]));
@@ -561,6 +587,39 @@ async fn full_probe_settles_early_with_typeahead_and_protocol_event_order() {
         assert_eq!(input.next().await.unwrap().unwrap(), expected);
     }
     assert!(input.pending.is_empty());
+}
+
+#[tokio::test]
+async fn initial_probe_keeps_known_modes_when_an_optional_reply_is_missing() {
+    for keyboard_reply in [None, Some((b"\x1b[?1;2c".as_slice(), false))] {
+        let (sender, chunks) = mpsc::channel(4);
+        let mut input = stream(chunks);
+        assert!(input.begin_color_probe(true));
+        assert!(input.begin_grapheme_probe());
+        let mut bytes = b"a\x1b[?2027;2$y".to_vec();
+        if let Some((reply, _)) = keyboard_reply {
+            bytes.extend(reply);
+        }
+        sender.send(Ok(bytes)).await.unwrap();
+        let observed = input.terminal_observations(true, true, true).await.unwrap();
+        assert_eq!(
+            observed.keyboard,
+            keyboard_reply.map(|(_, supported)| supported)
+        );
+        assert_eq!(observed.graphemes, Some(2));
+        assert_eq!(observed.appearance, None);
+        assert_eq!(input.next().await.unwrap().unwrap(), key('a'));
+        sender
+            .send(Ok(b"\x1b[?0u\x1b[?2031;2$yb".to_vec()))
+            .await
+            .unwrap();
+        // A late appearance reply can permit a future fresh query, not a
+        // mode change from the expired observation.
+        for expected in [InputEvent::ColorsChanged, key('b')] {
+            assert_eq!(input.next().await.unwrap().unwrap(), expected);
+        }
+        assert_eq!(input.replies.appearance_mode.value, None);
+    }
 }
 
 #[tokio::test]
@@ -574,7 +633,11 @@ async fn absent_partial_and_late_colors_are_normal_and_do_not_flood_events() {
         .await
         .unwrap();
     assert_eq!(
-        input.visual_observations(false, false).await.unwrap().0,
+        input
+            .terminal_observations(false, false, false)
+            .await
+            .unwrap()
+            .appearance,
         None
     );
     assert_eq!(input.colors().background, Some([17, 34, 51]));
@@ -600,7 +663,10 @@ async fn absent_partial_and_late_colors_are_normal_and_do_not_flood_events() {
     assert!(input.pending.is_empty());
     input.begin_color_probe(false);
     // No replies is also successful, retaining still-current observations.
-    input.visual_observations(false, false).await.unwrap();
+    input
+        .terminal_observations(false, false, false)
+        .await
+        .unwrap();
     assert!(!input.colors_need_refresh());
     assert_eq!(input.colors().background, Some([17, 34, 51]));
 }
@@ -616,7 +682,7 @@ async fn color_query_errors_are_errors_and_cancellation_preserves_intake() {
         .unwrap();
     assert_eq!(
         input
-            .visual_observations(false, false)
+            .terminal_observations(false, false, false)
             .await
             .unwrap_err()
             .to_string(),
@@ -627,7 +693,7 @@ async fn color_query_errors_are_errors_and_cancellation_preserves_intake() {
     assert!(
         tokio::time::timeout(
             Duration::from_millis(10),
-            input.visual_observations(false, false)
+            input.terminal_observations(false, false, false)
         )
         .await
         .is_err()
@@ -641,7 +707,7 @@ async fn color_query_errors_are_errors_and_cancellation_preserves_intake() {
     drop(sender);
     assert_eq!(
         input
-            .visual_observations(false, false)
+            .terminal_observations(false, false, false)
             .await
             .unwrap_err()
             .kind(),
@@ -650,22 +716,26 @@ async fn color_query_errors_are_errors_and_cancellation_preserves_intake() {
 }
 
 #[tokio::test]
-async fn absolute_color_and_mode_budget_cannot_be_extended_by_ready_input() {
+async fn absolute_capability_budget_cannot_be_extended_by_ready_input() {
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     let (sender, chunks) = mpsc::channel(4);
     let mut input = stream(chunks);
     assert!(input.begin_color_probe(true));
-    let mut probe = Box::pin(input.visual_observations(true, false));
+    let mut probe = Box::pin(input.terminal_observations(true, false, true));
     let mut context = Context::from_waker(Waker::noop());
     assert!(probe.as_mut().poll(&mut context).is_pending());
     std::thread::sleep(Duration::from_millis(120));
     let mut bytes = all_replies();
-    bytes.extend_from_slice(b"\x1b[?2031;2$y");
+    bytes.extend_from_slice(b"\x1b[?2031;2$y\x1b[?0u");
     sender.try_send(Ok(bytes)).unwrap();
     assert!(matches!(
         probe.as_mut().poll(&mut context),
-        Poll::Ready(Ok((None, None)))
+        Poll::Ready(Ok(TerminalObservations {
+            keyboard: None,
+            appearance: None,
+            graphemes: None,
+        }))
     ));
     drop(probe);
     assert_eq!(
@@ -711,7 +781,10 @@ async fn appearance_invalidates_rgb_and_refresh_is_explicit_not_intake_driven() 
         .send(Ok(b"\x1b]11;rgb:f/f/f\x07".to_vec()))
         .await
         .unwrap();
-    input.visual_observations(false, false).await.unwrap();
+    input
+        .terminal_observations(false, false, false)
+        .await
+        .unwrap();
     assert_eq!(input.colors().background, Some([255; 3]));
     assert!(!input.colors_need_refresh());
     input.pending.clear();
@@ -731,7 +804,10 @@ async fn notification_during_probe_defers_a_new_probe_and_drops_old_samples() {
     bytes.extend_from_slice(b"\x1b[?997;1n");
     bytes.extend(all_replies());
     sender.send(Ok(bytes)).await.unwrap();
-    input.visual_observations(false, false).await.unwrap();
+    input
+        .terminal_observations(false, false, false)
+        .await
+        .unwrap();
     assert!(input.colors_need_refresh());
     assert_eq!(
         input.colors(),
@@ -873,7 +949,10 @@ async fn expired_or_cancelled_mode_capture_cannot_authorize_a_new_mode_change() 
     let (_sender, chunks) = mpsc::channel(4);
     let mut input = stream(chunks);
     assert!(input.begin_color_probe(true));
-    input.visual_observations(true, false).await.unwrap();
+    input
+        .terminal_observations(true, false, false)
+        .await
+        .unwrap();
     assert!(
         !input.begin_color_probe(true),
         "an old DECRQM is still outstanding"

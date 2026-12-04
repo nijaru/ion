@@ -25,7 +25,7 @@ class CursorReplies:
         replies = []
         if b"\x1b[?u" in data and not self.keyboard_replied:
             # Answer the keyboard capability query so startup exercises a
-            # supporting terminal instead of waiting for the 500 ms fallback.
+            # supporting terminal instead of waiting out probe deadlines.
             replies.append(b"\x1b[?0u")
             self.keyboard_replied = True
         if b"\x1b[c" in data and not self.device_replied:

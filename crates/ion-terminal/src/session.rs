@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 use crate::input::{InputEvent, InputStream};
 use crate::publication::PreparedPaint;
 use crate::requirements::TerminalRequirements;
-use crate::{CapabilitySupport, PaintReceipt, ProgramStatus, Screen};
+use crate::{PaintReceipt, ProgramStatus, Screen};
 
 #[path = "job_control.rs"]
 mod job_control;
@@ -170,8 +170,7 @@ impl TerminalSession {
             job_control: job_control.then(JobControl::enter).transpose()?,
         };
         session.lock().activate()?;
-        session.negotiate_keyboard().await?;
-        session.probe_visual_modes(true).await?;
+        session.probe_capabilities(true).await?;
         Ok(session)
     }
 
@@ -245,11 +244,7 @@ impl TerminalSession {
         // Queries use the same intake as keys; the output lease ends before waiting.
         self.output()?.write_all(b"\x1b[?u\x1b[c")?;
         self.output()?.flush()?;
-        let support = match self.input.keyboard_support().await? {
-            Some(true) => CapabilitySupport::Supported,
-            Some(false) => CapabilitySupport::Unsupported,
-            None => CapabilitySupport::Unknown,
-        };
+        let support = self.input.keyboard_support().await?;
         self.lock().set_keyboard_support(support)
     }
 
@@ -283,17 +278,21 @@ impl TerminalSession {
     /// Incomplete framing is reported through ordinary input rejection. Call
     /// only while owning ordinary UI output, not during secrets or attachment.
     pub async fn refresh_colors(&mut self) -> io::Result<()> {
-        self.probe_visual_modes(false).await
+        self.probe_capabilities(false).await
     }
 
-    async fn probe_visual_modes(&mut self, include_graphemes: bool) -> io::Result<()> {
+    async fn probe_capabilities(&mut self, initial: bool) -> io::Result<()> {
         self.check_active()?;
+        let query_keyboard = initial && self.lock().requirements.keyboard_enhancement;
         // Start colors first: starting a probe retires any older mode captures.
         // The two new DECRQM replies are identified by different mode numbers.
         let query_appearance = self.input.begin_color_probe(true);
-        let query_graphemes = include_graphemes && self.input.begin_grapheme_probe();
+        let query_graphemes = initial && self.input.begin_grapheme_probe();
         {
             let mut output = self.output()?;
+            if query_keyboard {
+                output.write_all(b"\x1b[?u\x1b[c")?;
+            }
             if query_graphemes {
                 output.write_all(b"\x1b[?2027$p")?;
             }
@@ -304,18 +303,21 @@ impl TerminalSession {
             output.flush()?;
         }
         // Never hold physical output custody across a read/await.
-        let (appearance, graphemes) = self
+        let observed = self
             .input
-            .visual_observations(query_appearance, query_graphemes)
+            .terminal_observations(query_appearance, query_graphemes, query_keyboard)
             .await
             .inspect_err(|_| self.lock().fail())?;
         let mut state = self.lock();
         state.usable()?;
+        if query_keyboard {
+            state.set_keyboard_support(observed.keyboard)?;
+        }
         if query_graphemes {
-            state.set_mode(PrivateMode::Graphemes, graphemes)?;
+            state.set_mode(PrivateMode::Graphemes, observed.graphemes)?;
         }
         if query_appearance {
-            state.set_mode(PrivateMode::AppearanceNotifications, appearance)?;
+            state.set_mode(PrivateMode::AppearanceNotifications, observed.appearance)?;
         }
         Ok(())
     }
