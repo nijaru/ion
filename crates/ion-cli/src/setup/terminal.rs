@@ -26,21 +26,14 @@ pub struct Host<'a> {
     setup: &'a Setup,
     mcp: Option<&'a Arc<McpManager>>,
     ephemeral: bool,
-    cwd: PathBuf,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(
-        setup: &'a Setup,
-        mcp: Option<&'a Arc<McpManager>>,
-        ephemeral: bool,
-        cwd: PathBuf,
-    ) -> Self {
+    pub fn new(setup: &'a Setup, mcp: Option<&'a Arc<McpManager>>, ephemeral: bool) -> Self {
         Self {
             setup,
             mcp,
             ephemeral,
-            cwd,
         }
     }
 
@@ -84,8 +77,10 @@ impl<'a> Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
-    fn workspace_files(&self) -> Vec<String> {
-        workspace_files(&self.cwd)
+    async fn discover_files(&self, cwd: PathBuf) -> Vec<String> {
+        tokio::task::spawn_blocking(move || workspace_files(&cwd))
+            .await
+            .unwrap_or_default()
     }
 
     fn models(&self) -> Vec<PickerRow<String>> {
@@ -175,7 +170,7 @@ fn workspace_files(cwd: &Path) -> Vec<String> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if SKIP.contains(&name.as_str()) {
+        if SKIP.contains(&name.as_str()) || name.chars().any(char::is_control) {
             continue;
         }
         let Ok(kind) = entry.file_type() else {
@@ -333,6 +328,13 @@ mod tests {
         }
         fs::write(dir.path().join("README.md"), "").unwrap();
         fs::write(dir.path().join("src/.git"), "").unwrap();
+        #[cfg(unix)]
+        {
+            fs::write(dir.path().join("src/bad\nname"), "").unwrap();
+            let path = dir.path().join("bad\x1bdir");
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("file"), "").unwrap();
+        }
         assert_eq!(workspace_files(dir.path()), ["README.md", "src/file"]);
     }
 
@@ -367,7 +369,7 @@ mod tests {
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
         };
-        let host = Host::new(&setup, None, false, dir.path().into());
+        let host = Host::new(&setup, None, false);
         let rows = host.models();
         assert_eq!(
             rows.iter()
@@ -401,6 +403,7 @@ mod tests {
 
         let other = dir.path().join("other");
         fs::create_dir(&other).unwrap();
+        fs::write(other.join("other.txt"), "").unwrap();
         let current = setup
             .open_at(Some(other.clone()), true, None, false, None)
             .await
@@ -409,7 +412,9 @@ mod tests {
         assert_eq!(reopened.id(), &id);
         let old = dir.path().canonicalize().unwrap();
         let cwd = other.canonicalize().unwrap();
-        assert_eq!(reopened.settings().await.unwrap().cwd, cwd);
+        let settings = reopened.settings().await.unwrap();
+        assert_eq!(settings.cwd, cwd);
+        assert_eq!(host.discover_files(settings.cwd).await, ["other.txt"]);
         assert_eq!(
             host.workspace_notice(&reopened).await.unwrap(),
             Some(format!(

@@ -140,8 +140,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 .await;
             }
             let mut session = setup.open(&cli, mcp).await?;
-            let cwd = session.settings().await?.cwd;
-            let host = setup::Host::new(&setup, mcp, cli.no_session, cwd);
+            let host = setup::Host::new(&setup, mcp, cli.no_session);
             let mode = if cli.fullscreen {
                 ion_tui::Mode::Fullscreen
             } else {

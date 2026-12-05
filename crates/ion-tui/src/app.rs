@@ -23,6 +23,7 @@ mod inline;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod turns;
 pub use host::{ModelRoute, TuiHost};
 pub use terminal::{run_terminal, run_terminal_with_host, run_terminal_with_mode};
 
@@ -95,11 +96,13 @@ pub struct TuiApp {
     live_geometry: Option<(u16, bool)>,
     active: Option<TurnId>,
     settled: Option<TurnId>,
-    stopping: bool,
+    starting: turns::Admission,
+    stop: turns::Stop,
     compacting: bool,
     thinking: bool,
     activity: activity::Activity,
     passive: bool,
+    pending_steers: VecDeque<String>,
     follow_ups: VecDeque<String>,
     status: Option<String>,
     workspace_notice: Option<String>,
@@ -137,11 +140,13 @@ impl TuiApp {
             live_geometry: None,
             active: None,
             settled: None,
-            stopping: false,
+            starting: turns::Admission::Idle,
+            stop: turns::Stop::Idle,
             compacting: false,
             thinking: false,
             activity: activity::Activity::default(),
             passive: false,
+            pending_steers: VecDeque::new(),
             follow_ups: VecDeque::new(),
             status: None,
             workspace_notice: None,
@@ -237,30 +242,13 @@ impl TuiApp {
         self.composer.set_wrap_width(if w > 2 { w - 2 } else { w });
     }
 
-    pub fn next_action(&mut self) -> Option<Action> {
-        self.actions.pop_front().or_else(|| {
-            if self.active.is_none() && !self.compacting && !self.stopping {
-                self.follow_ups.pop_front().map(|text| Action::Submit {
-                    intent: Intent::FollowUp,
-                    text,
-                })
-            } else {
-                None
-            }
-        })
-    }
-
-    pub fn admitted(&mut self, turn: TurnId) {
-        self.activate(turn);
-    }
-
     pub fn pump<W: Write>(
         &mut self,
         input: &mut VecDeque<TermEvent>,
         now: Instant,
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
-        self.input(input, &())?;
+        self.input(input)?;
         self.render(now, out)
     }
 
@@ -336,13 +324,13 @@ impl TuiApp {
                 usage: Some(usage), ..
             } => self.usage = Some(*usage),
             Entry::Compaction { .. } => self.usage = None,
-            Entry::TurnStarted { turn, .. } | Entry::TurnResumed { turn, .. } => {
-                self.activate(*turn)
-            }
-            // Live settlement follows any manual compaction scheduled by the ended turn.
-            Entry::TurnEnded { turn, .. } if replaying => self.settle(*turn),
-            Entry::TurnStopRequested { turn, .. } if self.active == Some(*turn) => {
-                self.stopping = !self.passive
+            Entry::TurnStopRequested { turn, .. }
+                if !replaying
+                    && self.active == Some(*turn)
+                    && !self.passive
+                    && !self.stopping() =>
+            {
+                self.stop = turns::Stop::Observed;
             }
             _ => {}
         }
@@ -363,55 +351,10 @@ impl TuiApp {
         self.scheduler.immediate();
     }
 
-    fn restore(&mut self, text: String, reason: &str) {
-        let detail = if self.composer.text().is_empty() {
-            self.composer.insert(&text);
-            "Prompt restored"
-        } else if let Err(text) = self.composer.remember(text) {
-            self.composer.prepend(text);
-            "Prompt restored above draft"
-        } else {
-            "Prompt saved in history (↑ to recall)"
-        };
-        self.status = Some(format!("{detail} · {reason}"));
-    }
-
-    fn restore_queue(&mut self) -> &'static str {
-        let status = match self.follow_ups.len() {
-            0 => return "Stopped",
-            1 => "Stopped — queued prompt restored",
-            _ => "Stopped — queued prompts restored",
-        };
-        let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
-        self.composer.prepend(text);
-        status
-    }
-
     fn set_compacting(&mut self, active: bool) {
         if self.compacting != active {
             self.compacting = active;
             self.activity = activity::Activity::default();
-            self.scheduler.immediate();
-        }
-    }
-
-    fn activate(&mut self, turn: TurnId) {
-        if self.settled.is_none_or(|id| id.0 < turn.0) && self.active.is_none_or(|id| id.0 < turn.0)
-        {
-            self.active = Some(turn);
-            self.activity = activity::Activity::default();
-            self.scheduler.immediate();
-        }
-    }
-
-    fn settle(&mut self, turn: TurnId) {
-        if self.settled.is_none_or(|id| id.0 < turn.0) {
-            self.settled = Some(turn);
-        }
-        if self.active == Some(turn) {
-            self.active = None;
-            self.passive = false;
-            self.stopping = false;
             self.scheduler.immediate();
         }
     }

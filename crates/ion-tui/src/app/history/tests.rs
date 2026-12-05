@@ -10,7 +10,7 @@ fn keys(app: &mut TuiApp, bytes: &[u8]) {
     if let Some(event) = dec.expire_escape() {
         events.push(event);
     }
-    app.input(&mut events.into(), &()).unwrap();
+    app.input(&mut events.into()).unwrap();
 }
 
 fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {

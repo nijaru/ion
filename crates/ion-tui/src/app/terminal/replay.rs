@@ -19,7 +19,9 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn new(status: SessionStatus) -> Self {
+    pub(super) fn new(app: &mut TuiApp, status: SessionStatus) -> Self {
+        // Replay may finish after a new admission; the snapshot is authoritative only now.
+        app.sync_status(&status);
         Self {
             source: Source::Start,
             status,
@@ -98,7 +100,6 @@ pub(super) fn apply(app: &mut TuiApp, page: Page) -> Option<Snapshot> {
         return Some(page.snapshot);
     }
     let status = page.snapshot.status;
-    app.sync_status(&status);
     app.observed.turn = status.active_turn;
     app.observed.rev = status.rev;
     if let Some(turn) = status.active_turn {
@@ -166,7 +167,7 @@ mod tests {
             }
             let through = session.status().await.unwrap().0;
             app.notice(observer.recv().await.unwrap()).unwrap();
-            let mut next = Snapshot::new(session.status_detail().await.unwrap());
+            let mut next = Snapshot::new(&mut app, session.status_detail().await.unwrap());
             let mut pages = 0;
             loop {
                 let (tx, rx) = mpsc::channel();

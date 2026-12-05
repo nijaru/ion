@@ -133,8 +133,10 @@ mod tests {
             session.prompt("edit").await.unwrap();
             let mut app = TuiApp::new(80, 24);
             app.viewport.artifacts.enable();
-            let snapshot =
-                super::super::replay::Snapshot::new(session.status_detail().await.unwrap());
+            let snapshot = super::super::replay::Snapshot::new(
+                &mut app,
+                session.status_detail().await.unwrap(),
+            );
             let page = super::super::replay::read(&session, snapshot, app.transcript.rev())
                 .await
                 .unwrap();

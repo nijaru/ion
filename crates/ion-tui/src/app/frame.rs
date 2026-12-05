@@ -228,10 +228,13 @@ impl TuiApp {
                 rows.extend(spans(s, w).take(6).map(|r| Row::plain(&s[r], style)));
             }
         }
+        if self.complete.is_loading() {
+            rows.push(Row::plain("Scanning workspace files…", DIM));
+        }
         let live = self.transcript.live();
-        let queued = self.follow_ups.len();
+        let queued = self.follow_ups.len() + self.pending_steers.len();
         let thinking = !self.thinking && !live.reasoning.is_empty() && live.text.is_empty();
-        let activity = if self.stopping {
+        let activity = if self.stopping() {
             self.activity.row("Stopping", "", false, queued, w)
         } else if self.compacting {
             self.activity

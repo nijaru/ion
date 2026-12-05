@@ -31,7 +31,10 @@ mod local {
 
     use super::tty::{self, Terminal, shutdown};
     use super::{actions::host_action, artifacts, replay};
-    use crate::app::footer::Footer;
+    use crate::app::{
+        footer::Footer,
+        turns::{Admission, Stop},
+    };
     use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
 
     pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
@@ -119,22 +122,22 @@ mod local {
             .await
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
         let (mut observer, status) = session.observe_with_status().await?;
-        app.sync_status(&status);
         let mut replay = Some(Box::pin(replay::read(
             session,
-            replay::Snapshot::new(status),
+            replay::Snapshot::new(app, status),
             app.transcript.rev(),
         )));
         let mut poll = tokio::time::interval(Duration::from_millis(8));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
         let mut artifact = None;
+        let mut files = None;
         let mut scanned = 0;
         app.viewport.artifacts.enable();
         loop {
             let now = Instant::now();
             let open = tty.read(now, events)?;
-            app.input(events, host)?;
+            app.input(events)?;
             if app.actions.front() == Some(&Action::Exit) {
                 stop(session).await?;
                 clear_dock(app, out).await?;
@@ -145,7 +148,6 @@ mod local {
             {
                 match action {
                     Action::Submit { .. } | Action::Interrupt | Action::Resume => {
-                        app.stopping |= action == Action::Interrupt;
                         app.scheduler.immediate();
                         command = Some(Box::pin(execute(session, action)));
                     }
@@ -155,6 +157,11 @@ mod local {
                         }
                     }
                 }
+            }
+            let scan = app.file_scan();
+            if files.as_ref().map(|(id, _)| *id) != scan.map(|(id, _)| id) {
+                files =
+                    scan.map(|(id, cwd)| (id, Box::pin(host.discover_files(cwd.to_path_buf()))));
             }
             if open {
                 match app.render(now, out) {
@@ -184,14 +191,15 @@ mod local {
                         Box::pin(replay::read(session, snapshot, app.transcript.rev()))
                     });
                 }
-                notice = observer.recv(), if replay.is_none() => {
+                // A lag snapshot must not resolve an admission whose receipt is still pending.
+                notice = observer.recv(), if replay.is_none() && app.starting != Admission::InFlight => {
                     let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
                     let lagged = matches!(notice, Notice::Lagged { .. });
                     app.notice(notice)?;
                     if lagged {
                         let (next, status) = session.observe_with_status().await?;
                         observer = next;
-                        replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(status), app.transcript.rev())));
+                        replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.transcript.rev())));
                     }
                 }
                 (action, res) = async {
@@ -206,9 +214,16 @@ mod local {
                         open_status(session, app).await?;
                     }
                     completed(app, action, res)?;
-                    if app.mode != Mode::Viewer && app.menu.is_none() {
-                        app.update_complete(host);
+                    app.update_complete();
+                }
+                (id, paths) = async {
+                    match &mut files {
+                        Some((id, scan)) => (*id, scan.await),
+                        None => pending().await,
                     }
+                } => {
+                    files = None;
+                    app.files_loaded(id, paths);
                 }
                 (req, preview) = async {
                     match &mut artifact {
@@ -315,11 +330,13 @@ mod local {
         res: Result<Option<TurnId>, RuntimeError>,
     ) -> Result<(), TuiError> {
         app.scheduler.immediate();
+        if action.admits() && !matches!(res, Ok(Some(_))) {
+            app.admission_failed();
+        }
         match (action, res) {
             (Action::Resume, Ok(turn)) => {
                 if let Some(turn) = turn {
                     app.passive = false;
-                    app.stopping = false;
                     app.admitted(turn);
                 } else {
                     app.status = Some("No paused turn to recover".into());
@@ -346,7 +363,7 @@ mod local {
                 Action::Interrupt,
                 res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_)))),
             ) => {
-                app.stopping = false;
+                app.stop = Stop::Idle;
                 let status = app.restore_queue();
                 app.status = Some(match res {
                     Err(err) => format!("{status} · {err}"),
@@ -354,7 +371,7 @@ mod local {
                 });
             }
             (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
-                app.stopping = false;
+                app.stop = Stop::Idle;
                 app.passive = true;
             }
             (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
@@ -383,7 +400,7 @@ mod local {
                 if let Some(turn) = active {
                     app.activate(turn);
                 }
-                app.restore(text, "Target turn ended");
+                app.follow_ups.push_front(text);
             }
             (
                 Action::Submit {

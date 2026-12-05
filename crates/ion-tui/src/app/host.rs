@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use ion_runtime::{ModelProvider, Session};
 use ion_wire::ModelRef;
@@ -9,7 +9,9 @@ pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
-    fn workspace_files(&self) -> Vec<String> {
+    /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
+    /// the terminal polls this future alongside input and drops it on session switch.
+    async fn discover_files(&self, _cwd: PathBuf) -> Vec<String> {
         Vec::new()
     }
 

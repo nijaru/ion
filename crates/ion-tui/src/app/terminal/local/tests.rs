@@ -78,7 +78,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     let (_, status) = s.observe_with_status().await.unwrap();
     let rev = status.rev;
     assert!(live_rev < rev);
-    let mut snapshot = replay::Snapshot::new(status);
+    let mut snapshot = replay::Snapshot::new(&mut app, status);
     loop {
         let page = replay::read(&s, snapshot, app.transcript.rev())
             .await
@@ -191,7 +191,7 @@ fn passive_interrupt_keeps_the_turn_visible() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
-    app.stopping = true;
+    app.stop = Stop::Requested;
     completed(
         &mut app,
         Action::Interrupt,
@@ -199,7 +199,7 @@ fn passive_interrupt_keeps_the_turn_visible() {
     )
     .unwrap();
     assert_eq!(app.active, Some(turn));
-    assert!(!app.stopping);
+    assert!(!app.stopping());
     assert!(app.passive);
 }
 

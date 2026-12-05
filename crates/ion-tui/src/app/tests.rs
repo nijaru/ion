@@ -2,8 +2,8 @@
 
 use ion_core::{LiveTail, Seq, TurnId};
 
-use super::TuiApp;
-use crate::{Key, TermEvent};
+use super::{TuiApp, turns::Admission};
+use crate::{Action, Decoder, Intent, Key, TermEvent};
 
 fn tail(s: &str) -> LiveTail {
     LiveTail {
@@ -176,6 +176,106 @@ fn idle_ctrl_c_clears_draft_before_exit() {
     assert_eq!(app.next_action(), None);
     key(&mut app, Key::Ctrl('c'));
     assert_eq!(app.next_action(), Some(crate::Action::Exit));
+}
+
+fn burst(app: &mut TuiApp, bytes: &[u8]) {
+    let mut dec = Decoder::default();
+    let mut events = dec.feed(bytes);
+    events.extend(dec.expire_escape());
+    let mut events = events.into();
+    app.input(&mut events).unwrap();
+    assert!(events.is_empty());
+}
+
+fn submit(intent: Intent, text: &str) -> Action {
+    Action::Submit {
+        intent,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn start_burst_queues_follow_up_until_settlement() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"first\rsecond\x1b[13;3u");
+    assert!(app.starting == Admission::Queued);
+    assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
+    assert_eq!(app.next_action(), None);
+    let turn = TurnId(3);
+    app.admitted(turn);
+    assert!(app.starting == Admission::Idle);
+    assert_eq!(app.next_action(), None);
+    app.settle(turn);
+    assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "second")));
+}
+
+#[test]
+fn start_burst_binds_enter_to_the_admitted_turn() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"first\rsecond\r");
+    assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
+    assert_eq!(app.next_action(), None);
+    burst(&mut app, b"third\r");
+    assert_eq!(app.next_action(), None);
+    let turn = TurnId(7);
+    app.admitted(turn);
+    assert_eq!(
+        app.next_action(),
+        Some(submit(Intent::Steer(turn), "second"))
+    );
+    app.settle(turn);
+    assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "third")));
+}
+
+#[test]
+fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
+    for (bytes, draft) in [
+        (b"first\r\x1b".as_slice(), "first"),
+        (
+            b"first\rsecond\rthird\x1b[13;3udraft\x03",
+            "first\n\nsecond\n\nthird\n\ndraft",
+        ),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        burst(&mut app, bytes);
+        assert_eq!(app.next_action(), None);
+        assert!(app.starting == Admission::Idle);
+        assert!(!app.stopping());
+        assert_eq!(app.composer.text(), draft);
+    }
+}
+
+#[test]
+fn in_flight_start_can_be_interrupted_before_its_receipt() {
+    for keypress in [Key::Escape, Key::Ctrl('c')] {
+        let mut app = TuiApp::new(80, 24);
+        burst(&mut app, b"first\rsecond\r");
+        assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
+        assert!(app.active.is_none());
+        key(&mut app, keypress);
+        assert!(app.stopping());
+        let turn = TurnId(11);
+        app.admitted(turn);
+        assert_eq!(app.next_action(), Some(Action::Interrupt));
+        app.settle(turn);
+        assert!(app.stopping());
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.restore_queue(), "Stopped — queued prompt restored");
+        assert_eq!(app.composer.text(), "second");
+    }
+}
+
+#[test]
+fn failed_resume_restores_steers_without_guessing_a_turn() {
+    let mut app = TuiApp::new(80, 24);
+    app.passive = true;
+    burst(&mut app, b"/resume\rqueued\rdraft");
+    assert_eq!(app.next_action(), Some(Action::Resume));
+    assert_eq!(app.next_action(), None);
+    app.admission_failed();
+    assert!(app.starting == Admission::Idle);
+    assert_eq!(app.composer.text(), "queued\n\ndraft");
+    assert_eq!(app.next_action(), None);
 }
 
 #[test]

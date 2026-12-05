@@ -3,7 +3,7 @@ use ion_wire::Effort;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
-const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · // literal slash";
+const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -106,7 +106,10 @@ impl TuiApp {
                 Action::Think(level)
             }
             Kind::New => Action::New,
-            Kind::Resume if self.passive => Action::Resume,
+            Kind::Resume if self.passive => {
+                self.queue_admission(Action::Resume);
+                return;
+            }
             Kind::Sessions | Kind::Resume => Action::Sessions,
         };
         self.actions.push_back(action);

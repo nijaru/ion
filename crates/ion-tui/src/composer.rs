@@ -15,6 +15,13 @@ enum RowAffinity {
     Trailing,
 }
 
+const UNDO_LIMIT: usize = 50;
+
+struct UndoSnapshot {
+    text: String,
+    caret: usize,
+}
+
 #[derive(Default)]
 pub struct Composer {
     text: String,
@@ -28,6 +35,7 @@ pub struct Composer {
     recall: Option<usize>,
     saved: Option<(String, usize)>,
     before_history: Option<usize>,
+    undo: VecDeque<UndoSnapshot>,
 }
 
 pub(crate) struct EditorRows<'a> {
@@ -84,6 +92,7 @@ impl Composer {
     }
 
     pub fn take(&mut self) -> String {
+        self.undo.clear();
         self.caret = 0;
         self.detach();
         std::mem::take(&mut self.text)
@@ -93,7 +102,29 @@ impl Composer {
         self.replace(self.caret..self.caret, text);
     }
 
-    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str) {
+    pub fn paste(&mut self, text: &str) {
+        self.replace_atomic(self.caret..self.caret, text);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.replace_atomic(0..self.text.len(), "");
+    }
+
+    pub(crate) fn replace_atomic(&mut self, range: Range<usize>, text: &str) {
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        if self.undo.len() == UNDO_LIMIT {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(UndoSnapshot {
+            text: self.text.clone(),
+            caret: self.caret,
+        });
+        self.replace(range, text);
+    }
+
+    fn replace(&mut self, range: Range<usize>, text: &str) {
         self.detach();
         let at = range.start + text.len();
         self.text.replace_range(range, text);
@@ -137,8 +168,12 @@ impl Composer {
                 self.caret = self.word_right();
                 self.affinity = RowAffinity::Trailing;
             }
-            Key::DeleteWordBack | Key::Ctrl('w') => self.delete(self.word_left()..self.caret),
-            Key::DeleteWordForward | Key::Alt('d') => self.delete(self.caret..self.word_right()),
+            Key::DeleteWordBack | Key::Ctrl('w') => {
+                self.replace_atomic(self.word_left()..self.caret, "");
+            }
+            Key::DeleteWordForward | Key::Alt('d') => {
+                self.replace_atomic(self.caret..self.word_right(), "");
+            }
             Key::Ctrl('a') => {
                 self.caret = self.line_start();
                 self.affinity = RowAffinity::Leading;
@@ -147,13 +182,20 @@ impl Composer {
                 self.caret = self.line_end();
                 self.affinity = RowAffinity::Trailing;
             }
-            Key::Ctrl('k') => self.delete(self.caret..self.line_end()),
-            Key::Ctrl('u') => self.delete(self.line_start()..self.caret),
-            Key::Backspace if self.caret != 0 => {
-                let i = self.prev();
-                self.delete(i..self.caret);
+            Key::Ctrl('k') => self.replace_atomic(self.caret..self.line_end(), ""),
+            Key::Ctrl('u') => self.replace_atomic(self.line_start()..self.caret, ""),
+            Key::Ctrl('z') => {
+                let Some(snapshot) = self.undo.pop_back() else {
+                    return false;
+                };
+                self.detach();
+                self.text = snapshot.text;
+                self.caret = snapshot.caret;
             }
-            Key::Delete if self.caret < self.text.len() => self.delete(self.caret..self.next()),
+            Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
+            Key::Delete if self.caret < self.text.len() => {
+                self.replace(self.caret..self.next(), "")
+            }
             Key::Home | Key::End => {
                 let i = self.row();
                 let r = &self.rows[i];
@@ -272,14 +314,6 @@ impl Composer {
                 .flatten()
                 .unwrap_or(self.text.len())
         }
-    }
-
-    fn delete(&mut self, r: Range<usize>) {
-        self.detach();
-        self.caret = r.start;
-        self.affinity = RowAffinity::Leading;
-        self.text.replace_range(r, "");
-        self.caret = self.boundary(self.caret);
     }
 
     fn detach(&mut self) {

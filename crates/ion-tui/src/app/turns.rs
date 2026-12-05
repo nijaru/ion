@@ -1,0 +1,216 @@
+use std::collections::VecDeque;
+
+use ion_core::TurnId;
+
+use super::{Action, Intent, TuiApp};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admission {
+    Idle,
+    Queued,
+    InFlight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stop {
+    Idle,
+    Observed,
+    Requested,
+}
+
+impl Action {
+    pub(super) fn admits(&self) -> bool {
+        matches!(
+            self,
+            Self::Resume
+                | Self::Submit {
+                    intent: Intent::Start | Intent::FollowUp,
+                    ..
+                }
+        )
+    }
+}
+
+impl TuiApp {
+    pub fn next_action(&mut self) -> Option<Action> {
+        let action = self.actions.pop_front().or_else(|| {
+            if self.active.is_none()
+                && self.starting == Admission::Idle
+                && !self.compacting
+                && !self.stopping()
+            {
+                self.follow_ups.pop_front().map(|text| Action::Submit {
+                    intent: Intent::FollowUp,
+                    text,
+                })
+            } else {
+                None
+            }
+        })?;
+        if action.admits() {
+            self.starting = Admission::InFlight;
+        }
+        Some(action)
+    }
+
+    pub fn admitted(&mut self, turn: TurnId) {
+        self.activate(turn);
+        if self.starting == Admission::InFlight {
+            self.starting = Admission::Idle;
+            if self.active == Some(turn) && !self.stopping() {
+                for text in self.pending_steers.drain(..).rev() {
+                    self.actions.push_front(Action::Submit {
+                        intent: Intent::Steer(turn),
+                        text,
+                    });
+                }
+            } else {
+                self.defer_steers();
+            }
+        }
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stop != Stop::Idle
+    }
+
+    pub(super) fn queue_admission(&mut self, action: Action) {
+        if self.starting == Admission::Idle && !self.stopping() {
+            self.starting = Admission::Queued;
+            self.actions.push_back(action);
+        }
+    }
+
+    pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
+        if self.stopping()
+            || self.compacting
+            || (follow_up && (self.starting != Admission::Idle || self.active.is_some()))
+        {
+            self.follow_ups.push_back(text);
+        } else if self.starting != Admission::Idle {
+            self.pending_steers.push_back(text);
+        } else if let Some(turn) = self.active {
+            self.actions.push_back(Action::Submit {
+                intent: Intent::Steer(turn),
+                text,
+            });
+        } else {
+            self.queue_admission(Action::Submit {
+                intent: Intent::Start,
+                text,
+            });
+        }
+    }
+
+    pub(super) fn request_stop(&mut self) {
+        if self.starting == Admission::Queued {
+            if let Some(i) = self.actions.iter().position(Action::admits)
+                && let Some(Action::Submit { text, .. }) = self.actions.remove(i)
+            {
+                self.pending_steers.push_front(text);
+            }
+            self.starting = Admission::Idle;
+            let status = self.restore_queue();
+            self.status = Some(status.into());
+        } else if !self.stopping() {
+            self.stop = Stop::Requested;
+            if let Some(turn) = self.active {
+                self.defer_unsent(turn);
+            }
+            self.actions.push_front(Action::Interrupt);
+        }
+    }
+
+    pub(super) fn admission_failed(&mut self) {
+        if self.starting == Admission::InFlight {
+            self.starting = Admission::Idle;
+            if !self.pending_steers.is_empty() {
+                let text = self
+                    .pending_steers
+                    .drain(..)
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                self.composer.prepend(text);
+                self.dismiss_complete();
+            }
+        }
+    }
+
+    pub(super) fn restore(&mut self, text: String, reason: &str) {
+        let detail = if self.composer.text().is_empty() {
+            self.composer.insert(&text);
+            "Prompt restored"
+        } else if let Err(text) = self.composer.remember(text) {
+            self.composer.prepend(text);
+            "Prompt restored above draft"
+        } else {
+            "Prompt saved in history (↑ to recall)"
+        };
+        self.status = Some(format!("{detail} · {reason}"));
+        self.dismiss_complete();
+    }
+
+    pub(super) fn restore_queue(&mut self) -> &'static str {
+        self.defer_steers();
+        let status = match self.follow_ups.len() {
+            0 => return "Stopped",
+            1 => "Stopped — queued prompt restored",
+            _ => "Stopped — queued prompts restored",
+        };
+        let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
+        self.composer.prepend(text);
+        self.dismiss_complete();
+        status
+    }
+
+    pub(super) fn activate(&mut self, turn: TurnId) {
+        if self.settled.is_none_or(|id| id.0 < turn.0) && self.active.is_none_or(|id| id.0 < turn.0)
+        {
+            if let Some(old) = self.active {
+                self.settle(old);
+            }
+            self.active = Some(turn);
+            self.activity = super::activity::Activity::default();
+            self.scheduler.immediate();
+        }
+    }
+
+    pub(super) fn settle(&mut self, turn: TurnId) {
+        if self.settled.is_none_or(|id| id.0 < turn.0) {
+            self.settled = Some(turn);
+        }
+        if self.active == Some(turn) {
+            self.defer_unsent(turn);
+            self.active = None;
+            self.passive = false;
+            if self.stop == Stop::Observed {
+                self.stop = Stop::Idle;
+            }
+            self.scheduler.immediate();
+        }
+    }
+
+    fn defer_steers(&mut self) {
+        for text in self.pending_steers.drain(..).rev() {
+            self.follow_ups.push_front(text);
+        }
+    }
+
+    fn defer_unsent(&mut self, turn: TurnId) {
+        let mut steers = VecDeque::new();
+        self.actions.retain_mut(|a| {
+            if let Action::Submit {
+                intent: Intent::Steer(id),
+                text,
+            } = a
+                && *id == turn
+            {
+                steers.push_back(std::mem::take(text));
+                return false;
+            }
+            true
+        });
+        steers.append(&mut self.follow_ups);
+        self.follow_ups = steers;
+    }
+}

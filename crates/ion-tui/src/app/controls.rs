@@ -2,28 +2,19 @@ use std::collections::VecDeque;
 
 use ion_runtime::Notice;
 
-use super::{Action, Intent, Mode, TuiApp, TuiError, TuiHost};
+use super::{Action, Mode, TuiApp, TuiError, turns::Admission};
 use crate::{FrameScheduler, Key, TermEvent};
 
 impl TuiApp {
     pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
-        self.step_with_host(event, notice, &())
-    }
-
-    pub(super) fn step_with_host(
-        &mut self,
-        event: TermEvent,
-        notice: Option<Notice>,
-        host: &impl TuiHost,
-    ) -> Result<(), TuiError> {
         if let Some(notice) = notice {
             self.notice(notice)?;
         }
-        let pasted = matches!(event, TermEvent::Paste(_));
+        let pasted = self.mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
             TermEvent::Paste(text) if self.mode != Mode::Viewer => {
-                self.composer.insert(&text);
+                self.composer.paste(&text);
                 true
             }
             TermEvent::Paste(text) => self.paste_search(&text),
@@ -46,31 +37,26 @@ impl TuiApp {
             _ => false,
         };
         if changed {
-            if self.mode != Mode::Viewer && self.menu.is_none() {
-                if pasted {
-                    self.dismiss_complete();
-                } else {
-                    self.update_complete(host);
-                }
+            if pasted {
+                self.dismiss_complete();
+            } else {
+                self.update_complete();
             }
             self.scheduler.immediate();
         }
         Ok(())
     }
 
-    pub(super) fn input(
-        &mut self,
-        input: &mut VecDeque<TermEvent>,
-        host: &impl TuiHost,
-    ) -> Result<(), TuiError> {
+    pub(super) fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
         for _ in 0..FrameScheduler::INPUT_BATCH {
             let Some(event) = input.pop_front() else {
                 break;
             };
             let menu = self.menu.is_some();
             let moved = menu && matches!(event, TermEvent::Key(crate::Key::Up | crate::Key::Down));
-            self.step_with_host(event, None, host)?;
+            self.step(event, None)?;
             if moved
+                || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
                 || self.actions.back().is_some_and(|action| {
                     matches!(
                         action,
@@ -95,21 +81,33 @@ impl TuiApp {
         } else if self.complete_key(key) {
             return true;
         }
+        if key == Key::Escape && self.file_scan().is_some() {
+            self.dismiss_complete();
+        }
         match key {
             Key::Ctrl('t') => self.thinking = !self.thinking,
             Key::Ctrl('p') if self.mode != Mode::Viewer => self.command("/model"),
             Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
             Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
-            Key::Ctrl('c') | Key::Escape if self.stopping => {}
-            Key::Ctrl('c') | Key::Escape if self.active.is_some() || self.compacting => {
-                self.stopping = true;
-                self.actions.push_back(Action::Interrupt);
+            Key::Ctrl('c') | Key::Escape
+                if self.stopping()
+                    || self.starting != Admission::Idle
+                    || self.active.is_some()
+                    || self.compacting =>
+            {
+                self.request_stop();
             }
             Key::Ctrl('c') if !self.composer.text().is_empty() => {
-                self.composer.take();
+                self.composer.clear();
                 self.status = Some("Cleared draft (Ctrl-C again to exit)".into());
             }
             Key::Ctrl('c') => self.actions.push_back(Action::Exit),
+            Key::Ctrl('z') if self.mode != Mode::Viewer => {
+                if !self.composer.key(key) {
+                    return false;
+                }
+                self.status = None;
+            }
             Key::Ctrl('d') if self.composer.text().is_empty() => {
                 self.actions.push_back(Action::Exit)
             }
@@ -176,14 +174,6 @@ impl TuiApp {
             self.command(&text[start..]);
             return;
         }
-        if self.stopping || self.compacting || (self.active.is_some() && key == Key::AltEnter) {
-            self.follow_ups.push_back(text);
-            return;
-        }
-        let intent = match self.active {
-            Some(turn) => Intent::Steer(turn),
-            None => Intent::Start,
-        };
-        self.actions.push_back(Action::Submit { intent, text });
+        self.queue_prompt(text, key == Key::AltEnter);
     }
 }

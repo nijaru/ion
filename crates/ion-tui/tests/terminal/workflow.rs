@@ -1,4 +1,7 @@
-use std::{cell::RefCell, path::Path};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+};
 
 use ion_runtime::{CloseMode, Session};
 use ion_tui::{ModelRoute, PickerRow, TuiHost, run_terminal_with_host};
@@ -9,9 +12,19 @@ struct Host<'a> {
     provider: Arc<Provider>,
     saved: &'a Path,
     opens: RefCell<Vec<Option<String>>>,
+    scans: RefCell<Vec<PathBuf>>,
 }
 
 impl TuiHost for Host<'_> {
+    async fn discover_files(&self, cwd: PathBuf) -> Vec<String> {
+        self.scans.borrow_mut().push(cwd.clone());
+        let name = cwd.file_name().unwrap().to_str().unwrap();
+        if name == "initial" {
+            return std::future::pending().await;
+        }
+        vec![format!("{name}-workspace.txt")]
+    }
+
     fn models(&self) -> Vec<PickerRow<String>> {
         vec![row("switch-model")]
     }
@@ -29,6 +42,7 @@ impl TuiHost for Host<'_> {
         let rt = runtime(
             self.provider.clone(),
             if id.is_some() { "saved" } else { "fresh" },
+            self.saved.parent().unwrap(),
         );
         let session = match id {
             Some("saved-context") => rt.open_existing(self.saved).await,
@@ -54,8 +68,11 @@ fn model(id: &str) -> ModelRef {
     }
 }
 
-fn runtime(provider: Arc<Provider>, id: &str) -> Runtime {
-    Runtime::builder(provider, model(id)).build().unwrap()
+fn runtime(provider: Arc<Provider>, id: &str, dir: &Path) -> Runtime {
+    Runtime::builder(provider, model(id))
+        .cwd(dir.join(id))
+        .build()
+        .unwrap()
 }
 
 pub(super) async fn fixture(dir: &Path) {
@@ -65,9 +82,11 @@ pub(super) async fn fixture(dir: &Path) {
         usage: None,
         response_id: None,
     }))));
-    std::fs::create_dir(dir).unwrap();
+    for name in ["initial", "fresh", "saved"] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
     let saved = dir.join("saved.db");
-    let rt = runtime(provider.clone(), "initial");
+    let rt = runtime(provider.clone(), "initial", dir);
     let mut session = rt.open_memory().await.unwrap();
     session.prompt("SEED_INITIAL").await.unwrap();
     let s = rt.open_or_create(&saved).await.unwrap();
@@ -78,6 +97,7 @@ pub(super) async fn fixture(dir: &Path) {
         provider: provider.clone(),
         saved: &saved,
         opens: RefCell::default(),
+        scans: RefCell::default(),
     };
     run_terminal_with_host(&mut session, Mode::Inline, &host, None)
         .await
@@ -85,6 +105,11 @@ pub(super) async fn fixture(dir: &Path) {
     assert_eq!(
         host.opens.into_inner(),
         [None, None, Some("saved-context".into())]
+    );
+    let dir = dir.canonicalize().unwrap();
+    assert_eq!(
+        host.scans.into_inner(),
+        [dir.join("initial"), dir.join("fresh"), dir.join("saved")]
     );
     assert_eq!(session.settings().await.unwrap().model, model("saved"));
     assert!(session.status().await.unwrap().1.is_none());
@@ -106,6 +131,10 @@ pub(super) async fn fixture(dir: &Path) {
 fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     let mut pty = Pty::open("workflow");
     pty.wait_for("workflow/initial");
+    pty.send("@old");
+    pty.wait_for("@old");
+    pty.send("\x03");
+    pty.wait_for("Ctrl-C again to exit");
     pty.send("/help\r");
     pty.wait_for("/compact [instructions]");
     pty.send("/compact keep the seed\r");
@@ -138,12 +167,16 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("\x1b[?25h");
     pty.send("/new\r");
     pty.wait_for("workflow/fresh");
-    pty.send("/clear\r/sessions\r");
+    pty.send("@fr");
+    pty.wait_for("@fresh-workspace.txt");
+    pty.send("\x03/clear\r/sessions\r");
     pty.wait_for("\x1b[7msaved-context");
     pty.send("\r");
     pty.wait_for("SEED_SAVED");
     pty.wait_for("workflow/saved");
-    pty.send("BLOCKPROMPT\r");
+    pty.send("@sa");
+    pty.wait_for("@saved-workspace.txt");
+    pty.send("\x03BLOCKPROMPT\r");
     pty.wait_for("Working");
     pty.send("/foo\r");
     pty.wait_for("Unknown command \"/foo\". Type /help for commands.");

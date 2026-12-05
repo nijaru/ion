@@ -224,3 +224,28 @@ fn line_kills_respect_hard_lines_and_graphemes() {
     c.key(Key::Ctrl('e'));
     assert_eq!(c.caret(), "first".len());
 }
+
+#[test]
+fn ctrl_z_undoes_mid_draft_multiline_paste_and_ctrl_c_clear_with_caret() {
+    let mut app = TuiApp::new(80, 24);
+    app.step(TermEvent::Paste("hello world".into()), None)
+        .unwrap();
+    for _ in 0..5 {
+        app.step(TermEvent::Key(Key::Left), None).unwrap();
+    }
+    let caret = app.composer().caret();
+    assert_eq!(caret, "hello ".len());
+    app.step(TermEvent::Paste("line1\nline2\n".into()), None)
+        .unwrap();
+    assert_eq!(app.composer().text(), "hello line1\nline2\nworld");
+
+    app.step(TermEvent::Key(Key::Ctrl('z')), None).unwrap();
+    assert_eq!(app.composer().text(), "hello world");
+    assert_eq!(app.composer().caret(), caret);
+
+    app.step(TermEvent::Key(Key::Ctrl('c')), None).unwrap();
+    assert_eq!(app.composer().text(), "");
+    app.step(TermEvent::Key(Key::Ctrl('z')), None).unwrap();
+    assert_eq!(app.composer().text(), "hello world");
+    assert_eq!(app.composer().caret(), caret);
+}
