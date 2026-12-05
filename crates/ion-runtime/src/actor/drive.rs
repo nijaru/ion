@@ -64,6 +64,24 @@ impl SessionActor {
                         })
                         .await?;
                 }
+                // Match pi-compactor's terminate=true: once `compact` runs, settle immediately so compaction executes before any further work.
+                if self.pending_compaction.is_some() {
+                    self.work = Some(Work {
+                        join: tokio::spawn(async move {
+                            Done::Model(
+                                turn,
+                                attempt,
+                                Ok(Response {
+                                    parts: vec![ContentPart::Text("Compacting context...".into())],
+                                    stop: StopReason::EndTurn,
+                                    usage: None,
+                                    response_id: None,
+                                }),
+                            )
+                        }),
+                    });
+                    return Ok(());
+                }
                 self.request_model(turn, attempt, true).await?;
             }
             Effect::RunTools { calls, .. } => {

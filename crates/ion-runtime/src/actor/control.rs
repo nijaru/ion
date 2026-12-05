@@ -140,6 +140,7 @@ impl SessionActor {
                     rev: head.rev,
                     active_turn: head.active.as_ref().map(|a| a.turn),
                     passive: head.active.is_some() && !self.has_active_worker(),
+                    compacting: self.manual_turn.is_some(),
                     generation: head.active.as_ref().map(|a| a.generation),
                 });
                 reply(tx, out)?;

@@ -45,14 +45,12 @@ impl Tool for EditTool {
     }
 
     fn spec(&self) -> ToolSpec {
-        let mut spec = spec(
+        // Advertise only the multi-hunk `edits` shape so models never pass conflicting fields.
+        spec(
             "edit",
             "Replace unique, non-overlapping text blocks in the original file in one atomic edit.",
             json!({
                 "path": {"type": "string"},
-                "old_text": {"type": "string", "minLength": 1, "description": "Single-edit shorthand. Prefer edits."},
-                "new_text": {"type": "string"},
-                "base_digest": {"type": ["string", "null"]},
                 "edits": {
                     "type": "array", "minItems": 1, "items": {
                         "type": "object",
@@ -60,15 +58,11 @@ impl Tool for EditTool {
                         "required": ["old_text", "new_text"],
                         "additionalProperties": false
                     }
-                }
+                },
+                "base_digest": {"type": ["string", "null"]}
             }),
-            &["path"],
-        );
-        spec.schema["oneOf"] = json!([
-            {"required": ["edits"], "not": {"anyOf": [{"required": ["old_text"]}, {"required": ["new_text"]}]}},
-            {"required": ["old_text", "new_text"], "not": {"required": ["edits"]}}
-        ]);
-        spec
+            &["path", "edits"],
+        )
     }
 
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {

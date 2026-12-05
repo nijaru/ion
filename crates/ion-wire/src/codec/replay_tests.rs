@@ -354,3 +354,26 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
         "image/png"
     );
 }
+
+#[test]
+fn preserves_tool_call_argument_key_order_for_prefix_caches() {
+    let raw = r#"{"path":"src/lib.rs","edits":[{"old_text":"before","new_text":"after"}]}"#;
+    let args: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let mut req = request("desktop");
+    req.messages = vec![msg(
+        Role::Assistant,
+        vec![ContentPart::ToolCall {
+            id: "call_1".into(),
+            name: "edit".into(),
+            args,
+        }],
+    )];
+    let out = chat::encode_request(&req, "max_completion_tokens").unwrap();
+    let assistant = out["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert_eq!(assistant["tool_calls"][0]["function"]["arguments"], raw);
+}

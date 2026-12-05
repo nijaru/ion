@@ -129,6 +129,7 @@ pub struct SessionStatus {
     pub rev: Seq,
     pub active_turn: Option<TurnId>,
     pub passive: bool,
+    pub compacting: bool,
     pub generation: Option<u64>,
 }
 

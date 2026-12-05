@@ -180,7 +180,7 @@ async fn drive(
             *interrupted = Some(reason);
             return Ok(None);
         }
-        let turn = if let Some(proof) = recovery.take() {
+        let mut turn = if let Some(proof) = recovery.take() {
             session
                 .resume(proof)
                 .await?
@@ -190,15 +190,26 @@ async fn drive(
         } else {
             return Ok(None);
         };
-        tokio::select! {
-            biased;
-            reason = stop.as_mut() => *interrupted = Some(reason),
-            res = notices(session, &mut obs, turn, out) => res?,
-        }
-        if interrupted.is_some() {
-            session.interrupt().await?;
-        }
-        let end = session.wait(turn).await?;
+        let end = loop {
+            tokio::select! {
+                biased;
+                reason = stop.as_mut() => *interrupted = Some(reason),
+                res = notices(session, &mut obs, turn, out) => res?,
+            }
+            if interrupted.is_some() {
+                session.interrupt().await?;
+            }
+            let end = session.wait(turn).await?;
+            if interrupted.is_some() || end.outcome != TurnOutcome::Completed {
+                break end;
+            }
+            let Some(next) =
+                await_continuation(session, &mut obs, out, stop.as_mut(), interrupted).await?
+            else {
+                break end;
+            };
+            turn = next;
+        };
         if interrupted.is_some()
             || end.outcome != TurnOutcome::Completed
             || prompts.peek().is_none()
@@ -216,6 +227,50 @@ async fn drive(
                 out.finish().await?;
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
             }) => res??,
+        }
+    }
+}
+
+async fn await_continuation(
+    session: &Session,
+    obs: &mut Observer,
+    out: &mut Output<impl AsyncWrite + Unpin>,
+    mut stop: Pin<&mut impl Future<Output = Stop>>,
+    interrupted: &mut Option<Stop>,
+) -> Result<Option<TurnId>> {
+    loop {
+        let st = session.status_detail().await?;
+        if let Some(turn) = st.active_turn {
+            return Ok(Some(turn));
+        }
+        if !st.compacting {
+            return Ok(None);
+        }
+        tokio::select! {
+            biased;
+            reason = stop.as_mut() => {
+                *interrupted = Some(reason);
+                session.interrupt().await?;
+                return Ok(None);
+            }
+            note = obs.recv() => match note {
+                Some(Notice::Committed(rec)) => {
+                    let started = match rec.entry {
+                        Entry::TurnStarted { turn, .. } => Some(turn),
+                        _ => None,
+                    };
+                    out.record(&rec).await?;
+                    if let Some(turn) = started {
+                        return Ok(Some(turn));
+                    }
+                }
+                Some(Notice::Lagged { dropped }) => {
+                    out.event(Event::Lagged { dropped }).await?;
+                }
+                Some(_) => {}
+                None => return Ok(None),
+            },
+            () = tokio::time::sleep(Duration::from_millis(25)) => {}
         }
     }
 }

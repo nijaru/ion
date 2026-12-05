@@ -169,7 +169,6 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
             call("schedule", "compact", args.clone()),
             call("duplicate", "compact", args.clone()),
         ]),
-        say("checkpoint"),
         calls(vec![call("recursive", "compact", args)]),
         say("finished work"),
     ]));
@@ -191,13 +190,13 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         .unwrap();
     let history = s.history().unwrap();
     let out = s.prompt("Verify the public API.").await.unwrap();
-    assert_eq!(out.text, "checkpoint");
+    assert_eq!(out.text, "Compacting context...");
     s.close().await.unwrap();
 
     let req = script.requests();
-    assert_eq!(req.len(), 4);
+    assert_eq!(req.len(), 3);
     assert!(req[0].tools.iter().any(|tool| tool.name == "compact"));
-    let continuation = serde_json::to_string(&req[2].messages).unwrap();
+    let continuation = serde_json::to_string(&req[1].messages).unwrap();
     assert!(continuation.contains("next concrete unfinished step"));
     assert!(continuation.contains("Verify the API."));
     let summary = summarizer.requests();
@@ -206,7 +205,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     for phrase in [
         "Keep the exact API.",
         "remaining authorized work",
-        "checkpoint",
+        "Compacting context...",
     ] {
         assert!(transcript.contains(phrase));
     }
@@ -246,7 +245,6 @@ async fn compact_tool_can_finish_without_a_continuation() {
             "compact",
             serde_json::json!({"continue_after_compaction": false}),
         )]),
-        say("all done"),
         say("## Progress\nVerified completion."),
     ]));
     let rt = Runtime::builder(script.clone(), model())
@@ -254,11 +252,14 @@ async fn compact_tool_can_finish_without_a_continuation() {
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
-    assert_eq!(s.prompt("finish").await.unwrap().text, "all done");
+    assert_eq!(
+        s.prompt("finish").await.unwrap().text,
+        "Compacting context..."
+    );
     s.close().await.unwrap();
     let req = script.requests();
-    assert_eq!(req.len(), 3);
-    assert!(req[2].tools.is_empty());
+    assert_eq!(req.len(), 2);
+    assert!(req[1].tools.is_empty());
 }
 
 #[tokio::test]

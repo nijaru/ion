@@ -188,7 +188,7 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
         std::sync::Arc::new(edit.clone()) as std::sync::Arc<dyn Tool>
     ])
     .unwrap();
-    let args = json!({"path":"@file", "old_text":"\u{feff}keep 'ffi' - cafe\u{301}\nleft 'x' right","new_text":"\u{feff}keep 'ffi' - cafe\u{301}\nchanged"});
+    let args = json!({"path":"@file", "edits":[{"old_text":"\u{feff}keep 'ffi' - cafe\u{301}\nleft 'x' right","new_text":"\u{feff}keep 'ffi' - cafe\u{301}\nchanged"}]});
     catalog.validate("edit", &args).unwrap();
     catalog
         .get("edit")
@@ -302,4 +302,12 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
         .await
         .unwrap();
     assert!(out.model_view.ends_with("\nnext\n"));
+    let zero_byte = read
+        .execute(
+            json!({"path":"crossing","offset":2,"limit":1,"byte_offset":0}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    assert!(zero_byte.model_view.ends_with("\nnext\n"));
 }

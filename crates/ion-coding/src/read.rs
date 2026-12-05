@@ -77,7 +77,16 @@ impl Tool for ReadTool {
     }
 }
 
-fn read(path: PathBuf, a: Args, ctx: ToolContext, cache: &Cache) -> Result<ToolOutput, ToolError> {
+fn read(
+    path: PathBuf,
+    mut a: Args,
+    ctx: ToolContext,
+    cache: &Cache,
+) -> Result<ToolOutput, ToolError> {
+    // Models often fill default 0 for byte_offset alongside a line offset; treat that as unset.
+    if a.offset.is_some() && a.byte_offset == Some(0) {
+        a.byte_offset = None;
+    }
     let start = a.offset.unwrap_or(1);
     let limit = a.limit.unwrap_or(2000);
     if start == 0 || limit == 0 {
