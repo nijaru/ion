@@ -148,13 +148,29 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
             "  │ 42",
             "  │ **literal**",
             "  │ tail",
-            "  │ … 5 lines total (Ctrl+O)"
+            "  │ … Ctrl+O: 5 lines total"
         ]
     );
     let err = kind("bash", ToolStatus::Error, "*literal*");
     let rows = tool::render(&err, 80, false, None).rows;
     assert_eq!(rows[0].spans[0].style, ERR);
     assert_eq!(line(&rows, "  │ *literal*").spans[1].style, ERR);
+}
+
+#[test]
+fn compact_bash_discloses_a_clipped_line_only_when_it_does_not_fit() {
+    let output = format!("{}suffix", "日".repeat(17));
+    let bash = kind("bash", ToolStatus::Ok, &output);
+    let compact = tool::render(&bash, 24, false, None).rows;
+    line(&compact, "  │ … Ctrl+O for details");
+    assert!(!compact[1].text().contains("suffix"));
+
+    let detail = tool::render(&bash, 24, true, None).rows;
+    assert!(detail.last().unwrap().text().ends_with("suffix"));
+
+    let fitting = tool::render(&bash, 44, false, None).rows;
+    assert_eq!(fitting.len(), 2);
+    assert_eq!(fitting[1].text(), format!("  │ {output}"));
 }
 
 #[test]

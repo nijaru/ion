@@ -1,6 +1,9 @@
 use ion_core::{ItemKind, ToolStatus, transcript::ImageInfo};
 
-use crate::{Style, display::spans};
+use crate::{
+    Style,
+    display::{spans, width},
+};
 
 use super::{
     artifact::Preview,
@@ -163,8 +166,9 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
             + captured
                 .filter(|p| p.tail.is_some())
                 .map_or(0, |p| p.text.lines().count());
+        let mut clipped = false;
         for line in lines.into_iter().rev() {
-            line_row(&mut out, line, Style::default(), &rail, w);
+            clipped |= line_row(&mut out, line, Style::default(), &rail, w);
         }
         if total > 3 || captured.is_some_and(|p| p.clipped) {
             let n = if captured.is_some_and(|p| p.clipped) {
@@ -174,11 +178,13 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
             };
             line_row(
                 &mut out,
-                &format!("… {n}{total} lines total (Ctrl+O)"),
+                &format!("… Ctrl+O: {n}{total} lines total"),
                 DIM,
                 &rail,
                 w,
             );
+        } else if clipped {
+            line_row(&mut out, "… Ctrl+O for details", DIM, &rail, w);
         }
     }
     out
@@ -193,14 +199,15 @@ fn diff_style(line: &str, hunk: bool) -> Style {
     }
 }
 
-fn line_row(out: &mut Rows, line: &str, style: Style, rail: &Row, w: u16) {
+fn line_row(out: &mut Rows, line: &str, style: Style, rail: &Row, w: u16) -> bool {
     let mut rows = Rows::default();
     let w = w.max(1);
-    let end = spans(line, if w > 4 { w - 4 } else { w })
-        .next()
-        .map_or(0, |r| r.end);
+    let margin = width(&rail.text(), w) as u16;
+    let inner = if margin < w { w - margin } else { w };
+    let end = spans(line, inner).next().map_or(0, |r| r.end);
     rows.literal(&line[..end], style, rail, rail, w, 0);
     if let Some(row) = rows.rows.into_iter().next() {
         out.push(row, out.rows.len());
     }
+    end < line.len()
 }
