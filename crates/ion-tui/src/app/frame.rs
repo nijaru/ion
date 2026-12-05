@@ -28,16 +28,11 @@ impl TuiApp {
             self.paint_dock(&mut frame, layout);
         }
         let n = layout.live.len();
-        let live = self.live_rows.slices();
         let rows = if self.mode == Mode::Inline {
-            let total = live.iter().map(|rows| rows.len()).sum::<usize>();
-            live.into_iter()
-                .flatten()
-                .skip(total - n)
-                .cloned()
-                .collect()
+            layout.inline_rows.clone()
         } else {
-            self.viewport.set_geometry(w, true, self.thinking);
+            self.set_view_geometry();
+            let live = self.live_rows.slices();
             let hit = self.search.as_ref().and_then(super::history::Search::hit);
             self.viewport.render(self.transcript.items(), live, n, hit)
         };
@@ -52,6 +47,15 @@ impl TuiApp {
             frame.put_spans(0, y, &row.spans, w);
         }
         frame
+    }
+
+    pub(super) fn set_view_geometry(&mut self) {
+        self.viewport.set_geometry(
+            self.size.0,
+            self.mode == Mode::Viewer,
+            self.thinking,
+            self.tool_display,
+        );
     }
 
     fn viewer_header(&self) -> &str {

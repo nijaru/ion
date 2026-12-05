@@ -69,7 +69,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             ),
             80
         ),
-        ["• bash", "  │ Command failed (exit status: 7)."]
+        ["• bash · error", "  │ Command failed (exit status: 7)."]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),
@@ -259,7 +259,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
     for (item, label) in log.items()[1..].iter().zip([
         "• write hello.py",
         "• bash python3 hello.py",
-        "• edit src/lib.rs",
+        "• edit src/lib.rs · error",
         "• subagent Read the report",
     ]) {
         assert_eq!(Projector::compact(item, 80)[0], label);

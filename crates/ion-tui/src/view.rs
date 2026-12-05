@@ -15,7 +15,12 @@ use std::{
 use ion_core::{Item, ItemId};
 
 pub use project::{LiveProjection, Projector};
-pub(crate) use {live::LiveRows, project::Compact};
+pub use tool::ToolDisplay;
+pub(crate) use {
+    live::LiveRows,
+    project::{Compact, ItemGroup, item_group, tool_run},
+    tool::render_group,
+};
 
 use artifact::{Artifacts, Request};
 use project::Layout;
@@ -45,10 +50,10 @@ impl Cache {
         &mut self,
         item: &Item,
         (w, detail, thinking): (u16, bool, bool),
-        first: bool,
+        lead_blank: bool,
         artifacts: &Artifacts,
     ) -> Arc<Layout> {
-        let key = (item.id, w, detail, thinking, first);
+        let key = (item.id, w, detail, thinking, lead_blank);
         self.tick += 1;
         if let Some((last, layout, _)) = self.layouts.get_mut(&key) {
             self.order.remove(last);
@@ -58,7 +63,7 @@ impl Cache {
         }
         let req = Request::for_item(item);
         let artifact = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
-        let layout = Arc::new(Layout::new(item, w, detail, thinking, first, artifact));
+        let layout = Arc::new(Layout::new(item, w, detail, thinking, lead_blank, artifact));
         if layout.rows.is_empty() {
             return layout;
         }
@@ -97,7 +102,7 @@ pub struct Viewport {
     anchor: Option<Anchor>,
     jump: Option<Hit>,
     geometry: (u16, bool, bool),
-    first: Option<ItemId>,
+    tool_display: ToolDisplay,
     pub(crate) artifacts: Artifacts,
 }
 
@@ -154,8 +159,8 @@ impl Viewport {
             .iter()
             .map(|s| Row::plain(s, Default::default()))
             .collect();
-        self.set_geometry(w, expanded, expanded);
-        self.render(items, [&[], &live], h, None)
+        self.set_geometry(w, expanded, expanded, ToolDisplay::Compact);
+        self.render(items, [&[], &live, &[]], h, None)
             .iter()
             .map(Row::text)
             .collect()
@@ -164,25 +169,26 @@ impl Viewport {
     pub(crate) fn render(
         &mut self,
         items: &[Item],
-        live: [&[Row]; 2],
+        live: [&[Row]; 3],
         h: usize,
         hit: Option<Hit>,
     ) -> Vec<Row> {
         if h == 0 {
             return Vec::new();
         }
-        self.first = items.first().map(|item| item.id);
         let n = live.iter().map(|rows| rows.len()).sum();
         let Some((i, r)) = self.start(items, n).or_else(|| self.tail(items, n, h)) else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (j, item) in items[i..].iter().enumerate() {
-            let layout = self.layout(item);
-            if let Some(a) = Request::for_item(item) {
+        for (j, item) in items.iter().enumerate().skip(i) {
+            let layout = self.layout(items, j);
+            if (!self.grouped() || Request::is_edit(item))
+                && let Some(a) = Request::for_item(item)
+            {
                 self.artifacts.request(a);
             }
-            let skip = if j == 0 { r } else { 0 };
+            let skip = if j == i { r } else { 0 };
             out.extend(
                 layout
                     .rows
@@ -208,17 +214,58 @@ impl Viewport {
         out
     }
 
-    pub(crate) fn set_geometry(&mut self, w: u16, detail: bool, thinking: bool) {
+    pub(crate) fn set_geometry(
+        &mut self,
+        w: u16,
+        detail: bool,
+        thinking: bool,
+        tools: ToolDisplay,
+    ) {
         self.geometry = (w, detail, thinking);
+        self.tool_display = tools;
     }
 
-    fn layout(&mut self, item: &Item) -> Arc<Layout> {
-        self.cache.get(
-            item,
-            self.geometry,
-            self.first == Some(item.id),
-            &self.artifacts,
-        )
+    fn grouped(&self) -> bool {
+        !self.geometry.1 && self.tool_display == ToolDisplay::Grouped
+    }
+
+    fn layout(&mut self, items: &[Item], i: usize) -> Arc<Layout> {
+        let (w, _, thinking) = self.geometry;
+        let item = &items[i];
+        let Some(group) = item_group(item, thinking) else {
+            return Arc::new(Layout::from_rows(Default::default()));
+        };
+        let prev = items[..i]
+            .iter()
+            .rev()
+            .find_map(|item| item_group(item, thinking));
+        let lead_blank = group.lead_blank(prev);
+        if self.grouped() && group == ItemGroup::Tool {
+            // Keep each child under its own item ID even when the group grows or expands.
+            let mut out = row::Rows::default();
+            if prev != Some(ItemGroup::Tool) {
+                let end = tool_run(items, i, thinking);
+                let run: Vec<_> = items[i..end]
+                    .iter()
+                    .filter(|item| matches!(item.kind, ion_core::ItemKind::Tool { .. }))
+                    .collect();
+                tool::group_head(&mut out, &run, w, lead_blank);
+            }
+            let next = items[i + 1..]
+                .iter()
+                .find_map(|item| item_group(item, thinking));
+            tool::group_child(
+                &mut out,
+                item,
+                w,
+                next != Some(ItemGroup::Tool),
+                &self.artifacts,
+            );
+            Arc::new(Layout::from_rows(out))
+        } else {
+            self.cache
+                .get(item, self.geometry, lead_blank, &self.artifacts)
+        }
     }
 
     pub(crate) fn artifact_loaded(
@@ -232,7 +279,6 @@ impl Viewport {
     }
 
     pub fn scroll(&mut self, items: &[Item], live: usize, h: usize, by: isize) {
-        self.first = items.first().map(|item| item.id);
         let Some(tail) = self.tail(items, live, h) else {
             return;
         };
@@ -242,7 +288,7 @@ impl Viewport {
         } else if by > 0 {
             let (mut i, mut r) = (start.0, start.1.saturating_add(by.unsigned_abs()));
             while i < tail.0 {
-                let n = self.layout(&items[i]).rows.len();
+                let n = self.layout(items, i).rows.len();
                 if r < n {
                     break;
                 }
@@ -257,7 +303,7 @@ impl Viewport {
         self.anchor = if at >= tail {
             None
         } else if let Some(item) = items.get(at.0) {
-            let layout = self.layout(item);
+            let layout = self.layout(items, at.0);
             layout.starts.get(at.1).map(|&source| Anchor::Item {
                 id: item.id,
                 source,
@@ -272,7 +318,7 @@ impl Viewport {
         match anchor {
             Anchor::Item { id, source } => {
                 let i = items.binary_search_by_key(&id, |item| item.id).ok()?;
-                let layout = self.layout(&items[i]);
+                let layout = self.layout(items, i);
                 let r = self
                     .jump
                     .and_then(|hit| hit.exact_row(anchor, &layout.starts))
@@ -292,8 +338,8 @@ impl Viewport {
         let (i, last) = if let Some(last) = live.checked_sub(1) {
             (items.len(), last)
         } else {
-            items.iter().enumerate().rev().find_map(|(i, item)| {
-                self.layout(item)
+            (0..items.len()).rev().find_map(|i| {
+                self.layout(items, i)
                     .rows
                     .len()
                     .checked_sub(1)
@@ -310,8 +356,8 @@ impl Viewport {
         mut n: usize,
     ) -> (usize, usize) {
         while n > r && i != 0 {
-            let Some((prev, last)) = items[..i].iter().enumerate().rev().find_map(|(i, item)| {
-                self.layout(item)
+            let Some((prev, last)) = (0..i).rev().find_map(|i| {
+                self.layout(items, i)
                     .rows
                     .len()
                     .checked_sub(1)

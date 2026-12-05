@@ -17,6 +17,7 @@ use ion_wire::{ContentPart, Message, Role};
 struct Out {
     buf: Vec<u8>,
     armed: bool,
+    arm_after: Option<&'static str>,
     blocked: bool,
     accept_lf: bool,
     at: Option<usize>,
@@ -30,7 +31,13 @@ impl Write for Writer {
         if out.blocked {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if out.armed && s.starts_with(b"\n") {
+        let ready = out.armed
+            && out.arm_after.is_none_or(|needle| {
+                std::str::from_utf8(&out.buf)
+                    .ok()
+                    .is_some_and(|buf| buf.contains(needle))
+            });
+        if ready && s.starts_with(b"\n") {
             out.armed = false;
             out.blocked = true;
             out.at = Some(out.buf.len());
@@ -77,6 +84,7 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
         {
             let mut writer = writer.borrow_mut();
             writer.armed = true;
+            writer.arm_after = Some("FIRSTROW");
             writer.accept_lf = accept_lf;
         }
         add(&mut app, "FIRSTROW\nSECONDROW");
@@ -169,7 +177,7 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     let writer = writer.borrow();
     let s = std::str::from_utf8(&writer.buf[start..]).unwrap();
     assert_eq!(s.matches("publish:").count(), 24);
-    assert_eq!(s.matches('\n').count(), 24);
+    assert_eq!(s.matches('\n').count(), 25);
 }
 
 #[test]
@@ -183,6 +191,11 @@ fn one_large_row_is_written_in_byte_budgeted_chunks() {
     app.pump(&mut events, now, &mut out).unwrap();
     let glyph = format!("a{}", "\u{0301}".repeat(80));
     add(&mut app, &glyph.repeat(200));
+    // First pump publishes the blank separator row and defers the >16 KiB row to the next tick.
+    assert_eq!(
+        app.pump(&mut events, now, &mut out).unwrap(),
+        Some(Paint::Immediate)
+    );
     let start = writer.borrow().buf.len();
     events.push_back(TermEvent::Key(Key::Ctrl('c')));
     assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);

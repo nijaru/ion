@@ -10,6 +10,8 @@ use crate::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Row {
     pub spans: Vec<Span>,
+    prefix: usize,
+    pub joins_word: bool,
 }
 
 impl Row {
@@ -20,6 +22,8 @@ impl Row {
     pub fn plain(s: impl Into<String>, style: Style) -> Self {
         Self {
             spans: vec![Span::new(s, style)],
+            prefix: 0,
+            joins_word: false,
         }
     }
 
@@ -36,6 +40,38 @@ impl Row {
         }
     }
 
+    pub fn content(&self) -> String {
+        let text = self.text();
+        text[self.prefix..].to_owned()
+    }
+
+    pub fn clipped(&self, w: u16) -> Self {
+        if w == 0 {
+            return Self::default();
+        }
+        let text = self.text();
+        let end = spans(&text, w).next().map_or(0, |r| r.end);
+        if end == text.len() {
+            return self.clone();
+        }
+        let mut left = if w > 1 {
+            spans(&text, w - 1).next().map_or(0, |r| r.end)
+        } else {
+            0
+        };
+        let mut row = Self::default();
+        for span in &self.spans {
+            let n = left.min(span.text.len());
+            row.push(&span.text[..n], span.style);
+            left -= n;
+            if left == 0 {
+                row.push("…", span.style);
+                break;
+            }
+        }
+        row
+    }
+
     pub fn bytes(&self) -> usize {
         self.spans.capacity() * size_of::<Span>()
             + self.spans.iter().map(|s| s.text.capacity()).sum::<usize>()
@@ -43,7 +79,7 @@ impl Row {
 }
 
 #[derive(Default)]
-pub(super) struct Rows {
+pub(crate) struct Rows {
     pub rows: Vec<Row>,
     pub starts: Vec<usize>,
 }
@@ -86,6 +122,7 @@ impl Rows {
         let mut hard = spans(&text, inner);
         let mut soft = flow(&text, inner);
         let ranges = std::iter::from_fn(|| if prose { soft.next() } else { hard.next() });
+        let mut end = None;
         for (j, r) in ranges.enumerate() {
             while runs.get(i).is_some_and(|s| start + s.text.len() <= r.start) {
                 start += runs[i].text.len();
@@ -99,6 +136,11 @@ impl Rows {
             } else {
                 next.clone()
             };
+            row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
+            row.joins_word = end == Some(r.start)
+                && !text[..r.start].ends_with(char::is_whitespace)
+                && !text[r.clone()].starts_with(char::is_whitespace);
+            end = Some(r.end);
             let mut col = 0;
             for (off, g) in text[r.clone()].grapheme_indices(true) {
                 let off = off + r.start;

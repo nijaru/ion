@@ -35,3 +35,11 @@ pub(crate) const WARN: Style = Style {
     fg: Some(Color::DarkYellow),
     ..BASE
 };
+pub(crate) const BORDER: Style = DIM;
+pub(crate) const HEADING: Style = BRAND;
+pub(crate) const LINK: Style = ACCENT;
+pub(crate) const CODE: Style = WARN;
+pub(crate) const SELECT: Style = Style {
+    fg: Some(Color::Cyan),
+    ..BOLD
+};

@@ -78,7 +78,7 @@ impl Terminal {
     }
 
     fn probe_cursor(&mut self) -> Option<(u16, u16)> {
-        const TIMEOUT: Duration = Duration::from_millis(50);
+        const TIMEOUT: Duration = Duration::from_millis(100);
         let at = Instant::now() + TIMEOUT;
         write(&self.fd, b"\x1b[6n", TIMEOUT).ok()?;
         let mut input = Vec::new();

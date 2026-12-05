@@ -2,9 +2,9 @@ use ion_wire::Effort;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Action, TuiApp};
-use crate::{Key, Picker, PickerRow};
+use crate::{Key, Picker, PickerRow, ToolDisplay};
 
-const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
+const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/tools [compact|grouped] · /new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -23,6 +23,7 @@ enum Kind {
     Model,
     Thinking,
     Compact,
+    Tools,
     New,
     Sessions,
     Resume,
@@ -42,6 +43,12 @@ impl Command {
         Self::new(Kind::Model, "/model", "Switch active model route", false),
         Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
         Self::new(Kind::Compact, "/compact", "Compact older context", true),
+        Self::new(
+            Kind::Tools,
+            "/tools",
+            "Set tool display (compact|grouped)",
+            true,
+        ),
         Self::new(Kind::New, "/new", "Start a fresh session", false),
         Self::new(Kind::New, "/clear", "Clear and start fresh", false),
         Self::new(Kind::Sessions, "/sessions", "Browse saved sessions", false),
@@ -218,6 +225,10 @@ impl TuiApp {
                 return;
             }
             Kind::Compact => Action::Compact((!args.is_empty()).then(|| args.to_owned())),
+            Kind::Tools => {
+                self.set_tools(args);
+                return;
+            }
             Kind::Model => Action::Models,
             Kind::Thinking if args.is_empty() => {
                 self.thinking_menu();
@@ -239,6 +250,31 @@ impl TuiApp {
             Kind::Sessions | Kind::Resume => Action::Sessions,
         };
         self.actions.push_back(action);
+    }
+
+    fn set_tools(&mut self, args: &str) {
+        use ToolDisplay::{Compact, Grouped};
+        let display = match args {
+            "" if self.tool_display == Compact => Grouped,
+            "" | "compact" => Compact,
+            "grouped" => Grouped,
+            _ => {
+                self.status = Some("Usage: /tools [compact|grouped]".into());
+                return;
+            }
+        };
+        if display == Compact {
+            self.seal_open_group();
+        }
+        self.tool_display = display;
+        self.status = Some(
+            match display {
+                Compact => "Tool display: compact",
+                Grouped => "Tool display: grouped (fx-style)",
+            }
+            .into(),
+        );
+        self.scheduler.immediate();
     }
 
     pub(super) fn cycle_thinking(&mut self) {

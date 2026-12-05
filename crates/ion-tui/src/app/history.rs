@@ -1,7 +1,7 @@
 use ion_core::Seq;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Key, display::width, view::Hit};
+use crate::{Key, ToolDisplay, display::width, view::Hit};
 
 use super::TuiApp;
 
@@ -22,13 +22,24 @@ impl Search {
     pub fn header(&self, w: u16) -> String {
         let at = self.hit().map_or(0, |_| self.selected + 1);
         let n = self.hits.len();
-        let (caret, keys) = if self.confirmed {
-            ("", " · n/N next/prev · Esc clear")
+        let (caret, full, short) = if self.confirmed {
+            ("", " · n/N next/prev · Esc clear", " · Esc")
         } else {
-            ("_", " · Enter jump · Esc clear")
+            ("_", " · Enter jump · Esc clear", " · Enter · Esc")
         };
-        let count = format!("{caret} · {at}/{n}");
-        let room = usize::from(w).saturating_sub(8 + count.len());
+        let count = format!(" · {at}/{n}");
+        let full = format!("{caret}{count}{full}");
+        let short = format!("{caret}{count}{short}");
+        let shorter = format!("{caret}{count} · Esc");
+        let prefix = "Search: ";
+        let (prefix, keys) = [full.as_str(), short.as_str(), shorter.as_str(), " · Esc"]
+            .into_iter()
+            .find(|s| width(prefix, w) + width(s, w) < usize::from(w))
+            .map_or(("", "Esc"), |keys| (prefix, keys));
+        if prefix.is_empty() {
+            return keys.into();
+        }
+        let room = usize::from(w).saturating_sub(width(prefix, w) + width(keys, w));
         let mut start = self.query.len();
         let mut cols = 0;
         for (i, g) in self.query.grapheme_indices(true).rev() {
@@ -38,7 +49,7 @@ impl Search {
             }
             start = i;
         }
-        format!("Search: {}{count}{keys}", &self.query[start..])
+        format!("{prefix}{}{keys}", &self.query[start..])
     }
 
     fn insert(&mut self, text: &str) {
@@ -77,11 +88,12 @@ impl TuiApp {
             return;
         }
         let old = search.hit();
-        self.viewport.set_geometry(self.size.0, true, self.thinking);
+        self.viewport
+            .set_geometry(self.size.0, true, self.thinking, ToolDisplay::Compact);
         search.hits = self.viewport.find(
             self.transcript.items(),
             self.live_rows.slices(),
-            &search.query.to_lowercase(),
+            &search.query,
         );
         search.selected = old
             .and_then(|hit| search.hits.iter().position(|&h| h == hit))

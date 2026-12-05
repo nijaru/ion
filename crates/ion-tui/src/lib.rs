@@ -17,4 +17,4 @@ pub use composer::Composer;
 pub use input::{Decoder, FrameScheduler, Key, Paint, TermEvent};
 pub use picker::{Picker, PickerRow};
 pub use screen::{Cell, Color, Frame, ShadowDiff, Span, Style, WriteStatus};
-pub use view::{Anchor, Projector, Viewport};
+pub use view::{Anchor, Projector, ToolDisplay, Viewport};

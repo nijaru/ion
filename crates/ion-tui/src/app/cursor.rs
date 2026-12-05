@@ -45,6 +45,9 @@ impl super::TuiApp {
             self.live_dirty = true;
             self.scheduler.immediate();
         }
+        if !live.text.is_empty() {
+            self.seal_open_group();
+        }
         self.transcript.set_live(live);
         self.scheduler.stream();
     }

@@ -1,14 +1,9 @@
 use std::ops::Range;
 
 use crate::{
-    Color, Frame, Style,
+    Frame, Style,
     display::{clip, clip_left, width},
-    view::style::{BOLD, BRAND, DIM},
-};
-
-const SELECT: Style = Style {
-    fg: Some(Color::Cyan),
-    ..BOLD
+    view::style::{BRAND, DIM, SELECT},
 };
 
 #[derive(Default)]

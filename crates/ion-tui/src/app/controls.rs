@@ -156,7 +156,7 @@ impl TuiApp {
     }
 
     pub(super) fn scroll(&mut self, by: isize) {
-        self.viewport.set_geometry(self.size.0, true, self.thinking);
+        self.set_view_geometry();
         let h = self.history_height();
         self.viewport.scroll(
             self.transcript.items(),

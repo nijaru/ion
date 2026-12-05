@@ -1,4 +1,4 @@
-use ion_core::{ItemKind, ToolStatus, transcript::ImageInfo};
+use ion_core::{Item, ItemKind, ToolStatus, transcript::ImageInfo};
 
 use crate::{
     Style,
@@ -6,10 +6,17 @@ use crate::{
 };
 
 use super::{
-    artifact::Preview,
+    artifact::{Artifacts, Preview},
     row::{Row, Rows},
-    style::{ACCENT, BOLD, DIM, ERR, OK, WARN},
+    style::{ACCENT, BOLD, BORDER, DIM, ERR, OK, WARN},
 };
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ToolDisplay {
+    #[default]
+    Compact,
+    Grouped,
+}
 
 pub(super) fn image(img: &ImageInfo) -> String {
     let size = if img.bytes < 1024 {
@@ -34,49 +41,33 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         return Rows::default();
     };
     let mut out = Rows::default();
-    let color = match status {
-        ToolStatus::Ok => OK,
-        ToolStatus::Error => ERR,
-        ToolStatus::Skipped | ToolStatus::Unknown => WARN,
-    };
-    let mut head = Row::plain("• ", color);
-    head.push(tool, BOLD);
-    if let Some(target) = target {
-        head.push(" ", DIM);
-        head.push(target, DIM);
-    }
+    let mut head = Row::plain("• ", status_style(*status));
+    name(&mut head, tool, target.as_deref());
     let text = captured.map_or(preview.as_str(), |p| &p.text);
     let partial = artifact.as_ref().is_some_and(|a| !a.complete);
     let diff = tool == "edit" && *status == ToolStatus::Ok;
-    let mut changes = Vec::new();
-    if diff {
-        let mut hunk = false;
-        let mut add = 0;
-        let mut del = 0;
-        for line in text.lines() {
-            hunk |= line.starts_with("@@");
-            if !hunk {
-                continue;
-            }
-            let style = diff_style(line, true);
-            add += usize::from(style == OK);
-            del += usize::from(style == ERR);
-            if style != Style::default() {
-                changes.push((line, style));
-            }
-        }
-        if !changes.is_empty() {
-            head.push(" (", DIM);
-            head.push(&format!("+{add}"), OK);
-            head.push(" ", DIM);
-            head.push(&format!("-{del}"), ERR);
-            if partial || captured.is_some_and(|p| p.clipped) {
-                head.push("…", DIM);
-            }
-            head.push(")", DIM);
-        }
-    }
+    let clipped = captured.is_some_and(|p| p.clipped);
+    let changes: Vec<_> = if diff {
+        changes(text).collect()
+    } else {
+        Vec::new()
+    };
+    stats(
+        &mut head,
+        changes.iter().map(|&(_, style)| style),
+        partial || clipped,
+    );
     match status {
+        ToolStatus::Error => {
+            let label = " · error";
+            let room = w.saturating_sub(width(label, w) as u16);
+            if room > 0 {
+                head = head.clipped(room);
+                head.push(label, ERR);
+            } else {
+                head = Row::plain("error", ERR);
+            }
+        }
         ToolStatus::Skipped => head.push(" · skipped", WARN),
         ToolStatus::Unknown => head.push(" · outcome unknown", WARN),
         ToolStatus::Ok
@@ -86,24 +77,31 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         }
         _ => {}
     }
-    out.push(head, 0);
+    out.push(head.clipped(w), 0);
 
-    let rail = Row::plain("  │ ", DIM);
-    if *status == ToolStatus::Error {
-        let line = preview
-            .lines()
-            .map(str::trim)
-            .find(|s| !s.is_empty())
-            .unwrap_or("Tool failed");
-        let error_rail = Row::plain("  │ ", Style { dim: true, ..ERR });
-        line_row(&mut out, line, ERR, &error_rail, w);
-    }
+    let error = *status == ToolStatus::Error;
+    let rail = rail(
+        w,
+        if error {
+            Style { dim: true, ..ERR }
+        } else {
+            BORDER
+        },
+    );
     if detail {
         let mut hunk = false;
         let mut at = 1;
+        let tail = captured.and_then(|p| p.tail.as_deref());
+        let text = if error && text.trim().is_empty() && tail.is_none_or(|s| s.trim().is_empty()) {
+            "Tool failed"
+        } else {
+            text
+        };
         for line in text.lines() {
             hunk |= line.starts_with("@@");
-            let style = if diff {
+            let style = if error {
+                ERR
+            } else if diff {
                 diff_style(line, hunk)
             } else {
                 Style::default()
@@ -111,10 +109,11 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
             out.literal(line, style, &rail, &rail, w, at);
             at += line.len() + 1;
         }
-        if let Some(tail) = captured.and_then(|p| p.tail.as_deref()) {
-            out.push(Row::plain("  │ …", DIM), at);
+        if let Some(tail) = tail {
+            out.literal("…", DIM, &rail, &rail, w, at);
             at += 1;
-            out.literal(tail, Style::default(), &rail, &rail, w, at);
+            let style = if error { ERR } else { Style::default() };
+            out.literal(tail, style, &rail, &rail, w, at);
             at += tail.len() + 1;
         }
         for img in images {
@@ -134,26 +133,24 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
                 out.push(Row::plain(format!("[{label}: artifact {id}]"), DIM), at);
             }
         }
+    } else if error {
+        line_row(&mut out, first_error(preview, text), ERR, &rail, w);
     } else if diff {
         for &(line, style) in changes.iter().take(8) {
             line_row(&mut out, line, style, &rail, w);
         }
-        if changes.len() > 8 || captured.is_some_and(|p| p.clipped) {
-            let more = if captured.is_some_and(|p| p.clipped) {
-                "≥"
-            } else {
-                ""
-            };
+        let extra = changes.len().saturating_sub(8);
+        if extra > 0 {
+            let more = if partial || clipped { "≥" } else { "" };
             line_row(
                 &mut out,
-                &format!(
-                    "… {more}+{} more lines (Ctrl+O)",
-                    changes.len().saturating_sub(8)
-                ),
+                &format!("… {more}+{extra} more lines (Ctrl+O)"),
                 DIM,
                 &rail,
                 w,
             );
+        } else if partial || clipped {
+            line_row(&mut out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
         }
     } else if tool == "bash"
         && *status == ToolStatus::Ok
@@ -188,6 +185,148 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         }
     }
     out
+}
+
+fn first_error<'a>(preview: &'a str, text: &'a str) -> &'a str {
+    [preview, text]
+        .into_iter()
+        .flat_map(str::lines)
+        .map(str::trim)
+        .find(|s| !s.is_empty() && *s != "[output omitted]")
+        .unwrap_or("Tool failed")
+}
+
+fn status_style(status: ToolStatus) -> Style {
+    match status {
+        ToolStatus::Ok => OK,
+        ToolStatus::Error => ERR,
+        ToolStatus::Skipped | ToolStatus::Unknown => WARN,
+    }
+}
+
+fn name(row: &mut Row, tool: &str, target: Option<&str>) {
+    row.push(tool, BOLD);
+    if let Some(target) = target {
+        row.push(" ", DIM);
+        row.push(target, DIM);
+    }
+}
+
+fn changes(text: &str) -> impl Iterator<Item = (&str, Style)> {
+    let mut hunk = false;
+    text.lines().filter_map(move |line| {
+        hunk |= line.starts_with("@@");
+        let style = diff_style(line, hunk);
+        (style != Style::default()).then_some((line, style))
+    })
+}
+
+fn stats(head: &mut Row, styles: impl Iterator<Item = Style>, clipped: bool) {
+    let (mut n, mut add, mut del) = (0, 0, 0);
+    for style in styles {
+        n += 1;
+        add += usize::from(style == OK);
+        del += usize::from(style == ERR);
+    }
+    if n > 0 {
+        head.push(" (", DIM);
+        head.push(&format!("+{add}"), OK);
+        head.push(" ", DIM);
+        head.push(&format!("-{del}"), ERR);
+        head.push(if clipped { "…)" } else { ")" }, DIM);
+    }
+}
+
+pub(crate) fn render_group(
+    items: &[&Item],
+    w: u16,
+    lead_blank: bool,
+    artifacts: &Artifacts,
+) -> Rows {
+    let mut out = Rows::default();
+    group_head(&mut out, items, w, lead_blank);
+    for (i, item) in items.iter().enumerate() {
+        group_child(&mut out, item, w, i + 1 == items.len(), artifacts);
+    }
+    out
+}
+
+pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bool) {
+    let mut counts = Vec::<(&str, usize)>::new();
+    let mut positions = std::collections::HashMap::new();
+    let (mut failed, mut warned) = (0, false);
+    for item in items {
+        let ItemKind::Tool { tool, status, .. } = &item.kind else {
+            unreachable!()
+        };
+        let i = *positions.entry(tool.as_str()).or_insert_with(|| {
+            counts.push((tool, 0));
+            counts.len() - 1
+        });
+        counts[i].1 += 1;
+        failed += usize::from(*status == ToolStatus::Error);
+        warned |= matches!(status, ToolStatus::Skipped | ToolStatus::Unknown);
+    }
+    if lead_blank {
+        out.push(Row::default(), 0);
+    }
+    let style = if failed > 0 {
+        ERR
+    } else if warned {
+        WARN
+    } else {
+        OK
+    };
+    let mut row = Row::plain("● ", style);
+    let n = items.len();
+    let plural = if n == 1 { "" } else { "s" };
+    row.push(&format!("{n} tool call{plural}"), BOLD);
+    for (i, (tool, n)) in counts.into_iter().enumerate() {
+        row.push(if i == 0 { " · " } else { ", " }, DIM);
+        row.push(&format!("{tool} {n}"), DIM);
+    }
+    if failed > 0 {
+        row.push(&format!(" · {failed} failed"), ERR);
+    }
+    out.push(row.clipped(w), 0);
+}
+
+pub(super) fn group_child(out: &mut Rows, item: &Item, w: u16, last: bool, artifacts: &Artifacts) {
+    let ItemKind::Tool {
+        tool,
+        status,
+        preview,
+        artifact,
+        target,
+        ..
+    } = &item.kind
+    else {
+        unreachable!()
+    };
+    let captured = artifact.as_ref().and_then(|a| artifacts.get(&a.id));
+    let text = captured.map_or(preview.as_str(), |p| &p.text);
+    let mut row = Row::plain(if last { "└ " } else { "├ " }, BORDER);
+    name(&mut row, tool, target.as_deref());
+    match status {
+        ToolStatus::Ok if tool == "edit" => stats(
+            &mut row,
+            changes(text).map(|(_, style)| style),
+            captured.is_some_and(|p| p.clipped) || artifact.as_ref().is_some_and(|a| !a.complete),
+        ),
+        ToolStatus::Error => row.push(&format!(" · {}", first_error(preview, text)), ERR),
+        ToolStatus::Skipped => row.push(" · skipped", WARN),
+        ToolStatus::Unknown => row.push(" · outcome unknown", WARN),
+        ToolStatus::Ok => {}
+    }
+    out.push(row.clipped(w), 1);
+}
+
+fn rail(w: u16, style: Style) -> Row {
+    match w {
+        0..=8 => Row::default(),
+        9..=16 => Row::plain("│ ", style),
+        _ => Row::plain("  │ ", style),
+    }
 }
 
 fn diff_style(line: &str, hunk: bool) -> Style {

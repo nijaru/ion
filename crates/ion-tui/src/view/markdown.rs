@@ -6,15 +6,29 @@ use crate::{Span, Style};
 
 use super::{
     row::{Row, Rows},
-    style::{BRAND, DIM, THINK, WARN},
+    style::{BORDER, CODE, HEADING, LINK, THINK},
 };
+
+mod table;
+use table::Table;
+
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
+
+pub(super) fn visible(text: &str) -> bool {
+    Parser::new_ext(text, OPTIONS).any(|event| match event {
+        Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => !s.is_empty(),
+        Event::Code(_) | Event::Rule | Event::Start(Tag::Table(_)) => true,
+        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => !info.trim().is_empty(),
+        _ => false,
+    })
+}
 
 pub(super) fn render(text: &str, w: u16) -> Rows {
     let mut md = Markdown {
         w,
         ..Markdown::default()
     };
-    for (event, at) in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
+    for (event, at) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         md.event(event, at);
     }
     md.flush();
@@ -28,12 +42,18 @@ struct Markdown {
     line: Vec<Span>,
     offsets: Vec<Range<usize>>,
     styles: Vec<Style>,
-    links: Vec<Option<String>>,
+    links: Vec<Link>,
+    table: Option<Table>,
     lists: Vec<List>,
     quotes: usize,
     code: bool,
     html: bool,
     blank: bool,
+}
+
+struct Link {
+    url: Option<String>,
+    text: String,
 }
 
 #[derive(Default)]
@@ -53,7 +73,12 @@ impl Markdown {
     }
 
     fn add(&mut self, text: &str, style: Style, at: Range<usize>) {
-        if !text.is_empty() {
+        if let Some(link) = self.links.last_mut() {
+            link.text.push_str(text);
+        }
+        if let Some(table) = &mut self.table {
+            table.add(text);
+        } else if !text.is_empty() {
             self.line.push(Span::new(text, style));
             self.offsets.push(at);
         }
@@ -86,14 +111,23 @@ impl Markdown {
             Event::Code(s) => self.add(
                 &s,
                 Style {
-                    fg: WARN.fg,
+                    fg: CODE.fg,
                     ..self.style()
                 },
                 at,
             ),
-            Event::SoftBreak | Event::HardBreak => self.flush(),
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some(link) = self.links.last_mut() {
+                    link.text.push(' ');
+                }
+                if let Some(table) = &mut self.table {
+                    table.add(" ");
+                } else {
+                    self.flush();
+                }
+            }
             Event::Rule => {
-                self.add(&"─".repeat(usize::from(self.w.min(24))), DIM, at);
+                self.add(&"─".repeat(usize::from(self.w.min(24))), BORDER, at);
                 self.break_block();
             }
             _ => {}
@@ -106,7 +140,7 @@ impl Markdown {
             Tag::Heading { .. } => self.styles.push(Style {
                 dim: style.dim,
                 italic: style.italic,
-                ..BRAND
+                ..HEADING
             }),
             Tag::Strong => self.styles.push(Style {
                 bold: true,
@@ -123,7 +157,7 @@ impl Markdown {
                 if let CodeBlockKind::Fenced(info) = kind
                     && let Some(lang) = info.split_whitespace().next()
                 {
-                    self.add(lang, DIM, at);
+                    self.add(lang, CODE, at);
                     self.flush();
                 }
             }
@@ -150,13 +184,38 @@ impl Markdown {
                     list.marker = Some(marker);
                 }
             }
+            Tag::Table(align) => {
+                self.flush();
+                self.table = Some(Table::new(at.start, align));
+            }
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.row(at.start);
+                }
+            }
+            Tag::TableCell => {
+                if let Some(table) = &mut self.table {
+                    table.cell();
+                }
+            }
             Tag::Link { dest_url, .. } => {
                 let safe = dest_url.split_once("://").is_some_and(|(scheme, rest)| {
                     !rest.is_empty()
                         && (scheme.eq_ignore_ascii_case("http")
                             || scheme.eq_ignore_ascii_case("https"))
                 }) && !dest_url.chars().any(char::is_control);
-                self.links.push(safe.then(|| dest_url.into_string()));
+                self.links.push(Link {
+                    url: safe.then(|| dest_url.into_string()),
+                    text: String::new(),
+                });
+                self.styles.push(if safe {
+                    Style {
+                        fg: LINK.fg,
+                        ..style
+                    }
+                } else {
+                    style
+                });
             }
             _ => {}
         }
@@ -194,9 +253,24 @@ impl Markdown {
                     list.marker = None;
                 }
             }
+            TagEnd::Table => {
+                if let Some(table) = self.table.take() {
+                    if std::mem::take(&mut self.blank) {
+                        self.out.push(Row::default(), table.at.saturating_sub(1));
+                    }
+                    table.render(&mut self.out, self.w);
+                    self.break_block();
+                }
+            }
             TagEnd::Link => {
-                if let Some(Some(url)) = self.links.pop() {
-                    self.add(&format!(" ({url})"), DIM, at.end..at.end);
+                self.styles.pop();
+                if let Some(Link {
+                    url: Some(url),
+                    text,
+                }) = self.links.pop()
+                    && text.trim() != url
+                {
+                    self.add(&format!(" ({url})"), LINK, at.end..at.end);
                 }
             }
             _ => {}
@@ -212,7 +286,7 @@ impl Markdown {
         let Some(at) = self.offsets.first().map(|r| r.start) else {
             return;
         };
-        let mut prefix = Row::plain("│ ".repeat(self.quotes), DIM);
+        let mut prefix = Row::plain("│ ".repeat(self.quotes), BORDER);
         let mut next = prefix.clone();
         for list in &mut self.lists {
             let indent = " ".repeat(list.indent);
@@ -223,8 +297,8 @@ impl Markdown {
             next.push(&indent, Style::default());
         }
         if self.code {
-            prefix.push("│ ", DIM);
-            next.push("│ ", DIM);
+            prefix.push("│ ", BORDER);
+            next.push("│ ", BORDER);
         }
         if std::mem::take(&mut self.blank) {
             self.out.push(Row::default(), at.saturating_sub(1));

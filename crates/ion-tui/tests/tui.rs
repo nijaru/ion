@@ -364,7 +364,7 @@ fn streaming_holds_open_fences_and_tables_until_the_block_closes() {
     assert!(screen(out.shadow().unwrap()).contains("fn demo() {}"));
     let output = String::from_utf8(out.into_inner()).unwrap();
     let (_, tail) = output.split_once("ion\x1b[0m").unwrap();
-    assert_eq!(tail.matches("\n\x1b[?7h").count(), 2);
+    assert_eq!(tail.matches("\n\x1b[?7h").count(), 3);
     assert!(tail.contains("rust"));
     assert!(!tail.contains("```rust"));
 }

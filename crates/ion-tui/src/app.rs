@@ -5,9 +5,9 @@ use ion_runtime::{Notice, RuntimeError};
 use ion_wire::{ContentPart, Effort, Usage};
 
 use crate::{
-    Composer, Frame, FrameScheduler, Paint, ShadowDiff, TermEvent, Viewport,
+    Composer, Frame, FrameScheduler, Paint, ShadowDiff, TermEvent, ToolDisplay, Viewport,
     screen::{RowStatus, WriteStatus, geometry, terminal_size},
-    view::{Compact, LiveRows},
+    view::{ItemGroup, LiveRows},
 };
 
 mod activity;
@@ -88,7 +88,10 @@ pub struct TuiApp {
     dock: u16,
     next_item: usize,
     header_consumed: bool,
-    compact: Option<Compact>,
+    publication: Option<inline::Publication>,
+    prev_visible_group: ItemGroup,
+    flush_group: Option<usize>,
+    tool_display: ToolDisplay,
     pending_row: Option<bool>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -133,7 +136,10 @@ impl TuiApp {
             dock: 0,
             next_item: 0,
             header_consumed: false,
-            compact: None,
+            publication: None,
+            prev_visible_group: ItemGroup::Other,
+            flush_group: None,
+            tool_display: ToolDisplay::default(),
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),

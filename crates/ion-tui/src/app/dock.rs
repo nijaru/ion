@@ -6,12 +6,13 @@ use crate::{
     display::{clip, clip_left, spans, width},
     view::{
         Row,
-        style::{BRAND, DIM, WARN},
+        style::{BORDER, BRAND, DIM, WARN},
     },
 };
 
 pub(super) struct DockLayout {
     pub live: Range<u16>,
+    pub inline_rows: Vec<Row>,
     dock: Option<BottomDock>,
 }
 
@@ -54,6 +55,7 @@ impl TuiApp {
         if self.mode == Mode::Viewer {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
+                inline_rows: Vec::new(),
                 dock: None,
             };
         }
@@ -99,20 +101,16 @@ impl TuiApp {
                 },
             )
         };
-        let live = if inline {
-            let n = self
-                .live_rows
-                .slices()
-                .iter()
-                .map(|rows| rows.len())
-                .sum::<usize>();
-            let n = (n.min(6) as u16).min(y.saturating_sub(reserve));
-            y - n..y
+        let (live, inline_rows) = if inline {
+            let cap = usize::from(y.saturating_sub(reserve).min(6));
+            let rows = self.inline_rows(cap);
+            (y - rows.len() as u16..y, rows)
         } else {
-            0..y
+            (0..y, Vec::new())
         };
         DockLayout {
             live,
+            inline_rows,
             dock: Some(BottomDock {
                 top,
                 bottom,
@@ -120,6 +118,26 @@ impl TuiApp {
                 body,
             }),
         }
+    }
+
+    fn inline_rows(&self, cap: usize) -> Vec<Row> {
+        if cap == 0 {
+            return Vec::new();
+        }
+        let mut group = self.open_group_rows();
+        if group.len() > cap {
+            if group[0].spans.is_empty() {
+                group.remove(0);
+            }
+            if group.len() > cap {
+                group.drain(1..group.len() - cap + 1);
+            }
+        }
+        let live = self.live_rows.slices();
+        let n = live.iter().map(|rows| rows.len()).sum::<usize>();
+        let skip = n.saturating_sub(cap - group.len());
+        group.extend(live.into_iter().flatten().skip(skip).cloned());
+        group
     }
 
     pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {
@@ -244,15 +262,20 @@ fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>, marker: Option<&str>)
         let n = (width(&row.text(), w) as u16).min(w);
         let before = if w - n >= 6 { 4 } else { 0 };
         if before != 0 {
-            frame.put_str(0, y, "───", DIM);
+            frame.put_str(0, y, "───", BORDER);
         }
         frame.put_spans(before, y, &row.spans, n);
         let after = before + n;
         if w - after > 1 {
-            frame.put_str(after + 1, y, &"─".repeat(usize::from(w - after - 1)), DIM);
+            frame.put_str(
+                after + 1,
+                y,
+                &"─".repeat(usize::from(w - after - 1)),
+                BORDER,
+            );
         }
     } else {
-        frame.put_str(0, y, &"─".repeat(usize::from(w)), DIM);
+        frame.put_str(0, y, &"─".repeat(usize::from(w)), BORDER);
     }
     if let Some(marker) = marker {
         frame.put_str(w, y, marker, DIM);

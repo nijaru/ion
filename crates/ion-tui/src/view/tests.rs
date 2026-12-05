@@ -8,7 +8,7 @@ use super::{
     markdown,
     project::Layout,
     row::Row,
-    style::{ACCENT, BOLD, BRAND, DIM, ERR, OK, THINK, WARN},
+    style::{ACCENT, BOLD, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
     tool,
 };
 
@@ -58,7 +58,7 @@ fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
     assert!(
         link.spans
             .iter()
-            .any(|s| s.text == " (https://example.com)" && s.style == DIM)
+            .any(|s| s.text == "site (https://example.com)" && s.style == LINK)
     );
 
     let mut frame = Frame::new(100, 20);
@@ -174,7 +174,7 @@ fn compact_bash_discloses_a_clipped_line_only_when_it_does_not_fit() {
 }
 
 #[test]
-fn user_turn_spacing_and_tool_arguments_preserve_raw_markdown() {
+fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
     let id = ItemId {
         seq: Seq(7),
         sub: 0,
@@ -186,30 +186,11 @@ fn user_turn_spacing_and_tool_arguments_preserve_raw_markdown() {
             parts: vec![ContentPart::Text("**literal**".into())],
         }),
     };
-    let layout = Layout::new(&prompt, 80, false, false, false, None);
+    let layout = Layout::new(&prompt, 80, false, false, true, None);
     assert!(layout.rows[0].spans.is_empty());
     let row = line(&layout.rows, "› **literal**");
     assert_eq!(row.spans[0].style, BRAND);
     assert_eq!(row.spans[1].style, BOLD);
-
-    let tool_call = Item {
-        id,
-        kind: ItemKind::Assistant(Message {
-            role: Role::Assistant,
-            parts: vec![ContentPart::ToolCall {
-                id: "call".into(),
-                name: "bash".into(),
-                args: r#"{"command":"**literal**"}"#.parse().unwrap_or_default(),
-            }],
-        }),
-    };
-    let layout = Layout::new(&tool_call, 80, true, false, false, None);
-    line(&layout.rows, r#"bash {"command":"**literal**"}"#);
-    assert!(
-        Layout::new(&tool_call, 80, false, false, false, None)
-            .rows
-            .is_empty()
-    );
 }
 
 #[test]
@@ -227,7 +208,7 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         (ItemKind::Steer(msg), 19, "Steer › Check", "  function"),
     ] {
         let item = Item { id, kind };
-        let layout = Layout::new(&item, w, false, false, true, None);
+        let layout = Layout::new(&item, w, false, false, false, None);
         assert_eq!(
             layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
             [first, next, "  ", "  **raw**", "  "]
@@ -245,8 +226,8 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
             parts: vec![ContentPart::Text("Looks good.".into())],
         }),
     };
-    let tool = Layout::new(&tool, 80, false, false, true, None);
-    let layout = Layout::new(&reply, 80, false, false, false, None);
+    let tool = Layout::new(&tool, 80, false, false, false, None);
+    let layout = Layout::new(&reply, 80, false, false, true, None);
     let rows = tool
         .rows
         .iter()
@@ -255,9 +236,259 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         .collect::<Vec<_>>();
     assert_eq!(&rows[rows.len() - 3..], ["  │ diff-ok", "", "Looks good."]);
     assert_eq!(layout.starts, [0, 0]);
-    let first = Layout::new(&reply, 80, false, false, true, None);
+    let first = Layout::new(&reply, 80, false, false, false, None);
     assert_eq!(
         first.rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["Looks good."]
     );
+}
+
+#[test]
+fn no_color_strips_colors_but_preserves_sgr_structure() {
+    // Crossterm reads NO_COLOR once per process; don't mutate the test runner's environment.
+    const CHILD: &str = "ION_TEST_NO_COLOR_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "view::tests::no_color_strips_colors_but_preserves_sgr_structure",
+            ])
+            .env(CHILD, "1")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return;
+    }
+    let mut frame = Frame::new(10, 2);
+    let style = Style {
+        fg: ERR.fg,
+        bg: OK.fg,
+        bold: true,
+        ..THINK
+    };
+    frame.put_str(0, 0, "styled", style);
+    let mut out = ShadowDiff::new(Vec::new());
+    out.paint(frame).unwrap();
+    let ansi = String::from_utf8(out.into_inner()).unwrap();
+    assert!(ansi.contains("\x1b[1m\x1b[2m\x1b[3mstyled"), "{ansi:?}");
+    assert!(
+        !ansi.contains("\x1b[38;") && !ansi.contains("\x1b[48;"),
+        "{ansi:?}"
+    );
+}
+
+fn item(seq: u64, kind: ItemKind) -> Item {
+    Item {
+        id: ItemId {
+            seq: Seq(seq),
+            sub: 0,
+        },
+        kind,
+    }
+}
+
+fn assistant(parts: Vec<ContentPart>) -> ItemKind {
+    ItemKind::Assistant(Message {
+        role: Role::Assistant,
+        parts,
+    })
+}
+
+fn call() -> ContentPart {
+    ContentPart::ToolCall {
+        id: "call".into(),
+        name: "bash".into(),
+        args: r#"{"command":"hidden argument"}"#.parse().unwrap(),
+    }
+}
+
+#[test]
+fn history_uses_semantic_tools_and_prints_the_diagnostic_once() {
+    let items = [
+        item(
+            1,
+            assistant(vec![
+                call(),
+                ContentPart::ToolResult {
+                    call_id: "call".into(),
+                    name: "bash".into(),
+                    text: "hidden result".into(),
+                    images: vec![],
+                    is_error: true,
+                },
+            ]),
+        ),
+        item(
+            2,
+            kind("bash", ToolStatus::Error, "failed once\nfull detail"),
+        ),
+    ];
+    let rows = super::Viewport::default().rows(&items, &[], 80, 20, true);
+    assert_eq!(
+        rows,
+        [
+            "• bash src/**main**.rs · error",
+            "  │ failed once",
+            "  │ full detail"
+        ]
+    );
+}
+
+#[test]
+fn spacing_skips_invisible_tool_call_items() {
+    let items = [
+        item(
+            1,
+            ItemKind::User(Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("Start".into())],
+            }),
+        ),
+        item(2, assistant(vec![call()])),
+        item(3, kind("read", ToolStatus::Ok, "")),
+        item(4, assistant(vec![call()])),
+        item(5, kind("write", ToolStatus::Ok, "")),
+        item(6, assistant(vec![ContentPart::Text("Done".into())])),
+    ];
+    let rows = super::Viewport::default().rows(&items, &[], 80, 20, false);
+    assert_eq!(
+        rows,
+        [
+            "› Start",
+            "",
+            "• read src/**main**.rs",
+            "• write src/**main**.rs",
+            "",
+            "Done"
+        ]
+    );
+}
+
+#[test]
+fn clipped_small_edit_reports_omission_without_a_zero_count() {
+    let edit = kind("edit", ToolStatus::Ok, "Edited");
+    let capture = Preview {
+        text: "@@ -1 +1 @@\n-before\n+after\n".into(),
+        tail: None,
+        clipped: true,
+    };
+    let rows = tool::render(&edit, 80, false, Some(&capture)).rows;
+    assert_eq!(
+        rows.last().unwrap().text(),
+        "  │ … more lines clipped (Ctrl+O)"
+    );
+}
+
+#[test]
+fn grouped_tools_show_the_run_tree_diff_stats_and_error_summary() {
+    let items = [
+        item(
+            1,
+            kind("edit", ToolStatus::Ok, "@@ -1 +1,2 @@\n-old\n+new\n+line"),
+        ),
+        item(2, assistant(vec![call()])),
+        item(
+            3,
+            kind("bash", ToolStatus::Error, "failed once\nfull detail"),
+        ),
+    ];
+    let mut view = super::Viewport::default();
+    view.set_geometry(80, false, false, tool::ToolDisplay::Grouped);
+    let rows = view.render(&items, [&[]; 3], 20, None);
+    assert_eq!(
+        rows.iter().map(Row::text).collect::<Vec<_>>(),
+        [
+            "● 2 tool calls · edit 1, bash 1 · 1 failed",
+            "├ edit src/**main**.rs (+2 -1)",
+            "└ bash src/**main**.rs · failed once",
+        ]
+    );
+    view.set_geometry(80, true, false, tool::ToolDisplay::Grouped);
+    let rows = view.render(&items, [&[]; 3], 20, None);
+    line(&rows, "  │ full detail");
+    assert!(!rows[0].text().starts_with('●'));
+}
+
+#[test]
+fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
+    use super::live::{LiveOffset::*, LiveRows};
+    let mut rows = LiveRows::default();
+    let mut live = ion_core::LiveTail {
+        text: "é intro\n```rust\n**literal**".into(),
+        reasoning: "reason".into(),
+        ..Default::default()
+    };
+    rows.update(&live, 80, true, false);
+    let body = live.text.find("**literal**").unwrap();
+    assert_eq!(rows.slices()[1][0].text(), "é intro");
+    line(rows.slices()[2], "│ **literal**");
+    assert_eq!(rows.offset(0), Some(Reasoning(0)));
+    assert_eq!(rows.offset(4), Some(Text(body)));
+    live.text += "\n``";
+    rows.update(&live, 80, true, true);
+    assert_eq!(rows.offset(4), Some(Text(body)));
+    assert_eq!(rows.offset(5), None);
+    live.text += "`\n\n| A | B |\n|---|---|\n| x | y |\n";
+    rows.update(&live, 80, true, true);
+    assert_eq!(rows.offset(4), Some(Text(body)));
+    let header = live.text.find("| A").unwrap();
+    line(rows.slices()[2], "| A | B |");
+    assert_eq!(rows.offset(6), Some(Text(header)));
+    live.text += "\nend";
+    rows.update(&live, 80, true, true);
+    line(rows.slices()[1], "A │ B");
+    line(rows.slices()[1], "x │ y");
+    assert_eq!(rows.offset(6), Some(Text(header)));
+    assert_eq!(rows.offset(10), Some(Text(live.text.len() - 3)));
+    assert_eq!(rows.offset(11), None);
+}
+
+#[test]
+fn tables_align_columns_and_autolinks_are_plain_single_urls() {
+    let rows = markdown::render("| Left | Right |\n| :--- | ---: |\n| 猫 | 4 |\n\n<https://example.com>\n\n[https://example.com/A](https://example.com/a)", 80).rows;
+    assert_eq!(
+        rows.iter().map(Row::text).collect::<Vec<_>>(),
+        [
+            "Left │ Right",
+            "─────┼──────",
+            "猫   │     4",
+            "",
+            "https://example.com",
+            "",
+            "https://example.com/A (https://example.com/a)",
+        ]
+    );
+    assert_eq!(rows[4].spans[0].style, LINK);
+    let mut frame = Frame::new(80, 10);
+    frame.put_spans(0, 0, &rows[4].spans, 80);
+    let mut out = ShadowDiff::new(Vec::new());
+    out.paint(frame).unwrap();
+    assert!(!out.into_inner().windows(3).any(|s| s == b"\x1b]8"));
+}
+
+#[test]
+fn narrow_tool_rows_keep_diagnostics_and_fit() {
+    let err = kind("bash", ToolStatus::Error, "first\nsecond");
+    for w in 1..=24 {
+        let rows = tool::render(&err, w, true, None).rows;
+        assert!(
+            rows.iter()
+                .all(|r| crate::display::width(&r.text(), w) <= usize::from(w))
+        );
+        if w >= 5 {
+            assert!(rows[0].text().ends_with("error"));
+        }
+        assert!(
+            rows[1..]
+                .iter()
+                .map(|r| r.content())
+                .collect::<String>()
+                .contains("first"),
+            "width {w}"
+        );
+    }
 }

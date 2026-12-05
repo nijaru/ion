@@ -10,7 +10,7 @@ use super::{
     live::{LiveOffset, MarkdownCut},
     markdown,
     row::{Row, Rows},
-    style::{BOLD, BRAND, DIM, THINK, WARN},
+    style::{BOLD, BORDER, BRAND, DIM, THINK, WARN},
     tool,
 };
 
@@ -29,7 +29,7 @@ impl Projector {
     }
 
     pub fn compact(item: &Item, w: u16) -> Vec<String> {
-        Layout::new(item, w, false, false, true, None)
+        Layout::new(item, w, false, false, false, None)
             .rows
             .into_iter()
             .map(|row| row.text())
@@ -48,15 +48,23 @@ impl Compact {
         item: &Item,
         w: u16,
         thinking: bool,
-        first: bool,
+        lead_blank: bool,
         preview: Option<&Preview>,
     ) -> Self {
         Self {
-            rows: Layout::new(item, w, false, thinking, first, preview)
+            rows: Layout::new(item, w, false, thinking, lead_blank, preview)
                 .rows
                 .into(),
             w,
             words: matches!(item.kind, ItemKind::User(_) | ItemKind::Steer(_)),
+        }
+    }
+
+    pub(crate) fn from_rows(rows: Rows, w: u16) -> Self {
+        Self {
+            rows: rows.rows.into(),
+            w,
+            words: false,
         }
     }
 
@@ -96,7 +104,9 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
     };
     let mut last = None;
     for part in &msg.parts {
-        let text = part_text(part);
+        let Some(text) = part_text(part) else {
+            continue;
+        };
         if matches!(
             (offset, part),
             (LiveOffset::Text(_), ContentPart::Text(_))
@@ -113,27 +123,21 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
     last
 }
 
-fn part_text(part: &ContentPart) -> Cow<'_, str> {
-    match part {
+fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
+    Some(match part {
         ContentPart::Text(s) | ContentPart::Reasoning { text: s, .. } => s.as_str().into(),
         ContentPart::Image(img) => tool::image(&ImageInfo::from(img)).into(),
-        ContentPart::ToolCall { name, args, .. } => format!("{name} {args}").into(),
-        ContentPart::ToolResult { name, text, .. } => format!("{name}\n{text}").into(),
-    }
+        ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => return None,
+    })
 }
 
-fn message(
-    out: &mut Rows,
-    msg: &Message,
-    w: u16,
-    detail: bool,
-    thinking: bool,
-    user: Option<&str>,
-) {
+fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: Option<&str>) {
     let mut at = usize::from(user.is_some());
     let mut prompt = user;
     for part in &msg.parts {
-        let text = part_text(part);
+        let Some(text) = part_text(part) else {
+            continue;
+        };
         if user.is_some() {
             let prefix = prompt
                 .take()
@@ -154,13 +158,10 @@ fn message(
                     }
                 }
                 ContentPart::Reasoning { .. } if thinking => {
-                    let rail = Row::plain("  │ ", DIM);
+                    let rail = Row::plain("  │ ", BORDER);
                     out.literal(&text, THINK, &rail, &rail, w, at);
                 }
                 ContentPart::Image(_) => plain(out, &text, DIM, w, at),
-                ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } if detail => {
-                    plain(out, &text, DIM, w, at);
-                }
                 _ => {}
             }
         }
@@ -170,6 +171,57 @@ fn message(
 
 fn plain(out: &mut Rows, text: &str, style: Style, w: u16, at: usize) {
     out.literal(text, style, &Row::default(), &Row::default(), w, at);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ItemGroup {
+    Message,
+    Tool,
+    Other,
+}
+
+impl ItemGroup {
+    pub(crate) fn lead_blank(self, prev: Option<Self>) -> bool {
+        prev.is_some() && !(self == Self::Tool && prev == Some(Self::Tool))
+    }
+}
+
+pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
+    Some(match &item.kind {
+        ItemKind::User(msg) | ItemKind::Steer(msg)
+            if !msg.parts.iter().any(|p| {
+                matches!(
+                    p,
+                    ContentPart::Text(_) | ContentPart::Reasoning { .. } | ContentPart::Image(_)
+                )
+            }) =>
+        {
+            return None;
+        }
+        ItemKind::Assistant(msg) if !msg.parts.iter().any(|p| assistant_part(p, thinking)) => {
+            return None;
+        }
+        ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Assistant(_) => ItemGroup::Message,
+        ItemKind::Tool { .. } => ItemGroup::Tool,
+        ItemKind::Compaction { .. } | ItemKind::Notice(_) => ItemGroup::Other,
+    })
+}
+
+pub(crate) fn tool_run(items: &[Item], start: usize, thinking: bool) -> usize {
+    start
+        + items[start..]
+            .iter()
+            .take_while(|item| matches!(item_group(item, thinking), None | Some(ItemGroup::Tool)))
+            .count()
+}
+
+fn assistant_part(part: &ContentPart, thinking: bool) -> bool {
+    match part {
+        ContentPart::Text(s) => markdown::visible(s),
+        ContentPart::Reasoning { .. } => thinking,
+        ContentPart::Image(_) => true,
+        _ => false,
+    }
 }
 
 pub(super) struct Layout {
@@ -183,29 +235,20 @@ impl Layout {
         w: u16,
         detail: bool,
         thinking: bool,
-        first: bool,
+        lead_blank: bool,
         preview: Option<&Preview>,
     ) -> Self {
         let mut out = Rows::default();
         match &item.kind {
             ItemKind::User(msg) | ItemKind::Steer(msg) => {
-                if !first && matches!(item.kind, ItemKind::User(_)) {
-                    out.push(Row::default(), 0);
-                }
                 let gutter = if matches!(item.kind, ItemKind::User(_)) {
                     "› "
                 } else {
                     "Steer › "
                 };
-                message(&mut out, msg, w, detail, thinking, Some(gutter));
+                message(&mut out, msg, w, thinking, Some(gutter));
             }
-            ItemKind::Assistant(msg) => {
-                message(&mut out, msg, w, detail, thinking, None);
-                if !first && !out.rows.is_empty() {
-                    out.rows.insert(0, Row::default());
-                    out.starts.insert(0, 0);
-                }
-            }
+            ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, None),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {
                 summary, pinned, ..
@@ -224,6 +267,14 @@ impl Layout {
             }
             ItemKind::Notice(s) => plain(&mut out, s, WARN, w, 0),
         }
+        if lead_blank && !out.rows.is_empty() {
+            out.rows.insert(0, Row::default());
+            out.starts.insert(0, 0);
+        }
+        Self::from_rows(out)
+    }
+
+    pub fn from_rows(out: Rows) -> Self {
         Self {
             rows: out.rows,
             starts: out.starts,

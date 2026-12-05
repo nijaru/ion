@@ -88,3 +88,40 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
     assert_eq!(app.next_action(), None);
     assert_eq!(app.active, Some(TurnId(1)));
 }
+
+#[test]
+fn wrapped_phrase_jumps_to_its_starting_row() {
+    let mut app = TuiApp::new(24, 5);
+    tool(
+        &mut app,
+        1,
+        "bash",
+        "before\n0123456789 Alpha BETA gamma\nafter".into(),
+    );
+    keys(&mut app, b"\x0f/alpha beta\r");
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.hits.len(), 1);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let top: String = frame.cells()[24..48].iter().map(|c| c.ch).collect();
+    assert!(top.contains("0123456789 Alpha"), "{top:?}");
+    assert!(highlighted(&mut app).contains("Alpha"));
+}
+
+#[test]
+fn narrow_search_header_keeps_escape_visible() {
+    let mut app = TuiApp::new(24, 8);
+    keys(&mut app, b"\x0f/a very long search phrase");
+    for confirm in [false, true] {
+        if confirm {
+            keys(&mut app, b"\r");
+        }
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let header: String = frame.cells()[..24].iter().map(|c| c.ch).collect();
+        assert!(
+            header.starts_with("Search: ") && header.trim_end().ends_with("Esc"),
+            "{header:?}"
+        );
+    }
+}
