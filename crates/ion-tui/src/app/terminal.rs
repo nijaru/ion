@@ -45,6 +45,7 @@ mod local {
         let mut app = TuiApp::new(w, h);
         app.set_mode(mode);
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
+        out.set_inline_origin(tty.initial_cursor());
         out.probe_geometry(Terminal::probe);
         drive(
             session,
@@ -72,6 +73,7 @@ mod local {
         let mut app = TuiApp::new(w, h);
         app.set_mode(mode);
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
+        out.set_inline_origin(tty.initial_cursor());
         out.probe_geometry(Terminal::probe);
         let mut events = if let Some(text) = prompt {
             VecDeque::from([
@@ -170,7 +172,7 @@ mod local {
                 sessions_load = token.map(|id| (id, Box::pin(host.sessions())));
             }
             if open {
-                match app.render(now, out) {
+                match app.render_with_cursor(now, out, || tty.recover_cursor()) {
                     Ok(_) => {}
                     Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
                     Err(err) => return Err(err),

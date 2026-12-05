@@ -263,6 +263,15 @@ impl TuiApp {
         now: Instant,
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
+        self.render_with_cursor(now, out, || None)
+    }
+
+    fn render_with_cursor<W: Write>(
+        &mut self,
+        now: Instant,
+        out: &mut ShadowDiff<W>,
+        cursor: impl FnOnce() -> Option<(u16, u16)>,
+    ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
         out.set_geometry(self.terminal_size);
         if std::mem::take(&mut self.resized) {
@@ -286,7 +295,10 @@ impl TuiApp {
         };
         self.update_live(paint);
         let layout = self.dock_layout();
-        if !self.sync_surface(out, &layout)? || !self.publish(out)? {
+        if !self.sync_surface(out, &layout)?
+            || out.clear_resized_dock(cursor)? != WriteStatus::Drained
+            || !self.publish(out)?
+        {
             self.scheduler.immediate();
             return Ok(None);
         }

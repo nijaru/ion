@@ -1,9 +1,6 @@
 use super::*;
 use crate::Frame;
 
-const W: u16 = 24;
-const H: u16 = 16;
-
 struct Viewport {
     rows: Vec<Vec<u8>>,
     x: usize,
@@ -11,30 +8,83 @@ struct Viewport {
 }
 
 struct Terminal {
+    w: usize,
+    h: usize,
     view: Viewport,
     primary: Option<Viewport>,
     history: Vec<Vec<u8>>,
 }
 
 impl Viewport {
-    fn blank() -> Self {
+    fn blank(w: usize, h: usize) -> Self {
         Self {
-            rows: vec![vec![b' '; W as usize]; H as usize],
+            rows: vec![vec![b' '; w]; h],
             x: 0,
             y: 0,
         }
     }
+
+    fn resize(&mut self, w: usize, h: usize) -> Vec<Vec<u8>> {
+        let mut rows = Vec::new();
+        let cursor = self.y;
+        for (y, row) in self.rows.drain(..).enumerate() {
+            let len = row.iter().rposition(|&b| b != b' ').map_or(1, |i| i + 1);
+            if y == cursor {
+                self.y = rows.len() + (self.x.min(len - 1) / w);
+                self.x %= w;
+            }
+            for chunk in row[..len].chunks(w) {
+                let mut row = chunk.to_vec();
+                row.resize(w, b' ');
+                rows.push(row);
+            }
+        }
+        while rows.len() > h && rows.len() > self.y + 1 && line(&rows[rows.len() - 1]).is_empty() {
+            rows.pop();
+        }
+        let n = rows.len().saturating_sub(h);
+        let history = rows.drain(..n).collect();
+        rows.resize(h, vec![b' '; w]);
+        self.y = self.y.saturating_sub(n);
+        self.rows = rows;
+        history
+    }
 }
 
 impl Terminal {
+    fn new(w: u16, h: u16) -> Self {
+        let (w, h) = (usize::from(w), usize::from(h));
+        Self {
+            w,
+            h,
+            view: Viewport::blank(w, h),
+            primary: None,
+            history: Vec::new(),
+        }
+    }
+
+    fn resize(&mut self, w: u16, h: u16) {
+        (self.w, self.h) = (w.into(), h.into());
+        let history = self.view.resize(self.w, self.h);
+        if let Some(primary) = &mut self.primary {
+            self.history.extend(primary.resize(self.w, self.h));
+        } else {
+            self.history.extend(history);
+        }
+    }
+
+    fn drain(&mut self, out: &mut ShadowDiff<Vec<u8>>) {
+        self.feed(&std::mem::take(&mut out.out));
+    }
+
     fn feed(&mut self, mut s: &[u8]) {
         while let Some((&b, rest)) = s.split_first() {
             s = rest;
             match b {
                 b'\r' => self.view.x = 0,
-                b'\n' if self.view.y + 1 == H as usize => {
+                b'\n' if self.view.y + 1 == self.h => {
                     let row = self.view.rows.remove(0);
-                    self.view.rows.push(vec![b' '; W as usize]);
+                    self.view.rows.push(vec![b' '; self.w]);
                     if self.primary.is_none() {
                         self.history.push(row);
                     }
@@ -42,16 +92,17 @@ impl Terminal {
                 b'\n' => self.view.y += 1,
                 0x1b => {
                     assert_eq!(s[0], b'[');
-                    let end = s
+                    let end = s[1..]
                         .iter()
-                        .position(|b| (0x40..=0x7e).contains(b) && *b != b'[')
-                        .unwrap();
+                        .position(|b| (0x40..=0x7e).contains(b))
+                        .unwrap()
+                        + 1;
                     self.csi(s[end], std::str::from_utf8(&s[1..end]).unwrap());
                     s = &s[end + 1..];
                 }
                 b' '..=b'~' => {
                     self.view.rows[self.view.y][self.view.x] = b;
-                    self.view.x = (self.view.x + 1).min(W as usize - 1);
+                    self.view.x = (self.view.x + 1).min(self.w - 1);
                 }
                 _ => panic!("unexpected output byte {b}"),
             }
@@ -62,28 +113,24 @@ impl Terminal {
         match cmd {
             b'H' => {
                 let (y, x) = args.split_once(';').unwrap();
-                self.view.x = x.parse::<usize>().unwrap() - 1;
-                self.view.y = y.parse::<usize>().unwrap() - 1;
+                self.view.x = (x.parse::<usize>().unwrap() - 1).min(self.w - 1);
+                self.view.y = (y.parse::<usize>().unwrap() - 1).min(self.h - 1);
             }
-            b'J' if args == "2" => {
+            b'A' => self.view.y = self.view.y.saturating_sub(args.parse().unwrap_or(1)),
+            b'J' if args == "2" && self.primary.is_some() => {
                 for row in &mut self.view.rows {
                     row.fill(b' ');
                 }
             }
-            b'J' => {
+            b'J' if args.is_empty() => {
                 self.view.rows[self.view.y][self.view.x..].fill(b' ');
                 for row in &mut self.view.rows[self.view.y + 1..] {
                     row.fill(b' ');
                 }
             }
-            b'T' => {
-                for _ in 0..args.parse::<usize>().unwrap_or(1) {
-                    self.view.rows.pop();
-                    self.view.rows.insert(0, vec![b' '; W as usize]);
-                }
-            }
             b'h' if args == "?1049" => {
-                self.primary = Some(std::mem::replace(&mut self.view, Viewport::blank()));
+                let alt = Viewport::blank(self.w, self.h);
+                self.primary = Some(std::mem::replace(&mut self.view, alt));
             }
             b'l' if args == "?1049" => self.view = self.primary.take().unwrap(),
             b'h' | b'l' | b'm' | b'u' => {}
@@ -95,69 +142,84 @@ impl Terminal {
         self.history
             .iter()
             .chain(&self.view.rows)
-            .map(|row| std::str::from_utf8(row).unwrap().trim_end())
+            .map(|row| line(row))
     }
+
+    fn expect(&self, history: &[&str], screen: &[&str]) {
+        assert_eq!(self.history.len(), history.len());
+        assert!(screen.len() <= self.h);
+        let mut expected = [history, screen].concat();
+        expected.resize(history.len() + self.h, "");
+        assert_eq!(self.lines().collect::<Vec<_>>(), expected);
+    }
+}
+
+fn line(row: &[u8]) -> &str {
+    std::str::from_utf8(row).unwrap().trim_end()
+}
+
+fn start(term: &Terminal, origin: Option<(u16, u16)>) -> ShadowDiff<Vec<u8>> {
+    let mut out = ShadowDiff::new(Vec::new());
+    out.set_geometry((term.w as u16, term.h as u16));
+    out.set_inline_origin(origin);
+    out.enter_inline(4).unwrap();
+    out
 }
 
 fn repaint(out: &mut ShadowDiff<Vec<u8>>, rows: u16) {
-    let mut frame = Frame::new(W, H);
-    for y in H - rows..H {
+    let (w, h) = out.geometry;
+    let mut frame = Frame::new(w, h);
+    for y in h - rows..h {
         frame.put_str(0, y, "dock", Style::default());
     }
-    frame.set_cursor(Some((2, H - 2)));
+    frame.set_cursor(Some((2, h - 2)));
     assert_eq!(out.paint(frame).unwrap(), WriteStatus::Drained);
 }
 
-fn publish(out: &mut ShadowDiff<Vec<u8>>, expected: &mut Vec<String>, rows: &[String]) {
+fn publish(out: &mut ShadowDiff<Vec<u8>>, rows: &[&str]) {
+    out.begin_tick();
     for row in rows {
         assert_eq!(
-            out.commit_row(&[Span::new(row, Style::default())]).unwrap(),
+            out.commit_row(&[Span::new(*row, Style::default())])
+                .unwrap(),
             Some(WriteStatus::Drained)
         );
         assert!(matches!(
             out.take_row(),
             Some(super::super::RowStatus::Published)
         ));
-        expected.push(row.clone());
     }
 }
 
 #[test]
 fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
-    let mut term = Terminal {
-        view: Viewport::blank(),
-        primary: None,
-        history: Vec::new(),
-    };
-    let mut expected = (0..H).map(|i| format!("shell-{i:02}")).collect::<Vec<_>>();
+    let mut term = Terminal::new(24, 16);
+    let mut expected = (0..16).map(|i| format!("shell-{i:02}")).collect::<Vec<_>>();
     term.feed(expected.join("\r\n").as_bytes());
-
-    let mut out = ShadowDiff::new(Vec::new());
-    out.set_geometry((W, H));
-    out.enter_inline(4).unwrap();
+    let mut out = start(&term, None);
     for batch in 0..3 {
-        out.begin_tick();
         let rows = (0..6)
             .map(|i| format!("old-{batch}-{i}"))
             .collect::<Vec<_>>();
-        publish(&mut out, &mut expected, &rows);
+        publish(
+            &mut out,
+            &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        expected.extend(rows);
         repaint(&mut out, 4);
     }
-    term.feed(&std::mem::take(&mut out.out));
-    assert!(term.history.len() > H as usize);
+    term.drain(&mut out);
+    assert!(term.history.len() > 16);
     assert!(term.lines().take(expected.len()).eq(&expected));
 
     out.enter_inline(10).unwrap();
     repaint(&mut out, 10);
     out.enter_inline(4).unwrap();
-    out.begin_tick();
-    publish(
-        &mut out,
-        &mut expected,
-        &["row-a".into(), "row-b".into(), "row-c".into()],
-    );
+    let rows = ["row-a", "row-b", "row-c"];
+    publish(&mut out, &rows);
+    expected.extend(rows.map(String::from));
     repaint(&mut out, 4);
-    term.feed(&std::mem::take(&mut out.out));
+    term.drain(&mut out);
     assert_eq!(term.view.y, 11);
     assert!(
         term.lines()
@@ -166,33 +228,191 @@ fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
     );
 
     out.enter_alt().unwrap();
-    out.paint(Frame::new(W, H)).unwrap();
+    out.paint(Frame::new(24, 16)).unwrap();
     out.leave_alt(4).unwrap();
+    assert!(!out.resized_inline());
     repaint(&mut out, 4);
     out.enter_inline(7).unwrap();
     repaint(&mut out, 7);
     out.enter_inline(4).unwrap();
     repaint(&mut out, 4);
-    out.begin_tick();
-    publish(
-        &mut out,
-        &mut expected,
-        &[
-            "row-d".into(),
-            "row-e".into(),
-            "row-f".into(),
-            "row-g".into(),
-        ],
-    );
+    let rows = ["row-d", "row-e", "row-f", "row-g"];
+    publish(&mut out, &rows);
+    expected.extend(rows.map(String::from));
     repaint(&mut out, 4);
     out.clear_inline().unwrap();
-    term.feed(&out.into_inner());
+    term.drain(&mut out);
 
     assert_eq!(term.view.x, 0);
     assert_eq!(term.history.len() + term.view.y, expected.len());
-    assert_eq!(
-        term.lines().take(expected.len()).collect::<Vec<_>>(),
-        expected
-    );
+    assert!(term.lines().take(expected.len()).eq(&expected));
     assert!(term.lines().skip(expected.len()).all(str::is_empty));
+}
+
+#[test]
+fn compact_startup_preserves_prior_shell_rows_with_zero_blank_gap() {
+    let mut term = Terminal::new(24, 16);
+    term.feed(b"SHELL-1\r\nSHELL-2\r\nSHELL-3\r\n");
+    let mut out = start(&term, Some((0, 3)));
+    publish(&mut out, &["header", "item-1", "item-2"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.expect(
+        &[],
+        &[
+            "SHELL-1", "SHELL-2", "SHELL-3", "header", "item-1", "item-2", "dock", "dock", "dock",
+            "dock",
+        ],
+    );
+}
+
+#[test]
+fn compact_startup_from_occupied_line_advances_to_next_row() {
+    let mut term = Terminal::new(24, 16);
+    term.feed(b"SHELL-0\r\nSHELL-1\r\nSHELL-2\r\nSHELL");
+    let mut out = start(&term, Some((5, 3)));
+    publish(&mut out, &["header"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.expect(
+        &[],
+        &[
+            "SHELL-0", "SHELL-1", "SHELL-2", "SHELL", "header", "dock", "dock", "dock", "dock",
+        ],
+    );
+}
+
+#[test]
+fn startup_scrolls_only_the_rows_that_do_not_fit() {
+    for (y, history) in [(2, &[][..]), (3, &["SHELL-1"][..])] {
+        let mut term = Terminal::new(24, 7);
+        term.feed(b"SHELL-1\r\nSHELL-2\r\nSHELL-3");
+        if y == 3 {
+            term.feed(b"\r\nSHELL-4");
+        }
+        let mut out = start(&term, Some((7, y)));
+        repaint(&mut out, 4);
+        term.drain(&mut out);
+        let screen = if y == 2 {
+            ["SHELL-1", "SHELL-2", "SHELL-3"]
+        } else {
+            ["SHELL-2", "SHELL-3", "SHELL-4"]
+        };
+        term.expect(history, &[&screen[..], &["dock"; 4]].concat());
+    }
+}
+
+#[test]
+fn compact_dock_growth_and_shrink_consumes_slack_before_scrolling() {
+    let mut term = Terminal::new(24, 16);
+    term.feed(b"SHELL-1\r\nSHELL-2\r\nSHELL-3\r\n");
+    let mut out = start(&term, Some((0, 3)));
+    for n in [4, 10, 4] {
+        out.enter_inline(n).unwrap();
+        repaint(&mut out, n);
+        term.drain(&mut out);
+        term.expect(
+            &[],
+            &[
+                &["SHELL-1", "SHELL-2", "SHELL-3"][..],
+                &vec!["dock"; usize::from(n)],
+            ]
+            .concat(),
+        );
+    }
+}
+
+#[test]
+fn height_shrink_on_compact_and_full_dock_manufactures_no_blank_rows() {
+    let rows = [
+        "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
+    ];
+    for n in [4, 12] {
+        let mut term = Terminal::new(24, 16);
+        term.feed(format!("{}\r\n", rows[..n].join("\r\n")).as_bytes());
+        let mut out = start(&term, Some((0, n as u16)));
+        repaint(&mut out, 4);
+        term.drain(&mut out);
+        term.resize(24, 15);
+        out.set_geometry((24, 15));
+        repaint(&mut out, 4);
+        term.drain(&mut out);
+        let cut = usize::from(n == 12);
+        term.expect(&rows[..cut], &[&rows[cut..n], &["dock"; 4]].concat());
+        publish(&mut out, &["new"]);
+        out.clear_inline().unwrap();
+        term.drain(&mut out);
+        let cut = cut * 2;
+        term.expect(&rows[..cut], &[&rows[cut..n], &["new"]].concat());
+    }
+}
+
+#[test]
+fn height_grow_keeps_compact_dock_below_transcript() {
+    let mut term = Terminal::new(24, 12);
+    let rows = ["01", "02", "03", "04"];
+    term.feed(format!("{}\r\n", rows.join("\r\n")).as_bytes());
+    let mut out = start(&term, Some((0, 4)));
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.resize(24, 20);
+    out.set_geometry((24, 20));
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.expect(&[], &[&rows[..], &["dock"; 4]].concat());
+}
+
+#[test]
+fn width_shrink_uses_reflowed_cursor_without_overwriting_transcript() {
+    let mut term = Terminal::new(24, 16);
+    term.feed(b"abcdefghijklmnopqrstuv\r\nSHELL-2\r\n");
+    let mut out = start(&term, Some((0, 2)));
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.resize(12, 16);
+    out.set_geometry((12, 16));
+    out.clear_resized_dock(|| Some((term.view.x as u16, term.view.y as u16)))
+        .unwrap();
+    assert!(out.out.starts_with(b"\x1b[?2026h\x1b[2A\r\x1b[J"));
+    publish(&mut out, &["new"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.expect(
+        &[],
+        &[
+            "abcdefghijkl",
+            "mnopqrstuv",
+            "SHELL-2",
+            "new",
+            "dock",
+            "dock",
+            "dock",
+            "dock",
+        ],
+    );
+}
+
+#[test]
+fn alt_screen_round_trip_resize_a_b_a_recovers_and_publishes_cleanly() {
+    let rows = [
+        "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
+    ];
+    let mut term = Terminal::new(24, 16);
+    term.feed(format!("{}\r\n", rows.join("\r\n")).as_bytes());
+    let mut out = start(&term, Some((0, 12)));
+    repaint(&mut out, 4);
+    out.enter_alt().unwrap();
+    term.drain(&mut out);
+    for (w, h) in [(20, 12), (24, 16)] {
+        term.resize(w, h);
+        out.set_geometry((w, h));
+    }
+    out.leave_alt(4).unwrap();
+    assert!(out.resized_inline());
+    publish(&mut out, &["new-1", "new-2"]);
+    repaint(&mut out, 4);
+    out.clear_inline().unwrap();
+    term.drain(&mut out);
+    term.expect(&rows[..4], &[&rows[4..], &["new-1", "new-2"]].concat());
+    assert_eq!((term.view.x, term.view.y), (0, 10));
 }

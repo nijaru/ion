@@ -26,7 +26,7 @@ impl TuiApp {
         };
         self.surface = Some(self.mode);
         self.dock = rows;
-        Ok(status == WriteStatus::Drained && out.clear_resized_dock()? == WriteStatus::Drained)
+        Ok(status == WriteStatus::Drained)
     }
 
     pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {

@@ -272,7 +272,7 @@ fn inline_resize_clears_old_dock() {
     pty.until("\x1b[22;12H\x1b[?25h");
     for h in [8, 36] {
         pty.resize(80, h);
-        let out = pty.until(&format!("\x1b[{};12H\x1b[?25h", h - 2));
+        let out = pty.until("\x1b[6;12H\x1b[?25h");
         let clear = out.find("\x1b[?2026h\x1b[1A\r\x1b[J").unwrap();
         assert!(clear < out.find("old-draft").unwrap());
         assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
@@ -280,7 +280,31 @@ fn inline_resize_clears_old_dock() {
     }
     pty.resize(65, 36);
     let out = pty.until("\x1b[34;12H\x1b[?25h");
-    assert!(out.contains("\x1b[33;1H\x1b[J"));
+    assert!(out.contains("\x1b[1A\r\x1b[J\x1b[33;1H"));
+    pty.send("\x03");
+    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.send("\x03");
+    pty.done();
+}
+
+#[test]
+fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[6n");
+    pty.send("early\x1b[8;");
+    pty.send("1Rkeys");
+    let out = pty.until("\x1b[10;12H\x1b[?25h");
+    assert!(out.contains("earlykeys"));
+    assert!(out.contains("\x1b[8;1H"));
+    assert!(!out.contains('\n'));
+
+    pty.resize(65, 24);
+    pty.until("\x1b[6n");
+    pty.send("\x1b[11;12R");
+    let out = pty.until("\x1b[11;12H\x1b[?25h");
+    assert!(out.contains("\x1b[1A\r\x1b[J\x1b[10;1H"));
+    assert!(out.contains("earlykeys"));
+    assert!(!out.contains('\n'));
     pty.send("\x03");
     pty.until("Cleared draft (Ctrl-C again to exit)");
     pty.send("\x03");

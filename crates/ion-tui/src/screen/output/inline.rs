@@ -6,16 +6,19 @@ use super::{
 };
 
 impl<W: Write> ShadowDiff<W> {
-    pub(crate) fn clear_resized_dock(&mut self) -> io::Result<WriteStatus> {
+    pub(crate) fn clear_resized_dock(
+        &mut self,
+        cursor: impl FnOnce() -> Option<(u16, u16)>,
+    ) -> io::Result<WriteStatus> {
         let (Surface::Inline(rows), Some(dock)) = (self.surface, self.dock) else {
             return Ok(WriteStatus::Drained);
         };
-        if dock.size == self.geometry {
+        if !self.dock_moved(dock) {
             return Ok(WriteStatus::Drained);
         }
         self.require_idle()?;
         let mut buf = self.update();
-        let dock = self.prepare_dock(&mut buf, rows)?;
+        let dock = self.prepare_dock(&mut buf, rows, cursor().map(|(_, y)| y))?;
         self.start(buf, None, Some(self.surface), Some(dock), Vec::new(), None)
     }
 
@@ -29,57 +32,100 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(Surface::Screen), None, Vec::new(), None)
     }
 
+    fn dock_moved(&self, dock: Dock) -> bool {
+        dock.relative || dock.size != self.geometry
+    }
+
     pub(super) fn resized_inline(&self) -> bool {
         matches!((self.surface, self.dock), (Surface::Inline(rows), Some(dock))
-            if dock.rows != rows || dock.size != self.geometry)
+            if dock.rows != rows.min(self.geometry.1.max(1)) || self.dock_moved(dock))
     }
 
     fn erase_dock(&self, buf: &mut Vec<u8>, dock: Dock) -> io::Result<()> {
-        let (_, h) = self.geometry;
-        let offset = dock.cursor.saturating_sub(dock.top);
-        if h == dock.size.1 {
-            position(buf, 0, dock.top)?;
-        } else {
-            // The emulator can move the cursor with the dock as rows enter or leave scrollback.
+        if self.dock_moved(dock) {
+            // The emulator can move the cursor with the dock as rows reflow or scroll.
+            let offset = self.dock_offset(dock);
             if offset != 0 {
                 write!(buf, "\x1b[{offset}A")?;
             }
             buf.push(b'\r');
+        } else {
+            position(buf, 0, dock.top)?;
         }
         buf.extend_from_slice(b"\x1b[J");
         Ok(())
     }
 
-    pub(super) fn prepare_dock(&self, buf: &mut Vec<u8>, rows: u16) -> io::Result<Dock> {
+    pub(super) fn open_dock(&mut self, buf: &mut Vec<u8>, rows: u16) -> io::Result<Dock> {
+        let h = self.geometry.1;
+        let origin = self.inline_origin.take();
+        if let Some((x, y)) = origin.filter(|_| h != 0) {
+            let mut top = y.min(h - 1);
+            if x != 0 {
+                buf.extend_from_slice(b"\r\n");
+                top = (top + 1).min(h - 1);
+            }
+            let dock = self.place_dock(buf, rows.min(h), top)?;
+            position(buf, 0, dock.top)?;
+            return Ok(dock);
+        }
+        let rows = if h == 0 { rows } else { rows.min(h) };
+        for _ in 0..rows {
+            buf.extend_from_slice(b"\r\n");
+        }
+        Ok(Dock::bottom(self.geometry, rows))
+    }
+
+    fn dock_offset(&self, dock: Dock) -> u16 {
+        dock.cursor
+            .saturating_sub(dock.top)
+            .min(self.geometry.1.saturating_sub(1))
+    }
+
+    pub(super) fn prepare_dock(
+        &self,
+        buf: &mut Vec<u8>,
+        rows: u16,
+        cursor_y: Option<u16>,
+    ) -> io::Result<Dock> {
         let dock = self
             .dock
             .ok_or_else(|| io::Error::other("inline dock is missing"))?;
-        if dock.size == self.geometry && dock.rows == rows {
+        let h = self.geometry.1.max(1);
+        let rows = rows.min(h);
+        let moved = self.dock_moved(dock);
+        if !moved && dock.rows == rows {
             return Ok(dock);
         }
         self.erase_dock(buf, dock)?;
-        let h = self.geometry.1;
-        let mut next = Dock::bottom(self.geometry, rows);
-        let need = if h == dock.size.1 {
-            next.top = next.top.min(dock.top);
-            dock.top - next.top
-        } else if h < dock.size.1 {
-            // A resize may have clipped every row below the cursor.
-            rows.saturating_sub((dock.cursor.saturating_sub(dock.top) + 1).min(h))
+        let top = if let Some(y) = cursor_y.filter(|&y| y < h) {
+            // Only the emulator knows how many physical rows survived reflow.
+            y.saturating_sub(self.dock_offset(dock))
+        } else if dock.size.0 != self.geometry.0 {
+            h - rows
+        } else if !dock.relative && h < dock.size.1 {
+            dock.surviving_top(h)
         } else {
-            rows.saturating_sub(dock.rows)
+            dock.top
         };
+        let next = self.place_dock(buf, rows, top)?;
+        if moved || next.top != dock.top {
+            position(buf, 0, next.top)?;
+        }
+        Ok(next)
+    }
+
+    fn place_dock(&self, buf: &mut Vec<u8>, rows: u16, top: u16) -> io::Result<Dock> {
+        let h = self.geometry.1.max(1);
+        let need = rows.saturating_sub(h.saturating_sub(top));
         if need != 0 {
             position(buf, 0, h - 1)?;
             for _ in 0..need {
                 buf.extend_from_slice(b"\r\n");
             }
+            return Ok(Dock::bottom(self.geometry, rows));
         }
-        next.cursor = next.top;
-        if h != dock.size.1 || need != 0 {
-            position(buf, 0, next.top)?;
-        }
-        Ok(next)
+        Ok(Dock::at(self.geometry, rows, top))
     }
 
     pub(crate) fn commit_row(&mut self, line: &[Span]) -> io::Result<Option<WriteStatus>> {
@@ -96,7 +142,7 @@ impl<W: Write> ShadowDiff<W> {
         let w = geometry(w, h).0;
         let mut buf = self.update();
         let resized = self.resized_inline();
-        let mut dock = self.prepare_dock(&mut buf, n)?;
+        let mut dock = self.prepare_dock(&mut buf, n, None)?;
         let top = dock.top;
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
         if !self.publishing && !resized {
@@ -121,7 +167,7 @@ impl<W: Write> ShadowDiff<W> {
         if style != Style::default() {
             buf.extend_from_slice(b"\x1b[0m");
         }
-        let row = if top < h.saturating_sub(n) {
+        let row = if top < h.saturating_sub(dock.rows) {
             dock.top += 1;
             dock.cursor = dock.top;
             position(&mut buf, 0, dock.cursor)?;

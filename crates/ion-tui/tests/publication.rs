@@ -100,6 +100,37 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
 }
 
 #[test]
+fn history_return_publishes_queued_items_once_after_coalesced_resize() {
+    let mut app = TuiApp::new(40, 16);
+    let writer = Rc::new(RefCell::new(Out::default()));
+    let mut out = ShadowDiff::new(Writer(writer.clone()));
+    out.set_inline_origin(Some((0, 3)));
+    let now = Instant::now();
+    let mut events = VecDeque::new();
+    app.pump(&mut events, now, &mut out).unwrap();
+    events.push_back(TermEvent::Key(Key::Ctrl('o')));
+    app.pump(&mut events, now, &mut out).unwrap();
+    add(&mut app, "HISTORYROW");
+    app.pump(&mut events, now, &mut out).unwrap();
+    let at = writer.borrow().buf.len();
+
+    events.extend([
+        TermEvent::Resize(30, 12),
+        TermEvent::Resize(40, 16),
+        TermEvent::Key(Key::Ctrl('o')),
+    ]);
+    app.pump(&mut events, now, &mut out).unwrap();
+    app.pump(&mut events, now, &mut out).unwrap();
+    let writer = writer.borrow();
+    let buf = std::str::from_utf8(&writer.buf[at..]).unwrap();
+    let (_, primary) = buf.split_once("\x1b[?1049l").unwrap();
+    let erase = primary.find("\x1b[1A\r\x1b[J").unwrap();
+    assert!(erase < primary.find("HISTORYROW").unwrap());
+    assert_eq!(primary.matches("HISTORYROW").count(), 1);
+    assert!(!primary.contains(['\n']));
+}
+
+#[test]
 fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     let mut app = TuiApp::new(40, 10);
     let writer = Rc::new(RefCell::new(Out::default()));

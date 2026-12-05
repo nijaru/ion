@@ -20,6 +20,7 @@ use crate::{
 pub(super) struct Terminal {
     modes: Modes,
     size: (u16, u16),
+    initial_cursor: Option<(u16, u16)>,
     _output_mode: OutputMode,
 }
 
@@ -31,6 +32,7 @@ impl Terminal {
         terminal::enable_raw_mode()?;
         let tty = Self {
             size,
+            initial_cursor: crossterm::cursor::position().ok(),
             modes: Modes::default(),
             _output_mode: output_mode,
         };
@@ -45,6 +47,15 @@ impl Terminal {
 
     pub fn output(&self) -> io::Result<io::Stdout> {
         Ok(io::stdout())
+    }
+
+    pub fn initial_cursor(&self) -> Option<(u16, u16)> {
+        self.initial_cursor
+    }
+
+    pub fn recover_cursor(&mut self) -> Option<(u16, u16)> {
+        self.initial_cursor?;
+        crossterm::cursor::position().ok()
     }
 
     pub fn size(&self) -> (u16, u16) {
