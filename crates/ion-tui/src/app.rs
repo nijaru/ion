@@ -291,11 +291,12 @@ impl TuiApp {
             return Ok(None);
         };
         self.update_live(paint);
-        if !self.sync_surface(out)? || !self.publish(out)? {
+        let layout = self.composer_layout();
+        if !self.sync_surface(out, &layout)? || !self.publish(out)? {
             self.scheduler.immediate();
             return Ok(None);
         }
-        let status = out.paint(self.frame())?;
+        let status = out.paint(self.frame(&layout))?;
         if let Some(menu) = &mut self.menu {
             menu.picker.acknowledge(out);
         }

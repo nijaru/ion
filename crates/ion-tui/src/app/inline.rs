@@ -2,15 +2,18 @@ use std::io::Write;
 
 use crate::view::artifact::Request;
 
-use super::{Compact, Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus};
+use super::{
+    Compact, Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, frame::ComposerLayout,
+};
 
 impl TuiApp {
     pub(super) fn sync_surface<W: Write>(
         &mut self,
         out: &mut ShadowDiff<W>,
+        layout: &ComposerLayout,
     ) -> Result<bool, TuiError> {
         let rows = if self.mode == Mode::Inline {
-            self.dock_rows()
+            self.dock_rows(layout)
         } else {
             0
         };

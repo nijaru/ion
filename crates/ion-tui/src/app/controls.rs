@@ -158,8 +158,8 @@ impl TuiApp {
         if self.mode == Mode::Viewer {
             h.saturating_sub(usize::from(self.viewer_header_rows()))
         } else {
-            let rest = (h as u16).saturating_sub(self.composer_rows());
-            usize::from(rest) - self.status_rows(rest).len()
+            let layout = self.composer_layout();
+            usize::from(layout.popup.start) - self.status_rows(layout.status_room()).len()
         }
     }
 

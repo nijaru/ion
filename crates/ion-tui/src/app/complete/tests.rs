@@ -1,9 +1,9 @@
-use std::cell::Cell;
+use std::{cell::Cell, time::Instant};
 
 use ion_core::TurnId;
 
 use super::*;
-use crate::{Action, Decoder, Intent};
+use crate::{Action, Decoder, Intent, Mode, ShadowDiff, TermEvent};
 
 fn feed(app: &mut TuiApp, host: &impl TuiHost, bytes: &[u8]) {
     let mut dec = Decoder::default();
@@ -25,8 +25,9 @@ fn slash_filters_paints_completes_and_executes() {
     assert_eq!(app.composer.text(), "/m");
     assert_eq!(app.complete.len(), 1);
 
-    app.dock = app.dock_rows();
-    let frame = app.frame();
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame = out.shadow().unwrap();
     let row = &frame.cells()[19 * 80..20 * 80];
     let text: String = row.iter().map(|c| c.ch).collect();
     assert!(text.starts_with("› /model     Switch active model route"));
@@ -61,6 +62,69 @@ fn slash_filters_paints_completes_and_executes() {
             text: "/model".into()
         })
     );
+}
+
+#[test]
+fn hidden_popup_keys_fall_through_even_before_resize_paints() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(80, 24);
+        app.set_mode(mode);
+        let mut out = ShadowDiff::new(Vec::new());
+        feed(&mut app, &(), b"/m");
+        app.render(Instant::now(), &mut out).unwrap();
+        app.step(TermEvent::Resize(80, 4), None).unwrap();
+
+        feed(&mut app, &(), b"\t\x1b[A");
+        assert_eq!(app.composer.text(), "/m");
+        assert_eq!(app.composer.caret(), 0);
+        feed(&mut app, &(), b"\x1b[B");
+        assert_eq!(app.composer.caret(), 2);
+        app.render(Instant::now(), &mut out).unwrap();
+        let frame = out.shadow().unwrap();
+        assert_eq!(frame.cursor(), Some((4, 1)));
+        assert!(row(frame, 0).starts_with('─'));
+        assert!(row(frame, 1).starts_with("› /m "));
+        assert!(row(frame, 3).starts_with("Ctrl+O details"));
+
+        feed(&mut app, &(), b"\r");
+        assert_eq!(app.next_action(), None);
+        assert!(
+            app.status
+                .as_deref()
+                .unwrap()
+                .starts_with("Unknown command")
+        );
+    }
+}
+
+#[test]
+fn partial_popup_scrolls_selection_without_filling_inline_dock() {
+    let mut app = TuiApp::new(80, 7);
+    let mut out = ShadowDiff::new(Vec::new());
+    app.status = Some("no spare status row".into());
+    feed(&mut app, &(), b"/");
+    app.render(Instant::now(), &mut out).unwrap();
+    assert_eq!(app.dock, 6);
+    let frame = out.shadow().unwrap();
+    assert!(row(frame, 1).starts_with("› /model"));
+    assert!(row(frame, 2).starts_with("  /thinking"));
+    assert!(row(frame, 3).starts_with('─'));
+
+    feed(&mut app, &(), b"\x1b[B\x1b[B");
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame = out.shadow().unwrap();
+    assert!(row(frame, 1).starts_with("  /thinking"));
+    assert!(row(frame, 2).starts_with("› /compact"));
+    feed(&mut app, &(), b"\r");
+    assert_eq!(app.next_action(), Some(Action::Compact(None)));
+}
+
+fn row(frame: &Frame, y: usize) -> String {
+    let w = usize::from(frame.size().0);
+    frame.cells()[y * w..(y + 1) * w]
+        .iter()
+        .map(|c| c.ch)
+        .collect()
 }
 
 #[test]

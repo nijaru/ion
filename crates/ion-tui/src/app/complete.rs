@@ -52,12 +52,10 @@ impl Complete {
         self.choices.len().min(ROWS)
     }
 
-    pub fn paint(&self, frame: &mut Frame, y: u16, n: u16) {
-        let n = usize::from(n);
-        let start = (self.selected + 1).saturating_sub(n);
+    pub fn paint(&self, frame: &mut Frame, rows: Range<u16>) {
+        let start = (self.selected + 1).saturating_sub(rows.len());
         let w = frame.size().0;
-        for (i, choice) in self.choices.iter().enumerate().skip(start).take(n) {
-            let y = y + (i - start) as u16;
+        for (y, (i, choice)) in rows.zip(self.choices.iter().enumerate().skip(start)) {
             let selected = i == self.selected;
             let style = if selected {
                 Style {
@@ -123,15 +121,20 @@ impl TuiApp {
     }
 
     pub(super) fn complete_key(&mut self, key: Key) -> bool {
-        let c = &mut self.complete;
-        let Some(choice) = c.choices.get(c.selected).copied() else {
+        if !matches!(
+            key,
+            Key::Escape | Key::Up | Key::Down | Key::Tab | Key::Enter
+        ) || self.complete.choices.is_empty()
+            || self.composer_layout().popup.is_empty()
+        {
             return false;
-        };
+        }
+        let c = &mut self.complete;
         match key {
             Key::Escape => c.choices.clear(),
             Key::Up => c.selected = c.selected.saturating_sub(1),
             Key::Down => c.selected = (c.selected + 1).min(c.choices.len() - 1),
-            Key::Tab | Key::Enter => match choice {
+            Key::Tab | Key::Enter => match c.choices[c.selected] {
                 Choice::Command(cmd) => {
                     self.composer.take();
                     if key == Key::Enter {

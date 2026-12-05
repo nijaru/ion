@@ -34,7 +34,8 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
 }
 
 fn highlighted(app: &mut TuiApp) -> String {
-    app.frame()
+    let layout = app.composer_layout();
+    app.frame(&layout)
         .cells()
         .iter()
         .filter(|c| c.style.reverse)
@@ -61,7 +62,8 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
 
     keys(&mut app, b"\x0f/needle");
     assert_eq!(app.mode(), Mode::Viewer);
-    let frame = app.frame();
+    let layout = app.composer_layout();
+    let frame = app.frame(&layout);
     let header: String = frame.cells()[..80].iter().map(|c| c.ch).collect();
     assert!(header.starts_with("Search: needle_ · 1/2 · Enter jump · Esc clear"));
 

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::{Frame, Mode, Paint, Style, TuiApp};
 use crate::{
     Picker,
@@ -7,6 +9,19 @@ use crate::{
         style::{BRAND, DIM, WARN},
     },
 };
+
+pub(super) struct ComposerLayout {
+    input: Range<u16>,
+    framed: bool,
+    pub(super) popup: Range<u16>,
+    top: u16,
+}
+
+impl ComposerLayout {
+    pub(super) fn status_room(&self) -> u16 {
+        self.popup.start - self.top
+    }
+}
 
 impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
@@ -22,28 +37,46 @@ impl TuiApp {
         }
     }
 
-    pub(super) fn input_rows(&mut self) -> u16 {
+    pub(super) fn composer_layout(&mut self) -> ComposerLayout {
         let h = self.size.1;
-        self.composer.visible_rows(usize::from(h.div_ceil(2))) as u16
+        let framed = h >= 4;
+        let rule = u16::from(framed);
+        let end = h - u16::from(h > 1) - rule;
+        let max = h.div_ceil(2).min(end - rule);
+        let n = self.composer.visible_rows(usize::from(max)) as u16;
+        let input = end - n..end;
+        let before = input.start - rule;
+        // A full inline dock scrolls each committed row off-screen immediately.
+        let top = u16::from(self.mode == Mode::Inline && before > 0);
+        let n = if self.size.0 > 2 {
+            (self.complete.len() as u16).min(before - top)
+        } else {
+            0
+        };
+        ComposerLayout {
+            input,
+            framed,
+            popup: before - n..before,
+            top,
+        }
     }
 
-    pub(super) fn dock_rows(&mut self) -> u16 {
+    pub(super) fn dock_rows(&self, layout: &ComposerLayout) -> u16 {
         let h = self.size.1;
         if let Some(menu) = &self.menu {
             return (2 + menu.picker.len().min(Picker::<()>::MAX_VISIBLE) as u16).min(h);
         }
-        let input = self.composer_rows();
-        let status = self.status_rows(h.saturating_sub(input)).len() as u16;
+        let status = self.status_rows(layout.status_room()).len() as u16;
         let live = self
             .live_rows
             .slices()
             .iter()
             .map(|rows| rows.len())
             .sum::<usize>();
-        (input + status + live.min(6) as u16).min(h)
+        h - layout.popup.start + (status + live.min(6) as u16).min(layout.status_room())
     }
 
-    pub(super) fn frame(&mut self) -> Frame {
+    pub(super) fn frame(&mut self, layout: &ComposerLayout) -> Frame {
         let (w, h) = self.size;
         let mut frame = Frame::new(w, h);
         let top = if self.mode == Mode::Inline {
@@ -91,7 +124,7 @@ impl TuiApp {
             }
             (rows, h)
         } else {
-            (top, self.paint_composer(&mut frame, top))
+            (top, self.paint_composer(&mut frame, layout))
         };
         let n = usize::from(bottom.saturating_sub(top));
         let live = self.live_rows.slices();
@@ -149,28 +182,13 @@ impl TuiApp {
         header + search
     }
 
-    fn composer_chrome(&self) -> u16 {
-        let h = self.size.1;
-        u16::from(h > 1) + 2 * u16::from(h >= 4)
-    }
-
-    pub(super) fn composer_rows(&mut self) -> u16 {
-        self.input_rows() + self.composer_chrome() + self.complete.len() as u16
-    }
-
-    fn paint_composer(&mut self, frame: &mut Frame, top: u16) -> u16 {
-        let (w, h) = frame.size();
-        let framed = h >= 4;
-        let end = h - u16::from(h > 1) - u16::from(framed);
+    fn paint_composer(&mut self, frame: &mut Frame, layout: &ComposerLayout) -> u16 {
+        let w = frame.size().0;
         let margin = if w > 2 { 2 } else { 0 };
-        let room = end.saturating_sub(top + u16::from(framed));
-        let n = usize::from(self.input_rows().min(room));
-        if n == 0 {
-            return end;
-        }
+        let n = layout.input.len();
         let rows = self.composer.layout();
         let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
-        let y = end - n as u16;
+        let y = layout.input.start;
         if margin != 0 {
             frame.put_str(0, y, "›", BRAND);
         }
@@ -185,17 +203,14 @@ impl TuiApp {
         }
         let x = (usize::from(margin) + rows.col).min(usize::from(w - 1));
         frame.set_cursor(Some((x as u16, y + (rows.row - start) as u16)));
-        let before = y - u16::from(framed);
-        if framed {
+        if layout.framed {
             let rule = "─".repeat(usize::from(w));
-            frame.put_str(0, before, &rule, DIM);
-            frame.put_str(0, end, &rule, DIM);
+            frame.put_str(0, layout.popup.end, &rule, DIM);
+            frame.put_str(0, layout.input.end, &rule, DIM);
         }
-        let n = (self.complete.len() as u16).min(before.saturating_sub(top));
-        let popup = before - n;
-        self.complete.paint(frame, popup, n);
-        let status = self.status_rows(popup.saturating_sub(top));
-        let y = popup - status.len() as u16;
+        self.complete.paint(frame, layout.popup.clone());
+        let status = self.status_rows(layout.status_room());
+        let y = layout.popup.start - status.len() as u16;
         for (i, row) in status.iter().enumerate() {
             frame.put_spans(0, y + i as u16, &row.spans, w);
         }
