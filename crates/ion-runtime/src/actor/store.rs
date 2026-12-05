@@ -298,6 +298,26 @@ impl Owner {
         )
     }
 
+    pub(super) fn memory_artifact(
+        &self,
+        id: &ArtifactId,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        let JournalStore::Mem(db) = &self.db else {
+            return Err(RuntimeError::InvalidConfig(
+                "memory artifact requires an in-memory session".into(),
+            ));
+        };
+        let bytes = db
+            .artifact(id)
+            .ok_or_else(|| RuntimeError::InvalidConfig("artifact missing".into()))?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        Ok(bytes[start..start.saturating_add(len).min(bytes.len())].to_vec())
+    }
+
     pub(super) fn seal(
         &mut self,
         raw: Option<Vec<u8>>,

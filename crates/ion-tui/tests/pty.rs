@@ -242,8 +242,8 @@ impl Drop for Pty {
 fn zero_pty_size_defaults_to_80x24() {
     for (w, h) in [(0, 0), (0, 40), (100, 0)] {
         let mut pty = Pty::open("geometry", w, h);
-        let out = pty.until("\x1b[23;3H\x1b[?25h");
-        assert!(out.contains(&" ".repeat(79)));
+        let out = pty.until("\x1b[22;3H\x1b[?25h");
+        assert!(out.contains(&"─".repeat(80)));
         pty.send("/quit\r");
         pty.done();
     }
@@ -252,10 +252,10 @@ fn zero_pty_size_defaults_to_80x24() {
 #[test]
 fn huge_geometry_is_clamped_without_oom() {
     let mut pty = Pty::open("geometry", 80, 24);
-    pty.until("\x1b[23;3H\x1b[?25h");
+    pty.until("\x1b[22;3H\x1b[?25h");
     pty.resize(u16::MAX, u16::MAX);
-    let out = pty.until("\x1b[65534;3H\x1b[?25h");
-    assert!(out.contains(&" ".repeat(511)));
+    let out = pty.until("\x1b[65533;3H\x1b[?25h");
+    assert!(out.contains(&"─".repeat(512)));
     pty.send("/exit\r");
     pty.done();
 
@@ -267,20 +267,20 @@ fn huge_geometry_is_clamped_without_oom() {
 #[test]
 fn inline_resize_clears_old_dock() {
     let mut pty = Pty::open("geometry", 80, 24);
-    pty.until("\x1b[23;3H\x1b[?25h");
+    pty.until("\x1b[22;3H\x1b[?25h");
     pty.send("old-draft");
-    pty.until("\x1b[23;12H\x1b[?25h");
+    pty.until("\x1b[22;12H\x1b[?25h");
     for h in [8, 36] {
         pty.resize(80, h);
-        let out = pty.until(&format!("\x1b[{};12H\x1b[?25h", h - 1));
-        let clear = out.find("\x1b[?2026h\r\x1b[J").unwrap();
+        let out = pty.until(&format!("\x1b[{};12H\x1b[?25h", h - 2));
+        let clear = out.find("\x1b[?2026h\x1b[1A\r\x1b[J").unwrap();
         assert!(clear < out.find("old-draft").unwrap());
         assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
-        assert!(!out.contains("Ion"));
+        assert!(!out.contains("ion\x1b[0m"));
     }
     pty.resize(65, 36);
-    let out = pty.until("\x1b[35;12H\x1b[?25h");
-    assert!(out.contains("\x1b[35;1H\x1b[J"));
+    let out = pty.until("\x1b[34;12H\x1b[?25h");
+    assert!(out.contains("\x1b[33;1H\x1b[J"));
     pty.send("\x03");
     pty.until("Cleared draft (Ctrl-C again to exit)");
     pty.send("\x03");
@@ -290,7 +290,7 @@ fn inline_resize_clears_old_dock() {
 #[test]
 fn paste_survives_idle_pause() {
     let mut pty = Pty::open("paste", 80, 24);
-    pty.until("\x1b[23;3H\x1b[?25h");
+    pty.until("\x1b[22;3H\x1b[?25h");
     pty.send("\x1b[200~draft");
     thread::sleep(Duration::from_millis(2200));
     pty.send("\nlast\x1b[201~");
@@ -332,7 +332,7 @@ fn panic_restores_terminal_before_calling_previous_hook() {
 #[test]
 fn aborted_paste_drains_slash_quit_then_accepts_live_keys() {
     let mut pty = Pty::open("geometry", 80, 24);
-    pty.until("\x1b[23;3H\x1b[?25h");
+    pty.until("\x1b[22;3H\x1b[?25h");
     pty.send("\x1b[200~\x03/quit\r\x1b[201~live");
     pty.until("Paste discarded");
     pty.until("live");
@@ -345,9 +345,9 @@ fn aborted_paste_drains_slash_quit_then_accepts_live_keys() {
 #[test]
 fn tall_inline_publication_scrolls_at_the_physical_bottom() {
     let mut pty = Pty::open("geometry", 80, 280);
-    let out = pty.until("\x1b[279;3H\x1b[?25h");
+    let out = pty.until("\x1b[278;3H\x1b[?25h");
     let (_, update) = out.rsplit_once("\x1b[?2026h").unwrap();
-    assert!(update.contains("Ion\x1b[280;1H\n"));
+    assert!(update.contains("\x1b[280;1H\n") && update.contains("ion\x1b[0m"));
     assert!(!out.contains("\x1b[256;1H\n"));
     pty.send("/quit\r");
     pty.done();
@@ -357,17 +357,17 @@ fn tall_inline_publication_scrolls_at_the_physical_bottom() {
 fn inline_exit_erases_the_dock_before_restoring_modes() {
     for exit in ["/quit", ""] {
         let mut pty = Pty::open("geometry", 80, 24);
-        let rendered = pty.until("\x1b[23;3H\x1b[?25h");
-        assert!(rendered.contains("Ion\x1b[24;1H\n"));
+        let rendered = pty.until("\x1b[22;3H\x1b[?25h");
+        assert!(rendered.contains("\x1b[24;1H\n") && rendered.contains("ion\x1b[0m"));
         if exit.is_empty() {
             pty.send("\x04");
         } else {
             pty.send(exit);
-            pty.until("\x1b[23;8H\x1b[?25h");
+            pty.until("\x1b[22;8H\x1b[?25h");
             pty.send("\r");
         }
         let out = pty.until("\x1b[?2004l");
-        assert!(out.contains("\x1b[23;1H\x1b[J\x1b[?2026l"));
+        assert!(out.contains("\x1b[21;1H\x1b[J\x1b[?2026l"));
         assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
         assert!(!out.contains('\n'));
         pty.done();

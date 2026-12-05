@@ -1,5 +1,7 @@
 use std::io::Write;
 
+use crate::view::artifact::Request;
+
 use super::{Compact, Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus};
 
 impl TuiApp {
@@ -26,14 +28,14 @@ impl TuiApp {
 
     pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) {
         if let Some(status) = out.take_row()
-            && let Some((header, next)) = self.pending_row.take()
+            && let Some(header) = self.pending_row.take()
             && !matches!(status, RowStatus::Cancelled)
         {
             // Once LF may have reached the terminal, replay would duplicate the row.
             if header {
                 self.header_consumed = true;
             } else if let Some(item) = &mut self.compact {
-                item.advance(next);
+                item.advance();
             }
         }
     }
@@ -52,18 +54,37 @@ impl TuiApp {
                 let Some(item) = self.transcript.items().get(self.next_item) else {
                     break;
                 };
-                self.compact.get_or_insert_with(|| Compact::new(item));
+                let req = Request::for_item(item);
+                if self.compact.is_none()
+                    && let Some(req) = &req
+                    && self.viewport.artifacts.request(req.clone())
+                {
+                    break;
+                }
+                let preview = req
+                    .as_ref()
+                    .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
+                let (w, thinking, first) = (self.size.0, self.thinking, self.next_item == 0);
+                let compact = self
+                    .compact
+                    .get_or_insert_with(|| Compact::new(item, w, thinking, first, preview));
+                compact.resize(w);
             }
+            let startup;
             let row = if header {
-                Some(("Ion", None))
+                startup = self.footer.header();
+                Some(&startup)
             } else {
-                self.compact.as_ref().and_then(|item| item.row(self.size.0))
+                self.compact.as_ref().and_then(Compact::row)
             };
-            let Some((line, next)) = row else { continue };
-            let Some(status) = out.commit_row(line)? else {
+            let Some(row) = row else {
+                self.scheduler.immediate();
+                continue;
+            };
+            let Some(status) = out.commit_row(&row.spans)? else {
                 break;
             };
-            self.pending_row = Some((header, next));
+            self.pending_row = Some(header);
             self.scheduler.immediate();
             if status == WriteStatus::Accepted {
                 return Ok(false);

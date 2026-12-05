@@ -1,23 +1,22 @@
 use super::{Frame, Mode, Paint, Style, TuiApp};
-use crate::{Picker, display::spans};
-
-const DIM: Style = Style {
-    fg: None,
-    bold: false,
-    dim: true,
-    italic: false,
-    reverse: false,
+use crate::{
+    Picker,
+    display::spans,
+    view::{
+        Row,
+        style::{BRAND, DIM, WARN},
+    },
 };
 
 impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
         let w = self.size.0;
-        let detail = self.mode != Mode::Inline;
-        if paint == Paint::Stream || self.live_dirty || self.live_geometry != Some((w, detail)) {
+        let thinking = self.thinking;
+        if paint == Paint::Stream || self.live_dirty || self.live_geometry != Some((w, thinking)) {
             let live = self.transcript.live();
-            self.live_rows.update(live, w, detail, self.live_append);
+            self.live_rows.update(live, w, thinking, self.live_append);
             self.live_append = true;
-            self.live_geometry = Some((w, detail));
+            self.live_geometry = Some((w, thinking));
             self.live_dirty = false;
         }
     }
@@ -32,15 +31,15 @@ impl TuiApp {
         if let Some(menu) = &self.menu {
             return (2 + menu.picker.len().min(Picker::<()>::MAX_VISIBLE) as u16).min(h);
         }
-        let input = self.input_rows();
-        let status = self.status_rows(h.saturating_sub(input + 1)).len() as u16;
+        let input = self.input_rows() + self.composer_chrome();
+        let status = self.status_rows(h.saturating_sub(input)).len() as u16;
         let live = self
             .live_rows
             .slices()
             .iter()
             .map(|rows| rows.len())
             .sum::<usize>();
-        (input + status + 1 + live.min(6) as u16).min(h)
+        (input + status + live.min(6) as u16).min(h)
     }
 
     pub(super) fn frame(&mut self) -> Frame {
@@ -51,8 +50,13 @@ impl TuiApp {
         } else {
             0
         };
-        if self.mode != Mode::Viewer {
-            frame.put_str(0, h - 1, &self.footer.line(w, self.usage), DIM);
+        if self.mode != Mode::Viewer && h > 1 {
+            frame.put_str(
+                0,
+                h - 1,
+                &self.footer.paint_line(w, self.usage, self.thinking),
+                DIM,
+            );
         }
         if let Some(menu) = &mut self.menu {
             frame.put_str(
@@ -68,7 +72,16 @@ impl TuiApp {
             let text = self.viewer_header();
             let rows = self.viewer_header_rows();
             for (y, r) in (0..rows).zip(spans(text, w)) {
-                frame.put_str(0, y, &text[r], DIM);
+                frame.put_str(
+                    0,
+                    y,
+                    &text[r],
+                    if self.workspace_notice.is_some() {
+                        WARN
+                    } else {
+                        DIM
+                    },
+                );
             }
             (rows, h)
         } else {
@@ -78,8 +91,8 @@ impl TuiApp {
         let live = self.live_rows.slices();
         let detail = self.mode != Mode::Inline;
         let rows = if detail {
-            self.viewport
-                .render(self.transcript.items(), live, w, n, true)
+            self.viewport.set_geometry(w, true, self.thinking);
+            self.viewport.render(self.transcript.items(), live, n)
         } else {
             live.into_iter()
                 .flatten()
@@ -97,8 +110,15 @@ impl TuiApp {
         } else {
             bottom - rows.len() as u16
         };
+        if self.mode == Mode::Fullscreen
+            && n != 0
+            && self.transcript.items().is_empty()
+            && rows.is_empty()
+        {
+            frame.put_spans(0, top, &self.footer.header().spans, w);
+        }
         for (i, row) in rows.iter().enumerate() {
-            frame.put_str(0, top + i as u16, row, Style::default());
+            frame.put_spans(0, top + i as u16, &row.spans, w);
         }
         frame
     }
@@ -119,11 +139,18 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn composer_chrome(&self) -> u16 {
+        let h = self.size.1;
+        u16::from(h > 1) + 2 * u16::from(h >= 4)
+    }
+
     fn paint_composer(&mut self, frame: &mut Frame, top: u16) -> u16 {
         let (w, h) = frame.size();
-        let end = h.saturating_sub(u16::from(h > 1));
+        let framed = h >= 4;
+        let end = h - u16::from(h > 1) - u16::from(framed);
         let margin = if w > 2 { 2 } else { 0 };
-        let n = usize::from(self.input_rows().min(end.saturating_sub(top)));
+        let room = end.saturating_sub(top + u16::from(framed));
+        let n = usize::from(self.input_rows().min(room));
         if n == 0 {
             return end;
         }
@@ -131,15 +158,7 @@ impl TuiApp {
         let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
         let y = end - n as u16;
         if margin != 0 {
-            frame.put_str(
-                0,
-                y,
-                "›",
-                Style {
-                    bold: true,
-                    ..Style::default()
-                },
-            );
+            frame.put_str(0, y, "›", BRAND);
         }
         for (i, row) in rows.ranges[start..start + n].iter().enumerate() {
             frame.put_str_width(
@@ -152,46 +171,69 @@ impl TuiApp {
         }
         let x = (usize::from(margin) + rows.col).min(usize::from(w - 1));
         frame.set_cursor(Some((x as u16, y + (rows.row - start) as u16)));
-        let status = self.status_rows(y - top);
-        let y = y - status.len() as u16;
+        let before = y - u16::from(framed);
+        if framed {
+            let rule = "─".repeat(usize::from(w));
+            frame.put_str(0, before, &rule, DIM);
+            frame.put_str(0, end, &rule, DIM);
+        }
+        let status = self.status_rows(before.saturating_sub(top));
+        let y = before - status.len() as u16;
         for (i, row) in status.iter().enumerate() {
-            frame.put_str(0, y + i as u16, row, DIM);
+            frame.put_spans(0, y + i as u16, &row.spans, w);
         }
         y
     }
 
-    pub(super) fn status_rows(&self, available: u16) -> Vec<String> {
-        if available == 0 {
-            return Vec::new();
+    pub(super) fn status_rows(&self, available: u16) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let w = self.size.0;
+        for (s, style) in [
+            (self.workspace_notice.as_deref(), WARN),
+            (self.status.as_deref(), DIM),
+        ] {
+            if let Some(s) = s {
+                rows.extend(spans(s, w).take(6).map(|r| Row::plain(&s[r], style)));
+            }
         }
-        let status = if let Some(status) = &self.status {
-            status.as_str()
-        } else if self.stopping {
-            "Stopping"
+        let live = self.transcript.live();
+        let queued = self.follow_ups.len();
+        let thinking = !self.thinking && !live.reasoning.is_empty() && live.text.is_empty();
+        let activity = if self.stopping {
+            self.activity.row("Stopping", "", false, queued, w)
         } else if self.compacting {
-            "Compacting..."
+            self.activity
+                .row("Compacting context", " · Esc to cancel", false, queued, w)
         } else if self.passive {
-            "Interrupted turn paused; type /resume to recover"
-        } else if self.active.is_some() && self.transcript.live().active_tools.is_empty() {
-            "Working"
+            let mut row = Row::plain("Interrupted turn paused; type /resume to recover", DIM);
+            if queued != 0 {
+                row.push(&format!(" · {queued} queued"), DIM);
+            }
+            row
+        } else if self.active.is_some() {
+            let tool = live.active_tools.first().map(|s| s.replacen(": ", " ", 1));
+            let label = tool
+                .as_deref()
+                .unwrap_or(if thinking { "Thinking" } else { "Working" });
+            let thinking = thinking && tool.is_none();
+            self.activity.row(
+                label,
+                if thinking { "" } else { " · Esc to stop" },
+                thinking,
+                queued,
+                w,
+            )
+        } else if queued != 0 {
+            Row::plain(format!("{queued} queued"), DIM)
         } else {
-            ""
+            Row::default()
         };
-        let status = match (&self.workspace_notice, status) {
-            (Some(notice), "") => notice.clone(),
-            (Some(notice), status) => format!("{notice} · {status}"),
-            (None, status) => status.to_owned(),
-        };
-        let n = self.follow_ups.len();
-        let status = match (status.as_str(), n) {
-            ("", 0) => return Vec::new(),
-            (s, 0) => s.to_owned(),
-            ("", n) => format!("{n} queued"),
-            (s, n) => format!("{s} · {n} queued"),
-        };
-        spans(&status, self.size.0)
-            .take(usize::from(available.min(6)))
-            .map(|r| status[r].into())
-            .collect()
+        if !activity.spans.is_empty() {
+            rows.push(activity);
+        }
+        if rows.len() > usize::from(available.min(6)) {
+            rows.drain(..rows.len() - usize::from(available.min(6)));
+        }
+        rows
     }
 }

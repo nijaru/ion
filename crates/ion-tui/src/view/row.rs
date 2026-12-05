@@ -1,0 +1,142 @@
+use std::{mem::size_of, ops::Range};
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{
+    Span, Style,
+    display::{glyph, spans, width},
+};
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Row {
+    pub spans: Vec<Span>,
+}
+
+impl Row {
+    pub fn text(&self) -> String {
+        self.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    pub fn plain(s: impl Into<String>, style: Style) -> Self {
+        Self {
+            spans: vec![Span::new(s, style)],
+        }
+    }
+
+    pub fn push(&mut self, s: &str, style: Style) {
+        if s.is_empty() {
+            return;
+        }
+        if let Some(last) = self.spans.last_mut()
+            && last.style == style
+        {
+            last.text.push_str(s);
+        } else {
+            self.spans.push(Span::new(s, style));
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.spans.capacity() * size_of::<Span>()
+            + self.spans.iter().map(|s| s.text.capacity()).sum::<usize>()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Rows {
+    pub rows: Vec<Row>,
+    pub starts: Vec<usize>,
+}
+
+impl Rows {
+    pub fn push(&mut self, row: Row, at: usize) {
+        self.rows.push(row);
+        self.starts
+            .push(at.max(self.starts.last().copied().unwrap_or(0)));
+    }
+
+    pub fn literal(&mut self, s: &str, style: Style, prefix: &Row, next: &Row, w: u16, at: usize) {
+        self.wrap(
+            &[Span::new(s, style)],
+            |i, off| if i == 0 { at + off } else { at + s.len() },
+            (prefix, next),
+            w,
+            false,
+        );
+    }
+
+    pub fn wrap(
+        &mut self,
+        runs: &[Span],
+        source: impl Fn(usize, usize) -> usize,
+        (prefix, next): (&Row, &Row),
+        w: u16,
+        prose: bool,
+    ) {
+        let w = w.max(1);
+        let text: String = runs.iter().map(|s| s.text.as_str()).collect();
+        let margin = width(&prefix.text(), w).max(width(&next.text(), w));
+        let inner = if margin < usize::from(w) {
+            w - margin as u16
+        } else {
+            w
+        };
+        let mut i = 0;
+        let mut start = 0;
+        let mut hard = spans(&text, inner);
+        let mut soft = flow(&text, inner);
+        let ranges = std::iter::from_fn(|| if prose { soft.next() } else { hard.next() });
+        for (j, r) in ranges.enumerate() {
+            while runs.get(i).is_some_and(|s| start + s.text.len() <= r.start) {
+                start += runs[i].text.len();
+                i += 1;
+            }
+            let at = source(i, r.start - start);
+            let mut row = if inner == w {
+                Row::default()
+            } else if j == 0 {
+                prefix.clone()
+            } else {
+                next.clone()
+            };
+            let mut col = 0;
+            for (off, g) in text[r.clone()].grapheme_indices(true) {
+                let off = off + r.start;
+                while runs.get(i).is_some_and(|s| start + s.text.len() <= off) {
+                    start += runs[i].text.len();
+                    i += 1;
+                }
+                let (g, n) = glyph(g, inner, col);
+                col += n;
+                row.push(g, runs[i].style);
+            }
+            self.push(row, at);
+        }
+    }
+}
+
+fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
+    let mut start = Some(0);
+    std::iter::from_fn(move || {
+        let at = start.take()?;
+        let s = &s[at..];
+        let mut col = 0;
+        let mut space = None;
+        for (i, g) in s.grapheme_indices(true) {
+            if g == " " && i != 0 && !s[..i].ends_with(' ') {
+                space = Some(i);
+            }
+            let (_, n) = glyph(g, w, col);
+            if col + n > usize::from(w) {
+                let end = space.unwrap_or(i);
+                let rest = s[end..].trim_start_matches(' ');
+                if !rest.is_empty() {
+                    start = Some(at + s.len() - rest.len());
+                }
+                return Some(at..at + end);
+            }
+            col += n;
+        }
+        Some(at..at + s.len())
+    })
+}

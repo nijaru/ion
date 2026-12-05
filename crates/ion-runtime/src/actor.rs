@@ -115,6 +115,12 @@ pub(crate) enum Command {
         instructions: Option<String>,
         tx: Reply<bool>,
     },
+    MemoryArtifact {
+        id: ion_core::ArtifactId,
+        offset: u64,
+        len: usize,
+        tx: Reply<Vec<u8>>,
+    },
     Page {
         after: Seq,
         limit: usize,

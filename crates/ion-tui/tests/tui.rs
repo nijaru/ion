@@ -227,7 +227,7 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
     assert_eq!(before.matches("sealed-inline").count(), 1);
     assert!(!after.contains("sealed-inline"));
     assert_eq!(after.matches("sealed-while-viewing").count(), 1);
-    assert_eq!(before.matches("Ion").count(), 1);
+    assert_eq!(before.matches("ion\x1b[0m").count(), 1);
 }
 
 #[test]
@@ -363,9 +363,10 @@ fn streaming_holds_open_fences_and_tables_until_the_block_closes() {
     assert_eq!(app.transcript().items().len(), 1);
     assert!(screen(out.shadow().unwrap()).contains("fn demo() {}"));
     let output = String::from_utf8(out.into_inner()).unwrap();
-    let (_, tail) = output.split_once("Ion").unwrap();
+    let (_, tail) = output.split_once("ion\x1b[0m").unwrap();
     assert_eq!(tail.matches("\n\x1b[?7h").count(), 2);
-    assert!(tail.contains("```rust"));
+    assert!(tail.contains("rust"));
+    assert!(!tail.contains("```rust"));
 }
 
 #[test]

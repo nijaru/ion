@@ -12,6 +12,9 @@ mod replay;
 mod actions;
 
 #[cfg(any(unix, windows))]
+mod artifacts;
+
+#[cfg(any(unix, windows))]
 mod local {
     use std::{
         collections::VecDeque,
@@ -27,7 +30,7 @@ mod local {
     use tokio::time::MissedTickBehavior;
 
     use super::tty::{self, Terminal, shutdown};
-    use super::{actions::host_action, replay};
+    use super::{actions::host_action, artifacts, replay};
     use crate::app::footer::Footer;
     use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
 
@@ -122,9 +125,12 @@ mod local {
             replay::Snapshot::new(status),
             app.transcript.rev(),
         )));
-        let mut tick = tokio::time::interval(Duration::from_millis(8));
-        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut poll = tokio::time::interval(Duration::from_millis(8));
+        poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
+        let mut artifact = None;
+        let mut scanned = 0;
+        app.viewport.artifacts.enable();
         loop {
             let now = Instant::now();
             let open = tty.read(now, events)?;
@@ -161,6 +167,10 @@ mod local {
                 return Ok(None);
             }
 
+            if artifact.is_none() {
+                artifact = artifacts::next(app, &mut scanned)
+                    .map(|req| Box::pin(artifacts::read(session, req)));
+            }
             tokio::select! {
                 res = &mut signal => return res.map(|()| None).map_err(TuiError::from),
                 page = async {
@@ -197,7 +207,17 @@ mod local {
                     }
                     completed(app, action, res)?;
                 }
-                _ = tick.tick() => {}
+                (req, preview) = async {
+                    match &mut artifact {
+                        Some(read) => read.await,
+                        None => pending().await,
+                    }
+                } => {
+                    artifact = None;
+                    app.viewport.artifact_loaded(req.item, req.artifact.id, preview);
+                    app.scheduler.immediate();
+                }
+                _ = poll.tick() => {}
             }
         }
     }

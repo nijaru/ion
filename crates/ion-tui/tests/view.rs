@@ -59,7 +59,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
     }
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "routine\nstdout"), 80),
-        ["bash · ok"]
+        ["• bash", "  │ routine", "  │ stdout"]
     );
     assert_eq!(
         Projector::compact(
@@ -69,15 +69,15 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             ),
             80
         ),
-        ["bash · error: Command failed (exit status: 7)."]
+        ["• bash", "  │ Command failed (exit status: 7)."]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),
-        ["bash · ok (partial output)"]
+        ["• bash · partial output"]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Unknown, ""), 80),
-        ["bash · outcome unknown"]
+        ["• bash · outcome unknown"]
     );
 }
 
@@ -257,12 +257,12 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
         });
     }
     for (item, label) in log.items()[1..].iter().zip([
-        "write hello.py · ok",
-        "bash python3 hello.py · ok",
-        "edit src/lib.rs · error: text not found",
-        "subagent Read the report · ok",
+        "• write hello.py",
+        "• bash python3 hello.py",
+        "• edit src/lib.rs",
+        "• subagent Read the report",
     ]) {
-        assert_eq!(Projector::compact(item, 80), [label]);
+        assert_eq!(Projector::compact(item, 80)[0], label);
     }
     let rows = Viewport::default().rows(log.items(), &[], 80, 24, true);
     assert!(rows.iter().any(|s| s == "[image: image/png, 12 KiB]"));
@@ -270,6 +270,6 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
         rows.iter()
             .any(|s| s == "[full output captured: artifact 0123456789ab]")
     );
-    assert!(rows.iter().any(|s| s == "Child answer"));
+    assert!(rows.iter().any(|s| s == "  │ Child answer"));
     assert!(!rows.iter().any(|s| s.contains(r#""outcome""#)));
 }

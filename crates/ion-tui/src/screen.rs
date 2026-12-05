@@ -20,10 +20,73 @@ pub(crate) fn geometry(w: u16, h: u16) -> (u16, u16) {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Style {
     pub fg: Option<Color>,
+    pub bg: Option<Color>,
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
     pub reverse: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Span {
+    pub text: String,
+    pub style: Style,
+}
+
+impl Span {
+    pub fn new(text: impl Into<String>, style: Style) -> Self {
+        Self {
+            text: text.into(),
+            style,
+        }
+    }
+}
+
+fn glyphs<E>(
+    spans: &[Span],
+    w: u16,
+    mut f: impl FnMut(u16, &str, usize, Style) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut col = 0;
+    let mut emit = |g: &str, style| -> Result<bool, E> {
+        if matches!(g, "\n" | "\r\n") {
+            return Ok(false);
+        }
+        let (g, n) = glyph(g, w, col);
+        if col + n > usize::from(w) {
+            return Ok(false);
+        }
+        if n != 0 {
+            f(col as u16, g, n, style)?;
+            col += n;
+        }
+        Ok(true)
+    };
+    if let [span] = spans {
+        for g in span.text.graphemes(true) {
+            if !emit(g, span.style)? {
+                break;
+            }
+        }
+    } else {
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let mut runs = spans.iter().scan(0, |end, s| {
+            *end += s.text.len();
+            Some((*end, s.style))
+        });
+        let mut run = runs.next();
+        for (i, g) in text.grapheme_indices(true) {
+            while run.is_some_and(|(end, _)| end <= i) {
+                run = runs.next();
+            }
+            if let Some((_, style)) = run
+                && !emit(g, style)?
+            {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,54 +156,51 @@ impl Frame {
         self.put_str_width(x, y, s, style, self.w.saturating_sub(x));
     }
 
-    pub(crate) fn put_str_width(&mut self, mut x: u16, y: u16, s: &str, style: Style, width: u16) {
+    pub(crate) fn put_str_width(&mut self, x: u16, y: u16, s: &str, style: Style, width: u16) {
+        self.put_spans(x, y, &[Span::new(s, style)], width);
+    }
+
+    pub fn put_spans(&mut self, x: u16, y: u16, spans: &[Span], width: u16) {
         if y >= self.h {
             return;
         }
-        let start = x;
         let row = usize::from(y) * usize::from(self.w);
-        for g in s.graphemes(true) {
-            if g == "\n" || g == "\r\n" {
-                break;
-            }
-            let (g, w) = glyph(g, width, usize::from(x - start));
-            if w == 0 {
-                continue;
-            }
-            if w > usize::from(self.w.saturating_sub(x)) {
-                break;
-            }
-            let i = row + usize::from(x);
-            for j in i..i + w {
-                self.erase(j);
-            }
-            if g.as_bytes().iter().all(|&b| b == b' ') {
-                self.cells[i..i + w].fill(Cell {
-                    style,
-                    ..Cell::default()
-                });
-                x += w as u16;
-                continue;
-            }
-            if let Some(ch) = g.chars().next() {
-                self.cells[i] = Cell {
-                    ch,
-                    width: w as u8,
-                    style,
-                };
-                if ch.len_utf8() != g.len() {
-                    self.extra.insert(i, g.into());
+        let Ok(()) = glyphs::<std::convert::Infallible>(
+            spans,
+            width.min(self.w.saturating_sub(x)),
+            |col, g, w, style| {
+                let x = x + col;
+                let i = row + usize::from(x);
+                for j in i..i + w {
+                    self.erase(j);
                 }
-            }
-            for cell in &mut self.cells[i + 1..i + w] {
-                *cell = Cell {
-                    ch: ' ',
-                    width: 0,
-                    style,
-                };
-            }
-            x += w as u16;
-        }
+                if g.as_bytes().iter().all(|&b| b == b' ') {
+                    self.cells[i..i + w].fill(Cell {
+                        style,
+                        ..Cell::default()
+                    });
+                    return Ok(());
+                }
+                if let Some(ch) = g.chars().next() {
+                    self.cells[i] = Cell {
+                        ch,
+                        width: w as u8,
+                        style,
+                    };
+                    if ch.len_utf8() != g.len() {
+                        self.extra.insert(i, g.into());
+                    }
+                }
+                for cell in &mut self.cells[i + 1..i + w] {
+                    *cell = Cell {
+                        ch: ' ',
+                        width: 0,
+                        style,
+                    };
+                }
+                Ok(())
+            },
+        );
     }
 
     fn erase(&mut self, mut i: usize) {

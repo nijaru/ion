@@ -214,6 +214,18 @@ impl SessionActor {
                     .await;
                 reply(tx, out)?;
             }
+            Command::MemoryArtifact {
+                id,
+                offset,
+                len,
+                tx,
+            } => {
+                let out = self
+                    .store
+                    .call(move |s| s.memory_artifact(&id, offset, len))
+                    .await;
+                reply(tx, out)?;
+            }
             Command::Page { after, limit, tx } => {
                 let out = self
                     .store

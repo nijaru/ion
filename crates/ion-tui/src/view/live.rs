@@ -1,9 +1,13 @@
 use ion_core::LiveTail;
 
-use crate::display::spans;
+use super::{
+    markdown,
+    row::{Row, Rows},
+    style::{DIM, THINK},
+};
 
 #[derive(Default)]
-pub(super) struct Markdown {
+pub(super) struct MarkdownCut {
     scanned: usize,
     stable: usize,
     block: Block,
@@ -18,7 +22,7 @@ enum Block {
     Fence(u8, usize),
 }
 
-impl Markdown {
+impl MarkdownCut {
     pub(super) fn advance(&mut self, text: &str) -> usize {
         for line in text[self.scanned..].split_inclusive('\n') {
             if !line.ends_with('\n') {
@@ -100,39 +104,6 @@ fn separator(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b == b'-')
 }
 
-#[derive(Default)]
-struct Wrapped {
-    rows: Vec<String>,
-    starts: Vec<usize>,
-    stable_rows: usize,
-    stable: usize,
-}
-
-impl Wrapped {
-    fn extend(&mut self, s: &str, cut: usize, w: u16) {
-        self.rows.truncate(self.stable_rows);
-        self.starts.truncate(self.stable_rows);
-        if cut > self.stable {
-            let prefix = &s[self.stable..cut];
-            let prefix = prefix.strip_suffix('\n').unwrap_or(prefix);
-            let prefix = prefix.strip_suffix('\r').unwrap_or(prefix);
-            self.wrap(prefix, w, self.stable);
-            self.stable_rows = self.rows.len();
-            self.stable = cut;
-        }
-        if cut < s.len() {
-            let suffix = &s[cut..];
-            self.wrap(suffix, w, cut);
-        }
-    }
-    fn wrap(&mut self, s: &str, w: u16, at: usize) {
-        for r in spans(s, w) {
-            self.starts.push(at + r.start);
-            self.rows.push(s[r].into());
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum LiveOffset {
     Reasoning(usize),
@@ -142,31 +113,30 @@ pub(super) enum LiveOffset {
 #[derive(Default)]
 pub(crate) struct LiveRows {
     geometry: (u16, bool),
-    text: Wrapped,
-    markdown: Markdown,
-    reasoning: Wrapped,
-    tools: Vec<String>,
+    text_len: usize,
+    reasoning_len: usize,
+    text: Rows,
+    reasoning: Rows,
 }
 
 impl LiveRows {
-    pub fn update(&mut self, live: &LiveTail, w: u16, detail: bool, append: bool) {
-        if !append || self.geometry != (w, detail) {
+    pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) {
+        if !append || self.geometry != (w, thinking) {
             *self = Self {
-                geometry: (w, detail),
+                geometry: (w, thinking),
                 ..Self::default()
             };
         }
-        if detail {
-            let s = &live.reasoning;
-            let cut = s.rfind('\n').map_or(0, |i| i + 1);
-            self.reasoning.extend(s, cut, w);
+        if self.text_len != live.text.len() {
+            self.text = markdown::render(&live.text, w);
+            self.text_len = live.text.len();
         }
-        let cut = self.markdown.advance(&live.text);
-        self.text.extend(&live.text, cut, w);
-        self.tools.clear();
-        for tool in &live.active_tools {
-            let s = format!("{tool} · running");
-            self.tools.extend(spans(&s, w).map(|r| s[r].into()));
+        if thinking && self.reasoning_len != live.reasoning.len() {
+            let mut rows = Rows::default();
+            let rail = Row::plain("  │ ", DIM);
+            rows.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+            self.reasoning = rows;
+            self.reasoning_len = live.reasoning.len();
         }
     }
 
@@ -179,7 +149,7 @@ impl LiveRows {
         }
     }
 
-    pub fn slices(&self) -> [&[String]; 3] {
-        [&self.reasoning.rows, &self.text.rows, &self.tools]
+    pub fn slices(&self) -> [&[Row]; 2] {
+        [&self.reasoning.rows, &self.text.rows]
     }
 }

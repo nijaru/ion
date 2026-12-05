@@ -10,6 +10,7 @@ use crate::{
     view::{Compact, LiveRows},
 };
 
+mod activity;
 mod commands;
 mod controls;
 mod cursor;
@@ -84,7 +85,7 @@ pub struct TuiApp {
     next_item: usize,
     header_consumed: bool,
     compact: Option<Compact>,
-    pending_row: Option<(bool, Option<usize>)>,
+    pending_row: Option<bool>,
     live_rows: LiveRows,
     observed: Cursor,
     live_stamp: Option<(TurnId, Seq)>,
@@ -94,6 +95,8 @@ pub struct TuiApp {
     settled: Option<TurnId>,
     stopping: bool,
     compacting: bool,
+    thinking: bool,
+    activity: activity::Activity,
     passive: bool,
     follow_ups: VecDeque<String>,
     status: Option<String>,
@@ -132,6 +135,8 @@ impl TuiApp {
             settled: None,
             stopping: false,
             compacting: false,
+            thinking: false,
+            activity: activity::Activity::default(),
             passive: false,
             follow_ups: VecDeque::new(),
             status: None,
@@ -324,6 +329,12 @@ impl TuiApp {
         if let Some(menu) = &mut self.menu {
             menu.picker.acknowledge(out);
         }
+        if self.activity.update(
+            now,
+            self.compacting || (self.active.is_some() && !self.passive),
+        ) {
+            self.scheduler.immediate();
+        }
         let Some(paint) = self.scheduler.take(now) else {
             return Ok(None);
         };
@@ -426,15 +437,17 @@ impl TuiApp {
     fn set_compacting(&mut self, active: bool) {
         if self.compacting != active {
             self.compacting = active;
+            self.activity = activity::Activity::default();
             self.scheduler.immediate();
         }
     }
 
     fn activate(&mut self, turn: TurnId) {
-        if self.settled.is_none_or(|id| id.0 < turn.0)
-            && self.active.is_none_or(|id| id.0 <= turn.0)
+        if self.settled.is_none_or(|id| id.0 < turn.0) && self.active.is_none_or(|id| id.0 < turn.0)
         {
             self.active = Some(turn);
+            self.activity = activity::Activity::default();
+            self.scheduler.immediate();
         }
     }
 

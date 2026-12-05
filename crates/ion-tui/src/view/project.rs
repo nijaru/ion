@@ -1,11 +1,18 @@
-use std::mem::size_of;
+use std::{borrow::Cow, collections::VecDeque, mem::size_of};
 
-use ion_core::{Item, ItemKind, LiveTail, ToolStatus, transcript::ImageInfo};
+use ion_core::{Item, ItemKind, LiveTail, transcript::ImageInfo};
 use ion_wire::{ContentPart, Message};
 
-use crate::display::spans;
+use crate::Style;
 
-use super::live::{LiveOffset, Markdown};
+use super::{
+    artifact::Preview,
+    live::{LiveOffset, MarkdownCut},
+    markdown,
+    row::{Row, Rows},
+    style::{BOLD, BRAND, DIM, THINK, WARN},
+    tool,
+};
 
 pub struct Projector;
 
@@ -16,142 +23,64 @@ pub struct LiveProjection<'a> {
 
 impl Projector {
     pub fn live(live: &LiveTail) -> LiveProjection<'_> {
-        let cut = Markdown::default().advance(&live.text);
+        let cut = MarkdownCut::default().advance(&live.text);
         let (complete, held) = live.text.split_at(cut);
         LiveProjection { complete, held }
     }
 
     pub fn compact(item: &Item, w: u16) -> Vec<String> {
-        let mut item = Compact::new(item);
-        std::iter::from_fn(|| {
-            let (line, next) = item.row(w)?;
-            let line = line.to_owned();
-            item.advance(next);
-            Some(line)
-        })
-        .collect()
+        Layout::new(item, w, false, false, true, None)
+            .rows
+            .into_iter()
+            .map(|row| row.text())
+            .collect()
     }
 }
 
 pub(crate) struct Compact {
-    text: String,
-    at: Option<usize>,
-    one_row: bool,
+    rows: VecDeque<Row>,
+    w: u16,
 }
 
 impl Compact {
-    pub(crate) fn new(item: &Item) -> Self {
-        let doc = document(item, false);
-        let at = (!matches!(item.kind, ItemKind::Assistant(_))
-            || doc
-                .text
-                .split_inclusive('\n')
-                .any(|line| !matches!(line, "\n" | "\r\n")))
-        .then_some(0);
+    pub(crate) fn new(
+        item: &Item,
+        w: u16,
+        thinking: bool,
+        first: bool,
+        preview: Option<&Preview>,
+    ) -> Self {
         Self {
-            text: doc.text,
-            at,
-            one_row: matches!(item.kind, ItemKind::Tool { .. }),
+            rows: Layout::new(item, w, false, thinking, first, preview)
+                .rows
+                .into(),
+            w,
         }
     }
 
-    pub(crate) fn row(&self, w: u16) -> Option<(&str, Option<usize>)> {
-        let at = self.at?;
-        let s = &self.text[at..];
-        let end = spans(s, w).next()?.end;
-        let next = if self.one_row || end == s.len() {
-            None
-        } else {
-            let newline = if s[end..].starts_with("\r\n") {
-                2
-            } else {
-                usize::from(s[end..].starts_with('\n'))
-            };
-            Some(at + end + newline)
-        };
-        Some((&s[..end], next))
+    pub(crate) fn resize(&mut self, w: u16) {
+        if w < self.w {
+            // Published lines cannot be reflowed with the rows still waiting to scroll.
+            let empty = Row::default();
+            let mut rows = Rows::default();
+            for row in self.rows.drain(..) {
+                rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, false);
+            }
+            self.rows = rows.rows.into();
+            self.w = w;
+        }
     }
 
-    pub(crate) fn advance(&mut self, next: Option<usize>) {
-        self.at = next;
+    pub(crate) fn row(&self) -> Option<&Row> {
+        self.rows.front()
+    }
+
+    pub(crate) fn advance(&mut self) {
+        self.rows.pop_front();
     }
 
     pub(crate) fn done(&self) -> bool {
-        self.at.is_none()
-    }
-}
-
-fn label(tool: &str, target: Option<&str>) -> String {
-    target.map_or_else(|| tool.into(), |target| format!("{tool} {target}"))
-}
-
-fn image(img: &ImageInfo) -> String {
-    let size = if img.bytes < 1024 {
-        format!("{} B", img.bytes)
-    } else {
-        format!("{} KiB", img.bytes.div_ceil(1024))
-    };
-    format!("[image: {}, {size}]", img.media_type)
-}
-
-fn tool_header(tool: &str, status: ToolStatus, preview: &str, partial: bool) -> String {
-    match status {
-        ToolStatus::Ok
-            if partial
-                || ["[output omitted]", "[output truncated", "[diff truncated"]
-                    .iter()
-                    .any(|s| preview.contains(s)) =>
-        {
-            format!("{tool} · ok (partial output)")
-        }
-        ToolStatus::Ok => format!("{tool} · ok"),
-        ToolStatus::Error => preview
-            .lines()
-            .map(str::trim)
-            .find(|s| !s.is_empty())
-            .map_or_else(
-                || format!("{tool} · error"),
-                |line| format!("{tool} · error: {line}"),
-            ),
-        ToolStatus::Skipped => format!("{tool} · skipped"),
-        ToolStatus::Unknown => format!("{tool} · outcome unknown"),
-    }
-}
-
-#[derive(Default)]
-struct Document {
-    text: String,
-    source: usize,
-    starts: Vec<(usize, usize)>,
-}
-
-impl Document {
-    fn part(&mut self, s: &str, visible: bool) {
-        if visible {
-            self.starts.push((self.text.len(), self.source));
-            self.text.push_str(s);
-        }
-        self.source += s.len();
-    }
-}
-
-fn message(doc: &mut Document, msg: &Message, detail: bool) {
-    let mut line = false;
-    for part in &msg.parts {
-        let (text, visible) = part_text(part, detail);
-        doc.part("\n", visible && line);
-        doc.part(&text, visible);
-        line |= visible && !text.is_empty();
-    }
-}
-
-fn part_text(part: &ContentPart, detail: bool) -> (String, bool) {
-    match part {
-        ContentPart::Text(s) => (s.clone(), true),
-        ContentPart::Image(img) => (image(&ImageInfo::from(img)), true),
-        ContentPart::Reasoning { text, .. } => (format!("Reasoning\n{text}"), detail),
-        ContentPart::ToolCall { name, args, .. } => (format!("{name} {args}"), detail),
-        ContentPart::ToolResult { name, text, .. } => (format!("{name}\n{text}"), detail),
+        self.rows.is_empty()
     }
 }
 
@@ -165,117 +94,132 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
     };
     let mut last = None;
     for part in &msg.parts {
-        source += 1;
-        let (text, _) = part_text(part, true);
-        let prefix = match (offset, part) {
-            (LiveOffset::Text(_), ContentPart::Text(_)) => Some(0),
-            (LiveOffset::Reasoning(_), ContentPart::Reasoning { .. }) => Some("Reasoning\n".len()),
-            _ => None,
-        };
-        if let Some(n) = prefix {
-            let len = text.len() - n;
-            if at < len {
-                return Some(source + n + at);
+        let text = part_text(part);
+        if matches!(
+            (offset, part),
+            (LiveOffset::Text(_), ContentPart::Text(_))
+                | (LiveOffset::Reasoning(_), ContentPart::Reasoning { .. })
+        ) {
+            if at < text.len() {
+                return Some(source + at);
             }
-            at -= len;
+            at -= text.len();
             last = Some(source + text.len());
         }
-        source += text.len();
+        source += text.len() + 1;
     }
     last
 }
 
-fn document(item: &Item, detail: bool) -> Document {
-    let mut doc = Document::default();
-    match &item.kind {
-        ItemKind::User(msg) | ItemKind::Steer(msg) | ItemKind::Assistant(msg) => {
-            match item.kind {
-                ItemKind::User(_) => doc.part("› ", true),
-                ItemKind::Steer(_) => doc.part("Steer › ", true),
+fn part_text(part: &ContentPart) -> Cow<'_, str> {
+    match part {
+        ContentPart::Text(s) | ContentPart::Reasoning { text: s, .. } => s.as_str().into(),
+        ContentPart::Image(img) => tool::image(&ImageInfo::from(img)).into(),
+        ContentPart::ToolCall { name, args, .. } => format!("{name} {args}").into(),
+        ContentPart::ToolResult { name, text, .. } => format!("{name}\n{text}").into(),
+    }
+}
+
+fn message(
+    out: &mut Rows,
+    msg: &Message,
+    w: u16,
+    detail: bool,
+    thinking: bool,
+    user: Option<&str>,
+) {
+    let mut at = usize::from(user.is_some());
+    let mut prompt = user;
+    for part in &msg.parts {
+        let text = part_text(part);
+        if user.is_some() {
+            let prefix = prompt
+                .take()
+                .map_or_else(|| Row::plain("  ", DIM), |s| Row::plain(s, BRAND));
+            out.literal(&text, BOLD, &prefix, &Row::plain("  ", DIM), w, at);
+        } else {
+            match part {
+                ContentPart::Text(_) => {
+                    let md = markdown::render(&text, w);
+                    for (row, off) in md.rows.into_iter().zip(md.starts) {
+                        out.push(row, at + off);
+                    }
+                }
+                ContentPart::Reasoning { .. } if thinking => {
+                    let rail = Row::plain("  │ ", DIM);
+                    out.literal(&text, THINK, &rail, &rail, w, at);
+                }
+                ContentPart::Image(_) => plain(out, &text, DIM, w, at),
+                ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } if detail => {
+                    plain(out, &text, DIM, w, at);
+                }
                 _ => {}
             }
-            message(&mut doc, msg, detail);
         }
-        ItemKind::Tool {
-            tool,
-            status,
-            preview,
-            artifact,
-            target,
-            images,
-            ..
-        } => {
-            let header = tool_header(
-                &label(tool, target.as_deref()),
-                *status,
-                preview,
-                artifact.as_ref().is_some_and(|a| !a.complete),
-            );
-            doc.part(&header, true);
-            if !preview.is_empty() {
-                doc.part("\n", detail);
-                doc.part(preview, detail);
-            }
-            for img in images {
-                doc.part(&format!("\n{}", image(img)), detail);
-            }
-            if let Some(artifact) = artifact {
-                let id: String = artifact.id.0.chars().take(12).collect();
-                let label = if artifact.complete {
-                    "full output captured"
-                } else {
-                    "partial output captured"
-                };
-                doc.part(&format!("\n[{label}: artifact {id}]"), detail);
-            }
-        }
-        ItemKind::Compaction {
-            summary, pinned, ..
-        } => {
-            doc.part("Compaction\n", true);
-            doc.part(summary, true);
-            if !pinned.is_empty() {
-                doc.part(&format!("\nPinned\n{}", pinned.join("\n")), detail);
-            }
-        }
-        ItemKind::Notice(s) => doc.part(s, true),
+        at += text.len() + 1;
     }
-    doc
+}
+
+fn plain(out: &mut Rows, text: &str, style: Style, w: u16, at: usize) {
+    out.literal(text, style, &Row::default(), &Row::default(), w, at);
 }
 
 pub(super) struct Layout {
-    pub rows: Vec<String>,
+    pub rows: Vec<Row>,
     pub starts: Vec<usize>,
 }
 
 impl Layout {
-    pub fn new(item: &Item, w: u16, detail: bool) -> Self {
-        let doc = document(item, detail);
-        let limit = if !detail && matches!(item.kind, ItemKind::Tool { .. }) {
-            1
-        } else {
-            usize::MAX
-        };
-        let mut out = Self {
-            rows: Vec::new(),
-            starts: Vec::new(),
-        };
-        let mut i = 0;
-        for r in spans(&doc.text, w).take(limit) {
-            while doc.starts.get(i + 1).is_some_and(|&(at, _)| at <= r.start) {
-                i += 1;
+    pub fn new(
+        item: &Item,
+        w: u16,
+        detail: bool,
+        thinking: bool,
+        first: bool,
+        preview: Option<&Preview>,
+    ) -> Self {
+        let mut out = Rows::default();
+        match &item.kind {
+            ItemKind::User(msg) | ItemKind::Steer(msg) => {
+                if !first && matches!(item.kind, ItemKind::User(_)) {
+                    out.push(Row::default(), 0);
+                }
+                let gutter = if matches!(item.kind, ItemKind::User(_)) {
+                    "› "
+                } else {
+                    "Steer › "
+                };
+                message(&mut out, msg, w, detail, thinking, Some(gutter));
             }
-            let (at, source) = doc.starts.get(i).copied().unwrap_or_default();
-            out.starts.push(source + r.start - at);
-            out.rows.push(doc.text[r].into());
+            ItemKind::Assistant(msg) => message(&mut out, msg, w, detail, thinking, None),
+            ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
+            ItemKind::Compaction {
+                summary, pinned, ..
+            } => {
+                out.push(Row::plain("Compaction", BRAND), 0);
+                plain(&mut out, summary, DIM, w, 1);
+                if !pinned.is_empty() {
+                    plain(
+                        &mut out,
+                        &format!("Pinned\n{}", pinned.join("\n")),
+                        DIM,
+                        w,
+                        summary.len() + 2,
+                    );
+                }
+            }
+            ItemKind::Notice(s) => plain(&mut out, s, WARN, w, 0),
         }
-        out
+        Self {
+            rows: out.rows,
+            starts: out.starts,
+        }
     }
 
     pub fn bytes(&self) -> usize {
         size_of::<Self>()
-            + self.rows.capacity() * size_of::<String>()
+            + self.rows.capacity() * size_of::<Row>()
             + self.starts.capacity() * size_of::<usize>()
-            + self.rows.iter().map(String::capacity).sum::<usize>()
+            + self.rows.iter().map(Row::bytes).sum::<usize>()
     }
 }

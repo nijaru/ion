@@ -1,8 +1,9 @@
 use std::io::{self, Write};
 
-use unicode_segmentation::UnicodeSegmentation;
-
-use super::{super::geometry, Dock, ROW_BYTES, ShadowDiff, Surface, WriteStatus, glyph, position};
+use super::{
+    super::{Span, Style, geometry, glyphs},
+    Dock, ROW_BYTES, ShadowDiff, Surface, WriteStatus, attributes, position,
+};
 
 impl<W: Write> ShadowDiff<W> {
     pub(crate) fn clear_resized_dock(&mut self) -> io::Result<WriteStatus> {
@@ -58,7 +59,7 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(surface), Vec::new(), None)
     }
 
-    pub(crate) fn commit_row(&mut self, line: &str) -> io::Result<Option<WriteStatus>> {
+    pub(crate) fn commit_row(&mut self, line: &[Span]) -> io::Result<Option<WriteStatus>> {
         self.require_idle()?;
         if self.rows_left == 0 {
             return Ok(None);
@@ -78,21 +79,22 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\x1b[J");
         }
         let mut at = Some(0);
+        let mut style = Style::default();
         position(&mut buf, 0, top)?;
-        for (x, (g, n)) in line.graphemes(true).scan(0, |x, g| {
-            let (g, n) = glyph(g, w, *x);
-            let at = *x;
-            *x += n;
-            (*x <= usize::from(w)).then_some((at, (g, n)))
-        }) {
-            if n == 0 {
-                continue;
-            }
+        glyphs(line, w, |x, g, n, next| {
             if at != Some(x) {
-                position(&mut buf, x as u16, top)?;
+                position(&mut buf, x, top)?;
+            }
+            if style != next {
+                style = next;
+                attributes(&mut buf, style)?;
             }
             buf.extend_from_slice(g.as_bytes());
-            at = g.is_ascii().then_some(x + n);
+            at = g.is_ascii().then_some(x + n as u16);
+            Ok::<_, io::Error>(())
+        })?;
+        if style != Style::default() {
+            buf.extend_from_slice(b"\x1b[0m");
         }
         position(&mut buf, 0, h - 1)?;
         // Only LF at the physical bottom publishes one row above the inline dock.
@@ -102,5 +104,57 @@ impl<W: Write> ShadowDiff<W> {
             return Ok(None);
         }
         self.start(buf, None, None, Vec::new(), Some(lf)).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Color, Frame};
+
+    #[test]
+    fn styled_rows_keep_graphemes_and_attributes_on_both_surfaces() {
+        let style = Style {
+            fg: Some(Color::DarkCyan),
+            bg: Some(Color::DarkYellow),
+            bold: true,
+            dim: true,
+            italic: true,
+            ..Style::default()
+        };
+        let spans = [
+            Span::new("e", style),
+            Span::new("\u{301} x\x1b", Style::default()),
+        ];
+        let mut frame = Frame::new(10, 4);
+        frame.put_spans(1, 0, &spans, 5);
+        assert_eq!(frame.cells()[1].style, style);
+        assert_eq!(frame.cells()[2].ch, ' ');
+        assert_eq!(frame.cells()[3].ch, 'x');
+        assert_eq!(frame.cells()[4].ch, '�');
+
+        let sgr = if crossterm::style::Colored::ansi_color_disabled_memoized() {
+            "\x1b[1m\x1b[2m\x1b[3me\u{301}"
+        } else {
+            "\x1b[38;5;6m\x1b[48;5;3m\x1b[1m\x1b[2m\x1b[3me\u{301}"
+        };
+        let mut screen = ShadowDiff::new(Vec::new());
+        assert!(screen.paint(frame).is_ok());
+        let ansi = String::from_utf8_lossy(&screen.into_inner()).into_owned();
+        assert!(ansi.contains(sgr), "{ansi:?}");
+        assert!(ansi.contains("\x1b[0m x�"));
+
+        let mut inline = ShadowDiff::new(Vec::new());
+        inline.set_geometry((10, 4));
+        assert!(inline.enter_inline(2).is_ok());
+        assert!(inline.commit_row(&spans).is_ok());
+        assert!(matches!(
+            inline.take_row(),
+            Some(super::super::RowStatus::Published)
+        ));
+        let ansi = String::from_utf8_lossy(&inline.into_inner()).into_owned();
+        assert!(ansi.contains(sgr), "{ansi:?}");
+        assert!(ansi.contains("\x1b[0m x�"));
+        assert!(!ansi.contains("\x1b]"));
     }
 }

@@ -66,8 +66,9 @@ fn live_scroll_anchor_survives_commit_and_end_resumes_following() {
             Some(Anchor::LiveTail { .. })
         ));
         let first = |app: &mut TuiApp| {
+            app.viewport.set_geometry(24, true, app.thinking);
             app.viewport
-                .render(app.transcript.items(), app.live_rows.slices(), 24, 1, true)
+                .render(app.transcript.items(), app.live_rows.slices(), 1)
         };
         let at = first(&mut app);
         app.notice(Notice::Committed(Record {
@@ -254,7 +255,7 @@ fn sgr_mouse_wheel_scrolls_viewer() {
 }
 
 #[tokio::test]
-async fn startup_dock_is_two_rows_and_footer_fits_narrow_and_wide_terminals() {
+async fn startup_dock_is_four_rows_and_footer_fits_narrow_and_wide_terminals() {
     use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
     use ion_wire::{Effort, Usage};
 
@@ -283,9 +284,9 @@ async fn startup_dock_is_two_rows_and_footer_fits_narrow_and_wide_terminals() {
         });
         let mut out = crate::ShadowDiff::new(Vec::new());
         app.render(std::time::Instant::now(), &mut out).unwrap();
-        assert_eq!(app.dock, 2);
+        assert_eq!(app.dock, 4);
         let frame = out.shadow().unwrap();
-        assert_eq!(frame.cursor(), Some((2, 22)));
+        assert_eq!(frame.cursor(), Some((2, 21)));
         let row: String = frame
             .cells()
             .iter()
@@ -359,9 +360,113 @@ fn active_tool_label_replaces_generic_working_status() {
         },
     );
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    assert_eq!(app.dock, 3);
+    assert_eq!(app.dock, 5);
     let frame = out.shadow().unwrap();
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
-    assert!(all.contains("bash: python3 hello.py · running"));
+    assert!(all.contains("bash python3 hello.py · 0.0s · Esc to stop"));
     assert!(!all.contains("Working"));
+}
+
+#[test]
+fn composer_rules_and_activity_only_animate_during_work() {
+    use std::time::{Duration, Instant};
+
+    use crate::{
+        Mode, ShadowDiff,
+        view::style::{ACCENT, DIM},
+    };
+
+    let now = Instant::now();
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(72, 12);
+        app.set_mode(mode);
+        let mut out = ShadowDiff::new(Vec::new());
+        app.render(now, &mut out).unwrap();
+        let frame = out.shadow().unwrap();
+        for y in [8, 10] {
+            assert!(
+                frame.cells()[y * 72..(y + 1) * 72]
+                    .iter()
+                    .all(|c| c.ch == '─' && c.style == DIM)
+            );
+        }
+        assert_eq!(frame.cells()[9 * 72].ch, '›');
+        app.render(now, &mut out).unwrap();
+        assert!(
+            app.render(now + Duration::from_secs(1), &mut out)
+                .unwrap()
+                .is_none()
+        );
+        app.activate(TurnId(1));
+        app.render(now, &mut out).unwrap();
+        app.render(now + Duration::from_millis(2400), &mut out)
+            .unwrap();
+        assert_eq!(
+            app.status_rows(1)[0].text(),
+            "⠼ Working · 2.4s · Esc to stop"
+        );
+        assert_eq!(out.shadow().unwrap().cells()[7 * 72].style, ACCENT);
+        assert!(
+            app.render(now + Duration::from_millis(2450), &mut out)
+                .unwrap()
+                .is_none()
+        );
+        app.set_compacting(true);
+        app.follow_ups.push_back("next".into());
+        app.render(now + Duration::from_secs(3), &mut out).unwrap();
+        app.render(now + Duration::from_millis(4200), &mut out)
+            .unwrap();
+        assert_eq!(
+            app.status_rows(1)[0].text(),
+            "⠹ Compacting context · 1.2s · Esc to cancel · 1 queued"
+        );
+        app.set_compacting(false);
+        app.settle(TurnId(1));
+        app.render(now + Duration::from_secs(5), &mut out).unwrap();
+        assert!(
+            app.render(now + Duration::from_secs(6), &mut out)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
+    use crate::{Decoder, Paint, view::style::THINK};
+
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.live(
+        turn,
+        Seq(0),
+        LiveTail {
+            reasoning: "**thought**".into(),
+            ..LiveTail::default()
+        },
+    );
+    app.update_live(Paint::Stream);
+    assert!(app.live_rows.slices()[0].is_empty());
+    assert!(app.status_rows(1)[0].text().contains("Thinking · "));
+    let mut decoder = Decoder::default();
+    for _ in 0..2 {
+        for event in decoder.feed(b"\x14") {
+            app.step(event, None).unwrap();
+        }
+        app.update_live(Paint::Immediate);
+        if app.thinking {
+            let row = &app.live_rows.slices()[0][0];
+            assert_eq!(row.text(), "  │ **thought**");
+            assert_eq!(row.spans[1].style, THINK);
+            assert!(
+                app.footer
+                    .paint_line(80, None, true)
+                    .contains("[thinking shown]")
+            );
+        } else {
+            assert!(app.live_rows.slices()[0].is_empty());
+        }
+    }
+    assert!(!app.thinking);
 }

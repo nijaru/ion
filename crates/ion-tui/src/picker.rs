@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::{Frame, Key, ShadowDiff, Style};
+use crate::{Frame, Key, ShadowDiff, Style, view::style::BRAND};
 
 static NEXT_PAINT: AtomicU64 = AtomicU64::new(1);
 
@@ -118,13 +118,15 @@ impl<Id: Eq + Clone> Picker<Id> {
                 reverse: selected,
                 ..Style::default()
             };
-            let marker = if selected { "›" } else { " " };
             let label = if row.available {
                 row.label.clone()
             } else {
                 format!("{} · unavailable", row.label)
             };
-            frame.put_str(x, y + i as u16, &format!("{marker} {label}"), style);
+            if selected {
+                frame.put_str(x, y + i as u16, "›", BRAND);
+            }
+            frame.put_str(x + 2, y + i as u16, &label, style);
             if selected && row.available {
                 let id = NEXT_PAINT.fetch_add(1, Ordering::Relaxed);
                 frame.picker = Some(id);

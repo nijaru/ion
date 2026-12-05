@@ -7,6 +7,7 @@ impl TuiApp {
             return true;
         }
         match key {
+            Key::Ctrl('t') => self.thinking = !self.thinking,
             Key::Ctrl('p') if self.mode != Mode::Viewer => self.command("/model"),
             Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
             Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
@@ -53,7 +54,7 @@ impl TuiApp {
     }
 
     pub(super) fn scroll(&mut self, by: isize) {
-        self.viewport.set_geometry(self.size.0, true);
+        self.viewport.set_geometry(self.size.0, true, self.thinking);
         let h = self.history_height();
         self.viewport.scroll(
             self.transcript.items(),
@@ -68,7 +69,7 @@ impl TuiApp {
         if self.mode == Mode::Viewer {
             h.saturating_sub(usize::from(self.viewer_header_rows()))
         } else {
-            let rest = (h as u16).saturating_sub(self.input_rows() + 1);
+            let rest = (h as u16).saturating_sub(self.input_rows() + self.composer_chrome());
             usize::from(rest) - self.status_rows(rest).len()
         }
     }

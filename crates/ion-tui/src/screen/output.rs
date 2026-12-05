@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use super::{Frame, Modes, Style, geometry, glyph};
+use super::{Frame, Modes, Style, geometry};
 
 mod ansi;
 mod inline;

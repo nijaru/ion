@@ -54,3 +54,21 @@ pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
             Some(r)
         })
 }
+
+pub(crate) fn clip(s: &str, w: u16) -> String {
+    if w == 0 {
+        return String::new();
+    }
+    let Some(r) = spans(s, w).next() else {
+        return String::new();
+    };
+    if r.end == s.len() {
+        return s.into();
+    }
+    if w == 1 {
+        return "…".into();
+    }
+    spans(s, w - 1)
+        .next()
+        .map_or_else(String::new, |r| format!("{}…", &s[r]))
+}

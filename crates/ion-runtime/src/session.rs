@@ -300,6 +300,29 @@ impl Session {
         Ok(SqliteHistory::open(path)?)
     }
 
+    /// Reads captured bytes through detached history for saved sessions.
+    pub async fn artifact_slice(
+        &self,
+        id: ion_core::ArtifactId,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, RuntimeError> {
+        if let Some(path) = self.path.clone() {
+            return tokio::task::spawn_blocking(move || {
+                Ok(SqliteHistory::open(path)?.artifact_slice(&id, offset, len)?)
+            })
+            .await
+            .map_err(join_error)?;
+        }
+        self.ask(|tx| Command::MemoryArtifact {
+            id,
+            offset,
+            len,
+            tx,
+        })
+        .await
+    }
+
     pub async fn close(self) -> Result<CloseReport, RuntimeError> {
         self.close_with(CloseMode::Drain).await
     }

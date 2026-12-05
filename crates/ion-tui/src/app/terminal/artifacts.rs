@@ -1,0 +1,173 @@
+use ion_runtime::Session;
+
+use crate::{
+    TuiApp,
+    view::artifact::{LIMIT, Preview, Request},
+};
+
+pub(super) fn next(app: &mut TuiApp, scanned: &mut usize) -> Option<Request> {
+    let cache = &mut app.viewport.artifacts;
+    if let Some(req) = cache.next() {
+        cache.start(&req);
+        return Some(req);
+    }
+    while let Some(item) = app.transcript.items().get(*scanned) {
+        *scanned += 1;
+        if let Some(req) = Request::for_item(item)
+            && !cache.known(&req.artifact.id)
+        {
+            cache.start(&req);
+            return Some(req);
+        }
+    }
+    None
+}
+
+pub(super) async fn read(session: &Session, req: Request) -> (Request, Option<Preview>) {
+    let preview = capture(session, &req).await;
+    (req, preview)
+}
+
+async fn capture(session: &Session, req: &Request) -> Option<Preview> {
+    let a = &req.artifact;
+    let clipped = a.bytes > LIMIT as u64;
+    let tail_len = if clipped && req.bash { 8 * 1024 } else { 0 };
+    let buf = session
+        .artifact_slice(a.id.clone(), 0, LIMIT - tail_len)
+        .await
+        .ok()?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let tail = if tail_len == 0 {
+        None
+    } else {
+        let buf = session
+            .artifact_slice(a.id.clone(), a.bytes - tail_len as u64, tail_len)
+            .await
+            .ok()?;
+        let tail = String::from_utf8_lossy(&buf);
+        let suffix = tail.split_once('\n').map(|(_, suffix)| suffix);
+        Some(
+            suffix
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&tail)
+                .to_owned(),
+        )
+    };
+    Some(Preview {
+        text,
+        tail,
+        clipped,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Instant};
+
+    use ion_runtime::{
+        ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider, ToolOutput, fn_tool,
+    };
+    use ion_wire::{ContentPart, Response, StopReason, ToolSpec};
+
+    use super::*;
+    use crate::{Key, ShadowDiff, TermEvent};
+
+    #[tokio::test]
+    async fn committed_artifacts_feed_inline_and_history_on_both_backends() {
+        let dir = std::env::temp_dir().join(format!("ion-tui-artifact-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let saved = dir.join("history.db");
+        let raw = "--- a\n+++ b\n@@ -1 +1,10 @@\n-old\n".to_owned()
+            + &(0..10).map(|i| format!("+new {i}\n")).collect::<String>();
+        for disk in [false, true] {
+            let raw = raw.clone();
+            let tool = fn_tool(
+                ToolSpec {
+                    name: "edit".into(),
+                    description: "Produce a diff".into(),
+                    schema: r#"{"type":"object"}"#.parse().unwrap(),
+                },
+                move |_: std::collections::HashMap<String, String>, _| {
+                    let raw = raw.clone();
+                    async move {
+                        Ok(ToolOutput {
+                            model_view: "edited".into(),
+                            raw: Some(raw.into_bytes()),
+                            ..ToolOutput::default()
+                        })
+                    }
+                },
+            );
+            let rt = Runtime::builder(
+                ScriptedProvider::new([
+                    Response {
+                        parts: vec![ContentPart::ToolCall {
+                            id: "call".into(),
+                            name: "edit".into(),
+                            args: "{}".parse().unwrap(),
+                        }],
+                        stop: StopReason::ToolUse,
+                        response_id: None,
+                        usage: None,
+                    },
+                    Response {
+                        parts: vec![ContentPart::Text("done".into())],
+                        stop: StopReason::EndTurn,
+                        response_id: None,
+                        usage: None,
+                    },
+                ]),
+                ModelRef {
+                    provider: ProviderId("test".into()),
+                    model: ModelId("test".into()),
+                },
+            )
+            .tools(vec![Arc::new(tool)])
+            .build()
+            .unwrap();
+            let session = if disk {
+                rt.open_or_create(&saved).await.unwrap()
+            } else {
+                rt.open_memory().await.unwrap()
+            };
+            session.prompt("edit").await.unwrap();
+            let mut app = TuiApp::new(80, 24);
+            app.viewport.artifacts.enable();
+            let snapshot =
+                super::super::replay::Snapshot::new(session.status_detail().await.unwrap());
+            let page = super::super::replay::read(&session, snapshot, app.transcript.rev())
+                .await
+                .unwrap();
+            assert!(super::super::replay::apply(&mut app, page).is_none());
+
+            let mut out = ShadowDiff::new(Vec::new());
+            let now = Instant::now();
+            app.render(now, &mut out).unwrap();
+            let req = next(&mut app, &mut 0).unwrap();
+            let (req, preview) = read(&session, req).await;
+            assert!(
+                preview
+                    .as_ref()
+                    .is_some_and(|p| p.text.ends_with("+new 9\n"))
+            );
+            app.viewport
+                .artifact_loaded(req.item, req.artifact.id, preview);
+            app.scheduler.immediate();
+            for _ in 0..3 {
+                app.render(now, &mut out).unwrap();
+            }
+            let bytes = out.into_inner();
+            let history = String::from_utf8_lossy(&bytes);
+            assert!(history.contains("+new 5"));
+            assert!(!history.contains("+new 9"));
+
+            app.step(TermEvent::Key(Key::Ctrl('o')), None).unwrap();
+            let frame = app.frame();
+            let cells: String = frame.cells().iter().map(|c| c.ch).collect();
+            assert!(cells.contains("+new 9"));
+            assert!(!cells.contains("[full output captured"));
+            session.close().await.unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

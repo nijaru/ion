@@ -317,7 +317,18 @@ async fn tty_warns_when_saved_session_workspace_differs() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         master.write_all(b"\x04").unwrap();
-        assert!(child.wait().await.unwrap().success());
+        let output = child.wait_with_output();
+        tokio::pin!(output);
+        let out = loop {
+            tokio::select! {
+                out = &mut output => break out.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {
+                    // The warning can arrive before the rest of the wide dock has drained.
+                    let _ = master.read(&mut [0; 4096]);
+                }
+            }
+        };
+        assert!(out.status.success(), "{out:?}");
     })
     .await
     .unwrap();

@@ -293,7 +293,7 @@ impl Drop for Pty {
 #[test]
 fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigterm() {
     let mut pty = Pty::open("editor");
-    pty.wait_for("Ion");
+    pty.wait_for("ion\x1b[0m");
     pty.send("BLOCKPROMPT\r");
     pty.wait_for("BLOCKPROMPT");
     pty.send("\x1b[200~draft\nlast\x1b[20");
@@ -327,13 +327,13 @@ fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
     pty.send("FOLLOWUP\x1b[13;3u");
     pty.wait_for("1 queued");
     pty.send("existing draft\x1bb");
-    pty.wait_for("\x1b[23;12H\x1b[?25h");
+    pty.wait_for("\x1b[22;12H\x1b[?25h");
 
     pty.send("\x0f");
     pty.wait_for("\x1b[?25l");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b");
-    let out = pty.wait_for("\x1b[23;12H\x1b[?25h");
+    let out = pty.wait_for("\x1b[22;12H\x1b[?25h");
     assert!(!out.contains("\x1b[?1049l"));
     assert!(!out.contains("Stopping"));
     assert!(out.contains("Working"));
@@ -351,14 +351,14 @@ fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
 #[test]
 fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
     let mut pty = Pty::open("compact");
-    pty.wait_for("Ion");
+    pty.wait_for("ion\x1b[0m");
     pty.send("COMPACT\r");
-    pty.wait_for("mpacting...");
+    pty.wait_for("Compacting context");
     pty.send("after compact\x1b[13;3u");
     pty.wait_for("1 queued");
     pty.send("\x1b");
     pty.wait_for("prompt restored");
-    pty.wait_for("\x1b[23;16H\x1b[?25h");
+    pty.wait_for("\x1b[22;16H\x1b[?25h");
     pty.send("\x03");
     pty.wait_for("(Ctrl-C again to exit)");
     pty.send("/quit\r");
@@ -374,7 +374,7 @@ fn resume_mismatch_keeps_terminal_open_and_preserves_the_draft() {
     let out = pty.wait_for("Resume refused: authority mismatch");
     assert!(out.contains("keep"));
     pty.send("\x0aand this");
-    let out = pty.wait_for("\x1b[23;11H\x1b[?25h");
+    let out = pty.wait_for("\x1b[22;11H\x1b[?25h");
     assert!(out.contains("and"));
     assert!(out.contains("keep"));
     pty.signal("-TERM");
