@@ -11,7 +11,17 @@ workspace = true
 
 [features]
 default = ["http"]
-http = ["dep:bytes", "dep:futures-core", "dep:futures-util", "dep:httpdate", "dep:reqwest", "dep:tokio", "dep:url"]
+http = [
+    "dep:bytes",
+    "dep:futures-core",
+    "dep:futures-util",
+    "dep:httpdate",
+    "dep:reqwest",
+    "dep:rustls",
+    "dep:tokio",
+    "dep:url",
+    "dep:webpki-roots",
+]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
@@ -20,12 +30,14 @@ futures-util = { workspace = true, optional = true }
 httpdate = { version = "1.0.3", optional = true }
 memchr = "2.8.3"
 reqwest = { workspace = true, optional = true }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true, features = ["time"] }
 url = { workspace = true, optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
 
 [dev-dependencies]
 http = "1"

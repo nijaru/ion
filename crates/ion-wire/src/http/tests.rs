@@ -79,10 +79,10 @@ fn validates_urls_and_auth_for_each_format() {
             assert!(h[key].is_sensitive());
         }
     }
-    let client = HttpClient::new(endpoint(
-        "https://api.example/proxy/v9/",
-        WireFormat::Responses,
-    ))
+    let client = HttpClient::with_timeouts(
+        endpoint("https://api.example/proxy/v9/", WireFormat::Responses),
+        HttpTimeouts::default(),
+    )
     .unwrap();
     assert_eq!(client.url("model").unwrap().path(), "/proxy/v9/responses");
 }
@@ -156,6 +156,73 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+#[test]
+fn retries_builder_error_with_bundled_roots_and_keeps_http_settings() {
+    let n = std::cell::Cell::new(0);
+    let client = build_client(|b| {
+        n.set(n.get() + 1);
+        b.no_proxy()
+            .timeout(Duration::from_secs(3))
+            .user_agent("ion-fallback-test")
+            .tls_backend_preconfigured(())
+    })
+    .unwrap();
+    assert_eq!(n.get(), 2);
+
+    let Some(sock) = listener() else { return };
+    let (url, join) = server(
+        sock,
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
+    );
+    runtime().block_on(async {
+        let resp = client.get(url).send().await.unwrap();
+        assert_eq!(resp.text().await.unwrap(), "ok");
+    });
+    let (hdr, _) = join.join().unwrap();
+    assert!(hdr.starts_with("GET / HTTP/1.1"));
+    assert!(hdr.contains("user-agent: ion-fallback-test"));
+}
+
+#[test]
+fn transport_error_keeps_causes_and_redacts_credentials() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("upstream failed: {0}")]
+    struct Cause(#[source] std::io::Error);
+
+    let ep = endpoint("https://api.example", WireFormat::Responses);
+    let err = Cause(std::io::Error::other(
+        "could not read CA store for secret via https://user:pass@proxy.example/?key=private",
+    ));
+    let body = reqwest::Body::wrap_stream(stream::iter([Err::<Bytes, _>(err)]));
+    let mut resp = reqwest::Response::from(::http::Response::new(body));
+    let err = runtime().block_on(resp.chunk()).unwrap_err();
+    let msg = Secrets::new(&ep).error(transport(err)).to_string();
+    assert_eq!(msg.matches("could not read CA store").count(), 1, "{msg}");
+    assert!(msg.contains("upstream failed: could not read CA store for [redacted]"));
+    assert!(!msg.contains("secret"));
+    assert!(!msg.contains("user:pass"));
+    assert!(!msg.contains("proxy.example"));
+    assert!(!msg.contains("private"));
+}
+
+#[test]
+fn transport_error_omits_attached_request_url() {
+    let client = build_client(reqwest::ClientBuilder::no_proxy).unwrap();
+    let err = runtime()
+        .block_on(
+            client
+                .get("ftp://user:pass@example.test/?key=private")
+                .send(),
+        )
+        .unwrap_err();
+    assert!(err.url().is_some());
+    let msg = format_transport_error(err);
+    assert!(msg.contains("URL scheme"), "{msg}");
+    assert!(!msg.contains("example.test"));
+    assert!(!msg.contains("user:pass"));
+    assert!(!msg.contains("private"));
 }
 
 #[test]

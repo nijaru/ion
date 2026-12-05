@@ -2,6 +2,7 @@
 
 mod bash;
 mod child_env;
+#[cfg(feature = "code-mode")]
 pub mod code_mode;
 pub mod config;
 mod edit;

@@ -1,7 +1,9 @@
+mod client;
 mod diagnostic;
 mod exchange;
 mod incoming;
 mod retry;
+pub use client::{build_client, format_transport_error};
 pub use retry::HttpRetryConfig;
 
 use diagnostic::{Secrets, status};
@@ -97,23 +99,25 @@ impl HttpClient {
             chat_token_field,
             ..
         } = endpoint;
-        let mut client = Client::builder()
-            .redirect(Policy::none())
-            .connect_timeout(timeouts.connect);
-        if base_url.scheme() == "http" {
-            client = client.no_proxy();
-            if base_url.host_str() == Some("localhost") {
-                client = client.resolve_to_addrs(
-                    "localhost",
-                    &[
-                        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-                        SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
-                    ],
-                );
+        let client = build_client(|mut b| {
+            b = b.redirect(Policy::none()).connect_timeout(timeouts.connect);
+            if base_url.scheme() == "http" {
+                b = b.no_proxy();
+                if base_url.host_str() == Some("localhost") {
+                    b = b.resolve_to_addrs(
+                        "localhost",
+                        &[
+                            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+                        ],
+                    );
+                }
             }
-        }
+            b
+        })
+        .map_err(|err| secrets.error(transport(err)))?;
         Ok(Self {
-            client: client.build().map_err(transport)?,
+            client,
             wire,
             base_url,
             secrets,
@@ -333,7 +337,7 @@ fn validate_model(wire: WireFormat, model: &str) -> Result<&str, WireError> {
 }
 
 fn transport(err: reqwest::Error) -> WireError {
-    WireError::Transport(err.without_url().to_string())
+    WireError::Transport(format_transport_error(err))
 }
 
 #[cfg(test)]

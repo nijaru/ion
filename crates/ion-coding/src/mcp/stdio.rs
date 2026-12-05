@@ -46,14 +46,20 @@ impl Stdio {
         cmd.as_std_mut().process_group(0);
         let mut child = cmd
             .spawn()
-            .map_err(|_| Fault("could not start MCP subprocess"))?;
+            .map_err(|_| Fault::Message("could not start MCP subprocess"))?;
         #[cfg(unix)]
         let group = Group(child.id().map(|pid| nix::unistd::Pid::from_raw(pid as i32)));
         #[cfg(unix)]
         let watch = group.0.map(crate::process_watch::Watch::new);
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or(Fault("missing MCP stdout"))?;
-        let mut stderr = child.stderr.take().ok_or(Fault("missing MCP stderr"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(Fault::Message("missing MCP stdout"))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or(Fault::Message("missing MCP stderr"))?;
         let drain = tokio::spawn(async move {
             let mut buf = [0; 8192];
             while let Ok(1..) = stderr.read(&mut buf).await {}
@@ -138,12 +144,15 @@ impl Stdio {
 
     pub async fn send(&mut self, mut buf: Vec<u8>, sent: &mut bool) -> Result<(), Fault> {
         buf.push(b'\n');
-        let stdin = self.stdin.as_mut().ok_or(Fault("MCP stdin is closed"))?;
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or(Fault::Message("MCP stdin is closed"))?;
         let mut rest = buf.as_slice();
         while !rest.is_empty() {
             let n = stdin.write(rest).await.unwrap_or(0);
             if n == 0 {
-                return Err(Fault("MCP subprocess disconnected while writing"));
+                return Err(Fault::Message("MCP subprocess disconnected while writing"));
             }
             rest = &rest[n..];
         }
@@ -157,14 +166,16 @@ impl Stdio {
                 .stdout
                 .fill_buf()
                 .await
-                .map_err(|_| Fault("MCP stdout read failed"))?;
+                .map_err(|_| Fault::Message("MCP stdout read failed"))?;
             if chunk.is_empty() {
-                return Err(Fault("MCP subprocess disconnected before replying"));
+                return Err(Fault::Message(
+                    "MCP subprocess disconnected before replying",
+                ));
             }
             let end = memchr::memchr(b'\n', chunk);
             let n = end.map_or(chunk.len(), |i| i + 1);
             if n > FRAME_LIMIT - buf.len() {
-                return Err(Fault("MCP stdio frame exceeds the byte limit"));
+                return Err(Fault::Message("MCP stdio frame exceeds the byte limit"));
             }
             buf.extend_from_slice(&chunk[..n]);
             self.stdout.consume(n);
@@ -200,7 +211,7 @@ impl Stdio {
         let kill = self
             .child
             .start_kill()
-            .map_err(|_| Fault("could not kill MCP subprocess"));
+            .map_err(|_| Fault::Message("could not kill MCP subprocess"));
         if kill.is_err() {
             let _ = self.child.start_kill();
         }
@@ -208,7 +219,7 @@ impl Stdio {
         self.drain.abort();
         let _ = (&mut self.drain).await;
         if !matches!(waited, Ok(Ok(_))) {
-            return Err(Fault("could not reap MCP subprocess"));
+            return Err(Fault::Message("could not reap MCP subprocess"));
         }
         kill
     }
@@ -253,7 +264,7 @@ impl Group {
                 Ok(()) | Err(Errno::ESRCH) => {}
                 // Darwin reports EPERM when a process group has only a zombie leader.
                 Err(Errno::EPERM) if cfg!(target_vendor = "apple") && exited => {}
-                Err(_) => return Err(Fault("could not kill MCP process group")),
+                Err(_) => return Err(Fault::Message("could not kill MCP process group")),
             }
             self.0 = None;
         }

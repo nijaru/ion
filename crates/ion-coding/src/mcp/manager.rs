@@ -138,7 +138,7 @@ impl McpManager {
         let remote = self
             .servers
             .get(&tool.server)
-            .ok_or(Fault("unknown MCP server"))?;
+            .ok_or(Fault::Message("unknown MCP server"))?;
         let gate = Gate::new(&ctx.cancel, &self.closed);
         let mut state = gate.wait(remote.state.lock()).await?;
         if !state
@@ -271,19 +271,19 @@ async fn list(
         };
         let tools = val["tools"]
             .as_array()
-            .ok_or(Fault("invalid MCP tools/list result"))?;
+            .ok_or(Fault::Message("invalid MCP tools/list result"))?;
         if tools.len() > MAX_TOOLS - out.len() {
-            return Err(Fault("MCP server exceeded the tool count limit").into());
+            return Err(Fault::Message("MCP server exceeded the tool count limit").into());
         }
         for tool in tools {
             let (tool, bytes) = Descriptor::parse(server, tool, &client.secrets)?;
             size += bytes;
             if size > CATALOG_BYTES {
-                return Err(Fault("MCP catalog exceeds the byte limit").into());
+                return Err(Fault::Message("MCP catalog exceeds the byte limit").into());
             }
             let key = tool.ion_name.clone();
             if out.insert(key, Arc::new(tool)).is_some() {
-                return Err(Fault("MCP tool names collide after namespacing").into());
+                return Err(Fault::Message("MCP tool names collide after namespacing").into());
             }
         }
         match &val["nextCursor"] {
@@ -291,10 +291,10 @@ async fn list(
             Value::String(s) if !s.is_empty() && s.len() <= 4096 && cursors.insert(s.clone()) => {
                 params = json!({"cursor":s});
             }
-            _ => return Err(Fault("invalid or repeated MCP tools/list cursor").into()),
+            _ => return Err(Fault::Message("invalid or repeated MCP tools/list cursor").into()),
         }
     }
-    Err(Fault("MCP server exceeded the tools/list page limit").into())
+    Err(Fault::Message("MCP server exceeded the tools/list page limit").into())
 }
 
 impl Descriptor {
@@ -302,9 +302,11 @@ impl Descriptor {
         let name = val["name"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 256)
-            .ok_or(Fault("invalid MCP tool name"))?;
+            .ok_or(Fault::Message("invalid MCP tool name"))?;
         if secrets.contains(name) {
-            return Err(Fault("MCP tool name contains a configured credential"));
+            return Err(Fault::Message(
+                "MCP tool name contains a configured credential",
+            ));
         }
         let mut suffix = String::with_capacity(name.len());
         for ch in name.chars() {
@@ -318,21 +320,23 @@ impl Descriptor {
         let suffix = suffix.trim_start_matches('_');
         let ion_name = format!("mcp__{server}__{suffix}");
         if suffix.is_empty() || ion_name.len() > 64 {
-            return Err(Fault("invalid namespaced MCP tool name"));
+            return Err(Fault::Message("invalid namespaced MCP tool name"));
         }
         let mut input_schema = val["inputSchema"].clone();
         if !input_schema.is_object() || input_schema["type"] != "object" {
-            return Err(Fault("invalid MCP tool input schema"));
+            return Err(Fault::Message("invalid MCP tool input schema"));
         }
         secrets.redact_value(&mut input_schema);
         let bytes = input_schema.to_string().len();
         if bytes > 8 * 1024 {
-            return Err(Fault("MCP tool input schema exceeds the byte limit"));
+            return Err(Fault::Message(
+                "MCP tool input schema exceeds the byte limit",
+            ));
         }
         let description = match &val["description"] {
             Value::String(s) => secrets.redact(s, 1024).into_owned(),
             Value::Null => String::new(),
-            _ => return Err(Fault("invalid MCP tool description")),
+            _ => return Err(Fault::Message("invalid MCP tool description")),
         };
         let bytes = bytes + name.len() + description.len() + ion_name.len() + server.len();
         Ok((

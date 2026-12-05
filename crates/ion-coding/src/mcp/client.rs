@@ -12,11 +12,23 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const OP_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Debug)]
-pub(super) struct Fault(pub &'static str);
+pub(super) enum Fault {
+    Message(&'static str),
+    Transport(String),
+}
+
+impl Fault {
+    fn message(self) -> String {
+        match self {
+            Self::Message(msg) => msg.into(),
+            Self::Transport(msg) => msg,
+        }
+    }
+}
 
 impl From<Fault> for ToolError {
     fn from(err: Fault) -> Self {
-        Self::Failed(err.0.into())
+        Self::Failed(err.message())
     }
 }
 
@@ -32,8 +44,9 @@ pub(super) struct Frame {
 }
 
 pub(super) fn decode(buf: &[u8], id: Option<u64>, strict: bool) -> Result<Frame, Fault> {
-    let text = str::from_utf8(buf).map_err(|_| Fault("invalid UTF-8 in MCP message"))?;
-    let msg: Value = serde_json::from_str(text).map_err(|_| Fault("malformed MCP JSON"))?;
+    let text = str::from_utf8(buf).map_err(|_| Fault::Message("invalid UTF-8 in MCP message"))?;
+    let msg: Value =
+        serde_json::from_str(text).map_err(|_| Fault::Message("malformed MCP JSON"))?;
     let mut frame = Frame::default();
     match msg {
         Value::Array(msgs) if !msgs.is_empty() => {
@@ -48,9 +61,11 @@ pub(super) fn decode(buf: &[u8], id: Option<u64>, strict: bool) -> Result<Frame,
 
 impl Frame {
     fn push(&mut self, mut msg: Value, id: Option<u64>, strict: bool) -> Result<(), Fault> {
-        let obj = msg.as_object_mut().ok_or(Fault("invalid MCP message"))?;
+        let obj = msg
+            .as_object_mut()
+            .ok_or(Fault::Message("invalid MCP message"))?;
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Err(Fault("invalid MCP JSON-RPC version"));
+            return Err(Fault::Message("invalid MCP JSON-RPC version"));
         }
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
             if method == "ping"
@@ -63,7 +78,7 @@ impl Frame {
         }
         if id.is_none() || obj.get("id").and_then(Value::as_u64) != id {
             return if strict {
-                Err(Fault("unexpected MCP response ID"))
+                Err(Fault::Message("unexpected MCP response ID"))
             } else {
                 Ok(())
             };
@@ -73,19 +88,19 @@ impl Frame {
             (None, Some(err)) if err["code"].as_i64().is_some() && err["message"].is_string() => {
                 Reply::Error(err)
             }
-            _ => return Err(Fault("invalid MCP JSON-RPC reply")),
+            _ => return Err(Fault::Message("invalid MCP JSON-RPC reply")),
         };
         if self.reply.replace(reply).is_some() {
-            return Err(Fault("duplicate MCP reply"));
+            return Err(Fault::Message("duplicate MCP reply"));
         }
         Ok(())
     }
 }
 
 pub(super) fn encode(msg: &Value) -> Result<Vec<u8>, Fault> {
-    let buf = serde_json::to_vec(msg).map_err(|_| Fault("invalid MCP request"))?;
+    let buf = serde_json::to_vec(msg).map_err(|_| Fault::Message("invalid MCP request"))?;
     if buf.len() >= FRAME_LIMIT {
-        return Err(Fault("MCP request exceeds the byte limit"));
+        return Err(Fault::Message("MCP request exceeds the byte limit"));
     }
     Ok(buf)
 }
@@ -110,8 +125,8 @@ impl<'a> Gate<'a> {
         tokio::select! {
             biased;
             () = self.cancel.cancelled() => Err(ToolError::Cancelled),
-            () = self.close.cancelled() => Err(Fault("MCP manager is closed").into()),
-            out = timeout_at(end, run) => out.map_err(|_| Fault("MCP request timed out").into()),
+            () = self.close.cancelled() => Err(Fault::Message("MCP manager is closed").into()),
+            out = timeout_at(end, run) => out.map_err(|_| Fault::Message("MCP request timed out").into()),
         }
     }
 
@@ -120,10 +135,10 @@ impl<'a> Gate<'a> {
             return Err(ToolError::Cancelled);
         }
         if self.close.is_cancelled() {
-            return Err(Fault("MCP manager is closed").into());
+            return Err(Fault::Message("MCP manager is closed").into());
         }
         if Instant::now() >= self.end {
-            return Err(Fault("MCP operation timed out").into());
+            return Err(Fault::Message("MCP operation timed out").into());
         }
         Ok(())
     }
@@ -187,10 +202,10 @@ impl Client {
             )
             .await?;
         let Reply::Result(val) = val else {
-            return Err(Fault("MCP initialization was rejected").into());
+            return Err(Fault::Message("MCP initialization was rejected").into());
         };
         if val["protocolVersion"] != PROTOCOL {
-            return Err(Fault("unsupported MCP protocol version").into());
+            return Err(Fault::Message("unsupported MCP protocol version").into());
         }
         self.exchange(
             json!({"jsonrpc":"2.0", "method":"notifications/initialized"}),
@@ -213,7 +228,7 @@ impl Client {
             Link::Stdio(link) => link
                 .close()
                 .await
-                .map_err(|err| ToolError::Cleanup(err.0.into())),
+                .map_err(|err| ToolError::Cleanup(err.message())),
             Link::Http(link) => {
                 link.close().await;
                 Ok(())
@@ -228,11 +243,13 @@ impl Client {
         gate: &Gate<'_>,
     ) -> Result<Reply, ToolError> {
         let id = self.next;
-        self.next = id.checked_add(1).ok_or(Fault("MCP request ID exhausted"))?;
+        self.next = id
+            .checked_add(1)
+            .ok_or(Fault::Message("MCP request ID exhausted"))?;
         let msg = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
         self.exchange(msg, Some(id), gate)
             .await?
-            .ok_or_else(|| Fault("missing MCP reply").into())
+            .ok_or_else(|| Fault::Message("missing MCP reply").into())
     }
 
     async fn exchange(
@@ -248,8 +265,14 @@ impl Client {
         let result = match &mut self.link {
             Link::Stdio(link) => gate.wait(link.exchange(buf, id, &mut sent)).await,
             Link::Http(link) => {
-                gate.wait(link.exchange(buf, id, msg["method"] == "initialize", &mut sent))
-                    .await
+                gate.wait(link.exchange(
+                    buf,
+                    id,
+                    msg["method"] == "initialize",
+                    &mut sent,
+                    &self.secrets,
+                ))
+                .await
             }
         };
         match result {
@@ -279,7 +302,7 @@ impl Client {
                     link.send(buf, &mut sent).await?;
                     link.reply(id).await.map(|_| ())
                 }
-                Link::Http(link) => link.notify(buf).await,
+                Link::Http(link) => link.notify(buf, &self.secrets).await,
             }
         })
         .await;

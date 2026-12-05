@@ -3,7 +3,10 @@ use std::{
     time::Duration,
 };
 
-use ion_wire::SseDecoder;
+use ion_wire::{
+    SseDecoder,
+    http::{build_client, format_transport_error},
+};
 use reqwest::{
     Client, RequestBuilder, StatusCode,
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue},
@@ -47,33 +50,34 @@ impl Http {
             let token = std::env::var(key)
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or(Fault("MCP bearer credential is missing"))?;
+                .ok_or(Fault::Message("MCP bearer credential is missing"))?;
             let mut val = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_| Fault("invalid MCP bearer credential"))?;
+                .map_err(|_| Fault::Message("invalid MCP bearer credential"))?;
             val.set_sensitive(true);
             secrets.add(&token);
             cfg.headers.insert(AUTHORIZATION, val);
         }
 
-        let mut client = Client::builder()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(10));
-        if cfg.url.scheme() == "http" {
-            client = client.no_proxy();
-            if cfg.url.host_str() == Some("localhost") {
-                client = client.resolve_to_addrs(
-                    "localhost",
-                    &[
-                        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-                        SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
-                    ],
-                );
+        let client = build_client(|mut b| {
+            b = b
+                .redirect(Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10));
+            if cfg.url.scheme() == "http" {
+                b = b.no_proxy();
+                if cfg.url.host_str() == Some("localhost") {
+                    b = b.resolve_to_addrs(
+                        "localhost",
+                        &[
+                            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+                        ],
+                    );
+                }
             }
-        }
-        let client = client
-            .build()
-            .map_err(|_| Fault("could not build MCP HTTP client"))?;
+            b
+        })
+        .map_err(|err| transport("could not build MCP HTTP client", err, &secrets))?;
         Ok((
             Self {
                 client,
@@ -101,14 +105,14 @@ impl Http {
         req
     }
 
-    pub async fn notify(&self, buf: Vec<u8>) -> Result<(), Fault> {
+    pub async fn notify(&self, buf: Vec<u8>, secrets: &Secrets) -> Result<(), Fault> {
         let resp = self
             .post(buf, false)
             .send()
             .await
-            .map_err(|_| Fault("MCP HTTP notification disconnected"))?;
+            .map_err(|err| transport("MCP HTTP notification disconnected", err, secrets))?;
         if resp.status() != StatusCode::ACCEPTED {
-            return Err(Fault("MCP HTTP notification was not accepted"));
+            return Err(Fault::Message("MCP HTTP notification was not accepted"));
         }
         Ok(())
     }
@@ -133,21 +137,22 @@ impl Http {
         id: Option<u64>,
         init: bool,
         sent: &mut bool,
+        secrets: &Secrets,
     ) -> Result<Option<Reply>, Fault> {
         *sent = true;
         let mut resp = self.post(buf, init).send().await.map_err(|err| {
             *sent = !err.is_connect() && !err.is_builder();
-            Fault("MCP HTTP request disconnected")
+            transport("MCP HTTP request disconnected", err, secrets)
         })?;
         if !resp.status().is_success() {
             return Err(match resp.status() {
                 StatusCode::NOT_FOUND if self.session.is_some() => {
-                    Fault("MCP HTTP session expired")
+                    Fault::Message("MCP HTTP session expired")
                 }
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    Fault("MCP HTTP authentication failed")
+                    Fault::Message("MCP HTTP authentication failed")
                 }
-                _ => Fault("MCP server returned an unsuccessful HTTP status"),
+                _ => Fault::Message("MCP server returned an unsuccessful HTTP status"),
             });
         }
         if let Some(val) = resp.headers().get(SESSION) {
@@ -155,7 +160,7 @@ impl Http {
                 || val.len() > 1024
                 || !val.as_bytes().iter().all(|b| (0x21..=0x7e).contains(b))
             {
-                return Err(Fault("invalid MCP HTTP session ID"));
+                return Err(Fault::Message("invalid MCP HTTP session ID"));
             }
             let mut val = val.clone();
             val.set_sensitive(true);
@@ -165,7 +170,7 @@ impl Http {
             return if resp.status() == StatusCode::ACCEPTED {
                 Ok(None)
             } else {
-                Err(Fault("MCP HTTP notification was not accepted"))
+                Err(Fault::Message("MCP HTTP notification was not accepted"))
             };
         };
 
@@ -178,13 +183,13 @@ impl Http {
             .trim();
         let sse = mime.eq_ignore_ascii_case("text/event-stream");
         if !sse && !mime.eq_ignore_ascii_case("application/json") {
-            return Err(Fault("unsupported MCP HTTP response content type"));
+            return Err(Fault::Message("unsupported MCP HTTP response content type"));
         }
         if resp
             .content_length()
             .is_some_and(|n| n > FRAME_LIMIT as u64)
         {
-            return Err(Fault("MCP HTTP response exceeds the byte limit"));
+            return Err(Fault::Message("MCP HTTP response exceeds the byte limit"));
         }
         let mut seen = 0;
         let mut buf = Vec::new();
@@ -192,15 +197,15 @@ impl Http {
         while let Some(chunk) = resp
             .chunk()
             .await
-            .map_err(|_| Fault("MCP HTTP response disconnected"))?
+            .map_err(|err| transport("MCP HTTP response disconnected", err, secrets))?
         {
             if chunk.len() > FRAME_LIMIT - seen {
-                return Err(Fault("MCP HTTP response exceeds the byte limit"));
+                return Err(Fault::Message("MCP HTTP response exceeds the byte limit"));
             }
             seen += chunk.len();
             if sse {
                 for ev in decoder.feed(&chunk) {
-                    if let Some(reply) = self.receive(ev.data.as_bytes(), id).await? {
+                    if let Some(reply) = self.receive(ev.data.as_bytes(), id, secrets).await? {
                         return Ok(Some(reply));
                     }
                 }
@@ -208,17 +213,31 @@ impl Http {
                 buf.extend_from_slice(&chunk);
             }
         }
-        if !sse && let Some(reply) = self.receive(&buf, id).await? {
+        if !sse && let Some(reply) = self.receive(&buf, id, secrets).await? {
             return Ok(Some(reply));
         }
-        Err(Fault("MCP HTTP response ended before a matching reply"))
+        Err(Fault::Message(
+            "MCP HTTP response ended before a matching reply",
+        ))
     }
 
-    async fn receive(&self, buf: &[u8], id: u64) -> Result<Option<Reply>, Fault> {
+    async fn receive(
+        &self,
+        buf: &[u8],
+        id: u64,
+        secrets: &Secrets,
+    ) -> Result<Option<Reply>, Fault> {
         let frame = decode(buf, Some(id), false)?;
         for pong in frame.pongs {
-            self.notify(encode(&pong)?).await?;
+            self.notify(encode(&pong)?, secrets).await?;
         }
         Ok(frame.reply)
     }
+}
+
+fn transport(msg: &str, err: reqwest::Error, secrets: &Secrets) -> Fault {
+    let detail = format_transport_error(err);
+    let detail = secrets.redact(&detail, 1024);
+    let detail: String = detail.chars().filter(|c| !c.is_control()).collect();
+    Fault::Transport(format!("{msg}: {detail}"))
 }
