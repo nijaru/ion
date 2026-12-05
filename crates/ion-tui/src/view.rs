@@ -82,6 +82,18 @@ impl Viewport {
         self.anchor = None;
     }
 
+    pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
+        if let Some(Anchor::LiveTail { row }) = self.anchor {
+            self.anchor = item.map(|item| Anchor::Item {
+                id: item.id,
+                source: live
+                    .offset(row)
+                    .and_then(|at| project::assistant_source(item, at))
+                    .unwrap_or(0),
+            });
+        }
+    }
+
     pub(crate) fn clear_live(&mut self) {
         if matches!(self.anchor, Some(Anchor::LiveTail { .. })) {
             self.follow();

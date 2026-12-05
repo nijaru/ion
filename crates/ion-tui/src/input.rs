@@ -22,6 +22,7 @@ pub enum Key {
     Down,
     Home,
     End,
+    CtrlEnd,
     PageUp,
     PageDown,
     ToggleFullscreen,
@@ -261,7 +262,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         b'C' => code(57351, flags),
         b'D' => code(57350, flags),
         b'H' => Some(Key::Home),
-        b'F' => Some(Key::End),
+        b'F' => code(57357, flags),
         b'Z' => Some(Key::ShiftTab),
         b'u' => {
             let mut keys = first.split(':');
@@ -277,7 +278,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         b'~' => match first {
             "1" | "7" => Some(Key::Home),
             "3" => code(57349, flags),
-            "4" | "8" => Some(Key::End),
+            "4" | "8" => code(57357, flags),
             "5" => Some(Key::PageUp),
             "6" => Some(Key::PageDown),
             "21" => Some(Key::ToggleFullscreen),
@@ -310,6 +311,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57354 => Some(Key::PageUp),
         57355 => Some(Key::PageDown),
         57356 => Some(Key::Home),
+        57357 if mods & 4 != 0 => Some(Key::CtrlEnd),
         57357 => Some(Key::End),
         1..=26 => Some(Key::Ctrl(char::from_u32(n + 96)?)),
         32.. if !(57344..=63743).contains(&n) => {

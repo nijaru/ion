@@ -292,7 +292,7 @@ async fn notices(
             Notice::Committed(rec) => {
                 out.record(&rec).await?;
             }
-            Notice::Live(tail) if live => {
+            Notice::Live { tail, .. } if live => {
                 out.event(Event::Live {
                     text: &tail.text,
                     reasoning: &tail.reasoning,
@@ -308,7 +308,7 @@ async fn notices(
                 }
             }
             Notice::TurnSettled { turn: ended, .. } if ended == turn => break,
-            Notice::Live(_)
+            Notice::Live { .. }
             | Notice::TurnSettled { .. }
             | Notice::Compacting(_)
             | Notice::ContextTokens(_) => {}

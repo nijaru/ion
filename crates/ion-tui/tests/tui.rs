@@ -35,10 +35,14 @@ fn user(seq: u64, text: &str) -> Notice {
 }
 
 fn live(text: impl Into<String>) -> Notice {
-    Notice::Live(LiveTail {
-        text: text.into(),
-        ..LiveTail::default()
-    })
+    Notice::Live {
+        rev: Seq(1),
+        turn: Some(TurnId(1)),
+        tail: LiveTail {
+            text: text.into(),
+            ..LiveTail::default()
+        },
+    }
 }
 
 fn screen(frame: &Frame) -> String {

@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, io::Write, time::Instant};
 
-use ion_core::{Entry, ItemKind, LiveTail, Record, Seq, Transcript, TurnId};
+use ion_core::{Entry, ItemKind, Record, Seq, Transcript, TurnId};
 use ion_runtime::{Notice, RuntimeError};
 use ion_wire::{ContentPart, Effort, Usage};
 
@@ -97,6 +97,7 @@ pub struct TuiApp {
     passive: bool,
     follow_ups: VecDeque<String>,
     status: Option<String>,
+    workspace_notice: Option<String>,
     footer: footer::Footer,
     usage: Option<Usage>,
     menu: Option<commands::Menu>,
@@ -134,6 +135,7 @@ impl TuiApp {
             passive: false,
             follow_ups: VecDeque::new(),
             status: None,
+            workspace_notice: None,
             footer: footer::Footer::default(),
             usage: None,
             menu: None,
@@ -182,11 +184,14 @@ impl TuiApp {
                 }
                 self.committed(&rec, false);
             }
-            Notice::Live(live) => {
-                if let Some(turn) = self.observed.turn {
-                    self.live(turn, self.observed.rev, live);
-                }
+            Notice::Live {
+                rev,
+                turn: Some(turn),
+                tail,
+            } if self.observed.turn == Some(turn) && rev == self.observed.rev => {
+                self.live(turn, rev, tail);
             }
+            Notice::Live { .. } => {}
             Notice::TurnSettled { turn, .. } => {
                 if self.observed.turn == Some(turn) {
                     self.observed.turn = None;
@@ -203,7 +208,6 @@ impl TuiApp {
             }
             Notice::Lagged { .. } => {
                 self.observed.turn = None;
-                self.clear_live();
                 self.status = Some("Some session updates were missed".into());
                 self.scheduler.immediate();
             }
@@ -269,37 +273,6 @@ impl TuiApp {
 
     pub fn admitted(&mut self, turn: TurnId) {
         self.activate(turn);
-    }
-
-    fn live(&mut self, turn: TurnId, rev: Seq, live: LiveTail) {
-        let stamp = (turn, rev);
-        if self.active != Some(turn)
-            || rev < self.transcript.rev()
-            || self.live_stamp.is_some_and(|old| old > stamp)
-        {
-            return;
-        }
-        let old = self.transcript.live();
-        self.live_append &= self.live_stamp == Some(stamp)
-            && live.text.starts_with(&old.text)
-            && live.reasoning.starts_with(&old.reasoning);
-        self.live_stamp = Some(stamp);
-        if live.active_tools != old.active_tools {
-            self.live_dirty = true;
-            self.scheduler.immediate();
-        }
-        self.transcript.set_live(live);
-        self.scheduler.stream();
-    }
-
-    fn clear_live(&mut self) {
-        self.transcript.set_live(LiveTail::default());
-        self.live_stamp = None;
-        self.live_append = false;
-        self.live_geometry = None;
-        self.live_dirty = false;
-        self.live_rows = LiveRows::default();
-        self.viewport.clear_live();
     }
 
     pub fn pump<W: Write>(
@@ -381,11 +354,17 @@ impl TuiApp {
         if matches!(
             rec.entry,
             Entry::AssistantCommitted { .. }
-                | Entry::ModelAborted { .. }
                 | Entry::TurnEnded { .. }
                 | Entry::TurnStarted { .. }
                 | Entry::TurnResumed { .. }
         ) {
+            self.viewport.commit_live(
+                self.transcript
+                    .items()
+                    .get(n)
+                    .or_else(|| self.transcript.items().last()),
+                &self.live_rows,
+            );
             self.clear_live();
         }
         match &rec.entry {

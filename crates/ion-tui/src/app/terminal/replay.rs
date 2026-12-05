@@ -1,69 +1,79 @@
 use std::io;
 
 use ion_core::{Record, Seq, SqliteHistory};
-use ion_runtime::Session;
+use ion_runtime::{Session, SessionStatus};
 
 use crate::{TuiApp, TuiError};
 
 const PAGE: usize = 256;
 
-pub(super) enum Snapshot {
-    Disk(SqliteHistory, Seq),
-    Memory(Seq),
+enum Source {
+    Start,
+    Disk(SqliteHistory),
+    Memory,
 }
 
-pub(super) struct Page {
-    pub(super) records: Vec<Record>,
-    pub(super) next: Option<Snapshot>,
+pub(super) struct Snapshot {
+    source: Source,
+    status: SessionStatus,
 }
 
-pub(super) async fn read(
-    session: &Session,
-    snapshot: Option<Snapshot>,
-    after: Seq,
-) -> Result<Page, TuiError> {
-    match snapshot {
-        Some(Snapshot::Memory(through)) => {
-            let records = session.page(after, PAGE).await?;
-            page(Snapshot::Memory(through), through, after, records)
-        }
-        snapshot => {
-            let path = session.history_path().map(std::path::Path::to_path_buf);
-            if snapshot.is_none() && path.is_none() {
-                let (through, _) = session.status().await?;
-                let records = session.page(after, PAGE).await?;
-                return page(Snapshot::Memory(through), through, after, records);
-            }
-            tokio::task::spawn_blocking(move || {
-                let (history, through) = match snapshot {
-                    Some(Snapshot::Disk(history, through)) => (history, through),
-                    _ => {
-                        let path = path.ok_or_else(|| io::Error::other("missing history path"))?;
-                        let history = SqliteHistory::open(path)?;
-                        let through = history.rev()?;
-                        (history, through)
-                    }
-                };
-                let records = if after < through {
-                    history.page(after, PAGE)?
-                } else {
-                    Vec::new()
-                };
-                page(Snapshot::Disk(history, through), through, after, records)
-            })
-            .await
-            .map_err(io::Error::other)?
+impl Snapshot {
+    pub(super) fn new(status: SessionStatus) -> Self {
+        Self {
+            source: Source::Start,
+            status,
         }
     }
 }
 
-fn page(
+pub(super) struct Page {
+    records: Vec<Record>,
     snapshot: Snapshot,
-    through: Seq,
+}
+
+pub(super) async fn read(
+    session: &Session,
+    snapshot: Snapshot,
+    after: Seq,
+) -> Result<Page, TuiError> {
+    let Snapshot { source, status } = snapshot;
+    let path = session.history_path().map(std::path::Path::to_path_buf);
+    let history = match (source, path) {
+        (Source::Start, Some(path)) => {
+            tokio::task::spawn_blocking(move || SqliteHistory::open(path))
+                .await
+                .map_err(io::Error::other)??
+        }
+        (Source::Disk(history), _) => history,
+        (Source::Start | Source::Memory, _) => {
+            let records = if after < status.rev {
+                session.page(after, PAGE).await?
+            } else {
+                Vec::new()
+            };
+            return page(Source::Memory, status, after, records);
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let records = if after < status.rev {
+            history.page(after, PAGE)?
+        } else {
+            Vec::new()
+        };
+        page(Source::Disk(history), status, after, records)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn page(
+    source: Source,
+    status: SessionStatus,
     after: Seq,
     mut records: Vec<Record>,
 ) -> Result<Page, TuiError> {
-    records.truncate(records.partition_point(|rec| rec.seq <= through));
+    records.truncate(records.partition_point(|rec| rec.seq <= status.rev));
     let mut rev = after;
     for rec in &records {
         if rec.seq.0 != rev.0.saturating_add(1) {
@@ -71,12 +81,12 @@ fn page(
         }
         rev = rec.seq;
     }
-    if rev == after && after < through {
+    if rev == after && after < status.rev {
         return Err(io::Error::other("committed history has a revision gap").into());
     }
     Ok(Page {
         records,
-        next: (rev < through).then_some(snapshot),
+        snapshot: Snapshot { source, status },
     })
 }
 
@@ -84,11 +94,21 @@ pub(super) fn apply(app: &mut TuiApp, page: Page) -> Option<Snapshot> {
     for rec in &page.records {
         app.committed(rec, true);
     }
-    if page.next.is_none() {
-        app.observed.turn = app.active;
-        app.observed.rev = app.transcript.rev();
+    if app.transcript.rev() < page.snapshot.status.rev {
+        return Some(page.snapshot);
     }
-    page.next
+    let status = page.snapshot.status;
+    app.sync_status(&status);
+    app.observed.turn = status.active_turn;
+    app.observed.rev = status.rev;
+    if let Some(turn) = status.active_turn {
+        app.live(turn, status.rev, status.live);
+        app.live_dirty = true;
+    } else {
+        app.clear_live();
+    }
+    app.scheduler.immediate();
+    None
 }
 
 #[cfg(test)]
@@ -146,7 +166,7 @@ mod tests {
             }
             let through = session.status().await.unwrap().0;
             app.notice(observer.recv().await.unwrap()).unwrap();
-            let mut next = None;
+            let mut next = Snapshot::new(session.status_detail().await.unwrap());
             let mut pages = 0;
             loop {
                 let (tx, rx) = mpsc::channel();
@@ -164,10 +184,10 @@ mod tests {
                 let page = read.await.unwrap();
                 assert!(page.records.len() <= PAGE);
                 pages += 1;
-                next = apply(&mut app, page);
-                if next.is_none() {
+                let Some(snapshot) = apply(&mut app, page) else {
                     break;
-                }
+                };
+                next = snapshot;
             }
             assert!(pages > 1);
             assert_eq!(app.transcript.rev(), through);

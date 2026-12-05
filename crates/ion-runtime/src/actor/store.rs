@@ -6,14 +6,14 @@ use std::{
 };
 
 use ion_core::{
-    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, MemJournal, Record, Seq,
-    SessionId, SqliteJournal, TurnId,
+    ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
+    Record, Seq, SessionId, SqliteJournal, TurnId,
 };
 use ion_wire::{ContentPart, Usage};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::{Notice, RuntimeError, ToolCapture, TurnSummary};
+use crate::{Notice, Observer, RuntimeError, SessionStatus, ToolCapture, TurnSummary};
 
 enum JournalStore {
     Sqlite(SqliteJournal),
@@ -69,6 +69,9 @@ pub(super) struct Owner {
     db: JournalStore,
     index: Index,
     notices: broadcast::Sender<Notice>,
+    rev: Seq,
+    turn: Option<TurnId>,
+    live: LiveTail,
 }
 
 impl Store {
@@ -139,6 +142,16 @@ pub(super) struct Port {
 }
 
 impl Port {
+    pub(super) async fn live(&self, turn: TurnId, tail: LiveTail) -> Result<(), RuntimeError> {
+        self.call(move |s| {
+            if s.turn == Some(turn) {
+                s.set_live(tail);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub(super) fn retain(&self) -> Option<Lease> {
         self.tx.upgrade()
     }
@@ -175,7 +188,18 @@ impl Owner {
         for rec in records {
             index.apply(&rec);
         }
-        Ok((Self { db, index, notices }, path))
+        let head = db.journal().head()?;
+        Ok((
+            Self {
+                db,
+                index,
+                notices,
+                rev: head.rev,
+                turn: head.active.as_ref().map(|a| a.turn),
+                live: LiveTail::default(),
+            },
+            path,
+        ))
     }
 
     pub(super) fn journal(&self) -> &dyn Journal {
@@ -207,11 +231,54 @@ impl Owner {
                     entry,
                 };
                 self.index.apply(&rec);
+                self.rev = rec.seq;
+                match &rec.entry {
+                    Entry::TurnStarted { turn, .. } => self.turn = Some(*turn),
+                    Entry::TurnEnded { .. } => {
+                        self.turn = None;
+                        self.live = LiveTail::default();
+                    }
+                    Entry::TurnResumed { .. }
+                    | Entry::AssistantCommitted { .. }
+                    | Entry::ModelAborted { .. } => self.live = LiveTail::default(),
+                    _ => {}
+                }
                 let _ = self.notices.send(Notice::Committed(rec.clone()));
                 records.push(rec);
             }
         }
         Ok((out, records))
+    }
+
+    pub(super) fn set_live(&mut self, tail: LiveTail) {
+        self.live = tail;
+        if self.notices.receiver_count() != 0 {
+            let _ = self.notices.send(Notice::Live {
+                rev: self.rev,
+                turn: self.turn,
+                tail: self.live.clone(),
+            });
+        }
+    }
+
+    pub(super) fn observe(&self) -> Observer {
+        Observer(self.notices.subscribe())
+    }
+
+    pub(super) fn status(
+        &self,
+        working: bool,
+        compacting: bool,
+    ) -> Result<SessionStatus, RuntimeError> {
+        let head = self.journal().head()?;
+        Ok(SessionStatus {
+            rev: self.rev,
+            active_turn: self.turn,
+            passive: self.turn.is_some() && !working,
+            compacting,
+            generation: head.active.as_ref().map(|a| a.generation),
+            live: self.live.clone(),
+        })
     }
 
     pub(super) fn summary(&self, turn: TurnId) -> Option<TurnSummary> {

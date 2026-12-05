@@ -269,14 +269,18 @@ fn inline_resize_clears_old_dock() {
     let mut pty = Pty::open("geometry", 80, 24);
     pty.until("\x1b[23;3H\x1b[?25h");
     pty.send("old-draft");
-    pty.until("old-draft");
-    pty.resize(80, 36);
-    let out = pty.until("old-draft");
-    assert!(out.contains("\x1b[23;1H\r\x1b[J"));
-    assert!(out.find("\x1b[J").unwrap() < out.find("\x1b[35;1H").unwrap());
+    pty.until("\x1b[23;12H\x1b[?25h");
+    for h in [8, 36] {
+        pty.resize(80, h);
+        let out = pty.until(&format!("\x1b[{};12H\x1b[?25h", h - 1));
+        let clear = out.find("\x1b[?2026h\r\x1b[J").unwrap();
+        assert!(clear < out.find("old-draft").unwrap());
+        assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
+        assert!(!out.contains("Ion"));
+    }
     pty.resize(65, 36);
-    let out = pty.until("old-draft");
-    assert!(out.contains("\x1b[35;1H\r\x1b[J"));
+    let out = pty.until("\x1b[35;12H\x1b[?25h");
+    assert!(out.contains("\x1b[35;1H\x1b[J"));
     pty.send("\x03");
     pty.until("Cleared draft (Ctrl-C again to exit)");
     pty.send("\x03");
@@ -347,4 +351,25 @@ fn tall_inline_publication_scrolls_at_the_physical_bottom() {
     assert!(!out.contains("\x1b[256;1H\n"));
     pty.send("/quit\r");
     pty.done();
+}
+
+#[test]
+fn inline_exit_erases_the_dock_before_restoring_modes() {
+    for exit in ["/quit", ""] {
+        let mut pty = Pty::open("geometry", 80, 24);
+        let rendered = pty.until("\x1b[23;3H\x1b[?25h");
+        assert!(rendered.contains("Ion\x1b[24;1H\n"));
+        if exit.is_empty() {
+            pty.send("\x04");
+        } else {
+            pty.send(exit);
+            pty.until("\x1b[23;8H\x1b[?25h");
+            pty.send("\r");
+        }
+        let out = pty.until("\x1b[?2004l");
+        assert!(out.contains("\x1b[23;1H\x1b[J\x1b[?2026l"));
+        assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
+        assert!(!out.contains('\n'));
+        pty.done();
+    }
 }

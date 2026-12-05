@@ -2,39 +2,60 @@ use std::io::{self, Write};
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{super::geometry, ROW_BYTES, ShadowDiff, Surface, WriteStatus, glyph, position};
+use super::{super::geometry, Dock, ROW_BYTES, ShadowDiff, Surface, WriteStatus, glyph, position};
 
 impl<W: Write> ShadowDiff<W> {
     pub(crate) fn clear_resized_dock(&mut self) -> io::Result<WriteStatus> {
-        let (Surface::Inline(rows), Some((w, h, old_rows))) = (self.surface, self.inline_geometry)
-        else {
+        let (Surface::Inline(rows), Some(dock)) = (self.surface, self.dock) else {
             return Ok(WriteStatus::Drained);
         };
-        if (w, h, old_rows) == (self.geometry.0, self.geometry.1, rows) {
+        if (dock.size, dock.rows) == (self.geometry, rows) {
             return Ok(WriteStatus::Drained);
         }
+        self.clear_dock(dock, Surface::Inline(rows))
+    }
+
+    pub(crate) fn clear_inline(&mut self) -> io::Result<WriteStatus> {
+        let (Surface::Inline(_), Some(dock)) = (self.surface, self.dock) else {
+            return Ok(WriteStatus::Drained);
+        };
+        self.clear_dock(dock, Surface::Screen)
+    }
+
+    fn clear_dock(&mut self, dock: Dock, surface: Surface) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        self.inline_geometry = None;
-        let top = h.saturating_sub(old_rows);
-        if top >= self.geometry.1 {
-            return Ok(WriteStatus::Drained);
-        }
+        let (_, h) = self.geometry;
         let mut buf = self.update();
-        position(&mut buf, 0, top)?;
-        buf.extend_from_slice(b"\r\x1b[J");
-        if (w, h) == self.geometry {
-            // Grow through the physical bottom so the committed rows can enter scrollback.
+        let offset = dock.cursor.saturating_sub(dock.top());
+        if h == dock.size.1 {
+            position(&mut buf, 0, dock.top())?;
+        } else {
+            // The emulator can move the cursor with the dock as rows enter or leave scrollback.
+            if offset != 0 {
+                write!(buf, "\x1b[{offset}A")?;
+            }
+            buf.push(b'\r');
+        }
+        buf.extend_from_slice(b"\x1b[J");
+        if let Surface::Inline(rows) = surface {
+            let old_rows = if h < dock.size.1 {
+                // A resize may have clipped every row below the cursor.
+                (offset + 1).min(h)
+            } else {
+                dock.rows
+            };
             if rows > old_rows {
                 position(&mut buf, 0, h - 1)?;
                 for _ in old_rows..rows {
                     buf.extend_from_slice(b"\r\n");
                 }
-            } else if rows < old_rows {
+            } else if dock.size == self.geometry && rows < old_rows {
                 // Closing the gap keeps the most recent committed row adjacent to the dock.
                 write!(buf, "\x1b[{}T", old_rows - rows)?;
             }
         }
-        self.start(buf, None, Some(self.surface), Vec::new(), None)
+        self.dock = None;
+        self.start(buf, None, Some(surface), Vec::new(), None)
     }
 
     pub(crate) fn commit_row(&mut self, line: &str) -> io::Result<Option<WriteStatus>> {

@@ -65,13 +65,12 @@ impl TuiApp {
             return frame;
         }
         let (top, bottom) = if self.mode == Mode::Viewer {
-            frame.put_str(
-                0,
-                0,
-                "History · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll",
-                DIM,
-            );
-            (1, h)
+            let text = self.viewer_header();
+            let rows = self.viewer_header_rows();
+            for (y, r) in (0..rows).zip(spans(text, w)) {
+                frame.put_str(0, y, &text[r], DIM);
+            }
+            (rows, h)
         } else {
             (top, self.paint_composer(&mut frame, top))
         };
@@ -102,6 +101,22 @@ impl TuiApp {
             frame.put_str(0, top + i as u16, row, Style::default());
         }
         frame
+    }
+
+    fn viewer_header(&self) -> &str {
+        self.workspace_notice
+            .as_deref()
+            .unwrap_or("History · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll · End follows")
+    }
+
+    pub(super) fn viewer_header_rows(&self) -> u16 {
+        if self.workspace_notice.is_some() {
+            spans(self.viewer_header(), self.size.0)
+                .take(usize::from(self.size.1.min(6)))
+                .count() as u16
+        } else {
+            1
+        }
     }
 
     fn paint_composer(&mut self, frame: &mut Frame, top: u16) -> u16 {
@@ -162,8 +177,13 @@ impl TuiApp {
         } else {
             ""
         };
+        let status = match (&self.workspace_notice, status) {
+            (Some(notice), "") => notice.clone(),
+            (Some(notice), status) => format!("{notice} · {status}"),
+            (None, status) => status.to_owned(),
+        };
         let n = self.follow_ups.len();
-        let status = match (status, n) {
+        let status = match (status.as_str(), n) {
             ("", 0) => return Vec::new(),
             (s, 0) => s.to_owned(),
             ("", n) => format!("{n} queued"),

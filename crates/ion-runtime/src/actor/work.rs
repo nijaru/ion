@@ -9,16 +9,14 @@ use std::{
 use futures_util::{FutureExt, StreamExt};
 use ion_core::{LiveTail, RejectedCall, ToolStatus, TurnId};
 use ion_wire::{ContentPart, Request, Response, StopReason, StreamEvent, WireError};
-use tokio::{
-    sync::broadcast,
-    time::{Instant, sleep, sleep_until},
-};
+use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ModelProvider, Notice, PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError,
-    ToolOutput,
+    ModelProvider, PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutput,
 };
+
+use super::store::Port;
 
 pub(super) const CAP: usize = 50 * 1024;
 
@@ -46,14 +44,14 @@ pub(super) async fn model(
     p: &RuntimeProfile,
     provider: &dyn ModelProvider,
     req: Request,
-    notices: Option<&broadcast::Sender<Notice>>,
+    sink: Option<(&Port, TurnId)>,
     cancel: &CancellationToken,
 ) -> Result<Response, WireError> {
     cancelled(cancel, p.hooks.pre_model(&req))
         .await?
         .map_err(|err| WireError::InvalidRequest(err.to_string()))?;
     for retry in 0..p.retry.max_retries {
-        let out = stream(provider, req.clone(), notices, cancel).await;
+        let out = stream(provider, req.clone(), sink, cancel).await;
         let Err(err) = out else { return out };
         if !err.is_retryable() || cancel.is_cancelled() {
             return Err(err);
@@ -63,12 +61,10 @@ pub(super) async fn model(
             Some(_) => return Err(err),
             None => backoff(p.retry.initial_delay, retry),
         };
-        if let Some(notices) = notices {
-            let _ = notices.send(Notice::Live(LiveTail::default()));
-        }
+        publish(sink, &LiveTail::default()).await?;
         cancelled(cancel, sleep(delay)).await?;
     }
-    stream(provider, req, notices, cancel).await
+    stream(provider, req, sink, cancel).await
 }
 
 fn backoff(base: Duration, retry: u8) -> Duration {
@@ -81,7 +77,7 @@ fn backoff(base: Duration, retry: u8) -> Duration {
 async fn stream(
     provider: &dyn ModelProvider,
     req: Request,
-    notices: Option<&broadcast::Sender<Notice>>,
+    sink: Option<(&Port, TurnId)>,
     cancel: &CancellationToken,
 ) -> Result<Response, WireError> {
     let run = async {
@@ -94,9 +90,7 @@ async fn stream(
             let ev = tokio::select! {
                 biased;
                 () = sleep_until(at), if dirty => {
-                    if let Some(notices) = notices.filter(|tx| tx.receiver_count() != 0) {
-                        let _ = notices.send(Notice::Live(live.clone()));
-                    }
+                    publish(sink, &live).await?;
                     dirty = false;
                     at = Instant::now() + Duration::from_millis(16);
                     continue;
@@ -120,13 +114,22 @@ async fn stream(
                 StreamEvent::ToolCallDelta { .. } => continue,
                 StreamEvent::Done(resp) => return Ok(resp),
             }
-            dirty = notices.is_some();
+            dirty = sink.is_some();
         }
         Err(WireError::TruncatedStream(
             "model stream ended without Done".into(),
         ))
     };
     cancelled(cancel, run).await?
+}
+
+async fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), WireError> {
+    if let Some((port, turn)) = sink {
+        port.live(turn, live.clone())
+            .await
+            .map_err(|err| WireError::Transport(err.to_string()))?;
+    }
+    Ok(())
 }
 
 pub(super) async fn prepare(

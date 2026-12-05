@@ -45,6 +45,7 @@ impl TuiApp {
                 self.scroll(if key == Key::Up { -1 } else { 1 });
             }
             Key::End if self.mode == Mode::Viewer => self.viewport.follow(),
+            Key::CtrlEnd if self.mode != Mode::Inline => self.viewport.follow(),
             _ if self.mode != Mode::Viewer => return self.composer.key(key),
             _ => return false,
         }
@@ -65,7 +66,7 @@ impl TuiApp {
     fn history_height(&mut self) -> usize {
         let h = usize::from(self.size.1);
         if self.mode == Mode::Viewer {
-            h.saturating_sub(1)
+            h.saturating_sub(usize::from(self.viewer_header_rows()))
         } else {
             let rest = (h as u16).saturating_sub(self.input_rows() + 1);
             usize::from(rest) - self.status_rows(rest).len()

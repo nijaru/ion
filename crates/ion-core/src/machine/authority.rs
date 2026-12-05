@@ -17,6 +17,8 @@ pub struct Authority {
     tools: Vec<ToolFingerprint>,
     #[serde(default)]
     scope: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
 }
 
 impl Authority {
@@ -26,6 +28,7 @@ impl Authority {
             model,
             tools,
             scope,
+            cwd: None,
         }
     }
 
@@ -37,7 +40,17 @@ impl Authority {
         &self.tools
     }
 
+    pub fn with_cwd(mut self, cwd: &str) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
     pub fn hash(&self) -> [u8; 32] {
+        // Runtime scope already binds the cwd; display metadata must preserve existing proofs.
         let mut hash = Sha256::new();
         hash.update(b"ion authority v3\0");
         hash.update(serde_json::json!([self.model, self.tools, self.scope]).to_string());

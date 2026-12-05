@@ -166,6 +166,29 @@ impl Setup {
         Ok(session)
     }
 
+    async fn workspace_notice(session: &Session) -> Result<Option<String>> {
+        let Some(path) = session.history_path().map(Path::to_path_buf) else {
+            return Ok(None);
+        };
+        let cwd = session.settings().await?.cwd;
+        tokio::task::spawn_blocking(move || {
+            let history = ion_core::SqliteHistory::open(path)?;
+            let notice = match history.last_workspace()? {
+                Some(old) if Path::new(&old) != cwd => Some(format!(
+                    "Session last used {old}; active workspace is {}",
+                    cwd.display()
+                )),
+                None if history.rev()? > ion_core::Seq(0) => Some(format!(
+                    "Session workspace was not recorded; active workspace is {}",
+                    cwd.display()
+                )),
+                _ => None,
+            };
+            Ok(notice)
+        })
+        .await?
+    }
+
     pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
         let cwd = cli.cwd.clone();
         let limit =

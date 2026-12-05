@@ -123,13 +123,13 @@ impl SessionActor {
         {
             req.messages.push(note);
         }
-        let notices = self.notices.clone();
+        let port = self.store.port();
         self.work = Some(Work {
             join: tokio::spawn(async move {
                 Done::Model(
                     turn,
                     attempt,
-                    work::model(&p, p.provider.as_ref(), req, Some(&notices), &cancel).await,
+                    work::model(&p, p.provider.as_ref(), req, Some((&port, turn)), &cancel).await,
                 )
             }),
         });

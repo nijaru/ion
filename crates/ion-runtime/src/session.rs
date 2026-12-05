@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_core::{
-    Authority, Clock, ContextConfig, Record, RecoveryProof, RequestKey, Seq, SessionId,
+    Authority, Clock, ContextConfig, LiveTail, Record, RecoveryProof, RequestKey, Seq, SessionId,
     SqliteHistory, TurnId,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
@@ -124,13 +124,14 @@ impl RuntimeBuilder {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
     pub rev: Seq,
     pub active_turn: Option<TurnId>,
     pub passive: bool,
     pub compacting: bool,
     pub generation: Option<u64>,
+    pub live: LiveTail,
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +249,10 @@ impl Session {
 
     pub async fn status_detail(&self) -> Result<SessionStatus, RuntimeError> {
         self.ask(|tx| Command::Status { tx }).await
+    }
+
+    pub async fn observe_with_status(&self) -> Result<(Observer, SessionStatus), RuntimeError> {
+        self.ask(|tx| Command::Observe { tx }).await
     }
 
     pub async fn settings(&self) -> Result<SessionSettings, RuntimeError> {

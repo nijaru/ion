@@ -34,6 +34,19 @@ enum Surface {
     },
 }
 
+#[derive(Clone, Copy)]
+struct Dock {
+    size: (u16, u16),
+    rows: u16,
+    cursor: u16,
+}
+
+impl Dock {
+    fn top(self) -> u16 {
+        self.size.1.saturating_sub(self.rows)
+    }
+}
+
 struct Pending {
     buf: Vec<u8>,
     off: usize,
@@ -55,7 +68,7 @@ pub struct ShadowDiff<W> {
     surface: Surface,
     geometry: (u16, u16),
     modes: Modes,
-    inline_geometry: Option<(u16, u16, u16)>,
+    dock: Option<Dock>,
     row: Option<RowStatus>,
     publishing: bool,
     row_bytes: usize,
@@ -72,7 +85,7 @@ impl<W: Write> ShadowDiff<W> {
         Self {
             out,
             modes,
-            inline_geometry: None,
+            dock: None,
             shadow: None,
             pending: None,
             surface: Surface::Screen,
@@ -167,8 +180,19 @@ impl<W: Write> ShadowDiff<W> {
                     if let Surface::Inline(rows) = self.surface
                         && (p.frame.is_some() || p.lf.is_some())
                     {
-                        let (w, h) = p.geometry;
-                        self.inline_geometry = Some((w, h, rows));
+                        let h = p.geometry.1;
+                        let cursor = p
+                            .frame
+                            .as_ref()
+                            .and_then(Frame::cursor)
+                            .map_or(h - 1, |(_, y)| {
+                                y + h.saturating_sub(geometry(p.geometry.0, h).1)
+                            });
+                        self.dock = Some(Dock {
+                            size: p.geometry,
+                            rows,
+                            cursor,
+                        });
                     }
                     if p.lf.is_some_and(|lf| p.off <= lf && lf < p.off + n) {
                         p.lf_written = true;
@@ -292,6 +316,8 @@ impl<W: Write> ShadowDiff<W> {
         if let Some((x, y)) = frame.cursor() {
             position(&mut buf, x, y + offset)?;
             buf.extend_from_slice(b"\x1b[?25h");
+        } else if matches!(self.surface, Surface::Inline(_)) {
+            position(&mut buf, 0, self.geometry.1 - 1)?;
         }
         buf.extend_from_slice(b"\x1b[?7h");
         self.start(buf, Some(frame), None, Vec::new(), None)

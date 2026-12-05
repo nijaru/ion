@@ -2,15 +2,26 @@ use super::*;
 use ion_runtime::{ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, StopReason};
 
 #[tokio::test]
-async fn memory_lag_replays_committed_items_and_keeps_draft() {
-    let responses = (0..66).map(|i| Response {
-        parts: vec![ContentPart::Text(format!("answer {i}"))],
-        stop: StopReason::EndTurn,
-        response_id: None,
-        usage: None,
+async fn lag_replays_commits_and_restores_stalled_live_text() {
+    use futures_util::{StreamExt, stream};
+    use ion_core::LiveTail;
+    use ion_runtime::{EventStream, StreamEvent};
+
+    let responses = (0..66).map(|i| {
+        let events: EventStream = Box::pin(stream::iter([Ok(StreamEvent::Done(Response {
+            parts: vec![ContentPart::Text(format!("answer {i}"))],
+            stop: StopReason::EndTurn,
+            response_id: None,
+            usage: None,
+        }))]));
+        Ok(events)
     });
+    let stalled: EventStream = Box::pin(
+        stream::iter([Ok(StreamEvent::TextDelta("stalled stream".into()))])
+            .chain(stream::pending()),
+    );
     let rt = Runtime::builder(
-        ScriptedProvider::new(responses),
+        ScriptedProvider::from_streams(responses.chain([Ok(stalled)])),
         ModelRef {
             model: ModelId("model".into()),
             provider: ProviderId("test".into()),
@@ -25,23 +36,87 @@ async fn memory_lag_replays_committed_items_and_keeps_draft() {
     for i in 0..66 {
         s.prompt(format!("prompt {i}")).await.unwrap();
     }
+    let mut live = s.observe();
+    let turn = s
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("stream".into())],
+        })
+        .await
+        .unwrap()
+        .turn();
+    let live_rev = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(Notice::Live {
+                rev,
+                turn: Some(id),
+                tail,
+            }) = live.recv().await
+            {
+                assert_eq!(id, turn);
+                assert_eq!(tail.text, "stalled stream");
+                break rev;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    s.steer(
+        turn,
+        None,
+        Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("steer while stalled".into())],
+        },
+    )
+    .await
+    .unwrap();
+
     let notice = obs.recv().await.unwrap();
     assert!(matches!(notice, Notice::Lagged { .. }));
     app.notice(notice).unwrap();
-    let mut snapshot = None;
+    let (_, status) = s.observe_with_status().await.unwrap();
+    let rev = status.rev;
+    assert!(live_rev < rev);
+    let mut snapshot = replay::Snapshot::new(status);
     loop {
         let page = replay::read(&s, snapshot, app.transcript.rev())
             .await
             .unwrap();
-        snapshot = replay::apply(&mut app, page);
-        if snapshot.is_none() {
+        let Some(next) = replay::apply(&mut app, page) else {
             break;
-        }
+        };
+        snapshot = next;
     }
-    assert_eq!(app.transcript.rev(), s.status().await.unwrap().0);
-    assert_eq!(app.transcript.items().len(), 132);
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame: String = out
+        .shadow()
+        .unwrap()
+        .cells()
+        .iter()
+        .map(|cell| cell.ch)
+        .collect();
+    assert!(frame.contains("stalled stream"));
+
+    for (rev, turn) in [(live_rev, turn), (rev, TurnId(turn.0 - 1))] {
+        app.notice(Notice::Live {
+            rev,
+            turn: Some(turn),
+            tail: LiveTail {
+                text: "stale".into(),
+                ..LiveTail::default()
+            },
+        })
+        .unwrap();
+    }
+    assert_eq!(app.transcript.rev(), rev);
+    assert_eq!(app.observed.rev, rev);
+    assert_eq!(app.transcript.live().text, "stalled stream");
+    assert_eq!(app.transcript.items().len(), 134);
     assert_eq!(app.composer.text(), "draft");
-    assert!(app.active.is_none());
+    assert_eq!(app.active, Some(turn));
+    s.interrupt().await.unwrap();
     s.close().await.unwrap();
 }
 

@@ -55,7 +55,7 @@ async fn stream(
     let mut live = true;
     loop {
         match obs.recv().await {
-            Some(Notice::Live(tail)) if live => updates.live(tx, &bound.id, tail).await?,
+            Some(Notice::Live { tail, .. }) if live => updates.live(tx, &bound.id, tail).await?,
             Some(Notice::Committed(rec)) => updates.record(tx, &bound.id, &rec, false).await?,
             Some(Notice::TurnSettled { turn: ended, .. }) if ended == turn => break,
             Some(Notice::Lagged { .. }) => {

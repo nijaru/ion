@@ -9,6 +9,8 @@ use crossterm::{
     terminal,
 };
 
+use crossterm_winapi::ConsoleMode;
+
 use crate::{
     FrameScheduler, Key, TermEvent,
     input::PASTE_LIMIT,
@@ -18,19 +20,24 @@ use crate::{
 pub(super) struct Terminal {
     modes: Modes,
     size: (u16, u16),
+    _output_mode: OutputMode,
 }
 
 impl Terminal {
     pub fn open() -> io::Result<Self> {
         let (w, h) = terminal::size()?;
         let size = terminal_size(w, h);
+        let output_mode = OutputMode::enable()?;
         terminal::enable_raw_mode()?;
         let tty = Self {
             size,
             modes: Modes::default(),
+            _output_mode: output_mode,
         };
         let mut out = io::stdout().lock();
-        out.write_all(b"\x1b[?2004h\x1b[>5u")?;
+        out.write_all(b"\x1b[?2004h")?;
+        tty.modes.set(Modes::PASTE);
+        out.write_all(b"\x1b[>5u")?;
         tty.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
         out.flush()?;
         Ok(tty)
@@ -65,9 +72,49 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = io::stdout().write_all(&self.modes.reset());
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(&self.modes.reset());
+        let _ = out.flush();
         let _ = terminal::disable_raw_mode();
     }
+}
+
+struct OutputMode {
+    console: ConsoleMode,
+    saved: u32,
+}
+
+impl OutputMode {
+    fn enable() -> io::Result<Self> {
+        let console = ConsoleMode::new()?;
+        let saved = console.mode()?;
+        console.set_mode(vt_mode(saved))?;
+        Ok(Self { console, saved })
+    }
+}
+
+impl Drop for OutputMode {
+    fn drop(&mut self) {
+        // Terminal::drop emits the ANSI resets before the saved console mode is restored.
+        let _ = self.console.set_mode(self.saved);
+    }
+}
+
+const ENABLE_PROCESSED_OUTPUT: u32 = 0x0001;
+const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+fn vt_mode(saved: u32) -> u32 {
+    saved | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+}
+
+#[cfg(test)]
+#[test]
+fn vt_mode_preserves_existing_output_flags() {
+    const ENABLE_WRAP_AT_EOL_OUTPUT: u32 = 0x0002;
+
+    let saved = ENABLE_WRAP_AT_EOL_OUTPUT;
+    assert_eq!(vt_mode(saved), 0x0007);
+    assert_eq!(vt_mode(vt_mode(saved)), vt_mode(saved));
 }
 
 pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {
@@ -115,6 +162,7 @@ fn translate(ev: Event) -> Option<TermEvent> {
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
         KeyCode::Home => Key::Home,
+        KeyCode::End if mods.contains(KeyModifiers::CONTROL) => Key::CtrlEnd,
         KeyCode::End => Key::End,
         KeyCode::PageUp => Key::PageUp,
         KeyCode::PageDown => Key::PageDown,

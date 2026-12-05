@@ -5,7 +5,7 @@ use ion_wire::{ContentPart, Message};
 
 use crate::display::spans;
 
-use super::live::Markdown;
+use super::live::{LiveOffset, Markdown};
 
 pub struct Projector;
 
@@ -138,17 +138,51 @@ impl Document {
 fn message(doc: &mut Document, msg: &Message, detail: bool) {
     let mut line = false;
     for part in &msg.parts {
-        let (text, visible) = match part {
-            ContentPart::Text(s) => (s.clone(), true),
-            ContentPart::Image(img) => (image(&ImageInfo::from(img)), true),
-            ContentPart::Reasoning { text, .. } => (format!("Reasoning\n{text}"), detail),
-            ContentPart::ToolCall { name, args, .. } => (format!("{name} {args}"), detail),
-            ContentPart::ToolResult { name, text, .. } => (format!("{name}\n{text}"), detail),
-        };
+        let (text, visible) = part_text(part, detail);
         doc.part("\n", visible && line);
         doc.part(&text, visible);
         line |= visible && !text.is_empty();
     }
+}
+
+fn part_text(part: &ContentPart, detail: bool) -> (String, bool) {
+    match part {
+        ContentPart::Text(s) => (s.clone(), true),
+        ContentPart::Image(img) => (image(&ImageInfo::from(img)), true),
+        ContentPart::Reasoning { text, .. } => (format!("Reasoning\n{text}"), detail),
+        ContentPart::ToolCall { name, args, .. } => (format!("{name} {args}"), detail),
+        ContentPart::ToolResult { name, text, .. } => (format!("{name}\n{text}"), detail),
+    }
+}
+
+pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize> {
+    let ItemKind::Assistant(msg) = &item.kind else {
+        return None;
+    };
+    let mut source = 0;
+    let mut at = match offset {
+        LiveOffset::Reasoning(at) | LiveOffset::Text(at) => at,
+    };
+    let mut last = None;
+    for part in &msg.parts {
+        source += 1;
+        let (text, _) = part_text(part, true);
+        let prefix = match (offset, part) {
+            (LiveOffset::Text(_), ContentPart::Text(_)) => Some(0),
+            (LiveOffset::Reasoning(_), ContentPart::Reasoning { .. }) => Some("Reasoning\n".len()),
+            _ => None,
+        };
+        if let Some(n) = prefix {
+            let len = text.len() - n;
+            if at < len {
+                return Some(source + n + at);
+            }
+            at -= len;
+            last = Some(source + text.len());
+        }
+        source += text.len();
+    }
+    last
 }
 
 fn document(item: &Item, detail: bool) -> Document {

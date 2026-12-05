@@ -21,6 +21,10 @@ pub trait TuiHost {
         Ok(Vec::new())
     }
 
+    async fn workspace_notice(&self, _session: &Session) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
     async fn open(&self, _current: &Session, _id: Option<&str>) -> Result<Session, String> {
         Err("Session switching is unavailable".into())
     }

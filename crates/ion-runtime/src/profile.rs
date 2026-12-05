@@ -100,8 +100,13 @@ impl RuntimeProfile {
         {
             scope.push(serde_json::json!([provider.execution_identity(), model]));
         }
-        self.tools
-            .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into())
+        let auth = self
+            .tools
+            .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into());
+        match self.cwd.to_str() {
+            Some(cwd) => auth.with_cwd(cwd),
+            None => auth,
+        }
     }
 
     pub(crate) fn validate(&self) -> Result<(), RuntimeError> {

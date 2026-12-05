@@ -96,6 +96,9 @@ pub(crate) enum Command {
     Status {
         tx: Reply<SessionStatus>,
     },
+    Observe {
+        tx: Reply<(crate::Observer, SessionStatus)>,
+    },
     Settings {
         tx: Reply<crate::SessionSettings>,
     },

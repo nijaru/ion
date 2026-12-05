@@ -12,7 +12,7 @@ use std::{
 use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::{EffectTracker, Notice, RuntimeError, ToolContext, ToolOutput};
+use crate::{EffectTracker, RuntimeError, ToolContext, ToolOutput};
 
 use super::{
     SessionActor,
@@ -125,7 +125,7 @@ impl SessionActor {
                     && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
                 {
                     self.images_unsupported = Some(self.profile.model.clone());
-                    self.publish(Notice::Live(LiveTail::default()));
+                    self.store.port().live(turn, LiveTail::default()).await?;
                     return self.request_model(turn, attempt, false).await;
                 }
                 let out = match out {
@@ -148,7 +148,7 @@ impl SessionActor {
                     && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
                 {
                     self.overflow_retried = true;
-                    self.publish(Notice::Live(LiveTail::default()));
+                    self.store.port().live(turn, LiveTail::default()).await?;
                     if self
                         .start_compaction(
                             super::compact::Mode::Overflow(turn, attempt, err.clone()),
@@ -204,7 +204,12 @@ impl SessionActor {
                 if let Some(err) = err {
                     return Err(err);
                 }
-                self.publish(Notice::Live(LiveTail::default()));
+                self.store
+                    .call(|s| {
+                        s.set_live(LiveTail::default());
+                        Ok(())
+                    })
+                    .await?;
                 for (call, done) in tools {
                     if done.panic {
                         return Err(std::io::Error::other("tool panicked").into());
@@ -238,7 +243,6 @@ impl SessionActor {
                 wall_ms,
             },
         };
-        self.publish(Notice::Live(LiveTail::default()));
         self.advance(ev).await
     }
 
@@ -290,10 +294,16 @@ impl SessionActor {
                 )
             })
             .collect();
-        self.publish(Notice::Live(LiveTail {
-            active_tools,
-            ..LiveTail::default()
-        }));
+        self.store
+            .port()
+            .live(
+                turn,
+                LiveTail {
+                    active_tools,
+                    ..LiveTail::default()
+                },
+            )
+            .await?;
         let jobs: Vec<_> = calls
             .into_iter()
             .map(|call| {

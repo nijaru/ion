@@ -103,6 +103,7 @@ fn separator(s: &str) -> bool {
 #[derive(Default)]
 struct Wrapped {
     rows: Vec<String>,
+    starts: Vec<usize>,
     stable_rows: usize,
     stable: usize,
 }
@@ -110,19 +111,32 @@ struct Wrapped {
 impl Wrapped {
     fn extend(&mut self, s: &str, cut: usize, w: u16) {
         self.rows.truncate(self.stable_rows);
+        self.starts.truncate(self.stable_rows);
         if cut > self.stable {
             let prefix = &s[self.stable..cut];
             let prefix = prefix.strip_suffix('\n').unwrap_or(prefix);
             let prefix = prefix.strip_suffix('\r').unwrap_or(prefix);
-            self.rows.extend(spans(prefix, w).map(|r| prefix[r].into()));
+            self.wrap(prefix, w, self.stable);
             self.stable_rows = self.rows.len();
             self.stable = cut;
         }
         if cut < s.len() {
             let suffix = &s[cut..];
-            self.rows.extend(spans(suffix, w).map(|r| suffix[r].into()));
+            self.wrap(suffix, w, cut);
         }
     }
+    fn wrap(&mut self, s: &str, w: u16, at: usize) {
+        for r in spans(s, w) {
+            self.starts.push(at + r.start);
+            self.rows.push(s[r].into());
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LiveOffset {
+    Reasoning(usize),
+    Text(usize),
 }
 
 #[derive(Default)]
@@ -153,6 +167,15 @@ impl LiveRows {
         for tool in &live.active_tools {
             let s = format!("{tool} · running");
             self.tools.extend(spans(&s, w).map(|r| s[r].into()));
+        }
+    }
+
+    pub(super) fn offset(&self, row: usize) -> Option<LiveOffset> {
+        let n = self.reasoning.starts.len();
+        if row < n {
+            Some(LiveOffset::Reasoning(self.reasoning.starts[row]))
+        } else {
+            self.text.starts.get(row - n).copied().map(LiveOffset::Text)
         }
     }
 

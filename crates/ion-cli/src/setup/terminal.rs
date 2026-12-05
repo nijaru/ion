@@ -112,6 +112,15 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
+    async fn workspace_notice(
+        &self,
+        session: &Session,
+    ) -> std::result::Result<Option<String>, String> {
+        Setup::workspace_notice(session)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
     async fn open(
         &self,
         current: &Session,
@@ -302,8 +311,26 @@ mod tests {
         let id = source.id().clone();
         source.close().await.unwrap();
 
-        let reopened = host.open(&fresh, Some(&row.id)).await.unwrap();
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let current = setup
+            .open_at(Some(other.clone()), true, None, false, None)
+            .await
+            .unwrap();
+        let reopened = host.open(&current, Some(&row.id)).await.unwrap();
         assert_eq!(reopened.id(), &id);
+        let old = dir.path().canonicalize().unwrap();
+        let cwd = other.canonicalize().unwrap();
+        assert_eq!(reopened.settings().await.unwrap().cwd, cwd);
+        assert_eq!(
+            host.workspace_notice(&reopened).await.unwrap(),
+            Some(format!(
+                "Session last used {}; active workspace is {}",
+                old.display(),
+                cwd.display()
+            ))
+        );
+        current.close().await.unwrap();
         assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
         reopened.close().await.unwrap();
         fresh.close().await.unwrap();

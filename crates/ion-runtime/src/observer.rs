@@ -1,14 +1,23 @@
-use ion_core::{LiveTail, Record, TurnId, TurnOutcome};
+use ion_core::{LiveTail, Record, Seq, TurnId, TurnOutcome};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     Committed(Record),
-    Live(LiveTail),
+    Live {
+        rev: Seq,
+        turn: Option<TurnId>,
+        tail: LiveTail,
+    },
     Compacting(bool),
     ContextTokens(u64),
-    TurnSettled { turn: TurnId, outcome: TurnOutcome },
-    Lagged { dropped: u64 },
+    TurnSettled {
+        turn: TurnId,
+        outcome: TurnOutcome,
+    },
+    Lagged {
+        dropped: u64,
+    },
 }
 
 pub struct Observer(pub(crate) Receiver<Notice>);

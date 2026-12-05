@@ -55,6 +55,30 @@ impl SqliteHistory {
         page(&self.db, after, limit)
     }
 
+    pub fn last_workspace(&self) -> Result<Option<String>, JournalError> {
+        let body: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')
+             ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite)?;
+        match body
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(storage)?
+        {
+            Some(
+                Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
+            ) => Ok(authority.cwd().map(str::to_owned)),
+            _ => Ok(None),
+        }
+    }
+
     pub fn artifact_slice(
         &self,
         id: &ArtifactId,

@@ -5,26 +5,6 @@ use ion_core::{LiveTail, Seq, TurnId};
 use super::TuiApp;
 use crate::{Key, TermEvent};
 
-#[test]
-fn lag_preserves_draft_and_rejects_live_from_before_replay() {
-    let mut app = TuiApp::new(40, 10);
-    app.step(TermEvent::Key(Key::Char('x')), None).unwrap();
-    app.activate(TurnId(1));
-    app.live(TurnId(1), Seq(1), tail("before recovery"));
-    app.notice(ion_runtime::Notice::Lagged { dropped: 300 })
-        .unwrap();
-    assert_eq!(app.composer().text(), "x");
-    assert_eq!(app.transcript.live().text, "");
-
-    app.settle(TurnId(1));
-    app.activate(TurnId(2));
-    app.live(TurnId(2), Seq(5), tail("recovered"));
-    app.live(TurnId(2), Seq(4), tail("old revision"));
-    app.live(TurnId(1), Seq(5), tail("old turn"));
-    assert_eq!(app.transcript.live().text, "recovered");
-    assert_eq!(app.live_stamp, Some((TurnId(2), Seq(5))));
-}
-
 fn tail(s: &str) -> LiveTail {
     LiveTail {
         text: s.into(),
@@ -34,6 +14,152 @@ fn tail(s: &str) -> LiveTail {
 
 fn key(app: &mut TuiApp, key: Key) {
     app.step(TermEvent::Key(key), None).unwrap();
+}
+
+#[test]
+fn live_scroll_anchor_survives_commit_and_end_resumes_following() {
+    use ion_core::{AttemptId, Entry, Record, WallMs};
+    use ion_runtime::Notice;
+    use ion_wire::{ContentPart, Message, Role, StopReason};
+
+    use crate::{Decoder, Mode, Paint, view::Anchor};
+
+    for (mode, end) in [
+        (Mode::Viewer, b"\x1b[F".as_slice()),
+        (Mode::Viewer, b"\x1b[4;5~"),
+        (Mode::Fullscreen, b"\x1b[57357;5u"),
+    ] {
+        let mut app = TuiApp::new(25, 7);
+        app.set_mode(mode);
+        let turn = TurnId(1);
+        app.notice(Notice::Committed(Record {
+            seq: Seq(1),
+            entry: Entry::TurnStarted {
+                turn,
+                key: None,
+                wall_ms: WallMs(0),
+                input: Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text("prompt".into())],
+                },
+            },
+        }))
+        .unwrap();
+        let reasoning = "thought 0\nthought 1";
+        let text = (0..20)
+            .map(|i| format!("stream row {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.notice(Notice::Live {
+            rev: Seq(1),
+            turn: Some(turn),
+            tail: LiveTail {
+                reasoning: reasoning.into(),
+                ..tail(&text)
+            },
+        })
+        .unwrap();
+        app.update_live(Paint::Stream);
+        key(&mut app, Key::PageUp);
+        assert!(matches!(
+            app.viewport.anchor(),
+            Some(Anchor::LiveTail { .. })
+        ));
+        let first = |app: &mut TuiApp| {
+            app.viewport
+                .render(app.transcript.items(), app.live_rows.slices(), 24, 1, true)
+        };
+        let at = first(&mut app);
+        app.notice(Notice::Committed(Record {
+            seq: Seq(2),
+            entry: Entry::AssistantCommitted {
+                turn,
+                attempt: AttemptId(1),
+                input_rev: Seq(1),
+                msg: Message {
+                    role: Role::Assistant,
+                    parts: vec![
+                        ContentPart::Reasoning {
+                            text: reasoning.into(),
+                            sig: None,
+                        },
+                        ContentPart::Text(text),
+                    ],
+                },
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            },
+        }))
+        .unwrap();
+        assert!(matches!(app.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(2)));
+        assert_eq!(first(&mut app), at);
+        if mode == Mode::Fullscreen {
+            app.composer.insert("draft");
+            key(&mut app, Key::Home);
+            key(&mut app, Key::End);
+            key(&mut app, Key::Char('!'));
+            assert_eq!(app.composer.text(), "draft!");
+            assert!(!app.viewport.follow_tail());
+        }
+        for event in Decoder::default().feed(end) {
+            app.step(event, None).unwrap();
+        }
+        assert!(app.viewport.follow_tail());
+    }
+}
+
+#[test]
+fn an_aborted_stream_keeps_a_committed_anchor() {
+    use ion_core::{AttemptId, Entry, Record, WallMs};
+    use ion_runtime::Notice;
+    use ion_wire::{ContentPart, Message, Role};
+
+    let turn = TurnId(1);
+    let mut app = TuiApp::new(25, 7);
+    app.set_mode(crate::Mode::Viewer);
+    app.notice(Notice::Committed(Record {
+        seq: Seq(1),
+        entry: Entry::TurnStarted {
+            turn,
+            key: None,
+            wall_ms: WallMs(0),
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("prompt".into())],
+            },
+        },
+    }))
+    .unwrap();
+    app.notice(Notice::Live {
+        rev: Seq(1),
+        turn: Some(turn),
+        tail: tail(&"row\n".repeat(20)),
+    })
+    .unwrap();
+    app.update_live(crate::Paint::Stream);
+    key(&mut app, Key::PageUp);
+    app.notice(Notice::Committed(Record {
+        seq: Seq(2),
+        entry: Entry::ModelAborted {
+            turn,
+            attempt: AttemptId(1),
+        },
+    }))
+    .unwrap();
+    app.notice(Notice::Committed(Record {
+        seq: Seq(3),
+        entry: Entry::TurnEnded {
+            turn,
+            outcome: ion_core::TurnOutcome::Stopped,
+            wall_ms: WallMs(1),
+        },
+    }))
+    .unwrap();
+    assert!(
+        matches!(app.viewport.anchor(), Some(crate::view::Anchor::Item { id, .. }) if id.seq == Seq(3))
+    );
+    assert!(app.transcript.live().text.is_empty());
 }
 
 #[test]

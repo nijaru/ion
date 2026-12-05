@@ -242,3 +242,83 @@ async fn pipe_and_positional_input_commit_before_provider_work() {
         timeout(WAIT, child.wait()).await.unwrap().unwrap();
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tty_warns_when_saved_session_workspace_differs() {
+    use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
+    use ion_wire::{Response, StopReason};
+    use nix::{
+        fcntl::{FcntlArg, OFlag, fcntl},
+        pty::{Winsize, openpty},
+    };
+    use std::io::{self, Read, Write};
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let old = cli.path().join("original");
+    let cwd = cli.path().join("current");
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(&cwd).unwrap();
+    let old = old.canonicalize().unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let path = cli.path().join("workspace.db");
+    let runtime = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: Vec::new(),
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("fixture".into()),
+        },
+    )
+    .cwd(&old)
+    .build()
+    .unwrap();
+    let s = runtime.open_or_create(&path).await.unwrap();
+    s.prompt("previous prompt").await.unwrap();
+    s.close().await.unwrap();
+
+    let size = Winsize {
+        ws_row: 24,
+        ws_col: 320,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let pty = openpty(&size, None).unwrap();
+    let mut master = fs::File::from(pty.master);
+    fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+    let mut child = cli
+        .cmd(["--session", "workspace.db", "--cwd"])
+        .arg(&cwd)
+        .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+        .stdout(Stdio::from(pty.slave))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let warning = format!(
+        "Session last used {}; active workspace is {}",
+        old.display(),
+        cwd.display()
+    );
+    timeout(WAIT, async {
+        let mut rendered = Vec::new();
+        while !String::from_utf8_lossy(&rendered).contains(&warning) {
+            let mut buf = [0; 4096];
+            match master.read(&mut buf) {
+                Ok(n) => rendered.extend_from_slice(&buf[..n]),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                Err(err) => panic!("TTY read: {err}"),
+            }
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        master.write_all(b"\x04").unwrap();
+        assert!(child.wait().await.unwrap().success());
+    })
+    .await
+    .unwrap();
+}

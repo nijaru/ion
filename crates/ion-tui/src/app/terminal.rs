@@ -110,10 +110,18 @@ mod local {
         mut signal: Pin<&mut impl Future<Output = io::Result<()>>>,
         events: &mut VecDeque<crate::TermEvent>,
     ) -> Result<Option<Session>, TuiError> {
-        let mut observer = session.observe();
         app.footer = Footer::read(session).await?;
-        open_status(session, app).await?;
-        let mut replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
+        app.workspace_notice = host
+            .workspace_notice(session)
+            .await
+            .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
+        let (mut observer, status) = session.observe_with_status().await?;
+        app.sync_status(&status);
+        let mut replay = Some(Box::pin(replay::read(
+            session,
+            replay::Snapshot::new(status),
+            app.transcript.rev(),
+        )));
         let mut tick = tokio::time::interval(Duration::from_millis(8));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
@@ -123,6 +131,7 @@ mod local {
             app.input(events)?;
             if app.actions.front() == Some(&Action::Exit) {
                 stop(session).await?;
+                clear_dock(app, out).await?;
                 return Ok(None);
             }
             if command.is_none()
@@ -148,6 +157,7 @@ mod local {
                     Err(err) => return Err(err),
                 }
             } else if events.is_empty() && command.is_none() {
+                clear_dock(app, out).await?;
                 return Ok(None);
             }
 
@@ -161,7 +171,7 @@ mod local {
                 } => {
                     let next = replay::apply(app, page?);
                     replay = next.map(|snapshot| {
-                        Box::pin(replay::read(session, Some(snapshot), app.transcript.rev()))
+                        Box::pin(replay::read(session, snapshot, app.transcript.rev()))
                     });
                 }
                 notice = observer.recv(), if replay.is_none() => {
@@ -169,9 +179,9 @@ mod local {
                     let lagged = matches!(notice, Notice::Lagged { .. });
                     app.notice(notice)?;
                     if lagged {
-                        observer = session.observe();
-                        open_status(session, app).await?;
-                        replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
+                        let (next, status) = session.observe_with_status().await?;
+                        observer = next;
+                        replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(status), app.transcript.rev())));
                     }
                 }
                 (action, res) = async {
@@ -203,14 +213,29 @@ mod local {
 
     async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(), RuntimeError> {
         let st = session.status_detail().await?;
-        app.passive = st.passive;
-        app.set_compacting(st.compacting);
-        if let Some(turn) = st.active_turn {
-            app.activate(turn);
-        } else if let Some(turn) = app.active {
-            app.settle(turn);
-        }
+        app.sync_status(&st);
         Ok(())
+    }
+
+    async fn clear_dock<W: Write>(app: &TuiApp, out: &mut ShadowDiff<W>) -> Result<(), TuiError> {
+        out.set_geometry(app.terminal_size);
+        let flush = async {
+            while out.drain()? == crate::WriteStatus::Accepted {
+                out.begin_tick();
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+            out.clear_inline()?;
+            while out.drain()? == crate::WriteStatus::Accepted {
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+            Ok::<_, io::Error>(())
+        };
+        match tokio::time::timeout(Duration::from_millis(100), flush).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) if tty::disconnected(&err) => Ok(()),
+            Ok(Err(err)) => Err(err.into()),
+            Err(err) => Err(io::Error::new(io::ErrorKind::TimedOut, err).into()),
+        }
     }
 
     async fn resume(session: &Session) -> Result<Option<TurnId>, RuntimeError> {

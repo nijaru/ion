@@ -4,7 +4,7 @@ use ion_core::{Event, MachineError};
 use tokio::sync::mpsc;
 
 use super::{CloseMode, Command, Control, InterruptReport, SessionActor, join_error, reply};
-use crate::{RuntimeError, SessionStatus};
+use crate::RuntimeError;
 
 impl SessionActor {
     pub(super) async fn drive(
@@ -195,13 +195,23 @@ impl SessionActor {
                 reply(tx, out)?;
             }
             Command::Status { tx } => {
-                let out = self.head().await.map(|head| SessionStatus {
-                    rev: head.rev,
-                    active_turn: head.active.as_ref().map(|a| a.turn),
-                    passive: head.active.is_some() && !self.has_active_worker(),
-                    compacting: self.compacting,
-                    generation: head.active.as_ref().map(|a| a.generation),
-                });
+                let (working, compacting) = (self.has_active_worker(), self.compacting);
+                let out = self
+                    .store
+                    .call(move |s| s.status(working, compacting))
+                    .await;
+                reply(tx, out)?;
+            }
+            Command::Observe { tx } => {
+                let (working, compacting) = (self.has_active_worker(), self.compacting);
+                // Subscribe at the same store cut so buffered snapshots cannot precede status.
+                let out = self
+                    .store
+                    .call(move |s| {
+                        let status = s.status(working, compacting)?;
+                        Ok((s.observe(), status))
+                    })
+                    .await;
                 reply(tx, out)?;
             }
             Command::Page { after, limit, tx } => {
