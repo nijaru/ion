@@ -102,6 +102,8 @@ fn translate(ev: Event) -> Option<TermEvent> {
         KeyCode::Enter if mods.contains(KeyModifiers::SHIFT) => Key::ShiftEnter,
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Escape,
+        KeyCode::BackTab => Key::ShiftTab,
+        KeyCode::Tab if mods.contains(KeyModifiers::SHIFT) => Key::ShiftTab,
         KeyCode::Backspace if word => Key::DeleteWordBack,
         KeyCode::Backspace => Key::Backspace,
         KeyCode::Delete if word => Key::DeleteWordForward,

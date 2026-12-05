@@ -3,7 +3,12 @@ use crate::Key;
 
 impl TuiApp {
     pub(super) fn key(&mut self, key: Key) -> bool {
+        if self.menu_key(key) {
+            return true;
+        }
         match key {
+            Key::Ctrl('p') if self.mode != Mode::Viewer => self.command("/model"),
+            Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
             Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('c') | Key::Escape if self.stopping => {}
             Key::Ctrl('c') | Key::Escape if self.active.is_some() || self.compacting => {
@@ -60,9 +65,10 @@ impl TuiApp {
     fn history_height(&mut self) -> usize {
         let h = usize::from(self.size.1);
         if self.mode == Mode::Viewer {
-            h
+            h.saturating_sub(1)
         } else {
-            h.saturating_sub(1 + self.composer.visible_rows(h.div_ceil(2)))
+            let rest = (h as u16).saturating_sub(self.input_rows() + 1);
+            usize::from(rest) - self.status_rows(rest).len()
         }
     }
 
@@ -70,21 +76,14 @@ impl TuiApp {
         if self.composer.text().trim().is_empty() {
             return;
         }
-        let text = self.composer.take();
+        let mut text = self.composer.take();
         self.status = None;
-        if text.trim() == "/resume" {
-            self.actions.push_back(Action::Resume);
+        let start = text.len() - text.trim_start().len();
+        if text[start..].starts_with("//") {
+            text.remove(start);
+        } else if text[start..].starts_with('/') {
+            self.command(&text[start..]);
             return;
-        }
-        if (self.active.is_none() && !self.compacting && !self.stopping) || self.passive {
-            match text.trim() {
-                "/quit" | "/exit" => {
-                    self.actions.push_back(Action::Exit);
-                    return;
-                }
-                "/clear" => return,
-                _ => {}
-            }
         }
         if self.stopping || self.compacting || (self.active.is_some() && key == Key::AltEnter) {
             self.follow_ups.push_back(text);

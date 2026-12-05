@@ -1,4 +1,6 @@
-use ion_core::Event;
+use std::sync::Arc;
+
+use ion_core::{Event, MachineError};
 use tokio::sync::mpsc;
 
 use super::{CloseMode, Command, Control, InterruptReport, SessionActor, join_error, reply};
@@ -84,11 +86,68 @@ impl SessionActor {
         }
     }
 
+    async fn idle(&self) -> Result<(), RuntimeError> {
+        if self.compacting {
+            return Err(RuntimeError::Compacting);
+        }
+        if let Some(a) = self.head().await?.active {
+            if !self.has_active_worker() {
+                return Err(RuntimeError::PassiveTurn(a.turn));
+            }
+            return Err(MachineError::TurnActive(a.turn).into());
+        }
+        Ok(())
+    }
+
     async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
         let wall_ms = self.profile.clock.now_wall();
         match cmd {
+            Command::Settings { tx } => {
+                let out = self
+                    .context_tokens()
+                    .await
+                    .map(|tokens| crate::SessionSettings {
+                        model: self.profile.model.clone(),
+                        effort: self.profile.effort,
+                        cwd: self.profile.cwd.clone(),
+                        context_window: self.profile.compaction.context_window,
+                        context_tokens: tokens,
+                    });
+                reply(tx, out)?;
+            }
+            Command::SetModel {
+                provider,
+                model,
+                tx,
+            } => {
+                let out = self.idle().await.and_then(|()| {
+                    if model.provider.0.is_empty() || model.model.0.is_empty() {
+                        return Err(RuntimeError::InvalidConfig("invalid model route".into()));
+                    }
+                    let p = Arc::make_mut(&mut self.profile);
+                    p.provider = provider;
+                    p.model = model;
+                    self.images_unsupported = None;
+                    self.hint = Default::default();
+                    Ok(())
+                });
+                reply(tx, out)?;
+            }
+            Command::SetEffort { effort, tx } => {
+                let out = self.idle().await.map(|()| {
+                    Arc::make_mut(&mut self.profile).effort = effort;
+                });
+                reply(tx, out)?;
+            }
+            Command::Compact { instructions, tx } => {
+                let out = match self.idle().await {
+                    Ok(()) => self.compact(instructions).await,
+                    Err(err) => Err(err),
+                };
+                reply(tx, out)?;
+            }
             Command::Submit { key, input, tx } => {
-                if self.manual_turn.is_none() && self.head().await?.active.is_none() {
+                if !self.compacting && self.head().await?.active.is_none() {
                     self.activate();
                 }
                 let ev = Event::Submit {

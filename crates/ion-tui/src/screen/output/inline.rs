@@ -22,6 +22,18 @@ impl<W: Write> ShadowDiff<W> {
         let mut buf = self.update();
         position(&mut buf, 0, top)?;
         buf.extend_from_slice(b"\r\x1b[J");
+        if (w, h) == self.geometry {
+            // Grow through the physical bottom so the committed rows can enter scrollback.
+            if rows > old_rows {
+                position(&mut buf, 0, h - 1)?;
+                for _ in old_rows..rows {
+                    buf.extend_from_slice(b"\r\n");
+                }
+            } else if rows < old_rows {
+                // Closing the gap keeps the most recent committed row adjacent to the dock.
+                write!(buf, "\x1b[{}T", old_rows - rows)?;
+            }
+        }
         self.start(buf, None, Some(self.surface), Vec::new(), None)
     }
 

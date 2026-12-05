@@ -6,6 +6,7 @@ pub enum Notice {
     Committed(Record),
     Live(LiveTail),
     Compacting(bool),
+    ContextTokens(u64),
     TurnSettled { turn: TurnId, outcome: TurnOutcome },
     Lagged { dropped: u64 },
 }

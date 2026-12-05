@@ -139,18 +139,15 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 )
                 .await;
             }
-            let session = setup.open(&cli, mcp).await?;
-            let terminal = async {
-                if let Some(prompt) = prompts.pop() {
-                    session.submit(message(prompt)).await?;
-                }
-                if cli.fullscreen {
-                    ion_tui::run_terminal_with_mode(&session, ion_tui::Mode::Fullscreen).await?;
-                } else {
-                    ion_tui::run_terminal(&session).await?;
-                }
-                Result::Ok(())
+            let mut session = setup.open(&cli, mcp).await?;
+            let host = setup::Host::new(&setup, mcp, cli.no_session);
+            let mode = if cli.fullscreen {
+                ion_tui::Mode::Fullscreen
+            } else {
+                ion_tui::Mode::Inline
             };
+            let terminal =
+                ion_tui::run_terminal_with_host(&mut session, mode, &host, prompts.pop());
             let out = tokio::select! {
                 biased;
                 reason = &mut stop => Err(reason),

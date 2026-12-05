@@ -30,12 +30,7 @@ fn role(role: Role) -> &'static str {
 }
 
 fn effort(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::XHigh => "xhigh",
-    }
+    effort.label()
 }
 
 fn data_url(img: &ImageData) -> String {

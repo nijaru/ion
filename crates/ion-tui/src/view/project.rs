@@ -1,6 +1,6 @@
 use std::mem::size_of;
 
-use ion_core::{Item, ItemKind, LiveTail, ToolStatus};
+use ion_core::{Item, ItemKind, LiveTail, ToolStatus, transcript::ImageInfo};
 use ion_wire::{ContentPart, Message};
 
 use crate::display::spans;
@@ -51,13 +51,7 @@ impl Compact {
         Self {
             text: doc.text,
             at,
-            one_row: matches!(
-                item.kind,
-                ItemKind::Tool {
-                    status: ToolStatus::Ok,
-                    ..
-                }
-            ),
+            one_row: matches!(item.kind, ItemKind::Tool { .. }),
         }
     }
 
@@ -87,16 +81,20 @@ impl Compact {
     }
 }
 
-fn tool_header(tool: &str, status: ToolStatus, preview: &str, partial: bool) -> String {
-    let lines = || preview.lines().map(str::trim).filter(|s| !s.is_empty());
-    let exit = || {
-        lines().find(|s| {
-            let s = s.to_ascii_lowercase();
-            s.contains("exit status")
-                || s.contains("exit code")
-                || s.starts_with("command failed (")
-        })
+fn label(tool: &str, target: Option<&str>) -> String {
+    target.map_or_else(|| tool.into(), |target| format!("{tool} {target}"))
+}
+
+fn image(img: &ImageInfo) -> String {
+    let size = if img.bytes < 1024 {
+        format!("{} B", img.bytes)
+    } else {
+        format!("{} KiB", img.bytes.div_ceil(1024))
     };
+    format!("[image: {}, {size}]", img.media_type)
+}
+
+fn tool_header(tool: &str, status: ToolStatus, preview: &str, partial: bool) -> String {
     match status {
         ToolStatus::Ok
             if partial
@@ -107,19 +105,14 @@ fn tool_header(tool: &str, status: ToolStatus, preview: &str, partial: bool) -> 
             format!("{tool} · ok (partial output)")
         }
         ToolStatus::Ok => format!("{tool} · ok"),
-        ToolStatus::Error => {
-            let status = exit().unwrap_or("failed (exit status unavailable)");
-            let diagnostic = lines().find(|s| {
-                let s = s.to_ascii_lowercase();
-                !["command failed (", "exit status", "exit code"]
-                    .iter()
-                    .any(|p| s.starts_with(p))
-            });
-            match diagnostic {
-                Some(line) if line != status => format!("{line} · {status} · {tool}"),
-                _ => format!("{status} · {tool}"),
-            }
-        }
+        ToolStatus::Error => preview
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map_or_else(
+                || format!("{tool} · error"),
+                |line| format!("{tool} · error: {line}"),
+            ),
         ToolStatus::Skipped => format!("{tool} · skipped"),
         ToolStatus::Unknown => format!("{tool} · outcome unknown"),
     }
@@ -147,7 +140,7 @@ fn message(doc: &mut Document, msg: &Message, detail: bool) {
     for part in &msg.parts {
         let (text, visible) = match part {
             ContentPart::Text(s) => (s.clone(), true),
-            ContentPart::Image(_) => ("[image]".into(), true),
+            ContentPart::Image(img) => (image(&ImageInfo::from(img)), true),
             ContentPart::Reasoning { text, .. } => (format!("Reasoning\n{text}"), detail),
             ContentPart::ToolCall { name, args, .. } => (format!("{name} {args}"), detail),
             ContentPart::ToolResult { name, text, .. } => (format!("{name}\n{text}"), detail),
@@ -174,10 +167,12 @@ fn document(item: &Item, detail: bool) -> Document {
             status,
             preview,
             artifact,
+            target,
+            images,
             ..
         } => {
             let header = tool_header(
-                tool,
+                &label(tool, target.as_deref()),
                 *status,
                 preview,
                 artifact.as_ref().is_some_and(|a| !a.complete),
@@ -187,8 +182,17 @@ fn document(item: &Item, detail: bool) -> Document {
                 doc.part("\n", detail);
                 doc.part(preview, detail);
             }
+            for img in images {
+                doc.part(&format!("\n{}", image(img)), detail);
+            }
             if let Some(artifact) = artifact {
-                doc.part(&format!("\nArtifact {}", artifact.id.0), detail);
+                let id: String = artifact.id.0.chars().take(12).collect();
+                let label = if artifact.complete {
+                    "full output captured"
+                } else {
+                    "partial output captured"
+                };
+                doc.part(&format!("\n[{label}: artifact {id}]"), detail);
             }
         }
         ItemKind::Compaction {
@@ -213,14 +217,7 @@ pub(super) struct Layout {
 impl Layout {
     pub fn new(item: &Item, w: u16, detail: bool) -> Self {
         let doc = document(item, detail);
-        let limit = if !detail
-            && matches!(
-                item.kind,
-                ItemKind::Tool {
-                    status: ToolStatus::Ok,
-                    ..
-                }
-            ) {
+        let limit = if !detail && matches!(item.kind, ItemKind::Tool { .. }) {
             1
         } else {
             usize::MAX

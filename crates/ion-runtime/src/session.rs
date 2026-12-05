@@ -133,6 +133,15 @@ pub struct SessionStatus {
     pub generation: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionSettings {
+    pub model: ModelRef,
+    pub effort: Option<Effort>,
+    pub cwd: PathBuf,
+    pub context_window: Option<u64>,
+    pub context_tokens: Option<u64>,
+}
+
 pub struct Session {
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
@@ -239,6 +248,32 @@ impl Session {
 
     pub async fn status_detail(&self) -> Result<SessionStatus, RuntimeError> {
         self.ask(|tx| Command::Status { tx }).await
+    }
+
+    pub async fn settings(&self) -> Result<SessionSettings, RuntimeError> {
+        self.ask(|tx| Command::Settings { tx }).await
+    }
+
+    pub async fn set_model(
+        &self,
+        provider: Arc<dyn ModelProvider>,
+        model: ModelRef,
+    ) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetModel {
+            provider,
+            model,
+            tx,
+        })
+        .await
+    }
+
+    pub async fn set_effort(&self, effort: Option<Effort>) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetEffort { effort, tx }).await
+    }
+
+    /// Starts manual compaction, returning false when there is no settled prefix to compact.
+    pub async fn compact(&self, instructions: Option<String>) -> Result<bool, RuntimeError> {
+        self.ask(|tx| Command::Compact { instructions, tx }).await
     }
 
     pub fn terminal_error(&self) -> Option<RuntimeError> {

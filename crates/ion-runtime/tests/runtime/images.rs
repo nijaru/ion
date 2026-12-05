@@ -118,6 +118,13 @@ async fn retries_with_text_and_keeps_images_for_a_different_model() {
             .iter()
             .any(|r| matches!(r.entry, Entry::ModelAborted { .. }))
     );
+    s.set_model(models.clone(), model()).await.unwrap();
+    let retry = s.submit(input.clone()).await.unwrap().turn();
+    assert_eq!(s.wait(retry).await.unwrap().outcome, TurnOutcome::Completed);
+    let req = models.requests.lock().unwrap().clone();
+    assert_eq!(req.len(), 6);
+    assert!(req[4].messages.contains(&input));
+    assert!(!req[5].messages.contains(&input));
     s.close().await.unwrap();
 
     let mut vision = model();
@@ -131,9 +138,9 @@ async fn retries_with_text_and_keeps_images_for_a_different_model() {
         TurnOutcome::Completed
     );
     let req = models.requests.lock().unwrap().clone();
-    assert_eq!(req.len(), 5);
-    assert_eq!(req[4].model, vision);
-    assert!(req[4].messages.contains(&input));
+    assert_eq!(req.len(), 7);
+    assert_eq!(req[6].model, vision);
+    assert!(req[6].messages.contains(&input));
     s.close().await.unwrap();
 }
 

@@ -2,7 +2,7 @@ use std::{collections::VecDeque, io::Write, time::Instant};
 
 use ion_core::{Entry, ItemKind, LiveTail, Record, Seq, Transcript, TurnId};
 use ion_runtime::{Notice, RuntimeError};
-use ion_wire::ContentPart;
+use ion_wire::{ContentPart, Effort, Usage};
 
 use crate::{
     Composer, Frame, FrameScheduler, Paint, ShadowDiff, Style, TermEvent, Viewport,
@@ -10,14 +10,18 @@ use crate::{
     view::{Compact, LiveRows},
 };
 
+mod commands;
 mod controls;
 mod cursor;
+mod footer;
 mod frame;
+mod host;
 mod inline;
 mod terminal;
 #[cfg(test)]
 mod tests;
-pub use terminal::{run_terminal, run_terminal_with_mode};
+pub use host::{ModelRoute, TuiHost};
+pub use terminal::{run_terminal, run_terminal_with_host, run_terminal_with_mode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
@@ -42,6 +46,13 @@ pub enum Action {
     Submit { intent: Intent, text: String },
     Interrupt,
     Resume,
+    Compact(Option<String>),
+    Models,
+    Model(String),
+    Think(Option<Effort>),
+    New,
+    Sessions,
+    Switch(String),
     Exit,
 }
 
@@ -86,6 +97,10 @@ pub struct TuiApp {
     passive: bool,
     follow_ups: VecDeque<String>,
     status: Option<String>,
+    footer: footer::Footer,
+    usage: Option<Usage>,
+    menu: Option<commands::Menu>,
+    live_dirty: bool,
     actions: VecDeque<Action>,
 }
 
@@ -119,6 +134,10 @@ impl TuiApp {
             passive: false,
             follow_ups: VecDeque::new(),
             status: None,
+            footer: footer::Footer::default(),
+            usage: None,
+            menu: None,
+            live_dirty: false,
             actions: VecDeque::new(),
         };
         app.resize(w, h);
@@ -175,6 +194,13 @@ impl TuiApp {
                 self.settle(turn);
             }
             Notice::Compacting(active) => self.set_compacting(active),
+            Notice::ContextTokens(tokens) => {
+                if let Some(settings) = &mut self.footer.settings {
+                    settings.context_tokens = Some(tokens);
+                    self.usage = None;
+                    self.scheduler.immediate();
+                }
+            }
             Notice::Lagged { .. } => {
                 self.observed.turn = None;
                 self.clear_live();
@@ -258,6 +284,10 @@ impl TuiApp {
             && live.text.starts_with(&old.text)
             && live.reasoning.starts_with(&old.reasoning);
         self.live_stamp = Some(stamp);
+        if live.active_tools != old.active_tools {
+            self.live_dirty = true;
+            self.scheduler.immediate();
+        }
         self.transcript.set_live(live);
         self.scheduler.stream();
     }
@@ -267,6 +297,7 @@ impl TuiApp {
         self.live_stamp = None;
         self.live_append = false;
         self.live_geometry = None;
+        self.live_dirty = false;
         self.live_rows = LiveRows::default();
         self.viewport.clear_live();
     }
@@ -282,8 +313,23 @@ impl TuiApp {
     }
 
     fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
-        for event in input.drain(..input.len().min(FrameScheduler::INPUT_BATCH)) {
+        for _ in 0..FrameScheduler::INPUT_BATCH {
+            let Some(event) = input.pop_front() else {
+                break;
+            };
+            let menu = self.menu.is_some();
+            let moved = menu && matches!(event, TermEvent::Key(crate::Key::Up | crate::Key::Down));
             self.step(event, None)?;
+            if moved
+                || self.actions.back().is_some_and(|action| {
+                    matches!(
+                        action,
+                        Action::Models | Action::Sessions | Action::New | Action::Switch(_)
+                    )
+                })
+            {
+                break;
+            }
         }
         Ok(())
     }
@@ -302,13 +348,21 @@ impl TuiApp {
             return Ok(None);
         }
         self.finish_row(out);
-        if !self.sync_surface(out)? || !self.publish(out)? {
-            return Ok(None);
+        if let Some(menu) = &mut self.menu {
+            menu.picker.acknowledge(out);
         }
         let Some(paint) = self.scheduler.take(now) else {
             return Ok(None);
         };
-        let status = out.paint(self.frame(paint))?;
+        self.update_live(paint);
+        if !self.sync_surface(out)? || !self.publish(out)? {
+            self.scheduler.immediate();
+            return Ok(None);
+        }
+        let status = out.paint(self.frame())?;
+        if let Some(menu) = &mut self.menu {
+            menu.picker.acknowledge(out);
+        }
         if status == WriteStatus::Drained && out.shadow().is_none() {
             self.scheduler.immediate();
             return Ok(None);
@@ -335,6 +389,10 @@ impl TuiApp {
             self.clear_live();
         }
         match &rec.entry {
+            Entry::AssistantCommitted {
+                usage: Some(usage), ..
+            } => self.usage = Some(*usage),
+            Entry::Compaction { .. } => self.usage = None,
             Entry::TurnStarted { turn, .. } | Entry::TurnResumed { turn, .. } => {
                 self.activate(*turn)
             }

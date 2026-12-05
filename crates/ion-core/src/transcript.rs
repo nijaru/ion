@@ -1,4 +1,5 @@
-use ion_wire::Message;
+use ion_wire::{ImageData, Message};
+use serde_json::Value;
 
 use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus};
 
@@ -16,9 +17,11 @@ pub enum ItemKind {
     Tool {
         call_id: String,
         tool: String,
+        target: Option<String>,
         status: ToolStatus,
         preview: String,
         artifact: Option<ArtifactRef>,
+        images: Vec<ImageInfo>,
     },
     Compaction {
         covered_through: Seq,
@@ -26,6 +29,61 @@ pub enum ItemKind {
         pinned: Vec<String>,
     },
     Notice(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageInfo {
+    pub media_type: String,
+    pub bytes: usize,
+}
+
+impl From<&ImageData> for ImageInfo {
+    fn from(img: &ImageData) -> Self {
+        let bytes = img.data_b64.trim_end_matches('=').len().saturating_mul(3) / 4;
+        Self {
+            media_type: img.media_type.clone(),
+            bytes,
+        }
+    }
+}
+
+pub fn tool_target(tool: &str, args: &Value) -> Option<String> {
+    let keys: &[&str] = match tool {
+        "bash" => &["command"],
+        "read" | "edit" | "write" => &["path"],
+        "subagent" => &["prompt", "child_id"],
+        _ => &["path", "file_path", "command", "query", "url", "name"],
+    };
+    keys.iter()
+        .filter_map(|key| args.get(*key)?.as_str())
+        .find_map(|s| {
+            let line = s.trim().lines().next()?;
+            let mut cs = line.chars();
+            let mut target: String = cs.by_ref().take(96).collect();
+            if cs.next().is_some() {
+                target.push('…');
+            }
+            Some(target)
+        })
+}
+
+fn tool_preview(tool: &str, view: &str) -> String {
+    if tool == "subagent"
+        && let Ok(out) = serde_json::from_str::<Value>(view)
+        && let Some(text) = out.get("text").and_then(Value::as_str)
+    {
+        return [
+            out.get("error").and_then(Value::as_str),
+            Some(text),
+            out.get("outcome").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    }
+    view.to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,13 +148,26 @@ impl Transcript {
                 status,
                 model_view,
                 artifact,
+                images,
+                occ,
                 ..
             } => Some(ItemKind::Tool {
                 call_id: call_id.clone(),
                 tool: tool.clone(),
+                target: self
+                    .items
+                    .binary_search_by_key(&occ.seq, |item| item.id.seq)
+                    .ok()
+                    .and_then(|i| match &self.items[i].kind {
+                        ItemKind::Assistant(msg) => crate::journal::tool_calls(occ.seq, msg)
+                            .nth(usize::from(occ.idx))
+                            .and_then(|(_, _, _, args)| tool_target(tool, args)),
+                        _ => None,
+                    }),
                 status: *status,
-                preview: model_view.clone(),
+                preview: tool_preview(tool, model_view),
                 artifact: artifact.clone(),
+                images: images.iter().map(ImageInfo::from).collect(),
             }),
             Entry::Compaction {
                 covered_through,

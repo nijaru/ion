@@ -25,6 +25,7 @@ const PROMPT_LIMIT: u64 = 256 * 1024;
 pub(super) struct Options {
     pub(super) tuning: Tuning,
     pub(super) read_only: bool,
+    pub(super) effort: Option<ion_wire::Effort>,
     code_mode: bool,
     no_instructions: bool,
     json: bool,
@@ -36,6 +37,7 @@ impl From<&Cli> for Options {
         Self {
             tuning: cli.tuning.clone(),
             read_only: cli.read_only,
+            effort: cli.tuning.thinking.map(Into::into),
             code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
             json: cli.json,
@@ -128,8 +130,8 @@ impl Setup {
             .cwd(&cwd)
             .tools(tools)
             .compaction(opts.compaction.clone());
-        if let Some(level) = t.thinking {
-            builder = builder.effort(level.into());
+        if let Some(level) = opts.effort {
+            builder = builder.effort(level);
         }
         if let Some(n) = t.max_steps {
             builder = builder.max_steps(n);

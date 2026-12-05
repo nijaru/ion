@@ -103,6 +103,7 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
 fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     let mut app = TuiApp::new(40, 10);
     let writer = Rc::new(RefCell::new(Out::default()));
+    app.admitted(TurnId(1));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
     let now = Instant::now();
     let mut events = VecDeque::new();
@@ -144,6 +145,7 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
 fn one_large_row_is_written_in_byte_budgeted_chunks() {
     let mut app = TuiApp::new(512, 8);
     let writer = Rc::new(RefCell::new(Out::default()));
+    app.admitted(TurnId(1));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
     let now = Instant::now();
     let mut events = VecDeque::new();

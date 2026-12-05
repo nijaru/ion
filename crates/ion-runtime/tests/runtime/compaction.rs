@@ -308,3 +308,48 @@ async fn usage_hints_are_ephemeral_and_throttled() {
     );
     s.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn manual_compaction_commits_a_cut_without_admitting_a_turn() {
+    let script = Arc::new(ScriptedProvider::new([
+        say("first answer"),
+        say("condensed"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    assert!(!s.compact(None).await.unwrap());
+    s.prompt("first request").await.unwrap();
+    let mut obs = s.observe();
+    assert!(
+        s.compact(Some("preserve the file names".into()))
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if matches!(obs.recv().await.unwrap(), Notice::Compacting(false)) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let requests = script.requests();
+    assert_eq!(requests.len(), 2);
+    let [ContentPart::Text(prompt)] = requests[1].messages[0].parts.as_slice() else {
+        panic!("expected a text compaction prompt");
+    };
+    let summary: serde_json::Value = serde_json::from_str(prompt).unwrap();
+    assert_eq!(summary["custom_instructions"], "preserve the file names");
+    let log = s.page(Seq(0), 32).await.unwrap();
+    assert_eq!(
+        log.iter()
+            .filter(|r| matches!(r.entry, Entry::TurnStarted { .. }))
+            .count(),
+        1
+    );
+    assert!(log.iter().any(
+        |r| matches!(&r.entry, Entry::Compaction { summary, .. } if summary.contains("condensed"))
+    ));
+    s.close().await.unwrap();
+}

@@ -94,6 +94,7 @@ fn adaptive_effort(model: &str, level: Effort) -> Option<&'static str> {
     Some(match level {
         Effort::XHigh if family == "opus" && minor >= 7 || major >= 5 => "xhigh",
         Effort::XHigh => "max",
+        Effort::Minimal => "low",
         _ => effort(level),
     })
 }

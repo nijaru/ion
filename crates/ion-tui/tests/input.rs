@@ -138,9 +138,9 @@ fn tabs_render_as_spaces_not_replacement() {
     let mut events = VecDeque::from([TermEvent::Paste("a\tb\tz".into())]);
     app.pump(&mut events, Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    let text: String = frame.cells()[48..].iter().map(|c| c.ch).collect();
+    let text: String = frame.cells()[40..56].iter().map(|c| c.ch).collect();
     assert_eq!(text, "› a   b   z     ");
-    assert_eq!(frame.cursor(), Some((3, 7)));
+    assert_eq!(frame.cursor(), Some((3, 6)));
     assert_eq!(app.composer().text(), "a\tb\tz");
 }
 

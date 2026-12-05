@@ -96,6 +96,22 @@ pub(crate) enum Command {
     Status {
         tx: Reply<SessionStatus>,
     },
+    Settings {
+        tx: Reply<crate::SessionSettings>,
+    },
+    SetModel {
+        provider: Arc<dyn crate::ModelProvider>,
+        model: ModelRef,
+        tx: Reply<()>,
+    },
+    SetEffort {
+        effort: Option<ion_wire::Effort>,
+        tx: Reply<()>,
+    },
+    Compact {
+        instructions: Option<String>,
+        tx: Reply<bool>,
+    },
     Page {
         after: Seq,
         limit: usize,
@@ -134,7 +150,6 @@ pub(crate) struct SessionActor {
     sent_images: bool,
     hint: hints::Hint,
     pending_compaction: Option<crate::compact_tool::CompactRequest>,
-    manual_turn: Option<TurnId>,
     compacting: bool,
     continuing: bool,
 }
@@ -196,7 +211,6 @@ impl SessionActor {
             sent_images: false,
             hint: hints::Hint::default(),
             pending_compaction: None,
-            manual_turn: None,
             compacting: false,
             continuing: false,
         };
@@ -271,8 +285,8 @@ impl SessionActor {
         if let Some(rec) = rec {
             return Ok(Admission::Existing(rec));
         }
-        if let Some(turn) = self.manual_turn {
-            return Err(MachineError::TurnActive(turn).into());
+        if self.compacting {
+            return Err(RuntimeError::Compacting);
         }
         Ok(self
             .apply(step)
@@ -391,7 +405,7 @@ impl SessionActor {
                     && outcome == TurnOutcome::Completed
                     && !self.root.is_cancelled()
                 {
-                    self.manual_compaction(turn, req).await?;
+                    self.manual_compaction(req).await?;
                 }
                 let out = self
                     .store

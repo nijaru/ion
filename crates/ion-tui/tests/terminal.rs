@@ -20,6 +20,9 @@ use rustix::{
     termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
 };
 
+#[path = "terminal/workflow.rs"]
+mod workflow;
+
 struct Provider(ScriptedProvider);
 
 impl ModelProvider for Provider {
@@ -40,6 +43,11 @@ async fn fixture() {
     let Ok(scenario) = std::env::var("ION_TUI_PTY_FIXTURE") else {
         return;
     };
+    let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
+    if scenario == "workflow" {
+        workflow::fixture(&dir).await;
+        return;
+    }
     let resp = if scenario == "compact" {
         Response {
             parts: vec![ContentPart::ToolCall {
@@ -70,7 +78,6 @@ async fn fixture() {
     .compaction_hints(scenario == "compact")
     .build()
     .unwrap();
-    let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
     let session = if scenario == "resume" {
         let path = dir.join("journal.db");
         std::fs::create_dir(&dir).unwrap();
@@ -320,13 +327,13 @@ fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
     pty.send("FOLLOWUP\x1b[13;3u");
     pty.wait_for("1 queued");
     pty.send("existing draft\x1bb");
-    pty.wait_for("\x1b[24;12H\x1b[?25h");
+    pty.wait_for("\x1b[23;12H\x1b[?25h");
 
     pty.send("\x0f");
     pty.wait_for("\x1b[?25l");
     pty.wait_for("\x1b[?2026l");
     pty.send("\x1b");
-    let out = pty.wait_for("\x1b[24;12H\x1b[?25h");
+    let out = pty.wait_for("\x1b[23;12H\x1b[?25h");
     assert!(!out.contains("\x1b[?1049l"));
     assert!(!out.contains("Stopping"));
     assert!(out.contains("Working"));
@@ -351,7 +358,7 @@ fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
     pty.wait_for("1 queued");
     pty.send("\x1b");
     pty.wait_for("prompt restored");
-    pty.wait_for("\x1b[24;16H\x1b[?25h");
+    pty.wait_for("\x1b[23;16H\x1b[?25h");
     pty.send("\x03");
     pty.wait_for("(Ctrl-C again to exit)");
     pty.send("/quit\r");
@@ -367,7 +374,7 @@ fn resume_mismatch_keeps_terminal_open_and_preserves_the_draft() {
     let out = pty.wait_for("Resume refused: authority mismatch");
     assert!(out.contains("keep"));
     pty.send("\x0aand this");
-    let out = pty.wait_for("\x1b[24;11H\x1b[?25h");
+    let out = pty.wait_for("\x1b[23;11H\x1b[?25h");
     assert!(out.contains("and"));
     assert!(out.contains("keep"));
     pty.signal("-TERM");

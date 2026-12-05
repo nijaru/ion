@@ -12,6 +12,7 @@ pub enum Key {
     Escape,
     Enter,
     ShiftEnter,
+    ShiftTab,
     AltEnter,
     Backspace,
     Delete,
@@ -261,6 +262,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         b'D' => code(57350, flags),
         b'H' => Some(Key::Home),
         b'F' => Some(Key::End),
+        b'Z' => Some(Key::ShiftTab),
         b'u' => {
             let mut keys = first.split(':');
             let base = keys.next()?.parse().ok()?;
@@ -292,6 +294,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         10 => Some(Key::ShiftEnter),
         13 if mods & 1 != 0 => Some(Key::ShiftEnter),
         13 => Some(Key::Enter),
+        9 if mods & 1 != 0 => Some(Key::ShiftTab),
         27 => Some(Key::Escape),
         8 | 127 | 57347 if mods & 6 != 0 => Some(Key::DeleteWordBack),
         8 | 127 | 57347 => Some(Key::Backspace),

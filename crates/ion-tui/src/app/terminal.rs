@@ -9,71 +9,157 @@ mod tty;
 mod replay;
 
 #[cfg(any(unix, windows))]
+mod actions;
+
+#[cfg(any(unix, windows))]
 mod local {
     use std::{
         collections::VecDeque,
         future::pending,
+        io::{self, Write},
+        pin::Pin,
         time::{Duration, Instant},
     };
 
     use ion_core::{JournalError, MachineError, RecoveryProof, TurnId};
-    use ion_runtime::{Notice, RuntimeError, Session, ToolError};
+    use ion_runtime::{CloseMode, Notice, RuntimeError, Session, ToolError};
     use ion_wire::{ContentPart, Message, Role};
     use tokio::time::MissedTickBehavior;
 
-    use super::replay;
     use super::tty::{self, Terminal, shutdown};
-    use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError};
+    use super::{actions::host_action, replay};
+    use crate::app::footer::Footer;
+    use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
 
     pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
-        let mut observer = session.observe();
         let signal = shutdown()?;
         tokio::pin!(signal);
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
         app.set_mode(mode);
-        open_status(session, &mut app).await?;
-        let mut replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.probe_geometry(Terminal::probe);
-        let mut events = VecDeque::new();
+        drive(
+            session,
+            &(),
+            &mut app,
+            &mut tty,
+            &mut out,
+            signal.as_mut(),
+            &mut VecDeque::new(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn run_terminal_with_host(
+        session: &mut Session,
+        mode: Mode,
+        host: &impl TuiHost,
+        prompt: Option<String>,
+    ) -> Result<(), TuiError> {
+        let signal = shutdown()?;
+        tokio::pin!(signal);
+        let mut tty = Terminal::open()?;
+        let (w, h) = tty.size();
+        let mut app = TuiApp::new(w, h);
+        app.set_mode(mode);
+        let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
+        out.probe_geometry(Terminal::probe);
+        let mut events = if let Some(text) = prompt {
+            VecDeque::from([
+                crate::TermEvent::Paste(text),
+                crate::TermEvent::Key(crate::Key::Enter),
+            ])
+        } else {
+            VecDeque::new()
+        };
+        loop {
+            let result = drive(
+                session,
+                host,
+                &mut app,
+                &mut tty,
+                &mut out,
+                signal.as_mut(),
+                &mut events,
+            )
+            .await?;
+            let Some(next) = result else { return Ok(()) };
+            stop(session).await?;
+            let old = std::mem::replace(session, next);
+            let report = old.close_with(CloseMode::StopAndJoin).await?;
+            if !report.cleanup_errors.is_empty() {
+                return Err(io::Error::other(report.cleanup_errors.join("\n")).into());
+            }
+            let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
+            next.set_mode(app.mode);
+            next.surface = app.surface;
+            next.dock = app.dock;
+            app = next;
+        }
+    }
+
+    async fn drive<W: Write>(
+        session: &Session,
+        host: &impl TuiHost,
+        app: &mut TuiApp,
+        tty: &mut Terminal,
+        out: &mut ShadowDiff<W>,
+        mut signal: Pin<&mut impl Future<Output = io::Result<()>>>,
+        events: &mut VecDeque<crate::TermEvent>,
+    ) -> Result<Option<Session>, TuiError> {
+        let mut observer = session.observe();
+        app.footer = Footer::read(session).await?;
+        open_status(session, app).await?;
+        let mut replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
         let mut tick = tokio::time::interval(Duration::from_millis(8));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
         loop {
             let now = Instant::now();
-            let open = tty.read(now, &mut events)?;
-            app.input(&mut events)?;
+            let open = tty.read(now, events)?;
+            app.input(events)?;
+            if app.actions.front() == Some(&Action::Exit) {
+                stop(session).await?;
+                return Ok(None);
+            }
             if command.is_none()
                 && let Some(action) = app.next_action()
             {
-                if action == Action::Exit {
-                    return Ok(());
+                match action {
+                    Action::Submit { .. } | Action::Interrupt | Action::Resume => {
+                        app.stopping |= action == Action::Interrupt;
+                        app.scheduler.immediate();
+                        command = Some(Box::pin(execute(session, action)));
+                    }
+                    action => {
+                        if let Some(next) = host_action(session, host, app, action).await {
+                            return Ok(Some(next));
+                        }
+                    }
                 }
-                app.stopping |= action == Action::Interrupt;
-                app.scheduler.immediate();
-                command = Some(Box::pin(execute(session, action)));
             }
             if open {
-                match app.render(now, &mut out) {
+                match app.render(now, out) {
                     Ok(_) => {}
-                    Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(()),
+                    Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
                     Err(err) => return Err(err),
                 }
             } else if events.is_empty() && command.is_none() {
-                return Ok(());
+                return Ok(None);
             }
 
             tokio::select! {
-                res = &mut signal => return res.map_err(TuiError::from),
+                res = &mut signal => return res.map(|()| None).map_err(TuiError::from),
                 page = async {
                     match &mut replay {
                         Some(read) => read.await,
                         None => pending().await,
                     }
                 } => {
-                    let next = replay::apply(&mut app, page?);
+                    let next = replay::apply(app, page?);
                     replay = next.map(|snapshot| {
                         Box::pin(replay::read(session, Some(snapshot), app.transcript.rev()))
                     });
@@ -84,7 +170,7 @@ mod local {
                     app.notice(notice)?;
                     if lagged {
                         observer = session.observe();
-                        open_status(session, &mut app).await?;
+                        open_status(session, app).await?;
                         replay = Some(Box::pin(replay::read(session, None, app.transcript.rev())));
                     }
                 }
@@ -95,14 +181,23 @@ mod local {
                     }
                 } => {
                     command = None;
-                    if matches!((&action, &res), (Action::Submit { .. }, Err(RuntimeError::Machine(MachineError::TurnActive(_))))) {
+                    if matches!((&action, &res), (Action::Submit { .. }, Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting))) {
                         // Compaction can acquire the runtime between settlement and admission.
-                        open_status(session, &mut app).await?;
+                        open_status(session, app).await?;
                     }
-                    completed(&mut app, action, res)?;
+                    completed(app, action, res)?;
                 }
                 _ = tick.tick() => {}
             }
+        }
+    }
+
+    async fn stop(session: &Session) -> Result<(), RuntimeError> {
+        match session.interrupt().await {
+            Ok(report) if report.cleanup_errors.is_empty() => Ok(()),
+            Ok(report) => Err(ToolError::Cleanup(report.cleanup_errors.join("\n")).into()),
+            Err(RuntimeError::PassiveTurn(_)) => Ok(()),
+            Err(err) => Err(err),
         }
     }
 
@@ -160,7 +255,7 @@ mod local {
                 }
             }),
             Action::Resume => resume(session).await,
-            Action::Exit => Ok(None),
+            _ => Err(RuntimeError::InvalidConfig("invalid session action".into())),
         };
         (action, res)
     }
@@ -220,7 +315,7 @@ mod local {
             }
             (
                 Action::Submit { intent, text },
-                Err(RuntimeError::Machine(MachineError::TurnActive(_))),
+                Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
             ) => {
                 if intent == Intent::FollowUp || app.compacting {
                     app.follow_ups.push_front(text);
@@ -262,7 +357,7 @@ mod local {
 }
 
 #[cfg(any(unix, windows))]
-pub use local::run_terminal_with_mode;
+pub use local::{run_terminal_with_host, run_terminal_with_mode};
 
 pub async fn run_terminal(session: &ion_runtime::Session) -> Result<(), crate::TuiError> {
     run_terminal_with_mode(session, crate::Mode::Inline).await
@@ -278,4 +373,14 @@ pub async fn run_terminal_with_mode(
         "Ion requires a supported terminal",
     )
     .into())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub async fn run_terminal_with_host(
+    session: &mut ion_runtime::Session,
+    mode: crate::Mode,
+    _host: &impl crate::TuiHost,
+    _prompt: Option<String>,
+) -> Result<(), crate::TuiError> {
+    run_terminal_with_mode(session, mode).await
 }

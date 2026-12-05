@@ -308,7 +308,10 @@ async fn notices(
                 }
             }
             Notice::TurnSettled { turn: ended, .. } if ended == turn => break,
-            Notice::Live(_) | Notice::TurnSettled { .. } | Notice::Compacting(_) => {}
+            Notice::Live(_)
+            | Notice::TurnSettled { .. }
+            | Notice::Compacting(_)
+            | Notice::ContextTokens(_) => {}
         }
     }
     Ok(())

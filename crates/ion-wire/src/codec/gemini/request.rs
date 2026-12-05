@@ -51,6 +51,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     if let Some(e) = req.effort {
         out["generationConfig"]["thinkingConfig"] = if legacy {
             let budget = match e {
+                Effort::Minimal => 512,
                 Effort::Low => 2048,
                 Effort::Medium => 8192,
                 Effort::High => 16384,
@@ -59,7 +60,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             json!({"thinkingBudget":budget,"includeThoughts":true})
         } else {
             let level = match e {
-                Effort::Low => "LOW",
+                Effort::Minimal | Effort::Low => "LOW",
                 Effort::Medium => "MEDIUM",
                 Effort::High | Effort::XHigh => "HIGH",
             };

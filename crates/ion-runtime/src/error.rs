@@ -17,6 +17,8 @@ pub enum RuntimeError {
     Hook(#[from] HookError),
     #[error("turn {0:?} is paused after an interruption")]
     PassiveTurn(ion_core::TurnId),
+    #[error("session is compacting")]
+    Compacting,
     #[error("session is closed")]
     Closed,
     #[error("invalid runtime configuration: {0}")]

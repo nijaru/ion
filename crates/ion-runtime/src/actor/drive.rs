@@ -204,6 +204,7 @@ impl SessionActor {
                 if let Some(err) = err {
                     return Err(err);
                 }
+                self.publish(Notice::Live(LiveTail::default()));
                 for (call, done) in tools {
                     if done.panic {
                         return Err(std::io::Error::other("tool panicked").into());
@@ -280,6 +281,19 @@ impl SessionActor {
             let n = self.calls.iter().take_while(|call| parallel(call)).count();
             calls.extend(self.calls.drain(..n));
         }
+        let active_tools = calls
+            .iter()
+            .map(|call| {
+                ion_core::transcript::tool_target(&call.tool, &call.args).map_or_else(
+                    || call.tool.clone(),
+                    |target| format!("{}: {target}", call.tool),
+                )
+            })
+            .collect();
+        self.publish(Notice::Live(LiveTail {
+            active_tools,
+            ..LiveTail::default()
+        }));
         let jobs: Vec<_> = calls
             .into_iter()
             .map(|call| {

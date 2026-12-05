@@ -70,7 +70,7 @@ fn local_slash_clear_resets_draft_and_status() {
     key(&mut app, Key::Enter);
     assert_eq!(app.composer.text(), "");
     assert_eq!(app.status, None);
-    assert_eq!(app.next_action(), None);
+    assert_eq!(app.next_action(), Some(crate::Action::New));
 }
 
 #[test]
@@ -125,4 +125,117 @@ fn sgr_mouse_wheel_scrolls_viewer() {
         assert!(app.viewport.anchor().is_none());
         assert!(app.composer.text().is_empty());
     }
+}
+
+#[tokio::test]
+async fn startup_dock_is_two_rows_and_footer_fits_narrow_and_wide_terminals() {
+    use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
+    use ion_wire::{Effort, Usage};
+
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("desktop".into()),
+            model: ModelId("qwen4-35b-a3b".into()),
+        },
+    )
+    .effort(Effort::High)
+    .cwd(env!("CARGO_MANIFEST_DIR"))
+    .context_window(262_000)
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    for w in [60, 120] {
+        let mut app = TuiApp::new(w, 24);
+        app.footer = super::footer::Footer::read(&session).await.unwrap();
+        app.usage = Some(Usage {
+            input: 36_000,
+            output: 1000,
+            ..Usage::default()
+        });
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        assert_eq!(app.dock, 2);
+        let frame = out.shadow().unwrap();
+        assert_eq!(frame.cursor(), Some((2, 22)));
+        let row: String = frame
+            .cells()
+            .iter()
+            .skip(23 * usize::from(w))
+            .map(|c| c.ch)
+            .collect();
+        assert!(
+            row.starts_with("desktop/qwen4-35b-a3b · high · ion-tui · ephemeral · ctx 14%"),
+            "{row}"
+        );
+        assert_eq!(row.contains("Ctrl+O details"), w == 120);
+        app.footer.settings.as_mut().unwrap().model.model.0 = "長".repeat(120);
+        let footer = app.footer.line(w, app.usage);
+        assert!(footer.contains('…'));
+        assert!(footer.ends_with("ctx 14%"));
+        assert!(crate::display::width(&footer, w) <= usize::from(w));
+        app.notice(ion_runtime::Notice::ContextTokens(9000))
+            .unwrap();
+        assert!(app.footer.line(w, app.usage).ends_with("ctx ~3%"));
+    }
+    session.close().await.unwrap();
+}
+
+#[test]
+fn slash_dispatch_stays_local_even_when_work_is_active() {
+    use crate::Action;
+
+    for active in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        if active {
+            app.activate(TurnId(1));
+        }
+        app.composer.insert("/foo stuff");
+        key(&mut app, Key::AltEnter);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Unknown command \"/foo\". Type /help for commands.")
+        );
+        assert!(app.next_action().is_none());
+        app.composer.insert("/help");
+        key(&mut app, Key::Enter);
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .contains("/compact [instructions]")
+        );
+        assert!(app.next_action().is_none());
+        app.composer.insert("//literal");
+        key(&mut app, Key::Enter);
+        assert!(
+            matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "/literal")
+        );
+        app.composer.insert("/quit");
+        key(&mut app, Key::Enter);
+        assert_eq!(app.next_action(), Some(Action::Exit));
+    }
+}
+
+#[test]
+fn active_tool_label_replaces_generic_working_status() {
+    let mut app = TuiApp::new(80, 24);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.activate(TurnId(1));
+    app.live(
+        TurnId(1),
+        Seq(0),
+        LiveTail {
+            active_tools: vec!["bash: python3 hello.py".into()],
+            ..LiveTail::default()
+        },
+    );
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    assert_eq!(app.dock, 3);
+    let frame = out.shadow().unwrap();
+    let all: String = frame.cells().iter().map(|c| c.ch).collect();
+    assert!(all.contains("bash: python3 hello.py · running"));
+    assert!(!all.contains("Working"));
 }

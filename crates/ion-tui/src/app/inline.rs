@@ -7,7 +7,11 @@ impl TuiApp {
         &mut self,
         out: &mut ShadowDiff<W>,
     ) -> Result<bool, TuiError> {
-        let rows = self.size.1.min(8);
+        let rows = if self.mode == Mode::Inline {
+            self.dock_rows()
+        } else {
+            0
+        };
         let status = match (self.surface, self.mode) {
             (Some(Mode::Inline), Mode::Inline) if rows == self.dock => WriteStatus::Drained,
             (None | Some(Mode::Inline), Mode::Inline) => out.enter_inline(rows)?,

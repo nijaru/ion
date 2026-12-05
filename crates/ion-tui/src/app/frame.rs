@@ -1,23 +1,83 @@
 use super::{Frame, Mode, Paint, Style, TuiApp};
+use crate::{Picker, display::spans};
+
+const DIM: Style = Style {
+    fg: None,
+    bold: false,
+    dim: true,
+    italic: false,
+    reverse: false,
+};
 
 impl TuiApp {
-    pub(super) fn frame(&mut self, paint: Paint) -> Frame {
-        let (w, h) = self.size;
-        let mut frame = Frame::new(w, h);
+    pub(super) fn update_live(&mut self, paint: Paint) {
+        let w = self.size.0;
         let detail = self.mode != Mode::Inline;
-        if paint == Paint::Stream || self.live_geometry != Some((w, detail)) {
+        if paint == Paint::Stream || self.live_dirty || self.live_geometry != Some((w, detail)) {
             let live = self.transcript.live();
             self.live_rows.update(live, w, detail, self.live_append);
             self.live_append = true;
             self.live_geometry = Some((w, detail));
+            self.live_dirty = false;
         }
-        let (top, bottom) = match self.mode {
-            Mode::Viewer => (0, h),
-            Mode::Inline => (h - self.dock, self.paint_composer(&mut frame, self.dock)),
-            Mode::Fullscreen => (0, self.paint_composer(&mut frame, h)),
+    }
+
+    pub(super) fn input_rows(&mut self) -> u16 {
+        let h = self.size.1;
+        self.composer.visible_rows(usize::from(h.div_ceil(2))) as u16
+    }
+
+    pub(super) fn dock_rows(&mut self) -> u16 {
+        let h = self.size.1;
+        if let Some(menu) = &self.menu {
+            return (2 + menu.picker.len().min(Picker::<()>::MAX_VISIBLE) as u16).min(h);
+        }
+        let input = self.input_rows();
+        let status = self.status_rows(h.saturating_sub(input + 1)).len() as u16;
+        let live = self
+            .live_rows
+            .slices()
+            .iter()
+            .map(|rows| rows.len())
+            .sum::<usize>();
+        (input + status + 1 + live.min(6) as u16).min(h)
+    }
+
+    pub(super) fn frame(&mut self) -> Frame {
+        let (w, h) = self.size;
+        let mut frame = Frame::new(w, h);
+        let top = if self.mode == Mode::Inline {
+            h - self.dock
+        } else {
+            0
+        };
+        if self.mode != Mode::Viewer {
+            frame.put_str(0, h - 1, &self.footer.line(w, self.usage), DIM);
+        }
+        if let Some(menu) = &mut self.menu {
+            frame.put_str(
+                0,
+                top,
+                &format!("{} · ↑↓ select · Enter confirm · Esc close", menu.title),
+                DIM,
+            );
+            menu.picker.paint_until(&mut frame, 0, top + 1, h - 1);
+            return frame;
+        }
+        let (top, bottom) = if self.mode == Mode::Viewer {
+            frame.put_str(
+                0,
+                0,
+                "History · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll",
+                DIM,
+            );
+            (1, h)
+        } else {
+            (top, self.paint_composer(&mut frame, top))
         };
         let n = usize::from(bottom.saturating_sub(top));
         let live = self.live_rows.slices();
+        let detail = self.mode != Mode::Inline;
         let rows = if detail {
             self.viewport
                 .render(self.transcript.items(), live, w, n, true)
@@ -44,13 +104,17 @@ impl TuiApp {
         frame
     }
 
-    fn paint_composer(&mut self, frame: &mut Frame, available: u16) -> u16 {
+    fn paint_composer(&mut self, frame: &mut Frame, top: u16) -> u16 {
         let (w, h) = frame.size();
+        let end = h.saturating_sub(u16::from(h > 1));
         let margin = if w > 2 { 2 } else { 0 };
+        let n = usize::from(self.input_rows().min(end.saturating_sub(top)));
+        if n == 0 {
+            return end;
+        }
         let rows = self.composer.layout();
-        let n = rows.ranges.len().min(usize::from(available.div_ceil(2)));
         let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
-        let y = h - n as u16;
+        let y = end - n as u16;
         if margin != 0 {
             frame.put_str(
                 0,
@@ -73,45 +137,41 @@ impl TuiApp {
         }
         let x = (usize::from(margin) + rows.col).min(usize::from(w - 1));
         frame.set_cursor(Some((x as u16, y + (rows.row - start) as u16)));
-        if y > h - available {
-            let status = if self.stopping {
-                "Stopping"
-            } else if self.compacting {
-                "Compacting..."
-            } else if let Some(status) = &self.status {
-                status
-            } else if self.passive {
-                "Interrupted turn paused; type /resume to recover"
-            } else if self.active.is_some() {
-                "Working"
-            } else {
-                ""
-            };
-            let n = self.follow_ups.len();
-            let queued;
-            let status = if n == 0 {
-                status
-            } else if self.stopping {
-                queued = format!("{status} · {n} queued");
-                &queued
-            } else if self.active.is_some() || self.compacting {
-                queued = format!("{status} · {n} queued (Esc to stop)");
-                &queued
-            } else {
-                queued = format!("{n} queued · {status}");
-                &queued
-            };
-            frame.put_str(
-                0,
-                y - 1,
-                status,
-                Style {
-                    dim: true,
-                    ..Style::default()
-                },
-            );
-            return y - 1;
+        let status = self.status_rows(y - top);
+        let y = y - status.len() as u16;
+        for (i, row) in status.iter().enumerate() {
+            frame.put_str(0, y + i as u16, row, DIM);
         }
         y
+    }
+
+    pub(super) fn status_rows(&self, available: u16) -> Vec<String> {
+        if available == 0 {
+            return Vec::new();
+        }
+        let status = if let Some(status) = &self.status {
+            status.as_str()
+        } else if self.stopping {
+            "Stopping"
+        } else if self.compacting {
+            "Compacting..."
+        } else if self.passive {
+            "Interrupted turn paused; type /resume to recover"
+        } else if self.active.is_some() && self.transcript.live().active_tools.is_empty() {
+            "Working"
+        } else {
+            ""
+        };
+        let n = self.follow_ups.len();
+        let status = match (status, n) {
+            ("", 0) => return Vec::new(),
+            (s, 0) => s.to_owned(),
+            ("", n) => format!("{n} queued"),
+            (s, n) => format!("{s} · {n} queued"),
+        };
+        spans(&status, self.size.0)
+            .take(usize::from(available.min(6)))
+            .map(|r| status[r].into())
+            .collect()
     }
 }

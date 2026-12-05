@@ -30,6 +30,19 @@ pub enum Effort {
     Medium,
     High,
     XHigh,
+    Minimal,
+}
+
+impl Effort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

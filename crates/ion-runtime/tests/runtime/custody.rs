@@ -164,7 +164,7 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
         })
     };
     let script = Arc::new(ScriptedProvider::new([calls(vec![
-        call("a", "unit", json!({})),
+        call("a", "unit", json!({"path":"hello.py"})),
         call("b", "unit", json!({})),
     ])]));
     let rt = Runtime::builder(script.clone(), model())
@@ -177,10 +177,27 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
         .await
         .unwrap();
     let h = s.history().unwrap();
+    let mut obs = s.observe();
     let turn = s.submit(input("run")).await.unwrap().turn();
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
         .unwrap();
+    let mut intent = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match obs.recv().await.unwrap() {
+                Notice::Committed(rec) if matches!(rec.entry, Entry::ToolIntent { .. }) => {
+                    intent = true
+                }
+                Notice::Live(live) if live.active_tools == ["unit: hello.py"] => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(intent);
+    assert_eq!(s.status().await.unwrap().1, Some(turn));
     let mut interrupt = Box::pin(s.interrupt());
     tokio::select! {
         x = &mut interrupt => panic!("settled without joining: {x:?}"),

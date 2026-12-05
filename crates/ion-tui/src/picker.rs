@@ -39,6 +39,14 @@ impl<Id: Eq + Clone> Default for Picker<Id> {
 impl<Id: Eq + Clone> Picker<Id> {
     pub const MAX_VISIBLE: usize = 10;
 
+    pub(crate) fn select(&mut self, id: Option<Id>) {
+        self.anchor = id;
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
     pub fn replace(&mut self, rows: Vec<PickerRow<Id>>) {
         self.rows = rows;
         if self.anchor.is_none() {
@@ -91,11 +99,14 @@ impl<Id: Eq + Clone> Picker<Id> {
     }
 
     pub fn paint(&mut self, frame: &mut Frame, x: u16, y: u16) {
-        let (w, h) = frame.size();
-        let n = usize::from(h.saturating_sub(y)).min(Self::MAX_VISIBLE);
+        self.paint_until(frame, x, y, frame.size().1);
+    }
+
+    pub(crate) fn paint_until(&mut self, frame: &mut Frame, x: u16, y: u16, bottom: u16) {
+        let n = usize::from(bottom.saturating_sub(y)).min(Self::MAX_VISIBLE);
         self.invalidate();
         frame.picker = None;
-        if n == 0 || x >= w {
+        if n == 0 || x >= frame.size().0 {
             return;
         }
         self.reveal(n);

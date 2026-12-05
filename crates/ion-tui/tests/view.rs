@@ -49,9 +49,11 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             kind: ItemKind::Tool {
                 call_id: "one".into(),
                 tool: "bash".into(),
+                target: None,
                 status,
                 preview: preview.into(),
                 artifact: None,
+                images: vec![],
             },
         }
     }
@@ -67,7 +69,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             ),
             80
         ),
-        ["file missing · Command failed (exit status: 7). · bash"]
+        ["bash · error: Command failed (exit status: 7)."]
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Ok, "[output omitted]"), 80),
@@ -171,4 +173,103 @@ fn markdown_cut_advances_only_at_confirmed_lines() {
         off = cut;
     }
     assert_eq!(Projector::live(&tail).held, "end");
+}
+
+#[test]
+fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
+    use ion_core::{
+        ArtifactId, ArtifactRef, AttemptId, Entry, OccurrenceId, Record, Transcript, TurnId,
+    };
+    use ion_wire::{ContentPart, ImageData, Message, Role, StopReason};
+
+    let tools = [
+        ("write", r#"{"path":"hello.py"}"#, ToolStatus::Ok, ""),
+        (
+            "bash",
+            r#"{"command":"python3 hello.py"}"#,
+            ToolStatus::Ok,
+            "hello",
+        ),
+        (
+            "edit",
+            r#"{"path":"src/lib.rs"}"#,
+            ToolStatus::Error,
+            "text not found\nmore",
+        ),
+        (
+            "subagent",
+            r#"{"prompt":"Read the report"}"#,
+            ToolStatus::Ok,
+            r#"{"outcome":"completed","text":"Child answer"}"#,
+        ),
+    ];
+    let mut log = Transcript::new();
+    log.apply(&Record {
+        seq: Seq(1),
+        entry: Entry::AssistantCommitted {
+            turn: TurnId(1),
+            attempt: AttemptId(1),
+            input_rev: Seq(0),
+            msg: Message {
+                role: Role::Assistant,
+                parts: tools
+                    .iter()
+                    .map(|(name, args, ..)| ContentPart::ToolCall {
+                        id: (*name).into(),
+                        name: (*name).into(),
+                        args: args.parse().unwrap(),
+                    })
+                    .collect(),
+            },
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        },
+    });
+    for (i, (name, _, status, view)) in tools.into_iter().enumerate() {
+        log.apply(&Record {
+            seq: Seq(2 + i as u64),
+            entry: Entry::ToolResult {
+                turn: TurnId(1),
+                occ: OccurrenceId {
+                    seq: Seq(1),
+                    idx: i as u16,
+                },
+                call_id: name.into(),
+                tool: name.into(),
+                status,
+                model_view: view.into(),
+                artifact: (name == "subagent").then(|| ArtifactRef {
+                    id: ArtifactId("0123456789abcd".into()),
+                    bytes: 100,
+                    sha256: [0; 32],
+                    complete: true,
+                }),
+                images: if name == "write" {
+                    vec![ImageData {
+                        media_type: "image/png".into(),
+                        data_b64: "A".repeat(16_384),
+                    }]
+                } else {
+                    vec![]
+                },
+            },
+        });
+    }
+    for (item, label) in log.items()[1..].iter().zip([
+        "write hello.py · ok",
+        "bash python3 hello.py · ok",
+        "edit src/lib.rs · error: text not found",
+        "subagent Read the report · ok",
+    ]) {
+        assert_eq!(Projector::compact(item, 80), [label]);
+    }
+    let rows = Viewport::default().rows(log.items(), &[], 80, 24, true);
+    assert!(rows.iter().any(|s| s == "[image: image/png, 12 KiB]"));
+    assert!(
+        rows.iter()
+            .any(|s| s == "[full output captured: artifact 0123456789ab]")
+    );
+    assert!(rows.iter().any(|s| s == "Child answer"));
+    assert!(!rows.iter().any(|s| s.contains(r#""outcome""#)));
 }

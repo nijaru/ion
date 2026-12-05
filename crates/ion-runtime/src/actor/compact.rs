@@ -30,6 +30,26 @@ pub(super) struct Compacted {
 }
 
 impl SessionActor {
+    pub(super) async fn context_tokens(&self) -> Result<Option<u64>, RuntimeError> {
+        if self.profile.compaction.context_window.is_none() {
+            return Ok(None);
+        }
+        let p = self.profile.clone();
+        self.store
+            .call(move |s| {
+                Ok(Some(
+                    estimate_context_tokens(
+                        s.context(),
+                        &p.model.provider,
+                        &p.context,
+                        p.envelope(),
+                    )
+                    .tokens,
+                ))
+            })
+            .await
+    }
+
     pub(super) async fn request_model(
         &mut self,
         turn: TurnId,
@@ -80,6 +100,9 @@ impl SessionActor {
         {
             return Ok(());
         }
+        if let Some(n) = tokens.filter(|_| window.is_some()) {
+            self.publish(Notice::ContextTokens(n));
+        }
         self.budget = p
             .context
             .max_input_bytes
@@ -115,10 +138,8 @@ impl SessionActor {
 
     pub(super) async fn manual_compaction(
         &mut self,
-        turn: TurnId,
         req: CompactRequest,
     ) -> Result<(), RuntimeError> {
-        self.cancel = Some(self.root.child_token());
         let resume = req.continue_after_compaction;
         let mut instructions = req.instructions.unwrap_or_default();
         if resume {
@@ -128,15 +149,30 @@ impl SessionActor {
             instructions.push_str(CONTINUATION);
         }
         let instructions = (!instructions.is_empty()).then_some(instructions);
-        if self
+        self.start_manual(resume, instructions).await.map(|_| ())
+    }
+
+    pub(super) async fn compact(
+        &mut self,
+        instructions: Option<String>,
+    ) -> Result<bool, RuntimeError> {
+        self.cleanup_start = self.report.cleanup_errors.len();
+        self.start_manual(false, instructions).await
+    }
+
+    async fn start_manual(
+        &mut self,
+        resume: bool,
+        instructions: Option<String>,
+    ) -> Result<bool, RuntimeError> {
+        self.cancel = Some(self.root.child_token());
+        let started = self
             .start_compaction(Mode::Manual { resume }, instructions)
-            .await?
-        {
-            self.manual_turn = Some(turn);
-        } else {
+            .await;
+        if !matches!(started, Ok(true)) {
             self.cancel = None;
         }
-        Ok(())
+        started
     }
 
     pub(super) async fn start_compaction(
@@ -222,7 +258,6 @@ impl SessionActor {
             Mode::Overflow(turn, attempt, err) => self.finish_model(turn, attempt, Err(err)).await,
             Mode::Manual { resume } => {
                 self.cancel = None;
-                self.manual_turn = None;
                 if resume && !cancelled && !self.root.is_cancelled() {
                     self.continuing = true;
                     self.activate();
@@ -270,6 +305,9 @@ impl SessionActor {
             .await?;
         if saved {
             self.hint = Default::default();
+            if let Some(n) = self.context_tokens().await? {
+                self.publish(Notice::ContextTokens(n));
+            }
         }
         Ok(saved)
     }

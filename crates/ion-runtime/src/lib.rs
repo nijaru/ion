@@ -31,7 +31,7 @@ pub use ion_wire::{
 pub use observer::{Notice, Observer};
 pub use profile::{CompactionPolicy, RetryPolicy, RuntimeProfile, RuntimeProfileBuilder};
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
-pub use session::{Runtime, RuntimeBuilder, Session, SessionStatus};
+pub use session::{Runtime, RuntimeBuilder, Session, SessionSettings, SessionStatus};
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
     CatalogHandle, ChildOutcome, ChildSession, Tool, ToolCapture, ToolCatalog, ToolContext,
