@@ -17,6 +17,49 @@ pub(super) fn effort(level: Option<Effort>) -> &'static str {
     level.map_or("off", Effort::label)
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Model,
+    Thinking,
+    Compact,
+    New,
+    Sessions,
+    Resume,
+    Help,
+    Exit,
+}
+
+pub(super) struct Command {
+    kind: Kind,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub args: bool,
+}
+
+impl Command {
+    pub const ALL: &[Self] = &[
+        Self::new(Kind::Model, "/model", "Switch active model route", false),
+        Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
+        Self::new(Kind::Compact, "/compact", "Compact older context", true),
+        Self::new(Kind::New, "/new", "Start a fresh session", false),
+        Self::new(Kind::New, "/clear", "Clear and start fresh", false),
+        Self::new(Kind::Sessions, "/sessions", "Browse saved sessions", false),
+        Self::new(Kind::Resume, "/resume", "Resume or pick session", false),
+        Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
+        Self::new(Kind::Exit, "/quit", "Exit Ion", false),
+        Self::new(Kind::Exit, "/exit", "Exit Ion", false),
+    ];
+
+    const fn new(kind: Kind, name: &'static str, description: &'static str, args: bool) -> Self {
+        Self {
+            kind,
+            name,
+            description,
+            args,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Choice {
     Model(String),
@@ -33,22 +76,28 @@ impl TuiApp {
     pub(super) fn command(&mut self, text: &str) {
         let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let args = args.trim();
-        let action = match name {
-            "/help" => {
+        let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name) else {
+            self.status = Some(format!(
+                "Unknown command {name:?}. Type /help for commands."
+            ));
+            return;
+        };
+        let action = match cmd.kind {
+            Kind::Help => {
                 self.status = Some(HELP.into());
                 return;
             }
-            "/quit" | "/exit" => {
+            Kind::Exit => {
                 self.actions.push_front(Action::Exit);
                 return;
             }
-            "/compact" => Action::Compact((!args.is_empty()).then(|| args.to_owned())),
-            "/model" => Action::Models,
-            "/thinking" if args.is_empty() => {
+            Kind::Compact => Action::Compact((!args.is_empty()).then(|| args.to_owned())),
+            Kind::Model => Action::Models,
+            Kind::Thinking if args.is_empty() => {
                 self.thinking_menu();
                 return;
             }
-            "/thinking" => {
+            Kind::Thinking => {
                 let Some(level) = LEVELS.into_iter().find(|&level| effort(level) == args) else {
                     self.status =
                         Some("Usage: /thinking [off|minimal|low|medium|high|xhigh]".into());
@@ -56,15 +105,9 @@ impl TuiApp {
                 };
                 Action::Think(level)
             }
-            "/new" | "/clear" => Action::New,
-            "/resume" if self.passive => Action::Resume,
-            "/sessions" | "/resume" => Action::Sessions,
-            _ => {
-                self.status = Some(format!(
-                    "Unknown command {name:?}. Type /help for commands."
-                ));
-                return;
-            }
+            Kind::New => Action::New,
+            Kind::Resume if self.passive => Action::Resume,
+            Kind::Sessions | Kind::Resume => Action::Sessions,
         };
         self.actions.push_back(action);
     }

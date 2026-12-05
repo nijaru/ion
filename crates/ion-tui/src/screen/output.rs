@@ -263,7 +263,8 @@ impl<W: Write> ShadowDiff<W> {
         if self.geometry == (0, 0) || geometry(w, h) != frame.size() {
             self.set_geometry(frame.size());
         }
-        if !self.publishing && self.shadow.as_ref() == Some(&frame) {
+        let resized = self.resized_inline();
+        if resized.is_none() && !self.publishing && self.shadow.as_ref() == Some(&frame) {
             return Ok(WriteStatus::Drained);
         }
         let (w, h) = frame.size();
@@ -271,8 +272,14 @@ impl<W: Write> ShadowDiff<W> {
             Surface::Inline(n) => (h.saturating_sub(n), self.geometry.1.saturating_sub(h)),
             _ => (0, 0),
         };
-        let old = self.shadow.as_ref();
         let mut buf = self.update();
+        let old = if let Some(dock) = resized {
+            // The popup can change dock height on each keystroke. Repaint before ending sync.
+            self.write_dock(&mut buf, dock, self.surface)?;
+            None
+        } else {
+            self.shadow.as_ref()
+        };
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
         let mut style = Style::default();
         for y in top..h {
@@ -325,11 +332,13 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn enter_inline(&mut self, rows: u16) -> io::Result<WriteStatus> {
         self.require_idle()?;
+        if matches!(self.surface, Surface::Inline(_)) {
+            self.surface = Surface::Inline(rows);
+            return Ok(WriteStatus::Drained);
+        }
         let mut buf = self.update();
-        if !matches!(self.surface, Surface::Inline(_)) {
-            for _ in 0..rows {
-                buf.extend_from_slice(b"\r\n");
-            }
+        for _ in 0..rows {
+            buf.extend_from_slice(b"\r\n");
         }
         self.start(buf, None, Some(Surface::Inline(rows)), Vec::new(), None)
     }

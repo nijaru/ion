@@ -1,9 +1,98 @@
-use super::{Action, Intent, Mode, TuiApp};
-use crate::Key;
+use std::collections::VecDeque;
+
+use ion_runtime::Notice;
+
+use super::{Action, Intent, Mode, TuiApp, TuiError, TuiHost};
+use crate::{FrameScheduler, Key, TermEvent};
 
 impl TuiApp {
+    pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
+        self.step_with_host(event, notice, &())
+    }
+
+    pub(super) fn step_with_host(
+        &mut self,
+        event: TermEvent,
+        notice: Option<Notice>,
+        host: &impl TuiHost,
+    ) -> Result<(), TuiError> {
+        if let Some(notice) = notice {
+            self.notice(notice)?;
+        }
+        let pasted = matches!(event, TermEvent::Paste(_));
+        let changed = match event {
+            TermEvent::Key(key) => self.key(key),
+            TermEvent::Paste(text) if self.mode != Mode::Viewer => {
+                self.composer.insert(&text);
+                true
+            }
+            TermEvent::Paste(text) => self.paste_search(&text),
+            TermEvent::PasteAborted => {
+                self.status = Some("Paste discarded".into());
+                true
+            }
+            TermEvent::PasteTooLarge => {
+                self.status = Some("Paste exceeded 1 MiB limit and was discarded".into());
+                true
+            }
+            TermEvent::MouseWheel(n) if self.mode != Mode::Inline => {
+                self.scroll(isize::from(n) * 3);
+                true
+            }
+            TermEvent::Resize(w, h) => {
+                self.resize(w, h);
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            if self.mode != Mode::Viewer && self.menu.is_none() {
+                if pasted {
+                    self.dismiss_complete();
+                } else {
+                    self.update_complete(host);
+                }
+            }
+            self.scheduler.immediate();
+        }
+        Ok(())
+    }
+
+    pub(super) fn input(
+        &mut self,
+        input: &mut VecDeque<TermEvent>,
+        host: &impl TuiHost,
+    ) -> Result<(), TuiError> {
+        for _ in 0..FrameScheduler::INPUT_BATCH {
+            let Some(event) = input.pop_front() else {
+                break;
+            };
+            let menu = self.menu.is_some();
+            let moved = menu && matches!(event, TermEvent::Key(crate::Key::Up | crate::Key::Down));
+            self.step_with_host(event, None, host)?;
+            if moved
+                || self.actions.back().is_some_and(|action| {
+                    matches!(
+                        action,
+                        Action::Models | Action::Sessions | Action::New | Action::Switch(_)
+                    )
+                })
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn key(&mut self, key: Key) -> bool {
         if self.menu_key(key) {
+            return true;
+        }
+        if self.mode == Mode::Viewer {
+            if self.search_key(key) {
+                return true;
+            }
+        } else if self.complete_key(key) {
             return true;
         }
         match key {
@@ -64,12 +153,12 @@ impl TuiApp {
         );
     }
 
-    fn history_height(&mut self) -> usize {
+    pub(super) fn history_height(&mut self) -> usize {
         let h = usize::from(self.size.1);
         if self.mode == Mode::Viewer {
             h.saturating_sub(usize::from(self.viewer_header_rows()))
         } else {
-            let rest = (h as u16).saturating_sub(self.input_rows() + self.composer_chrome());
+            let rest = (h as u16).saturating_sub(self.composer_rows());
             usize::from(rest) - self.status_rows(rest).len()
         }
     }

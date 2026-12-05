@@ -68,7 +68,7 @@ fn live_scroll_anchor_survives_commit_and_end_resumes_following() {
         let first = |app: &mut TuiApp| {
             app.viewport.set_geometry(24, true, app.thinking);
             app.viewport
-                .render(app.transcript.items(), app.live_rows.slices(), 1)
+                .render(app.transcript.items(), app.live_rows.slices(), 1, None)
         };
         let at = first(&mut app);
         app.notice(Notice::Committed(Record {

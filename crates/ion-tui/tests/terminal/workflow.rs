@@ -116,7 +116,9 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("prompt restored");
     pty.send("\x03");
     pty.wait_for("Ctrl-C again to exit");
-    pty.send("/model\r");
+    pty.send("/m");
+    pty.wait_for("Switch active model route");
+    pty.send("\t\r");
     pty.wait_for("\x1b[7mswitch-model");
     pty.send("\r");
     pty.wait_for("workflow/switch-model");

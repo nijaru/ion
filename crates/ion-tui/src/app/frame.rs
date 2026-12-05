@@ -18,6 +18,7 @@ impl TuiApp {
             self.live_append = true;
             self.live_geometry = Some((w, thinking));
             self.live_dirty = false;
+            self.invalidate_search();
         }
     }
 
@@ -31,7 +32,7 @@ impl TuiApp {
         if let Some(menu) = &self.menu {
             return (2 + menu.picker.len().min(Picker::<()>::MAX_VISIBLE) as u16).min(h);
         }
-        let input = self.input_rows() + self.composer_chrome();
+        let input = self.composer_rows();
         let status = self.status_rows(h.saturating_sub(input)).len() as u16;
         let live = self
             .live_rows
@@ -69,9 +70,11 @@ impl TuiApp {
             return frame;
         }
         let (top, bottom) = if self.mode == Mode::Viewer {
+            self.update_search();
             let text = self.viewer_header();
             let rows = self.viewer_header_rows();
-            for (y, r) in (0..rows).zip(spans(text, w)) {
+            let header = rows - u16::from(self.search.is_some());
+            for (y, r) in (0..header).zip(spans(text, w)) {
                 frame.put_str(
                     0,
                     y,
@@ -83,6 +86,9 @@ impl TuiApp {
                     },
                 );
             }
+            if let Some(search) = &self.search {
+                frame.put_str(0, header, &search.header(w), BRAND);
+            }
             (rows, h)
         } else {
             (top, self.paint_composer(&mut frame, top))
@@ -92,7 +98,8 @@ impl TuiApp {
         let detail = self.mode != Mode::Inline;
         let rows = if detail {
             self.viewport.set_geometry(w, true, self.thinking);
-            self.viewport.render(self.transcript.items(), live, n)
+            let hit = self.search.as_ref().and_then(super::history::Search::hit);
+            self.viewport.render(self.transcript.items(), live, n, hit)
         } else {
             live.into_iter()
                 .flatten()
@@ -124,24 +131,31 @@ impl TuiApp {
     }
 
     fn viewer_header(&self) -> &str {
-        self.workspace_notice
-            .as_deref()
-            .unwrap_or("History · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll · End follows")
+        self.workspace_notice.as_deref().unwrap_or(
+            "History · / search · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll · End follows",
+        )
     }
 
     pub(super) fn viewer_header_rows(&self) -> u16 {
-        if self.workspace_notice.is_some() {
+        let search = u16::from(self.search.is_some());
+        let available = self.size.1.saturating_sub(search);
+        let header = if self.workspace_notice.is_some() {
             spans(self.viewer_header(), self.size.0)
-                .take(usize::from(self.size.1.min(6)))
+                .take(usize::from(available.min(6)))
                 .count() as u16
         } else {
-            1
-        }
+            u16::from(search == 0)
+        };
+        header + search
     }
 
-    pub(super) fn composer_chrome(&self) -> u16 {
+    fn composer_chrome(&self) -> u16 {
         let h = self.size.1;
         u16::from(h > 1) + 2 * u16::from(h >= 4)
+    }
+
+    pub(super) fn composer_rows(&mut self) -> u16 {
+        self.input_rows() + self.composer_chrome() + self.complete.len() as u16
     }
 
     fn paint_composer(&mut self, frame: &mut Frame, top: u16) -> u16 {
@@ -177,8 +191,11 @@ impl TuiApp {
             frame.put_str(0, before, &rule, DIM);
             frame.put_str(0, end, &rule, DIM);
         }
-        let status = self.status_rows(before.saturating_sub(top));
-        let y = before - status.len() as u16;
+        let n = (self.complete.len() as u16).min(before.saturating_sub(top));
+        let popup = before - n;
+        self.complete.paint(frame, popup, n);
+        let status = self.status_rows(popup.saturating_sub(top));
+        let y = popup - status.len() as u16;
         for (i, row) in status.iter().enumerate() {
             frame.put_spans(0, y + i as u16, &row.spans, w);
         }

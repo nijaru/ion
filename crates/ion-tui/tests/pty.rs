@@ -367,7 +367,8 @@ fn inline_exit_erases_the_dock_before_restoring_modes() {
             pty.send("\r");
         }
         let out = pty.until("\x1b[?2004l");
-        assert!(out.contains("\x1b[21;1H\x1b[J\x1b[?2026l"));
+        let dock_top = if exit.is_empty() { 21 } else { 20 };
+        assert!(out.contains(&format!("\x1b[{dock_top};1H\x1b[J\x1b[?2026l")));
         assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
         assert!(!out.contains('\n'));
         pty.done();

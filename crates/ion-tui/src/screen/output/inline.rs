@@ -10,7 +10,7 @@ impl<W: Write> ShadowDiff<W> {
         let (Surface::Inline(rows), Some(dock)) = (self.surface, self.dock) else {
             return Ok(WriteStatus::Drained);
         };
-        if (dock.size, dock.rows) == (self.geometry, rows) {
+        if dock.size == self.geometry {
             return Ok(WriteStatus::Drained);
         }
         self.clear_dock(dock, Surface::Inline(rows))
@@ -25,11 +25,29 @@ impl<W: Write> ShadowDiff<W> {
 
     fn clear_dock(&mut self, dock: Dock, surface: Surface) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        let (_, h) = self.geometry;
         let mut buf = self.update();
+        self.write_dock(&mut buf, dock, surface)?;
+        self.dock = None;
+        self.start(buf, None, Some(surface), Vec::new(), None)
+    }
+
+    pub(super) fn resized_inline(&self) -> Option<Dock> {
+        let (Surface::Inline(rows), Some(dock)) = (self.surface, self.dock) else {
+            return None;
+        };
+        (dock.rows != rows && dock.size == self.geometry).then_some(dock)
+    }
+
+    pub(super) fn write_dock(
+        &self,
+        buf: &mut Vec<u8>,
+        dock: Dock,
+        surface: Surface,
+    ) -> io::Result<()> {
+        let (_, h) = self.geometry;
         let offset = dock.cursor.saturating_sub(dock.top());
         if h == dock.size.1 {
-            position(&mut buf, 0, dock.top())?;
+            position(buf, 0, dock.top())?;
         } else {
             // The emulator can move the cursor with the dock as rows enter or leave scrollback.
             if offset != 0 {
@@ -46,7 +64,7 @@ impl<W: Write> ShadowDiff<W> {
                 dock.rows
             };
             if rows > old_rows {
-                position(&mut buf, 0, h - 1)?;
+                position(buf, 0, h - 1)?;
                 for _ in old_rows..rows {
                     buf.extend_from_slice(b"\r\n");
                 }
@@ -55,8 +73,7 @@ impl<W: Write> ShadowDiff<W> {
                 write!(buf, "\x1b[{}T", old_rows - rows)?;
             }
         }
-        self.dock = None;
-        self.start(buf, None, Some(surface), Vec::new(), None)
+        Ok(())
     }
 
     pub(crate) fn commit_row(&mut self, line: &[Span]) -> io::Result<Option<WriteStatus>> {
@@ -73,6 +90,9 @@ impl<W: Write> ShadowDiff<W> {
         let w = geometry(w, h).0;
         let top = h.saturating_sub(n);
         let mut buf = self.update();
+        if let Some(dock) = self.resized_inline() {
+            self.write_dock(&mut buf, dock, self.surface)?;
+        }
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
         if !self.publishing {
             position(&mut buf, 0, top)?;
@@ -111,6 +131,34 @@ impl<W: Write> ShadowDiff<W> {
 mod tests {
     use super::*;
     use crate::{Color, Frame};
+
+    #[test]
+    fn changing_dock_height_paints_inside_one_synchronized_update() {
+        use super::super::{BEGIN, END};
+
+        let mut out = ShadowDiff::new(Vec::new());
+        out.set_geometry((12, 8));
+        out.enter_inline(6).unwrap();
+        let mut frame = Frame::new(12, 8);
+        frame.put_str(0, 2, "old popup", Style::default());
+        out.paint(frame).unwrap();
+        out.out.clear();
+
+        out.enter_inline(5).unwrap();
+        let mut frame = Frame::new(12, 8);
+        frame.put_str(0, 3, "new popup", Style::default());
+        out.paint(frame).unwrap();
+        let bytes = out.into_inner();
+        let body = bytes
+            .strip_prefix(BEGIN)
+            .unwrap()
+            .strip_suffix(END)
+            .unwrap();
+        let body = std::str::from_utf8(body).unwrap();
+        assert!(body.contains("\x1b[1T"));
+        assert!(body.contains("new popup"));
+        assert!(!body.contains("\x1b[?2026"));
+    }
 
     #[test]
     fn styled_rows_keep_graphemes_and_attributes_on_both_surfaces() {

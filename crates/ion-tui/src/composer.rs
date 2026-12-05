@@ -90,9 +90,14 @@ impl Composer {
     }
 
     pub fn insert(&mut self, text: &str) {
+        self.replace(self.caret..self.caret, text);
+    }
+
+    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str) {
         self.detach();
-        self.text.insert_str(self.caret, text);
-        self.caret = self.boundary(self.caret + text.len());
+        let at = range.start + text.len();
+        self.text.replace_range(range, text);
+        self.caret = self.boundary(at);
     }
 
     pub(crate) fn prepend(&mut self, mut text: String) {

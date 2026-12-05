@@ -26,14 +26,21 @@ pub struct Host<'a> {
     setup: &'a Setup,
     mcp: Option<&'a Arc<McpManager>>,
     ephemeral: bool,
+    cwd: PathBuf,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(setup: &'a Setup, mcp: Option<&'a Arc<McpManager>>, ephemeral: bool) -> Self {
+    pub fn new(
+        setup: &'a Setup,
+        mcp: Option<&'a Arc<McpManager>>,
+        ephemeral: bool,
+        cwd: PathBuf,
+    ) -> Self {
         Self {
             setup,
             mcp,
             ephemeral,
+            cwd,
         }
     }
 
@@ -77,6 +84,10 @@ impl<'a> Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
+    fn workspace_files(&self) -> Vec<String> {
+        workspace_files(&self.cwd)
+    }
+
     fn models(&self) -> Vec<PickerRow<String>> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
@@ -130,6 +141,61 @@ impl TuiHost for Host<'_> {
             .await
             .map_err(|err| err.to_string())
     }
+}
+
+fn workspace_files(cwd: &Path) -> Vec<String> {
+    const FILES: usize = 2_000;
+    const ENTRIES: usize = 16_000;
+    const DEPTH: usize = 32;
+    const SKIP: &[&str] = &[
+        ".git",
+        "target",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        "dist",
+        "build",
+    ];
+
+    let mut files = Vec::new();
+    let Ok(root) = fs::read_dir(cwd) else {
+        return files;
+    };
+    let mut dirs = vec![(String::new(), root)];
+    for _ in 0..ENTRIES {
+        let depth = dirs.len();
+        let Some((prefix, entries)) = dirs.last_mut() else {
+            break;
+        };
+        let Some(entry) = entries.next() else {
+            dirs.pop();
+            continue;
+        };
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if SKIP.contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = format!("{prefix}{name}");
+        if kind.is_file() {
+            files.push(path);
+            if files.len() == FILES {
+                break;
+            }
+        } else if kind.is_dir()
+            && depth < DEPTH
+            && let Ok(dir) = fs::read_dir(entry.path())
+        {
+            dirs.push((format!("{path}/"), dir));
+        }
+    }
+    files.sort_unstable();
+    files
 }
 
 fn route_id(model: &ModelRef) -> String {
@@ -248,6 +314,28 @@ mod tests {
         setup::{model_ref, profile::Options},
     };
 
+    #[test]
+    fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            ".git",
+            "target",
+            "src/node_modules",
+            ".venv",
+            "__pycache__",
+            "dist",
+            "build",
+            "src",
+        ] {
+            let path = dir.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("file"), "").unwrap();
+        }
+        fs::write(dir.path().join("README.md"), "").unwrap();
+        fs::write(dir.path().join("src/.git"), "").unwrap();
+        assert_eq!(workspace_files(dir.path()), ["README.md", "src/file"]);
+    }
+
     #[tokio::test]
     async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         let dir = tempfile::tempdir().unwrap();
@@ -279,7 +367,7 @@ mod tests {
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
         };
-        let host = Host::new(&setup, None, false);
+        let host = Host::new(&setup, None, false, dir.path().into());
         let rows = host.models();
         assert_eq!(
             rows.iter()

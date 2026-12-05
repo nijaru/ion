@@ -12,10 +12,12 @@ use crate::{
 
 mod activity;
 mod commands;
+mod complete;
 mod controls;
 mod cursor;
 mod footer;
 mod frame;
+mod history;
 mod host;
 mod inline;
 mod terminal;
@@ -104,6 +106,8 @@ pub struct TuiApp {
     footer: footer::Footer,
     usage: Option<Usage>,
     menu: Option<commands::Menu>,
+    complete: complete::Complete,
+    search: Option<history::Search>,
     live_dirty: bool,
     actions: VecDeque<Action>,
 }
@@ -144,6 +148,8 @@ impl TuiApp {
             footer: footer::Footer::default(),
             usage: None,
             menu: None,
+            complete: complete::Complete::default(),
+            search: None,
             live_dirty: false,
             actions: VecDeque::new(),
         };
@@ -169,6 +175,8 @@ impl TuiApp {
 
     pub fn set_mode(&mut self, mode: Mode) {
         if mode != self.mode {
+            self.search = None;
+            self.viewport.leave_hit();
             self.previous = self.mode;
             self.mode = mode;
             self.scheduler.immediate();
@@ -220,40 +228,6 @@ impl TuiApp {
         Ok(())
     }
 
-    pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
-        if let Some(notice) = notice {
-            self.notice(notice)?;
-        }
-        let changed = match event {
-            TermEvent::Key(key) => self.key(key),
-            TermEvent::Paste(text) if self.mode != Mode::Viewer => {
-                self.composer.insert(&text);
-                true
-            }
-            TermEvent::PasteAborted => {
-                self.status = Some("Paste discarded".into());
-                true
-            }
-            TermEvent::PasteTooLarge => {
-                self.status = Some("Paste exceeded 1 MiB limit and was discarded".into());
-                true
-            }
-            TermEvent::MouseWheel(n) if self.mode != Mode::Inline => {
-                self.scroll(isize::from(n) * 3);
-                true
-            }
-            TermEvent::Resize(w, h) => {
-                self.resize(w, h);
-                true
-            }
-            _ => false,
-        };
-        if changed {
-            self.scheduler.immediate();
-        }
-        Ok(())
-    }
-
     fn resize(&mut self, w: u16, h: u16) {
         let size = terminal_size(w, h);
         self.resized |= self.terminal_size != size;
@@ -286,30 +260,8 @@ impl TuiApp {
         now: Instant,
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
-        self.input(input)?;
+        self.input(input, &())?;
         self.render(now, out)
-    }
-
-    fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
-        for _ in 0..FrameScheduler::INPUT_BATCH {
-            let Some(event) = input.pop_front() else {
-                break;
-            };
-            let menu = self.menu.is_some();
-            let moved = menu && matches!(event, TermEvent::Key(crate::Key::Up | crate::Key::Down));
-            self.step(event, None)?;
-            if moved
-                || self.actions.back().is_some_and(|action| {
-                    matches!(
-                        action,
-                        Action::Models | Action::Sessions | Action::New | Action::Switch(_)
-                    )
-                })
-            {
-                break;
-            }
-        }
-        Ok(())
     }
 
     fn render<W: Write>(

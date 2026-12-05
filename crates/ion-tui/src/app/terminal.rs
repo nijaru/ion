@@ -134,7 +134,7 @@ mod local {
         loop {
             let now = Instant::now();
             let open = tty.read(now, events)?;
-            app.input(events)?;
+            app.input(events, host)?;
             if app.actions.front() == Some(&Action::Exit) {
                 stop(session).await?;
                 clear_dock(app, out).await?;
@@ -206,6 +206,9 @@ mod local {
                         open_status(session, app).await?;
                     }
                     completed(app, action, res)?;
+                    if app.mode != Mode::Viewer && app.menu.is_none() {
+                        app.update_complete(host);
+                    }
                 }
                 (req, preview) = async {
                     match &mut artifact {
@@ -215,6 +218,7 @@ mod local {
                 } => {
                     artifact = None;
                     app.viewport.artifact_loaded(req.item, req.artifact.id, preview);
+                    app.invalidate_search();
                     app.scheduler.immediate();
                 }
                 _ = poll.tick() => {}

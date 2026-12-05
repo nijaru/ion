@@ -3,6 +3,7 @@ mod live;
 mod markdown;
 mod project;
 mod row;
+mod search;
 pub(crate) mod style;
 mod tool;
 
@@ -18,7 +19,7 @@ pub(crate) use {live::LiveRows, project::Compact};
 
 use artifact::{Artifacts, Request};
 use project::Layout;
-pub(crate) use row::Row;
+pub(crate) use {row::Row, search::Hit};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Anchor {
@@ -94,6 +95,7 @@ impl Cache {
 pub struct Viewport {
     cache: Cache,
     anchor: Option<Anchor>,
+    jump: Option<Hit>,
     geometry: (u16, bool, bool),
     first: Option<ItemId>,
     pub(crate) artifacts: Artifacts,
@@ -110,10 +112,12 @@ impl Viewport {
 
     pub fn follow(&mut self) {
         self.anchor = None;
+        self.leave_hit();
     }
 
     pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
         if let Some(Anchor::LiveTail { row }) = self.anchor {
+            self.leave_hit();
             self.anchor = item.map(|item| Anchor::Item {
                 id: item.id,
                 source: live
@@ -151,13 +155,19 @@ impl Viewport {
             .map(|s| Row::plain(s, Default::default()))
             .collect();
         self.set_geometry(w, expanded, expanded);
-        self.render(items, [&[], &live], h)
+        self.render(items, [&[], &live], h, None)
             .iter()
             .map(Row::text)
             .collect()
     }
 
-    pub(crate) fn render(&mut self, items: &[Item], live: [&[Row]; 2], h: usize) -> Vec<Row> {
+    pub(crate) fn render(
+        &mut self,
+        items: &[Item],
+        live: [&[Row]; 2],
+        h: usize,
+        hit: Option<Hit>,
+    ) -> Vec<Row> {
         if h == 0 {
             return Vec::new();
         }
@@ -173,7 +183,15 @@ impl Viewport {
                 self.artifacts.request(a);
             }
             let skip = if j == 0 { r } else { 0 };
-            out.extend(layout.rows.iter().skip(skip).take(h - out.len()).cloned());
+            out.extend(
+                layout
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .skip(skip)
+                    .take(h - out.len())
+                    .map(|(i, row)| marked(row, hit.is_some_and(|m| m.marks(Some(item.id), i)))),
+            );
             if out.len() == h {
                 return out;
             }
@@ -182,9 +200,10 @@ impl Viewport {
         out.extend(
             live.into_iter()
                 .flatten()
+                .enumerate()
                 .skip(skip)
                 .take(h - out.len())
-                .cloned(),
+                .map(|(i, row)| marked(row, hit.is_some_and(|m| m.marks(None, i)))),
         );
         out
     }
@@ -234,6 +253,7 @@ impl Viewport {
         } else {
             return;
         };
+        self.leave_hit();
         self.anchor = if at >= tail {
             None
         } else if let Some(item) = items.get(at.0) {
@@ -248,14 +268,20 @@ impl Viewport {
     }
 
     fn start(&mut self, items: &[Item], live: usize) -> Option<(usize, usize)> {
-        match self.anchor? {
+        let anchor = self.anchor?;
+        match anchor {
             Anchor::Item { id, source } => {
                 let i = items.binary_search_by_key(&id, |item| item.id).ok()?;
                 let layout = self.layout(&items[i]);
-                let r = layout
-                    .starts
-                    .partition_point(|&at| at <= source)
-                    .saturating_sub(1);
+                let r = self
+                    .jump
+                    .and_then(|hit| hit.exact_row(anchor, &layout.starts))
+                    .unwrap_or_else(|| {
+                        layout
+                            .starts
+                            .partition_point(|&at| at <= source)
+                            .saturating_sub(1)
+                    });
                 Some((i, r))
             }
             Anchor::LiveTail { row } => Some((items.len(), row.min(live.checked_sub(1)?))),
@@ -298,6 +324,16 @@ impl Viewport {
         }
         (i, r.saturating_sub(n))
     }
+}
+
+fn marked(row: &Row, highlight: bool) -> Row {
+    let mut row = row.clone();
+    if highlight {
+        for span in &mut row.spans {
+            span.style.reverse = true;
+        }
+    }
+    row
 }
 
 #[cfg(test)]

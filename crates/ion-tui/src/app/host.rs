@@ -9,6 +9,10 @@ pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
+    fn workspace_files(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn models(&self) -> Vec<PickerRow<String>> {
         Vec::new()
     }
