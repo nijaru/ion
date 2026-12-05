@@ -40,6 +40,7 @@ impl Projector {
 pub(crate) struct Compact {
     rows: VecDeque<Row>,
     w: u16,
+    words: bool,
 }
 
 impl Compact {
@@ -55,6 +56,7 @@ impl Compact {
                 .rows
                 .into(),
             w,
+            words: matches!(item.kind, ItemKind::User(_) | ItemKind::Steer(_)),
         }
     }
 
@@ -64,7 +66,7 @@ impl Compact {
             let empty = Row::default();
             let mut rows = Rows::default();
             for row in self.rows.drain(..) {
-                rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, false);
+                rows.wrap(&row.spans, |_, _| 0, (&empty, &empty), w, self.words);
             }
             self.rows = rows.rows.into();
             self.w = w;
@@ -136,7 +138,13 @@ fn message(
             let prefix = prompt
                 .take()
                 .map_or_else(|| Row::plain("  ", DIM), |s| Row::plain(s, BRAND));
-            out.literal(&text, BOLD, &prefix, &Row::plain("  ", DIM), w, at);
+            out.wrap(
+                &[crate::Span::new(text.as_ref(), BOLD)],
+                |i, off| if i == 0 { at + off } else { at + text.len() },
+                (&prefix, &Row::plain("  ", DIM)),
+                w,
+                true,
+            );
         } else {
             match part {
                 ContentPart::Text(_) => {
@@ -191,7 +199,13 @@ impl Layout {
                 };
                 message(&mut out, msg, w, detail, thinking, Some(gutter));
             }
-            ItemKind::Assistant(msg) => message(&mut out, msg, w, detail, thinking, None),
+            ItemKind::Assistant(msg) => {
+                message(&mut out, msg, w, detail, thinking, None);
+                if !first && !out.rows.is_empty() {
+                    out.rows.insert(0, Row::default());
+                    out.starts.insert(0, 0);
+                }
+            }
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {
                 summary, pinned, ..

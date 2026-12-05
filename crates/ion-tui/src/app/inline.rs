@@ -26,18 +26,21 @@ impl TuiApp {
         Ok(status == WriteStatus::Drained && out.clear_resized_dock()? == WriteStatus::Drained)
     }
 
-    pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) {
-        if let Some(status) = out.take_row()
-            && let Some(header) = self.pending_row.take()
+    pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
+        let Some(status) = out.take_row() else {
+            return true;
+        };
+        if let Some(header) = self.pending_row.take()
             && !matches!(status, RowStatus::Cancelled)
         {
-            // Once LF may have reached the terminal, replay would duplicate the row.
+            // A row may already be in history even if the terminal resized during the write.
             if header {
                 self.header_consumed = true;
             } else if let Some(item) = &mut self.compact {
                 item.advance();
             }
         }
+        matches!(status, RowStatus::Published)
     }
 
     pub(super) fn publish<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> Result<bool, TuiError> {
@@ -89,7 +92,9 @@ impl TuiApp {
             if status == WriteStatus::Accepted {
                 return Ok(false);
             }
-            self.finish_row(out);
+            if !self.finish_row(out) {
+                return Ok(false);
+            }
         }
         Ok(true)
     }

@@ -38,13 +38,26 @@ enum Surface {
 struct Dock {
     size: (u16, u16),
     rows: u16,
+    top: u16,
     cursor: u16,
 }
 
 impl Dock {
-    fn top(self) -> u16 {
-        self.size.1.saturating_sub(self.rows)
+    fn bottom(size: (u16, u16), rows: u16) -> Self {
+        let top = size.1.saturating_sub(rows);
+        Self {
+            size,
+            rows,
+            top,
+            cursor: top,
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum RowWrite {
+    Scroll { lf: usize },
+    Slack,
 }
 
 struct Pending {
@@ -54,9 +67,10 @@ struct Pending {
     resized: bool,
     frame: Option<Frame>,
     surface: Option<Surface>,
+    dock: Option<Dock>,
     marks: Vec<(usize, u8)>,
-    lf: Option<usize>,
-    lf_written: bool,
+    row: Option<RowWrite>,
+    scrolled: bool,
 }
 
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
@@ -144,14 +158,18 @@ impl<W: Write> ShadowDiff<W> {
         p.resized |= actual().is_some_and(|size| size != p.geometry);
         if p.resized && p.off == 0 && p.surface.is_none() {
             self.shadow = None;
-            if p.lf.is_some() {
+            if p.row.is_some() {
                 self.row = Some(RowStatus::Cancelled);
             }
             self.pending = None;
             return Ok(WriteStatus::Drained);
         }
+        let lf = match p.row {
+            Some(RowWrite::Scroll { lf }) => Some(lf),
+            _ => None,
+        };
         while p.off < p.buf.len() {
-            if p.lf == Some(p.off) {
+            if lf == Some(p.off) {
                 p.resized |= self
                     .probe
                     .and_then(|probe| probe(&self.out))
@@ -162,12 +180,14 @@ impl<W: Write> ShadowDiff<W> {
                 }
             }
             let mut end = p.buf.len();
-            if let Some(lf) = p.lf {
+            if p.row.is_some() {
                 if self.row_bytes == 0 {
                     return Ok(WriteStatus::Accepted);
                 }
                 end = end.min(p.off + self.row_bytes);
-                if p.off < lf {
+                if let Some(lf) = lf
+                    && p.off < lf
+                {
                     end = end.min(lf);
                 }
             }
@@ -177,29 +197,9 @@ impl<W: Write> ShadowDiff<W> {
             match self.out.write(&p.buf[p.off..end]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    if let Surface::Inline(rows) = self.surface
-                        && (p.frame.is_some() || p.lf.is_some())
-                    {
-                        let h = p.geometry.1;
-                        let cursor = p
-                            .frame
-                            .as_ref()
-                            .and_then(Frame::cursor)
-                            .map_or(h - 1, |(_, y)| {
-                                y + h.saturating_sub(geometry(p.geometry.0, h).1)
-                            });
-                        self.dock = Some(Dock {
-                            size: p.geometry,
-                            rows,
-                            cursor,
-                        });
-                    }
-                    if p.lf.is_some_and(|lf| p.off <= lf && lf < p.off + n) {
-                        p.lf_written = true;
-                        self.rows_left -= 1;
-                    }
+                    p.scrolled |= lf.is_some_and(|lf| p.off <= lf && lf < p.off + n);
                     p.off += n;
-                    if p.lf.is_some() {
+                    if p.row.is_some() {
                         self.row_bytes -= n;
                     }
                     if let Some(&(at, flags)) = p.marks.first()
@@ -227,14 +227,14 @@ impl<W: Write> ShadowDiff<W> {
             }
         }
         if let Some(mut p) = self.pending.take() {
-            self.publishing = p.lf.is_some();
+            self.publishing = p.row.is_some();
             p.resized |= self
                 .probe
                 .and_then(|probe| probe(&self.out))
                 .is_some_and(|size| size != p.geometry);
             if p.resized {
                 self.shadow = None;
-            } else if p.lf.is_some() {
+            } else if p.row.is_some() {
                 if let Some(frame) = &mut self.shadow {
                     frame.clear();
                 }
@@ -244,10 +244,13 @@ impl<W: Write> ShadowDiff<W> {
             if let Some(surface) = p.surface {
                 self.surface = surface;
             }
-            if p.lf.is_some() {
+            self.dock = p.dock;
+            if let Some(row) = p.row {
+                let written = matches!(row, RowWrite::Slack) || p.scrolled;
+                self.rows_left -= u8::from(written);
                 self.row = Some(if !p.resized {
                     RowStatus::Published
-                } else if !p.lf_written {
+                } else if !written {
                     RowStatus::Cancelled
                 } else {
                     RowStatus::Uncertain
@@ -264,22 +267,17 @@ impl<W: Write> ShadowDiff<W> {
             self.set_geometry(frame.size());
         }
         let resized = self.resized_inline();
-        if resized.is_none() && !self.publishing && self.shadow.as_ref() == Some(&frame) {
+        if !resized && !self.publishing && self.shadow.as_ref() == Some(&frame) {
             return Ok(WriteStatus::Drained);
         }
         let (w, h) = frame.size();
-        let (top, offset) = match self.surface {
-            Surface::Inline(n) => (h.saturating_sub(n), self.geometry.1.saturating_sub(h)),
-            _ => (0, 0),
-        };
         let mut buf = self.update();
-        let old = if let Some(dock) = resized {
-            // The popup can change dock height on each keystroke. Repaint before ending sync.
-            self.write_dock(&mut buf, dock, self.surface)?;
-            None
-        } else {
-            self.shadow.as_ref()
+        let mut dock = match self.surface {
+            Surface::Inline(n) => Some(self.prepare_dock(&mut buf, n)?),
+            _ => None,
         };
+        let (top, physical) = dock.map_or((0, 0), |d| (h.saturating_sub(d.rows), d.top));
+        let old = self.shadow.as_ref().filter(|_| !resized);
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
         let mut style = Style::default();
         for y in top..h {
@@ -300,7 +298,7 @@ impl<W: Write> ShadowDiff<W> {
                         || old.extra.get(&i) != frame.extra.get(&i)
                 }) {
                     if at != Some(x) {
-                        position(&mut buf, x, y + offset)?;
+                        position(&mut buf, x, physical + (y - top))?;
                     }
                     if style != cell.style {
                         style = cell.style;
@@ -321,13 +319,18 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\x1b[0m");
         }
         if let Some((x, y)) = frame.cursor() {
-            position(&mut buf, x, y + offset)?;
+            let y = physical + y.saturating_sub(top);
+            position(&mut buf, x, y)?;
+            if let Some(dock) = &mut dock {
+                dock.cursor = y;
+            }
             buf.extend_from_slice(b"\x1b[?25h");
-        } else if matches!(self.surface, Surface::Inline(_)) {
-            position(&mut buf, 0, self.geometry.1 - 1)?;
+        } else if let Some(dock) = &mut dock {
+            dock.cursor = physical + dock.rows.saturating_sub(1);
+            position(&mut buf, 0, dock.cursor)?;
         }
         buf.extend_from_slice(b"\x1b[?7h");
-        self.start(buf, Some(frame), None, Vec::new(), None)
+        self.start(buf, Some(frame), None, dock.or(self.dock), Vec::new(), None)
     }
 
     pub fn enter_inline(&mut self, rows: u16) -> io::Result<WriteStatus> {
@@ -340,7 +343,15 @@ impl<W: Write> ShadowDiff<W> {
         for _ in 0..rows {
             buf.extend_from_slice(b"\r\n");
         }
-        self.start(buf, None, Some(Surface::Inline(rows)), Vec::new(), None)
+        let dock = Dock::bottom(self.geometry, rows);
+        self.start(
+            buf,
+            None,
+            Some(Surface::Inline(rows)),
+            Some(dock),
+            Vec::new(),
+            None,
+        )
     }
 
     pub fn enter_alt(&mut self) -> io::Result<WriteStatus> {
@@ -368,7 +379,7 @@ impl<W: Write> ShadowDiff<W> {
         let surface = Surface::Alt {
             inline: matches!(self.surface, Surface::Inline(_)),
         };
-        self.start(buf, None, Some(surface), marks, None)
+        self.start(buf, None, Some(surface), self.dock, marks, None)
     }
 
     pub fn leave_alt(&mut self, inline_rows: u16) -> io::Result<WriteStatus> {
@@ -388,7 +399,19 @@ impl<W: Write> ShadowDiff<W> {
                 buf.extend_from_slice(b"\r\n");
             }
         }
-        self.start(buf, None, Some(Surface::Inline(inline_rows)), marks, None)
+        let dock = if inline {
+            self.dock
+        } else {
+            Some(Dock::bottom(self.geometry, inline_rows))
+        };
+        self.start(
+            buf,
+            None,
+            Some(Surface::Inline(inline_rows)),
+            dock,
+            marks,
+            None,
+        )
     }
 
     fn update(&self) -> Vec<u8> {
@@ -412,10 +435,11 @@ impl<W: Write> ShadowDiff<W> {
         mut buf: Vec<u8>,
         frame: Option<Frame>,
         surface: Option<Surface>,
+        dock: Option<Dock>,
         marks: Vec<(usize, u8)>,
-        lf: Option<usize>,
+        row: Option<RowWrite>,
     ) -> io::Result<WriteStatus> {
-        if lf.is_none() {
+        if row.is_none() {
             buf.extend_from_slice(END);
         }
         self.pending = Some(Pending {
@@ -425,9 +449,10 @@ impl<W: Write> ShadowDiff<W> {
             resized: false,
             frame,
             surface,
+            dock,
             marks,
-            lf,
-            lf_written: false,
+            row,
+            scrolled: false,
         });
         self.drain()
     }

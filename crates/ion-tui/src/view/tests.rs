@@ -189,4 +189,59 @@ fn user_turn_spacing_and_tool_arguments_preserve_raw_markdown() {
     };
     let layout = Layout::new(&tool_call, 80, true, false, false, None);
     line(&layout.rows, r#"bash {"command":"**literal**"}"#);
+    assert!(
+        Layout::new(&tool_call, 80, false, false, false, None)
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
+fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
+    let id = ItemId {
+        seq: Seq(7),
+        sub: 0,
+    };
+    let msg = Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text("Check function\r\n\n**raw**\n".into())],
+    };
+    for (kind, w, first, next) in [
+        (ItemKind::User(msg.clone()), 13, "› Check", "  function"),
+        (ItemKind::Steer(msg), 19, "Steer › Check", "  function"),
+    ] {
+        let item = Item { id, kind };
+        let layout = Layout::new(&item, w, false, false, true, None);
+        assert_eq!(
+            layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
+            [first, next, "  ", "  **raw**", "  "]
+        );
+    }
+
+    let tool = Item {
+        id,
+        kind: kind("bash", ToolStatus::Ok, "diff-ok"),
+    };
+    let reply = Item {
+        id,
+        kind: ItemKind::Assistant(Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text("Looks good.".into())],
+        }),
+    };
+    let tool = Layout::new(&tool, 80, false, false, true, None);
+    let layout = Layout::new(&reply, 80, false, false, false, None);
+    let rows = tool
+        .rows
+        .iter()
+        .chain(&layout.rows)
+        .map(Row::text)
+        .collect::<Vec<_>>();
+    assert_eq!(&rows[rows.len() - 3..], ["  │ diff-ok", "", "Looks good."]);
+    assert_eq!(layout.starts, [0, 0]);
+    let first = Layout::new(&reply, 80, false, false, true, None);
+    assert_eq!(
+        first.rows.iter().map(Row::text).collect::<Vec<_>>(),
+        ["Looks good."]
+    );
 }

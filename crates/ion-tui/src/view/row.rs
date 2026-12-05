@@ -123,14 +123,23 @@ fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
         let mut col = 0;
         let mut space = None;
         for (i, g) in s.grapheme_indices(true) {
+            if matches!(g, "\n" | "\r\n") {
+                start = Some(at + i + g.len());
+                return Some(at..at + i);
+            }
             if g == " " && i != 0 && !s[..i].ends_with(' ') {
                 space = Some(i);
             }
             let (_, n) = glyph(g, w, col);
             if col + n > usize::from(w) {
                 let end = space.unwrap_or(i);
-                let rest = s[end..].trim_start_matches(' ');
-                if !rest.is_empty() {
+                let rest = space.map_or(&s[end..], |_| s[end..].trim_start_matches(' '));
+                if let Some(next) = rest
+                    .strip_prefix("\r\n")
+                    .or_else(|| rest.strip_prefix('\n'))
+                {
+                    start = Some(at + s.len() - next.len());
+                } else if !rest.is_empty() {
                     start = Some(at + s.len() - rest.len());
                 }
                 return Some(at..at + end);

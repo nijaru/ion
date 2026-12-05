@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use super::{
     super::{Span, Style, geometry, glyphs},
-    Dock, ROW_BYTES, ShadowDiff, Surface, WriteStatus, attributes, position,
+    Dock, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
 impl<W: Write> ShadowDiff<W> {
@@ -13,41 +13,32 @@ impl<W: Write> ShadowDiff<W> {
         if dock.size == self.geometry {
             return Ok(WriteStatus::Drained);
         }
-        self.clear_dock(dock, Surface::Inline(rows))
+        self.require_idle()?;
+        let mut buf = self.update();
+        let dock = self.prepare_dock(&mut buf, rows)?;
+        self.start(buf, None, Some(self.surface), Some(dock), Vec::new(), None)
     }
 
     pub(crate) fn clear_inline(&mut self) -> io::Result<WriteStatus> {
         let (Surface::Inline(_), Some(dock)) = (self.surface, self.dock) else {
             return Ok(WriteStatus::Drained);
         };
-        self.clear_dock(dock, Surface::Screen)
-    }
-
-    fn clear_dock(&mut self, dock: Dock, surface: Surface) -> io::Result<WriteStatus> {
         self.require_idle()?;
         let mut buf = self.update();
-        self.write_dock(&mut buf, dock, surface)?;
-        self.dock = None;
-        self.start(buf, None, Some(surface), Vec::new(), None)
+        self.erase_dock(&mut buf, dock)?;
+        self.start(buf, None, Some(Surface::Screen), None, Vec::new(), None)
     }
 
-    pub(super) fn resized_inline(&self) -> Option<Dock> {
-        let (Surface::Inline(rows), Some(dock)) = (self.surface, self.dock) else {
-            return None;
-        };
-        (dock.rows != rows && dock.size == self.geometry).then_some(dock)
+    pub(super) fn resized_inline(&self) -> bool {
+        matches!((self.surface, self.dock), (Surface::Inline(rows), Some(dock))
+            if dock.rows != rows || dock.size != self.geometry)
     }
 
-    pub(super) fn write_dock(
-        &self,
-        buf: &mut Vec<u8>,
-        dock: Dock,
-        surface: Surface,
-    ) -> io::Result<()> {
+    fn erase_dock(&self, buf: &mut Vec<u8>, dock: Dock) -> io::Result<()> {
         let (_, h) = self.geometry;
-        let offset = dock.cursor.saturating_sub(dock.top());
+        let offset = dock.cursor.saturating_sub(dock.top);
         if h == dock.size.1 {
-            position(buf, 0, dock.top())?;
+            position(buf, 0, dock.top)?;
         } else {
             // The emulator can move the cursor with the dock as rows enter or leave scrollback.
             if offset != 0 {
@@ -56,24 +47,39 @@ impl<W: Write> ShadowDiff<W> {
             buf.push(b'\r');
         }
         buf.extend_from_slice(b"\x1b[J");
-        if let Surface::Inline(rows) = surface {
-            let old_rows = if h < dock.size.1 {
-                // A resize may have clipped every row below the cursor.
-                (offset + 1).min(h)
-            } else {
-                dock.rows
-            };
-            if rows > old_rows {
-                position(buf, 0, h - 1)?;
-                for _ in old_rows..rows {
-                    buf.extend_from_slice(b"\r\n");
-                }
-            } else if dock.size == self.geometry && rows < old_rows {
-                // Closing the gap keeps the most recent committed row adjacent to the dock.
-                write!(buf, "\x1b[{}T", old_rows - rows)?;
+        Ok(())
+    }
+
+    pub(super) fn prepare_dock(&self, buf: &mut Vec<u8>, rows: u16) -> io::Result<Dock> {
+        let dock = self
+            .dock
+            .ok_or_else(|| io::Error::other("inline dock is missing"))?;
+        if dock.size == self.geometry && dock.rows == rows {
+            return Ok(dock);
+        }
+        self.erase_dock(buf, dock)?;
+        let h = self.geometry.1;
+        let mut next = Dock::bottom(self.geometry, rows);
+        let need = if h == dock.size.1 {
+            next.top = next.top.min(dock.top);
+            dock.top - next.top
+        } else if h < dock.size.1 {
+            // A resize may have clipped every row below the cursor.
+            rows.saturating_sub((dock.cursor.saturating_sub(dock.top) + 1).min(h))
+        } else {
+            rows.saturating_sub(dock.rows)
+        };
+        if need != 0 {
+            position(buf, 0, h - 1)?;
+            for _ in 0..need {
+                buf.extend_from_slice(b"\r\n");
             }
         }
-        Ok(())
+        next.cursor = next.top;
+        if h != dock.size.1 || need != 0 {
+            position(buf, 0, next.top)?;
+        }
+        Ok(next)
     }
 
     pub(crate) fn commit_row(&mut self, line: &[Span]) -> io::Result<Option<WriteStatus>> {
@@ -88,13 +94,12 @@ impl<W: Write> ShadowDiff<W> {
         };
         let (w, h) = self.geometry;
         let w = geometry(w, h).0;
-        let top = h.saturating_sub(n);
         let mut buf = self.update();
-        if let Some(dock) = self.resized_inline() {
-            self.write_dock(&mut buf, dock, self.surface)?;
-        }
+        let resized = self.resized_inline();
+        let mut dock = self.prepare_dock(&mut buf, n)?;
+        let top = dock.top;
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
-        if !self.publishing {
+        if !self.publishing && !resized {
             position(&mut buf, 0, top)?;
             buf.extend_from_slice(b"\x1b[J");
         }
@@ -116,16 +121,30 @@ impl<W: Write> ShadowDiff<W> {
         if style != Style::default() {
             buf.extend_from_slice(b"\x1b[0m");
         }
-        position(&mut buf, 0, h - 1)?;
-        // Only LF at the physical bottom publishes one row above the inline dock.
-        let lf = buf.len();
-        buf.extend_from_slice(b"\n\x1b[?7h");
+        let row = if top < h.saturating_sub(n) {
+            dock.top += 1;
+            dock.cursor = dock.top;
+            position(&mut buf, 0, dock.cursor)?;
+            RowWrite::Slack
+        } else {
+            dock.cursor = h - 1;
+            position(&mut buf, 0, dock.cursor)?;
+            // Only LF at the physical bottom publishes one row above the inline dock.
+            let lf = buf.len();
+            buf.push(b'\n');
+            RowWrite::Scroll { lf }
+        };
+        buf.extend_from_slice(b"\x1b[?7h");
         if self.row_bytes != ROW_BYTES && buf.len() > self.row_bytes {
             return Ok(None);
         }
-        self.start(buf, None, None, Vec::new(), Some(lf)).map(Some)
+        self.start(buf, None, None, Some(dock), Vec::new(), Some(row))
+            .map(Some)
     }
 }
+
+#[cfg(test)]
+mod scrollback;
 
 #[cfg(test)]
 mod tests {
@@ -147,6 +166,7 @@ mod tests {
         out.enter_inline(5).unwrap();
         let mut frame = Frame::new(12, 8);
         frame.put_str(0, 3, "new popup", Style::default());
+        frame.set_cursor(Some((2, 4)));
         out.paint(frame).unwrap();
         let bytes = out.into_inner();
         let body = bytes
@@ -155,8 +175,14 @@ mod tests {
             .strip_suffix(END)
             .unwrap();
         let body = std::str::from_utf8(body).unwrap();
-        assert!(body.contains("\x1b[1T"));
-        assert!(body.contains("new popup"));
+        assert!(!body.split('\x1b').any(|s| {
+            s.starts_with('[')
+                && s.find(|c: char| c.is_ascii_alphabetic())
+                    .is_some_and(|i| s.as_bytes()[i] == b'T')
+        }));
+        assert!(body.starts_with("\x1b[3;1H\x1b[J"));
+        assert!(body.contains("\x1b[3;1Hnew popup"));
+        assert!(body.ends_with("\x1b[4;3H\x1b[?25h\x1b[?7h"));
         assert!(!body.contains("\x1b[?2026"));
     }
 
