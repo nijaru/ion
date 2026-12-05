@@ -1,11 +1,12 @@
 use std::{
+    borrow::Cow,
     ops::Range,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    Color, Frame, Key, Style,
-    view::style::{BOLD, DIM},
+    Frame, Key,
+    list::{ListRow, Window, paint_list},
 };
 
 use super::{Mode, TuiApp, commands::Command};
@@ -88,43 +89,62 @@ pub(super) struct Complete {
     dismissed: bool,
     choices: Vec<Choice>,
     selected: usize,
+    window: Window,
 }
 
 impl Complete {
     pub(super) fn len(&self) -> usize {
-        self.choices.len().min(ROWS)
+        self.choices
+            .len()
+            .min(ROWS)
+            .max(usize::from(self.empty_text().is_some()))
     }
 
-    pub(super) fn is_loading(&self) -> bool {
+    fn is_loading(&self) -> bool {
         self.scan.is_some() && self.files.is_none()
     }
 
-    pub(super) fn paint(&self, frame: &mut Frame, rows: Range<u16>) {
-        let start = (self.selected + 1).saturating_sub(rows.len());
-        let w = frame.size().0;
-        for (y, (i, choice)) in rows.zip(self.choices.iter().enumerate().skip(start)) {
-            let selected = i == self.selected;
-            let style = if selected {
-                Style {
-                    fg: Some(Color::Cyan),
-                    ..BOLD
-                }
-            } else {
-                Style::default()
-            };
-            frame.put_str(0, y, if selected { "› " } else { "  " }, style);
-            match choice {
-                Choice::Command(cmd) => {
-                    frame.put_str(2, y, cmd.name, style);
-                    frame.put_str(13, y, cmd.description, DIM);
-                }
-                Choice::File(i) => {
-                    if let Some(path) = self.files.as_ref().and_then(|files| files.get(*i)) {
-                        frame.put_str_width(2, y, &format!("@{path}"), style, w.saturating_sub(2));
-                    }
-                }
-            }
+    fn empty_text(&self) -> Option<&'static str> {
+        if self.is_loading() {
+            Some("Searching files…")
+        } else if !self.dismissed
+            && self.choices.is_empty()
+            && self.files.is_some()
+            && matches!(self.token, Some(Token::File { .. }))
+        {
+            Some("No matching files")
+        } else {
+            None
         }
+    }
+
+    pub(super) fn paint(&mut self, frame: &mut Frame, area: Range<u16>) {
+        let range = self
+            .window
+            .reveal(self.selected, self.choices.len(), area.len());
+        let entries: Vec<_> = self.choices[range.clone()]
+            .iter()
+            .map(|choice| match choice {
+                Choice::Command(cmd) => (Cow::Borrowed(cmd.name), Some(cmd.description), false),
+                Choice::File(i) => {
+                    let path = &self.files.as_deref().unwrap_or_default()[*i];
+                    (Cow::Owned(format!("@{path}")), None, true)
+                }
+            })
+            .collect();
+        let rows: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, (label, detail, elide_left))| ListRow {
+                label,
+                detail: *detail,
+                selected: range.start + i == self.selected,
+                available: true,
+                active: false,
+                elide_left: *elide_left,
+            })
+            .collect();
+        paint_list(frame, area, 0, &rows, self.empty_text());
     }
 
     fn selected_file(&self) -> Option<&str> {
@@ -230,15 +250,25 @@ impl TuiApp {
             key,
             Key::Escape | Key::Up | Key::Down | Key::Tab | Key::Enter
         ) || self.complete.choices.is_empty()
-            || self.composer_layout().popup.is_empty()
         {
+            return false;
+        }
+        let visible = self.dock_layout().popup_len();
+        if visible == 0 {
             return false;
         }
         let c = &mut self.complete;
         match key {
             Key::Escape => self.dismiss_complete(),
-            Key::Up => c.selected = c.selected.saturating_sub(1),
-            Key::Down => c.selected = (c.selected + 1).min(c.choices.len() - 1),
+            Key::Up | Key::Down => {
+                c.window.reveal(c.selected, c.choices.len(), visible);
+                c.selected = if key == Key::Up {
+                    c.selected.saturating_sub(1)
+                } else {
+                    (c.selected + 1).min(c.choices.len() - 1)
+                };
+                c.window.reveal(c.selected, c.choices.len(), visible);
+            }
             Key::Tab | Key::Enter => match c.choices[c.selected] {
                 Choice::Command(cmd) => {
                     if key == Key::Enter {

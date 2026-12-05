@@ -1,4 +1,5 @@
 use ion_wire::Effort;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
@@ -67,9 +68,134 @@ pub(super) enum Choice {
     Session(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuKind {
+    Model,
+    Thinking,
+    Sessions,
+}
+
 pub(super) struct Menu {
-    pub title: &'static str,
+    kind: MenuKind,
     pub picker: Picker<Choice>,
+    pub query: String,
+    all_rows: Vec<PickerRow<Choice>>,
+    pub active: Option<Choice>,
+    loading: bool,
+    token: u64,
+}
+
+impl Menu {
+    pub fn filterable(&self) -> bool {
+        self.kind != MenuKind::Thinking
+    }
+
+    pub fn title(&self) -> String {
+        let title = match self.kind {
+            MenuKind::Model => "Model",
+            MenuKind::Thinking => "Thinking",
+            MenuKind::Sessions => "Sessions",
+        };
+        if self.loading {
+            format!("{title} (loading)")
+        } else if let Some((i, n)) = self.picker.position() {
+            format!("{title} ({i}/{n})")
+        } else {
+            title.into()
+        }
+    }
+
+    pub fn empty_text(&self) -> &'static str {
+        if self.loading {
+            "Loading sessions…"
+        } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
+            "No saved sessions"
+        } else {
+            "No matches"
+        }
+    }
+
+    fn filter(&mut self) {
+        let query = self.query.to_lowercase();
+        let rows: Vec<_> = self
+            .all_rows
+            .iter()
+            .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        let id = self.picker.selected().map(|row| &row.id);
+        self.picker.select(
+            id.filter(|id| rows.iter().any(|row| &row.id == *id))
+                .cloned(),
+        );
+        self.picker.replace(rows);
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if !self.filterable() {
+            return;
+        }
+        const MAX: usize = 4096;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\r' {
+                chars.next_if_eq(&'\n');
+            }
+            let c = if c.is_whitespace() { ' ' } else { c };
+            if c.is_control() {
+                continue;
+            }
+            if self.query.len() + c.len_utf8() > MAX {
+                break;
+            }
+            self.query.push(c);
+        }
+        self.filter();
+    }
+
+    fn key(&mut self, key: Key) -> Option<Choice> {
+        if self.filterable() {
+            match key {
+                Key::Char(c) if !c.is_control() => {
+                    self.paste(c.encode_utf8(&mut [0; 4]));
+                    return None;
+                }
+                Key::Backspace => {
+                    if let Some((i, _)) = self.query.grapheme_indices(true).next_back() {
+                        self.query.truncate(i);
+                    }
+                }
+                Key::Ctrl('u') => self.query.clear(),
+                Key::Ctrl('w') => {
+                    let text = self.query.trim_end();
+                    let n = text
+                        .rsplit_once(char::is_whitespace)
+                        .map_or(0, |(head, _)| head.trim_end().len());
+                    self.query.truncate(n);
+                }
+                _ => return self.picker.key(key),
+            }
+            self.filter();
+            None
+        } else {
+            self.picker.key(key)
+        }
+    }
+}
+
+impl Choice {
+    pub(super) fn rows(
+        rows: Vec<PickerRow<String>>,
+        id: fn(String) -> Self,
+    ) -> Vec<PickerRow<Self>> {
+        rows.into_iter()
+            .map(|row| PickerRow {
+                id: id(row.id),
+                label: row.label,
+                available: row.available,
+            })
+            .collect()
+    }
 }
 
 impl TuiApp {
@@ -134,19 +260,72 @@ impl TuiApp {
                 available: true,
             })
             .collect();
-        self.open_menu("Thinking", rows, Some(Choice::Thinking(active)));
+        self.open_menu(MenuKind::Thinking, rows, Some(Choice::Thinking(active)));
     }
 
     pub(super) fn open_menu(
         &mut self,
-        title: &'static str,
+        kind: MenuKind,
         rows: Vec<PickerRow<Choice>>,
         active: Option<Choice>,
     ) {
+        self.menu_token += 1;
         let mut picker = Picker::default();
-        picker.select(active.filter(|id| rows.iter().any(|row| &row.id == id)));
-        picker.replace(rows);
-        self.menu = Some(Menu { title, picker });
+        picker.select(
+            active
+                .as_ref()
+                .filter(|id| rows.iter().any(|row| &row.id == *id))
+                .cloned(),
+        );
+        picker.replace(rows.clone());
+        self.menu = Some(Menu {
+            kind,
+            picker,
+            query: String::new(),
+            all_rows: rows,
+            active,
+            loading: kind == MenuKind::Sessions,
+            token: self.menu_token,
+        });
+        self.scheduler.immediate();
+    }
+
+    pub(super) fn start_sessions(&mut self) {
+        self.status = None;
+        self.open_menu(MenuKind::Sessions, Vec::new(), None);
+    }
+
+    pub(super) fn sessions_token(&self) -> Option<u64> {
+        self.menu
+            .as_ref()
+            .filter(|menu| menu.loading)
+            .map(|menu| menu.token)
+    }
+
+    pub(super) fn sessions_loaded(
+        &mut self,
+        token: u64,
+        result: Result<Vec<PickerRow<String>>, String>,
+    ) {
+        let Some(menu) = self
+            .menu
+            .as_mut()
+            .filter(|menu| menu.loading && menu.token == token)
+        else {
+            return;
+        };
+        match result {
+            Ok(rows) => {
+                menu.loading = false;
+                menu.all_rows = Choice::rows(rows, Choice::Session);
+                menu.filter();
+            }
+            Err(err) => {
+                self.menu = None;
+                self.status = Some(format!("Could not load sessions: {err}"));
+                self.update_complete();
+            }
+        }
         self.scheduler.immediate();
     }
 
@@ -156,7 +335,7 @@ impl TuiApp {
         };
         if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
-        } else if let Some(choice) = menu.picker.key(key) {
+        } else if let Some(choice) = menu.key(key) {
             let action = match choice {
                 Choice::Model(id) => Action::Model(id),
                 Choice::Thinking(level) => Action::Think(level),

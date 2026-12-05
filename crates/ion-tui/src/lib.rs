@@ -4,6 +4,7 @@ pub mod app;
 pub mod composer;
 mod display;
 pub mod input;
+mod list;
 pub mod picker;
 pub mod screen;
 pub mod view;

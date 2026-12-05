@@ -29,12 +29,12 @@ fn slash_filters_paints_completes_and_executes() {
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    let row = &frame.cells()[19 * 80..20 * 80];
+    let row = &frame.cells()[22 * 80..23 * 80];
     let text: String = row.iter().map(|c| c.ch).collect();
-    assert!(text.starts_with("› /model     Switch active model route"));
-    assert_eq!(row[2].style.fg, Some(Color::Cyan));
+    assert!(text.starts_with("› /model    Switch active model route"));
+    assert_eq!(row[2].style.fg, Some(crate::Color::Cyan));
     assert!(row[2].style.bold);
-    assert!(row[13].style.dim);
+    assert!(row[12].style.dim);
 
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "/model");
@@ -107,16 +107,20 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     assert_eq!(app.dock, 6);
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 1).starts_with("› /model"));
-    assert!(row(frame, 2).starts_with("  /thinking"));
+    assert!(row(frame, 2).starts_with("› /"));
     assert!(row(frame, 3).starts_with('─'));
+    assert!(row(frame, 4).starts_with("› /model"));
+    assert!(row(frame, 5).starts_with("  /thinking"));
 
     feed(&mut app, b"\x1b[B\x1b[B");
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 1).starts_with("  /thinking"));
-    assert!(row(frame, 2).starts_with("› /compact"));
-    feed(&mut app, b"\r");
+    assert!(row(frame, 4).starts_with("  /thinking"));
+    assert!(row(frame, 5).starts_with("› /compact"));
+    feed(&mut app, b"\x1b[A");
+    app.render(Instant::now(), &mut out).unwrap();
+    assert!(row(out.shadow().unwrap(), 4).starts_with("› /thinking"));
+    feed(&mut app, b"\x1b[B\r");
     assert_eq!(app.next_action(), Some(Action::Compact(None)));
 }
 
@@ -158,6 +162,31 @@ fn file_app() -> TuiApp {
 }
 
 #[test]
+fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
+    let mut app = file_app();
+    feed(&mut app, b"@z");
+    let (id, _) = app.file_scan().unwrap();
+    for message in ["Searching files…", "No matching files"] {
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        assert_eq!(layout.popup_len(), 1);
+        assert!(row(&frame, 22).starts_with(&format!("  {message}")));
+        for key in [Key::Up, Key::Down, Key::Tab, Key::Enter] {
+            assert!(!app.complete_key(key));
+        }
+        app.files_loaded(id, vec!["other.rs".into()]);
+    }
+    feed(&mut app, b"\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "@z".into()
+        })
+    );
+}
+
+#[test]
 fn file_ranking_prefers_basename_path_substring_then_subsequence() {
     let paths = ["src/Run.rs", "run/tool.rs", "a/prerun.txt", "r/u/n.rs"];
     let scores = paths.map(|path| score(path, "run").unwrap());
@@ -174,7 +203,7 @@ fn file_completion_replaces_the_full_mid_draft_token() {
         feed(&mut app, b"\x1b[D");
     }
     assert_eq!(app.composer.caret(), 7);
-    assert_eq!(app.complete.len(), 0);
+    assert_eq!(app.complete.len(), 1);
     let (id, cwd) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("workspace"));
     assert!(app.complete.is_loading());
@@ -300,7 +329,7 @@ fn delayed_files_do_not_reopen_dismissed_or_stale_tokens() {
         let (id, _) = app.file_scan().unwrap();
         assert_ne!(id, old);
         app.files_loaded(old, vec!["Run.rs".into()]);
-        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.complete.len(), 1);
         app.files_loaded(id, vec!["Rust.rs".into()]);
         assert_eq!(app.complete.selected_file(), Some("Rust.rs"));
     }
@@ -320,7 +349,7 @@ fn cwd_change_rejects_old_results_and_invalidates_the_cache() {
     app.files_loaded(old, vec!["Rejected.rs".into()]);
     app.update_complete();
     assert!(app.complete.is_loading());
-    assert_eq!(app.complete.len(), 0);
+    assert_eq!(app.complete.len(), 1);
     let (id, cwd) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("other"));
     app.files_loaded(old, vec!["Rejected.rs".into()]);
@@ -338,7 +367,7 @@ fn pending_scan_does_not_swallow_interrupt() {
             app.files_loaded(id, vec!["Run.rs".into()]);
             feed(&mut app, b" @r");
             app.step(TermEvent::Resize(80, 4), None).unwrap();
-            assert!(app.composer_layout().popup.is_empty());
+            assert_eq!(app.dock_layout().popup_len(), 0);
             app.set_compacting(true);
         } else {
             app.admitted(TurnId(1));

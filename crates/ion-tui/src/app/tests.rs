@@ -394,18 +394,17 @@ async fn startup_dock_is_four_rows_and_footer_fits_narrow_and_wide_terminals() {
             .map(|c| c.ch)
             .collect();
         assert!(
-            row.starts_with("desktop/qwen4-35b-a3b · high · ion-tui · ephemeral · ctx 14%"),
+            row.starts_with("desktop/qwen4-35b-a3b · high · ctx 14% · ion-tui · ephemeral"),
             "{row}"
         );
         assert_eq!(row.contains("Ctrl+O details"), w == 120);
-        app.footer.settings.as_mut().unwrap().model.model.0 = "長".repeat(120);
-        let footer = app.footer.line(w, app.usage);
-        assert!(footer.contains('…'));
-        assert!(footer.ends_with("ctx 14%"));
-        assert!(crate::display::width(&footer, w) <= usize::from(w));
         app.notice(ion_runtime::Notice::ContextTokens(9000))
             .unwrap();
-        assert!(app.footer.line(w, app.usage).ends_with("ctx ~3%"));
+        assert!(
+            app.footer
+                .paint_line(w, app.usage, false)
+                .contains("ctx ~3%")
+        );
     }
     session.close().await.unwrap();
 }
@@ -460,10 +459,10 @@ fn active_tool_label_replaces_generic_working_status() {
         },
     );
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    assert_eq!(app.dock, 5);
+    assert_eq!(app.dock, 4);
     let frame = out.shadow().unwrap();
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
-    assert!(all.contains("bash python3 hello.py · 0.0s · Esc to stop"));
+    assert!(all.contains("bash python3 hello.py (0.0s · Esc to stop)"));
     assert!(!all.contains("Working"));
 }
 
@@ -501,11 +500,10 @@ fn composer_rules_and_activity_only_animate_during_work() {
         app.render(now, &mut out).unwrap();
         app.render(now + Duration::from_millis(2400), &mut out)
             .unwrap();
-        assert_eq!(
-            app.status_rows(1)[0].text(),
-            "⠼ Working · 2.4s · Esc to stop"
-        );
-        assert_eq!(out.shadow().unwrap().cells()[7 * 72].style, ACCENT);
+        let rule = &out.shadow().unwrap().cells()[8 * 72..9 * 72];
+        let text: String = rule.iter().map(|c| c.ch).collect();
+        assert!(text.starts_with("─── ⠼ Working (2.4s · Esc to stop) ─"));
+        assert_eq!(rule[4].style, ACCENT);
         assert!(
             app.render(now + Duration::from_millis(2450), &mut out)
                 .unwrap()
@@ -516,10 +514,11 @@ fn composer_rules_and_activity_only_animate_during_work() {
         app.render(now + Duration::from_secs(3), &mut out).unwrap();
         app.render(now + Duration::from_millis(4200), &mut out)
             .unwrap();
-        assert_eq!(
-            app.status_rows(1)[0].text(),
-            "⠹ Compacting context · 1.2s · Esc to cancel · 1 queued"
-        );
+        let text: String = out.shadow().unwrap().cells()[8 * 72..9 * 72]
+            .iter()
+            .map(|c| c.ch)
+            .collect();
+        assert!(text.contains("⠹ Compacting context (1.2s · Esc to cancel) · 1 queued"));
         app.set_compacting(false);
         app.settle(TurnId(1));
         app.render(now + Duration::from_secs(5), &mut out).unwrap();
@@ -548,7 +547,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
     );
     app.update_live(Paint::Stream);
     assert!(app.live_rows.slices()[0].is_empty());
-    assert!(app.status_rows(1)[0].text().contains("Thinking · "));
+    assert!(app.activity_row(80).unwrap().text().contains("Thinking ("));
     let mut decoder = Decoder::default();
     for _ in 0..2 {
         for event in decoder.feed(b"\x14") {

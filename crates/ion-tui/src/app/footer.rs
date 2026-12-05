@@ -54,27 +54,15 @@ impl Footer {
     }
 
     pub fn paint_line(&self, w: u16, usage: Option<Usage>, thinking: bool) -> String {
-        if thinking {
-            let hint = "[thinking shown]";
-            let n = width(hint, w) as u16;
-            let other = self.line(w.saturating_sub(n + 3), usage);
-            if other.is_empty() {
-                clip(hint, w)
-            } else {
-                format!("{other} · {hint}")
-            }
-        } else {
-            self.line(w, usage)
-        }
-    }
-
-    pub fn line(&self, w: u16, usage: Option<Usage>) -> String {
         let mut out = String::new();
         if let Some(s) = &self.settings {
-            let mut model = format!("{}/{}", s.model.provider.0, s.model.model.0);
+            let model = format!("{}/{}", s.model.provider.0, s.model.model.0);
+            if width(&model, w) > usize::from(w) {
+                return clip(&model, w);
+            }
+            out = model;
             if let Some(effort) = s.effort {
-                model.push_str(" · ");
-                model.push_str(effort.label());
+                append(&mut out, effort.label(), w);
             }
             let cwd = s
                 .cwd
@@ -101,29 +89,48 @@ impl Footer {
                     format!("in/out {}/{}", count(u.input), count(u.output))
                 })
             };
-            let suffix = if tokens.is_empty() {
-                String::new()
-            } else {
-                format!(" · {tokens}")
-            };
-            let rest = format!(" · {}{suffix}", self.label);
-            let space = usize::from(w).saturating_sub(width(&rest, w) + 3);
-            let cwd = clip(&cwd, u16::try_from(space / 3).unwrap_or(w));
-            let rest = format!(" · {cwd}{rest}");
-            let left = usize::from(w).saturating_sub(width(&rest, w));
-            out = format!("{}{rest}", clip(&model, u16::try_from(left).unwrap_or(w)));
+            append(&mut out, &tokens, w);
+            append(&mut out, &cwd, w);
+            append(&mut out, &self.label, w);
         }
-        let hint = "Ctrl+O details · /help";
-        for hint in [hint, "/help"] {
-            let sep = if out.is_empty() { "" } else { " · " };
-            if width(&out, w) + width(sep, w) + width(hint, w) <= usize::from(w) {
-                out.push_str(sep);
-                out.push_str(hint);
+        if thinking {
+            append(&mut out, "[thinking shown]", w);
+        }
+        for hint in ["Ctrl+O details · /help", "Ctrl+O · /help", "/help"] {
+            if append(&mut out, hint, w) {
                 break;
             }
         }
-        clip(&out, w)
+        out
     }
+
+    pub fn hints_line(w: u16, filterable: bool) -> String {
+        let full = if filterable {
+            "Type to filter · ↑↓ · Enter · Esc close"
+        } else {
+            "↑↓ select · Enter confirm · Esc close"
+        };
+        [
+            full,
+            "↑↓ · Enter · Esc close",
+            "Enter · Esc close",
+            "Esc close",
+            "Esc",
+        ]
+        .into_iter()
+        .find(|s| width(s, w) <= usize::from(w))
+        .map_or_else(|| clip("Esc", w), str::to_owned)
+    }
+}
+
+fn append(out: &mut String, text: &str, w: u16) -> bool {
+    let sep = if out.is_empty() { "" } else { " · " };
+    if text.is_empty() || width(out, w) + sep.chars().count() + width(text, w) > usize::from(w) {
+        return false;
+    }
+    out.push_str(sep);
+    out.push_str(text);
+    true
 }
 
 fn count(n: u64) -> String {

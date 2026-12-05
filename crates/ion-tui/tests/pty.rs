@@ -363,7 +363,7 @@ fn inline_exit_erases_the_dock_before_restoring_modes() {
             pty.send("\x04");
         } else {
             pty.send(exit);
-            pty.until("\x1b[22;8H\x1b[?25h");
+            pty.until("\x1b[21;8H\x1b[?25h");
             pty.send("\r");
         }
         let out = pty.until("\x1b[?2004l");

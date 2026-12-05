@@ -164,7 +164,7 @@ mod tests {
             assert!(!history.contains("+new 9"));
 
             app.step(TermEvent::Key(Key::Ctrl('o')), None).unwrap();
-            let layout = app.composer_layout();
+            let layout = app.dock_layout();
             let frame = app.frame(&layout);
             let cells: String = frame.cells().iter().map(|c| c.ch).collect();
             assert!(cells.contains("+new 9"));

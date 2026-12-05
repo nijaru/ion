@@ -55,6 +55,27 @@ pub(crate) fn spans(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
         })
 }
 
+pub(crate) fn clip_left(s: &str, w: u16) -> String {
+    if w == 0 {
+        return String::new();
+    }
+    if width(s, w) <= usize::from(w) {
+        return s.into();
+    }
+    let mut col = 1;
+    let mut start = s.len();
+    for (i, g) in s.grapheme_indices(true).rev() {
+        // The suffix's tab stops move after elision, so budget their full width.
+        let n = glyph(g, w.max(4), 0).1;
+        if col + n > usize::from(w) {
+            break;
+        }
+        col += n;
+        start = i;
+    }
+    format!("…{}", &s[start..])
+}
+
 pub(crate) fn clip(s: &str, w: u16) -> String {
     if w == 0 {
         return String::new();

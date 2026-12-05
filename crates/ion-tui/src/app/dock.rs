@@ -1,0 +1,278 @@
+use std::ops::Range;
+
+use super::{Mode, TuiApp, commands::Choice, footer::Footer};
+use crate::{
+    Frame, Picker, Style,
+    display::{clip, clip_left, spans, width},
+    view::{
+        Row,
+        style::{BRAND, DIM, WARN},
+    },
+};
+
+pub(super) struct DockLayout {
+    pub live: Range<u16>,
+    dock: Option<BottomDock>,
+}
+
+struct BottomDock {
+    top: Option<u16>,
+    bottom: Option<u16>,
+    footer: Option<u16>,
+    body: Body,
+}
+
+enum Body {
+    Composer {
+        input: Range<u16>,
+        popup: Range<u16>,
+        status: Vec<Row>,
+    },
+    Picker {
+        filter: Option<u16>,
+        list: Range<u16>,
+    },
+}
+
+impl DockLayout {
+    pub(super) fn popup_len(&self) -> usize {
+        if let Some(BottomDock {
+            body: Body::Composer { popup, .. },
+            ..
+        }) = &self.dock
+        {
+            popup.len()
+        } else {
+            0
+        }
+    }
+}
+
+impl TuiApp {
+    pub(super) fn dock_layout(&mut self) -> DockLayout {
+        let (w, h) = self.size;
+        if self.mode == Mode::Viewer {
+            return DockLayout {
+                live: self.viewer_header_rows()..h,
+                dock: None,
+            };
+        }
+        let framed = h >= 4;
+        let inline = self.mode == Mode::Inline;
+        // Keep a publication row whenever the mandatory chrome and input leave room.
+        let reserve = u16::from(inline);
+        let mut y = h;
+        let footer = (h > 1).then(|| take(&mut y, 1).start);
+        let (top, bottom, body) = if let Some(menu) = &self.menu {
+            let room = y.saturating_sub(reserve + 1 + u16::from(framed));
+            let filter = menu.filterable() && room >= 1;
+            let bottom = (framed && room > u16::from(filter)).then(|| take(&mut y, 1).start);
+            let cap = y - u16::from(framed) - u16::from(filter);
+            let n = menu.picker.len().clamp(1, Picker::<Choice>::MAX_VISIBLE) as u16;
+            let list = take(&mut y, n.min(cap.saturating_sub(reserve).max(1)));
+            let filter = filter.then(|| take(&mut y, 1).start);
+            let top = framed.then(|| take(&mut y, 1).start);
+            (top, bottom, Body::Picker { filter, list })
+        } else {
+            let rule = u16::from(framed);
+            let max = h.div_ceil(2).min(y - 2 * rule).max(1);
+            let n = self.composer.visible_rows(usize::from(max)) as u16;
+            let room = y - n - 2 * rule;
+            let cap = if w > 2 {
+                room.saturating_sub(reserve)
+            } else {
+                0
+            };
+            let popup = take(&mut y, (self.complete.len() as u16).min(cap));
+            let bottom = framed.then(|| take(&mut y, 1).start);
+            let input = take(&mut y, n);
+            let top = framed.then(|| take(&mut y, 1).start);
+            let status = self.status_rows(y.saturating_sub(reserve).min(6), framed);
+            y -= status.len() as u16;
+            (
+                top,
+                bottom,
+                Body::Composer {
+                    input,
+                    popup,
+                    status,
+                },
+            )
+        };
+        let live = if inline {
+            let n = self
+                .live_rows
+                .slices()
+                .iter()
+                .map(|rows| rows.len())
+                .sum::<usize>();
+            let n = (n.min(6) as u16).min(y.saturating_sub(reserve));
+            y - n..y
+        } else {
+            0..y
+        };
+        DockLayout {
+            live,
+            dock: Some(BottomDock {
+                top,
+                bottom,
+                footer,
+                body,
+            }),
+        }
+    }
+
+    pub(super) fn paint_dock(&mut self, frame: &mut Frame, layout: &DockLayout) {
+        let Some(dock) = &layout.dock else { return };
+        let w = frame.size().0;
+        match &dock.body {
+            Body::Composer {
+                input,
+                popup,
+                status,
+            } => {
+                for (y, row) in (layout.live.end..).zip(status) {
+                    frame.put_spans(0, y, &row.spans, w);
+                }
+                let (above, below) = self.paint_input(frame, input);
+                if let Some(y) = dock.top {
+                    let activity = self.activity_row(w - u16::from(above));
+                    paint_rule(frame, y, activity, above.then_some("↑"));
+                }
+                if let Some(y) = dock.bottom {
+                    paint_rule(frame, y, None, below.then_some("↓"));
+                }
+                self.complete.paint(frame, popup.clone());
+                if let Some(y) = dock.footer {
+                    frame.put_str(
+                        0,
+                        y,
+                        &self.footer.paint_line(w, self.usage, self.thinking),
+                        DIM,
+                    );
+                }
+            }
+            Body::Picker { filter, list } => {
+                let Some(menu) = &mut self.menu else { return };
+                if let Some(y) = dock.top {
+                    paint_rule(
+                        frame,
+                        y,
+                        Some(Row::plain(clip(&menu.title(), w), DIM)),
+                        None,
+                    );
+                }
+                if let Some(y) = filter {
+                    paint_filter(frame, *y, &menu.query);
+                }
+                let empty = menu.empty_text();
+                menu.picker
+                    .paint_until(frame, 0, list.clone(), menu.active.as_ref(), Some(empty));
+                if let Some(y) = dock.bottom {
+                    paint_rule(frame, y, None, None);
+                }
+                if let Some(y) = dock.footer {
+                    frame.put_str(0, y, &Footer::hints_line(w, menu.filterable()), DIM);
+                }
+            }
+        }
+    }
+
+    fn paint_input(&mut self, frame: &mut Frame, input: &Range<u16>) -> (bool, bool) {
+        let w = frame.size().0;
+        let margin = if w > 2 { 2 } else { 0 };
+        let n = input.len();
+        let rows = self.composer.layout();
+        let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
+        if margin != 0 {
+            frame.put_str(0, input.start, "›", BRAND);
+        }
+        for (y, row) in input.clone().zip(&rows.ranges[start..start + n]) {
+            frame.put_str_width(
+                margin,
+                y,
+                &rows.text[row.clone()],
+                Style::default(),
+                w - margin,
+            );
+        }
+        let x = (usize::from(margin) + rows.col).min(usize::from(w - 1));
+        frame.set_cursor(Some((x as u16, input.start + (rows.row - start) as u16)));
+        (start > 0, start + n < rows.ranges.len())
+    }
+
+    fn status_rows(&self, cap: u16, framed: bool) -> Vec<Row> {
+        if cap == 0 {
+            return Vec::new();
+        }
+        let w = self.size.0;
+        let mut rows = Vec::new();
+        for (s, style) in [
+            (self.workspace_notice.as_deref(), WARN),
+            (self.status.as_deref(), DIM),
+        ] {
+            if let Some(s) = s {
+                rows.extend(spans(s, w).take(6).map(|r| Row::plain(&s[r], style)));
+            }
+        }
+        let queued = self.queued();
+        if self.passive {
+            let mut row = Row::plain("Interrupted turn paused; type /resume to recover", DIM);
+            if queued != 0 {
+                row.push(&format!(" · {queued} queued"), DIM);
+            }
+            rows.push(row);
+        } else if !framed && let Some(row) = self.activity_row(w) {
+            rows.push(row);
+        } else if queued != 0 && !self.stopping() && !self.compacting && self.active.is_none() {
+            rows.push(Row::plain(format!("{queued} queued"), DIM));
+        }
+        rows.drain(..rows.len().saturating_sub(usize::from(cap)));
+        rows
+    }
+}
+
+fn take(y: &mut u16, n: u16) -> Range<u16> {
+    let end = *y;
+    *y -= n;
+    *y..end
+}
+
+fn paint_rule(frame: &mut Frame, y: u16, row: Option<Row>, marker: Option<&str>) {
+    let w = frame.size().0 - u16::from(marker.is_some());
+    if let Some(row) = row {
+        let n = (width(&row.text(), w) as u16).min(w);
+        let before = if w - n >= 6 { 4 } else { 0 };
+        if before != 0 {
+            frame.put_str(0, y, "───", DIM);
+        }
+        frame.put_spans(before, y, &row.spans, n);
+        let after = before + n;
+        if w - after > 1 {
+            frame.put_str(after + 1, y, &"─".repeat(usize::from(w - after - 1)), DIM);
+        }
+    } else {
+        frame.put_str(0, y, &"─".repeat(usize::from(w)), DIM);
+    }
+    if let Some(marker) = marker {
+        frame.put_str(w, y, marker, DIM);
+    }
+}
+
+fn paint_filter(frame: &mut Frame, y: u16, query: &str) {
+    let w = frame.size().0;
+    frame.put_str(0, y, "/", BRAND);
+    let room = w.saturating_sub(3);
+    let x = if query.is_empty() {
+        frame.put_str(2, y, &clip("Type to filter…", w.saturating_sub(2)), DIM);
+        2
+    } else {
+        let text = clip_left(query, room);
+        frame.put_str_width(2, y, &text, Style::default(), room);
+        2 + width(&text, room) as u16
+    };
+    frame.set_cursor(Some((x.min(w - 1), y)));
+}
+
+#[cfg(test)]
+mod tests;

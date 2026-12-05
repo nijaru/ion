@@ -1,8 +1,11 @@
 use ion_runtime::{RuntimeError, Session};
 
-use crate::{Action, PickerRow, TuiApp, TuiHost};
+use crate::{Action, TuiApp, TuiHost};
 
-use super::super::{commands::Choice, footer::Footer};
+use super::super::{
+    commands::{Choice, MenuKind},
+    footer::Footer,
+};
 
 pub(super) async fn host_action(
     session: &Session,
@@ -34,11 +37,11 @@ async fn change(
                 .settings
                 .as_ref()
                 .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)));
-            menu(app, "Model", host.models(), Choice::Model, active);
-        }
-        Action::Sessions => {
-            let rows = host.sessions().await?;
-            menu(app, "Sessions", rows, Choice::Session, None);
+            app.open_menu(
+                MenuKind::Model,
+                Choice::rows(host.models(), Choice::Model),
+                active,
+            );
         }
         Action::Model(id) => {
             let (provider, model) = host.model(&id)?;
@@ -70,33 +73,6 @@ async fn change(
         _ => {}
     }
     Ok(None)
-}
-
-fn menu(
-    app: &mut TuiApp,
-    title: &'static str,
-    rows: Vec<PickerRow<String>>,
-    choice: impl Fn(String) -> Choice,
-    active: Option<Choice>,
-) {
-    if rows.is_empty() {
-        app.status = Some(format!(
-            "No {} available",
-            title.to_lowercase().trim_end_matches('s')
-        ));
-        return;
-    }
-    app.open_menu(
-        title,
-        rows.into_iter()
-            .map(|row| PickerRow {
-                id: choice(row.id),
-                label: row.label,
-                available: row.available,
-            })
-            .collect(),
-        active,
-    );
 }
 
 fn notice(err: RuntimeError) -> String {

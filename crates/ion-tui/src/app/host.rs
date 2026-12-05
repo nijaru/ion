@@ -23,6 +23,8 @@ pub trait TuiHost {
         Err("No model routes available".into())
     }
 
+    /// Offload blocking I/O. The terminal polls this alongside input and drops
+    /// the future when the picker closes.
     async fn sessions(&self) -> Result<Vec<PickerRow<String>>, String> {
         Ok(Vec::new())
     }

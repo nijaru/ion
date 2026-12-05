@@ -5,7 +5,7 @@ use ion_runtime::{Notice, RuntimeError};
 use ion_wire::{ContentPart, Effort, Usage};
 
 use crate::{
-    Composer, Frame, FrameScheduler, Paint, ShadowDiff, Style, TermEvent, Viewport,
+    Composer, Frame, FrameScheduler, Paint, ShadowDiff, TermEvent, Viewport,
     screen::{RowStatus, WriteStatus, geometry, terminal_size},
     view::{Compact, LiveRows},
 };
@@ -15,6 +15,7 @@ mod commands;
 mod complete;
 mod controls;
 mod cursor;
+mod dock;
 mod footer;
 mod frame;
 mod history;
@@ -109,6 +110,7 @@ pub struct TuiApp {
     footer: footer::Footer,
     usage: Option<Usage>,
     menu: Option<commands::Menu>,
+    menu_token: u64,
     complete: complete::Complete,
     search: Option<history::Search>,
     live_dirty: bool,
@@ -153,6 +155,7 @@ impl TuiApp {
             footer: footer::Footer::default(),
             usage: None,
             menu: None,
+            menu_token: 0,
             complete: complete::Complete::default(),
             search: None,
             live_dirty: false,
@@ -234,6 +237,9 @@ impl TuiApp {
     }
 
     fn resize(&mut self, w: u16, h: u16) {
+        if let Some(menu) = &mut self.menu {
+            menu.picker.invalidate_paint();
+        }
         let size = terminal_size(w, h);
         self.resized |= self.terminal_size != size;
         self.terminal_size = size;
@@ -271,7 +277,7 @@ impl TuiApp {
         }
         if self.activity.update(
             now,
-            self.compacting || (self.active.is_some() && !self.passive),
+            self.stopping() || self.compacting || (self.active.is_some() && !self.passive),
         ) {
             self.scheduler.immediate();
         }
@@ -279,7 +285,7 @@ impl TuiApp {
             return Ok(None);
         };
         self.update_live(paint);
-        let layout = self.composer_layout();
+        let layout = self.dock_layout();
         if !self.sync_surface(out, &layout)? || !self.publish(out)? {
             self.scheduler.immediate();
             return Ok(None);

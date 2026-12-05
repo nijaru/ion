@@ -10,9 +10,15 @@ impl TuiApp {
         if let Some(notice) = notice {
             self.notice(notice)?;
         }
-        let pasted = self.mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
+        let pasted = self.menu.is_none()
+            && self.mode != Mode::Viewer
+            && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
+            TermEvent::Paste(text) if let Some(menu) = &mut self.menu => {
+                menu.paste(&text);
+                true
+            }
             TermEvent::Paste(text) if self.mode != Mode::Viewer => {
                 self.composer.paste(&text);
                 true
@@ -24,6 +30,10 @@ impl TuiApp {
             }
             TermEvent::PasteTooLarge => {
                 self.status = Some("Paste exceeded 1 MiB limit and was discarded".into());
+                true
+            }
+            TermEvent::MouseWheel(n) if let Some(menu) = &mut self.menu => {
+                menu.picker.scroll_by(isize::from(n));
                 true
             }
             TermEvent::MouseWheel(n) if self.mode != Mode::Inline => {
@@ -53,7 +63,12 @@ impl TuiApp {
                 break;
             };
             let menu = self.menu.is_some();
-            let moved = menu && matches!(event, TermEvent::Key(crate::Key::Up | crate::Key::Down));
+            let moved = menu
+                && matches!(
+                    event,
+                    TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
+                        | TermEvent::MouseWheel(_)
+                );
             self.step(event, None)?;
             if moved
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
@@ -152,13 +167,7 @@ impl TuiApp {
     }
 
     pub(super) fn history_height(&mut self) -> usize {
-        let h = usize::from(self.size.1);
-        if self.mode == Mode::Viewer {
-            h.saturating_sub(usize::from(self.viewer_header_rows()))
-        } else {
-            let layout = self.composer_layout();
-            usize::from(layout.popup.start) - self.status_rows(layout.status_room()).len()
-        }
+        self.dock_layout().live.len()
     }
 
     fn submit(&mut self, key: Key) {

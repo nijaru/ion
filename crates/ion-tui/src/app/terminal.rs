@@ -132,6 +132,7 @@ mod local {
         let mut command = None;
         let mut artifact = None;
         let mut files = None;
+        let mut sessions_load = None;
         let mut scanned = 0;
         app.viewport.artifacts.enable();
         loop {
@@ -151,6 +152,7 @@ mod local {
                         app.scheduler.immediate();
                         command = Some(Box::pin(execute(session, action)));
                     }
+                    Action::Sessions => app.start_sessions(),
                     action => {
                         if let Some(next) = host_action(session, host, app, action).await {
                             return Ok(Some(next));
@@ -162,6 +164,10 @@ mod local {
             if files.as_ref().map(|(id, _)| *id) != scan.map(|(id, _)| id) {
                 files =
                     scan.map(|(id, cwd)| (id, Box::pin(host.discover_files(cwd.to_path_buf()))));
+            }
+            let token = app.sessions_token();
+            if sessions_load.as_ref().map(|(id, _)| *id) != token {
+                sessions_load = token.map(|id| (id, Box::pin(host.sessions())));
             }
             if open {
                 match app.render(now, out) {
@@ -224,6 +230,15 @@ mod local {
                 } => {
                     files = None;
                     app.files_loaded(id, paths);
+                }
+                (id, rows) = async {
+                    match &mut sessions_load {
+                        Some((id, load)) => (*id, load.await),
+                        None => pending().await,
+                    }
+                } => {
+                    sessions_load = None;
+                    app.sessions_loaded(id, rows);
                 }
                 (req, preview) = async {
                     match &mut artifact {
