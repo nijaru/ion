@@ -64,6 +64,14 @@ impl<Id: Eq + Clone> Picker<Id> {
     }
 
     pub fn key(&mut self, key: Key) -> Option<Id> {
+        if key == Key::Escape {
+            self.rows.clear();
+            self.anchor = None;
+            self.top = 0;
+            self.index = 0;
+            self.invalidate();
+            return None;
+        }
         let n = self.rows.len().checked_sub(1)?;
         self.index = match key {
             Key::Enter => {

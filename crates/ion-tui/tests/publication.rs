@@ -120,13 +120,17 @@ fn output_burst_yields_after_eight_rows_and_repaints_the_draft() {
     );
     assert_eq!(app.composer().text(), "x");
     assert!(out.shadow().unwrap().cells().iter().any(|c| c.ch == 'x'));
-    assert_eq!(
-        writer.borrow().buf[start..]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count(),
-        8
-    );
+    {
+        let writer = writer.borrow();
+        let burst = std::str::from_utf8(&writer.buf[start..]).unwrap();
+        assert_eq!(burst.matches('\n').count(), 8);
+        assert!(burst.starts_with("\x1b[?2026h"));
+        assert_eq!(burst.matches("\x1b[?2026h").count(), 1);
+        assert!(burst.ends_with("\x1b[?2026l"));
+        assert_eq!(burst.matches("\x1b[?2026l").count(), 1);
+        assert_eq!(burst.matches("\x1b[J").count(), 1);
+        assert!(burst.rfind('x').unwrap() > burst.rfind('\n').unwrap());
+    }
     for _ in 0..3 {
         app.pump(&mut events, now, &mut out).unwrap();
     }

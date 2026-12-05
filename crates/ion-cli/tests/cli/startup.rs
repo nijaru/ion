@@ -97,6 +97,17 @@ async fn doctor_reports_default_and_configured_compaction() {
 #[cfg(unix)]
 #[tokio::test]
 async fn tty_submits_the_initial_prompt_and_joins_on_sigterm() {
+    tty_prompt(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tty_prepends_piped_stdin_to_the_initial_prompt() {
+    tty_prompt(true).await;
+}
+
+#[cfg(unix)]
+async fn tty_prompt(piped: bool) {
     use nix::{
         errno::Errno,
         fcntl::{FcntlArg, OFlag, fcntl},
@@ -125,13 +136,21 @@ async fn tty_submits_the_initial_prompt_and_joins_on_sigterm() {
 
     let mut master = fs::File::from(pty.master);
     fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
-    let mut child = cli
-        .cmd(["--session", "tty.db", "hello from the terminal"])
-        .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+    let mut cmd = cli.cmd(["--session", "tty.db", "hello from the terminal"]);
+    if piped {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::from(pty.slave.try_clone().unwrap()));
+    }
+    let mut child = cmd
         .stdout(Stdio::from(pty.slave))
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    if piped {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(b"context from pipe\n").await.unwrap();
+    }
     let mut screen = Vec::new();
     timeout(WAIT, async {
         loop {
@@ -141,7 +160,11 @@ async fn tty_submits_the_initial_prompt_and_joins_on_sigterm() {
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
                 Err(err) => panic!("TTY read: {err}"),
             }
-            if String::from_utf8_lossy(&screen).contains("hello from the terminal") {
+            let rendered = String::from_utf8_lossy(&screen);
+            if rendered.contains("\x1b[?2004h")
+                && rendered.contains("hello from the terminal")
+                && (!piped || rendered.contains("context from pipe"))
+            {
                 break;
             }
             if let Some(status) = child.try_wait().unwrap() {
@@ -163,7 +186,22 @@ async fn tty_submits_the_initial_prompt_and_joins_on_sigterm() {
     .await
     .unwrap();
     let db = ion_core::SqliteJournal::open_existing(cli.path().join("tty.db")).unwrap();
-    assert!(ion_core::Journal::head(&db).unwrap().active.is_none());
+    use ion_core::{Entry, Journal};
+    assert!(db.head().unwrap().active.is_none());
+    let records = db.all_records().unwrap();
+    let input = records
+        .iter()
+        .find_map(|r| match &r.entry {
+            Entry::TurnStarted { input, .. } => Some(input),
+            _ => None,
+        })
+        .unwrap();
+    let expected = if piped {
+        "context from pipe\n\nhello from the terminal"
+    } else {
+        "hello from the terminal"
+    };
+    assert_eq!(input.parts, [ion_wire::ContentPart::Text(expected.into())]);
 }
 
 #[cfg(unix)]

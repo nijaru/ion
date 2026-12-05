@@ -8,12 +8,13 @@ pub(crate) use modes::Modes;
 pub(crate) use output::RowStatus;
 pub use output::{ShadowDiff, WriteStatus};
 
+pub(crate) fn terminal_size(w: u16, h: u16) -> (u16, u16) {
+    if w == 0 || h == 0 { (80, 24) } else { (w, h) }
+}
+
 pub(crate) fn geometry(w: u16, h: u16) -> (u16, u16) {
-    if w == 0 || h == 0 {
-        (80, 24)
-    } else {
-        (w.min(512), h.min(256))
-    }
+    let (w, h) = terminal_size(w, h);
+    (w.min(512), h.min(256))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

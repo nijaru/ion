@@ -4,6 +4,11 @@ use std::time::{Duration, Instant};
 pub enum Key {
     Char(char),
     Ctrl(char),
+    Alt(char),
+    WordLeft,
+    WordRight,
+    DeleteWordBack,
+    DeleteWordForward,
     Escape,
     Enter,
     ShiftEnter,
@@ -34,7 +39,6 @@ pub enum TermEvent {
 pub(crate) const PASTE_LIMIT: usize = 1024 * 1024;
 const SEQUENCE_LIMIT: usize = 64;
 const PASTE_END: &[u8] = b"\x1b[201~";
-const PASTE_ABORT: &[u8] = b"\x1b[99;5u";
 
 #[derive(Default)]
 pub struct Decoder {
@@ -46,9 +50,9 @@ pub struct Decoder {
 #[derive(Default)]
 struct Paste {
     text: Vec<u8>,
-    marker: [u8; PASTE_ABORT.len()],
-    len: usize,
+    marker: Vec<u8>,
     overflow: bool,
+    aborted: bool,
 }
 
 impl Decoder {
@@ -125,38 +129,51 @@ impl Decoder {
 impl Paste {
     fn feed(&mut self, b: u8) -> Option<TermEvent> {
         if b == 3 {
-            return Some(TermEvent::PasteAborted);
+            self.abort();
+            return None;
         }
-        if self.len == 0 && b != 27 {
+        if self.marker.is_empty() && b != 27 {
             self.push(b);
             return None;
         }
-        self.marker[self.len] = b;
-        self.len += 1;
-        let prefix = &self.marker[..self.len];
-        if prefix == PASTE_ABORT {
-            return Some(TermEvent::PasteAborted);
-        }
-        if prefix == PASTE_END {
-            return Some(if self.overflow {
+        self.marker.push(b);
+        if self.marker == PASTE_END {
+            return Some(if self.aborted {
+                TermEvent::PasteAborted
+            } else if self.overflow {
                 TermEvent::PasteTooLarge
             } else {
                 TermEvent::Paste(String::from_utf8_lossy(&self.text).into_owned())
             });
         }
-        if !PASTE_END.starts_with(prefix) && !PASTE_ABORT.starts_with(prefix) {
-            let len = self.len - usize::from(b == 27);
-            for i in 0..len {
+        if !self.aborted
+            && let [27, b'[', params @ .., b'u'] = self.marker.as_slice()
+            && sequence(params, b'u') == Some(TermEvent::Key(Key::Ctrl('c')))
+        {
+            self.abort();
+        } else if !PASTE_END.starts_with(&self.marker)
+            && !matches!(self.marker.as_slice(), [27, b'[', params @ ..]
+                if !self.aborted && params.len() < SEQUENCE_LIMIT
+                    && params.iter().all(|b| (0x20..=0x3f).contains(b)))
+        {
+            let n = self.marker.len() - usize::from(b == 27);
+            for i in 0..n {
                 self.push(self.marker[i]);
             }
-            self.len = usize::from(b == 27);
-            self.marker[0] = 27;
+            self.marker.drain(..n);
         }
         None
     }
 
+    fn abort(&mut self) {
+        // Pasted bytes remain untrusted until the closing delimiter.
+        self.aborted = true;
+        self.text = Vec::new();
+        self.marker.clear();
+    }
+
     fn push(&mut self, b: u8) {
-        if self.overflow {
+        if self.aborted || self.overflow {
             return;
         }
         if self.text.len() == PASTE_LIMIT {
@@ -183,6 +200,14 @@ fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
             None
         }
         [27, b'\r' | b'\n', ..] => Some((2, Some(TermEvent::Key(Key::AltEnter)))),
+        [27, 8 | 127, ..] => Some((2, Some(TermEvent::Key(Key::DeleteWordBack)))),
+        [27, c, ..] if *c >= 32 => decode(&s[1..]).map(|(n, event)| {
+            let event = match event {
+                Some(TermEvent::Key(Key::Char(c))) => Some(TermEvent::Key(Key::Alt(c))),
+                _ => None,
+            };
+            (n + 1, event)
+        }),
         [27, ..] => Some((1, Some(TermEvent::Key(Key::Escape)))),
         [c, ..] if *c < 0x80 => Some((1, code(u32::from(*c), 0).map(TermEvent::Key))),
         [c, ..] => {
@@ -232,8 +257,8 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
     match end {
         b'A' => Some(Key::Up),
         b'B' => Some(Key::Down),
-        b'C' => Some(Key::Right),
-        b'D' => Some(Key::Left),
+        b'C' => code(57351, flags),
+        b'D' => code(57350, flags),
         b'H' => Some(Key::Home),
         b'F' => Some(Key::End),
         b'u' => {
@@ -249,7 +274,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         }
         b'~' => match first {
             "1" | "7" => Some(Key::Home),
-            "3" => Some(Key::Delete),
+            "3" => code(57349, flags),
             "4" | "8" => Some(Key::End),
             "5" => Some(Key::PageUp),
             "6" => Some(Key::PageDown),
@@ -264,13 +289,18 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
 fn code(n: u32, mods: u32) -> Option<Key> {
     match n {
         13 | 10 if mods & 2 != 0 => Some(Key::AltEnter),
-        10 | 13 if mods & 1 != 0 => Some(Key::ShiftEnter),
-        10 | 13 => Some(Key::Enter),
+        10 => Some(Key::ShiftEnter),
+        13 if mods & 1 != 0 => Some(Key::ShiftEnter),
+        13 => Some(Key::Enter),
         27 => Some(Key::Escape),
-        8 | 127 => Some(Key::Backspace),
+        8 | 127 | 57347 if mods & 6 != 0 => Some(Key::DeleteWordBack),
+        8 | 127 | 57347 => Some(Key::Backspace),
         57373 => Some(Key::ToggleFullscreen),
+        57349 if mods & 6 != 0 => Some(Key::DeleteWordForward),
         57349 => Some(Key::Delete),
+        57350 if mods & 6 != 0 => Some(Key::WordLeft),
         57350 => Some(Key::Left),
+        57351 if mods & 6 != 0 => Some(Key::WordRight),
         57351 => Some(Key::Right),
         57352 => Some(Key::Up),
         57353 => Some(Key::Down),
@@ -283,6 +313,8 @@ fn code(n: u32, mods: u32) -> Option<Key> {
             let c = char::from_u32(n)?;
             if mods & 4 != 0 {
                 Some(Key::Ctrl(c.to_ascii_lowercase()))
+            } else if mods & 2 != 0 {
+                Some(Key::Alt(c))
             } else {
                 Some(Key::Char(c))
             }

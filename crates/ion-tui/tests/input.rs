@@ -89,11 +89,30 @@ fn oversized_paste_reports_error_instead_of_truncating() {
 
 #[test]
 fn ctrl_c_aborts_paste_without_submitting_or_interrupting() {
-    for abort in [b"\x03".as_slice(), b"\x1b[99;5u"] {
-        let mut dec = Decoder::default();
-        assert!(dec.feed(b"\x1b[200~\nfirst\x1b").is_empty());
-        assert_eq!(dec.feed(abort), [TermEvent::PasteAborted]);
-        assert_eq!(dec.feed(b"z"), [TermEvent::Key(Key::Char('z'))]);
+    for abort in [b"\x03".as_slice(), b"\x1b[99;5u", b"\x1b[99:67;5:1u"] {
+        for running in [false, true] {
+            let mut dec = Decoder::default();
+            let mut app = TuiApp::new(80, 24);
+            if running {
+                app.admitted(ion_core::TurnId(1));
+            }
+            assert!(dec.feed(b"\x1b[200~\nfirst\x1b").is_empty());
+            for &b in abort {
+                assert!(dec.feed(&[b]).is_empty());
+            }
+            assert!(dec.feed(b"/quit\r\x03\x1b[20").is_empty());
+            assert_eq!(dec.expire_escape(), None);
+            let events = dec.feed(b"1~z");
+            assert_eq!(
+                events,
+                [TermEvent::PasteAborted, TermEvent::Key(Key::Char('z'))]
+            );
+            for event in events {
+                app.step(event, None).unwrap();
+            }
+            assert_eq!(app.composer().text(), "z");
+            assert_eq!(app.next_action(), None);
+        }
     }
 }
 
@@ -130,7 +149,7 @@ fn draft_recall_is_bounded_by_count_and_bytes() {
     let mut c = Composer::default();
     c.set_wrap_width(512);
     for i in 0..205 {
-        c.remember(format!("entry {i}"));
+        c.remember(format!("entry {i}")).unwrap();
     }
     for _ in 0..205 {
         c.key(Key::Up);
@@ -139,16 +158,69 @@ fn draft_recall_is_bounded_by_count_and_bytes() {
 
     let mut c = Composer::default();
     c.set_wrap_width(512);
-    c.remember("old".into());
-    c.remember("a".repeat(256 * 1024));
-    c.remember("b".repeat(256 * 1024));
-    c.remember("z".repeat(512 * 1024 + 1));
+    c.remember("old".into()).unwrap();
+    c.remember("a".repeat(512 * 1024)).unwrap();
+    c.remember("b".repeat(512 * 1024)).unwrap();
+    assert!(c.remember("z".repeat(1024 * 1024 + 1)).is_err());
     c.key(Key::Up);
     assert!(c.text().starts_with('b'));
     c.key(Key::Up);
     assert!(c.text().starts_with('a'));
-    c.remember("new".into());
+    c.remember("new".into()).unwrap();
     assert!(c.text().starts_with('a'));
     c.key(Key::Up);
     assert_eq!(c.text(), "new");
+}
+
+#[test]
+fn word_keys_are_atomic_and_edit_the_draft_during_a_turn() {
+    let mut app = TuiApp::new(80, 24);
+    app.admitted(ion_core::TurnId(1));
+    let mut dec = Decoder::default();
+    for &b in b"one two three\x1bb\x1b[1;5D\x1bd\x1bf\x1b\x7f" {
+        for event in dec.feed(&[b]) {
+            app.step(event, None).unwrap();
+        }
+    }
+    assert_eq!(app.composer().text(), "one  ");
+    assert_eq!(app.next_action(), None);
+    for event in dec.feed(b"more\x17\x1b\x08\x0aline\r") {
+        app.step(event, None).unwrap();
+    }
+    assert_eq!(
+        app.next_action(),
+        Some(ion_tui::Action::Submit {
+            intent: ion_tui::Intent::Steer(ion_core::TurnId(1)),
+            text: "\nline".into(),
+        })
+    );
+
+    assert_eq!(
+        dec.feed(b"\x1b[1;3C\x1b[1;3D\x1b[1;5C\x1b[3;3~"),
+        [
+            TermEvent::Key(Key::WordRight),
+            TermEvent::Key(Key::WordLeft),
+            TermEvent::Key(Key::WordRight),
+            TermEvent::Key(Key::DeleteWordForward),
+        ]
+    );
+}
+
+#[test]
+fn line_kills_respect_hard_lines_and_graphemes() {
+    let mut c = Composer::default();
+    c.set_wrap_width(3);
+    c.insert("first\r\n界next\nlast");
+    c.key(Key::Ctrl('a'));
+    c.key(Key::Left);
+    c.key(Key::Ctrl('a'));
+    assert_eq!(c.caret(), "first\r\n".len());
+    c.key(Key::Right);
+    c.key(Key::Ctrl('k'));
+    assert_eq!(c.text(), "first\r\n界\nlast");
+    c.key(Key::Ctrl('u'));
+    assert_eq!(c.text(), "first\r\n\nlast");
+    c.key(Key::Left);
+    c.key(Key::Ctrl('e'));
+    assert_eq!(c.caret(), "first".len());
 }

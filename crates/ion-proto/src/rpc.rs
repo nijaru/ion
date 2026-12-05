@@ -316,6 +316,7 @@ async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
                     Some(Notice::Committed(rec)) => Notification::Committed { seq: rec.seq, entry: rec.entry },
                     Some(Notice::TurnSettled { turn, outcome }) => Notification::TurnSettled { turn, outcome },
                     Some(Notice::Live(live)) => Notification::Live { live },
+                    Some(Notice::Compacting(_)) => continue,
                     Some(Notice::Lagged { dropped: n }) => {
                         dropped = dropped.saturating_add(n);
                         continue;

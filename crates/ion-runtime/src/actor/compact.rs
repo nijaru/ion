@@ -12,7 +12,7 @@ use super::{
     drive::{Done, Work},
     images, work,
 };
-use crate::{RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
+use crate::{Notice, RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
 
 const RESUME: &str = "Resume the active user request at its next concrete unfinished step. Use the summary as working context. Carry out remaining authorized work and checks, or give the user the still-needed final response.";
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
@@ -177,6 +177,8 @@ impl SessionActor {
         let Some((plan, fallback)) = plan else {
             return Ok(false);
         };
+        self.compacting = true;
+        self.publish(Notice::Compacting(true));
         self.work = Some(Work {
             join: tokio::spawn(async move {
                 let summary = summarize(&p, plan, &cancel).await;
@@ -202,6 +204,8 @@ impl SessionActor {
         } else {
             false
         };
+        self.compacting = false;
+        self.publish(Notice::Compacting(false));
         match out.mode {
             Mode::Automatic(turn, attempt) if cancelled => {
                 self.finish_model(

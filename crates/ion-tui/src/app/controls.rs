@@ -4,10 +4,15 @@ use crate::Key;
 impl TuiApp {
     pub(super) fn key(&mut self, key: Key) -> bool {
         match key {
-            Key::Ctrl('c') if self.active.is_some() => self.actions.push_back(Action::Interrupt),
+            Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
+            Key::Ctrl('c') | Key::Escape if self.stopping => {}
+            Key::Ctrl('c') | Key::Escape if self.active.is_some() || self.compacting => {
+                self.stopping = true;
+                self.actions.push_back(Action::Interrupt);
+            }
             Key::Ctrl('c') if !self.composer.text().is_empty() => {
                 self.composer.take();
-                self.status = Some("Cleared draft (Ctrl-C again to exit)");
+                self.status = Some("Cleared draft (Ctrl-C again to exit)".into());
             }
             Key::Ctrl('c') => self.actions.push_back(Action::Exit),
             Key::Ctrl('d') if self.composer.text().is_empty() => {
@@ -15,14 +20,6 @@ impl TuiApp {
             }
             Key::Ctrl('o') if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('o') => self.set_mode(Mode::Viewer),
-            Key::Escape if self.active.is_some() || self.mode == Mode::Viewer => {
-                if self.active.is_some() {
-                    self.actions.push_back(Action::Interrupt);
-                }
-                if self.mode == Mode::Viewer {
-                    self.set_mode(Mode::Inline);
-                }
-            }
             Key::ToggleFullscreen => {
                 let mode = if self.mode == Mode::Fullscreen {
                     Mode::Inline
@@ -79,7 +76,7 @@ impl TuiApp {
             self.actions.push_back(Action::Resume);
             return;
         }
-        if self.active.is_none() || self.passive {
+        if (self.active.is_none() && !self.compacting && !self.stopping) || self.passive {
             match text.trim() {
                 "/quit" | "/exit" => {
                     self.actions.push_back(Action::Exit);
@@ -89,8 +86,11 @@ impl TuiApp {
                 _ => {}
             }
         }
+        if self.stopping || self.compacting || (self.active.is_some() && key == Key::AltEnter) {
+            self.follow_ups.push_back(text);
+            return;
+        }
         let intent = match self.active {
-            Some(_) if key == Key::AltEnter => Intent::FollowUp,
             Some(turn) => Intent::Steer(turn),
             None => Intent::Start,
         };

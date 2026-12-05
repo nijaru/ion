@@ -6,7 +6,7 @@ use ion_wire::ContentPart;
 
 use crate::{
     Composer, Frame, FrameScheduler, Paint, ShadowDiff, Style, TermEvent, Viewport,
-    screen::{RowStatus, WriteStatus, geometry},
+    screen::{RowStatus, WriteStatus, geometry, terminal_size},
     view::{Compact, LiveRows},
 };
 
@@ -64,6 +64,7 @@ pub struct TuiApp {
     viewport: Viewport,
     scheduler: FrameScheduler,
     size: (u16, u16),
+    terminal_size: (u16, u16),
     resized: bool,
     mode: Mode,
     previous: Mode,
@@ -81,9 +82,10 @@ pub struct TuiApp {
     active: Option<TurnId>,
     settled: Option<TurnId>,
     stopping: bool,
+    compacting: bool,
     passive: bool,
     follow_ups: VecDeque<String>,
-    status: Option<&'static str>,
+    status: Option<String>,
     actions: VecDeque<Action>,
 }
 
@@ -95,6 +97,7 @@ impl TuiApp {
             viewport: Viewport::default(),
             scheduler: FrameScheduler::default(),
             size: geometry(w, h),
+            terminal_size: terminal_size(w, h),
             resized: false,
             mode: Mode::Inline,
             previous: Mode::Inline,
@@ -112,6 +115,7 @@ impl TuiApp {
             active: None,
             settled: None,
             stopping: false,
+            compacting: false,
             passive: false,
             follow_ups: VecDeque::new(),
             status: None,
@@ -157,7 +161,7 @@ impl TuiApp {
                 if let Some(turn) = self.observed.turn {
                     self.activate(turn);
                 }
-                self.committed(&rec);
+                self.committed(&rec, false);
             }
             Notice::Live(live) => {
                 if let Some(turn) = self.observed.turn {
@@ -170,10 +174,11 @@ impl TuiApp {
                 }
                 self.settle(turn);
             }
+            Notice::Compacting(active) => self.set_compacting(active),
             Notice::Lagged { .. } => {
                 self.observed.turn = None;
                 self.clear_live();
-                self.status = Some("Some session updates were missed");
+                self.status = Some("Some session updates were missed".into());
                 self.scheduler.immediate();
             }
         }
@@ -191,11 +196,11 @@ impl TuiApp {
                 true
             }
             TermEvent::PasteAborted => {
-                self.status = Some("Paste discarded");
+                self.status = Some("Paste discarded".into());
                 true
             }
             TermEvent::PasteTooLarge => {
-                self.status = Some("Paste exceeded 1 MiB limit and was discarded");
+                self.status = Some("Paste exceeded 1 MiB limit and was discarded".into());
                 true
             }
             TermEvent::MouseWheel(n) if self.mode != Mode::Inline => {
@@ -215,16 +220,17 @@ impl TuiApp {
     }
 
     fn resize(&mut self, w: u16, h: u16) {
-        let (w, h) = geometry(w, h);
-        let size = (w, h);
-        self.resized |= self.size != size;
-        self.size = size;
+        let size = terminal_size(w, h);
+        self.resized |= self.terminal_size != size;
+        self.terminal_size = size;
+        self.size = geometry(w, h);
+        let w = self.size.0;
         self.composer.set_wrap_width(if w > 2 { w - 2 } else { w });
     }
 
     pub fn next_action(&mut self) -> Option<Action> {
         self.actions.pop_front().or_else(|| {
-            if self.active.is_none() {
+            if self.active.is_none() && !self.compacting && !self.stopping {
                 self.follow_ups.pop_front().map(|text| Action::Submit {
                     intent: Intent::FollowUp,
                     text,
@@ -288,7 +294,7 @@ impl TuiApp {
         out: &mut ShadowDiff<W>,
     ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
-        out.set_geometry(self.size);
+        out.set_geometry(self.terminal_size);
         if std::mem::take(&mut self.resized) {
             out.invalidate_geometry();
         }
@@ -310,7 +316,7 @@ impl TuiApp {
         Ok(Some(paint))
     }
 
-    fn committed(&mut self, rec: &Record) {
+    fn committed(&mut self, rec: &Record, replaying: bool) {
         if rec.seq <= self.transcript.rev() {
             return;
         }
@@ -332,7 +338,8 @@ impl TuiApp {
             Entry::TurnStarted { turn, .. } | Entry::TurnResumed { turn, .. } => {
                 self.activate(*turn)
             }
-            Entry::TurnEnded { turn, .. } => self.settle(*turn),
+            // Live settlement follows any manual compaction scheduled by the ended turn.
+            Entry::TurnEnded { turn, .. } if replaying => self.settle(*turn),
             Entry::TurnStopRequested { turn, .. } if self.active == Some(*turn) => {
                 self.stopping = !self.passive
             }
@@ -350,18 +357,40 @@ impl TuiApp {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            self.composer.remember(text);
+            let _ = self.composer.remember(text);
         }
         self.scheduler.immediate();
     }
 
-    fn restore(&mut self, text: String, status: &'static str) {
-        if self.composer.text().is_empty() {
+    fn restore(&mut self, text: String, reason: &str) {
+        let detail = if self.composer.text().is_empty() {
             self.composer.insert(&text);
+            "Prompt restored"
+        } else if let Err(text) = self.composer.remember(text) {
+            self.composer.prepend(text);
+            "Prompt restored above draft"
         } else {
-            self.composer.remember(text);
+            "Prompt saved in history (↑ to recall)"
+        };
+        self.status = Some(format!("{detail} · {reason}"));
+    }
+
+    fn restore_queue(&mut self) -> &'static str {
+        let status = match self.follow_ups.len() {
+            0 => return "Stopped",
+            1 => "Stopped — queued prompt restored",
+            _ => "Stopped — queued prompts restored",
+        };
+        let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
+        self.composer.prepend(text);
+        status
+    }
+
+    fn set_compacting(&mut self, active: bool) {
+        if self.compacting != active {
+            self.compacting = active;
+            self.scheduler.immediate();
         }
-        self.status = Some(status);
     }
 
     fn activate(&mut self, turn: TurnId) {
@@ -380,6 +409,7 @@ impl TuiApp {
             self.active = None;
             self.passive = false;
             self.stopping = false;
+            self.scheduler.immediate();
         }
     }
 }

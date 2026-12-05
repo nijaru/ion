@@ -12,7 +12,7 @@ use crossterm::{
 use crate::{
     FrameScheduler, Key, TermEvent,
     input::PASTE_LIMIT,
-    screen::{Modes, geometry},
+    screen::{Modes, terminal_size},
 };
 
 pub(super) struct Terminal {
@@ -23,7 +23,7 @@ pub(super) struct Terminal {
 impl Terminal {
     pub fn open() -> io::Result<Self> {
         let (w, h) = terminal::size()?;
-        let size = geometry(w, h);
+        let size = terminal_size(w, h);
         terminal::enable_raw_mode()?;
         let tty = Self {
             size,
@@ -45,7 +45,7 @@ impl Terminal {
     }
 
     pub fn probe(_: &io::Stdout) -> Option<(u16, u16)> {
-        terminal::size().ok().map(|(w, h)| geometry(w, h))
+        terminal::size().ok().map(|(w, h)| terminal_size(w, h))
     }
 
     pub fn modes(&self) -> Modes {
@@ -77,6 +77,7 @@ pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {
 fn translate(ev: Event) -> Option<TermEvent> {
     let key = match ev {
         Event::Resize(w, h) => return Some(TermEvent::Resize(w, h)),
+        Event::Paste(s) if s.contains('\x03') => return Some(TermEvent::PasteAborted),
         Event::Paste(s) if s.len() > PASTE_LIMIT => return Some(TermEvent::PasteTooLarge),
         Event::Mouse(mouse) => {
             return match mouse.kind {
@@ -90,18 +91,24 @@ fn translate(ev: Event) -> Option<TermEvent> {
         _ => return None,
     };
     let mods = key.modifiers;
+    let word = mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
     let key = match key.code {
         KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => {
             Key::Ctrl(c.to_ascii_lowercase())
         }
+        KeyCode::Char(c) if mods.contains(KeyModifiers::ALT) => Key::Alt(c),
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Enter if mods.contains(KeyModifiers::ALT) => Key::AltEnter,
         KeyCode::Enter if mods.contains(KeyModifiers::SHIFT) => Key::ShiftEnter,
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Escape,
+        KeyCode::Backspace if word => Key::DeleteWordBack,
         KeyCode::Backspace => Key::Backspace,
+        KeyCode::Delete if word => Key::DeleteWordForward,
         KeyCode::Delete => Key::Delete,
+        KeyCode::Left if word => Key::WordLeft,
         KeyCode::Left => Key::Left,
+        KeyCode::Right if word => Key::WordRight,
         KeyCode::Right => Key::Right,
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,

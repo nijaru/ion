@@ -100,21 +100,23 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     };
     tokio::pin!(stop);
     let args = std::mem::take(&mut cli.prompts);
-    let mut prompts = if headless {
-        tokio::select! {
-            biased;
-            reason = &mut stop => return reason.exit(Ok(())),
-            res = headless::prompts(args, cli.resume) => res?,
-        }
-    } else {
-        if args.iter().any(|s| s.trim().is_empty()) {
-            return Err(clap::Error::raw(
-                clap::error::ErrorKind::InvalidValue,
-                "provide a non-empty prompt",
-            )
-            .into());
-        }
-        args
+    if !headless && args.iter().any(|s| s.trim().is_empty()) {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::InvalidValue,
+            "provide a non-empty prompt",
+        )
+        .into());
+    }
+    let mut prompts = tokio::select! {
+        biased;
+        reason = &mut stop => return reason.exit(Ok(())),
+        res = async {
+            if headless {
+                headless::prompts(args, cli.resume).await
+            } else {
+                headless::with_stdin(args).await
+            }
+        } => res?,
     };
     let setup = tokio::select! {
         biased;

@@ -254,7 +254,7 @@ fn huge_geometry_is_clamped_without_oom() {
     let mut pty = Pty::open("geometry", 80, 24);
     pty.until("\x1b[24;3H\x1b[?25h");
     pty.resize(u16::MAX, u16::MAX);
-    let out = pty.until("\x1b[256;3H\x1b[?25h");
+    let out = pty.until("\x1b[65535;3H\x1b[?25h");
     assert!(out.contains(&" ".repeat(512)));
     pty.send("/exit\r");
     pty.done();
@@ -322,5 +322,29 @@ fn panic_restores_terminal_before_calling_previous_hook() {
     assert!(out.contains(MODE_OFF));
     pty.check("PREVIOUS_HOOK");
     pty.check("PREVIOUS_HOOK");
+    pty.done();
+}
+
+#[test]
+fn aborted_paste_drains_slash_quit_then_accepts_live_keys() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[24;3H\x1b[?25h");
+    pty.send("\x1b[200~\x03/quit\r\x1b[201~live");
+    pty.until("Paste discarded");
+    pty.until("live");
+    pty.send("\x03");
+    pty.until("(Ctrl-C again to exit)");
+    pty.send("/quit\r");
+    pty.done();
+}
+
+#[test]
+fn tall_inline_publication_scrolls_at_the_physical_bottom() {
+    let mut pty = Pty::open("geometry", 80, 280);
+    let out = pty.until("\x1b[280;3H\x1b[?25h");
+    let (_, update) = out.rsplit_once("\x1b[?2026h").unwrap();
+    assert!(update.contains("Ion\x1b[280;1H\n"));
+    assert!(!out.contains("\x1b[256;1H\n"));
+    pty.send("/quit\r");
     pty.done();
 }

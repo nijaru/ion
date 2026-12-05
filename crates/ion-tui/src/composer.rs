@@ -5,6 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     Key,
     display::{glyph, spans, width},
+    input::PASTE_LIMIT,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -57,13 +58,15 @@ impl Composer {
         }
     }
 
-    pub fn remember(&mut self, text: String) {
+    pub fn remember(&mut self, text: String) -> Result<(), String> {
         const ENTRIES: usize = 200;
-        const BYTES: usize = 512 * 1024;
-        if text.len() > BYTES || text.trim().is_empty() || self.history.back() == Some(&text) {
-            return;
+        if text.len() > PASTE_LIMIT || text.trim().is_empty() {
+            return Err(text);
         }
-        while self.history.len() == ENTRIES || self.history_bytes + text.len() > BYTES {
+        if self.history.back() == Some(&text) {
+            return Ok(());
+        }
+        while self.history.len() == ENTRIES || self.history_bytes + text.len() > PASTE_LIMIT {
             if let Some(old) = self.history.pop_front() {
                 self.history_bytes -= old.len();
             }
@@ -77,6 +80,7 @@ impl Composer {
         }
         self.history_bytes += text.len();
         self.history.push_back(text);
+        Ok(())
     }
 
     pub fn take(&mut self) -> String {
@@ -91,6 +95,17 @@ impl Composer {
         self.caret = self.boundary(self.caret + text.len());
     }
 
+    pub(crate) fn prepend(&mut self, mut text: String) {
+        if !self.text.is_empty() {
+            text.push_str("\n\n");
+        }
+        let caret = self.caret + text.len();
+        text.push_str(&self.text);
+        self.text = text;
+        self.detach();
+        self.caret = self.boundary(caret);
+    }
+
     pub fn key(&mut self, key: Key) -> bool {
         if key != Key::Up {
             self.before_history = None;
@@ -100,7 +115,7 @@ impl Composer {
         }
         match key {
             Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
-            Key::ShiftEnter | Key::AltEnter => self.insert("\n"),
+            Key::ShiftEnter | Key::AltEnter | Key::Ctrl('j') => self.insert("\n"),
             Key::Left => {
                 self.caret = self.prev();
                 self.affinity = RowAffinity::Leading;
@@ -109,6 +124,26 @@ impl Composer {
                 self.caret = self.next();
                 self.affinity = RowAffinity::Trailing;
             }
+            Key::WordLeft | Key::Alt('b') => {
+                self.caret = self.word_left();
+                self.affinity = RowAffinity::Leading;
+            }
+            Key::WordRight | Key::Alt('f') => {
+                self.caret = self.word_right();
+                self.affinity = RowAffinity::Trailing;
+            }
+            Key::DeleteWordBack | Key::Ctrl('w') => self.delete(self.word_left()..self.caret),
+            Key::DeleteWordForward | Key::Alt('d') => self.delete(self.caret..self.word_right()),
+            Key::Ctrl('a') => {
+                self.caret = self.line_start();
+                self.affinity = RowAffinity::Leading;
+            }
+            Key::Ctrl('e') => {
+                self.caret = self.line_end();
+                self.affinity = RowAffinity::Trailing;
+            }
+            Key::Ctrl('k') => self.delete(self.caret..self.line_end()),
+            Key::Ctrl('u') => self.delete(self.line_start()..self.caret),
             Key::Backspace if self.caret != 0 => {
                 let i = self.prev();
                 self.delete(i..self.caret);
@@ -192,6 +227,33 @@ impl Composer {
             .graphemes(true)
             .next()
             .map_or(self.caret, |g| self.caret + g.len())
+    }
+
+    fn word_left(&self) -> usize {
+        self.text[..self.caret]
+            .unicode_word_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn word_right(&self) -> usize {
+        self.text[self.caret..]
+            .unicode_word_indices()
+            .next()
+            .map_or(self.text.len(), |(i, w)| {
+                self.boundary(self.caret + i + w.len())
+            })
+    }
+
+    fn line_start(&self) -> usize {
+        self.text[..self.caret].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        let tail = &self.text[self.caret..];
+        tail.find('\n').map_or(self.text.len(), |i| {
+            self.caret + tail[..i].strip_suffix('\r').map_or(i, str::len)
+        })
     }
 
     fn boundary(&self, at: usize) -> usize {

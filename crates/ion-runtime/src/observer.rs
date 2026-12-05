@@ -5,6 +5,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 pub enum Notice {
     Committed(Record),
     Live(LiveTail),
+    Compacting(bool),
     TurnSettled { turn: TurnId, outcome: TurnOutcome },
     Lagged { dropped: u64 },
 }

@@ -230,8 +230,8 @@ fn inline_scrolls_sealed_items_once_and_disclosure_preserves_the_editor() {
 fn prompt_history_direction_and_literal_paste() {
     let mut c = Composer::default();
     c.set_wrap_width(20);
-    c.remember("older\nentry".into());
-    c.remember("newer\nentry".into());
+    c.remember("older\nentry".into()).unwrap();
+    c.remember("newer\nentry".into()).unwrap();
     c.insert("a👩🏽‍💻z");
     c.key(Key::Left);
     let caret = c.caret();
@@ -277,26 +277,14 @@ fn prompt_history_direction_and_literal_paste() {
             text: "steer".into()
         })
     );
-    app.admitted(TurnId(1));
-    app.step(key(Key::Ctrl('c')), None).unwrap();
-    app.step(key(Key::Char('x')), None).unwrap();
-    app.step(key(Key::Enter), None).unwrap();
     app.step(key(Key::Char('y')), None).unwrap();
     app.step(key(Key::AltEnter), None).unwrap();
-    app.step(key(Key::Ctrl('d')), None).unwrap();
+    assert_eq!(app.next_action(), None);
     app.notice(Notice::TurnSettled {
         turn: TurnId(1),
-        outcome: ion_core::TurnOutcome::Stopped,
+        outcome: ion_core::TurnOutcome::Completed,
     })
     .unwrap();
-    assert_eq!(app.next_action(), Some(Action::Interrupt));
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Steer(TurnId(1)),
-            text: "x".into()
-        })
-    );
     assert_eq!(
         app.next_action(),
         Some(Action::Submit {
@@ -304,6 +292,7 @@ fn prompt_history_direction_and_literal_paste() {
             text: "y".into()
         })
     );
+    app.step(key(Key::Ctrl('d')), None).unwrap();
     assert_eq!(app.next_action(), Some(Action::Exit));
 }
 
@@ -425,5 +414,25 @@ fn progressive_picker_anchors_the_selection_and_accepts_only_a_painted_row() {
     p.paint(&mut frame, 0, 0);
     assert_eq!(p.selected().unwrap().id, 3);
     assert!(frame.cells().iter().any(|c| c.style.dim));
+    assert_eq!(p.key(Key::Enter), None);
+}
+
+#[test]
+fn escape_closes_picker_and_invalidates_the_painted_choice() {
+    let mut p = Picker::default();
+    p.replace(vec![PickerRow {
+        id: 1,
+        label: "model".into(),
+        available: true,
+    }]);
+    let mut frame = Frame::new(30, 10);
+    p.paint(&mut frame, 0, 0);
+    let mut out = ShadowDiff::new(Vec::new());
+    out.paint(frame).unwrap();
+    p.acknowledge(&out);
+    assert_eq!(p.key(Key::Enter), Some(1));
+    assert_eq!(p.key(Key::Escape), None);
+    assert!(p.visible().is_empty());
+    p.acknowledge(&out);
     assert_eq!(p.key(Key::Enter), None);
 }

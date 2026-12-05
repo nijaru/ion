@@ -42,7 +42,10 @@ fn idle_ctrl_c_clears_draft_before_exit() {
     app.composer.insert("draft");
     key(&mut app, Key::Ctrl('c'));
     assert!(app.composer.text().is_empty());
-    assert_eq!(app.status, Some("Cleared draft (Ctrl-C again to exit)"));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Cleared draft (Ctrl-C again to exit)")
+    );
     assert_eq!(app.next_action(), None);
     key(&mut app, Key::Ctrl('c'));
     assert_eq!(app.next_action(), Some(crate::Action::Exit));
@@ -62,7 +65,7 @@ fn local_slash_quit_does_not_submit() {
 #[test]
 fn local_slash_clear_resets_draft_and_status() {
     let mut app = TuiApp::new(80, 24);
-    app.status = Some("previous");
+    app.status = Some("previous".into());
     app.composer.insert("/clear");
     key(&mut app, Key::Enter);
     assert_eq!(app.composer.text(), "");
@@ -71,18 +74,20 @@ fn local_slash_clear_resets_draft_and_status() {
 }
 
 #[test]
-fn escape_interrupts_active_turn_and_returns_idle_viewer_to_inline() {
-    let mut app = TuiApp::new(80, 24);
-    app.set_mode(crate::Mode::Fullscreen);
-    app.set_mode(crate::Mode::Viewer);
-    app.activate(TurnId(1));
-    key(&mut app, Key::Escape);
-    assert_eq!(app.next_action(), Some(crate::Action::Interrupt));
-    assert_eq!(app.mode(), crate::Mode::Inline);
-    app.settle(TurnId(1));
-    app.set_mode(crate::Mode::Viewer);
-    key(&mut app, Key::Escape);
-    assert_eq!(app.mode(), crate::Mode::Inline);
+fn escape_in_history_restores_the_previous_mode_without_interrupting() {
+    for mode in [crate::Mode::Inline, crate::Mode::Fullscreen] {
+        let mut app = TuiApp::new(80, 24);
+        app.set_mode(mode);
+        app.activate(TurnId(1));
+        key(&mut app, Key::Ctrl('o'));
+        assert_eq!(app.mode(), crate::Mode::Viewer);
+        key(&mut app, Key::Escape);
+        assert_eq!(app.mode(), mode);
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.active, Some(TurnId(1)));
+        key(&mut app, Key::Escape);
+        assert_eq!(app.next_action(), Some(crate::Action::Interrupt));
+    }
 }
 
 #[test]
@@ -94,18 +99,21 @@ fn sgr_mouse_wheel_scrolls_viewer() {
     for mode in [Mode::Viewer, Mode::Fullscreen] {
         let mut app = TuiApp::new(24, 8);
         app.set_mode(mode);
-        app.committed(&Record {
-            seq: Seq(1),
-            entry: Entry::TurnStarted {
-                turn: TurnId(1),
-                key: None,
-                wall_ms: WallMs(0),
-                input: Message {
-                    role: Role::User,
-                    parts: vec![ContentPart::Text("row\n".repeat(20))],
+        app.committed(
+            &Record {
+                seq: Seq(1),
+                entry: Entry::TurnStarted {
+                    turn: TurnId(1),
+                    key: None,
+                    wall_ms: WallMs(0),
+                    input: Message {
+                        role: Role::User,
+                        parts: vec![ContentPart::Text("row\n".repeat(20))],
+                    },
                 },
             },
-        });
+            true,
+        );
         let mut dec = Decoder::default();
         for event in dec.feed(b"\x1b[<64;5;5M") {
             app.step(event, None).unwrap();

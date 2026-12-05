@@ -76,16 +76,30 @@ impl TuiApp {
         if y > h - available {
             let status = if self.stopping {
                 "Stopping"
-            } else if let Some(status) = self.status {
+            } else if self.compacting {
+                "Compacting..."
+            } else if let Some(status) = &self.status {
                 status
             } else if self.passive {
                 "Interrupted turn paused; type /resume to recover"
-            } else if !self.follow_ups.is_empty() {
-                "Prompt queued"
             } else if self.active.is_some() {
                 "Working"
             } else {
                 ""
+            };
+            let n = self.follow_ups.len();
+            let queued;
+            let status = if n == 0 {
+                status
+            } else if self.stopping {
+                queued = format!("{status} · {n} queued");
+                &queued
+            } else if self.active.is_some() || self.compacting {
+                queued = format!("{status} · {n} queued (Esc to stop)");
+                &queued
+            } else {
+                queued = format!("{n} queued · {status}");
+                &queued
             };
             frame.put_str(
                 0,

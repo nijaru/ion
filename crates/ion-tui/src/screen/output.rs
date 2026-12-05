@@ -1,10 +1,9 @@
 use std::io::{self, Write};
 
-use unicode_segmentation::UnicodeSegmentation;
-
-use super::{Frame, Modes, Style, glyph};
+use super::{Frame, Modes, Style, geometry, glyph};
 
 mod ansi;
+mod inline;
 use ansi::{attributes, mode, position};
 
 const BEGIN: &[u8] = b"\x1b[?2026h";
@@ -58,6 +57,7 @@ pub struct ShadowDiff<W> {
     modes: Modes,
     inline_geometry: Option<(u16, u16, u16)>,
     row: Option<RowStatus>,
+    publishing: bool,
     row_bytes: usize,
     rows_left: u8,
     probe: Option<Probe<W>>,
@@ -78,6 +78,7 @@ impl<W: Write> ShadowDiff<W> {
             surface: Surface::Screen,
             geometry: (0, 0),
             row: None,
+            publishing: false,
             row_bytes: ROW_BYTES,
             rows_left: ROWS,
             probe: None,
@@ -202,6 +203,7 @@ impl<W: Write> ShadowDiff<W> {
             }
         }
         if let Some(mut p) = self.pending.take() {
+            self.publishing = p.lf.is_some();
             p.resized |= self
                 .probe
                 .and_then(|probe| probe(&self.out))
@@ -233,17 +235,20 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn paint(&mut self, frame: Frame) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        self.set_geometry(frame.size());
-        if self.shadow.as_ref() == Some(&frame) {
+        let (w, h) = self.geometry;
+        if self.geometry == (0, 0) || geometry(w, h) != frame.size() {
+            self.set_geometry(frame.size());
+        }
+        if !self.publishing && self.shadow.as_ref() == Some(&frame) {
             return Ok(WriteStatus::Drained);
         }
         let (w, h) = frame.size();
-        let top = match self.surface {
-            Surface::Inline(n) => h.saturating_sub(n),
-            _ => 0,
+        let (top, offset) = match self.surface {
+            Surface::Inline(n) => (h.saturating_sub(n), self.geometry.1.saturating_sub(h)),
+            _ => (0, 0),
         };
         let old = self.shadow.as_ref();
-        let mut buf = BEGIN.to_vec();
+        let mut buf = self.update();
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
         let mut style = Style::default();
         for y in top..h {
@@ -264,7 +269,7 @@ impl<W: Write> ShadowDiff<W> {
                         || old.extra.get(&i) != frame.extra.get(&i)
                 }) {
                     if at != Some(x) {
-                        position(&mut buf, x, y)?;
+                        position(&mut buf, x, y + offset)?;
                     }
                     if style != cell.style {
                         style = cell.style;
@@ -285,7 +290,7 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\x1b[0m");
         }
         if let Some((x, y)) = frame.cursor() {
-            position(&mut buf, x, y)?;
+            position(&mut buf, x, y + offset)?;
             buf.extend_from_slice(b"\x1b[?25h");
         }
         buf.extend_from_slice(b"\x1b[?7h");
@@ -294,7 +299,7 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn enter_inline(&mut self, rows: u16) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        let mut buf = BEGIN.to_vec();
+        let mut buf = self.update();
         if !matches!(self.surface, Surface::Inline(_)) {
             for _ in 0..rows {
                 buf.extend_from_slice(b"\r\n");
@@ -303,76 +308,12 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(Surface::Inline(rows)), Vec::new(), None)
     }
 
-    pub(crate) fn clear_resized_dock(&mut self) -> io::Result<WriteStatus> {
-        let (Surface::Inline(rows), Some((w, h, old_rows))) = (self.surface, self.inline_geometry)
-        else {
-            return Ok(WriteStatus::Drained);
-        };
-        if (w, h, old_rows) == (self.geometry.0, self.geometry.1, rows) {
-            return Ok(WriteStatus::Drained);
-        }
-        self.require_idle()?;
-        self.inline_geometry = None;
-        let top = h.saturating_sub(old_rows);
-        if top >= self.geometry.1 {
-            return Ok(WriteStatus::Drained);
-        }
-        let mut buf = BEGIN.to_vec();
-        position(&mut buf, 0, top)?;
-        buf.extend_from_slice(b"\r\x1b[J");
-        self.start(buf, None, Some(self.surface), Vec::new(), None)
-    }
-
-    pub(crate) fn commit_row(&mut self, line: &str) -> io::Result<Option<WriteStatus>> {
-        self.require_idle()?;
-        if self.rows_left == 0 {
-            return Ok(None);
-        }
-        let (Surface::Inline(n), Some(old)) = (self.surface, &self.shadow) else {
-            return Err(io::Error::other(
-                "paint the inline dock before appending scrollback",
-            ));
-        };
-        let top = old.h.saturating_sub(n);
-        let mut buf = BEGIN.to_vec();
-        buf.extend_from_slice(b"\x1b[?25l\x1b[?7l\x1b[0m");
-        for y in top..old.h {
-            position(&mut buf, 0, y)?;
-            buf.extend_from_slice(b"\x1b[2K");
-        }
-        let mut at = Some(0);
-        position(&mut buf, 0, top)?;
-        for (x, (g, n)) in line.graphemes(true).scan(0, |x, g| {
-            let (g, n) = glyph(g, old.w, *x);
-            let at = *x;
-            *x += n;
-            (*x <= usize::from(old.w)).then_some((at, (g, n)))
-        }) {
-            if n == 0 {
-                continue;
-            }
-            if at != Some(x) {
-                position(&mut buf, x as u16, top)?;
-            }
-            buf.extend_from_slice(g.as_bytes());
-            at = g.is_ascii().then_some(x + n);
-        }
-        position(&mut buf, 0, old.h - 1)?;
-        // Only LF at the physical bottom publishes one row above the inline dock.
-        let lf = buf.len();
-        buf.extend_from_slice(b"\n\x1b[?7h");
-        if self.row_bytes != ROW_BYTES && buf.len() + END.len() > self.row_bytes {
-            return Ok(None);
-        }
-        self.start(buf, None, None, Vec::new(), Some(lf)).map(Some)
-    }
-
     pub fn enter_alt(&mut self) -> io::Result<WriteStatus> {
         self.require_idle()?;
         if matches!(self.surface, Surface::Alt { .. }) {
             return Ok(WriteStatus::Drained);
         }
-        let mut buf = BEGIN.to_vec();
+        let mut buf = self.update();
         let mut marks = Vec::new();
         let flags = self.modes.get();
         mode(&mut buf, &mut marks, b"\x1b[?1049h", flags | Modes::ALT);
@@ -400,7 +341,7 @@ impl<W: Write> ShadowDiff<W> {
         let Surface::Alt { inline } = self.surface else {
             return Ok(WriteStatus::Drained);
         };
-        let mut buf = BEGIN.to_vec();
+        let mut buf = self.update();
         let mut marks = Vec::new();
         let flags = self.modes.get() & !Modes::MOUSE;
         mode(&mut buf, &mut marks, Modes::MOUSE_OFF, flags);
@@ -413,6 +354,14 @@ impl<W: Write> ShadowDiff<W> {
             }
         }
         self.start(buf, None, Some(Surface::Inline(inline_rows)), marks, None)
+    }
+
+    fn update(&self) -> Vec<u8> {
+        if self.publishing {
+            Vec::new()
+        } else {
+            BEGIN.to_vec()
+        }
     }
 
     fn require_idle(&self) -> io::Result<()> {
@@ -431,7 +380,9 @@ impl<W: Write> ShadowDiff<W> {
         marks: Vec<(usize, u8)>,
         lf: Option<usize>,
     ) -> io::Result<WriteStatus> {
-        buf.extend_from_slice(END);
+        if lf.is_none() {
+            buf.extend_from_slice(END);
+        }
         self.pending = Some(Pending {
             buf,
             off: 0,

@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use super::{Compact, Frame, Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus};
+use super::{Compact, Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus};
 
 impl TuiApp {
     pub(super) fn sync_surface<W: Write>(
@@ -56,12 +56,6 @@ impl TuiApp {
                 self.compact.as_ref().and_then(|item| item.row(self.size.0))
             };
             let Some((line, next)) = row else { continue };
-            if out.shadow().is_none() {
-                out.paint(Frame::new(self.size.0, self.size.1))?;
-                if out.shadow().is_none() {
-                    return Ok(false);
-                }
-            }
             let Some(status) = out.commit_row(line)? else {
                 break;
             };
@@ -71,9 +65,6 @@ impl TuiApp {
                 return Ok(false);
             }
             self.finish_row(out);
-            if out.shadow().is_none() {
-                return Ok(false);
-            }
         }
         Ok(true)
     }

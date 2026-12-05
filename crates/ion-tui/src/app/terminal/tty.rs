@@ -13,7 +13,7 @@ use rustix::{
 
 use crate::{
     Decoder, FrameScheduler, TermEvent,
-    screen::{Modes, geometry},
+    screen::{Modes, terminal_size},
 };
 
 mod restore;
@@ -34,8 +34,7 @@ impl Terminal {
     const ESCAPE: Duration = Duration::from_millis(40);
 
     pub fn open() -> io::Result<Self> {
-        let stdin = io::stdin();
-        let path = ttyname(&stdin, Vec::new());
+        let path = ttyname(io::stdin(), Vec::new()).or_else(|_| ttyname(io::stdout(), Vec::new()));
         let fd = File::from(open(
             path.as_deref().unwrap_or(c"/dev/tty"),
             OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
@@ -124,7 +123,7 @@ impl Terminal {
 
 fn size(fd: &File) -> io::Result<(u16, u16)> {
     let size = tcgetwinsize(fd)?;
-    Ok(geometry(size.ws_col, size.ws_row))
+    Ok(terminal_size(size.ws_col, size.ws_row))
 }
 
 pub(super) fn disconnected(e: &io::Error) -> bool {

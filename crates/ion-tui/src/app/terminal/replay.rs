@@ -82,7 +82,7 @@ fn page(
 
 pub(super) fn apply(app: &mut TuiApp, page: Page) -> Option<Snapshot> {
     for rec in &page.records {
-        app.committed(rec);
+        app.committed(rec, true);
     }
     if page.next.is_none() {
         app.observed.turn = app.active;

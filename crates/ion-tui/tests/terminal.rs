@@ -11,7 +11,7 @@ use std::{
 };
 
 use ion_runtime::{ModelProvider, Runtime, ScriptedProvider, StreamFuture};
-use ion_tui::run_terminal;
+use ion_tui::{Mode, run_terminal_with_mode};
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason};
 use rustix::{
     fs::{Mode as Perms, OFlags, open},
@@ -24,7 +24,8 @@ struct Provider(ScriptedProvider);
 
 impl ModelProvider for Provider {
     fn stream(&self, req: Request) -> StreamFuture<'_> {
-        if req.messages.last().is_some_and(|msg| {
+        if req.system.iter().any(|s| s.starts_with("Summarize the settled transcript"))
+            || req.messages.last().is_some_and(|msg| {
             matches!(msg.parts.as_slice(), [ContentPart::Text(text)] if text == "BLOCKPROMPT")
         }) {
             Box::pin(std::future::pending())
@@ -39,17 +40,26 @@ async fn fixture() {
     let Ok(scenario) = std::env::var("ION_TUI_PTY_FIXTURE") else {
         return;
     };
-    let expected = if scenario == "followup" {
-        "FOLLOWUP"
+    let resp = if scenario == "compact" {
+        Response {
+            parts: vec![ContentPart::ToolCall {
+                id: "schedule".into(),
+                name: "compact".into(),
+                args: r#"{"continue_after_compaction":false}"#.parse().unwrap(),
+            }],
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        }
     } else {
-        "draAft\nlast"
+        Response {
+            parts: vec![ContentPart::Text("PTYREPLY".into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }
     };
-    let provider = Arc::new(Provider(ScriptedProvider::new([Response {
-        parts: vec![ContentPart::Text("PTYREPLY".into())],
-        stop: StopReason::EndTurn,
-        usage: Default::default(),
-        response_id: None,
-    }])));
+    let provider = Arc::new(Provider(ScriptedProvider::new([resp])));
     let runtime = Runtime::builder(
         provider.clone(),
         ModelRef {
@@ -57,20 +67,92 @@ async fn fixture() {
             model: ModelId("fixture".into()),
         },
     )
+    .compaction_hints(scenario == "compact")
     .build()
     .unwrap();
-    let session = runtime.open_memory().await.unwrap();
+    let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
+    let session = if scenario == "resume" {
+        let path = dir.join("journal.db");
+        std::fs::create_dir(&dir).unwrap();
+        seed_paused(&path);
+        runtime.open_existing(path).await.unwrap()
+    } else {
+        runtime.open_memory().await.unwrap()
+    };
     println!("ION_FIXTURE_PID={}", std::process::id());
-    run_terminal(&session).await.unwrap();
+    let mode = if scenario == "followup" {
+        Mode::Fullscreen
+    } else {
+        Mode::Inline
+    };
+    run_terminal_with_mode(&session, mode).await.unwrap();
+    if scenario == "compact" {
+        assert!(!session.status_detail().await.unwrap().compacting);
+        let records = session.page(ion_core::Seq(0), 32).await.unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r.entry, ion_core::Entry::TurnStarted { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r.entry, ion_core::Entry::Compaction { .. }))
+        );
+    }
     session.close().await.unwrap();
+    if scenario == "resume" {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     let requests = provider.0.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0].messages.last().unwrap().parts,
-        [ContentPart::Text(expected.into())]
-    );
+    let expected = match scenario.as_str() {
+        "followup" => Some("FOLLOWUP\n\nexisting draft"),
+        "editor" => Some("draAft\nlast"),
+        "compact" => Some("COMPACT"),
+        _ => None,
+    };
+    if let Some(expected) = expected {
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].messages.last().unwrap().parts,
+            [ContentPart::Text(expected.into())]
+        );
+    } else {
+        assert!(requests.is_empty());
+    }
     println!("ION_FIXTURE_OK");
+}
+
+fn seed_paused(path: &std::path::Path) {
+    use ion_core::{Authority, Event, Journal, SessionId, SqliteJournal, TurnMachine, WallMs};
+    use ion_wire::{Message, Role};
+
+    let mut db = SqliteJournal::open_new(path, SessionId("refused".into())).unwrap();
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("paused prompt".into())],
+            },
+            authority: Authority::new(
+                ModelRef {
+                    provider: ProviderId("original".into()),
+                    model: ModelId("original".into()),
+                },
+                Vec::new(),
+                [0; 32],
+            ),
+            wall_ms: WallMs(0),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
 }
 
 struct Pty {
@@ -195,6 +277,9 @@ impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("ion-tui-mismatch-{}", self.child.id())),
+        );
     }
 }
 
@@ -227,20 +312,65 @@ fn native_pty_preserves_draft_across_disclosure_and_resize_and_restores_on_sigte
 }
 
 #[test]
-fn native_pty_queues_followup_and_pops_kitty_in_alt_on_sigquit() {
+fn escape_in_fullscreen_history_keeps_working_then_stop_restores_followup() {
     let mut pty = Pty::open("followup");
-    pty.wait_for("Ion");
+    pty.wait_for("\x1b[?25h");
     pty.send("BLOCKPROMPT\r");
-    pty.wait_for("BLOCKPROMPT");
+    pty.wait_for("Working");
     pty.send("FOLLOWUP\x1b[13;3u");
-    pty.wait_for("Prompt queued");
-    pty.send("\x03");
-    pty.wait_for("PTYREPLY");
+    pty.wait_for("1 queued");
+    pty.send("existing draft\x1bb");
+    pty.wait_for("\x1b[24;12H\x1b[?25h");
+
     pty.send("\x0f");
-    pty.wait_for("\x1b[?1049h\x1b[>5u");
-    pty.send("\x1b[");
+    pty.wait_for("\x1b[?25l");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("\x1b");
+    let out = pty.wait_for("\x1b[24;12H\x1b[?25h");
+    assert!(!out.contains("\x1b[?1049l"));
+    assert!(!out.contains("Stopping"));
+    assert!(out.contains("Working"));
+    pty.send("\x1b");
+    let out = pty.wait_for("prompt restored");
+    assert!(!out.contains("PTYREPLY"));
+    pty.send("\r");
+    pty.wait_for("PTYREPLY");
     pty.signal("-QUIT");
     pty.wait_for("\x1b[<u\x1b[?1049l\x1b[<u");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
+}
+
+#[test]
+fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
+    let mut pty = Pty::open("compact");
+    pty.wait_for("Ion");
+    pty.send("COMPACT\r");
+    pty.wait_for("mpacting...");
+    pty.send("after compact\x1b[13;3u");
+    pty.wait_for("1 queued");
+    pty.send("\x1b");
+    pty.wait_for("prompt restored");
+    pty.wait_for("\x1b[24;16H\x1b[?25h");
+    pty.send("\x03");
+    pty.wait_for("(Ctrl-C again to exit)");
+    pty.send("/quit\r");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
+}
+
+#[test]
+fn resume_mismatch_keeps_terminal_open_and_preserves_the_draft() {
+    let mut pty = Pty::open("resume");
+    pty.wait_for("type /resume to recover");
+    pty.send("/resume\rkeep this");
+    let out = pty.wait_for("Resume refused: authority mismatch");
+    assert!(out.contains("keep"));
+    pty.send("\x0aand this");
+    let out = pty.wait_for("\x1b[24;11H\x1b[?25h");
+    assert!(out.contains("and"));
+    assert!(out.contains("keep"));
+    pty.signal("-TERM");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
 }

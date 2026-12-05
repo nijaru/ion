@@ -135,6 +135,7 @@ pub(crate) struct SessionActor {
     hint: hints::Hint,
     pending_compaction: Option<crate::compact_tool::CompactRequest>,
     manual_turn: Option<TurnId>,
+    compacting: bool,
     continuing: bool,
 }
 
@@ -196,6 +197,7 @@ impl SessionActor {
             hint: hints::Hint::default(),
             pending_compaction: None,
             manual_turn: None,
+            compacting: false,
             continuing: false,
         };
         let task = tokio::spawn(actor.run(rx, urgent));

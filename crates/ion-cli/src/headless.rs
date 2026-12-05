@@ -31,7 +31,7 @@ enum RunError {
 
 const STDIN_LIMIT: u64 = 1024 * 1024;
 
-pub async fn prompts(mut args: Vec<String>, resume: bool) -> Result<Vec<String>> {
+pub async fn with_stdin(mut args: Vec<String>) -> Result<Vec<String>> {
     let mut text = String::new();
     if !io::stdin().is_terminal() {
         stdio::stdin()?
@@ -58,6 +58,11 @@ pub async fn prompts(mut args: Vec<String>, resume: bool) -> Result<Vec<String>>
             args.push(text.to_owned());
         }
     }
+    Ok(args)
+}
+
+pub async fn prompts(args: Vec<String>, resume: bool) -> Result<Vec<String>> {
+    let mut args = with_stdin(args).await?;
     if resume && args.len() == 1 && args[0].is_empty() {
         args.clear();
     }
@@ -303,7 +308,7 @@ async fn notices(
                 }
             }
             Notice::TurnSettled { turn: ended, .. } if ended == turn => break,
-            Notice::Live(_) | Notice::TurnSettled { .. } => {}
+            Notice::Live(_) | Notice::TurnSettled { .. } | Notice::Compacting(_) => {}
         }
     }
     Ok(())
