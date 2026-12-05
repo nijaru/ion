@@ -4,6 +4,7 @@ pub mod chat;
 pub mod gemini;
 mod ids;
 mod overflow;
+pub use overflow::image_unsupported;
 pub(crate) use overflow::{context_overflow, throttled};
 #[cfg(test)]
 mod limits;
@@ -50,6 +51,7 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
         return Err(protocol("expected an SSE JSON object"));
     }
     if val["error"].is_object()
+        || val["error"].is_string()
         || ev.event.as_deref() == Some("error")
         || val["type"] == "error"
         || val["type"] == "response.failed"
@@ -64,8 +66,14 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
 }
 
 fn provider_error(err: &Value) -> WireError {
-    let msg = err["message"].as_str().unwrap_or("provider stream error");
+    let msg = err["message"]
+        .as_str()
+        .or_else(|| err.as_str())
+        .unwrap_or("provider stream error");
     let codes = [&err["code"], &err["type"], &err["status"]];
+    if image_unsupported(msg) {
+        return WireError::UnsupportedImage(msg.into());
+    }
     if !throttled(msg)
         && !codes.iter().filter_map(|v| v.as_str()).any(throttled)
         && (context_overflow(msg)

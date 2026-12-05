@@ -24,24 +24,21 @@ struct Args {
     path: String,
     content: String,
     base_digest: Option<String>,
-    #[serde(default)]
-    unconditional: bool,
 }
 
 impl Tool for WriteTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:write:v1", &self.root)
+        crate::root_identity("ion-coding:write:v2", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
         spec(
             "write",
-            "Atomically write UTF-8 text. Overwriting requires the current SHA-256 or unconditional=true.",
+            "Atomically create or overwrite a UTF-8 text file (creating parent directories as needed). Optional base_digest guards against concurrent edits.",
             json!({
                 "path": {"type": "string"},
                 "content": {"type": "string"},
-                "base_digest": {"type": ["string", "null"]},
-                "unconditional": {"type": "boolean"}
+                "base_digest": {"type": ["string", "null"]}
             }),
             &["path", "content"],
         )
@@ -53,12 +50,7 @@ impl Tool for WriteTool {
             let path = paths::resolve(&self.root, &ctx.cwd, &a.path);
             mutate(path, true, ctx.cancel.clone(), move |f| {
                 let base = a.base_digest.as_deref();
-                f.publish(
-                    a.content.as_bytes(),
-                    !a.unconditional && base.is_none(),
-                    base,
-                    &ctx.cancel,
-                )?;
+                f.publish(a.content.as_bytes(), base, &ctx.cancel)?;
                 Ok(text(format!("Wrote {} bytes.", a.content.len())))
             })
             .await

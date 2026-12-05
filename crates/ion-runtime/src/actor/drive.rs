@@ -118,6 +118,16 @@ impl SessionActor {
     pub(super) async fn complete(&mut self, out: Done) -> Result<(), RuntimeError> {
         let out = match out {
             Done::Model(turn, attempt, out) => {
+                let sent_images = std::mem::take(&mut self.sent_images);
+                if matches!(out, Err(WireError::UnsupportedImage(_)))
+                    && sent_images
+                    && self.images_unsupported.as_ref() != Some(&self.profile.model)
+                    && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
+                {
+                    self.images_unsupported = Some(self.profile.model.clone());
+                    self.publish(Notice::Live(LiveTail::default()));
+                    return self.request_model(turn, attempt, false).await;
+                }
                 let out = match out {
                     Ok(resp)
                         if self

@@ -139,7 +139,7 @@ fn edit(f: Target, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
     } else {
         rendered?;
     }
-    f.publish(out.as_bytes(), false, Some(&digest), &ctx.cancel)?;
+    f.publish(out.as_bytes(), Some(&digest), &ctx.cancel)?;
     Ok(ToolOutput {
         raw: Some(diff.bytes),
         raw_truncated: diff.truncated,

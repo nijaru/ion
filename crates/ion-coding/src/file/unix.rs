@@ -11,7 +11,7 @@ use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, openat, renameat},
     sys::stat::{Mode, fstatat},
-    unistd::{UnlinkatFlags, linkat, unlinkat},
+    unistd::{UnlinkatFlags, unlinkat},
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -86,7 +86,6 @@ impl Target {
     pub fn publish(
         &self,
         bytes: &[u8],
-        no_replace: bool,
         base: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), ToolError> {
@@ -95,8 +94,7 @@ impl Target {
             check_cancel(cancel)?;
             tmp.file.write_all(buf)?;
         }
-        let old = if no_replace { None } else { self.open()? };
-        if let Some(file) = &old {
+        if let Some(file) = self.open()? {
             tmp.file.set_permissions(file.metadata()?.permissions())?;
         }
         tmp.file.sync_all()?;
@@ -111,29 +109,16 @@ impl Target {
             }
         }
         check_cancel(cancel)?;
-        let name = self.name.as_os_str();
-        let cleanup = if no_replace {
-            linkat(
-                &self.dir,
-                tmp.name.as_str(),
-                &self.dir,
-                name,
-                AtFlags::empty(),
-            )
-            .map_err(io::Error::from)?;
-            let out = unlinkat(&self.dir, tmp.name.as_str(), UnlinkatFlags::NoRemoveDir);
-            if out.is_ok() {
-                tmp.name.clear();
-            }
-            out.map_err(io::Error::from)
-        } else {
-            renameat(&self.dir, tmp.name.as_str(), &self.dir, name).map_err(io::Error::from)?;
-            tmp.name.clear();
-            Ok(())
-        };
-        let sync = self.dir.sync_all();
-        cleanup
-            .and(sync)
+        renameat(
+            &self.dir,
+            tmp.name.as_str(),
+            &self.dir,
+            self.name.as_os_str(),
+        )
+        .map_err(io::Error::from)?;
+        tmp.name.clear();
+        self.dir
+            .sync_all()
             .map_err(|err| ToolError::Cleanup(err.to_string()))
     }
 }
@@ -213,14 +198,14 @@ mod tests {
         fs::write(a.join("old"), "other").unwrap();
 
         assert_eq!(old.read(&cancel).unwrap(), b"first");
-        old.publish(b"edited", false, None, &cancel).unwrap();
+        old.publish(b"edited", None, &cancel).unwrap();
         assert_eq!(fs::read(a.join("old")).unwrap(), b"other");
         assert_eq!(fs::read(b.join("old")).unwrap(), b"edited");
         let new = Target {
             name: "new".into(),
             dir: old.dir,
         };
-        new.publish(b"created", true, None, &cancel).unwrap();
+        new.publish(b"created", None, &cancel).unwrap();
         assert!(!a.join("new").exists());
         assert_eq!(fs::read(b.join("new")).unwrap(), b"created");
         assert_eq!(fs::read_dir(b).unwrap().count(), 2);

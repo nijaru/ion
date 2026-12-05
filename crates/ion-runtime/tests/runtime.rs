@@ -13,6 +13,8 @@ mod extensions;
 mod hardening;
 #[path = "runtime/hooks.rs"]
 mod hooks;
+#[path = "runtime/images.rs"]
+mod images;
 #[path = "runtime/retry.rs"]
 mod retry;
 #[path = "runtime/scheduling.rs"]

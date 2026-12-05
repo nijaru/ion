@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::Endpoint;
 use crate::{
     WireError,
-    codec::{context_overflow, throttled},
+    codec::{context_overflow, image_unsupported, throttled},
 };
 
 const DIAGNOSTIC_BYTES: usize = 4096;
@@ -118,6 +118,7 @@ impl Secrets {
             WireError::Auth(msg)
             | WireError::RateLimit { msg, .. }
             | WireError::ContextOverflow(msg)
+            | WireError::UnsupportedImage(msg)
             | WireError::PreviousResponseNotFound(msg)
             | WireError::InvalidRequest(msg)
             | WireError::TruncatedStream(msg)
@@ -193,7 +194,10 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
     let raw = String::from_utf8_lossy(&buf);
     let val: Value = serde_json::from_slice(&buf).unwrap_or_default();
     let err = &val["error"];
-    let parsed = err["message"].as_str().or_else(|| val["message"].as_str());
+    let parsed = err["message"]
+        .as_str()
+        .or_else(|| err.as_str())
+        .or_else(|| val["message"].as_str());
     let text = parsed.unwrap_or(&raw);
     let fields = [
         err["code"].as_str(),
@@ -203,6 +207,7 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
     ];
     let overflow = !fields.into_iter().flatten().any(throttled)
         && fields.into_iter().flatten().any(context_overflow);
+    let unsupported = image_unsupported(text);
     let text = if complete || parsed.is_some() {
         secrets.diagnostic(text)
     } else {
@@ -229,7 +234,8 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
         {
             WireError::PreviousResponseNotFound(msg)
         }
-        400 | 413 | 422
+        400 | 415 | 422 | 500 | 501 if unsupported => WireError::UnsupportedImage(msg),
+        400 | 413 | 422 | 500
             if overflow
                 || (status == StatusCode::PAYLOAD_TOO_LARGE
                     && complete

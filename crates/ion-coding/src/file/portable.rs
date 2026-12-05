@@ -65,7 +65,6 @@ impl Target {
     pub fn publish(
         &self,
         bytes: &[u8],
-        no_replace: bool,
         base: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), ToolError> {
@@ -78,7 +77,7 @@ impl Target {
             check_cancel(cancel)?;
             tmp.write_all(buf)?;
         }
-        if !no_replace && let Some(meta) = self.metadata()? {
+        if let Some(meta) = self.metadata()? {
             tmp.as_file().set_permissions(meta.permissions())?;
         }
         tmp.as_file().sync_all()?;
@@ -100,11 +99,7 @@ impl Target {
             }
         }
         check_cancel(cancel)?;
-        if no_replace {
-            tmp.persist_noclobber(&self.path).map_err(|err| err.error)?;
-        } else {
-            tmp.persist(&self.path).map_err(|err| err.error)?;
-        }
+        tmp.persist(&self.path).map_err(|err| err.error)?;
         Ok(())
     }
 }

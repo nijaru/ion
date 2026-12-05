@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     SessionActor,
     drive::{Done, Work},
-    work,
+    images, work,
 };
 use crate::{RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
 
@@ -86,6 +86,12 @@ impl SessionActor {
             .saturating_sub(p.context.reply_reserve_bytes)
             .saturating_sub(out.estimated_bytes);
         let mut req = p.request(out.messages);
+        self.sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
+            images::omit(&mut req);
+            false
+        } else {
+            images::present(&req)
+        };
         if p.compaction.hints
             && let Some(n) = tokens
             && let Some(note) = self

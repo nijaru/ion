@@ -147,6 +147,44 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
 }
 
 #[test]
+fn unsupported_image_requests_are_sent_once() {
+    for (status, msg) in [
+        (
+            "500 Internal Server Error",
+            "image input is not supported - hint: provide the mmproj",
+        ),
+        ("400 Bad Request", "model does not support image"),
+    ] {
+        let Some(sock) = listener() else { return };
+        let check = sock.try_clone().unwrap();
+        let body = json!({"error":{"message":msg}}).to_string();
+        let (url, join) = serve(sock, vec![reply(status, "X-Should-Retry: true\r\n", &body)]);
+        let client = HttpClient::new(endpoint(&url, WireFormat::ChatCompletions)).unwrap();
+        let mut req = request("openai");
+        req.messages[0]
+            .parts
+            .push(crate::ContentPart::Image(crate::ImageData {
+                media_type: "image/png".into(),
+                data_b64: "AA==".into(),
+            }));
+        let err = runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), client.stream(&req))
+                .await
+                .unwrap()
+                .err()
+                .unwrap()
+        });
+        assert!(matches!(err, WireError::UnsupportedImage(s) if s.contains(msg)));
+        assert_eq!(join.join().unwrap().len(), 1);
+        check.set_nonblocking(true).unwrap();
+        assert_eq!(
+            check.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
 fn classifies_a_long_body_and_redacts_across_the_display_window() {
     let Some(sock) = listener() else { return };
     let key = "test-credential";
@@ -203,6 +241,11 @@ fn classifies_http_status_and_provider_hints() {
             (408, "timeout", "", "transport"),
             (409, "", "", "transport"),
             (500, "", "", "transport"),
+            (500, "context window exceeded", "true", "overflow"),
+            (500, "service unavailable: context window exceeded", "", "transport"),
+            (415, "vision is not supported", "", "image"),
+            (422, "images are not supported", "", "image"),
+            (501, "mmproj is required", "", "image"),
             (502, "", "", "transport"),
             (503, "", "", "transport"),
             (504, "", "", "transport"),
@@ -249,6 +292,7 @@ fn classifies_http_status_and_provider_hints() {
                 WireError::InvalidRequest(_) => "invalid",
                 WireError::Auth(_) => "auth",
                 WireError::ContextOverflow(_) => "overflow",
+                WireError::UnsupportedImage(_) => "image",
                 _ => panic!("{err}"),
             };
             assert_eq!(got, want, "{code}: {text}");

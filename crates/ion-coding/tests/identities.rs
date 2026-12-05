@@ -6,14 +6,14 @@ use ion_runtime::Tool;
 #[test]
 fn builtins_have_stable_identities_and_scope_custom_settings() {
     let tools: [(&dyn Tool, &str); 5] = [
-        (&ReadTool::default(), "read"),
-        (&WriteTool::default(), "write"),
-        (&EditTool::default(), "edit"),
-        (&BashTool::default(), "bash"),
-        (&SubagentTool::default(), "subagent"),
+        (&ReadTool::default(), "read:v1"),
+        (&WriteTool::default(), "write:v2"),
+        (&EditTool::default(), "edit:v1"),
+        (&BashTool::default(), "bash:v1"),
+        (&SubagentTool::default(), "subagent:v1"),
     ];
-    for (tool, name) in tools {
-        assert_eq!(tool.execution_identity(), format!("ion-coding:{name}:v1"));
+    for (tool, id) in tools {
+        assert_eq!(tool.execution_identity(), format!("ion-coding:{id}"));
     }
     assert_ne!(
         ReadTool::new(PathBuf::from("nested")).execution_identity(),

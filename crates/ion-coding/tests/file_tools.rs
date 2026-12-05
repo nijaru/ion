@@ -48,7 +48,7 @@ fn normalized_paths_and_read_fallbacks() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mutations_follow_aliases_and_keep_digest_compare_and_no_clobber() {
+async fn mutations_follow_aliases_and_preserve_digest_guards() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::symlink;
 
@@ -109,15 +109,15 @@ async fn mutations_follow_aliases_and_keep_digest_compare_and_no_clobber() {
     symlink("missing", cwd.join("dangling")).unwrap();
     assert!(
         write
-            .execute(json!({"path":"dangling","content":"bad"}), ctx(cwd))
+            .execute(
+                json!({"path":"dangling","content":"bad","base_digest":digest}),
+                ctx(cwd),
+            )
             .await
             .is_err()
     );
     write
-        .execute(
-            json!({"path":"dangling","content":"new","unconditional":true}),
-            ctx(cwd),
-        )
+        .execute(json!({"path":"dangling","content":"new"}), ctx(cwd))
         .await
         .unwrap();
     assert!(!cwd.join("missing").exists());
@@ -162,10 +162,7 @@ async fn non_regular_symlink_targets_are_rejected() {
             );
             assert!(
                 WriteTool::default()
-                    .execute(
-                        json!({"path":"alias","content":"bad","unconditional":true}),
-                        ctx(cwd)
-                    )
+                    .execute(json!({"path":"alias","content":"bad"}), ctx(cwd))
                     .await
                     .is_err()
             );

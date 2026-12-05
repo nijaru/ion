@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ion_coding::{EditTool, ReadTool, WriteTool};
-use ion_runtime::{CancellationToken, Tool, ToolContext};
+use ion_runtime::{CancellationToken, Tool, ToolContext, ToolError};
 #[cfg(unix)]
 use ion_runtime::{
     ContentPart, Entry, ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, Seq,
@@ -18,7 +18,6 @@ use ion_runtime::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
-use tokio::sync::Barrier;
 
 #[cfg(unix)]
 fn model() -> ModelRef {
@@ -143,57 +142,51 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
     s.close().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn atomic_no_clobber_and_digest_collision() {
+#[tokio::test]
+async fn write_creates_and_replaces_files_with_optional_digest_guard() {
     let dir = tempdir().unwrap();
-    let cwd = dir.path().to_owned();
-    let gate = Barrier::new(2);
-    let write = WriteTool::new(cwd.clone());
-    let run = |content: &'static str| {
-        let gate = &gate;
-        let cwd = &cwd;
-        let write = &write;
-        async move {
-            gate.wait().await;
-            write
-                .execute(json!({"path":"file","content":content}), ctx(cwd, 1024))
-                .await
-        }
-    };
-    let (a, b) = tokio::join!(run("first"), run("second"));
-    assert_ne!(a.is_ok(), b.is_ok());
-    let path = cwd.join("file");
-    let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(
-        bytes,
-        if a.is_ok() {
-            b"first".as_slice()
-        } else {
-            b"second"
-        }
-    );
-    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 1);
+    let cwd = dir.path();
+    let write = WriteTool::new(cwd.into());
+    let name = "nested/parent/file";
+    let path = cwd.join(name);
+    let put = |content| write.execute(json!({"path":name,"content":content}), ctx(cwd, 1024));
+    put("first").await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    #[cfg(unix)]
+    let old = std::fs::File::open(&path).unwrap();
+    put("second").await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        (&old).read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"first");
+    }
 
-    let base = format!("{:x}", Sha256::digest(&bytes));
-    assert!(
-        write
-            .execute(
-                json!({"path":"file","content":"bad","base_digest":"stale","unconditional":true}),
-                ctx(&cwd, 1024)
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let base = format!("{:x}", Sha256::digest(b"second"));
     write
         .execute(
-            json!({"path":"file","content":"next","base_digest":base}),
-            ctx(&cwd, 1024),
+            json!({"path":name,"content":"next","base_digest":base}),
+            ctx(cwd, 1024),
         )
         .await
         .unwrap();
+    let err = write
+        .execute(
+            json!({"path":name,"content":"bad","base_digest":base}),
+            ctx(cwd, 1024),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::Failed(msg) if msg == "base digest mismatch"));
     assert_eq!(std::fs::read(&path).unwrap(), b"next");
-    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 1);
+    assert_eq!(
+        std::fs::read_dir(cwd.join("nested/parent"))
+            .unwrap()
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

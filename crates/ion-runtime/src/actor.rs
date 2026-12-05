@@ -2,6 +2,7 @@ mod compact;
 mod control;
 mod drive;
 mod hints;
+mod images;
 mod scope;
 mod store;
 mod work;
@@ -12,7 +13,7 @@ use ion_core::{
     Authority, CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError,
     Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
 };
-use ion_wire::{Message, Usage};
+use ion_wire::{Message, ModelRef, Usage};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -129,6 +130,8 @@ pub(crate) struct SessionActor {
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
     overflow_retried: bool,
+    images_unsupported: Option<ModelRef>,
+    sent_images: bool,
     hint: hints::Hint,
     pending_compaction: Option<crate::compact_tool::CompactRequest>,
     manual_turn: Option<TurnId>,
@@ -188,6 +191,8 @@ impl SessionActor {
             stop_hook: None,
             report: CloseReport::default(),
             overflow_retried: false,
+            images_unsupported: None,
+            sent_images: false,
             hint: hints::Hint::default(),
             pending_compaction: None,
             manual_turn: None,

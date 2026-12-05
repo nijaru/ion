@@ -231,6 +231,58 @@ fn synthetic_responses_cover_retry_boundaries_without_sockets() {
 }
 
 #[test]
+fn synthetic_unsupported_images_do_not_retry() {
+    for (code, msg) in [
+        (
+            500,
+            "image input is not supported - hint: provide the mmproj",
+        ),
+        (400, "model does not support image"),
+    ] {
+        let req = request("openai");
+        let mut n = 0;
+        let err = runtime()
+            .block_on(exchange::stream(
+                &req,
+                Url::parse("http://127.0.0.1").unwrap(),
+                json!({}),
+                HttpRetryConfig::default(),
+                |_, _| {
+                    n += 1;
+                    assert_eq!(n, 1);
+                    synthetic_response(code, json!({"error":{"message":msg}}).to_string())
+                },
+            ))
+            .err()
+            .unwrap();
+        assert!(matches!(err, WireError::UnsupportedImage(s) if s.contains(msg)));
+        assert_eq!(n, 1);
+    }
+}
+
+#[test]
+fn inline_image_error_is_classified_and_redacted() {
+    let mut ep = endpoint("https://api.example", WireFormat::ChatCompletions);
+    ep.api_key = Some("test-credential".into());
+    let body = json!({"error":{"message":"model does not support image input: test-credential"}});
+    let resp = ::http::Response::new(format!("data: {body}\n\n")).into();
+    let mut rx = Incoming::new(
+        resp,
+        ep.wire,
+        ProviderId("openai".into()),
+        "model",
+        Secrets::new(&ep),
+        Duration::from_secs(1),
+    );
+    assert_eq!(
+        runtime().block_on(rx.next()),
+        Err(WireError::UnsupportedImage(
+            "model does not support image input: [redacted]".into()
+        ))
+    );
+}
+
+#[test]
 fn synthetic_invalid_request_sse_maps_context_overflow_without_sockets() {
     for msg in ["The prompt is too long.", "Context length exceeded"] {
         let err = json!({"type":"error","error":{"type":"invalid_request_error","message":msg}});

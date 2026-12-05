@@ -161,6 +161,8 @@ pub enum WireError {
     },
     #[error("context overflow: {0}")]
     ContextOverflow(String),
+    #[error("unsupported image input: {0}")]
+    UnsupportedImage(String),
     #[error("previous response not found: {0}")]
     PreviousResponseNotFound(String),
     #[error("invalid request: {0}")]

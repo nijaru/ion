@@ -12,6 +12,33 @@ pub(crate) fn throttled(s: &str) -> bool {
     .any(|p| s.contains(p))
 }
 
+pub fn image_unsupported(msg: &str) -> bool {
+    let msg = msg.to_ascii_lowercase();
+    let trimmed = msg.trim_end_matches(|c: char| c.is_ascii_whitespace() || matches!(c, '.' | '!'));
+    [
+        "image input is not supported",
+        "does not support images",
+        "does not support image input",
+        "does not support image_url",
+        "images are not supported",
+        "image is not supported",
+        "vision is not supported",
+        "does not support vision",
+        "multimodal is not supported",
+        "cannot process images",
+        "image_url is not supported",
+        "provide the mmproj",
+        "mmproj is required",
+        "missing mmproj",
+    ]
+    .iter()
+    .any(|p| msg.contains(p))
+        || trimmed.ends_with("does not support image")
+        || trimmed.ends_with("cannot process image")
+        || (msg.contains("invalid image input")
+            && (msg.contains("text-only") || msg.contains("text only")))
+}
+
 pub(crate) fn context_overflow(s: &str) -> bool {
     if throttled(s) {
         return false;
@@ -77,6 +104,31 @@ fn decimal(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_image_capability_errors() {
+        for msg in [
+            "Image input is not supported - hint: you may need to provide the mmproj",
+            "MODEL DOES NOT SUPPORT IMAGE",
+            "Images are not supported by this model",
+            "vision is not supported",
+            "image_url is not supported",
+            "Invalid image input for a text-only model",
+            "Missing mmproj for this model",
+        ] {
+            assert!(image_unsupported(msg), "{msg}");
+        }
+        for msg in [
+            "could not read mmproj metadata",
+            "invalid image input: malformed base64",
+            "image format is not supported",
+            "model does not support image generation",
+            "cannot process image: invalid PNG data",
+            "context window exceeded while processing an image",
+        ] {
+            assert!(!image_unsupported(msg), "{msg}");
+        }
+    }
 
     #[test]
     fn recognizes_provider_overflow_patterns() {
