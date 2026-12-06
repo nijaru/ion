@@ -27,7 +27,9 @@ pub(super) fn attributes(buf: &mut Vec<u8>, style: Style) -> io::Result<()> {
         (style.bold, 1),
         (style.dim, 2),
         (style.italic, 3),
+        (style.underline, 4),
         (style.reverse, 7),
+        (style.strike, 9),
     ] {
         if on {
             write!(buf, "\x1b[{code}m")?;

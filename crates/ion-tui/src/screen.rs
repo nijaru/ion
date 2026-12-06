@@ -24,6 +24,8 @@ pub struct Style {
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
     pub reverse: bool,
 }
 

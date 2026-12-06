@@ -52,8 +52,13 @@ fn fixture() {
 }
 
 async fn run(case: &str) {
+    let reply = if case == "markdown" {
+        "# PLAN_HEAD\n\n~~OLD_STEP~~\n\n- [ ] VERIFY_CHECK\n- [x] CHECK_DONE"
+    } else {
+        "REPLIED"
+    };
     let provider = Arc::new(ScriptedProvider::new([Response {
-        parts: vec![ContentPart::Text("REPLIED".into())],
+        parts: vec![ContentPart::Text(reply.into())],
         stop: StopReason::EndTurn,
         response_id: None,
         usage: None,
@@ -101,11 +106,18 @@ async fn run(case: &str) {
     }
     session.close().await.unwrap();
     let requests = provider.requests();
-    if case == "paste" {
+    if matches!(case, "paste" | "markdown") {
         assert_eq!(requests.len(), 1);
         assert_eq!(
             requests[0].messages.last().unwrap().parts,
-            [ContentPart::Text("draft\nlast".into())]
+            [ContentPart::Text(
+                if case == "paste" {
+                    "draft\nlast"
+                } else {
+                    "show plan"
+                }
+                .into()
+            )]
         );
     } else {
         assert!(requests.is_empty());
@@ -251,6 +263,27 @@ impl Drop for Pty {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn markdown_checklist_appears_inline_and_in_history() {
+    let mut pty = Pty::open("markdown", 80, 24);
+    pty.until("\x1b[22;3H\x1b[?25h");
+    pty.send("show plan\r");
+    let inline = pty.until("CHECK_DONE");
+    pty.send("\x0f");
+    pty.until("\x1b[?1049h");
+    let history = pty.until("CHECK_DONE");
+    for out in [inline, history] {
+        assert!(out.contains("\x1b[4mPLAN_HEAD"), "{out:?}");
+        assert!(out.contains("\x1b[9mOLD_STEP"), "{out:?}");
+        assert!(out.contains('☐') && out.contains('✓'), "{out:?}");
+        assert!(!out.contains("[x]") && !out.contains("[ ]"), "{out:?}");
+    }
+    pty.send("\x03");
+    pty.until("\x1b[?1049l");
+    pty.send("/quit\r");
+    pty.done();
 }
 
 #[test]

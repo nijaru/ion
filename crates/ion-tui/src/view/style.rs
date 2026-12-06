@@ -6,6 +6,8 @@ const BASE: Style = Style {
     bold: false,
     dim: false,
     italic: false,
+    underline: false,
+    strike: false,
     reverse: false,
 };
 
@@ -36,7 +38,6 @@ pub(crate) const WARN: Style = Style {
     ..BASE
 };
 pub(crate) const BORDER: Style = DIM;
-pub(crate) const HEADING: Style = BRAND;
 pub(crate) const LINK: Style = ACCENT;
 pub(crate) const CODE: Style = WARN;
 pub(crate) const SELECT: Style = Style {

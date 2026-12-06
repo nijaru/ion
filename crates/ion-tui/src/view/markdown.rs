@@ -1,23 +1,27 @@
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::{Span, Style};
 
 use super::{
     row::{Row, Rows},
-    style::{BORDER, CODE, HEADING, LINK, THINK},
+    style::{BORDER, BRAND, CODE, LINK, THINK},
 };
 
 mod table;
 use table::Table;
 
-const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TABLES)
+    .union(Options::ENABLE_TASKLISTS);
 
 pub(super) fn visible(text: &str) -> bool {
     Parser::new_ext(text, OPTIONS).any(|event| match event {
         Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => !s.is_empty(),
-        Event::Code(_) | Event::Rule | Event::Start(Tag::Table(_)) => true,
+        Event::Code(_) | Event::Rule | Event::TaskListMarker(_) | Event::Start(Tag::Table(_)) => {
+            true
+        }
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => !info.trim().is_empty(),
         _ => false,
     })
@@ -126,6 +130,21 @@ impl Markdown {
                     self.flush();
                 }
             }
+            Event::TaskListMarker(done) => {
+                if let Some(list) = self.lists.last_mut()
+                    && let Some(marker) = &mut list.marker
+                {
+                    if list.n.is_none() {
+                        marker.clear();
+                    }
+                    marker.push_str(if done { "✓ " } else { "☐ " });
+                    list.indent = marker.chars().count();
+                    if self.line.is_empty() {
+                        self.line.push(Span::new("", self.style()));
+                        self.offsets.push(at);
+                    }
+                }
+            }
             Event::Rule => {
                 self.add(&"─".repeat(usize::from(self.w.min(24))), BORDER, at);
                 self.break_block();
@@ -137,11 +156,22 @@ impl Markdown {
     fn start(&mut self, tag: Tag<'_>, at: Range<usize>) {
         let style = self.style();
         match tag {
-            Tag::Heading { .. } => self.styles.push(Style {
-                dim: style.dim,
-                italic: style.italic,
-                ..HEADING
-            }),
+            Tag::Heading { level, .. } => {
+                let style = Style {
+                    fg: BRAND.fg,
+                    bold: true,
+                    underline: level == HeadingLevel::H1,
+                    ..style
+                };
+                self.styles.push(style);
+                if level >= HeadingLevel::H3 {
+                    self.add(
+                        &format!("{} ", "#".repeat(level as usize)),
+                        style,
+                        at.start..at.start,
+                    );
+                }
+            }
             Tag::Strong => self.styles.push(Style {
                 bold: true,
                 ..style
@@ -150,7 +180,10 @@ impl Markdown {
                 italic: true,
                 ..style
             }),
-            Tag::Strikethrough => self.styles.push(Style { dim: true, ..style }),
+            Tag::Strikethrough => self.styles.push(Style {
+                strike: true,
+                ..style
+            }),
             Tag::CodeBlock(kind) => {
                 self.flush();
                 self.code = true;

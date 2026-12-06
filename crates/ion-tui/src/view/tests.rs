@@ -31,7 +31,13 @@ fn line(rows: &[Row], text: &str) -> Row {
 fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
     let src = "# Head\n\n**bold** *italic* `code` ~~old~~\n\n```rust\n  let x = 1;\n```\n\n    indent\n\n> quote\n\n[site](https://example.com) [unsafe](javascript:bad) <b>x</b> \x1b]8;;bad";
     let rows = markdown::render(src, 100).rows;
-    assert_eq!(line(&rows, "Head").spans[0].style, BRAND);
+    assert_eq!(
+        line(&rows, "Head").spans[0].style,
+        Style {
+            underline: true,
+            ..BRAND
+        },
+    );
     assert!(rows[1].spans.is_empty());
     let prose = line(&rows, "bold italic code old");
     for (word, check) in [
@@ -44,7 +50,13 @@ fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
             },
         ),
         ("code", WARN),
-        ("old", DIM),
+        (
+            "old",
+            Style {
+                strike: true,
+                ..Style::default()
+            },
+        ),
     ] {
         assert!(
             prose
@@ -72,6 +84,37 @@ fn commonmark_styles_blocks_and_never_emits_active_links_or_html() {
     assert!(out.paint(frame).is_ok());
     let bytes = out.into_inner();
     assert!(!bytes.windows(2).any(|s| s == b"\x1b]"));
+    assert!(bytes.windows(8).any(|s| s == b"\x1b[4mHead"));
+    assert!(bytes.windows(7).any(|s| s == b"\x1b[9mold"));
+}
+
+#[test]
+fn task_markers_and_subheadings_survive_wrap_and_nesting() {
+    let src = "## Plan\n\n### Checks\n\n- [ ] pending pass now\n  - [x] nested\n- ordinary\n\n9. [X] finished\n10. [ ] queued";
+    let rows = markdown::render(src, 14);
+    for s in [
+        "Plan",
+        "### Checks",
+        "☐ pending pass",
+        "  now",
+        "  ✓ nested",
+        "• ordinary",
+        "9. ✓ finished",
+        "10. ☐ queued",
+    ] {
+        line(&rows.rows, s);
+    }
+    assert!(!line(&rows.rows, "Plan").spans[0].style.underline);
+    assert!(rows.starts.is_sorted());
+
+    let empty = "- [x]\n";
+    assert!(markdown::visible(empty));
+    assert_eq!(markdown::render(empty, 14).rows[0].text().trim_end(), "✓");
+
+    let src = "```text\n- [ ] literal\n```\n\n- \\[x] escaped";
+    let rows = markdown::render(src, 32).rows;
+    line(&rows, "│ - [ ] literal");
+    line(&rows, "• [x] escaped");
 }
 
 #[test]
