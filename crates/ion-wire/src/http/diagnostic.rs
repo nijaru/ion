@@ -12,7 +12,11 @@ use serde_json::Value;
 use super::{Endpoint, RequestAuth};
 use crate::{
     WireError,
-    codec::{context_overflow, image_unsupported, throttled},
+    codec::{
+        context_overflow,
+        failure::{Kind, kind},
+        image_unsupported, throttled,
+    },
 };
 
 const DIAGNOSTIC_BYTES: usize = 4096;
@@ -194,10 +198,27 @@ async fn body(resp: &mut Response, buf: &mut Vec<u8>) -> bool {
     }
 }
 
+fn request_id(headers: &HeaderMap, secrets: &Secrets) -> String {
+    let id = ["x-request-id", "request-id", "openai-request-id", "cf-ray"]
+        .into_iter()
+        .filter_map(|name| headers.get(name)?.to_str().ok())
+        .find(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        });
+    id.map_or_else(String::new, |id| {
+        let id = secrets.diagnostic_to(id, 128);
+        format!(" (request ID: {id})")
+    })
+}
+
 pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration) -> WireError {
     let status = resp.status();
+    let id = request_id(resp.headers(), secrets);
     if status.is_redirection() {
-        return WireError::InvalidRequest(format!("provider redirect refused (HTTP {status})"));
+        return WireError::InvalidRequest(format!("provider redirect refused (HTTP {status}){id}"));
     }
     let hint = should_retry(resp.headers());
     let retry = retry_after(resp.headers(), SystemTime::now());
@@ -208,6 +229,7 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
     let raw = String::from_utf8_lossy(&buf);
     let val: Value = serde_json::from_slice(&buf).unwrap_or_default();
     let err = &val["error"];
+    let kind = [kind(err), kind(&val)].into_iter().flatten().min();
     let parsed = err["message"]
         .as_str()
         .or_else(|| err.as_str())
@@ -236,19 +258,18 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
         secrets.diagnostic_to(&raw, end)
     };
     let msg = if text.trim().is_empty() {
-        format!("HTTP {status}")
+        format!("HTTP {status}{id}")
     } else {
-        format!("HTTP {status}: {}", text.trim())
+        format!("HTTP {status}: {}{id}", text.trim())
     };
     let raw = raw.to_ascii_lowercase();
     match status.as_u16() {
         401 => WireError::Unauthorized(msg),
         403 => WireError::Auth(msg),
-        _ if err["code"] == "previous_response_not_found"
-            || val["code"] == "previous_response_not_found" =>
-        {
-            WireError::PreviousResponseNotFound(msg)
+        429 if kind == Some(Kind::Quota) => {
+            WireError::InvalidRequest(format!("provider quota or plan limit: {msg}"))
         }
+        _ if kind == Some(Kind::Stale) => WireError::PreviousResponseNotFound(msg),
         400 | 415 | 422 | 500 | 501 if unsupported => WireError::UnsupportedImage(msg),
         400 | 413 | 422 | 500
             if overflow
@@ -259,17 +280,18 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
             WireError::ContextOverflow(msg)
         }
         400 | 404 | 405 | 413 | 422 => WireError::InvalidRequest(msg),
-        429 if [
-            "insufficient_quota",
-            "billing",
-            "quota exceeded",
-            "out of budget",
-            "usage_limit_reached",
-            "gousagelimiterror",
-            "freeusagelimiterror",
-        ]
-        .iter()
-        .any(|p| raw.contains(p)) =>
+        429 if kind.is_none()
+            && [
+                "insufficient_quota",
+                "billing",
+                "quota exceeded",
+                "out of budget",
+                "usage_limit_reached",
+                "gousagelimiterror",
+                "freeusagelimiterror",
+            ]
+            .iter()
+            .any(|p| raw.contains(p)) =>
         {
             WireError::InvalidRequest(msg)
         }

@@ -289,12 +289,16 @@ impl Owner {
         &self.index.context
     }
 
-    pub(super) fn estimate_request_bytes(&self, p: &crate::RuntimeProfile) -> usize {
+    pub(super) fn estimate_request_bytes(
+        &self,
+        p: &crate::RuntimeProfile,
+        envelope: usize,
+    ) -> usize {
         ion_core::context::estimate_with_recent(
             &self.index.context,
             &p.model.provider,
             p.context.keep_recent_turns,
-            p.envelope(),
+            envelope,
         )
     }
 

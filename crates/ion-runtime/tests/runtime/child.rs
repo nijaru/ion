@@ -68,17 +68,15 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
             }
         },
     ));
-    let rt = Runtime::builder(
-        ScriptedProvider::new([
-            calls(vec![call("1", "parent", json!({}))]),
-            calls(vec![call("2", "block", json!({}))]),
-        ]),
-        model(),
-    )
-    .cwd(dir.path())
-    .tools(vec![parent, child])
-    .build()
-    .unwrap();
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![call("1", "parent", json!({}))]),
+        calls(vec![call("2", "block", json!({}))]),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .cwd(dir.path())
+        .tools(vec![parent, child])
+        .build()
+        .unwrap();
     let s = rt
         .open_or_create(dir.path().join("parent.db"))
         .await
@@ -106,14 +104,15 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
     exit.add_permits(1);
     stop.await.unwrap();
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
-    assert!(
-        SqliteJournal::open_existing(&child)
-            .unwrap()
-            .head()
-            .unwrap()
-            .active
-            .is_none()
-    );
+    let head = SqliteJournal::open_existing(&child)
+        .unwrap()
+        .head()
+        .unwrap();
+    assert!(head.active.is_none());
+    let req = script.requests();
+    assert_eq!(req[0].session_id.as_ref(), Some(&s.id().0));
+    assert_eq!(req[1].session_id.as_ref(), Some(&head.session.0));
+    assert_ne!(req[0].session_id, req[1].session_id);
     s.close().await.unwrap();
 }
 

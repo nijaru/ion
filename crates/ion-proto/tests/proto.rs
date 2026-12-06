@@ -70,15 +70,7 @@ impl Client {
     }
 
     async fn recv(&mut self) -> (Value, usize) {
-        let n = timeout(
-            DEADLINE,
-            read_line_lf(&mut self.rx, &mut self.buf, MAX_LINE_BYTES),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-        (serde_json::from_slice(&self.buf).unwrap(), n + 1)
+        recv(&mut self.rx, &mut self.buf).await
     }
 
     async fn find(&mut self, pred: impl Fn(&Value) -> bool) -> (Value, usize) {
@@ -97,6 +89,15 @@ impl Client {
     async fn eof(&mut self) {
         self.tx.shutdown().await.unwrap();
     }
+}
+
+async fn recv(rx: &mut BufReader<ReadHalf<DuplexStream>>, buf: &mut Vec<u8>) -> (Value, usize) {
+    let n = timeout(DEADLINE, read_line_lf(rx, buf, MAX_LINE_BYTES))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    (serde_json::from_slice(buf).unwrap(), n + 1)
 }
 
 fn rpc(session: Session, cap: usize) -> (Client, JoinHandle<Result<(), ion_proto::ProtoError>>) {

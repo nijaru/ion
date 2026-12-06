@@ -416,25 +416,41 @@ fn rejects_reserved_and_duplicate_custom_headers() {
 
 #[test]
 fn reuses_the_connection_for_a_second_stream() {
+    two_streams(false);
+}
+
+#[test]
+fn reconnects_when_sse_body_does_not_reach_eof_in_time() {
+    two_streams(true);
+}
+
+fn reply_chunked(conn: &mut TcpStream, eof: bool) {
+    let (hdr, _) = read_request(conn);
+    assert!(hdr.starts_with("POST /v1/chat/completions HTTP/1.1"));
+    let body = concat!(
+        "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let end = if eof { "0\r\n\r\n" } else { "" };
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n{end}",
+        body.len()
+    );
+    conn.write_all(reply.as_bytes()).unwrap();
+}
+
+fn two_streams(delay_eof: bool) {
     let Some(sock) = listener() else { return };
-    let url = format!("http://localhost:{}", sock.local_addr().unwrap().port());
+    let url = format!("http://{}", sock.local_addr().unwrap());
     let join = thread::spawn(move || {
         let (mut conn, _) = sock.accept().unwrap();
-        let body = concat!(
-            "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
-            "data: [DONE]\n\n",
-        );
-        for _ in 0..2 {
-            let (hdr, _) = read_request(&mut conn);
-            assert!(hdr.starts_with("POST /v1/chat/completions HTTP/1.1"));
-            write!(
-                conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
-                body.len()
-            )
-            .unwrap();
-            thread::sleep(Duration::from_millis(10));
-            conn.write_all(b"0\r\n\r\n").unwrap();
+        reply_chunked(&mut conn, !delay_eof);
+        if delay_eof {
+            // Keep the first body open until a new connection proves the drain was abandoned.
+            let (mut next, _) = sock.accept().unwrap();
+            reply_chunked(&mut next, true);
+        } else {
+            reply_chunked(&mut conn, true);
         }
     });
     let client = HttpClient::new(endpoint(&url, WireFormat::ChatCompletions)).unwrap();

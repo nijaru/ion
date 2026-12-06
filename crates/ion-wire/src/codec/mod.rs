@@ -1,6 +1,7 @@
 pub mod anthropic;
 mod budget;
 pub mod chat;
+pub(crate) mod failure;
 pub mod gemini;
 mod ids;
 mod overflow;
@@ -17,6 +18,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use budget::{Budget, serialized_len};
+use failure::provider_error;
 
 use crate::{ContentPart, Effort, ImageData, Response, Role, SseEvent, StreamEvent, WireError};
 
@@ -58,48 +60,6 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
         return Err(provider_error(err));
     }
     Ok(val)
-}
-
-fn provider_error(err: &Value) -> WireError {
-    let msg = err["message"]
-        .as_str()
-        .or_else(|| err.as_str())
-        .unwrap_or("provider stream error");
-    let codes = [&err["code"], &err["type"], &err["status"]];
-    if image_unsupported(msg) {
-        return WireError::UnsupportedImage(msg.into());
-    }
-    if !throttled(msg)
-        && !codes.iter().filter_map(|v| v.as_str()).any(throttled)
-        && (context_overflow(msg)
-            || codes
-                .iter()
-                .filter_map(|v| v.as_str())
-                .any(context_overflow))
-    {
-        return WireError::ContextOverflow(msg.into());
-    }
-    let msg = msg.to_owned();
-    for code in codes {
-        match code.as_str() {
-            Some(
-                "authentication_error"
-                | "invalid_api_key"
-                | "permission_error"
-                | "UNAUTHENTICATED"
-                | "PERMISSION_DENIED",
-            ) => return WireError::Auth(msg),
-            Some("rate_limit_error" | "rate_limit_exceeded" | "RESOURCE_EXHAUSTED") => {
-                return WireError::RateLimit {
-                    retry_after_ms: None,
-                    msg,
-                };
-            }
-            Some("previous_response_not_found") => return WireError::PreviousResponseNotFound(msg),
-            _ => {}
-        }
-    }
-    protocol(msg)
 }
 
 fn protocol(msg: impl Into<String>) -> WireError {
@@ -253,6 +213,7 @@ pub(crate) mod tests {
             max_output: 100,
             effort: Some(Effort::High),
             continuation: None,
+            session_id: None,
         }
     }
 

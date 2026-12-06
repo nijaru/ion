@@ -160,7 +160,14 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
-        let (headers, secrets) = self.request_headers(auth)?;
+        let (mut headers, secrets) = self.request_headers(auth)?;
+        if self.wire == WireFormat::CodexResponses
+            && let Some(id) = &req.session_id
+        {
+            let id = HeaderValue::from_str(id).map_err(|_| invalid("invalid session ID header"))?;
+            headers.insert("session-id", id.clone());
+            headers.insert("x-client-request-id", id);
+        }
         let url = self.url(&req.model.model.0)?;
         let body = match self.wire {
             WireFormat::Responses => responses::encode_request(req)?,
@@ -181,7 +188,7 @@ impl HttpClient {
             let model = model.clone();
             let headers = headers.clone();
             let secrets = secrets.clone();
-            async move { client.send(url, &body, &model, headers, secrets).await }
+            async move { client.send(url, body, &model, headers, secrets).await }
         })
         .await
         .map(StreamExt::boxed)
@@ -207,12 +214,19 @@ impl HttpClient {
     async fn send(
         &self,
         url: Url,
-        body: &serde_json::Value,
+        mut body: serde_json::Value,
         model: &crate::ModelRef,
         headers: HeaderMap,
         secrets: Secrets,
     ) -> Result<Incoming, WireError> {
-        let req = self.client.post(url).headers(headers).json(body);
+        // Responses-compatible proxies need not support OpenAI's cache key.
+        if self.wire == WireFormat::Responses
+            && !(url.scheme() == "https" && url.host_str() == Some("api.openai.com"))
+            && let Some(body) = body.as_object_mut()
+        {
+            body.remove("prompt_cache_key");
+        }
+        let req = self.client.post(url).headers(headers).json(&body);
         let resp = tokio::time::timeout(self.timeouts.headers, req.send())
             .await
             .map_err(|_| WireError::Transport("provider response headers timed out".into()))?

@@ -90,9 +90,10 @@ impl SessionActor {
                 if !self.approved {
                     let cfg = &self.profile.context;
                     let p = self.profile.clone();
+                    let envelope = p.envelope(&self.id);
                     let bytes = self
                         .store
-                        .call(move |s| Ok(s.estimate_request_bytes(&p)))
+                        .call(move |s| Ok(s.estimate_request_bytes(&p, envelope)))
                         .await?;
                     self.budget = cfg
                         .max_input_bytes

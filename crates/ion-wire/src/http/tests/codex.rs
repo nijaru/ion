@@ -85,8 +85,10 @@ fn sends_request_auth_and_redacts_http_and_sse_errors() {
         assert!(headers["chatgpt-account-id"].is_sensitive());
         assert!(!headers["originator"].is_sensitive());
         assert!(!format!("{auth:?}").contains(token));
+        let mut req = request("codex");
+        req.session_id = Some("session-a".into());
         let err = rt.block_on(async {
-            let res = client.stream_with_auth(&request("codex"), &auth).await;
+            let res = client.stream_with_auth(&req, &auth).await;
             if status == "200 OK" {
                 let mut rx = res.unwrap();
                 assert_eq!(
@@ -117,6 +119,8 @@ fn sends_request_auth_and_redacts_http_and_sse_errors() {
             ("chatgpt-account-id", account),
             ("openai-beta", "responses=experimental"),
             ("originator", "ion"),
+            ("session-id", "session-a"),
+            ("x-client-request-id", "session-a"),
             ("user-agent", ua),
         ] {
             let found: Vec<_> = hdr
@@ -130,5 +134,6 @@ fn sends_request_auth_and_redacts_http_and_sse_errors() {
         assert_eq!(body["instructions"], "instructions");
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
         assert_eq!(body["store"], false);
+        assert_eq!(body["prompt_cache_key"], "session-a");
     }
 }

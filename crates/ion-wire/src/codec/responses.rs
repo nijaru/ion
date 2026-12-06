@@ -80,6 +80,9 @@ fn reasoning(e: Effort) -> Value {
 
 fn body(req: &Request) -> Value {
     let mut out = json!({"model": req.model.model.0, "store": false, "stream": true});
+    if let Some(id) = &req.session_id {
+        out["prompt_cache_key"] = json!(id);
+    }
     if !req.tools.is_empty() {
         out["tools"] = json!(
             req.tools

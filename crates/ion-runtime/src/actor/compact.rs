@@ -35,19 +35,15 @@ impl SessionActor {
             return Ok(None);
         }
         let p = self.profile.clone();
+        let envelope = p.envelope(&self.id);
         self.store
             .call(move |s| {
                 if s.context().is_empty() {
                     return Ok(None);
                 }
                 Ok(Some(
-                    estimate_context_tokens(
-                        s.context(),
-                        &p.model.provider,
-                        &p.context,
-                        p.envelope(),
-                    )
-                    .tokens,
+                    estimate_context_tokens(s.context(), &p.model.provider, &p.context, envelope)
+                        .tokens,
                 ))
             })
             .await
@@ -61,6 +57,7 @@ impl SessionActor {
     ) -> Result<(), RuntimeError> {
         let p = self.profile.clone();
         let cfg = p.clone();
+        let envelope = cfg.envelope(&self.id);
         let cancel = self.token()?;
         let (out, tokens) = self
             .store
@@ -71,7 +68,6 @@ impl SessionActor {
                     .ok_or(MachineError::NoActiveTurn)?
                     .last_attempt_input_rev;
                 let records = attempt_context(s.context(), rev);
-                let envelope = cfg.envelope();
                 let out =
                     project_with_envelope(&records, &cfg.model.provider, &cfg.context, envelope);
                 let tokens = (cfg.compaction.context_window.is_some() || cfg.compaction.hints)
@@ -111,7 +107,7 @@ impl SessionActor {
             .max_input_bytes
             .saturating_sub(p.context.reply_reserve_bytes)
             .saturating_sub(out.estimated_bytes);
-        let mut req = p.request(out.messages);
+        let mut req = p.request(&self.id, out.messages);
         self.sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
             false
@@ -185,6 +181,7 @@ impl SessionActor {
     ) -> Result<bool, RuntimeError> {
         let p = self.profile.clone();
         let cfg = p.clone();
+        let envelope = cfg.envelope(&self.id);
         let forced = !matches!(mode, Mode::Automatic(..));
         let cancel = self.token()?;
         let plan = self
@@ -209,7 +206,7 @@ impl SessionActor {
                 else {
                     return Ok(None);
                 };
-                let fallback = plan_compaction(records, provider, &context, cfg.envelope());
+                let fallback = plan_compaction(records, provider, &context, envelope);
                 Ok(Some((plan, fallback)))
             })
             .await?;
@@ -218,9 +215,10 @@ impl SessionActor {
         };
         self.compacting = true;
         self.publish(Notice::Compacting(true));
+        let id = self.id.0.clone();
         self.work = Some(Work {
             join: tokio::spawn(async move {
-                let summary = summarize(&p, plan, &cancel).await;
+                let summary = summarize(&p, plan, id, &cancel).await;
                 Done::Compacted(Box::new(Compacted {
                     mode,
                     summary,
@@ -291,12 +289,13 @@ impl SessionActor {
         check_budget: bool,
     ) -> Result<bool, RuntimeError> {
         let p = self.profile.clone();
+        let envelope = p.envelope(&self.id);
         let saved = self
             .store
             .call(move |s| {
                 let rev = s.journal().head()?.rev;
                 let entry = summary
-                    .filter(|entry| !check_budget || fits(s.context(), &p, rev, entry))
+                    .filter(|entry| !check_budget || fits(s.context(), &p, envelope, rev, entry))
                     .or(fallback);
                 let Some(entry) = entry else { return Ok(false) };
                 s.commit(CommitPlan {
@@ -338,7 +337,7 @@ fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
     }
 }
 
-fn fits(records: &[Record], p: &RuntimeProfile, rev: Seq, entry: &Entry) -> bool {
+fn fits(records: &[Record], p: &RuntimeProfile, envelope: usize, rev: Seq, entry: &Entry) -> bool {
     let Some(seq) = rev.0.checked_add(1) else {
         return false;
     };
@@ -347,7 +346,7 @@ fn fits(records: &[Record], p: &RuntimeProfile, rev: Seq, entry: &Entry) -> bool
         seq: Seq(seq),
         entry: entry.clone(),
     });
-    !project_with_envelope(&records, &p.model.provider, &p.context, p.envelope()).needs_compaction
+    !project_with_envelope(&records, &p.model.provider, &p.context, envelope).needs_compaction
 }
 
 fn recent_turns(records: &[Record], limit: u64) -> usize {
@@ -400,6 +399,7 @@ fn message_bytes(msg: &Message) -> u128 {
 async fn summarize(
     p: &RuntimeProfile,
     plan: CompactionPlan,
+    id: String,
     cancel: &CancellationToken,
 ) -> Option<Entry> {
     let (provider, model) = p
@@ -425,6 +425,7 @@ async fn summarize(
         max_output: p.max_output.min(4096),
         effort: None,
         continuation: None,
+        session_id: Some(id),
     };
     let resp = work::model(p, provider.as_ref(), req, None, cancel)
         .await

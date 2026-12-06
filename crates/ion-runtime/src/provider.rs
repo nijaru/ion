@@ -4,7 +4,7 @@ use futures_core::Stream;
 use futures_util::stream;
 use ion_wire::{
     Request, Response, StreamEvent, WireError,
-    http::{Endpoint, HttpClient},
+    http::{Endpoint, HttpClient, HttpRetryConfig},
 };
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, WireError>> + Send>>;
@@ -40,6 +40,7 @@ impl HttpProvider {
         Ok(Self::from_client(HttpClient::new(endpoint)?))
     }
 
+    /// The runtime owns model retries, so the client's retry policy is disabled.
     pub fn from_client(client: HttpClient) -> Self {
         let (base_url, wire, chat_token_field) = client.route();
         let mut url = base_url.clone();
@@ -66,6 +67,10 @@ impl HttpProvider {
             .collect();
         url.set_query(None);
         let route = serde_json::json!([url.as_str(), query, wire, chat_token_field,]).to_string();
+        let client = client.with_retry(HttpRetryConfig {
+            max_retries: 0,
+            ..HttpRetryConfig::default()
+        });
         Self { client, route }
     }
 }

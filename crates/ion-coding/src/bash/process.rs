@@ -87,14 +87,14 @@ pub(super) async fn run(
     let mut err_open = true;
     let mut reason = None;
     let mut reaped: Option<io::Result<ExitStatus>> = None;
-    let mut idle = None;
-    let mut drain_limit = None;
+    let mut drain: Option<Drain> = None;
     let mut drained = true;
     let mut cleanup = None;
     let mut poll = tokio::time::interval(Duration::from_millis(10));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while reaped.is_none() || out_open || err_open {
         tokio::select! {
+            biased;
             () = ctx.cancel.cancelled(), if reason.is_none() && reaped.is_none() => {
                 reason = Some("Command cancelled.".to_owned());
                 cleanup = group.kill().err();
@@ -128,54 +128,37 @@ pub(super) async fn run(
                     }
                     cleanup = cleanup.or(err);
                     reaped = Some(child.wait().await);
-                    let now = Instant::now();
-                    drain_limit = Some(now + Duration::from_secs(1));
-                    idle = Some(now + Duration::from_millis(100));
+                    drain = Some(Drain::new());
                 }
             }
-            () = at(drain_limit), if drain_limit.is_some() => {
-                drained = false;
-                break;
-            }
-            () = at(idle), if idle.is_some() => {
-                drained = false;
-                break;
-            }
-            n = stdout.read(&mut a), if out_open => {
+            read = async {
+                let read = async {
+                    tokio::select! {
+                        n = stdout.read(&mut a), if out_open => (n, false),
+                        n = stderr.read(&mut b), if err_open => (n, true),
+                    }
+                };
+                match &mut drain {
+                    Some(drain) => drain.next(read).await,
+                    None => Some(read.await),
+                }
+            }, if out_open || err_open => {
+                let Some((n, is_stderr)) = read else {
+                    drained = false;
+                    break;
+                };
+                let (open, buf) = if is_stderr { (&mut err_open, &b) } else { (&mut out_open, &a) };
                 match n {
-                    Ok(0) => out_open = false,
+                    Ok(0) => *open = false,
                     Ok(n) if cleanup.is_none() => {
-                        if idle.is_some() {
-                            idle = Some(Instant::now() + Duration::from_millis(100));
-                        }
-                        if let Err(err) = capture.push(&a[..n], false).await {
+                        if let Err(err) = capture.push(&buf[..n], is_stderr).await {
                             cleanup = Some(err.to_string());
                             let _ = group.kill();
                         }
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        out_open = false;
-                        cleanup = Some(e.to_string());
-                        let _ = group.kill();
-                    }
-                }
-            }
-            n = stderr.read(&mut b), if err_open => {
-                match n {
-                    Ok(0) => err_open = false,
-                    Ok(n) if cleanup.is_none() => {
-                        if idle.is_some() {
-                            idle = Some(Instant::now() + Duration::from_millis(100));
-                        }
-                        if let Err(err) = capture.push(&b[..n], true).await {
-                            cleanup = Some(err.to_string());
-                            let _ = group.kill();
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        err_open = false;
+                        *open = false;
                         cleanup = Some(e.to_string());
                         let _ = group.kill();
                     }
@@ -204,9 +187,45 @@ pub(super) async fn run(
     })
 }
 
+struct Drain {
+    idle: Instant,
+    limit: Instant,
+}
+
+impl Drain {
+    const IDLE: Duration = Duration::from_millis(100);
+    const LIMIT: Duration = Duration::from_secs(1);
+
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            idle: now + Self::IDLE,
+            limit: now + Self::LIMIT,
+        }
+    }
+
+    async fn next(
+        &mut self,
+        read: impl Future<Output = (io::Result<usize>, bool)>,
+    ) -> Option<(io::Result<usize>, bool)> {
+        tokio::select! {
+            biased;
+            () = at(Some(self.limit)) => None,
+            out = read => {
+                if matches!(out.0, Ok(n) if n > 0) {
+                    self.idle = Instant::now() + Self::IDLE;
+                }
+                Some(out)
+            }
+            () = at(Some(self.idle)) => None,
+        }
+    }
+}
+
 async fn at(t: Option<Instant>) {
     match t {
-        Some(t) => sleep_until(t).await,
+        Some(t) if Instant::now() < t => sleep_until(t).await,
+        Some(_) => {}
         None => pending().await,
     }
 }
@@ -262,5 +281,44 @@ fn spawn(command: &str, cwd: &Path, env: &ChildEnv) -> io::Result<Child> {
             }
             result => return result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{io::AsyncWriteExt, time::advance};
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_bytes_reset_idle_but_not_the_hard_limit() {
+        let (mut tx, mut rx) = tokio::io::duplex(8);
+        let mut buf = [0];
+        let mut drain = Drain::new();
+        advance(Drain::IDLE).await;
+        tx.write_all(b"a").await.unwrap();
+        assert!(matches!(
+            drain.next(async { (rx.read(&mut buf).await, false) }).await,
+            Some((Ok(1), false))
+        ));
+        assert_eq!(buf, *b"a");
+
+        let at = Instant::now();
+        assert!(
+            drain
+                .next(async { (rx.read(&mut buf).await, false) })
+                .await
+                .is_none()
+        );
+        assert!(Instant::now() >= at + Drain::IDLE);
+
+        advance(Drain::LIMIT).await;
+        tx.write_all(b"b").await.unwrap();
+        assert!(
+            drain
+                .next(async { (rx.read(&mut buf).await, false) })
+                .await
+                .is_none()
+        );
+        assert_eq!(buf, *b"a");
     }
 }

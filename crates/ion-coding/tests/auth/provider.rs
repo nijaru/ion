@@ -31,6 +31,7 @@ fn request() -> Request {
         max_output: 100,
         effort: None,
         continuation: None,
+        session_id: None,
     }
 }
 

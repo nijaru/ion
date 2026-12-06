@@ -29,6 +29,7 @@ fn serve(sock: TcpListener, replies: Vec<String>) -> (String, thread::JoinHandle
 #[test]
 fn retries_transients_and_falls_back_with_full_input() {
     let mut req = request("openai");
+    req.session_id = Some("session-a".into());
     req.continuation = Some(crate::Continuation {
         response_id: "expired".into(),
         prefix_hash: crate::prefix_hash(&req),
@@ -82,6 +83,11 @@ fn retries_transients_and_falls_back_with_full_input() {
         assert_eq!(bodies[2], bodies[3]);
         assert!(bodies[2].get("previous_response_id").is_none());
         assert_eq!(bodies[2]["input"].as_array().unwrap().len(), 2);
+        assert!(
+            bodies
+                .iter()
+                .all(|body| body.get("prompt_cache_key").is_none())
+        );
     }
 }
 
@@ -106,7 +112,12 @@ fn fallback_401_is_not_a_pre_stream_rejection() {
             reply("401 Unauthorized", "", "bad key"),
         ],
     );
-    let client = HttpClient::new(endpoint(&url, WireFormat::Responses)).unwrap();
+    let client = HttpClient::new(endpoint(&url, WireFormat::Responses))
+        .unwrap()
+        .with_retry(HttpRetryConfig {
+            max_retries: 0,
+            ..HttpRetryConfig::default()
+        });
     runtime().block_on(async {
         let rx = client.stream(&req).await.unwrap();
         pin_mut!(rx);
@@ -148,6 +159,27 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
             0,
             None,
         ),
+        (
+            "429 Too Many Requests",
+            "X-Should-Retry: true\r\nRetry-After: 0\r\n",
+            r#"{"error":{"code":"usage_not_included","type":"rate_limit_error","message":"try again later"}}"#,
+            0,
+            None,
+        ),
+        (
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            r#"{"error":{"type":"usage_limit_reached","message":"too many requests"}}"#,
+            0,
+            None,
+        ),
+        (
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            r#"{"error":{"code":"rate_limit_exceeded","message":"too many requests for this billing tier"}}"#,
+            2,
+            Some(0),
+        ),
         ("413 Payload Too Large", "", "body too large", 0, None),
     ] {
         let Some(sock) = listener() else { return };
@@ -175,6 +207,35 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
             check.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+}
+
+#[test]
+fn error_request_ids_are_bounded_and_redacted() {
+    let long = format!("{}secret-tail", "a".repeat(126));
+    let clipped = format!("{}[redacted]", "a".repeat(126));
+    for (hdr, id) in [
+        (
+            "X-Request-Id: req-1\r\nRequest-Id: other\r\n".into(),
+            "req-1",
+        ),
+        (
+            "X-Request-Id: bad\tid\r\nRequest-Id: req-2\r\n".into(),
+            "req-2",
+        ),
+        ("OpenAI-Request-Id: req-secret\r\n".into(), "req-[redacted]"),
+        (format!("CF-Ray: {long}\r\n"), clipped.as_str()),
+    ] {
+        let Some(sock) = listener() else { return };
+        let (url, join) = server(sock, reply("400 Bad Request", &hdr, "denied"));
+        let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
+        let err =
+            runtime().block_on(async { client.stream(&request("openai")).await.err().unwrap() });
+        assert_eq!(
+            err,
+            WireError::InvalidRequest(format!("HTTP 400 Bad Request: denied (request ID: {id})"))
+        );
+        join.join().unwrap();
     }
 }
 

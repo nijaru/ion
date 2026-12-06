@@ -127,6 +127,8 @@ pub struct Request {
     pub max_output: u32,
     pub effort: Option<Effort>,
     pub continuation: Option<Continuation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +238,9 @@ fn hash_params(req: &Request) -> Sha256 {
         &mut hash,
         json!([req.model, req.system, req.tools, req.max_output, req.effort]),
     );
+    if let Some(id) = &req.session_id {
+        frame(&mut hash, json!({"session_id": id}));
+    }
     hash
 }
 

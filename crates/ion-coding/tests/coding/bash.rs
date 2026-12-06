@@ -277,17 +277,17 @@ async fn bash_drains_until_idle_when_detached_descendant_holds_pipes() {
     let bash = BashTool::default();
     let command = r#"
 python3 - <<'PY'
-import os, time
+import os, select
 r, w = os.pipe()
 if os.fork() == 0:
     os.setsid()
     os.close(r)
+    os.write(1, b"detached output\n")
     os.write(w, b"1")
     os.close(w)
-    for _ in range(5):
-        os.write(1, b"detached tick\n")
-        time.sleep(0.045)
-    time.sleep(1.2)
+    poll = select.poll()
+    poll.register(1, select.POLLERR | select.POLLHUP)
+    poll.poll(5000)
     os._exit(0)
 os.close(w)
 os.read(r, 1)
@@ -308,6 +308,6 @@ exit 7
         out.model_view
     );
     assert!(out.model_view.contains("leader exit"));
-    assert_eq!(out.model_view.matches("detached tick").count(), 5);
+    assert!(out.model_view.contains("detached output"));
     assert!(!out.capture.unwrap().complete);
 }

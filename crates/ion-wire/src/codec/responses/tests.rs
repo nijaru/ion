@@ -46,6 +46,7 @@ fn encodes_controls_and_exact_suffix() {
 fn codex_replays_full_input_without_server_state() {
     let mut req = fixture::request("codex");
     req.model.model.0 = "gpt-5-codex".into();
+    req.session_id = Some("session-a".into());
     req.system = vec!["first".into(), "second".into()];
     req.effort = Some(Effort::Minimal);
     req.tools.push(ToolSpec {
@@ -82,6 +83,8 @@ fn codex_replays_full_input_without_server_state() {
     assert_eq!(out["parallel_tool_calls"], true);
     assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(out["reasoning"], json!({"effort":"low","summary":"auto"}));
+    assert_eq!(out["prompt_cache_key"], "session-a");
+    assert_eq!(out["prompt_cache_key"], full["prompt_cache_key"]);
     assert_eq!(out["tools"], full["tools"]);
     assert_eq!(out["instructions"], "first\n\nsecond");
     assert_eq!(out["input"], full["input"]);
@@ -91,11 +94,101 @@ fn codex_replays_full_input_without_server_state() {
     req.system.clear();
     req.effort = None;
     req.tools.clear();
+    req.session_id = None;
     let out = encode_codex_request(&req);
+    assert!(out.get("prompt_cache_key").is_none());
     assert_eq!(out["instructions"], "You are a helpful assistant.");
     assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
     assert!(out.get("reasoning").is_none());
     assert!(out.get("tools").is_none());
+}
+
+fn stream_error(error: Value) -> WireError {
+    let mut dec = ResponsesDecoder::new(ProviderId("test".into()));
+    dec.feed(&SseEvent {
+        event: None,
+        data: json!({"type":"response.failed", "response":{"error":error}}).to_string(),
+    })
+    .unwrap_err()
+}
+
+#[test]
+fn stream_errors_prefer_structured_codes() {
+    for code in [
+        "overloaded_error",
+        "server_is_overloaded",
+        "slow_down",
+        "rate_limit_error",
+        "rate_limit_exceeded",
+    ] {
+        let err = stream_error(json!({"type":code, "message":"too many tokens"}));
+        assert!(
+            matches!(
+                err,
+                WireError::RateLimit {
+                    retry_after_ms: None,
+                    ..
+                }
+            ),
+            "{code}: {err}"
+        );
+        assert!(err.is_retryable());
+    }
+    let err = stream_error(json!({"status":"RESOURCE_EXHAUSTED","message":"try again later"}));
+    assert!(matches!(
+        err,
+        WireError::RateLimit {
+            retry_after_ms: None,
+            ..
+        }
+    ));
+    assert!(err.is_retryable());
+    for code in [
+        "server_error",
+        "internal_error",
+        "service_unavailable",
+        "UNAVAILABLE",
+        "INTERNAL",
+    ] {
+        let err = stream_error(json!({"code":code, "message":"too many tokens"}));
+        assert!(matches!(err, WireError::Transport(_)), "{code}: {err}");
+        assert!(err.is_retryable());
+    }
+    for code in [
+        "usage_not_included",
+        "insufficient_quota",
+        "billing_hard_limit_reached",
+        "usage_limit_reached",
+    ] {
+        let err = stream_error(json!({"code":code, "type":"rate_limit_error", "retry_after":0}));
+        assert!(matches!(err, WireError::InvalidRequest(_)), "{code}: {err}");
+        assert!(!err.is_retryable());
+    }
+    for error in [
+        json!({"code":"context_length_exceeded", "message":"rate limit"}),
+        json!({"message":"too many tokens"}),
+    ] {
+        assert!(matches!(stream_error(error), WireError::ContextOverflow(_)));
+    }
+    assert!(matches!(
+        stream_error(json!({"message":"vision is not supported"})),
+        WireError::UnsupportedImage(_)
+    ));
+}
+
+#[test]
+fn stream_errors_carry_bounded_retry_advice() {
+    for (field, val, want) in [
+        ("retry_after_ms", json!(12.25), Some(13)),
+        ("retry_after", json!("0.5"), Some(500)),
+        ("resets_in_seconds", json!(120), Some(60_000)),
+        ("retry_after_ms", json!("inf"), None),
+        ("retry_after", json!(-2), None),
+    ] {
+        let err = stream_error(json!({"code":"server_error", (field):val}));
+        assert_eq!(err.retry_after_ms(), want);
+        assert!(err.is_retryable());
+    }
 }
 
 #[test]

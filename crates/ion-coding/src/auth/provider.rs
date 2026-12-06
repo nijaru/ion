@@ -3,7 +3,7 @@ use std::fmt;
 use ion_runtime::{ModelProvider, StreamFuture};
 use ion_wire::{
     Request, WireError,
-    http::{Endpoint, HttpClient, RequestAuth, WireFormat},
+    http::{Endpoint, HttpClient, HttpRetryConfig, RequestAuth, WireFormat},
 };
 
 use super::{
@@ -46,7 +46,10 @@ impl CodexProvider {
         };
         let identity =
             serde_json::json!([endpoint.base_url.as_str(), endpoint.wire, account_id]).to_string();
-        let client = HttpClient::new(endpoint)?;
+        let client = HttpClient::new(endpoint)?.with_retry(HttpRetryConfig {
+            max_retries: 0,
+            ..HttpRetryConfig::default()
+        });
         Ok(Self {
             store,
             oauth,

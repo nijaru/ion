@@ -47,7 +47,12 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     .await
     .unwrap();
     assert_eq!(s.wait(turn).await.unwrap().text, "saved");
-    assert_eq!(script.requests().len(), 2);
+    let req = script.requests();
+    assert_eq!(req.len(), 2);
+    assert!(
+        req.iter()
+            .all(|req| req.session_id.as_ref() == Some(&s.id().0))
+    );
     let records = s.page(Seq(0), 32).await.unwrap();
     assert!(
         !serde_json::to_string(&records)
@@ -88,6 +93,72 @@ async fn interrupt_cancels_retry_after_sleep() {
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
     assert_eq!(script.requests().len(), 1);
     s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn http_provider_uses_only_the_runtime_retry_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ion_wire::http::HttpClient;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    let sock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ep = Endpoint {
+        wire: WireFormat::Responses,
+        base_url: format!("http://{}", sock.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        api_key: None,
+        headers: vec![],
+        chat_token_field: None,
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let server = tokio::spawn({
+        let count = count.clone();
+        async move {
+            loop {
+                let (conn, _) = sock.accept().await.unwrap();
+                let mut rx = BufReader::new(conn);
+                let mut line = String::new();
+                let mut n = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(rx.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(s) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        n = s.trim().parse().unwrap();
+                    }
+                }
+                rx.read_exact(&mut vec![0; n]).await.unwrap();
+                count.fetch_add(1, Ordering::Relaxed);
+                rx.get_mut().write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After-Ms: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        }
+    });
+    for provider in [
+        HttpProvider::new(ep.clone()).unwrap(),
+        HttpProvider::from_client(HttpClient::new(ep).unwrap()),
+    ] {
+        let rt = Runtime::builder(provider, model()).build().unwrap();
+        let s = rt.open_memory().await.unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(5), s.prompt("prompt"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(out.outcome, TurnOutcome::Failed(msg) if msg.contains("HTTP 429")));
+        assert_eq!(
+            count.swap(0, Ordering::Relaxed),
+            1 + usize::from(rt.profile().retry.max_retries)
+        );
+        s.close().await.unwrap();
+    }
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

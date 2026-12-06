@@ -120,7 +120,20 @@ async fn file_entries_are_byte_bounded_and_resync_after_lag() {
         response(StopReason::ToolUse, parts(128, 160)),
         say("done"),
     ]);
-    let tool = fn_tool(spec(), |_: Value, _| async { Ok(ToolOutput::default()) });
+    let dispatched = Arc::new(Semaphore::new(0));
+    let run = Arc::new(Semaphore::new(0));
+    let tool = fn_tool(spec(), {
+        let dispatched = dispatched.clone();
+        let run = run.clone();
+        move |_: Value, _| {
+            let run = run.clone();
+            dispatched.add_permits(1);
+            async move {
+                run.acquire().await.unwrap().forget();
+                Ok(ToolOutput::default())
+            }
+        }
+    });
     let rt = Runtime::builder(provider, model())
         .tools(vec![Arc::new(tool)])
         .build()
@@ -128,28 +141,46 @@ async fn file_entries_are_byte_bounded_and_resync_after_lag() {
     let dir = Dir::new();
     let path = dir.0.join("journal.db");
     let session = rt.open_or_create(&path).await.unwrap();
-    let db = session.history().unwrap();
+    let mut obs = session.observe();
     let (mut client, task) = rpc(session, 128);
     client
         .send(json!({"id":"s", "cmd":"submit", "text":"start"}))
         .await;
     assert_eq!(client.reply("s").await["type"], "admitted");
     started(&start).await;
-    go.add_permits(3);
-    let rev = timeout(DEADLINE, async {
-        loop {
-            let head = db.head().unwrap();
-            if head.active.is_none() {
-                break head.rev;
-            }
-            tokio::task::yield_now().await;
-        }
+    go.add_permits(1);
+    // One model commit publishes the intent burst; do not block stdout through the tool writes.
+    started(&dispatched).await;
+    let lag = client.find(|m| m["type"] == "lagged").await.0;
+    assert!(lag["dropped"].as_u64().unwrap() > 0);
+
+    run.add_permits(160);
+    go.add_permits(2);
+    let Client { rx, tx, buf } = &mut client;
+    let (_, rev) = timeout(DEADLINE, async {
+        tokio::join!(
+            async {
+                while !matches!(
+                    obs.recv().await.unwrap(),
+                    ion_runtime::Notice::TurnSettled { .. }
+                ) {}
+                write_json_line(tx, &json!({"id":"end", "cmd":"status"}))
+                    .await
+                    .unwrap();
+            },
+            async {
+                loop {
+                    let (msg, _) = recv(rx, buf).await;
+                    if msg["id"] == "end" {
+                        assert!(msg["active_turn"].is_null());
+                        break Seq(msg["rev"].as_u64().unwrap());
+                    }
+                }
+            },
+        )
     })
     .await
     .unwrap();
-
-    let lag = client.find(|m| m["type"] == "lagged").await.0;
-    assert!(lag["dropped"].as_u64().unwrap() > 0);
     let mut after = Seq(0);
     let mut oversized = 0;
     let mut count = 0;

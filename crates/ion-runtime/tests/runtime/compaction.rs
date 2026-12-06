@@ -16,7 +16,7 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
         say("done"),
     ]));
     let cfg = ContextConfig {
-        max_input_bytes: 1024,
+        max_input_bytes: 1064,
         reply_reserve_bytes: 64,
         keep_recent_turns: 1,
     };
@@ -40,6 +40,10 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
     let s = rt.open_existing(&path).await.unwrap();
     assert_eq!(s.prompt(&active).await.unwrap().text, "done");
     let req = script.requests();
+    assert!(
+        req.iter()
+            .all(|req| req.session_id.as_ref() == Some(&s.id().0))
+    );
     let sizes: Vec<_> = req
         .iter()
         .map(|req| serde_json::to_vec(req).unwrap().len())
@@ -144,6 +148,7 @@ async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_activ
     let calls = summarizer.requests();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].model, summary_model);
+    assert_eq!(calls[0].session_id.as_ref(), Some(&s.id().0));
     assert!(calls[0].tools.is_empty());
     assert_eq!(calls[0].max_output, 4096);
     let prompt = serde_json::to_string(&calls[0].messages).unwrap();
