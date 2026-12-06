@@ -118,7 +118,9 @@ async fn retries_with_text_and_keeps_images_for_a_different_model() {
             .iter()
             .any(|r| matches!(r.entry, Entry::ModelAborted { .. }))
     );
-    s.set_model(models.clone(), model(), None).await.unwrap();
+    s.set_model(models.clone(), model(), None, None)
+        .await
+        .unwrap();
     let retry = s.submit(input.clone()).await.unwrap().turn();
     assert_eq!(s.wait(retry).await.unwrap().outcome, TurnOutcome::Completed);
     let req = models.requests.lock().unwrap().clone();

@@ -186,6 +186,22 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn save_switch_draft(&mut self) {
+        self.actions.retain_mut(|action| {
+            if let Action::Submit { text, .. } = action {
+                self.pending_steers.push_back(std::mem::take(text));
+                false
+            } else {
+                true
+            }
+        });
+        let n = self.recall_queue();
+        if n > 0 {
+            let noun = if n == 1 { "prompt" } else { "prompts" };
+            self.status = Some(format!("Moved {n} queued {noun} to draft"));
+        }
+    }
+
     fn recall_queue(&mut self) -> usize {
         self.defer_steers();
         let n = self.follow_ups.len();

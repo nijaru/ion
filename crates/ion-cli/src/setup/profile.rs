@@ -290,6 +290,7 @@ mod tests {
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
             notice: None,
+            continuation: None,
         };
         setup
             .opts

@@ -1,5 +1,6 @@
 mod discover;
 mod profile;
+mod reopen;
 mod startup;
 mod terminal;
 pub use terminal::Host;
@@ -38,20 +39,36 @@ pub struct Setup {
     env: ChildEnv,
     mcp_cfg: McpConfig,
     notice: Option<String>,
+    continuation: Option<reopen::Continuation>,
 }
 
 impl Setup {
     pub async fn new(cli: &Cli, interactive: bool) -> Result<Self> {
         let model = cli.model.clone();
         let opts = Options::from(cli);
-        tokio::task::spawn_blocking(move || Self::load(model.as_deref(), opts, interactive)).await?
+        let cwd = cli.cwd.clone();
+        let continuing = cli.continue_session;
+        tokio::task::spawn_blocking(move || {
+            let home = IonHome::resolve()?;
+            let continuation = continuing
+                .then(|| reopen::Continuation::find(&home, cwd))
+                .transpose()?;
+            Self::load(home, model.as_deref(), opts, interactive, continuation)
+        })
+        .await?
     }
 
-    fn load(model: Option<&str>, mut opts: Options, interactive: bool) -> Result<Self> {
-        let home = IonHome::resolve()?;
+    fn load(
+        home: IonHome,
+        model: Option<&str>,
+        mut opts: Options,
+        interactive: bool,
+        continuation: Option<reopen::Continuation>,
+    ) -> Result<Self> {
         let cfg = home.load()?;
+        let paused = continuation.as_ref().and_then(|c| c.model.as_ref());
         let startup::Selection { selected, notice } =
-            startup::resolve(&home, &cfg, model, interactive)?;
+            startup::resolve(&home, &cfg, model, paused, interactive)?;
         let route = selected.as_ref().map(|(r, _)| r);
         let route_window = route.and_then(Route::effective_context_window);
         opts.effort = opts.effort.or(route.and_then(|r| r.default_effort));
@@ -78,6 +95,7 @@ impl Setup {
             env,
             mcp_cfg,
             notice,
+            continuation,
         };
         setup
             .opts
@@ -131,19 +149,9 @@ impl Setup {
         headless: bool,
         mcp: Option<&Arc<McpManager>>,
     ) -> Result<(Session, Option<String>)> {
-        if !cli.continue_session {
+        let Some(reopen::Continuation { cwd, path, .. }) = &self.continuation else {
             return Ok((self.open(cli, mcp).await?, None));
-        }
-        let cwd = cli.cwd.clone();
-        let dir = self.home.sessions();
-        let (cwd, path) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let cwd = workspace(cwd)?;
-            let path = terminal::sessions::recent(&dir, Some(&cwd), 1)?
-                .pop()
-                .map(|row| dir.join(row.id));
-            Ok((cwd, path))
-        })
-        .await??;
+        };
         let notice = if path.is_none() {
             if headless {
                 return Err(input(format!(
@@ -157,7 +165,9 @@ impl Setup {
             None
         };
         let existing = path.is_some();
-        let session = self.open_at(Some(cwd), false, path, existing, mcp).await?;
+        let session = self
+            .open_at(Some(cwd.clone()), false, path.clone(), existing, mcp)
+            .await?;
         Ok((session, notice))
     }
 

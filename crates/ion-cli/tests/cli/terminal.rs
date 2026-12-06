@@ -17,6 +17,8 @@ use super::*;
 
 #[path = "terminal/auth.rs"]
 mod auth;
+#[path = "terminal/sessions.rs"]
+mod sessions;
 
 struct Pty {
     child: Child,
@@ -28,6 +30,10 @@ struct Pty {
 
 impl Pty {
     fn open(cmd: &mut Command) -> Self {
+        Self::with_stdin(cmd, None)
+    }
+
+    fn with_stdin(cmd: &mut Command, stdin: Option<Stdio>) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
@@ -54,7 +60,7 @@ impl Pty {
         .unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let child = cmd
-            .stdin(slave.try_clone().unwrap())
+            .stdin(stdin.unwrap_or_else(|| slave.try_clone().unwrap().into()))
             .stdout(slave.try_clone().unwrap())
             .stderr(Stdio::inherit())
             .spawn()
@@ -240,6 +246,13 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     updated(&home, "second", Some(Effort::XHigh)).await;
     tty.send("\x10").await;
     updated(&home, "third", None).await;
+    tty.send("after switch\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(req["model"], "third");
+    assert!(req.get("reasoning_effort").is_none(), "{req}");
+    tty.send("\x1b").await;
+    tty.until("Stopped").await;
     tty.send("\x1b[112:80;6u").await;
     updated(&home, "second", Some(Effort::XHigh)).await;
     tty.send("\x1bp").await;

@@ -217,7 +217,8 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
 }
 
 #[tokio::test]
-async fn unavailable_active_route_uses_first_ready_saved_route_without_persisting() {
+async fn unavailable_active_route_holds_the_initial_prompt_without_falling_back() {
+    let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(
         &cli,
@@ -225,25 +226,60 @@ async fn unavailable_active_route_uses_first_ready_saved_route_without_persistin
             ion_coding::config::Provider::find("openai-codex")
                 .unwrap()
                 .route("gpt-6.2-sol"),
-            ion_coding::config::Provider::find("google")
-                .unwrap()
-                .route("gemini-2.5-pro"),
-            route("first", "127.0.0.1:1"),
-            route("second", "127.0.0.1:1"),
+            route("ready", sock.local_addr().unwrap()),
         ],
     );
     let path = home.path().join("config.json");
     let before = fs::read(&path).unwrap();
-    let mut tty = Pty::open(
-        cli.cmd(["--no-session", "--read-only"])
-            .env("ANTHROPIC_API_KEY", KEY),
-    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only", "private draft"]));
     tty.reply_cursor().await;
-    tty.until("Active route unavailable; using local/first")
+    let frame = tty
+        .take_until("Active route openai-codex/gpt-6.2-sol unavailable; run /login or /model")
         .await;
-    tty.send("\x04").await;
+    if !String::from_utf8_lossy(&frame).contains("private draft") {
+        tty.until("private draft").await;
+    }
+    tty.until("no model").await;
+    tty.send("\x03\x04").await;
     tty.done().await;
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn first_run_holds_the_initial_prompt_until_confirmation() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("ready", sock.local_addr().unwrap())]);
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.active = None;
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only", "review-ready"]));
+    tty.reply_cursor().await;
+    let frame = tty
+        .take_until("Using local/ready (use /model to switch)")
+        .await;
+    if !String::from_utf8_lossy(&frame).contains("review-ready") {
+        tty.until("review-ready").await;
+    }
+    let sock = sock.into_std().unwrap();
+    assert_eq!(sock.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let sock = TcpListener::from_std(sock).unwrap();
+    tty.send("\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "review-ready"
+    );
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(home.load().unwrap().active.is_none());
 }
 
 #[tokio::test]

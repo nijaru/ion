@@ -29,6 +29,16 @@ async fn runtime_construction_is_off_worker_for_new_and_load() {
     let worker = std::thread::current().id();
     let cwd = dir.0.canonicalize().unwrap();
     let builds = Arc::new(AtomicUsize::new(0));
+    let rt = Runtime::builder(ScriptedProvider::default(), model())
+        .build()
+        .unwrap();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = create(&mut client, &dir).await;
+    client.eof().await;
+    joined(task).await;
+
     let factory = SessionFactory::with_runtime(Some(dir.0.clone()), {
         let builds = builds.clone();
         move |path| {
@@ -44,10 +54,7 @@ async fn runtime_construction_is_off_worker_for_new_and_load() {
     let (mut client, rx, tx) = Client::connect(4096);
     let task = tokio::spawn(acp::serve(factory, rx, tx));
     init(&mut client).await;
-    let id = create(&mut client, &dir).await;
-    for _ in 0..8 {
-        create(&mut client, &dir).await;
-    }
+    create(&mut client, &dir).await;
     client
         .send(req(
             "load",
@@ -56,21 +63,28 @@ async fn runtime_construction_is_off_worker_for_new_and_load() {
         ))
         .await;
     assert_eq!(client.reply("load").await["result"], json!({}));
-    assert_eq!(builds.load(Ordering::Relaxed), 10);
+    assert_eq!(builds.load(Ordering::Relaxed), 2);
     client.eof().await;
     joined(task).await;
 }
 
 #[tokio::test]
-async fn sessions_survive_new_bindings_until_evicted_and_links_reach_the_model() {
-    let script = Arc::new(ScriptedProvider::new([say("done"), say("done")]));
+async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
+    let script = Arc::new(ScriptedProvider::new((0..9).map(|_| say("done"))));
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();
     let dir = Dir::new();
     let (mut client, rx, tx) = Client::connect(4096);
     let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
     init(&mut client).await;
+    let saved = create(&mut client, &dir).await;
+    client.eof().await;
+    joined(task).await;
+
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
     let a = create(&mut client, &dir).await;
-    let b = create(&mut client, &dir).await;
 
     client
         .send(req(
@@ -91,23 +105,86 @@ async fn sessions_survive_new_bindings_until_evicted_and_links_reach_the_model()
         |p| matches!(p, ContentPart::Text(s) if s.contains("notes (file:///workspace/notes)"))
     )));
 
-    let mut ids = vec![a.clone(), b.clone()];
+    let mut ids = vec![a.clone()];
     for _ in 0..7 {
         ids.push(create(&mut client, &dir).await);
     }
+    client.send(req("full", "session/new", setup(&dir))).await;
+    let load = |id: &Value| req("full", "session/load", json!({"sessionId":id,"cwd":dir.0}));
+    let err = client.reply("full").await["error"].clone();
+    assert_eq!(err["code"], -32000);
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("capacity reached")
+    );
+    client.send(load(&saved)).await;
+    assert_eq!(client.reply("full").await["error"], err);
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 9);
+    client.send(load(&a)).await;
+    assert_eq!(client.reply("full").await["result"], json!({}));
     let journal = |id: &Value| dir.0.join(id.as_str().unwrap()).join("journal.db");
-    assert!(SqliteJournal::open_existing(journal(&a)).is_ok());
-    client.send(prompt("evicted", &a, "retry")).await;
-    assert_eq!(client.reply("evicted").await["error"]["code"], -32602);
-    client.send(prompt("b", &b, "still open")).await;
-    assert_eq!(client.reply("b").await["result"]["stopReason"], "end_turn");
-    for id in &ids[1..] {
+    for id in &ids {
+        client.send(prompt("check", id, "still open")).await;
+        assert_eq!(
+            client.reply("check").await["result"]["stopReason"],
+            "end_turn"
+        );
         assert!(SqliteJournal::open_existing(journal(id)).is_err());
     }
     client.eof().await;
     joined(task).await;
     for id in ids {
         assert!(SqliteJournal::open_existing(journal(&id)).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn image_capability_matches_the_factory_policy() {
+    for enabled in [true, false] {
+        let script = Arc::new(ScriptedProvider::new([say("done")]));
+        let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+        let dir = Dir::new();
+        let (mut client, rx, tx) = Client::connect(4096);
+        let factory = SessionFactory::new(rt, &dir.0);
+        let factory = if enabled {
+            factory
+        } else {
+            factory.with_images(false)
+        };
+        let task = tokio::spawn(acp::serve(factory, rx, tx));
+        client
+            .send(req("init", "initialize", json!({"protocolVersion":1})))
+            .await;
+        let res = client.reply("init").await;
+        assert_eq!(
+            res["result"]["agentCapabilities"]["promptCapabilities"]["image"],
+            enabled
+        );
+        let id = create(&mut client, &dir).await;
+        client
+            .send(req(
+                "img",
+                "session/prompt",
+                json!({"sessionId":id,"prompt":[
+                    {"type":"image","data":"AA==","mimeType":"image/png"}
+                ]}),
+            ))
+            .await;
+        let res = client.reply("img").await;
+        if enabled {
+            assert_eq!(res["result"]["stopReason"], "end_turn");
+            assert!(matches!(
+                &script.requests()[0].messages[0].parts[..],
+                [ContentPart::Image(_)]
+            ));
+        } else {
+            assert_eq!(res["error"]["code"], -32602);
+            assert!(script.requests().is_empty());
+        }
+        client.eof().await;
+        joined(task).await;
     }
 }
 

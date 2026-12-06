@@ -1,4 +1,4 @@
-use ion_runtime::{Notice, Runtime, ScriptedProvider};
+use ion_runtime::{CompactOutcome, Notice, Runtime, ScriptedProvider};
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason, Usage};
 
 use crate::app::{TuiApp, footer::Footer};
@@ -104,7 +104,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         show_cache_hit: true,
     };
     assert!(line(&app).contains("$0.013 · ↑4.2k ↓750 · 50% cached"));
-    assert!(s.compact(None).await.unwrap());
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
     loop {
         let n = tokio::time::timeout(std::time::Duration::from_secs(2), obs.recv())
             .await

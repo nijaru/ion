@@ -91,6 +91,7 @@ for line in sys.stdin:
         opts: Options::from(&cli),
         env: ChildEnv::default(),
         notice: None,
+        continuation: None,
         mcp_cfg: McpConfig::from_json(
             &serde_json::to_vec(&json!({"servers":{"demo":{
                 "command":python, "args":["-u","-c",server], "cwd":dir.path()

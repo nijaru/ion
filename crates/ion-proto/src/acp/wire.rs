@@ -124,6 +124,13 @@ impl Fault {
         Self::new(-32602, err.to_string())
     }
 
+    pub fn capacity(max: usize) -> Self {
+        Self::new(
+            -32000,
+            format!("ACP session capacity reached ({max} sessions)"),
+        )
+    }
+
     pub fn runtime(err: impl std::fmt::Display) -> Self {
         Self::new(-32603, err.to_string())
     }
@@ -167,6 +174,10 @@ pub(super) struct Prompt {
 }
 
 impl Prompt {
+    pub fn has_image(&self) -> bool {
+        self.prompt.iter().any(|b| matches!(b, Block::Image { .. }))
+    }
+
     pub fn message(self) -> Message {
         Message {
             role: Role::User,

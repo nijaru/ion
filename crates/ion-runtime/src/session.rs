@@ -144,6 +144,14 @@ pub struct SessionSettings {
     pub auto_compact: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactOutcome {
+    Compacted,
+    LocalFallback,
+    NothingToCompact,
+    Cancelled,
+}
+
 pub struct Session {
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
@@ -265,11 +273,13 @@ impl Session {
         provider: Arc<dyn ModelProvider>,
         model: ModelRef,
         context_window: Option<u64>,
+        effort: Option<Effort>,
     ) -> Result<(), RuntimeError> {
         self.ask(|tx| Command::SetModel {
             provider,
             model,
             context_window,
+            effort,
             tx,
         })
         .await
@@ -279,8 +289,11 @@ impl Session {
         self.ask(|tx| Command::SetEffort { effort, tx }).await
     }
 
-    /// Starts manual compaction, returning false when there is no settled prefix to compact.
-    pub async fn compact(&self, instructions: Option<String>) -> Result<bool, RuntimeError> {
+    /// Waits for manual compaction to finish. Dropping the wait does not cancel the work.
+    pub async fn compact(
+        &self,
+        instructions: Option<String>,
+    ) -> Result<CompactOutcome, RuntimeError> {
         self.ask(|tx| Command::Compact { instructions, tx }).await
     }
 

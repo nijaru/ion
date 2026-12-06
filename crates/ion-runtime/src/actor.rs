@@ -106,6 +106,7 @@ pub(crate) enum Command {
         provider: Arc<dyn crate::ModelProvider>,
         model: ModelRef,
         context_window: Option<u64>,
+        effort: Option<ion_wire::Effort>,
         tx: Reply<()>,
     },
     SetEffort {
@@ -114,7 +115,7 @@ pub(crate) enum Command {
     },
     Compact {
         instructions: Option<String>,
-        tx: Reply<bool>,
+        tx: Reply<crate::CompactOutcome>,
     },
     MemoryArtifact {
         id: ion_core::ArtifactId,
@@ -161,6 +162,7 @@ pub(crate) struct SessionActor {
     hint: hints::Hint,
     pending_compaction: Option<crate::compact_tool::CompactRequest>,
     compacting: bool,
+    manual_compact: Option<Reply<crate::CompactOutcome>>,
     continuing: bool,
 }
 
@@ -222,6 +224,7 @@ impl SessionActor {
             hint: hints::Hint::default(),
             pending_compaction: None,
             compacting: false,
+            manual_compact: None,
             continuing: false,
         };
         let task = tokio::spawn(actor.run(rx, urgent));

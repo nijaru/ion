@@ -11,9 +11,9 @@ use tokio_util::sync::CancellationToken;
 use super::{
     SessionActor,
     drive::{Done, Work},
-    images, work,
+    images, reply, work,
 };
-use crate::{Notice, RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
+use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
 
 const RESUME: &str = "Resume the active user request at its next concrete unfinished step. Use the summary as working context. Carry out remaining authorized work and checks, or give the user the still-needed final response.";
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
@@ -33,7 +33,7 @@ pub(super) enum Mode {
 
 pub(super) struct Compacted {
     mode: Mode,
-    summary: Option<Entry>,
+    summary: Result<Entry, WireError>,
     fallback: Option<Entry>,
 }
 
@@ -281,15 +281,19 @@ impl SessionActor {
 
     pub(super) async fn finish_compaction(&mut self, out: Compacted) -> Result<(), RuntimeError> {
         let cancelled = self.token()?.is_cancelled();
-        let saved = if !cancelled {
+        let (summary, err) = match out.summary {
+            Ok(entry) => (Some(entry), None),
+            Err(err) => (None, Some(err)),
+        };
+        let saved = if cancelled {
+            None
+        } else {
             self.commit_compaction(
-                out.summary,
+                summary,
                 out.fallback,
                 matches!(&out.mode, Mode::Automatic(..)),
             )
             .await?
-        } else {
-            false
         };
         self.compacting = false;
         self.publish(Notice::Compacting(false));
@@ -303,19 +307,28 @@ impl SessionActor {
                 .await
             }
             Mode::Automatic(turn, attempt) => self.request_model(turn, attempt, false).await,
-            Mode::Overflow(turn, attempt, _) if saved => {
+            Mode::Overflow(turn, attempt, _) if saved.is_some() => {
                 self.request_model(turn, attempt, false).await
             }
             Mode::Overflow(turn, attempt, err) => self.finish_model(turn, attempt, Err(err)).await,
             Mode::Manual { resume } => {
                 self.cancel = None;
+                if let Some(tx) = self.manual_compact.take() {
+                    let outcome = match (saved, cancelled, err) {
+                        (Some(out), _, _) => Ok(out),
+                        (_, true, _) => Ok(CompactOutcome::Cancelled),
+                        (_, _, Some(err)) => Err(err.into()),
+                        _ => Ok(CompactOutcome::NothingToCompact),
+                    };
+                    reply(tx, outcome)?;
+                }
                 if resume && !cancelled && !self.root.is_cancelled() {
                     self.continuing = true;
                     self.activate();
                     self.admit(
                         Event::Submit {
                             key: None,
-                            input: message(if saved {
+                            input: message(if saved.is_some() {
                                 RESUME.into()
                             } else {
                                 format!("Compaction produced no summary. {RESUME}")
@@ -337,25 +350,28 @@ impl SessionActor {
         summary: Option<Entry>,
         fallback: Option<Entry>,
         check_budget: bool,
-    ) -> Result<bool, RuntimeError> {
+    ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let p = self.profile.clone();
         let envelope = p.envelope(&self.id);
         let saved = self
             .store
             .call(move |s| {
                 let rev = s.journal().head()?.rev;
-                let entry = summary
+                let item = summary
                     .filter(|entry| !check_budget || fits(s.context(), &p, envelope, rev, entry))
-                    .or(fallback);
-                let Some(entry) = entry else { return Ok(false) };
+                    .map(|entry| (entry, CompactOutcome::Compacted))
+                    .or_else(|| fallback.map(|entry| (entry, CompactOutcome::LocalFallback)));
+                let Some((entry, outcome)) = item else {
+                    return Ok(None);
+                };
                 s.commit(CommitPlan {
                     expected_rev: rev,
                     entries: vec![entry],
                 })?;
-                Ok(true)
+                Ok(Some(outcome))
             })
             .await?;
-        if saved {
+        if saved.is_some() {
             self.hint = Default::default();
             if let Some(n) = self.context_tokens().await? {
                 self.publish(Notice::ContextTokens(n));
@@ -461,7 +477,7 @@ async fn summarize(
     plan: CompactionPlan,
     id: String,
     cancel: &CancellationToken,
-) -> Option<Entry> {
+) -> Result<Entry, WireError> {
     let (provider, model) = p
         .compaction
         .summarizer
@@ -487,11 +503,12 @@ async fn summarize(
         continuation: None,
         session_id: Some(id),
     };
-    let resp = work::model(p, provider.as_ref(), req, None, cancel)
-        .await
-        .ok()?;
+    let resp = work::model(p, provider.as_ref(), req, None, cancel).await?;
     if resp.stop != StopReason::EndTurn {
-        return None;
+        return Err(WireError::Protocol(format!(
+            "summarizer stopped with {:?}",
+            resp.stop
+        )));
     }
     let mut summary = resp
         .parts
@@ -503,10 +520,10 @@ async fn summarize(
         .collect::<Vec<_>>()
         .join("\n");
     if summary.is_empty() {
-        return None;
+        return Err(WireError::Protocol("summarizer returned no text".into()));
     }
     plan.append_file_lists(&mut summary);
-    Some(Entry::Compaction {
+    Ok(Entry::Compaction {
         covered_through: plan.covered_through,
         summary,
         pinned: plan.pinned,

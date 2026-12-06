@@ -322,23 +322,21 @@ async fn manual_compaction_commits_a_cut_without_admitting_a_turn() {
     ]));
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();
     let s = rt.open_memory().await.unwrap();
-    assert!(!s.compact(None).await.unwrap());
+    assert_eq!(
+        s.compact(None).await.unwrap(),
+        CompactOutcome::NothingToCompact
+    );
     s.prompt("first request").await.unwrap();
-    let mut obs = s.observe();
-    assert!(
+    assert_eq!(
         s.compact(Some("preserve the file names".into()))
             .await
-            .unwrap()
+            .unwrap(),
+        CompactOutcome::Compacted
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if matches!(obs.recv().await.unwrap(), Notice::Compacting(false)) {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(
+        s.compact(None).await.unwrap(),
+        CompactOutcome::NothingToCompact
+    );
     let requests = script.requests();
     assert_eq!(requests.len(), 2);
     let [ContentPart::Text(prompt)] = requests[1].messages[0].parts.as_slice() else {
@@ -356,5 +354,36 @@ async fn manual_compaction_commits_a_cut_without_admitting_a_turn() {
     assert!(log.iter().any(
         |r| matches!(&r.entry, Entry::Compaction { summary, .. } if summary.contains("condensed"))
     ));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn manual_compaction_returns_the_summarizer_error_when_local_fallback_cannot_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let rt = Runtime::builder(ScriptedProvider::new([say("settled")]), model())
+        .build()
+        .unwrap();
+    let s = rt.open_or_create(&path).await.unwrap();
+    s.prompt("work").await.unwrap();
+    let rev = s.status().await.unwrap().0;
+    s.close().await.unwrap();
+
+    let rt = Runtime::builder(ScriptedProvider::new([say("")]), model())
+        .context(ContextConfig {
+            max_input_bytes: 65,
+            reply_reserve_bytes: 64,
+            keep_recent_turns: 0,
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_existing(path).await.unwrap();
+    assert_eq!(
+        s.compact(None).await.unwrap_err().to_string(),
+        "protocol error: summarizer returned no text"
+    );
+    let st = s.status_detail().await.unwrap();
+    assert_eq!(st.rev, rev);
+    assert!(!st.compacting);
     s.close().await.unwrap();
 }

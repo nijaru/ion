@@ -120,6 +120,7 @@ impl SessionActor {
                 provider,
                 model,
                 context_window,
+                effort,
                 tx,
             } => {
                 let out = self.idle().await.and_then(|()| {
@@ -135,6 +136,7 @@ impl SessionActor {
                     p.provider = provider;
                     p.model = model;
                     p.compaction.context_window = context_window;
+                    p.effort = effort;
                     self.images_unsupported = None;
                     self.hint = Default::default();
                     Ok(())
@@ -152,7 +154,11 @@ impl SessionActor {
                     Ok(()) => self.compact(instructions).await,
                     Err(err) => Err(err),
                 };
-                reply(tx, out)?;
+                match out {
+                    Ok(true) => self.manual_compact = Some(tx),
+                    Ok(false) => reply(tx, Ok(crate::CompactOutcome::NothingToCompact))?,
+                    Err(err) => reply(tx, Err(err))?,
+                }
             }
             Command::Submit { key, input, tx } => {
                 if !self.compacting && self.head().await?.active.is_none() {

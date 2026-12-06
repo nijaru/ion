@@ -190,6 +190,7 @@ mod tests {
                             std::sync::Arc::new(ScriptedProvider::new(responses())),
                             alt,
                             None,
+                            None,
                         )
                         .await
                         .unwrap();

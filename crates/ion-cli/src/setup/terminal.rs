@@ -11,7 +11,6 @@ use ion_coding::{
     config::{ConfigError, PROVIDERS, Route, UiSettings, catalog_models, default_model},
     mcp::McpManager,
 };
-use ion_core::SqliteHistory;
 use ion_runtime::Session;
 use ion_tui::{
     ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
@@ -21,7 +20,12 @@ use ion_wire::{Effort, ModelRef};
 
 use crate::{Result, args::Cli, auth};
 
-use super::{Setup, build_provider, discover, input, model_ref, profile::Options, saved, select};
+use super::{
+    Setup, build_provider, discover, input, model_ref,
+    profile::Options,
+    reopen::{Saved, route_id},
+    saved, select,
+};
 
 mod files;
 pub(super) mod sessions;
@@ -90,29 +94,31 @@ impl<'a> Host<'a> {
             .map(|id| journal_path(&self.setup.home.sessions(), id))
             .transpose()?;
         let mut setup = self.setup.clone();
-        let model = if let Some(path) = &path {
+        let cwd = settings.cwd;
+        let (cwd, paused) = if let Some(path) = &path {
             let path = path.clone();
-            tokio::task::spawn_blocking(move || -> Result<Option<ModelRef>> {
-                let head = SqliteHistory::open(path)?.head()?;
-                Ok(head
-                    .active
-                    .as_ref()
-                    .and_then(|a| a.authority())
-                    .map(|a| a.model().clone()))
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let saved = Saved::read(&path)?;
+                Ok((saved.workspace(cwd)?, saved.model))
             })
             .await??
-            .unwrap_or(settings.model)
         } else {
-            settings.model
+            (cwd, None)
         };
+        let model = paused.as_ref().unwrap_or(&settings.model);
         (setup.client, setup.model) = if model.provider.0 == UNCONFIGURED_PROVIDER {
             unconfigured_route()
         } else {
-            self.resolve_model(&route_id(&model)).map_err(input)?
+            self.resolve_model(&route_id(model)).map_err(input)?
         };
         let route = self.route(&route_id(&setup.model));
         let window = route.as_ref().and_then(Route::effective_context_window);
         let opts = Options::from(self.cli);
+        let effort = if paused.is_some() && setup.model != settings.model {
+            opts.effort.or(route.and_then(|r| r.default_effort))
+        } else {
+            settings.effort
+        };
         let setup = tokio::task::spawn_blocking(move || -> Result<_> {
             let cfg = setup.home.load()?;
             if cfg.compaction != setup.cfg.compaction {
@@ -126,13 +132,13 @@ impl<'a> Host<'a> {
                     .opts
                     .set_context_window(setup.opts.context_window(&cfg.compaction, window));
             }
-            setup.opts.effort = settings.effort;
+            setup.opts.effort = effort;
             Ok(setup)
         })
         .await??;
         setup
             .open_at(
-                Some(settings.cwd),
+                Some(cwd),
                 self.cli.no_session && path.is_none(),
                 path,
                 id.is_some(),
@@ -438,10 +444,6 @@ fn store_route(cfg: &mut super::Config, route: &Route) {
     } else {
         cfg.routes.push(route.clone());
     }
-}
-
-fn route_id(model: &ModelRef) -> String {
-    format!("{}/{}", model.provider.0, model.model.0)
 }
 
 #[cfg(test)]

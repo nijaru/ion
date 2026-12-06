@@ -94,6 +94,24 @@ async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
 }
 
 #[tokio::test]
+async fn acp_without_a_route_or_credentials_explains_how_to_configure_one() {
+    let cli = Cli::new();
+    for missing_auth in [false, true] {
+        if missing_auth {
+            success(cli.run(&["use", "openai", "fixture"]).await);
+        }
+        let out = cli.run(&["acp"]).await;
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("ion login") && err.contains("ion use PROVIDER MODEL"),
+            "{err}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn code_mode_flag_is_accepted_by_stdio_protocols() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

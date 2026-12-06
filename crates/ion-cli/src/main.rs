@@ -76,7 +76,24 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
                 .await?;
         }
         Some(Command::Acp) => {
-            let setup = Setup::new(&cli, false).await?;
+            let setup = Setup::new(&cli, false).await.map_err(|err| {
+                if matches!(
+                    err.downcast_ref::<ion_coding::config::ConfigError>(),
+                    Some(
+                        ion_coding::config::ConfigError::NoRoute
+                            | ion_coding::config::ConfigError::Credential(_)
+                    )
+                ) || matches!(
+                    err.downcast_ref::<ion_wire::WireError>(),
+                    Some(ion_wire::WireError::Auth(_))
+                ) {
+                    return std::io::Error::other(format!(
+                        "ACP model unavailable: {err}; run ion login or ion use PROVIDER MODEL"
+                    ))
+                    .into();
+                }
+                err
+            })?;
             ion_proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
         }
         None => return run_session(cli, headless).await,
@@ -155,8 +172,9 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                     (Some(a), Some(b)) => Some(format!("{a} · {b}")),
                     (a, b) => a.or_else(|| b.map(str::to_owned)),
                 },
+                hold_prompt: setup.startup_notice().is_some(),
                 pick_session: cli.resume,
-                pick_login: setup.needs_login() && !cli.resume,
+                pick_login: setup.needs_login() && setup.startup_notice().is_none() && !cli.resume,
             };
             let terminal = ion_tui::run_terminal_with_host(&mut session, mode, &host, start);
             let out = tokio::select! {

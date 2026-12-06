@@ -1,4 +1,4 @@
-use ion_runtime::{RuntimeError, Session};
+use ion_runtime::{CompactOutcome, RuntimeError, Session};
 
 use crate::{Action, TuiApp, TuiHost};
 
@@ -78,19 +78,14 @@ async fn change(
                 app.status = Some("Thinking off".into());
             }
         }
-        Action::Compact(instructions) => {
-            if session.compact(instructions).await.map_err(notice)? {
-                app.set_compacting(true);
-            } else {
-                app.status = Some("No settled context to compact".into());
-            }
-        }
         Action::New | Action::Switch(_) => {
             let id = match &action {
                 Action::Switch(id) => Some(id.as_str()),
                 _ => None,
             };
-            return host.open(session, id).await.map(Some);
+            let next = host.open(session, id).await?;
+            app.save_switch_draft();
+            return Ok(Some(next));
         }
         _ => {}
     }
@@ -106,21 +101,32 @@ pub(super) async fn select_model(
     let (provider, model) = host.model(id)?;
     let meta = host.model_meta(&model);
     session
-        .set_model(provider, model.clone(), meta.context_window)
+        .set_model(
+            provider,
+            model.clone(),
+            meta.context_window,
+            meta.default_effort,
+        )
         .await
         .map_err(notice)?;
     let saved = host.save_active_model(id);
-    let effort = match meta.default_effort {
-        Some(level) => session.set_effort(Some(level)).await.map_err(notice),
-        None => Ok(()),
-    };
     app.footer.settings = Some(session.settings().await.map_err(notice)?);
     app.footer.meta = meta;
     app.footer.multi_provider = multi_provider(host);
     app.usage.set_price(model, meta.pricing);
     app.usage.last = None;
-    saved.map_err(|err| format!("Could not save active model: {err}"))?;
-    effort
+    saved.map_err(|err| format!("Could not save active model: {err}"))
+}
+
+pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> String {
+    match out {
+        Ok(CompactOutcome::Compacted) => "Context compacted".into(),
+        Ok(CompactOutcome::LocalFallback) => "Context compacted with local fallback".into(),
+        Ok(CompactOutcome::NothingToCompact) => "No settled context to compact".into(),
+        Ok(CompactOutcome::Cancelled) => "Compaction cancelled".into(),
+        Err(RuntimeError::Wire(err)) => format!("Compaction failed: {err}"),
+        Err(err) => notice(err),
+    }
 }
 
 fn notice(err: RuntimeError) -> String {

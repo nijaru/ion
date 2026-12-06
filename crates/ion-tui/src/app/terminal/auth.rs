@@ -131,7 +131,12 @@ async fn apply_route(
     };
     let meta = host.model_meta(&model);
     session
-        .set_model(client, model.clone(), meta.context_window)
+        .set_model(
+            client,
+            model.clone(),
+            meta.context_window,
+            meta.default_effort,
+        )
         .await?;
     app.usage.set_price(model, meta.pricing);
     app.usage.last = None;

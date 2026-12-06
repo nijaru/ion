@@ -92,6 +92,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         env: ChildEnv::default(),
         mcp_cfg: McpConfig::default(),
         notice: None,
+        continuation: None,
     };
     let resolver = setup.resolver();
     setup
@@ -164,8 +165,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         }
     );
 
+    let old = dir.path().join("original");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("old.txt"), "").unwrap();
+    let old = old.canonicalize().unwrap();
     let source = setup
-        .open_at(Some(dir.path().into()), false, None, false, None)
+        .open_at(Some(old.clone()), false, None, false, None)
         .await
         .unwrap();
     let settings = source.settings().await.unwrap();
@@ -173,10 +178,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(settings.auto_compact);
     source.set_effort(Some(Effort::High)).await.unwrap();
     source.prompt("Remember the working context").await.unwrap();
-    let rows = host
-        .sessions(Some(dir.path().canonicalize().unwrap()))
-        .await
-        .unwrap();
+    let rows = host.sessions(Some(old.clone())).await.unwrap();
     let [row] = rows.as_slice() else {
         panic!("expected one recent session")
     };
@@ -200,25 +202,21 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .unwrap();
     let reopened = host.open(&current, Some(&row.id)).await.unwrap();
     assert_eq!(reopened.id(), &id);
-    let old = dir.path().canonicalize().unwrap();
     let cwd = other.canonicalize().unwrap();
     let settings = reopened.settings().await.unwrap();
-    assert_eq!(settings.cwd, cwd);
+    assert_eq!(settings.cwd, old);
     assert_eq!(settings.context_window, Some(262_144));
     assert!(!settings.auto_compact);
     assert!(host.sessions(Some(cwd.clone())).await.unwrap().is_empty());
     assert_eq!(host.sessions(None).await.unwrap().len(), 1);
-    assert_eq!(host.discover_files(settings.cwd).await, ["other.txt"]);
-    assert_eq!(
-        host.workspace_notice(&reopened).await.unwrap(),
-        Some(format!(
-            "Session last used {}; active workspace is {}",
-            old.display(),
-            cwd.display()
-        ))
-    );
-    current.close().await.unwrap();
+    assert_eq!(host.discover_files(settings.cwd).await, ["old.txt"]);
+    assert_eq!(host.workspace_notice(&reopened).await.unwrap(), None);
     assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
     reopened.close().await.unwrap();
     fresh.close().await.unwrap();
+    fs::remove_dir_all(&old).unwrap();
+    let err = host.open(&current, Some(&row.id)).await.err().unwrap();
+    assert!(err.contains("unavailable or moved; session was not opened"));
+    assert_eq!(current.settings().await.unwrap().cwd, cwd);
+    current.close().await.unwrap();
 }

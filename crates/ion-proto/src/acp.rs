@@ -7,7 +7,7 @@ mod wire;
 
 pub use factory::SessionFactory;
 
-use std::{collections::VecDeque, future::pending, path::PathBuf};
+use std::{future::pending, path::PathBuf};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -26,6 +26,8 @@ use factory::Opened;
 use input::Input;
 use update::Updates;
 use wire::{Call, Fault, Load, Prompt, Request, Setup, answer};
+
+const MAX_SESSIONS: usize = 8;
 
 pub async fn serve_stdio(factory: SessionFactory) -> Result<(), ProtoError> {
     let stop = stdio::shutdown()?;
@@ -54,7 +56,7 @@ async fn serve_until(
 ) -> Result<(), ProtoError> {
     let mut server = Server {
         factory,
-        sessions: VecDeque::new(),
+        sessions: Vec::new(),
         initialized: false,
     };
     let (tx, rx) = mpsc::channel(QUEUE);
@@ -90,7 +92,7 @@ async fn serve_until(
 
 struct Server {
     factory: SessionFactory,
-    sessions: VecDeque<Bound>,
+    sessions: Vec<Bound>,
     initialized: bool,
 }
 
@@ -138,19 +140,21 @@ impl Server {
                 Ok(json!({
                     "protocolVersion": 1,
                     "agentCapabilities": {
-                        "loadSession": self.factory.saved(), "promptCapabilities": {"image": true}
+                        "loadSession": self.factory.saved(),
+                        "promptCapabilities": {"image": self.factory.images()}
                     }
                 }))
             }
             Call::New(params) => {
                 self.setup(&params)?;
+                self.check_capacity()?;
                 let (id, cwd, opened) = self
                     .factory
-                    .create(params.cwd, Self::make_room(&mut self.sessions))
+                    .create(params.cwd)
                     .await
                     .map_err(Fault::runtime)?;
                 let res = json!({"sessionId": id});
-                self.sessions.push_back(Bound { id, cwd, opened });
+                self.sessions.push(Bound { id, cwd, opened });
                 Ok(res)
             }
             _ => Err(Fault::method()),
@@ -170,6 +174,9 @@ impl Server {
         else {
             return Ok(Err(Fault::params("unknown session ID")));
         };
+        if !self.factory.images() && params.has_image() {
+            return Ok(Err(Fault::params("image prompts are disabled")));
+        }
         let cancel = CancellationToken::new();
         if params.cancelled || input.eof() {
             cancel.cancel();
@@ -203,11 +210,10 @@ impl Server {
             }
             return replay_load(bound, input, tx).await;
         }
-        let (cwd, opened) = match self
-            .factory
-            .load(&id, cwd, Self::make_room(&mut self.sessions))
-            .await
-        {
+        if let Err(err) = self.check_capacity() {
+            return Ok(Err(err));
+        }
+        let (cwd, opened) = match self.factory.load(&id, cwd).await {
             Ok(session) => session,
             Err(ProtoError::InvalidRequest(msg)) => return Ok(Err(Fault::params(msg))),
             Err(err) => return Ok(Err(Fault::runtime(err))),
@@ -215,7 +221,7 @@ impl Server {
         let candidate = Bound { id, cwd, opened };
         match replay_load(&candidate, input, tx).await {
             Ok(Ok(res)) => {
-                self.sessions.push_back(candidate);
+                self.sessions.push(candidate);
                 Ok(Ok(res))
             }
             err => {
@@ -235,20 +241,16 @@ impl Server {
         Ok(())
     }
 
-    async fn make_room(sessions: &mut VecDeque<Bound>) -> Result<(), ProtoError> {
-        const MAX_SESSIONS: usize = 8;
-        // Requests run serially, so every retained session is idle at insertion.
-        if sessions.len() == MAX_SESSIONS
-            && let Some(prev) = sessions.pop_front()
-        {
-            prev.opened.close().await?;
+    fn check_capacity(&self) -> Result<(), Fault> {
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err(Fault::capacity(MAX_SESSIONS));
         }
         Ok(())
     }
 
     async fn close(&mut self) -> Result<(), ProtoError> {
         let mut res = Ok(());
-        while let Some(bound) = self.sessions.pop_front() {
+        for bound in self.sessions.drain(..) {
             res = res.and(bound.opened.close().await);
         }
         res

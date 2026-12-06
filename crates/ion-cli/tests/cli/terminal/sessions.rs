@@ -1,0 +1,246 @@
+use ion_core::{Event, Journal, SqliteHistory, SqliteJournal, TurnMachine, WallMs};
+use ion_runtime::{HttpProvider, Runtime};
+use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
+
+use super::*;
+
+async fn request(sock: &TcpListener) -> (tokio::net::TcpStream, Value) {
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    (conn, req)
+}
+
+async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
+    respond(
+        conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn initial_cli_and_stdin_prompts_are_literal() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    for piped in [false, true] {
+        let mut cmd = cli.cmd(["--no-session", "--read-only"]);
+        let stdin = if piped {
+            let path = cli.path().join("prompt");
+            fs::write(&path, "/etc/hosts\n").unwrap();
+            Some(File::open(path).unwrap().into())
+        } else {
+            cmd.arg("/etc/hosts");
+            None
+        };
+        let mut tty = Pty::with_stdin(&mut cmd, stdin);
+        tty.reply_cursor().await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"],
+            "/etc/hosts"
+        );
+        say(&mut conn, "literal input accepted").await;
+        tty.until("literal input accepted").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+async fn paused(home: &IonHome, route: &Route, cwd: &Path) -> PathBuf {
+    let rt = Runtime::builder(
+        HttpProvider::new(home.resolve_endpoint(route).unwrap()).unwrap(),
+        ModelRef {
+            provider: ProviderId(route.provider.clone()),
+            model: ModelId(route.model.clone()),
+        },
+    )
+    .cwd(cwd)
+    .tools(ion_coding::read_only_tools())
+    .build()
+    .unwrap();
+    let path = home.sessions().join("paused.db");
+    rt.open_or_create(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let mut journal = SqliteJournal::open_existing(&path).unwrap();
+    let start = TurnMachine::step(
+        &journal.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("unfinished fixture".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    journal.commit(start.plan.unwrap()).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn reopen_recovers_with_the_saved_route_and_workspace() {
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    for flag in ["-c", "-r", "/resume"] {
+        let cli = Cli::new();
+        let cwd = cli.path().join("saved-workspace");
+        fs::create_dir(&cwd).unwrap();
+        fs::write(
+            cwd.join("AGENTS.md"),
+            "Instructions unique to the saved workspace.",
+        )
+        .unwrap();
+        let mut today = route("today", addr);
+        today.default_effort = Some(Effort::High);
+        let old = route("recorded", addr);
+        let home = save(&cli, vec![today, old.clone()]);
+        let path = paused(&home, &old, &cwd).await;
+        let mut cmd = cli.cmd(["--read-only"]);
+        cmd.arg(if flag == "/resume" {
+            "--no-session"
+        } else {
+            flag
+        });
+        if flag == "-c" {
+            cmd.current_dir(&cwd);
+        }
+        let mut tty = Pty::open(&mut cmd);
+        tty.reply_cursor().await;
+        let _running = if flag == "/resume" {
+            tty.send("start here\r").await;
+            let (conn, req) = request(&sock).await;
+            assert_eq!(req["model"], "today");
+            tty.send("queued for review\x1b[13;3u/resume\r").await;
+            Some(conn)
+        } else {
+            None
+        };
+        if flag != "-c" {
+            tty.until("Tab scope").await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\t").await;
+            tty.until("unfinished fixture").await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\r").await;
+        }
+        tty.until("/recover").await;
+        if flag == "/resume" {
+            tty.until("Moved 1 queued prompt to draft").await;
+            tty.send("\x15").await;
+        }
+        tty.send("/recover\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(req["model"], "recorded");
+        assert!(req.get("reasoning_effort").is_none());
+        assert!(req["messages"].as_array().unwrap().iter().any(|msg| {
+            msg["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Instructions unique to the saved workspace."))
+        }));
+        assert_eq!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"],
+            "unfinished fixture"
+        );
+        say(&mut conn, "recovered with saved authority").await;
+        tty.until("recovered with saved authority").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert!(
+            SqliteHistory::open(path)
+                .unwrap()
+                .unfinished_turn()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(active(&home).model, "today");
+    }
+}
+
+#[tokio::test]
+async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("keep running\r").await;
+    let (_conn, _) = request(&sock).await;
+    tty.send("queued-one\x1b[13;3uqueued-two\x1b[13;3u/new\r")
+        .await;
+    let frame = tty.take_until("Moved 2 queued prompts to draft").await;
+    let frame = String::from_utf8_lossy(&frame);
+    for text in ["queued-one", "queued-two"] {
+        if !frame.contains(text) {
+            tty.until(text).await;
+        }
+    }
+    tty.send("\x03\x04").await;
+    tty.done().await;
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
+    tty.ready().await;
+    tty.send("/compact\r").await;
+    tty.until("No settled context to compact").await;
+    for (text, status) in [
+        ("compact summary", "Context compacted"),
+        ("", "Context compacted with local fallback"),
+    ] {
+        tty.send("work to summarize\r").await;
+        let (mut conn, _) = request(&sock).await;
+        say(&mut conn, "settled answer").await;
+        tty.until("settled answer").await;
+        let path = fs::read_dir(home.sessions())
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|f| f.path().extension().is_some_and(|ext| ext == "db"))
+            .unwrap()
+            .path();
+        let db = SqliteHistory::open(path).unwrap();
+        timeout(WAIT, async {
+            let mut poll = tokio::time::interval(Duration::from_millis(5));
+            while db.unfinished_turn().unwrap().is_some() {
+                poll.tick().await;
+            }
+        })
+        .await
+        .unwrap();
+        tty.send("/compact\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert!(
+            req["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Summarize the settled transcript")
+        );
+        say(&mut conn, text).await;
+        tty.until(status).await;
+    }
+    tty.send("hold this turn\r").await;
+    let (_conn, _) = request(&sock).await;
+    tty.send("/compact\r").await;
+    tty.until("A turn is active. Press Esc to stop it first.")
+        .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}

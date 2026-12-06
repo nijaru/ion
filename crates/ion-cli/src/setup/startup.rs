@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use ion_coding::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{Config, ConfigError, IonHome, Provider, Route, default_model},
+    config::{Config, IonHome, Provider, Route, default_model},
 };
 use ion_runtime::ModelProvider;
-use ion_wire::WireError;
+use ion_wire::{ModelRef, WireError};
 
-use super::{build_provider, select};
+use super::{build_provider, reopen::route_id, select};
 use crate::Result;
 
 pub(super) struct Selection {
@@ -19,8 +19,19 @@ pub(super) fn resolve(
     home: &IonHome,
     cfg: &Config,
     model: Option<&str>,
+    paused: Option<&ModelRef>,
     interactive: bool,
 ) -> Result<Selection> {
+    if model.is_none()
+        && let Some(paused) = paused
+        && let Ok(route) = select(cfg, Some(&route_id(paused)))
+        && let Ok(client) = build_provider(home, &route)
+    {
+        return Ok(Selection {
+            selected: Some((route, client)),
+            notice: None,
+        });
+    }
     let err = match select(cfg, model).and_then(|route| {
         let client = build_provider(home, &route)?;
         Ok(Selection {
@@ -31,11 +42,21 @@ pub(super) fn resolve(
         Ok(selected) => return Ok(selected),
         Err(err) => err,
     };
-    if !interactive || model.is_some() || !can_onboard(home, cfg, err.as_ref()) {
+    if !interactive || model.is_some() {
         return Err(err);
     }
     if let status @ AuthStatus::UnsafeStorage(_) = AuthStore::new(home.clone()).status() {
         return Err(WireError::Auth(status.label()).into());
+    }
+
+    if let Some(route) = &cfg.active {
+        return Ok(Selection {
+            selected: None,
+            notice: Some(format!(
+                "Active route {}/{} unavailable; run /login or /model",
+                route.provider, route.model
+            )),
+        });
     }
 
     let defaults = [CODEX_PROVIDER_ID, "anthropic", "openai", "google"]
@@ -43,13 +64,8 @@ pub(super) fn resolve(
         .filter_map(|id| Some(Provider::find(id)?.route(default_model(id)?)));
     for route in cfg.routes.iter().cloned().chain(defaults) {
         if let Ok(client) = build_provider(home, &route) {
-            let prefix = if cfg.active.is_some() {
-                "Active route unavailable; using"
-            } else {
-                "Using"
-            };
             let notice = format!(
-                "{prefix} {}/{} (use /model to switch)",
+                "Using {}/{} (use /model to switch)",
                 route.provider, route.model
             );
             return Ok(Selection {
@@ -62,19 +78,4 @@ pub(super) fn resolve(
         selected: None,
         notice: None,
     })
-}
-
-fn can_onboard(home: &IonHome, cfg: &Config, err: &(dyn std::error::Error + 'static)) -> bool {
-    matches!(
-        err.downcast_ref::<ConfigError>(),
-        Some(ConfigError::NoRoute | ConfigError::Credential(_))
-    ) || (matches!(err.downcast_ref::<WireError>(), Some(WireError::Auth(_)))
-        && cfg
-            .active
-            .as_ref()
-            .is_some_and(|r| r.provider == CODEX_PROVIDER_ID)
-        && matches!(
-            AuthStore::new(home.clone()).status(),
-            AuthStatus::SignedOut | AuthStatus::ReLoginRequired(_)
-        ))
 }

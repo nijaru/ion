@@ -37,6 +37,7 @@ impl Opened {
 pub struct SessionFactory {
     runtime: Arc<Build>,
     dir: Option<PathBuf>,
+    images: bool,
 }
 
 impl SessionFactory {
@@ -54,6 +55,7 @@ impl SessionFactory {
         Self {
             runtime: Arc::new(move |cwd| Ok((runtime(cwd)?, None))),
             dir,
+            images: true,
         }
     }
 
@@ -71,7 +73,18 @@ impl SessionFactory {
                 Ok((runtime, Some(Box::new(move || Box::pin(cleanup())))))
             }),
             dir,
+            images: true,
         }
+    }
+
+    /// Controls whether the server accepts image blocks in prompts. Enabled by default.
+    pub fn with_images(mut self, enabled: bool) -> Self {
+        self.images = enabled;
+        self
+    }
+
+    pub(super) fn images(&self) -> bool {
+        self.images
     }
 
     pub(super) fn saved(&self) -> bool {
@@ -81,7 +94,6 @@ impl SessionFactory {
     pub(super) async fn create(
         &self,
         cwd: PathBuf,
-        room: impl Future<Output = Result<(), ProtoError>>,
     ) -> Result<(String, PathBuf, Opened), ProtoError> {
         let build = self.runtime.clone();
         let dir = self.dir.clone();
@@ -99,7 +111,6 @@ impl SessionFactory {
         .await?;
         finish_open(cleanup, async {
             let (id, path) = path?;
-            room.await?;
             let session = match path {
                 Some(path) => runtime.open_or_create(path).await,
                 None => runtime.open_memory().await,
@@ -114,7 +125,6 @@ impl SessionFactory {
         &self,
         id: &str,
         cwd: PathBuf,
-        room: impl Future<Output = Result<(), ProtoError>>,
     ) -> Result<(PathBuf, Opened), ProtoError> {
         if id.is_empty() || id.len() > 96 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         {
@@ -134,7 +144,6 @@ impl SessionFactory {
         })
         .await?;
         let ((), opened) = finish_open(cleanup, async {
-            room.await?;
             let session = runtime.open_existing(dir.join("journal.db")).await?;
             Ok(((), session))
         })

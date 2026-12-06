@@ -26,6 +26,7 @@ mod editor;
 pub struct TerminalStart {
     pub prompt: Option<String>,
     pub notice: Option<String>,
+    pub hold_prompt: bool,
     pub pick_session: bool,
     pub pick_login: bool,
 }
@@ -49,7 +50,7 @@ mod local {
         tty::{self, Terminal, shutdown},
     };
     use super::{
-        actions::{host_action, multi_provider},
+        actions::{compact_status, host_action, multi_provider},
         artifacts, auth, editor, replay,
     };
     use crate::app::{footer::Footer, turns::Admission};
@@ -100,20 +101,22 @@ mod local {
         out.set_inline_origin(tty.initial_cursor());
         out.probe_geometry(Terminal::probe);
         let mut events = VecDeque::new();
-        if start.pick_session || start.pick_login {
-            if let Some(text) = start.prompt {
+        if let Some(text) = start.prompt {
+            if start.hold_prompt
+                || start.pick_session
+                || start.pick_login
+                || session.settings().await?.model.provider.0 == crate::UNCONFIGURED_PROVIDER
+                || session.status_detail().await?.passive
+            {
                 app.composer.paste(&text);
-            }
-            if start.pick_session {
-                app.start_sessions();
             } else {
-                auth::menu(&mut app, host, false);
+                app.queue_prompt(text, false);
             }
-        } else if let Some(text) = start.prompt {
-            events.extend([
-                crate::TermEvent::Paste(text),
-                crate::TermEvent::Key(crate::Key::Enter),
-            ]);
+        }
+        if start.pick_session {
+            app.start_sessions();
+        } else if start.pick_login {
+            auth::menu(&mut app, host, false);
         }
         loop {
             let result = drive(
@@ -139,6 +142,7 @@ mod local {
             next.dock = app.dock;
             next.apply_ui_prefs(app.ui_prefs());
             next.composer = std::mem::take(&mut app.composer);
+            next.status = app.status.take();
             app = next;
         }
     }
@@ -170,6 +174,7 @@ mod local {
         let mut poll = tokio::time::interval(Duration::from_millis(8));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
+        let mut compact = None;
         let mut artifact = None;
         let mut files = None;
         let mut sessions_load = None;
@@ -219,6 +224,15 @@ mod local {
                     Action::Submit { .. } | Action::Interrupt | Action::Resume => {
                         app.scheduler.immediate();
                         command = Some(Box::pin(execute(session, action)));
+                    }
+                    Action::Compact(instructions) => {
+                        app.scheduler.immediate();
+                        if compact.is_some() {
+                            app.status = Some("Compaction already running".into());
+                        } else {
+                            app.status = None;
+                            compact = Some(Box::pin(session.compact(instructions)));
+                        }
                     }
                     Action::EditDraft => {
                         if editor::edit(app, tty, out, signal.as_mut()).await? {
@@ -316,6 +330,16 @@ mod local {
                     }
                     completed(app, action, res)?;
                     app.update_complete();
+                }
+                out = async {
+                    match &mut compact {
+                        Some(job) => job.await,
+                        None => pending().await,
+                    }
+                } => {
+                    compact = None;
+                    app.status = Some(compact_status(out));
+                    app.scheduler.immediate();
                 }
                 (id, paths) = async {
                     match &mut files {
