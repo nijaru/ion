@@ -1,31 +1,51 @@
-use ion_core::Seq;
+use ion_core::ItemId;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Key, ToolDisplay,
     display::{clip_left, width},
-    view::Hit,
+    view::{Hit, live_hits, normalize},
 };
 
 use super::TuiApp;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Committed {
+    len: usize,
+    last: Option<ItemId>,
+    width: u16,
+    thinking: bool,
+    artifacts: u64,
+}
 
 #[derive(Default)]
 pub(super) struct Search {
     query: String,
     confirmed: bool,
-    hits: Vec<Hit>,
+    committed: Vec<Hit>,
+    live: Vec<Hit>,
     selected: usize,
-    scanned: Option<(Seq, u16, bool)>,
+    scanned: Option<Committed>,
+    live_dirty: bool,
+    live_lead: bool,
 }
 
 impl Search {
     pub fn hit(&self) -> Option<Hit> {
-        self.hits.get(self.selected).copied()
+        if self.selected < self.committed.len() {
+            self.committed.get(self.selected).copied()
+        } else {
+            self.live.get(self.selected - self.committed.len()).copied()
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.committed.len() + self.live.len()
     }
 
     pub fn header(&self, w: u16) -> String {
         let at = self.hit().map_or(0, |_| self.selected + 1);
-        let n = self.hits.len();
+        let n = self.len();
         let (caret, full, short) = if self.confirmed {
             ("", " · n/N next/prev · Esc clear", " · Esc")
         } else {
@@ -73,7 +93,16 @@ impl Search {
             }
             self.query.push(c);
         }
+        self.query_changed();
+    }
+
+    fn query_changed(&mut self) {
         self.scanned = None;
+        self.live_changed();
+    }
+
+    pub(super) fn live_changed(&mut self) {
+        self.live_dirty = true;
     }
 }
 
@@ -96,22 +125,50 @@ impl TuiApp {
         let Some(search) = &mut self.search else {
             return;
         };
-        let stamp = (self.transcript.rev(), self.size.0, self.thinking);
-        if search.scanned == Some(stamp) {
+        let items = self.transcript.items();
+        let stamp = Committed {
+            len: items.len(),
+            last: items.last().map(|item| item.id),
+            width: self.size.0,
+            thinking: self.thinking,
+            artifacts: self.viewport.artifact_version(),
+        };
+        let scan = search.scanned != Some(stamp);
+        let live = self.live_rows.slices();
+        let lead = !live[0].is_empty();
+        let scan_live = search.live_dirty
+            || lead != search.live_lead
+            || (!search.live.is_empty() && !self.live_rows.has_content());
+        if !scan && !scan_live {
             return;
         }
         let old = search.hit();
-        self.viewport
-            .set_geometry(self.size.0, true, self.thinking, ToolDisplay::default());
-        search.hits = self.viewport.find(
-            self.transcript.items(),
-            self.live_rows.slices(),
-            &search.query,
-        );
-        search.selected = old
-            .and_then(|hit| search.hits.iter().position(|&h| h == hit))
-            .unwrap_or_else(|| search.selected.min(search.hits.len().saturating_sub(1)));
-        search.scanned = Some(stamp);
+        let query = normalize(&search.query);
+        if scan {
+            self.viewport
+                .set_geometry(stamp.width, true, stamp.thinking, ToolDisplay::default());
+            search.committed = self.viewport.committed_hits(items, &query);
+            search.scanned = Some(stamp);
+        }
+        if scan_live {
+            search.live = live_hits(live, &query);
+            search.live_dirty = false;
+            search.live_lead = lead;
+        }
+        if search.hit() != old {
+            search.selected = old
+                .and_then(|hit| {
+                    if scan && let Some(i) = search.committed.iter().position(|&h| h == hit) {
+                        return Some(i);
+                    }
+                    search
+                        .live
+                        .iter()
+                        .position(|&h| h == hit)
+                        .map(|i| search.committed.len() + i)
+                })
+                .unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
+        }
         if search.confirmed && self.viewport.is_at_hit() {
             if let Some(hit) = search.hit() {
                 self.viewport.jump(hit);
@@ -138,19 +195,21 @@ impl TuiApp {
                 Key::Backspace if !search.confirmed => {
                     if let Some((i, _)) = search.query.grapheme_indices(true).next_back() {
                         search.query.truncate(i);
-                        search.scanned = None;
+                        search.query_changed();
                     }
                 }
                 Key::Char(c) if !search.confirmed => search.insert(c.encode_utf8(&mut [0; 4])),
                 Key::Char('n' | 'N') => {
                     self.update_search();
                     if let Some(search) = &mut self.search
-                        && !search.hits.is_empty()
+                        && search.len() != 0
                     {
-                        let n = search.hits.len();
+                        let n = search.len();
                         let by = if key == Key::Char('n') { 1 } else { n - 1 };
                         search.selected = (search.selected + by) % n;
-                        self.viewport.jump(search.hits[search.selected]);
+                        if let Some(hit) = search.hit() {
+                            self.viewport.jump(hit);
+                        }
                     }
                 }
                 Key::Char('/') => self.search = Some(Search::default()),

@@ -24,7 +24,10 @@ pub(crate) use {
 
 use artifact::Artifacts;
 use project::Layout;
-pub(crate) use {row::Row, search::Hit};
+pub(crate) use {
+    row::Row,
+    search::{Hit, live_hits, normalize},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Anchor {
@@ -105,6 +108,8 @@ impl Cache {
 #[derive(Default)]
 pub struct Viewport {
     cache: Cache,
+    groups: HashMap<(ItemId, bool), Option<ItemGroup>>,
+    artifact_version: u64,
     anchor: Option<Anchor>,
     at_hit: bool,
     geometry: (u16, bool, bool),
@@ -234,17 +239,23 @@ impl Viewport {
         self.tool_display = tools;
     }
 
-    fn detail(&self, items: &[Item], i: usize) -> Detail {
-        let (_, expanded, thinking) = self.geometry;
+    fn group(&mut self, item: &Item) -> Option<ItemGroup> {
+        let thinking = self.geometry.2;
+        *self
+            .groups
+            .entry((item.id, thinking))
+            .or_insert_with(|| item_group(item, thinking))
+    }
+
+    fn detail(&mut self, items: &[Item], i: usize) -> Detail {
+        let (_, expanded, _) = self.geometry;
         let diffs = self.tool_display.inline_diffs;
         if expanded {
             Detail::Expanded
         } else if self.tool_display.grouped
             && matches!(items[i].kind, ion_core::ItemKind::Tool { .. })
         {
-            let next = items[i + 1..]
-                .iter()
-                .find_map(|item| item_group(item, thinking));
+            let next = items[i + 1..].iter().find_map(|item| self.group(item));
             Detail::Branch {
                 last: next != Some(ItemGroup::Tool),
                 diffs,
@@ -257,20 +268,24 @@ impl Viewport {
     fn layout(&mut self, items: &[Item], i: usize) -> Arc<Layout> {
         let (w, _, thinking) = self.geometry;
         let item = &items[i];
-        let Some(group) = item_group(item, thinking) else {
+        let Some(group) = self.group(item) else {
             return Arc::new(Layout::from_rows(Default::default()));
         };
-        let prev = last_group(&items[..i], thinking);
+        let prev = items[..i].iter().rev().find_map(|item| self.group(item));
         let lead_blank = group.lead_blank(prev);
         let detail = self.detail(items, i);
         if matches!(detail, Detail::Branch { .. }) {
             // Keep each child under its own item ID even when the group grows or expands.
             let mut out = row::Rows::default();
             if prev != Some(ItemGroup::Tool) {
-                let end = tool_run(items, i, thinking);
-                let run: Vec<_> = items[i..end]
+                let run: Vec<_> = items[i..]
                     .iter()
-                    .filter(|item| matches!(item.kind, ion_core::ItemKind::Tool { .. }))
+                    .map_while(|item| match self.group(item) {
+                        Some(ItemGroup::Tool) => Some(Some(item)),
+                        None => Some(None),
+                        _ => None,
+                    })
+                    .flatten()
                     .collect();
                 tool::group_head(&mut out, &run, w, lead_blank);
             }
@@ -290,6 +305,7 @@ impl Viewport {
     ) {
         self.artifacts.insert(artifact, preview);
         self.cache.invalidate(id);
+        self.artifact_version += 1;
     }
 
     pub fn scroll(&mut self, items: &[Item], live: usize, h: usize, by: isize) {

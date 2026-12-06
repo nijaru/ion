@@ -18,7 +18,7 @@ impl Hit {
     }
 }
 
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
@@ -67,17 +67,33 @@ fn match_run(text: &str, starts: &[(usize, usize)], query: &str, hits: &mut Vec<
     }
 }
 
+pub(crate) fn live_hits(live: [&[Row]; 4], query: &str) -> Vec<Hit> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    matching(live.into_iter().flatten(), query)
+        .into_iter()
+        .map(|row| Hit {
+            anchor: Anchor::LiveTail { row },
+            row,
+        })
+        .collect()
+}
+
 impl Viewport {
-    pub(crate) fn find(&mut self, items: &[Item], live: [&[Row]; 4], query: &str) -> Vec<Hit> {
+    pub(crate) fn artifact_version(&self) -> u64 {
+        self.artifact_version
+    }
+
+    pub(crate) fn committed_hits(&mut self, items: &[Item], query: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
-        let query = normalize(query);
         if query.is_empty() {
             return hits;
         }
         for (i, item) in items.iter().enumerate() {
             let layout = self.layout(items, i);
             hits.extend(
-                matching(layout.rows.iter(), &query)
+                matching(layout.rows.iter(), query)
                     .into_iter()
                     .filter_map(|row| {
                         Some(Hit {
@@ -87,14 +103,6 @@ impl Viewport {
                     }),
             );
         }
-        hits.extend(
-            matching(live.into_iter().flatten(), &query)
-                .into_iter()
-                .map(|row| Hit {
-                    anchor: Anchor::LiveTail { row },
-                    row,
-                }),
-        );
         hits
     }
 

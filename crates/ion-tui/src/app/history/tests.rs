@@ -1,4 +1,4 @@
-use ion_core::{Entry, OccurrenceId, Record, ToolStatus, TurnId};
+use ion_core::{Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus, TurnId};
 use ion_runtime::Notice;
 
 use super::*;
@@ -100,7 +100,7 @@ fn wrapped_phrase_jumps_to_its_starting_row() {
     );
     keys(&mut app, b"\x0f/alpha beta\r");
     let search = app.search.as_ref().unwrap();
-    assert_eq!(search.hits.len(), 1);
+    assert_eq!(search.len(), 1);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let top: String = frame.cells()[24..48].iter().map(|c| c.ch).collect();
@@ -134,8 +134,91 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
 }
 
 #[test]
+fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
+    let mut app = TuiApp::new(80, 8);
+    tool(&mut app, 1, "bash", "needle in history".into());
+    for seq in 2..=520 {
+        tool(&mut app, seq, "bash", "ordinary output".into());
+    }
+    keys(&mut app, b"\x0f/needle\r");
+    let committed = app.search.as_ref().unwrap().committed.as_ptr();
+    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+    for (text, n) in [("partial nee", 0), ("partial needle", 1), ("replaced", 0)] {
+        app.notice(Notice::Live {
+            rev: Seq(520),
+            turn: Some(TurnId(1)),
+            tail: LiveTail {
+                text: text.into(),
+                ..LiveTail::default()
+            },
+        })
+        .unwrap();
+        app.update_live(crate::Paint::Stream);
+        let _ = highlighted(&mut app);
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(search.committed.as_ptr(), committed);
+        assert_eq!(search.live.len(), n);
+        if n != 0 {
+            keys(&mut app, b"n");
+            assert_eq!(highlighted(&mut app), "partial needle");
+        } else {
+            assert!(highlighted(&mut app).contains("needle in history"));
+        }
+    }
+    tool(&mut app, 521, "bash", "another needle".into());
+    app.update_search();
+    assert_eq!(app.search.as_ref().unwrap().committed.len(), 2);
+}
+
+#[test]
+fn history_search_refreshes_when_an_artifact_arrives() {
+    use ion_core::{ArtifactId, ArtifactRef};
+
+    let mut app = TuiApp::new(80, 8);
+    let id = ArtifactId("capture".into());
+    app.notice(Notice::Committed(Record {
+        seq: Seq(1),
+        entry: Entry::ToolResult {
+            turn: TurnId(1),
+            occ: OccurrenceId {
+                seq: Seq(0),
+                idx: 0,
+            },
+            call_id: "call".into(),
+            tool: "bash".into(),
+            status: ToolStatus::Ok,
+            model_view: "ordinary output".into(),
+            artifact: Some(ArtifactRef {
+                id: id.clone(),
+                bytes: 16,
+                sha256: [0; 32],
+                complete: true,
+            }),
+            images: Vec::new(),
+        },
+    }))
+    .unwrap();
+    keys(&mut app, b"\x0f/needle\r");
+    assert_eq!(app.search.as_ref().unwrap().len(), 0);
+
+    app.viewport.artifact_loaded(
+        app.transcript.items()[0].id,
+        id,
+        Some(crate::view::artifact::Preview {
+            text: "needle in capture".into(),
+            tail: None,
+            clipped: false,
+        }),
+    );
+    app.update_search();
+    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+    keys(&mut app, b"n");
+    assert!(highlighted(&mut app).contains("needle in capture"));
+}
+
+#[test]
 fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
-    use ion_core::{AttemptId, LiveTail};
+    use ion_core::AttemptId;
     use ion_wire::{ContentPart, Message, Role, StopReason};
 
     let mut app = TuiApp::new(24, 9);
@@ -178,7 +261,7 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
     ] {
         keys(&mut app, keys_with_query);
         assert_eq!(
-            app.search.as_ref().unwrap().hits.len(),
+            app.search.as_ref().unwrap().len(),
             hits,
             "{keys_with_query:?}"
         );

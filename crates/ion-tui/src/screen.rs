@@ -145,6 +145,16 @@ impl Frame {
         self.cursor = cursor.filter(|&(x, y)| x < self.w && y < self.h);
     }
 
+    pub fn reset(&mut self, w: u16, h: u16) {
+        (self.w, self.h) = geometry(w, h);
+        self.cells.clear();
+        self.cells
+            .resize(usize::from(self.w) * usize::from(self.h), Cell::default());
+        self.extra.clear();
+        self.cursor = None;
+        self.picker = None;
+    }
+
     pub fn clear(&mut self) {
         self.cells.fill(Cell::default());
         self.extra.clear();

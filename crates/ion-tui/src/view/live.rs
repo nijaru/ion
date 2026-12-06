@@ -192,29 +192,57 @@ fn separator(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b == b'-')
 }
 
-fn held(src: &str, at: usize, block: &Block, w: u16, has_stable: bool) -> Rows {
-    let mut out = Rows::default();
-    let text = &src[at..];
-    if text.is_empty() {
-        return out;
-    }
-    if let Block::Fence {
-        mark,
-        body,
-        containers,
-        ..
-    } = block
-    {
-        let lang = fence(opening(&src[at..*body]).0)
-            .2
-            .split_whitespace()
-            .next();
+#[derive(Default)]
+struct FencePrefix {
+    body: usize,
+    end: usize,
+    rows: usize,
+}
+
+impl FencePrefix {
+    fn update(
+        &mut self,
+        out: &mut Rows,
+        src: &str,
+        at: usize,
+        block: &Block,
+        w: u16,
+        has_stable: bool,
+    ) {
+        let Block::Fence {
+            mark,
+            body,
+            containers,
+            ..
+        } = block
+        else {
+            *self = Self::default();
+            *out = held_prose(src, at, w, has_stable);
+            return;
+        };
         let rail = Row::plain("│ ", BORDER);
-        if let Some(lang) = lang {
-            out.literal(lang, CODE, &rail, &rail, w, at);
+        if self.body != *body {
+            *self = Self {
+                body: *body,
+                end: *body,
+                rows: 0,
+            };
+            *out = Rows::default();
+            if let Some(lang) = fence(opening(&src[at..*body]).0)
+                .2
+                .split_whitespace()
+                .next()
+            {
+                out.literal(lang, CODE, &rail, &rail, w, at);
+            }
+        } else {
+            out.rows.truncate(self.rows);
+            out.starts.truncate(self.rows);
         }
-        let mut start = *body;
-        for line in src[*body..].split_inclusive('\n') {
+        let needs_lead = has_stable && self.rows == 0;
+        let mut keep = out.rows.len();
+        let mut start = self.end;
+        for line in src[start..].split_inclusive('\n') {
             let content = inside(line, containers).unwrap_or(line);
             let (c, _, rest) = fence(content);
             // A closing line is not code, even while its fence marker is still arriving.
@@ -230,12 +258,24 @@ fn held(src: &str, at: usize, block: &Block, w: u16, has_stable: bool) -> Rows {
                 );
             }
             start += line.len();
+            if line.ends_with('\n') {
+                self.end = start;
+                keep = out.rows.len();
+            }
         }
-        if has_stable && !out.rows.is_empty() {
+        if needs_lead && !out.rows.is_empty() {
             out.rows.insert(0, Row::default());
             out.starts.insert(0, at.saturating_sub(1));
+            keep += usize::from(keep != 0);
         }
-    } else {
+        self.rows = keep;
+    }
+}
+
+fn held_prose(src: &str, at: usize, w: u16, has_stable: bool) -> Rows {
+    let mut out = Rows::default();
+    let text = &src[at..];
+    if !text.is_empty() {
         let empty = Row::default();
         if has_stable
             && src[..at]
@@ -271,13 +311,18 @@ pub(crate) struct LiveRows {
     stable_len: usize,
     stable: Rows,
     held: Rows,
+    fence: FencePrefix,
     reasoning: Rows,
+    reason_end: usize,
+    reason_rows: usize,
     lead: Option<Row>,
 }
 
 impl LiveRows {
-    pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) {
+    pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
+        let mut changed = false;
         if !append || self.geometry != (w, thinking) {
+            changed = self.has_content();
             *self = Self {
                 geometry: (w, thinking),
                 ..Self::default()
@@ -289,7 +334,8 @@ impl LiveRows {
                 self.stable = markdown::render(&live.text[..stable], w);
                 self.stable_len = stable;
             }
-            self.held = held(
+            self.fence.update(
+                &mut self.held,
                 &live.text,
                 stable,
                 &self.cut.block,
@@ -297,14 +343,25 @@ impl LiveRows {
                 !self.stable.rows.is_empty(),
             );
             self.text_len = live.text.len();
+            changed = true;
         }
         if thinking && self.reasoning_len != live.reasoning.len() {
-            let mut rows = Rows::default();
+            let rows = &mut self.reasoning;
+            rows.rows.truncate(self.reason_rows);
+            rows.starts.truncate(self.reason_rows);
             let rail = Row::plain("  │ ", BORDER);
-            rows.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
-            self.reasoning = rows;
+            let text = &live.reasoning[self.reason_end..];
+            rows.literal(text, THINK, &rail, &rail, w, self.reason_end);
+            if let Some(end) = text.rfind('\n') {
+                // The final row belongs to the mutable suffix even after a trailing newline.
+                self.reason_end += end + 1;
+                self.reason_rows = self.reason_rows
+                    + rows.starts[self.reason_rows..].partition_point(|&at| at < self.reason_end);
+            }
             self.reasoning_len = live.reasoning.len();
+            changed = true;
         }
+        changed
     }
 
     pub fn has_content(&self) -> bool {
@@ -347,5 +404,76 @@ impl LiveRows {
             &self.stable.rows,
             &self.held.rows,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_wrap_matches_one_shot_across_resize_close_and_reset() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for (text, reason, w, append) in [
+            ("Intro\n\n> ```rust\r\n> α\t 👩", "αβγ\r", 8, true),
+            (
+                "🏽‍💻\r\n> \n> **literal**\n> ``",
+                "\n\nA tab\t and a wrap\n",
+                8,
+                true,
+            ),
+            ("", "", 14, true),
+            ("`", "last e", 14, true),
+            ("\n", "\u{301}\n", 14, true),
+            ("```\nnew\nunfinished", "replacement", 14, false),
+            ("\n", "\nmore", 14, true),
+            ("", "", 3, true),
+            ("", "", 3, false),
+        ] {
+            if !append {
+                live = LiveTail::default();
+            }
+            live.text.push_str(text);
+            live.reasoning.push_str(reason);
+            rows.update(&live, w, true, append);
+            let mut want = LiveRows::default();
+            want.update(&live, w, true, false);
+            assert_eq!(rows.slices(), want.slices());
+            assert_eq!(rows.stable.starts, want.stable.starts);
+            assert_eq!(rows.held.starts, want.held.starts);
+            let rail = Row::plain("  │ ", BORDER);
+            let mut reason = Rows::default();
+            if !live.reasoning.is_empty() {
+                reason.literal(&live.reasoning, THINK, &rail, &rail, w, 0);
+            }
+            assert_eq!(rows.reasoning.rows, reason.rows);
+            assert_eq!(rows.reasoning.starts, reason.starts);
+            if live.text.ends_with("```\n") {
+                assert_eq!(rows.stable.rows, markdown::render(&live.text, w).rows);
+            }
+        }
+    }
+
+    #[test]
+    fn completed_fence_and_reasoning_rows_survive_append() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail {
+            text: "```\nfirst complete line\nsecond".into(),
+            reasoning: "first complete line\nsecond".into(),
+            ..LiveTail::default()
+        };
+        rows.update(&live, 80, true, false);
+        let first = |rows: &LiveRows| {
+            [
+                rows.held.rows[0].spans[1].text.as_ptr(),
+                rows.reasoning.rows[0].spans[1].text.as_ptr(),
+            ]
+        };
+        let old = first(&rows);
+        live.text.push_str(" line\nnext");
+        live.reasoning.push_str(" line\nnext");
+        rows.update(&live, 80, true, true);
+        assert_eq!(first(&rows), old);
     }
 }

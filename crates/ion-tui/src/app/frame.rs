@@ -10,11 +10,14 @@ impl TuiApp {
         let thinking = self.thinking;
         if paint == Paint::Stream || self.live_dirty || self.live_geometry != Some((w, thinking)) {
             let live = self.transcript.live();
-            self.live_rows.update(live, w, thinking, self.live_append);
+            if self.live_rows.update(live, w, thinking, self.live_append)
+                && let Some(search) = &mut self.search
+            {
+                search.live_changed();
+            }
             self.live_append = true;
             self.live_geometry = Some((w, thinking));
             self.live_dirty = false;
-            self.invalidate_search();
         }
     }
 

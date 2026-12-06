@@ -155,7 +155,9 @@ fn shadow_only_advances_after_the_entire_write_and_flush() {
     );
     first.set_cursor(Some((5, 0)));
     assert_eq!(want.paint(first.clone()).unwrap(), WriteStatus::Drained);
-    assert_eq!(got.paint(first.clone()).unwrap(), WriteStatus::Accepted);
+    let submitted = first.clone();
+    let retired = submitted.cells().as_ptr();
+    assert_eq!(got.paint(submitted).unwrap(), WriteStatus::Accepted);
     assert!(got.shadow().is_none());
     while got.drain().unwrap() == WriteStatus::Accepted {
         assert!(got.shadow().is_none());
@@ -170,9 +172,15 @@ fn shadow_only_advances_after_the_entire_write_and_flush() {
     assert_eq!(second.cells()[35].width, 0);
     assert_eq!(want.paint(second.clone()).unwrap(), WriteStatus::Drained);
     assert_eq!(got.paint(second.clone()).unwrap(), WriteStatus::Accepted);
+    let spare = got.frame(12, 3);
+    assert_ne!(spare.cells().as_ptr(), retired);
     while got.drain().unwrap() == WriteStatus::Accepted {
         assert_eq!(got.shadow(), Some(&first));
     }
+    assert_eq!(got.shadow(), Some(&second));
+    let recycled = got.frame(10, 3);
+    assert_eq!(recycled.cells().as_ptr(), retired);
+    assert_eq!(recycled, Frame::new(10, 3));
     assert_eq!(got.shadow(), Some(&second));
     let expected = want.into_inner();
     assert!(expected.starts_with(b"\x1b[?2026h"));

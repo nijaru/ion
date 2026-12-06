@@ -28,6 +28,7 @@ pub(super) struct Terminal {
     decoder: Decoder,
     paste: Paste,
     initial_cursor: Option<(u16, u16)>,
+    cursor_probe: CursorProbe,
     early: VecDeque<TermEvent>,
     deadline: Option<Instant>,
     eof: bool,
@@ -58,6 +59,7 @@ impl Terminal {
             decoder: Decoder::default(),
             paste: Paste::default(),
             initial_cursor: None,
+            cursor_probe: CursorProbe::default(),
             early: VecDeque::new(),
             deadline: None,
             eof: false,
@@ -81,7 +83,7 @@ impl Terminal {
 
     fn probe_cursor(&mut self) -> Option<(u16, u16)> {
         const TIMEOUT: Duration = Duration::from_millis(100);
-        if self.paste.active || self.paste.matched != 0 {
+        if !self.cursor_probe.ready(Instant::now(), &self.paste) {
             return None;
         }
         let geometry = size(&self.fd).ok()?;
@@ -90,9 +92,11 @@ impl Terminal {
         let mut input = Vec::new();
         let mut buf = [0; 4096];
         let mut cursor = None;
+        let mut timed_out = false;
         while input.len() < buf.len() {
             let left = at.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                timed_out = true;
                 break;
             }
             let timeout = Timespec {
@@ -100,7 +104,10 @@ impl Terminal {
                 tv_nsec: left.subsec_nanos().into(),
             };
             match poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&timeout)) {
-                Ok(0) => break,
+                Ok(0) => {
+                    timed_out = true;
+                    break;
+                }
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(_) => break,
@@ -125,6 +132,9 @@ impl Terminal {
             }
         }
         self.paste.feed(&input);
+        if timed_out {
+            self.cursor_probe.timeout(Instant::now(), &self.paste);
+        }
         self.early.extend(self.decoder.feed(&input));
         self.deadline = self
             .decoder
@@ -194,6 +204,25 @@ impl Terminal {
         self.eof = true;
         events.extend(self.decoder.finish());
         false
+    }
+}
+
+#[derive(Default)]
+struct CursorProbe {
+    retry_at: Option<Instant>,
+}
+
+impl CursorProbe {
+    const COOLDOWN: Duration = Duration::from_millis(500);
+
+    fn ready(&self, now: Instant, paste: &Paste) -> bool {
+        !paste.active && paste.matched == 0 && self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    fn timeout(&mut self, now: Instant, paste: &Paste) {
+        if !paste.active && paste.matched == 0 {
+            self.retry_at = Some(now + Self::COOLDOWN);
+        }
     }
 }
 
@@ -369,6 +398,29 @@ fn cursor_reply_rejects_coordinates_outside_the_viewport() {
     let mut buf = bytes.to_vec();
     assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
     assert_eq!(buf, bytes);
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_timeout_skips_resize_probes_until_cooldown_expires() {
+    let now = Instant::now();
+    let mut probe = CursorProbe::default();
+    let mut paste = Paste::default();
+    assert!(probe.ready(now, &paste));
+    paste.feed(b"\x1b[20");
+    assert!(!probe.ready(now, &paste));
+    probe.timeout(now, &paste);
+    paste.feed(b"0~text");
+    assert!(!probe.ready(now, &paste));
+    probe.timeout(now, &paste);
+    paste.feed(b"\x1b[201~");
+    assert!(probe.ready(now, &paste));
+
+    probe.timeout(now, &paste);
+    for ms in [0, 16, 100, 499] {
+        assert!(!probe.ready(now + Duration::from_millis(ms), &paste));
+    }
+    assert!(probe.ready(now + CursorProbe::COOLDOWN, &paste));
 }
 
 pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {

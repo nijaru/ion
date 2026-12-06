@@ -110,6 +110,9 @@ impl Pending {
 pub struct ShadowDiff<W> {
     out: W,
     shadow: Option<Frame>,
+    retired: Option<Frame>,
+    reuse_frames: bool,
+    scratch: Vec<u8>,
     pending: Option<Pending>,
     surface: Surface,
     geometry: (u16, u16),
@@ -136,6 +139,9 @@ impl<W: Write> ShadowDiff<W> {
             dock: None,
             inline_origin: None,
             shadow: None,
+            retired: None,
+            reuse_frames: false,
+            scratch: Vec::new(),
             pending: None,
             surface: Surface::Screen,
             geometry: (0, 0),
@@ -154,6 +160,17 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn shadow(&self) -> Option<&Frame> {
         self.shadow.as_ref()
+    }
+
+    /// Builds a blank frame using retired storage, never the shadow or a pending write.
+    pub fn frame(&mut self, w: u16, h: u16) -> Frame {
+        self.reuse_frames = true;
+        if let Some(mut frame) = self.retired.take() {
+            frame.reset(w, h);
+            frame
+        } else {
+            Frame::new(w, h)
+        }
     }
 
     pub fn into_inner(self) -> W {
@@ -265,15 +282,22 @@ impl<W: Write> ShadowDiff<W> {
         if let Some(mut p) = self.pending.take() {
             self.publishing = p.row.is_some();
             p.check_geometry(&self.out, self.probe);
-            if p.min_height.is_some() {
-                self.shadow = None;
+            let retired = if p.min_height.is_some() {
+                let old = self.shadow.take();
+                p.frame.or(old)
             } else if p.row.is_some() {
                 if let Some(frame) = &mut self.shadow {
                     frame.clear();
                 }
+                None
             } else {
-                self.shadow = p.frame;
+                std::mem::replace(&mut self.shadow, p.frame)
+            };
+            if self.reuse_frames && retired.is_some() {
+                self.retired = retired;
             }
+            p.buf.clear();
+            self.scratch = p.buf;
             // History swaps buffers without rebuilding the primary dock.
             match (self.surface, p.surface) {
                 (Surface::Alt { .. }, None)
@@ -316,6 +340,9 @@ impl<W: Write> ShadowDiff<W> {
         }
         let resized = self.resized_inline();
         if !resized && !self.publishing && self.shadow.as_ref() == Some(&frame) {
+            if self.reuse_frames {
+                self.retired = Some(frame);
+            }
             return Ok(WriteStatus::Drained);
         }
         let (w, h) = frame.size();
@@ -476,12 +503,12 @@ impl<W: Write> ShadowDiff<W> {
         )
     }
 
-    fn update(&self) -> Vec<u8> {
-        if self.publishing {
-            Vec::new()
-        } else {
-            BEGIN.to_vec()
+    fn update(&mut self) -> Vec<u8> {
+        let mut buf = std::mem::take(&mut self.scratch);
+        if !self.publishing {
+            buf.extend_from_slice(BEGIN);
         }
+        buf
     }
 
     fn require_idle(&self) -> io::Result<()> {

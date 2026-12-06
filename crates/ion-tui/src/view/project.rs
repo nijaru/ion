@@ -313,3 +313,73 @@ impl Layout {
             + self.rows.iter().map(Row::bytes).sum::<usize>()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ion_core::{ItemId, Seq, ToolStatus};
+    use ion_wire::Role;
+
+    use super::{
+        super::{ToolDisplay, Viewport},
+        *,
+    };
+
+    #[test]
+    fn cached_groups_keep_thinking_visibility_and_tool_neighbors() {
+        let tool = |name: &str| ItemKind::Tool {
+            call_id: name.into(),
+            tool: name.into(),
+            target: None,
+            status: ToolStatus::Ok,
+            preview: String::new(),
+            artifact: None,
+            images: vec![],
+        };
+        let items = [
+            tool("read"),
+            ItemKind::Assistant(Message {
+                role: Role::Assistant,
+                parts: vec![
+                    ContentPart::Text("[hidden]: /hidden\n".into()),
+                    ContentPart::Reasoning {
+                        text: "reasoning".into(),
+                        sig: None,
+                    },
+                ],
+            }),
+            tool("write"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| Item {
+            id: ItemId {
+                seq: Seq(i as u64 + 1),
+                sub: 0,
+            },
+            kind,
+        })
+        .collect::<Vec<_>>();
+        let mut view = Viewport::default();
+        let tools = ToolDisplay {
+            grouped: true,
+            inline_diffs: true,
+        };
+        for thinking in [false, true, false, true] {
+            view.set_geometry(80, false, thinking, tools);
+            let rows = view.render(&items, [&[]; 4], 20, None);
+            let cached = view.groups.clone();
+            for item in &items {
+                assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));
+            }
+            assert_eq!(
+                view.detail(&items, 0),
+                Detail::Branch {
+                    last: thinking,
+                    diffs: true
+                }
+            );
+            assert_eq!(rows, view.render(&items, [&[]; 4], 20, None));
+            assert_eq!(cached, view.groups);
+        }
+    }
+}
