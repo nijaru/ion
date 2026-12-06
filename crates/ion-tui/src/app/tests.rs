@@ -365,6 +365,26 @@ fn escape_in_history_restores_the_previous_mode_without_interrupting() {
 }
 
 #[test]
+fn ctrl_c_closes_history_without_touching_draft_or_turn() {
+    for active in [None, Some(TurnId(1))] {
+        let mut app = TuiApp::new(80, 24);
+        if let Some(turn) = active {
+            app.activate(turn);
+        }
+        app.composer.insert("unsent draft");
+        key(&mut app, Key::Left);
+        let caret = app.composer.caret();
+        key(&mut app, Key::Ctrl('o'));
+        key(&mut app, Key::Ctrl('c'));
+        assert_eq!(app.mode(), crate::Mode::Inline);
+        assert_eq!(app.composer.text(), "unsent draft");
+        assert_eq!(app.composer.caret(), caret);
+        assert_eq!(app.active, active);
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
 fn sgr_mouse_wheel_scrolls_viewer() {
     use crate::{Decoder, Mode};
     use ion_core::{Entry, Record, WallMs};
@@ -429,7 +449,7 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     let now = std::time::Instant::now();
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(now, &mut out).unwrap();
-    assert_eq!(app.dock, 5);
+    assert_eq!(24 - app.dock_layout().live.start, 5);
     let frame = out.shadow().unwrap();
     assert_eq!(frame.cursor(), Some((2, 21)));
     let row: String = frame.cells().iter().skip(23 * 80).map(|c| c.ch).collect();

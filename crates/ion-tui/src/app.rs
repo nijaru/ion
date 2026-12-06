@@ -97,8 +97,6 @@ pub struct TuiApp {
     min_height: Option<u16>,
     mode: Mode,
     previous: Mode,
-    surface: Option<Mode>,
-    dock: u16,
     next_item: usize,
     header_lead_blank: bool,
     header_consumed: bool,
@@ -153,8 +151,6 @@ impl TuiApp {
             min_height: None,
             mode: Mode::Inline,
             previous: Mode::Inline,
-            surface: None,
-            dock: 0,
             next_item: 0,
             header_lead_blank: false,
             header_consumed: false,
@@ -366,10 +362,16 @@ impl TuiApp {
         };
         self.update_live(paint);
         let layout = self.dock_layout();
-        if !self.sync_surface(out, &layout)?
-            || out.clear_resized_dock(cursor)? != WriteStatus::Drained
-            || !self.publish(out)?
-        {
+        let surface = if self.mode == Mode::Inline {
+            let rows = self.size.1 - layout.live.start;
+            match out.enter_inline(rows)? {
+                WriteStatus::Drained => out.clear_resized_dock(cursor)?,
+                status => status,
+            }
+        } else {
+            out.enter_alt(cursor)?
+        };
+        if surface != WriteStatus::Drained || !self.publish(out)? {
             self.scheduler.immediate();
             return Ok(None);
         }

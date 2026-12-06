@@ -138,7 +138,9 @@ impl TuiApp {
                 self.actions.push_back(Action::EditDraft)
             }
             Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
-            Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
+            Key::Escape | Key::Ctrl('c') if self.mode == Mode::Viewer => {
+                self.set_mode(self.previous);
+            }
             Key::Ctrl('c') | Key::Escape if self.busy() => {
                 self.request_stop();
             }

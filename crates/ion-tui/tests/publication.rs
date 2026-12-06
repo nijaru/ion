@@ -177,7 +177,44 @@ fn history_return_publishes_queued_items_once_after_coalesced_resize() {
         .unwrap_or_else(|| panic!("{primary:?}"));
     assert!(erase < primary.find("HISTORYROW").unwrap());
     assert_eq!(primary.matches("HISTORYROW").count(), 1);
-    assert!(!primary.contains(['\n']));
+    // Without CPR after reflow, reserve a fresh dock, then publish two transcript rows.
+    assert_eq!(primary.matches('\n').count(), 5 + 2, "{primary:?}");
+}
+
+#[test]
+fn a_resize_can_cancel_the_untouched_park_without_switching_buffers() {
+    for reverse in [false, true] {
+        let mut app = TuiApp::new(40, 16);
+        let writer = Rc::new(RefCell::new(Out::default()));
+        let mut out = ShadowDiff::new(Writer(writer.clone()));
+        out.set_inline_origin(Some((0, 5)));
+        let now = Instant::now();
+        let mut events = VecDeque::new();
+        app.pump(&mut events, now, &mut out).unwrap();
+        let at = writer.borrow().buf.len();
+        writer.borrow_mut().blocked = true;
+        events.push_back(TermEvent::Key(Key::Ctrl('o')));
+        assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+        assert_eq!(writer.borrow().buf.len(), at);
+        events.push_back(TermEvent::Resize(30, 12));
+        if reverse {
+            events.push_back(TermEvent::Key(Key::Ctrl('o')));
+        }
+        writer.borrow_mut().blocked = false;
+        app.pump(&mut events, now, &mut out).unwrap();
+        let writer = writer.borrow();
+        let bytes = std::str::from_utf8(&writer.buf[at..]).unwrap();
+        assert_eq!(bytes.matches("\x1b[?1049h").count(), usize::from(!reverse));
+        if !reverse {
+            assert!(
+                !bytes
+                    .split_once("\x1b[?1049h")
+                    .unwrap()
+                    .0
+                    .contains("\x1b[J")
+            );
+        }
+    }
 }
 
 #[test]

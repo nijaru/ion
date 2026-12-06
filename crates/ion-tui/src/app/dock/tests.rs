@@ -116,7 +116,7 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         assert!(row(frame, 11).starts_with("› /model"));
         assert!(row(frame, 17).trim().is_empty());
         if mode == Mode::Inline {
-            assert_eq!(app.dock, 11);
+            assert_eq!(app.size.1 - app.dock_layout().live.start, 11);
         }
     }
 }

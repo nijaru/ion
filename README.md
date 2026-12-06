@@ -4,10 +4,10 @@ Ion is an unreleased v0 Rust agent engine and coding application. One sans-I/O t
 
 ## Run Ion
 
-Build with `cargo build --locked --bin ion`. Set `OPENAI_API_KEY` and
-select a model for your account with `ion use openai MODEL`, or use
-`ion models` to see the other providers. Run `ion doctor` to check
-credentials, session storage, and compaction settings.
+Build with `cargo build --locked --bin ion`. Run `ion` in a terminal to
+sign in and pick a model, or configure a route explicitly with `ion use`.
+`ion models` lists providers and routes; `ion doctor` checks credentials,
+session storage, and compaction settings.
 
 ```sh
 ion
@@ -23,6 +23,17 @@ selects print mode. Piped stdin is prepended to the first prompt, or used
 as the prompt on its own. Multiple positional prompts run in order in the
 same session and stop at the first unsuccessful turn. Use `--` before a
 prompt that starts with a hyphen or matches a subcommand name.
+
+In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
+`/settings` changes display options. `Enter` sends a steer during a turn;
+`Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
+`ion -c` reopens the latest session in the current folder, and `ion -r`
+opens the session picker. Reopening does not rerun any work.
+
+Inline is the default and preserves the shell’s native scrollback. Some
+terminals can move the visible draft into scrollback during a sharp resize,
+before Ion can repaint it. Start with `ion --fullscreen` to keep drafts on
+the alternate screen instead.
 
 Ion builds a coding-agent system prompt with the active tools, workspace
 and agent-home instructions, and discovered skill descriptions. Skills
@@ -47,7 +58,7 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   to disable compaction, and `--compaction-model PROVIDER/MODEL` or
   `--context-window TOKENS` to tune it.
 - Use `--session PATH` to choose a journal, `--no-session` for memory
-  only, and `ion -p --resume --session PATH` to recover an interrupted
+  only, and `ion -p --recover-turn --session PATH` to recover an interrupted
   turn. `ion -p --json` emits JSONL with a final settlement and committed
   token usage for each turn.
 

@@ -43,6 +43,8 @@ struct Dock {
     cursor: u16,
     x: u16,
     widths: Vec<u16>,
+    parked: bool,
+    position_lost: bool,
 }
 
 impl Dock {
@@ -54,6 +56,8 @@ impl Dock {
             cursor: top,
             x: 0,
             widths: Vec::new(),
+            parked: false,
+            position_lost: false,
         }
     }
 
@@ -92,6 +96,7 @@ struct Pending {
     dock: Option<Dock>,
     marks: Vec<(usize, u8)>,
     row: Option<RowWrite>,
+    park: Option<(usize, usize)>,
     advanced: bool,
 }
 
@@ -226,6 +231,17 @@ impl<W: Write> ShadowDiff<W> {
             None => None,
         };
         while p.off < p.buf.len() {
+            if let Some((start, end)) = p.park {
+                p.check_geometry(&self.out, self.probe);
+                if p.min_height.is_some() && (p.off == start || p.off == end - 3) {
+                    p.off = end;
+                    p.park = None;
+                    p.dock = self.dock.clone();
+                    if let Some(dock) = &mut p.dock {
+                        dock.position_lost = true;
+                    }
+                }
+            }
             if let Some((at, n)) = advance.filter(|&(at, _)| at == p.off) {
                 p.check_geometry(&self.out, self.probe);
                 if p.min_height.is_some() {
@@ -243,6 +259,14 @@ impl<W: Write> ShadowDiff<W> {
                     && p.off < at
                 {
                     end = end.min(at);
+                }
+            }
+            if let Some((start, after)) = p.park {
+                // Recheck the size before the cursor move and again before the erase.
+                for boundary in [start, after - 3] {
+                    if p.off < boundary {
+                        end = end.min(boundary);
+                    }
                 }
             }
             if let Some(&(at, _)) = p.marks.first() {
@@ -430,9 +454,13 @@ impl<W: Write> ShadowDiff<W> {
 
     pub fn enter_inline(&mut self, rows: u16) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        if matches!(self.surface, Surface::Inline(_)) {
-            self.surface = Surface::Inline(rows);
-            return Ok(WriteStatus::Drained);
+        match self.surface {
+            Surface::Alt { .. } => return self.leave_alt(Some(rows)),
+            Surface::Inline(_) => {
+                self.surface = Surface::Inline(rows);
+                return Ok(WriteStatus::Drained);
+            }
+            Surface::Screen => {}
         }
         let mut buf = self.update();
         let dock = self.open_dock(&mut buf, rows)?;
@@ -474,6 +502,19 @@ impl<W: Write> ShadowDiff<W> {
         if row.is_none() {
             buf.extend_from_slice(END);
         }
+        self.queue(buf, frame, surface, dock, marks, row);
+        self.drain()
+    }
+
+    fn queue(
+        &mut self,
+        buf: Vec<u8>,
+        frame: Option<Frame>,
+        surface: Option<Surface>,
+        dock: Option<Dock>,
+        marks: Vec<(usize, u8)>,
+        row: Option<RowWrite>,
+    ) {
         self.pending = Some(Pending {
             buf,
             off: 0,
@@ -484,8 +525,8 @@ impl<W: Write> ShadowDiff<W> {
             dock,
             marks,
             row,
+            park: None,
             advanced: false,
         });
-        self.drain()
     }
 }

@@ -3,10 +3,16 @@ use std::io::{self, Write};
 use super::{Modes, ShadowDiff, Surface, WriteStatus, ansi::mode};
 
 impl<W: Write> ShadowDiff<W> {
-    pub fn enter_alt(&mut self) -> io::Result<WriteStatus> {
+    pub fn enter_alt(
+        &mut self,
+        cursor: impl FnOnce() -> Option<(u16, u16)>,
+    ) -> io::Result<WriteStatus> {
         self.require_idle()?;
         if matches!(self.surface, Surface::Alt { .. }) {
             return Ok(WriteStatus::Drained);
+        }
+        if self.park_inline(cursor)? == WriteStatus::Accepted {
+            return Ok(WriteStatus::Accepted);
         }
         let mut buf = self.update();
         let mut marks = Vec::new();
@@ -28,7 +34,13 @@ impl<W: Write> ShadowDiff<W> {
         let surface = Surface::Alt {
             inline: matches!(self.surface, Surface::Inline(_)),
         };
-        self.start(buf, None, Some(surface), self.dock.clone(), marks, None)
+        let dock = self.dock.clone().map(|mut dock| {
+            if !dock.parked {
+                dock.position_lost = true;
+            }
+            dock
+        });
+        self.start(buf, None, Some(surface), dock, marks, None)
     }
 
     /// `None` restores the primary screen without allocating a new inline dock.
@@ -45,7 +57,9 @@ impl<W: Write> ShadowDiff<W> {
         mode(&mut buf, &mut marks, b"\x1b[<u", flags);
         mode(&mut buf, &mut marks, b"\x1b[?1049l", flags & !Modes::ALT);
         let dock = if inline {
-            self.dock.clone()
+            self.dock
+                .clone()
+                .filter(|dock| inline_rows.is_some() || !(dock.parked || dock.position_lost))
         } else if let Some(rows) = inline_rows {
             if self.min_height.is_some() {
                 self.inline_origin = None;

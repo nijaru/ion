@@ -113,7 +113,7 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.status = Some("no spare status row".into());
     feed(&mut app, b"/");
     app.render(Instant::now(), &mut out).unwrap();
-    assert_eq!(app.dock, 6);
+    assert_eq!(app.size.1 - app.dock_layout().live.start, 6);
     let frame = out.shadow().unwrap();
     assert!(row(frame, 2).starts_with("› /"));
     assert!(row(frame, 3).starts_with('─'));

@@ -135,8 +135,6 @@ mod local {
             }
             let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
             next.set_mode(app.mode);
-            next.surface = app.surface;
-            next.dock = app.dock;
             next.header_lead_blank = app.header_consumed && app.next_item > 0;
             next.apply_ui_prefs(app.ui_prefs());
             next.composer = std::mem::take(&mut app.composer);
@@ -433,7 +431,6 @@ mod local {
         out.set_inline_origin(tty.resume()?);
         let (w, h) = tty.size();
         app.resize(w, h);
-        app.surface = None;
         Ok(())
     }
 

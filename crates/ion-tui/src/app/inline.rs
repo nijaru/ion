@@ -4,9 +4,7 @@ use ion_core::{Item, ItemKind};
 
 use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_run};
 
-use super::{
-    Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, dock::DockLayout, footer::Footer,
-};
+use super::{Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer::Footer};
 
 #[derive(Clone, Copy)]
 pub(super) enum PendingRow {
@@ -29,28 +27,6 @@ fn tools(items: &[Item]) -> Vec<&Item> {
 }
 
 impl TuiApp {
-    pub(super) fn sync_surface<W: Write>(
-        &mut self,
-        out: &mut ShadowDiff<W>,
-        layout: &DockLayout,
-    ) -> Result<bool, TuiError> {
-        let rows = if self.mode == Mode::Inline {
-            self.size.1 - layout.live.start
-        } else {
-            0
-        };
-        let status = match (self.surface, self.mode) {
-            (Some(Mode::Inline), Mode::Inline) if rows == self.dock => WriteStatus::Drained,
-            (None | Some(Mode::Inline), Mode::Inline) => out.enter_inline(rows)?,
-            (None | Some(Mode::Inline), _) => out.enter_alt()?,
-            (Some(_), Mode::Inline) => out.leave_alt(Some(rows))?,
-            _ => WriteStatus::Drained,
-        };
-        self.surface = Some(self.mode);
-        self.dock = rows;
-        Ok(status == WriteStatus::Drained)
-    }
-
     pub(super) fn finish_row<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
         let Some(status) = out.take_row() else {
             return true;

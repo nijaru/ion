@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use super::{
     super::{Span, Style, geometry, glyphs},
-    Dock, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
+    Dock, END, ROW_BYTES, RowWrite, ShadowDiff, Surface, WriteStatus, attributes, position,
 };
 
 impl<W: Write> ShadowDiff<W> {
@@ -24,20 +24,64 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(self.surface), Some(dock), Vec::new(), None)
     }
 
+    pub(super) fn park_inline(
+        &mut self,
+        cursor: impl FnOnce() -> Option<(u16, u16)>,
+    ) -> io::Result<WriteStatus> {
+        let (Surface::Inline(_), Some(dock)) = (self.surface, &self.dock) else {
+            return Ok(WriteStatus::Drained);
+        };
+        if dock.parked || dock.position_lost {
+            return Ok(WriteStatus::Drained);
+        }
+        let (w, h) = self.geometry;
+        let mut next = if self.dock_moved(dock) {
+            let Some((_, y)) = cursor().filter(|&(x, y)| x < w && y < h) else {
+                // The primary viewport may still contain a draft. Without a reliable
+                // anchor, switching is safer than guessing which visible rows to erase.
+                if let Some(dock) = &mut self.dock {
+                    dock.position_lost = true;
+                }
+                return Ok(WriteStatus::Drained);
+            };
+            Dock::at(
+                self.geometry,
+                dock.rows.min(h),
+                y.saturating_sub(self.dock_offset(dock)),
+            )
+        } else {
+            Dock::at(self.geometry, dock.rows, dock.top)
+        };
+        let mut buf = self.update();
+        let start = buf.len();
+        position(&mut buf, 0, next.top)?;
+        buf.extend_from_slice(b"\x1b[J");
+        let end = buf.len();
+        buf.extend_from_slice(END);
+        next.parked = true;
+        self.queue(buf, None, None, Some(next), Vec::new(), None);
+        if let Some(p) = &mut self.pending {
+            p.park = Some((start, end));
+        }
+        self.drain()
+    }
+
     pub(crate) fn clear_inline(&mut self) -> io::Result<WriteStatus> {
         if !matches!(self.surface, Surface::Inline(_)) || self.dock.is_none() {
             return Ok(WriteStatus::Drained);
         }
         self.require_idle()?;
         let mut buf = self.update();
-        if let Some(dock) = &self.dock {
+        if let Some(dock) = &self.dock
+            && !dock.position_lost
+        {
             self.erase_dock(&mut buf, dock, None)?;
         }
         self.start(buf, None, Some(Surface::Screen), None, Vec::new(), None)
     }
 
     fn dock_moved(&self, dock: &Dock) -> bool {
-        self.min_height.is_some() || dock.size != self.geometry
+        dock.position_lost || self.min_height.is_some() || dock.size != self.geometry
     }
 
     pub(super) fn resized_inline(&self) -> bool {
@@ -107,7 +151,19 @@ impl<W: Write> ShadowDiff<W> {
         let rows = rows.min(h);
         let moved = self.dock_moved(dock);
         if !moved && dock.rows == rows {
-            return Ok(dock.clone());
+            let mut next = dock.clone();
+            next.parked = false;
+            return Ok(next);
+        }
+        if dock.position_lost || (moved && dock.parked && cursor_y.is_none()) {
+            // After reflow or scrollback pullback, only the terminal knows the anchor.
+            position(buf, 0, h - 1)?;
+            for _ in 0..rows {
+                buf.extend_from_slice(b"\r\n");
+            }
+            let next = Dock::bottom(self.geometry, rows);
+            position(buf, 0, next.top)?;
+            return Ok(next);
         }
         self.erase_dock(buf, dock, cursor_y)?;
         let top = if let Some(y) = cursor_y {

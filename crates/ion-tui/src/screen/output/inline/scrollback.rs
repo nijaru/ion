@@ -247,7 +247,7 @@ fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
             .eq(["dock", "dock", "dock", "dock", "", "", ""])
     );
 
-    out.enter_alt().unwrap();
+    out.enter_alt(|| None).unwrap();
     out.paint(Frame::new(24, 16)).unwrap();
     out.leave_alt(Some(4)).unwrap();
     assert!(!out.resized_inline());
@@ -466,7 +466,7 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
         let mut out = start(&term, Some((0, 12)));
         repaint(&mut out, 4);
         if alt {
-            out.enter_alt().unwrap();
+            out.enter_alt(|| None).unwrap();
         }
         term.drain(&mut out);
         term.resize(20, 12);
@@ -484,11 +484,123 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
         publish(&mut out, &["new-1", "new-2"]);
         repaint(&mut out, 4);
         term.drain(&mut out);
-        term.expect(
-            &rows[..4],
-            &[&rows[4..], &["new-1", "new-2"], &["dock"; 4]].concat(),
+        if alt && !dsr {
+            let content: Vec<_> = term.lines().filter(|s| !s.is_empty()).collect();
+            assert_eq!(
+                content,
+                [&rows[..], &["new-1", "new-2"], &["dock"; 4]].concat()
+            );
+        } else {
+            let cut = if alt { 2 } else { 4 };
+            term.expect(
+                &rows[..cut],
+                &[&rows[cut..], &["new-1", "new-2"], &["dock"; 4]].concat(),
+            );
+        }
+    }
+}
+
+#[test]
+fn sharp_resize_in_history_does_not_publish_the_parked_draft() {
+    for dsr in [true, false] {
+        let shell: Vec<_> = (0..19).map(|i| format!("shell-{i:02}")).collect();
+        let mut term = Terminal::new(80, 24);
+        term.feed(format!("{}\r\n", shell.join("\r\n")).as_bytes());
+        let mut out = start(&term, Some((0, 19)));
+        publish(&mut out, &["committed-before"]);
+        let mut frame = Frame::new(80, 24);
+        frame.put_str(0, 20, &"─".repeat(80), Style::default());
+        frame.put_str(0, 21, &"UNSENT".repeat(13), Style::default());
+        frame.put_str(0, 22, &"─".repeat(80), Style::default());
+        frame.set_cursor(Some((65, 21)));
+        out.paint(frame).unwrap();
+        term.drain(&mut out);
+        out.enter_alt(|| None).unwrap();
+        term.drain(&mut out);
+        let primary = term.primary.as_ref().unwrap();
+        assert_eq!((primary.x, primary.y), (0, 20));
+        assert!(primary.rows[20..].iter().all(|r| line(r).is_empty()));
+
+        term.resize(24, 8);
+        out.set_geometry((24, 8));
+        out.paint(Frame::new(24, 8)).unwrap();
+        out.leave_alt(Some(4)).unwrap();
+        term.drain(&mut out);
+        out.clear_resized_dock(|| dsr.then(|| term.cursor()))
+            .unwrap();
+        publish(&mut out, &["committed-after"]);
+        repaint(&mut out, 4);
+        term.drain(&mut out);
+        let lines: Vec<_> = term.lines().filter(|s| !s.is_empty()).collect();
+        assert_eq!(lines[..shell.len()], shell);
+        assert_eq!(
+            &lines[shell.len()..],
+            [
+                "committed-before",
+                "committed-after",
+                "dock",
+                "dock",
+                "dock",
+                "dock"
+            ]
         );
     }
+}
+
+#[test]
+fn resize_between_synchronized_prefix_and_park_leaves_shell_rows_intact() {
+    use super::super::BEGIN;
+
+    struct Writer {
+        buf: Vec<u8>,
+        allowance: usize,
+    }
+    impl Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let n = buf.len().min(self.allowance);
+            if n == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.buf.extend_from_slice(&buf[..n]);
+            self.allowance -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut term = Terminal::new(80, 24);
+    let shell = "shell-a".repeat(11);
+    term.feed(format!("{shell}\r\nother-shell-row\r\n").as_bytes());
+    let mut out = ShadowDiff::new(Writer {
+        buf: Vec::new(),
+        allowance: usize::MAX,
+    });
+    out.set_geometry((80, 24));
+    out.set_inline_origin(Some((0, 2)));
+    out.enter_inline(4).unwrap();
+    repaint(&mut out, 4);
+    term.feed(&std::mem::take(&mut out.out.buf));
+    out.out.allowance = BEGIN.len();
+    assert_eq!(out.enter_alt(|| None).unwrap(), WriteStatus::Accepted);
+    term.feed(&std::mem::take(&mut out.out.buf));
+    term.resize(24, 24);
+    out.set_geometry((24, 24));
+    out.out.allowance = usize::MAX;
+    out.drain().unwrap();
+    assert!(!out.out.buf.windows(3).any(|w| w == b"\x1b[J"));
+    out.enter_alt(|| None).unwrap();
+    term.feed(&std::mem::take(&mut out.out.buf));
+    out.leave_alt(Some(4)).unwrap();
+    term.feed(&std::mem::take(&mut out.out.buf));
+    let expected: Vec<_> = shell
+        .as_bytes()
+        .chunks(24)
+        .map(|s| std::str::from_utf8(s).unwrap())
+        .chain(["other-shell-row"])
+        .collect();
+    assert!(term.lines().take(expected.len()).eq(expected));
 }
 
 #[derive(Default)]
