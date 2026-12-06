@@ -179,6 +179,11 @@ async fn lifecycle_streams_tool_and_text_updates_cancels_and_loads_passively() {
             .iter()
             .any(|m| m["sessionUpdate"] == "tool_call_update" && m["status"] == "in_progress")
     );
+    client.send(prompt("paused", &id, "new work")).await;
+    let err = client.reply("paused").await;
+    assert_eq!(err["error"]["code"], -32603);
+    let msg = err["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("interrupted turn") && msg.contains("start a new session"));
     assert_eq!(count.load(Ordering::Relaxed), 2);
     assert_eq!(script.requests().len(), 3);
     let db = SqliteHistory::open(&path).unwrap();

@@ -14,10 +14,15 @@ pub(super) async fn run(
     tx: &Sender,
     cancel: &CancellationToken,
 ) -> Result<Result<Value, Fault>, ProtoError> {
-    let (seq, _) = match bound.opened.session.status().await {
+    let status = match bound.opened.session.status_detail().await {
         Ok(status) => status,
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
+    if status.passive {
+        return Ok(Err(Fault::runtime(
+            "session has an interrupted turn; reopen it in Ion and use /recover, or start a new session",
+        )));
+    }
     if cancel.is_cancelled() {
         return Ok(stop(TurnOutcome::Stopped));
     }
@@ -27,7 +32,7 @@ pub(super) async fn run(
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
     let mut updates = Updates::default();
-    updates.seq = seq;
+    updates.seq = status.rev;
     let stream = stream(bound, tx, obs, turn, updates);
     tokio::pin!(stream);
     tokio::select! {

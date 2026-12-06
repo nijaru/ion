@@ -21,7 +21,15 @@ pub async fn read_line_lf<R: AsyncBufRead + Unpin>(
 ) -> io::Result<Option<usize>> {
     buf.clear();
     let mut discard = false;
-    scan(reader, buf, &mut discard, max_bytes).await
+    scan(reader, buf, &mut discard, max_bytes, false).await
+}
+
+pub(crate) async fn read_peer_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buf: &mut Vec<u8>,
+) -> io::Result<Option<usize>> {
+    buf.clear();
+    scan(reader, buf, &mut false, MAX_LINE_BYTES, true).await
 }
 
 #[derive(Default)]
@@ -36,7 +44,14 @@ impl Line {
         &mut self,
         reader: &mut (impl AsyncBufRead + Unpin),
     ) -> io::Result<Option<usize>> {
-        scan(reader, &mut self.buf, &mut self.discard, MAX_LINE_BYTES).await
+        scan(
+            reader,
+            &mut self.buf,
+            &mut self.discard,
+            MAX_LINE_BYTES,
+            false,
+        )
+        .await
     }
 }
 
@@ -45,6 +60,7 @@ async fn scan(
     buf: &mut Vec<u8>,
     discard: &mut bool,
     max: usize,
+    fail_fast: bool,
 ) -> io::Result<Option<usize>> {
     loop {
         let bytes = reader.fill_buf().await?;
@@ -60,7 +76,7 @@ async fn scan(
             }
         }
         reader.consume(n + usize::from(lf.is_some()));
-        if eof || lf.is_some() {
+        if eof || lf.is_some() || (fail_fast && *discard) {
             if std::mem::take(discard) {
                 buf.clear();
                 return Err(io::Error::new(

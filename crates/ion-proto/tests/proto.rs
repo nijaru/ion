@@ -3,6 +3,8 @@
 
 #[path = "proto/acp.rs"]
 mod acp_cases;
+#[path = "proto/acp_client.rs"]
+mod acp_client;
 #[path = "proto/rpc.rs"]
 mod rpc_cases;
 #[path = "proto/rpc_regressions.rs"]

@@ -86,13 +86,31 @@ async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
     init(&mut client).await;
     let a = create(&mut client, &dir).await;
 
+    for blocks in [
+        json!([]),
+        json!([{"type":"resource", "resource":{"uri":"file:///notes", "blob":"AA=="}}]),
+        json!([{"type":"resource", "resource":{"uri":"file:///notes", "text":""}}]),
+        json!([{"type":"resource", "resource":{"uri":"file:///notes", "text":"abc", "blob":"AA=="}}]),
+        json!([{"type":"resource", "resource":{"uri":"", "text":"abc"}}]),
+    ] {
+        client
+            .send(req(
+                "invalid",
+                "session/prompt",
+                json!({"sessionId":a,"prompt":blocks}),
+            ))
+            .await;
+        assert_eq!(client.reply("invalid").await["error"]["code"], -32602);
+    }
+    assert!(script.requests().is_empty());
     client
         .send(req(
             "link",
             "session/prompt",
             json!({"sessionId":a, "prompt":[
                 {"type":"text", "text":"Inspect this"},
-                {"type":"resource_link", "name":"notes", "uri":"file:///workspace/notes"}
+                {"type":"resource_link", "name":"notes", "uri":"file:///workspace/notes"},
+                {"type":"resource", "resource":{"uri":"file:///notes", "mimeType":"text/plain", "text":"embedded notes"}}
             ]}),
         ))
         .await;
@@ -104,6 +122,13 @@ async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
     assert!(requests[0].messages.iter().any(|msg| msg.parts.iter().any(
         |p| matches!(p, ContentPart::Text(s) if s.contains("notes (file:///workspace/notes)"))
     )));
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|p| matches!(p, ContentPart::Text(s) if s == "embedded notes"))
+    );
 
     let mut ids = vec![a.clone()];
     for _ in 0..7 {

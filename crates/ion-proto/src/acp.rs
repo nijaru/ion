@@ -1,3 +1,4 @@
+pub mod client;
 mod factory;
 mod input;
 mod output;
@@ -48,7 +49,7 @@ pub async fn serve(
     serve_until(factory, reader, writer, pending()).await
 }
 
-async fn serve_until(
+pub async fn serve_until(
     factory: SessionFactory,
     reader: impl AsyncBufRead + Unpin,
     writer: impl AsyncWrite + Unpin,
@@ -139,9 +140,10 @@ impl Server {
                 self.initialized = true;
                 Ok(json!({
                     "protocolVersion": 1,
+                    "agentInfo": {"name": "ion", "version": env!("CARGO_PKG_VERSION")},
                     "agentCapabilities": {
                         "loadSession": self.factory.saved(),
-                        "promptCapabilities": {"image": self.factory.images()}
+                        "promptCapabilities": {"image": self.factory.images(), "embeddedContext": true}
                     }
                 }))
             }

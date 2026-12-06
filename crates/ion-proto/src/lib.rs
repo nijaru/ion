@@ -17,13 +17,21 @@ pub enum ProtoError {
     Runtime(#[from] ion_runtime::RuntimeError),
     #[error("{0}")]
     InvalidRequest(&'static str),
-    #[error("outgoing frame exceeds the byte limit")]
+    #[error("frame exceeds the byte limit")]
     FrameTooLarge,
+    #[error("ACP peer error {code}: {message}")]
+    Remote { code: i32, message: String },
+    #[error("ACP protocol error: {0}")]
+    Protocol(String),
+    #[error("ACP peer disconnected: {0}")]
+    Disconnected(String),
+    #[error("ACP timed out during {0}")]
+    Timeout(&'static str),
     #[error("entry at sequence {0:?} exceeds the page byte limit")]
     EntryTooLarge(ion_core::Seq),
     #[error("max_bytes must be at least {0} for this entries request")]
     PageBudget(usize),
-    #[error("outgoing queue is full")]
+    #[error("protocol queue is stalled or full")]
     Backpressure,
     #[error("committed history is unavailable at sequence {0}")]
     HistoryGap(u64),

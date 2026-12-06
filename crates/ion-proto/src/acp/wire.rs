@@ -77,7 +77,9 @@ impl Request {
             "initialize" => params_as(params).map(Call::Initialize),
             "session/new" => params_as(params).map(Call::New),
             "session/load" => params_as(params).map(Call::Load),
-            "session/prompt" => params_as(params).map(Call::Prompt),
+            "session/prompt" => params_as::<Prompt>(params)
+                .and_then(Prompt::validate)
+                .map(Call::Prompt),
             "session/cancel" => Err(Fault::invalid("session/cancel must be a notification")),
             _ => Err(Fault::method()),
         };
@@ -174,6 +176,21 @@ pub(super) struct Prompt {
 }
 
 impl Prompt {
+    fn validate(self) -> Result<Self, Fault> {
+        if self.prompt.is_empty() {
+            return Err(Fault::params("prompt must contain at least one block"));
+        }
+        if self.prompt.iter().any(|block| {
+            matches!(block, Block::Resource { resource }
+                if resource.uri.trim().is_empty() || resource.text.is_empty() || resource.blob.is_some())
+        }) {
+            return Err(Fault::params(
+                "embedded resource must have a URI and non-empty text, not a blob",
+            ));
+        }
+        Ok(self)
+    }
+
     pub fn has_image(&self) -> bool {
         self.prompt.iter().any(|b| matches!(b, Block::Image { .. }))
     }
@@ -185,7 +202,10 @@ impl Prompt {
                 .prompt
                 .into_iter()
                 .map(|block| match block {
-                    Block::Text { text } => ContentPart::Text(text),
+                    Block::Text { text }
+                    | Block::Resource {
+                        resource: Resource { text, .. },
+                    } => ContentPart::Text(text),
                     Block::ResourceLink { uri, name } => {
                         ContentPart::Text(format!("{name} ({uri})"))
                     }
@@ -205,6 +225,9 @@ enum Block {
     Text {
         text: String,
     },
+    Resource {
+        resource: Resource,
+    },
     ResourceLink {
         uri: String,
         name: String,
@@ -214,6 +237,14 @@ enum Block {
         #[serde(rename = "mimeType")]
         mime_type: String,
     },
+}
+
+#[derive(Deserialize)]
+struct Resource {
+    uri: String,
+    text: String,
+    #[serde(default, deserialize_with = "present")]
+    blob: Option<Box<RawValue>>,
 }
 
 #[derive(Serialize)]

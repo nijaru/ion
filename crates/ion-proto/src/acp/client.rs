@@ -1,0 +1,278 @@
+//! ACP v1 client over NDJSON, with optional custody of a spawned agent.
+
+mod peer;
+mod transport;
+mod wire;
+
+pub use wire::{AgentInfo, AuthMethod, PromptBlock, PromptOutcome, SessionUpdate};
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    ProtoError,
+    framing::{MAX_LINE_BYTES, QUEUE, encode},
+};
+use transport::{Call, Shared};
+
+#[derive(Clone)]
+pub struct ClientConfig {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+    pub client_name: String,
+    pub client_version: String,
+    pub request_timeout: Duration,
+    pub cancel_timeout: Duration,
+    pub permission_policy: PermissionPolicy,
+}
+
+impl ClientConfig {
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        let cfg = TransportConfig::default();
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            client_name: cfg.client_name,
+            client_version: cfg.client_version,
+            request_timeout: cfg.request_timeout,
+            cancel_timeout: cfg.cancel_timeout,
+            permission_policy: cfg.permission_policy,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TransportConfig {
+    pub client_name: String,
+    pub client_version: String,
+    pub request_timeout: Duration,
+    pub cancel_timeout: Duration,
+    pub permission_policy: PermissionPolicy,
+}
+
+impl Default for TransportConfig {
+    fn default() -> Self {
+        Self {
+            client_name: "ion".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+            request_timeout: Duration::from_secs(30),
+            cancel_timeout: Duration::from_secs(5),
+            permission_policy: PermissionPolicy::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PermissionPolicy {
+    #[default]
+    Cancel,
+    Reject,
+    AllowOnce,
+    AllowAlways,
+}
+
+/// A client running on the current Tokio runtime. Call [`Self::close`] to join
+/// shutdown; dropping the client only initiates it.
+pub struct AcpClient {
+    cfg: TransportConfig,
+    shared: Arc<Shared>,
+    tx: mpsc::Sender<Vec<u8>>,
+    task: JoinHandle<Result<(), ProtoError>>,
+}
+
+impl AcpClient {
+    pub fn spawn(cfg: ClientConfig) -> Result<Self, ProtoError> {
+        let (reader, writer, peer, cfg) = peer::spawn(cfg)?;
+        Ok(Self::start(reader, writer, cfg, Some(peer)))
+    }
+
+    pub fn connect<R, W>(reader: R, writer: W, cfg: TransportConfig) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::start(reader, writer, cfg, None)
+    }
+
+    fn start(
+        reader: impl AsyncRead + Unpin + Send + 'static,
+        writer: impl AsyncWrite + Unpin + Send + 'static,
+        cfg: TransportConfig,
+        peer: Option<peer::Peer>,
+    ) -> Self {
+        let shared = Arc::new(Shared::new(peer.as_ref().map(|p| p.secrets.clone())));
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let task = tokio::spawn(transport::run(
+            reader,
+            writer,
+            rx,
+            tx.clone(),
+            shared.clone(),
+            cfg.permission_policy,
+            peer,
+        ));
+        Self {
+            cfg,
+            shared,
+            tx,
+            task,
+        }
+    }
+
+    pub async fn initialize(&self) -> Result<AgentInfo, ProtoError> {
+        let res = self.control("initialize", json!({
+            "protocolVersion": 1,
+            "clientInfo": {"name": self.cfg.client_name, "version": self.cfg.client_version},
+            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}
+        })).await?;
+        wire::agent_info(res)
+    }
+
+    pub async fn authenticate(&self, method_id: &str) -> Result<(), ProtoError> {
+        self.control("authenticate", json!({"methodId":method_id}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn new_session(&self, cwd: &Path) -> Result<String, ProtoError> {
+        let res = self
+            .control(
+                "session/new",
+                json!({"cwd":wire::path(cwd)?,"mcpServers":[]}),
+            )
+            .await?;
+        wire::required(&res, "sessionId")
+    }
+
+    /// Delivers this session's replay in wire order before returning.
+    pub async fn load_session(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        on_update: impl FnMut(SessionUpdate),
+    ) -> Result<(), ProtoError> {
+        let method = "session/load";
+        let params = json!({"sessionId": session_id, "cwd":wire::path(cwd)?, "mcpServers": []});
+        timeout(self.cfg.request_timeout, async {
+            self.call(method, &params, Some(session_id))
+                .await?
+                .wait(on_update)
+                .await
+        })
+        .await
+        .map_err(|_| ProtoError::Timeout(method))??;
+        Ok(())
+    }
+
+    /// Waits for the peer to settle the turn. Use `cancel` instead of dropping
+    /// this future: abandoning an unsettled prompt or load closes the connection
+    /// because later updates cannot be attributed to a specific request.
+    pub async fn prompt(
+        &self,
+        session_id: &str,
+        blocks: Vec<PromptBlock>,
+        cancel: CancellationToken,
+        on_update: impl FnMut(SessionUpdate),
+    ) -> Result<PromptOutcome, ProtoError> {
+        let params = PromptParams {
+            session_id,
+            prompt: &blocks,
+        };
+        let mut call = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(PromptOutcome { stop_reason: "cancelled".into() }),
+            call = self.call("session/prompt", &params, Some(session_id)) => call?,
+        };
+        let res = call.wait(on_update);
+        tokio::pin!(res);
+        let res = tokio::select! {
+            biased;
+            out = &mut res => out?,
+            () = cancel.cancelled() => {
+                timeout(self.cfg.cancel_timeout, async {
+                    self.send(&json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id}})).await?;
+                    res.await
+                }).await.map_err(|_| ProtoError::Timeout("session/cancel"))??
+            }
+        };
+        Ok(PromptOutcome {
+            stop_reason: wire::required(&res, "stopReason")?,
+        })
+    }
+
+    pub async fn close(mut self) -> Result<(), ProtoError> {
+        self.shared.stop.cancel();
+        (&mut self.task).await.map_err(std::io::Error::other)?
+    }
+
+    async fn control(&self, method: &'static str, params: Value) -> Result<Value, ProtoError> {
+        timeout(self.cfg.request_timeout, async {
+            self.call(method, &params, None).await?.wait(|_| {}).await
+        })
+        .await
+        .map_err(|_| ProtoError::Timeout(method))?
+    }
+
+    async fn call(
+        &self,
+        method: &'static str,
+        params: &impl serde::Serialize,
+        session: Option<&str>,
+    ) -> Result<Call<'_>, ProtoError> {
+        let mut call = self.shared.register(session)?;
+        self.send(&Request {
+            jsonrpc: "2.0",
+            id: call.id,
+            method,
+            params,
+        })
+        .await?;
+        call.sent = true;
+        Ok(call)
+    }
+
+    async fn send(&self, msg: &impl serde::Serialize) -> Result<(), ProtoError> {
+        if self.tx.send(encode(msg, MAX_LINE_BYTES)?).await.is_err() {
+            self.shared.done.cancelled().await;
+            return Err(self.shared.error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AcpClient {
+    fn drop(&mut self) {
+        self.shared.stop.cancel();
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Request<'a, T> {
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'static str,
+    params: &'a T,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptParams<'a> {
+    session_id: &'a str,
+    prompt: &'a [PromptBlock],
+}
