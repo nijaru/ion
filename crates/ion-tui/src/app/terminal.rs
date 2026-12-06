@@ -31,7 +31,7 @@ mod local {
 
     use super::tty::{self, Terminal, shutdown};
     use super::{
-        actions::{host_action, open_models},
+        actions::{host_action, multi_provider, open_models},
         artifacts, replay,
     };
     use crate::app::{
@@ -74,6 +74,7 @@ mod local {
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
+        app.tool_display = host.tool_display();
         app.set_mode(mode);
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.set_inline_origin(tty.initial_cursor());
@@ -108,6 +109,7 @@ mod local {
             next.set_mode(app.mode);
             next.surface = app.surface;
             next.dock = app.dock;
+            next.tool_display = app.tool_display;
             app = next;
         }
     }
@@ -121,7 +123,7 @@ mod local {
         mut signal: Pin<&mut impl Future<Output = io::Result<()>>>,
         events: &mut VecDeque<crate::TermEvent>,
     ) -> Result<Option<Session>, TuiError> {
-        app.footer = Footer::read(session).await?;
+        app.footer = Footer::read(session, multi_provider(host)).await?;
         app.workspace_notice = host
             .workspace_notice(session)
             .await
@@ -145,8 +147,17 @@ mod local {
             let open = tty.read(now, events)?;
             app.input(events)?;
             if app.actions.front() == Some(&Action::Exit) {
+                let display = app.actions.iter().rev().find_map(|action| match action {
+                    Action::SaveToolDisplay(display) => Some(*display),
+                    _ => None,
+                });
                 stop(session).await?;
                 clear_dock(app, out).await?;
+                if let Some(display) = display {
+                    host.save_tool_display(display).map_err(|err| {
+                        io::Error::other(format!("Could not save tool display: {err}"))
+                    })?;
+                }
                 return Ok(None);
             }
             if app.actions.back() == Some(&Action::Models) {

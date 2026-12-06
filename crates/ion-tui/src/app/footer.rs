@@ -1,3 +1,5 @@
+use std::{env, fs::File, io::Read, path::Path};
+
 use ion_runtime::{Session, SessionSettings};
 use ion_wire::Usage;
 
@@ -12,96 +14,129 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Footer {
     pub settings: Option<SessionSettings>,
-    label: String,
+    dir: String,
+    ephemeral: bool,
+    multi_provider: bool,
 }
 
 impl Footer {
-    pub async fn read(session: &Session) -> Result<Self, ion_runtime::RuntimeError> {
+    pub async fn read(
+        session: &Session,
+        multi_provider: bool,
+    ) -> Result<Self, ion_runtime::RuntimeError> {
         let settings = session.settings().await?;
-        let label = if session.history_path().is_some() {
-            session
-                .id()
-                .0
-                .rsplit('-')
-                .next()
-                .unwrap_or(&session.id().0)
-                .chars()
-                .take(8)
-                .collect()
+        let cwd = settings.cwd.clone();
+        let branch = tokio::task::spawn_blocking(move || branch(&cwd))
+            .await
+            .ok()
+            .flatten();
+        let home = env::var_os("HOME");
+        let dir = if home.as_deref().map(Path::new) == Some(settings.cwd.as_path()) {
+            "~".into()
         } else {
-            "ephemeral".into()
+            settings
+                .cwd
+                .file_name()
+                .unwrap_or(settings.cwd.as_os_str())
+                .to_string_lossy()
+        };
+        let dir = match branch {
+            Some(branch) => format!("{dir} ({branch})"),
+            None => dir.into_owned(),
         };
         Ok(Self {
             settings: Some(settings),
-            label,
+            dir: single_line(&dir),
+            ephemeral: session.history_path().is_none(),
+            multi_provider,
         })
     }
 
-    pub fn header(&self) -> Row {
+    pub fn header() -> Row {
         let mut row = Row::plain("ion", BRAND);
-        if let Some(s) = &self.settings {
-            let cwd = s
-                .cwd
-                .file_name()
-                .unwrap_or(s.cwd.as_os_str())
-                .to_string_lossy();
-            row.push(
-                &format!(" · {}/{} · {cwd}", s.model.provider.0, s.model.model.0),
-                DIM,
-            );
-        }
+        row.push(concat!(" v", env!("CARGO_PKG_VERSION")), DIM);
         row
     }
 
-    pub fn paint_line(&self, w: u16, usage: Option<Usage>, thinking: bool) -> String {
-        let mut out = String::new();
-        if let Some(s) = &self.settings {
-            let model = format!("{}/{}", s.model.provider.0, s.model.model.0);
-            if width(&model, w) > usize::from(w) {
-                return clip(&model, w);
-            }
-            out = model;
-            if let Some(effort) = s.effort {
-                append(&mut out, effort.label(), w);
-            }
-            let cwd = s
-                .cwd
-                .file_name()
-                .unwrap_or(s.cwd.as_os_str())
-                .to_string_lossy();
-            let tokens = if let Some(win) = s.context_window.filter(|&n| n != 0) {
-                usage.map_or_else(
-                    || {
-                        s.context_tokens.map_or_else(
-                            || format!("ctx —/{}", count(win)),
-                            |n| format!("ctx ~{}%", n.saturating_mul(100) / win),
-                        )
-                    },
-                    |u| {
-                        format!(
-                            "ctx {}%",
-                            u.input.saturating_add(u.output).saturating_mul(100) / win
-                        )
-                    },
-                )
+    pub fn lines(
+        &self,
+        w: u16,
+        h: u16,
+        usage: Option<Usage>,
+        context_active: bool,
+        thinking: bool,
+    ) -> [Option<String>; 2] {
+        let tokens = self.tokens(usage, context_active);
+        let dir = (!self.dir.is_empty()).then_some(self.dir.as_str());
+        let ephemeral = self.ephemeral.then_some("ephemeral");
+        let thinking = thinking.then_some("thinking");
+        let left = [dir, tokens.as_deref(), ephemeral, thinking]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut right = self.model();
+        let n = usize::from(w);
+        let (l, r) = (width(&left, w), width(&right, w));
+        if left.is_empty() || right.is_empty() || l + 2 + r <= n {
+            let line = if right.is_empty() {
+                clip(&left, w)
             } else {
-                usage.map_or_else(String::new, |u| {
-                    format!("in/out {}/{}", count(u.input), count(u.output))
-                })
+                let right = clip(&right, w);
+                let pad = n - l - width(&right, w);
+                format!("{left}{:pad$}{right}", "")
             };
-            append(&mut out, &tokens, w);
-            append(&mut out, &cwd, w);
-            append(&mut out, &self.label, w);
+            return [Some(line), None];
         }
-        if thinking {
-            append(&mut out, "[thinking shown]", w);
+        if h >= 8 {
+            return [Some(clip(&left, w)), Some(clip(&right, w))];
         }
-        for hint in ["Ctrl+O details · /help", "Ctrl+O · /help", "/help"] {
-            if append(&mut out, hint, w) {
-                break;
+        if r > n {
+            return [Some(clip(&right, w)), None];
+        }
+        let mut room = n - r;
+        for text in [tokens.as_deref(), dir, ephemeral, thinking]
+            .into_iter()
+            .flatten()
+        {
+            let cols = 3 + width(text, w);
+            if cols <= room {
+                right.push_str(" · ");
+                right.push_str(text);
+                room -= cols;
             }
         }
-        out
+        [Some(right), None]
+    }
+
+    fn tokens(&self, usage: Option<Usage>, context_active: bool) -> Option<String> {
+        let s = self.settings.as_ref()?;
+        if let Some(win) = s.context_window.filter(|&n| n != 0) {
+            let n = usage
+                .map(|u| u.input.saturating_add(u.output))
+                .or(s.context_tokens.filter(|_| context_active))?;
+            let pct = u128::from(n) * 100 / u128::from(win);
+            Some(format!("{pct}%/{}", count(win)))
+        } else {
+            let u = usage?;
+            Some(format!("↑{} ↓{}", count(u.input), count(u.output)))
+        }
+    }
+
+    fn model(&self) -> String {
+        let Some(s) = &self.settings else {
+            return String::new();
+        };
+        let mut model = if self.multi_provider {
+            format!("{}/{}", s.model.provider.0, s.model.model.0)
+        } else {
+            s.model.model.0.clone()
+        };
+        if let Some(effort) = s.effort {
+            model.push_str(" · ");
+            model.push_str(effort.label());
+        }
+        single_line(&model)
     }
 
     pub fn hints_line(w: u16, filterable: bool) -> String {
@@ -123,20 +158,58 @@ impl Footer {
     }
 }
 
-fn append(out: &mut String, text: &str, w: u16) -> bool {
-    let sep = if out.is_empty() { "" } else { " · " };
-    if text.is_empty() || width(out, w) + sep.chars().count() + width(text, w) > usize::from(w) {
-        return false;
-    }
-    out.push_str(sep);
-    out.push_str(text);
-    true
+fn single_line(s: &str) -> String {
+    s.replace(char::is_control, " ")
 }
 
 fn count(n: u64) -> String {
-    if n >= 1000 {
-        format!("{}k", n / 1000)
-    } else {
-        n.to_string()
+    match n {
+        0..1000 => n.to_string(),
+        1000..10_000 => format!("{}.{}k", n / 1000, n / 100 % 10),
+        _ => format!("{}k", n / 1000),
     }
 }
+
+fn branch(cwd: &Path) -> Option<String> {
+    for dir in cwd.ancestors() {
+        let git = dir.join(".git");
+        let Ok(meta) = git.metadata() else { continue };
+        let head = if meta.is_dir() {
+            git.join("HEAD")
+        } else {
+            let link = git_text(&git)?;
+            dir.join(link.trim().strip_prefix("gitdir: ")?).join("HEAD")
+        };
+        let text = git_text(&head)?;
+        let text = text.trim();
+        return if let Some(name) = text
+            .strip_prefix("ref: refs/heads/")
+            .filter(|s| !s.is_empty())
+        {
+            Some(name.into())
+        } else if matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Some(text[..7].into())
+        } else {
+            None
+        };
+    }
+    None
+}
+
+fn git_text(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 8192;
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= LIMIT).then_some(text)
+}
+
+#[cfg(test)]
+mod tests;

@@ -12,7 +12,7 @@ use super::{
     markdown,
     row::{Row, Rows},
     style::{BOLD, BORDER, BRAND, DIM, THINK, WARN},
-    tool,
+    tool::{self, Detail},
 };
 
 pub struct Projector;
@@ -30,7 +30,7 @@ impl Projector {
     }
 
     pub fn compact(item: &Item, w: u16) -> Vec<String> {
-        Layout::new(item, w, false, false, false, None)
+        Layout::new(item, w, Detail::Inline(true), false, false, None)
             .rows
             .into_iter()
             .map(|row| row.text())
@@ -50,10 +50,11 @@ impl Compact {
         w: u16,
         thinking: bool,
         lead_blank: bool,
+        detail: Detail,
         preview: Option<&Preview>,
     ) -> Self {
         Self {
-            rows: Layout::new(item, w, false, thinking, lead_blank, preview)
+            rows: Layout::new(item, w, detail, thinking, lead_blank, preview)
                 .rows
                 .into(),
             w,
@@ -241,7 +242,7 @@ impl Layout {
     pub fn new(
         item: &Item,
         w: u16,
-        detail: bool,
+        detail: Detail,
         thinking: bool,
         lead_blank: bool,
         preview: Option<&Preview>,

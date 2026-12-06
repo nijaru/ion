@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_runtime::{CloseMode, Session};
-use ion_tui::{ModelRoute, PickerRow, TuiHost, run_terminal_with_host};
+use ion_tui::{ModelRoute, PickerRow, ToolDisplay, TuiHost, run_terminal_with_host};
 
 use super::*;
 
@@ -13,6 +13,7 @@ struct Host<'a> {
     saved: &'a Path,
     opens: RefCell<Vec<Option<String>>>,
     scans: RefCell<Vec<PathBuf>>,
+    saves: RefCell<Vec<ToolDisplay>>,
 }
 
 impl TuiHost for Host<'_> {
@@ -26,11 +27,30 @@ impl TuiHost for Host<'_> {
     }
 
     fn models(&self) -> Vec<PickerRow<String>> {
-        vec![row("switch-model")]
+        vec![
+            row("workflow/switch-model"),
+            PickerRow {
+                available: false,
+                ..row("other/unavailable")
+            },
+        ]
     }
 
     fn model(&self, id: &str) -> Result<ModelRoute, String> {
-        Ok((self.provider.clone(), model(id)))
+        let name = id.strip_prefix("workflow/").ok_or("unexpected provider")?;
+        Ok((self.provider.clone(), model(name)))
+    }
+
+    fn tool_display(&self) -> ToolDisplay {
+        ToolDisplay {
+            grouped: false,
+            inline_diffs: true,
+        }
+    }
+
+    fn save_tool_display(&self, display: ToolDisplay) -> Result<(), String> {
+        self.saves.borrow_mut().push(display);
+        Ok(())
     }
 
     async fn sessions(&self) -> Result<Vec<PickerRow<String>>, String> {
@@ -98,6 +118,7 @@ pub(super) async fn fixture(dir: &Path) {
         saved: &saved,
         opens: RefCell::default(),
         scans: RefCell::default(),
+        saves: RefCell::default(),
     };
     run_terminal_with_host(&mut session, Mode::Inline, &host, None)
         .await
@@ -105,6 +126,19 @@ pub(super) async fn fixture(dir: &Path) {
     assert_eq!(
         host.opens.into_inner(),
         [None, None, Some("saved-context".into())]
+    );
+    assert_eq!(
+        host.saves.into_inner(),
+        [
+            ToolDisplay {
+                grouped: false,
+                inline_diffs: false
+            },
+            ToolDisplay {
+                grouped: true,
+                inline_diffs: false
+            },
+        ]
     );
     let dir = dir.canonicalize().unwrap();
     assert_eq!(
@@ -131,6 +165,11 @@ pub(super) async fn fixture(dir: &Path) {
 fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     let mut pty = Pty::open("workflow");
     pty.wait_for("workflow/initial");
+    pty.send("/tools\r");
+    pty.wait_for("Tools: ungrouped, inline diffs");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("/tools minimal\r");
+    pty.wait_for("\x1b[?2026l");
     pty.send("@old");
     pty.wait_for("@old");
     pty.send("\x03");
@@ -149,7 +188,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("Switch active model route");
     pty.send("\t\r");
     pty.wait_for("switch-model");
-    pty.wait_for("Esc close");
+    pty.wait_for("other/unavailable");
     pty.wait_for("\x1b[?2026l");
     pty.send("\r");
     pty.wait_for("workflow/switch-model");
@@ -160,8 +199,9 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("\x1b[?25h");
     pty.send("/thinking high\r");
     pty.wait_for("high");
+    pty.wait_for("\x1b[?2026l");
     pty.send("\x1b[Z");
-    pty.wait_for("xhigh");
+    pty.wait_for("\x1b[?2026l");
     pty.send("/thinking\r");
     pty.wait_for("Thinking (6/6)");
     pty.wait_for("\x1b[?2026l");
@@ -172,6 +212,8 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("\x1b[?25h");
     pty.send("/new\r");
     pty.wait_for("workflow/fresh");
+    pty.send("/tools\r");
+    pty.wait_for("Tools: ungrouped, minimal");
     pty.send("@fr");
     pty.wait_for("@fresh-workspace.txt");
     pty.send("\x03/clear\r/sessions\r");
@@ -186,7 +228,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("Working");
     pty.send("/foo\r");
     pty.wait_for("Unknown command \"/foo\". Type /help for commands.");
-    pty.send("/quit\r");
+    pty.send("/tools group\r/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
 }

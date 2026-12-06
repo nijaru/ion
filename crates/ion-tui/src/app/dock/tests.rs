@@ -36,11 +36,76 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         assert!(row(frame, 9).starts_with("› /"));
         assert!(row(frame, 10).starts_with('─'));
         assert!(row(frame, 11).starts_with("› /model"));
-        assert!(row(frame, 17).starts_with("Ctrl+O details"));
+        assert!(row(frame, 17).trim().is_empty());
         if mode == Mode::Inline {
             assert_eq!(app.dock, 10);
         }
     }
+}
+
+#[tokio::test]
+async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
+    use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
+    use ion_wire::{Effort, Usage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(cwd.join(".git")).unwrap();
+    std::fs::write(cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let session = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("desktop".into()),
+            model: ModelId("qwen4-35b-a3b".into()),
+        },
+    )
+    .effort(Effort::High)
+    .cwd(cwd)
+    .context_window(262_000)
+    .build()
+    .unwrap()
+    .open_or_create(dir.path().join("history.db"))
+    .await
+    .unwrap();
+    let left = "project (main) · 12%/262k";
+    let right = "qwen4-35b-a3b · high";
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(80, 24);
+        app.set_mode(mode);
+        app.footer = Footer::read(&session, false).await.unwrap();
+        app.usage = Some(Usage {
+            input: 32_000,
+            output: 0,
+            ..Usage::default()
+        });
+        for (w, h, n) in [(80, 24, 1), (32, 8, 2), (32, 7, 1)] {
+            app.resize(w, h);
+            let layout = app.dock_layout();
+            assert_eq!(layout.footer, h - n..h);
+            assert_eq!(layout.live.end, h - n - 3);
+            let frame = app.frame(&layout);
+            assert_eq!(frame.cursor(), Some((2, h - n - 2)));
+            assert_eq!(row(&frame, h - n - 1), "─".repeat(w.into()));
+            match (w, n) {
+                (80, _) => {
+                    let row = row(&frame, h - 1);
+                    let pad = usize::from(w) - left.chars().count() - right.chars().count();
+                    assert_eq!(row, format!("{left}{:pad$}{right}", ""));
+                }
+                (_, 2) => {
+                    assert_eq!(row(&frame, h - 2).trim_end(), left);
+                    assert_eq!(row(&frame, h - 1).trim_end(), right);
+                }
+                _ => assert_eq!(row(&frame, h - 1).trim_end(), format!("{right} · 12%/262k")),
+            }
+        }
+        app.resize(32, 8);
+        app.open_menu(crate::app::commands::MenuKind::Model, Vec::new(), None);
+        let layout = app.dock_layout();
+        assert_eq!(layout.footer, 7..8);
+        assert!(row(&app.frame(&layout), 7).contains("Esc close"));
+    }
+    session.close().await.unwrap();
 }
 
 #[test]
@@ -166,8 +231,10 @@ fn streaming_reply_keeps_its_separator_when_committed() {
             .find(|&y| row(&streamed, y).trim_end() == "Reply")
             .unwrap();
         assert!(row(&streamed, reply - 1).trim().is_empty());
-        if mode != Mode::Inline {
+        if mode == Mode::Viewer {
             assert!(row(&streamed, reply - 2).contains("tool output"));
+        } else if mode == Mode::Fullscreen {
+            assert!(row(&streamed, reply - 2).starts_with("└ bash"));
         }
 
         app.notice(Notice::Committed(Record {
@@ -197,7 +264,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
             let [tool, blank, reply] = &rows[rows.len() - 3..] else {
                 unreachable!()
             };
-            assert!(tool.contains("tool output"), "{rows:?}");
+            assert!(tool.contains('└') && tool.contains("bash"), "{rows:?}");
             assert!(!blank.contains("Reply") && blank.is_ascii(), "{rows:?}");
             assert!(reply.contains("Reply"), "{rows:?}");
         } else {

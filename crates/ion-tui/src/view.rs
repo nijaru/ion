@@ -19,10 +19,10 @@ pub use tool::ToolDisplay;
 pub(crate) use {
     live::LiveRows,
     project::{Compact, ItemGroup, item_group, last_group, tool_run},
-    tool::render_group,
+    tool::{Detail, render_group},
 };
 
-use artifact::{Artifacts, Request};
+use artifact::Artifacts;
 use project::Layout;
 pub(crate) use {row::Row, search::Hit};
 
@@ -38,7 +38,7 @@ pub enum Anchor {
     },
 }
 
-type LayoutKey = (ItemId, u16, bool, bool, bool);
+type LayoutKey = (ItemId, u16, Detail, bool, bool);
 
 #[derive(Default)]
 struct Cache {
@@ -55,7 +55,7 @@ impl Cache {
     fn get(
         &mut self,
         item: &Item,
-        (w, detail, thinking): (u16, bool, bool),
+        (w, detail, thinking): (u16, Detail, bool),
         lead_blank: bool,
         artifacts: &Artifacts,
     ) -> Arc<Layout> {
@@ -67,7 +67,7 @@ impl Cache {
             self.order.insert(self.tick, key);
             return layout.clone();
         }
-        let req = Request::for_item(item);
+        let req = detail.request(item);
         let artifact = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
         let layout = Arc::new(Layout::new(item, w, detail, thinking, lead_blank, artifact));
         if layout.rows.is_empty() {
@@ -170,7 +170,7 @@ impl Viewport {
             .iter()
             .map(|s| Row::plain(s, Default::default()))
             .collect();
-        self.set_geometry(w, expanded, expanded, ToolDisplay::Compact);
+        self.set_geometry(w, expanded, expanded, ToolDisplay::default());
         self.render(items, [&[], &[], &live, &[]], h, None)
             .iter()
             .map(Row::text)
@@ -194,9 +194,7 @@ impl Viewport {
         let mut out = Vec::new();
         for (j, item) in items.iter().enumerate().skip(i) {
             let layout = self.layout(items, j);
-            if (!self.grouped() || Request::is_edit(item))
-                && let Some(a) = Request::for_item(item)
-            {
+            if let Some(a) = self.detail(items, j).request(item) {
                 self.artifacts.request(a);
             }
             let skip = if j == i { r } else { 0 };
@@ -236,8 +234,24 @@ impl Viewport {
         self.tool_display = tools;
     }
 
-    fn grouped(&self) -> bool {
-        !self.geometry.1 && self.tool_display == ToolDisplay::Grouped
+    fn detail(&self, items: &[Item], i: usize) -> Detail {
+        let (_, expanded, thinking) = self.geometry;
+        let diffs = self.tool_display.inline_diffs;
+        if expanded {
+            Detail::Expanded
+        } else if self.tool_display.grouped
+            && matches!(items[i].kind, ion_core::ItemKind::Tool { .. })
+        {
+            let next = items[i + 1..]
+                .iter()
+                .find_map(|item| item_group(item, thinking));
+            Detail::Branch {
+                last: next != Some(ItemGroup::Tool),
+                diffs,
+            }
+        } else {
+            Detail::Inline(diffs)
+        }
     }
 
     fn layout(&mut self, items: &[Item], i: usize) -> Arc<Layout> {
@@ -248,7 +262,8 @@ impl Viewport {
         };
         let prev = last_group(&items[..i], thinking);
         let lead_blank = group.lead_blank(prev);
-        if self.grouped() && group == ItemGroup::Tool {
+        let detail = self.detail(items, i);
+        if matches!(detail, Detail::Branch { .. }) {
             // Keep each child under its own item ID even when the group grows or expands.
             let mut out = row::Rows::default();
             if prev != Some(ItemGroup::Tool) {
@@ -259,20 +274,11 @@ impl Viewport {
                     .collect();
                 tool::group_head(&mut out, &run, w, lead_blank);
             }
-            let next = items[i + 1..]
-                .iter()
-                .find_map(|item| item_group(item, thinking));
-            tool::group_child(
-                &mut out,
-                item,
-                w,
-                next != Some(ItemGroup::Tool),
-                &self.artifacts,
-            );
+            out.append(tool::group_child(item, w, detail, &self.artifacts));
             Arc::new(Layout::from_rows(out))
         } else {
             self.cache
-                .get(item, self.geometry, lead_blank, &self.artifacts)
+                .get(item, (w, detail, thinking), lead_blank, &self.artifacts)
         }
     }
 

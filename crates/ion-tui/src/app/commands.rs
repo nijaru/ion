@@ -2,9 +2,9 @@ use ion_wire::Effort;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Action, TuiApp};
-use crate::{Key, Picker, PickerRow, ToolDisplay};
+use crate::{Key, Picker, PickerRow};
 
-const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/tools [compact|grouped] · /new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
+const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/tools [group|ungroup|diffs|minimal] · /new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -46,7 +46,7 @@ impl Command {
         Self::new(
             Kind::Tools,
             "/tools",
-            "Set tool display (compact|grouped)",
+            "Tool display (group|ungroup|diffs|minimal)",
             true,
         ),
         Self::new(Kind::New, "/new", "Start a fresh session", false),
@@ -253,27 +253,38 @@ impl TuiApp {
     }
 
     fn set_tools(&mut self, args: &str) {
-        use ToolDisplay::{Compact, Grouped};
-        let display = match args {
-            "" if self.tool_display == Compact => Grouped,
-            "" | "compact" => Compact,
-            "grouped" => Grouped,
+        let mut display = self.tool_display;
+        match args {
+            "" => {}
+            "group" | "grouped" => display.grouped = true,
+            "ungroup" | "compact" => display.grouped = false,
+            "diffs" | "inline" => display.inline_diffs = true,
+            "minimal" => display.inline_diffs = false,
             _ => {
-                self.status = Some("Usage: /tools [compact|grouped]".into());
+                self.status = Some("Usage: /tools [group|ungroup|diffs|minimal]".into());
                 return;
             }
-        };
-        if display == Compact {
-            self.seal_open_group();
         }
-        self.tool_display = display;
-        self.status = Some(
-            match display {
-                Compact => "Tool display: compact",
-                Grouped => "Tool display: grouped (fx-style)",
+        if !args.is_empty() {
+            if !display.grouped {
+                self.seal_open_group();
             }
-            .into(),
-        );
+            self.tool_display = display;
+            self.actions.push_back(Action::SaveToolDisplay(display));
+        }
+        let grouping = if display.grouped {
+            "grouped"
+        } else {
+            "ungrouped"
+        };
+        let detail = if display.inline_diffs {
+            "inline diffs"
+        } else {
+            "minimal"
+        };
+        self.status = Some(format!(
+            "Tools: {grouping}, {detail} (/tools group|ungroup|diffs|minimal)"
+        ));
         self.scheduler.immediate();
     }
 

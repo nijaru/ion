@@ -67,7 +67,7 @@ fn live_scroll_anchor_survives_commit_and_end_resumes_following() {
         ));
         let first = |app: &mut TuiApp| {
             app.viewport
-                .set_geometry(24, true, app.thinking, ToolDisplay::Compact);
+                .set_geometry(24, true, app.thinking, ToolDisplay::default());
             app.viewport
                 .render(app.transcript.items(), app.live_rows.slices(), 1, None)
         };
@@ -356,7 +356,7 @@ fn sgr_mouse_wheel_scrolls_viewer() {
 }
 
 #[tokio::test]
-async fn startup_dock_is_four_rows_and_footer_fits_narrow_and_wide_terminals() {
+async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace() {
     use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
     use ion_wire::{Effort, Usage};
 
@@ -375,38 +375,47 @@ async fn startup_dock_is_four_rows_and_footer_fits_narrow_and_wide_terminals() {
     .open_memory()
     .await
     .unwrap();
-    for w in [60, 120] {
-        let mut app = TuiApp::new(w, 24);
-        app.footer = super::footer::Footer::read(&session).await.unwrap();
-        app.usage = Some(Usage {
-            input: 36_000,
-            output: 1000,
-            ..Usage::default()
-        });
-        let mut out = crate::ShadowDiff::new(Vec::new());
-        app.render(std::time::Instant::now(), &mut out).unwrap();
-        assert_eq!(app.dock, 4);
-        let frame = out.shadow().unwrap();
-        assert_eq!(frame.cursor(), Some((2, 21)));
-        let row: String = frame
-            .cells()
-            .iter()
-            .skip(23 * usize::from(w))
-            .map(|c| c.ch)
-            .collect();
-        assert!(
-            row.starts_with("desktop/qwen4-35b-a3b · high · ctx 14% · ion-tui · ephemeral"),
-            "{row}"
-        );
-        assert_eq!(row.contains("Ctrl+O details"), w == 120);
-        app.notice(ion_runtime::Notice::ContextTokens(9000))
-            .unwrap();
-        assert!(
-            app.footer
-                .paint_line(w, app.usage, false)
-                .contains("ctx ~3%")
-        );
+    let mut app = TuiApp::new(80, 24);
+    app.footer = super::footer::Footer::read(&session, false).await.unwrap();
+    let now = std::time::Instant::now();
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(now, &mut out).unwrap();
+    assert_eq!(app.dock, 4);
+    let frame = out.shadow().unwrap();
+    assert_eq!(frame.cursor(), Some((2, 21)));
+    let row: String = frame.cells().iter().skip(23 * 80).map(|c| c.ch).collect();
+    assert!(row.starts_with("ion-tui"), "{row}");
+    assert!(row.ends_with("qwen4-35b-a3b · high"), "{row}");
+    assert!(row.contains(" · ephemeral"));
+    assert!(!row.contains('%') && !row.contains("/help") && !row.contains("desktop/"));
+    app.render(now, &mut out).unwrap();
+    let ansi = String::from_utf8(out.into_inner()).unwrap();
+    let rows: Vec<_> = ansi
+        .split("\x1b[?25l\x1b[?7l\x1b[0m")
+        .skip(1)
+        .map(|s| s.split_once("\x1b[?7h").unwrap().0)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    for text in ["ion", concat!(" v", env!("CARGO_PKG_VERSION"))] {
+        assert!(rows[0].contains(text), "{rows:?}");
     }
+    assert!(!rows[0].contains("qwen") && !rows[0].contains("ion-tui"));
+
+    app.usage = Some(Usage {
+        input: 36_000,
+        output: 1000,
+        ..Usage::default()
+    });
+    let [Some(active), None] = app.footer.lines(80, 24, app.usage, true, false) else {
+        unreachable!()
+    };
+    assert!(active.contains(" · 14%/262k · ephemeral"), "{active}");
+    app.notice(ion_runtime::Notice::ContextTokens(9000))
+        .unwrap();
+    let [Some(compacted), None] = app.footer.lines(80, 24, app.usage, true, false) else {
+        unreachable!()
+    };
+    assert!(compacted.contains(" · 3%/262k · ephemeral"), "{compacted}");
     session.close().await.unwrap();
 }
 
@@ -560,9 +569,8 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.text(), "  │ **thought**");
             assert_eq!(row.spans[1].style, THINK);
             assert!(
-                app.footer
-                    .paint_line(80, None, true)
-                    .contains("[thinking shown]")
+                app.footer.lines(80, 24, None, true, app.thinking)[0].as_deref()
+                    == Some("thinking")
             );
         } else {
             assert!(app.live_rows.slices()[1].is_empty());

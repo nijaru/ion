@@ -13,13 +13,14 @@ use crate::{
 pub(super) struct DockLayout {
     pub live: Range<u16>,
     pub inline_rows: Vec<Row>,
+    footer: Range<u16>,
+    footer_rows: [Option<String>; 2],
     dock: Option<BottomDock>,
 }
 
 struct BottomDock {
     top: Option<u16>,
     bottom: Option<u16>,
-    footer: Option<u16>,
     body: Body,
 }
 
@@ -66,6 +67,8 @@ impl TuiApp {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
                 inline_rows: Vec::new(),
+                footer: h..h,
+                footer_rows: [None, None],
                 dock: None,
             };
         }
@@ -73,7 +76,16 @@ impl TuiApp {
         // Keep a publication row whenever the mandatory chrome and input leave room.
         let reserve = u16::from(inline);
         let mut y = h;
-        let footer = (h > 1).then(|| take(&mut y, 1).start);
+        let footer_rows = if h == 1 {
+            [None, None]
+        } else if let Some(menu) = &self.menu {
+            [Some(Footer::hints_line(w, menu.filterable())), None]
+        } else {
+            let context_active = self.active.is_some() || !self.transcript.items().is_empty();
+            self.footer
+                .lines(w, h, self.usage, context_active, self.thinking)
+        };
+        let footer = take(&mut y, footer_rows.iter().flatten().count() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
@@ -120,12 +132,9 @@ impl TuiApp {
         DockLayout {
             live,
             inline_rows,
-            dock: Some(BottomDock {
-                top,
-                bottom,
-                footer,
-                body,
-            }),
+            footer,
+            footer_rows,
+            dock: Some(BottomDock { top, bottom, body }),
         }
     }
 
@@ -133,15 +142,7 @@ impl TuiApp {
         if cap == 0 {
             return Vec::new();
         }
-        let mut group = self.open_group_rows();
-        if group.len() > cap {
-            if group[0].spans.is_empty() {
-                group.remove(0);
-            }
-            if group.len() > cap {
-                group.drain(1..group.len() - cap + 1);
-            }
-        }
+        let mut group = self.open_group_rows(cap);
         let live = self.live_rows.slices();
         let n = live.iter().map(|rows| rows.len()).sum::<usize>();
         let skip = n.saturating_sub(cap - group.len());
@@ -170,14 +171,6 @@ impl TuiApp {
                     paint_rule(frame, y, None, below.then_some("↓"));
                 }
                 self.complete.paint(frame, popup.clone());
-                if let Some(y) = dock.footer {
-                    frame.put_str(
-                        0,
-                        y,
-                        &self.footer.paint_line(w, self.usage, self.thinking),
-                        DIM,
-                    );
-                }
             }
             Body::Picker { filter, list } => {
                 let Some(menu) = &mut self.menu else { return };
@@ -198,10 +191,14 @@ impl TuiApp {
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None, None);
                 }
-                if let Some(y) = dock.footer {
-                    frame.put_str(0, y, &Footer::hints_line(w, menu.filterable()), DIM);
-                }
             }
+        }
+        for (y, text) in layout
+            .footer
+            .clone()
+            .zip(layout.footer_rows.iter().flatten())
+        {
+            frame.put_str(0, y, text, DIM);
         }
     }
 

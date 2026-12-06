@@ -86,10 +86,14 @@ pub(crate) fn clip(s: &str, w: u16) -> String {
     if r.end == s.len() {
         return s.into();
     }
-    if w == 1 {
-        return "…".into();
+    let mut col = 0;
+    let mut end = 0;
+    for (i, g) in s[..r.end].grapheme_indices(true) {
+        col += glyph(g, w, col).1;
+        if col >= usize::from(w) {
+            break;
+        }
+        end = i + g.len();
     }
-    spans(s, w - 1)
-        .next()
-        .map_or_else(String::new, |r| format!("{}…", &s[r]))
+    format!("{}…", &s[..end])
 }

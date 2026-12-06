@@ -1,4 +1,4 @@
-use super::{Frame, Mode, Paint, TuiApp, dock::DockLayout};
+use super::{Frame, Mode, Paint, TuiApp, dock::DockLayout, footer::Footer};
 use crate::{
     display::spans,
     view::style::{BRAND, DIM, WARN},
@@ -41,7 +41,7 @@ impl TuiApp {
             && self.transcript.items().is_empty()
             && rows.is_empty()
         {
-            frame.put_spans(0, layout.live.start, &self.footer.header().spans, w);
+            frame.put_spans(0, layout.live.start, &Footer::header().spans, w);
         }
         for (y, row) in layout.live.clone().zip(rows) {
             frame.put_spans(0, y, &row.spans, w);

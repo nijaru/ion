@@ -7,12 +7,12 @@ use std::{
 };
 
 use ion_coding::{
-    config::{ConfigError, Route},
+    config::{ConfigError, Route, UiSettings},
     mcp::McpManager,
 };
 use ion_core::{Entry, Seq, SqliteHistory};
 use ion_runtime::{HttpProvider, Session};
-use ion_tui::{ModelRoute, PickerRow, TuiHost};
+use ion_tui::{ModelRoute, PickerRow, ToolDisplay, TuiHost};
 use ion_wire::{ContentPart, ModelRef};
 
 use crate::Result;
@@ -124,6 +124,32 @@ impl TuiHost for Host<'_> {
                 }
             })
             .collect()
+    }
+
+    fn tool_display(&self) -> ToolDisplay {
+        let s = self.setup;
+        let ui = if s.home.path().join("config.json").is_file() {
+            s.home.load().map_or(s.cfg.ui, |cfg| cfg.ui)
+        } else {
+            s.cfg.ui
+        };
+        ToolDisplay {
+            grouped: ui.group_tools,
+            inline_diffs: ui.inline_diffs,
+        }
+    }
+
+    fn save_tool_display(&self, display: ToolDisplay) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                cfg.ui = UiSettings {
+                    group_tools: display.grouped,
+                    inline_diffs: display.inline_diffs,
+                };
+                Ok(())
+            })
+            .map_err(|err| err.to_string())
     }
 
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
@@ -408,6 +434,10 @@ mod tests {
             cfg: Arc::new(Config {
                 active: Some(route.clone()),
                 routes: vec![route.clone(), alt.clone()],
+                ui: UiSettings {
+                    group_tools: false,
+                    inline_diffs: true,
+                },
                 ..Config::default()
             }),
             opts: Options::from(&cli),
@@ -422,11 +452,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("desktop/local-model", true), ("desktop/alt-model", true)]
         );
-        host.model("desktop/alt-model").unwrap();
         assert_eq!(
-            setup.home.load().unwrap().active.as_ref().map(|r| &r.model),
-            Some(&alt.model)
+            host.tool_display(),
+            ToolDisplay {
+                grouped: false,
+                inline_diffs: true
+            }
         );
+        host.model("desktop/alt-model").unwrap();
+        let display = ToolDisplay {
+            grouped: true,
+            inline_diffs: false,
+        };
+        host.save_tool_display(display).unwrap();
+        assert_eq!(Host::new(&setup, None, false).tool_display(), display);
+        let cfg = setup.home.load().unwrap();
+        assert_eq!(
+            cfg.ui,
+            UiSettings {
+                group_tools: true,
+                inline_diffs: false
+            }
+        );
+        assert_eq!(cfg.active.as_ref().map(|r| &r.model), Some(&alt.model));
 
         let source = setup
             .open_at(Some(dir.path().into()), false, None, false, None)

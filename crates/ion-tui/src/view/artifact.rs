@@ -75,10 +75,6 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    pub fn is_edit(item: &Item) -> bool {
-        matches!(&item.kind, ItemKind::Tool { tool, status: ion_core::ToolStatus::Ok, .. } if tool == "edit")
-    }
-
     pub fn for_item(item: &Item) -> Option<Self> {
         let ItemKind::Tool {
             artifact: Some(artifact),

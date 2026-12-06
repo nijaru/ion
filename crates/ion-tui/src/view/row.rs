@@ -99,6 +99,12 @@ impl Rows {
             .push(at.max(self.starts.last().copied().unwrap_or(0)));
     }
 
+    pub fn append(&mut self, rows: Self) {
+        for (row, at) in rows.rows.into_iter().zip(rows.starts) {
+            self.push(row, at);
+        }
+    }
+
     pub fn literal(&mut self, s: &str, style: Style, prefix: &Row, next: &Row, w: u16, at: usize) {
         self.wrap(
             &[Span::new(s, style)],

@@ -92,7 +92,7 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
         assert_eq!(frame.cursor(), Some((4, 1)));
         assert!(row(frame, 0).starts_with('─'));
         assert!(row(frame, 1).starts_with("› /m "));
-        assert!(row(frame, 3).starts_with("Ctrl+O details"));
+        assert!(row(frame, 3).trim().is_empty());
 
         feed(&mut app, b"\r");
         assert_eq!(app.next_action(), None);

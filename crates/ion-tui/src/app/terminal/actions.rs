@@ -7,6 +7,16 @@ use super::super::{
     footer::Footer,
 };
 
+pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
+    let rows = host.models();
+    let mut providers = rows
+        .iter()
+        .filter_map(|r| r.id.split_once('/').map(|(p, _)| p));
+    providers
+        .next()
+        .is_some_and(|first| providers.any(|p| p != first))
+}
+
 pub(super) fn open_models(app: &mut TuiApp, host: &impl TuiHost) {
     let active = app
         .footer
@@ -28,7 +38,9 @@ pub(super) async fn host_action(
     action: Action,
 ) -> Option<Session> {
     app.scheduler.immediate();
-    app.status = None;
+    if !matches!(action, Action::SaveToolDisplay(_)) {
+        app.status = None;
+    }
     match change(session, host, app, action).await {
         Ok(next) => next,
         Err(err) => {
@@ -48,12 +60,18 @@ async fn change(
         Action::Model(id) => {
             let (provider, model) = host.model(&id)?;
             session.set_model(provider, model).await.map_err(notice)?;
-            app.footer = Footer::read(session).await.map_err(notice)?;
+            app.footer = Footer::read(session, multi_provider(host))
+                .await
+                .map_err(notice)?;
             app.usage = None;
+        }
+        Action::SaveToolDisplay(display) => {
+            host.save_tool_display(display)
+                .map_err(|err| format!("Could not save tool display: {err}"))?;
         }
         Action::Think(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
-            app.footer = Footer::read(session).await.map_err(notice)?;
+            app.footer.settings = Some(session.settings().await.map_err(notice)?);
             if effort.is_none() {
                 app.status = Some("Thinking off".into());
             }

@@ -4,6 +4,7 @@ use ion_wire::{ContentPart, Message, Role};
 use crate::{Frame, ShadowDiff, Style};
 
 use super::{
+    Detail, ToolDisplay,
     artifact::Preview,
     markdown,
     project::Layout,
@@ -11,6 +12,8 @@ use super::{
     style::{ACCENT, BOLD, BRAND, DIM, ERR, LINK, OK, THINK, WARN},
     tool,
 };
+
+mod tools;
 
 fn line(rows: &[Row], text: &str) -> Row {
     rows.iter()
@@ -124,7 +127,7 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
         tail: None,
         clipped: false,
     };
-    let rows = tool::render(&tool_kind, 80, false, Some(&capture)).rows;
+    let rows = tool::render(&tool_kind, 80, Detail::Inline(true), Some(&capture)).rows;
     assert_eq!(rows.len(), 10);
     assert_eq!(rows[0].text(), "• edit src/**main**.rs (+10 -1)");
     assert_eq!(
@@ -135,13 +138,13 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
     assert_eq!(rows[2].spans[1].style, ERR);
     assert_eq!(rows[3].spans[1].style, OK);
     assert_eq!(rows[9].text(), "  │ … +4 more lines (Ctrl+O)");
-    let rows = tool::render(&tool_kind, 80, true, Some(&capture)).rows;
+    let rows = tool::render(&tool_kind, 80, Detail::Expanded, Some(&capture)).rows;
     line(&rows, "  │ --- before");
     line(&rows, "  │  old context");
     assert_eq!(line(&rows, "  │ +**line 9**").spans[1].style, OK);
 
     let bash = kind("bash", ToolStatus::Ok, "# heading\n42\n\n**literal**\ntail");
-    let rows = tool::render(&bash, 80, false, None).rows;
+    let rows = tool::render(&bash, 80, Detail::Inline(true), None).rows;
     assert_eq!(
         &rows.iter().map(Row::text).collect::<Vec<_>>()[1..],
         [
@@ -152,7 +155,7 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
         ]
     );
     let err = kind("bash", ToolStatus::Error, "*literal*");
-    let rows = tool::render(&err, 80, false, None).rows;
+    let rows = tool::render(&err, 80, Detail::Inline(true), None).rows;
     assert_eq!(rows[0].spans[0].style, ERR);
     assert_eq!(line(&rows, "  │ *literal*").spans[1].style, ERR);
 }
@@ -161,14 +164,14 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
 fn compact_bash_discloses_a_clipped_line_only_when_it_does_not_fit() {
     let output = format!("{}suffix", "日".repeat(17));
     let bash = kind("bash", ToolStatus::Ok, &output);
-    let compact = tool::render(&bash, 24, false, None).rows;
+    let compact = tool::render(&bash, 24, Detail::Inline(true), None).rows;
     line(&compact, "  │ … Ctrl+O for details");
     assert!(!compact[1].text().contains("suffix"));
 
-    let detail = tool::render(&bash, 24, true, None).rows;
+    let detail = tool::render(&bash, 24, Detail::Expanded, None).rows;
     assert!(detail.last().unwrap().text().ends_with("suffix"));
 
-    let fitting = tool::render(&bash, 44, false, None).rows;
+    let fitting = tool::render(&bash, 44, Detail::Inline(true), None).rows;
     assert_eq!(fitting.len(), 2);
     assert_eq!(fitting[1].text(), format!("  │ {output}"));
 }
@@ -186,7 +189,7 @@ fn user_turn_spacing_and_prompt_preserve_literal_markdown() {
             parts: vec![ContentPart::Text("**literal**".into())],
         }),
     };
-    let layout = Layout::new(&prompt, 80, false, false, true, None);
+    let layout = Layout::new(&prompt, 80, Detail::Inline(true), false, true, None);
     assert!(layout.rows[0].spans.is_empty());
     let row = line(&layout.rows, "› **literal**");
     assert_eq!(row.spans[0].style, BRAND);
@@ -208,7 +211,7 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         (ItemKind::Steer(msg), 19, "Steer › Check", "  function"),
     ] {
         let item = Item { id, kind };
-        let layout = Layout::new(&item, w, false, false, false, None);
+        let layout = Layout::new(&item, w, Detail::Inline(true), false, false, None);
         assert_eq!(
             layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
             [first, next, "  ", "  **raw**", "  "]
@@ -226,8 +229,8 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
             parts: vec![ContentPart::Text("Looks good.".into())],
         }),
     };
-    let tool = Layout::new(&tool, 80, false, false, false, None);
-    let layout = Layout::new(&reply, 80, false, false, true, None);
+    let tool = Layout::new(&tool, 80, Detail::Inline(true), false, false, None);
+    let layout = Layout::new(&reply, 80, Detail::Inline(true), false, true, None);
     let rows = tool
         .rows
         .iter()
@@ -236,7 +239,7 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         .collect::<Vec<_>>();
     assert_eq!(&rows[rows.len() - 3..], ["  │ diff-ok", "", "Looks good."]);
     assert_eq!(layout.starts, [0, 0]);
-    let first = Layout::new(&reply, 80, false, false, false, None);
+    let first = Layout::new(&reply, 80, Detail::Inline(true), false, false, None);
     assert_eq!(
         first.rows.iter().map(Row::text).collect::<Vec<_>>(),
         ["Looks good."]
@@ -354,9 +357,19 @@ fn spacing_skips_invisible_tool_call_items() {
         item(5, kind("write", ToolStatus::Ok, "")),
         item(6, assistant(vec![ContentPart::Text("Done".into())])),
     ];
-    let rows = super::Viewport::default().rows(&items, &[], 80, 20, false);
+    let mut view = super::Viewport::default();
+    view.set_geometry(
+        80,
+        false,
+        false,
+        ToolDisplay {
+            grouped: false,
+            inline_diffs: true,
+        },
+    );
+    let rows = view.render(&items, [&[]; 4], 20, None);
     assert_eq!(
-        rows,
+        rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
             "› Start",
             "",
@@ -376,41 +389,11 @@ fn clipped_small_edit_reports_omission_without_a_zero_count() {
         tail: None,
         clipped: true,
     };
-    let rows = tool::render(&edit, 80, false, Some(&capture)).rows;
+    let rows = tool::render(&edit, 80, Detail::Inline(true), Some(&capture)).rows;
     assert_eq!(
         rows.last().unwrap().text(),
         "  │ … more lines clipped (Ctrl+O)"
     );
-}
-
-#[test]
-fn grouped_tools_show_the_run_tree_diff_stats_and_error_summary() {
-    let items = [
-        item(
-            1,
-            kind("edit", ToolStatus::Ok, "@@ -1 +1,2 @@\n-old\n+new\n+line"),
-        ),
-        item(2, assistant(vec![call()])),
-        item(
-            3,
-            kind("bash", ToolStatus::Error, "failed once\nfull detail"),
-        ),
-    ];
-    let mut view = super::Viewport::default();
-    view.set_geometry(80, false, false, tool::ToolDisplay::Grouped);
-    let rows = view.render(&items, [&[]; 4], 20, None);
-    assert_eq!(
-        rows.iter().map(Row::text).collect::<Vec<_>>(),
-        [
-            "● 2 tool calls · edit 1, bash 1 · 1 failed",
-            "├ edit src/**main**.rs (+2 -1)",
-            "└ bash src/**main**.rs · failed once",
-        ]
-    );
-    view.set_geometry(80, true, false, tool::ToolDisplay::Grouped);
-    let rows = view.render(&items, [&[]; 4], 20, None);
-    line(&rows, "  │ full detail");
-    assert!(!rows[0].text().starts_with('●'));
 }
 
 #[test]
@@ -487,24 +470,26 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
             *target = Some("very-long-target/".repeat(10));
         }
         for (w, label) in [(30, full), (narrow, short)] {
-            let rows = tool::render(&kind, w, false, None).rows;
+            let rows = tool::render(&kind, w, Detail::Inline(true), None).rows;
             assert!(rows[0].text().ends_with(label), "{:?}", rows[0].text());
         }
         items.push(item(i as u64, kind));
     }
     let refs: Vec<_> = items.iter().collect();
-    let rows = tool::render_group(&refs, 30, false, &Default::default()).rows;
+    let rows = tool::render_group(&refs, 30, false, false, &Default::default(), usize::MAX).rows;
     assert!(rows[0].text().contains("3 tool calls"));
     assert!(rows[0].text().ends_with("1 failed"));
-    let narrow = tool::render_group(&refs, 10, false, &Default::default()).rows;
+    let narrow = tool::render_group(&refs, 10, false, false, &Default::default(), usize::MAX).rows;
     assert!(narrow[0].text().starts_with('3') && narrow[0].text().ends_with("1!"));
     for (rows, labels) in [
-        (&rows, ["outcome unknown", "skipped", "failed once"]),
+        (&rows, ["outcome unknown", "skipped", "error"]),
         (&narrow, ["unknown", "skip", "error"]),
     ] {
-        for (row, label) in rows[1..].iter().zip(labels) {
-            assert!(row.text().ends_with(label), "{:?}", row.text());
+        for (i, label) in [1, 3, 4].into_iter().zip(labels) {
+            assert!(rows[i].text().ends_with(label), "{:?}", rows[i].text());
         }
+        assert!(rows[2].text().starts_with("│ failed"));
+        assert!(rows[5].text().starts_with("  failed"));
     }
 }
 
@@ -581,7 +566,7 @@ fn live_container_fences_hold_partial_closers_without_rendering_them_as_code() {
 fn narrow_tool_rows_keep_diagnostics_and_fit() {
     let err = kind("bash", ToolStatus::Error, "first\nsecond");
     for w in 1..=24 {
-        let rows = tool::render(&err, w, true, None).rows;
+        let rows = tool::render(&err, w, Detail::Expanded, None).rows;
         assert!(
             rows.iter()
                 .all(|r| crate::display::width(&r.text(), w) <= usize::from(w))

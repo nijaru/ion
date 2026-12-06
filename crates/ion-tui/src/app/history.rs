@@ -102,7 +102,7 @@ impl TuiApp {
         }
         let old = search.hit();
         self.viewport
-            .set_geometry(self.size.0, true, self.thinking, ToolDisplay::Compact);
+            .set_geometry(self.size.0, true, self.thinking, ToolDisplay::default());
         search.hits = self.viewport.find(
             self.transcript.items(),
             self.live_rows.slices(),

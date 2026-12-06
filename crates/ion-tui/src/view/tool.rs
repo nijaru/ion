@@ -6,16 +6,50 @@ use crate::{
 };
 
 use super::{
-    artifact::{Artifacts, Preview},
+    artifact::{Artifacts, Preview, Request},
     row::{Row, Rows},
     style::{ACCENT, BOLD, BORDER, DIM, ERR, OK, WARN},
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ToolDisplay {
-    #[default]
-    Compact,
-    Grouped,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ToolDisplay {
+    pub grouped: bool,
+    pub inline_diffs: bool,
+}
+
+impl Default for ToolDisplay {
+    fn default() -> Self {
+        Self {
+            grouped: true,
+            inline_diffs: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Detail {
+    Expanded,
+    Inline(bool),
+    Branch { last: bool, diffs: bool },
+}
+
+impl Detail {
+    pub(crate) fn request(self, item: &Item) -> Option<Request> {
+        let ItemKind::Tool { tool, status, .. } = &item.kind else {
+            return None;
+        };
+        let needed = match (self, status) {
+            (Self::Expanded, _) | (_, ToolStatus::Error | ToolStatus::Unknown) => true,
+            (Self::Inline(true), ToolStatus::Ok) => {
+                matches!(tool.as_str(), "edit" | "write" | "bash")
+            }
+            (Self::Branch { diffs: true, .. }, ToolStatus::Ok) => {
+                matches!(tool.as_str(), "edit" | "write")
+            }
+            _ => false,
+        };
+        needed.then(|| Request::for_item(item)).flatten()
+    }
 }
 
 pub(super) fn image(img: &ImageInfo) -> String {
@@ -27,7 +61,7 @@ pub(super) fn image(img: &ImageInfo) -> String {
     format!("[image: {}, {size}]", img.media_type)
 }
 
-pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Preview>) -> Rows {
+pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&Preview>) -> Rows {
     let ItemKind::Tool {
         tool,
         status,
@@ -41,11 +75,23 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         return Rows::default();
     };
     let mut out = Rows::default();
-    let mut head = Row::plain("• ", status_style(*status));
+    let branch = match detail {
+        Detail::Branch { last, .. } => Some(last),
+        _ => None,
+    };
+    let mut head = match branch {
+        Some(last) => Row::plain(if last { "└ " } else { "├ " }, BORDER),
+        None => Row::plain("• ", status_style(*status)),
+    };
     name(&mut head, tool, target.as_deref());
     let text = captured.map_or(preview.as_str(), |p| &p.text);
     let partial = artifact.as_ref().is_some_and(|a| !a.complete);
-    let diff = tool == "edit" && *status == ToolStatus::Ok;
+    let diff = matches!(tool.as_str(), "edit" | "write")
+        && *status == ToolStatus::Ok
+        && !matches!(
+            detail,
+            Detail::Inline(false) | Detail::Branch { diffs: false, .. }
+        );
     let clipped = captured.is_some_and(|p| p.clipped);
     let changes: Vec<_> = if diff {
         changes(text).collect()
@@ -59,7 +105,9 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
     );
     let head = if *status != ToolStatus::Ok {
         status_head(head, *status, w)
-    } else if partial || (captured.is_none() && preview.contains("[output omitted]")) {
+    } else if branch.is_none()
+        && (partial || (captured.is_none() && preview.contains("[output omitted]")))
+    {
         suffix(
             head,
             w,
@@ -72,15 +120,19 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
     out.push(head, 0);
 
     let error = *status == ToolStatus::Error;
-    let rail = rail(
-        w,
-        if error {
-            Style { dim: true, ..ERR }
-        } else {
-            BORDER
-        },
-    );
-    if detail {
+    let rail = match branch {
+        Some(last) if w > 2 => Row::plain(if last { "  " } else { "│ " }, BORDER),
+        Some(_) => Row::default(),
+        None => rail(
+            w,
+            if error {
+                Style { dim: true, ..ERR }
+            } else {
+                BORDER
+            },
+        ),
+    };
+    if detail == Detail::Expanded {
         let mut hunk = false;
         let mut at = 1;
         let tail = captured.and_then(|p| p.tail.as_deref());
@@ -138,9 +190,17 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
                 out.push(Row::plain(format!("[{label}: artifact {id}]"), DIM), at);
             }
         }
-    } else if error {
-        line_row(&mut out, first_error(preview, text), ERR, &rail, w);
-    } else if diff {
+    } else if matches!(status, ToolStatus::Error | ToolStatus::Unknown) {
+        let fallback = if error {
+            "Tool failed"
+        } else {
+            "No outcome recorded"
+        };
+        let text = diagnostic(preview)
+            .or_else(|| diagnostic(text))
+            .unwrap_or(fallback);
+        line_row(&mut out, text, status_style(*status), &rail, w);
+    } else if diff && (tool == "edit" || !changes.is_empty()) {
         for &(line, style) in changes.iter().take(8) {
             line_row(&mut out, line, style, &rail, w);
         }
@@ -157,7 +217,8 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         } else if partial || clipped {
             line_row(&mut out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
         }
-    } else if tool == "bash"
+    } else if detail == Detail::Inline(true)
+        && tool == "bash"
         && *status == ToolStatus::Ok
         && (captured.is_some() || preview != "[output omitted]")
     {
@@ -190,12 +251,6 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         }
     }
     out
-}
-
-fn first_error<'a>(preview: &'a str, text: &'a str) -> &'a str {
-    diagnostic(preview)
-        .or_else(|| diagnostic(text))
-        .unwrap_or("Tool failed")
 }
 
 fn diagnostic(text: &str) -> Option<&str> {
@@ -278,12 +333,42 @@ pub(crate) fn render_group(
     items: &[&Item],
     w: u16,
     lead_blank: bool,
+    diffs: bool,
     artifacts: &Artifacts,
+    cap: usize,
 ) -> Rows {
     let mut out = Rows::default();
-    group_head(&mut out, items, w, lead_blank);
-    for (i, item) in items.iter().enumerate() {
-        group_child(&mut out, item, w, i + 1 == items.len(), artifacts);
+    if cap == 0 {
+        return out;
+    }
+    let mut room = cap - 1;
+    let mut children = Vec::new();
+    for (i, item) in items.iter().rev().enumerate() {
+        if room == 0 {
+            break;
+        }
+        let mut child = group_child(
+            item,
+            w,
+            Detail::Branch {
+                last: i == 0,
+                diffs,
+            },
+            artifacts,
+        );
+        // Trim detail only for the newest child; never leave detail without its branch.
+        if i != 0 && child.rows.len() > room {
+            room = 0;
+            break;
+        }
+        child.rows.truncate(room);
+        child.starts.truncate(room);
+        room -= child.rows.len();
+        children.push(child);
+    }
+    group_head(&mut out, items, w, lead_blank && room > 0);
+    for child in children.into_iter().rev() {
+        out.append(child);
     }
     out
 }
@@ -357,44 +442,10 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
     out.push(head, 0);
 }
 
-pub(super) fn group_child(out: &mut Rows, item: &Item, w: u16, last: bool, artifacts: &Artifacts) {
-    let ItemKind::Tool {
-        tool,
-        status,
-        preview,
-        artifact,
-        target,
-        ..
-    } = &item.kind
-    else {
-        unreachable!()
-    };
-    let captured = artifact.as_ref().and_then(|a| artifacts.get(&a.id));
-    let text = captured.map_or(preview.as_str(), |p| &p.text);
-    let mut row = Row::plain(if last { "└ " } else { "├ " }, BORDER);
-    name(&mut row, tool, target.as_deref());
-    match status {
-        ToolStatus::Ok if tool == "edit" => stats(
-            &mut row,
-            changes(text).map(|(_, style)| style),
-            captured.is_some_and(|p| p.clipped) || artifact.as_ref().is_some_and(|a| !a.complete),
-        ),
-        ToolStatus::Error => {
-            let diagnostic = format!(" · {}", first_error(preview, text));
-            let min_head = width(tool, w) + 2;
-            let room = usize::from(w).saturating_sub(min_head);
-            if room >= 10 || width(&diagnostic, w) <= room {
-                let diagnostic = Row::plain(diagnostic, ERR).clipped(room as u16);
-                row = row.clipped(w - width(&diagnostic.text(), w) as u16);
-                row.push(&diagnostic.text(), ERR);
-            } else {
-                row = status_head(row, *status, w);
-            }
-        }
-        ToolStatus::Skipped | ToolStatus::Unknown => row = status_head(row, *status, w),
-        ToolStatus::Ok => {}
-    }
-    out.push(row.clipped(w), 1);
+pub(super) fn group_child(item: &Item, w: u16, detail: Detail, artifacts: &Artifacts) -> Rows {
+    let req = detail.request(item);
+    let captured = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
+    render(&item.kind, w, detail, captured)
 }
 
 fn rail(w: u16, style: Style) -> Row {

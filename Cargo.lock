@@ -1161,6 +1161,7 @@ dependencies = [
  "ion-wire",
  "pulldown-cmark",
  "rustix",
+ "tempfile",
  "thiserror",
  "tokio",
  "unicode-segmentation",

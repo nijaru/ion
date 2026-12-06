@@ -55,6 +55,7 @@ pub enum Action {
     Models,
     Model(String),
     Think(Option<Effort>),
+    SaveToolDisplay(ToolDisplay),
     New,
     Sessions,
     Switch(String),

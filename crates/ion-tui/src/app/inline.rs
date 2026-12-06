@@ -2,12 +2,11 @@ use std::io::Write;
 
 use ion_core::{Item, ItemKind};
 
-use crate::{
-    ToolDisplay,
-    view::{Compact, ItemGroup, Row, artifact::Request, item_group, render_group, tool_run},
-};
+use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_run};
 
-use super::{Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, dock::DockLayout};
+use super::{
+    Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, dock::DockLayout, footer::Footer,
+};
 
 pub(super) struct Publication {
     rows: Compact,
@@ -94,7 +93,7 @@ impl TuiApp {
             }
             let startup;
             let row = if header {
-                startup = self.footer.header();
+                startup = Footer::header();
                 Some(&startup)
             } else {
                 self.publication.as_ref().and_then(|p| p.rows.row())
@@ -132,7 +131,7 @@ impl TuiApp {
 
     fn open_group_end(&self) -> Option<usize> {
         let items = self.transcript.items();
-        if self.tool_display != ToolDisplay::Grouped
+        if !self.tool_display.grouped
             || self.flush_group.is_some()
             || self.publication.is_some()
             || item_group(items.get(self.next_item)?, self.thinking) != Some(ItemGroup::Tool)
@@ -143,13 +142,21 @@ impl TuiApp {
         self.open_group(end).then_some(end)
     }
 
-    pub(super) fn open_group_rows(&self) -> Vec<Row> {
+    pub(super) fn open_group_rows(&self, cap: usize) -> Vec<Row> {
         let Some(end) = self.open_group_end() else {
             return Vec::new();
         };
         let run = tools(&self.transcript.items()[self.next_item..end]);
         let lead = ItemGroup::Tool.lead_blank(Some(self.prev_visible_group));
-        render_group(&run, self.size.0, lead, &self.viewport.artifacts).rows
+        render_group(
+            &run,
+            self.size.0,
+            lead,
+            self.tool_display.inline_diffs,
+            &self.viewport.artifacts,
+            cap,
+        )
+        .rows
     }
 
     fn stage_publication(&mut self, group: ItemGroup) -> bool {
@@ -157,20 +164,17 @@ impl TuiApp {
         let item = &items[self.next_item];
         let w = self.size.0;
         let lead = group.lead_blank(Some(self.prev_visible_group));
-        let grouped = group == ItemGroup::Tool
-            && (self.tool_display == ToolDisplay::Grouped || self.flush_group.is_some());
+        let grouped =
+            group == ItemGroup::Tool && (self.tool_display.grouped || self.flush_group.is_some());
+        let diffs = self.tool_display.inline_diffs;
         let (rows, end) = if grouped {
             let end = tool_run(items, self.next_item, self.thinking);
             let end = self.flush_group.map_or(end, |sealed| sealed.min(end));
             let run = tools(&items[self.next_item..end]);
             let mut waiting = false;
             // Bound prefetch so a long run cannot evict its own previews before sealing.
-            for req in run
-                .iter()
-                .filter(|item| Request::is_edit(item))
-                .filter_map(|item| Request::for_item(item))
-                .take(32)
-            {
+            let detail = Detail::Branch { last: false, diffs };
+            for req in run.iter().filter_map(|item| detail.request(item)).take(32) {
                 waiting |= self.viewport.artifacts.request(req);
             }
             if self.flush_group.is_none() && self.open_group(end) {
@@ -182,11 +186,15 @@ impl TuiApp {
             }
             self.flush_group = None;
             (
-                Compact::from_rows(render_group(&run, w, lead, &self.viewport.artifacts), w),
+                Compact::from_rows(
+                    render_group(&run, w, lead, diffs, &self.viewport.artifacts, usize::MAX),
+                    w,
+                ),
                 end,
             )
         } else {
-            let req = Request::for_item(item);
+            let detail = Detail::Inline(diffs);
+            let req = detail.request(item);
             if let Some(req) = &req
                 && self.viewport.artifacts.request(req.clone())
             {
@@ -196,7 +204,7 @@ impl TuiApp {
                 .as_ref()
                 .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
             (
-                Compact::new(item, w, self.thinking, lead, preview),
+                Compact::new(item, w, self.thinking, lead, detail, preview),
                 self.next_item + 1,
             )
         };
@@ -213,7 +221,7 @@ mod tests {
     use ion_runtime::Notice;
 
     use super::*;
-    use crate::Decoder;
+    use crate::{Action, Decoder, ToolDisplay};
 
     #[test]
     fn tools_command_holds_and_publishes_one_group_then_restores_compact_rows() {
@@ -225,8 +233,12 @@ mod tests {
                 .unwrap();
         };
         app.render(now, &mut out).unwrap();
-        burst(&mut app, b"/tools grouped\r");
-        assert_eq!(app.tool_display, ToolDisplay::Grouped);
+        burst(&mut app, b"/tools\r");
+        assert_eq!(app.tool_display, ToolDisplay::default());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Tools: grouped, inline diffs (/tools group|ungroup|diffs|minimal)")
+        );
         assert_eq!(app.next_action(), None);
 
         let tool = |app: &mut TuiApp, turn, seq, name: &str| {
@@ -278,10 +290,20 @@ mod tests {
             app.render(now, &mut out).unwrap();
         }
         assert_eq!(app.next_item, 2);
-        assert!(app.open_group_rows().is_empty());
+        assert!(app.open_group_rows(6).is_empty());
 
         burst(&mut app, b"/tools compact\r");
-        assert_eq!(app.tool_display, ToolDisplay::Compact);
+        assert_eq!(
+            app.tool_display,
+            ToolDisplay {
+                grouped: false,
+                inline_diffs: true
+            }
+        );
+        assert_eq!(
+            app.next_action(),
+            Some(Action::SaveToolDisplay(app.tool_display))
+        );
         tool(&mut app, 2, 4, "read");
         tool(&mut app, 2, 5, "write");
         for _ in 0..2 {

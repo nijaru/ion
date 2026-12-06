@@ -54,6 +54,24 @@ pub struct Config {
     pub active: Option<Route>,
     pub routes: Vec<Route>,
     pub compaction: CompactionSettings,
+    #[serde(default)]
+    pub ui: UiSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    pub group_tools: bool,
+    pub inline_diffs: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            group_tools: true,
+            inline_diffs: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

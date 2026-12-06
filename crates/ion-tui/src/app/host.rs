@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use ion_runtime::{ModelProvider, Session};
 use ion_wire::ModelRef;
 
-use crate::PickerRow;
+use crate::{PickerRow, ToolDisplay};
 
 pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
@@ -17,6 +17,14 @@ pub trait TuiHost {
 
     fn models(&self) -> Vec<PickerRow<String>> {
         Vec::new()
+    }
+
+    fn tool_display(&self) -> ToolDisplay {
+        ToolDisplay::default()
+    }
+
+    fn save_tool_display(&self, _display: ToolDisplay) -> Result<(), String> {
+        Ok(())
     }
 
     fn model(&self, _id: &str) -> Result<ModelRoute, String> {

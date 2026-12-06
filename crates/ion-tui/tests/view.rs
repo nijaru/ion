@@ -118,7 +118,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
     );
     assert_eq!(
         Projector::compact(&tool(ToolStatus::Unknown, ""), 80),
-        ["• bash · outcome unknown"]
+        ["• bash · outcome unknown", "  │ No outcome recorded"]
     );
 }
 

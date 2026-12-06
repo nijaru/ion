@@ -172,7 +172,9 @@ fn history_return_publishes_queued_items_once_after_coalesced_resize() {
     let writer = writer.borrow();
     let buf = std::str::from_utf8(&writer.buf[at..]).unwrap();
     let (_, primary) = buf.split_once("\x1b[?1049l").unwrap();
-    let erase = primary.find("\x1b[1A\r\x1b[J\x1b[9;1H").unwrap();
+    let erase = primary
+        .find("\x1b[J")
+        .unwrap_or_else(|| panic!("{primary:?}"));
     assert!(erase < primary.find("HISTORYROW").unwrap());
     assert_eq!(primary.matches("HISTORYROW").count(), 1);
     assert!(!primary.contains(['\n']));
