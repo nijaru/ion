@@ -144,6 +144,12 @@ impl ConsoleInput {
 
 impl Drop for ConsoleInput {
     fn drop(&mut self) {
+        // A cooked prompt or resumed TUI must not receive typeahead from the hidden input.
+        while event::poll(Duration::ZERO).unwrap_or(false) {
+            if event::read().is_err() {
+                break;
+            }
+        }
         let _ = terminal::disable_raw_mode();
     }
 }

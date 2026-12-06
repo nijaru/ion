@@ -398,6 +398,91 @@ async fn tui_login_does_not_suspend_during_a_turn() {
 }
 
 #[tokio::test]
+async fn hidden_key_entry_is_not_limited_by_canonical_tty_lines() {
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut cli.cmd(["login", "anthropic"]));
+    let key = "long-fixture-key".repeat(140);
+    tty.until("API key for anthropic (input hidden): ").await;
+    tty.send(&format!("{key}\r")).await;
+    tty.until_clean("Saved API key for anthropic", Some("long-fixture-key"))
+        .await;
+    tty.done().await;
+    let store = AuthStore::new(IonHome::new(cli.home()));
+    assert!(
+        store
+            .api_key("anthropic")
+            .unwrap()
+            .is_some_and(|s| s == key)
+    );
+    assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+}
+
+#[tokio::test]
+async fn browser_callback_keeps_terminal_hidden_through_token_exchange() {
+    use url::Url;
+
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut tty = Pty::open(
+        cli.cmd(["login", "openai-codex", "--no-browser"])
+            .env(
+                "ION_OAUTH_ISSUER",
+                format!("http://{}", sock.local_addr().unwrap()),
+            )
+            .env("ION_OAUTH_CALLBACK_PORT", "0"),
+    );
+    let text = tty
+        .take_until("Callback URL (input hidden; Ctrl-C to cancel): ")
+        .await;
+    let text = String::from_utf8(text).unwrap();
+    let authorize = Url::parse(text.lines().find(|s| s.starts_with("http://")).unwrap()).unwrap();
+    let q: std::collections::HashMap<_, _> = authorize.query_pairs().collect();
+    let callback = Url::parse(&q["redirect_uri"]).unwrap();
+    let mut rx = tokio::net::TcpStream::connect(("127.0.0.1", callback.port().unwrap()))
+        .await
+        .unwrap();
+    tty.send("UNSUBMITTED_CALLBACK").await;
+    rx.write_all(
+        format!(
+            "GET /auth/callback?code=fixture-code&state={} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
+            q["state"],
+            callback.port().unwrap()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (conn, _, _) = crate::auth::request(&sock, "/oauth/token").await;
+    let flags = tcgetattr(&tty.slave).unwrap().local_modes;
+    assert!(!flags.intersects(LocalModes::ECHO | LocalModes::ICANON));
+    tty.send("LATE_CALLBACK\r").await;
+    crate::auth::respond(
+        conn,
+        "200 OK",
+        "application/json",
+        &json!({
+            "access_token": crate::auth::FIRST, "refresh_token": "fixture-refresh"
+        })
+        .to_string(),
+    )
+    .await;
+    let bytes = tty.take_until("Signed in to openai-codex").await;
+    let display = String::from_utf8(bytes).unwrap();
+    assert!(!display.contains("UNSUBMITTED_CALLBACK") && !display.contains("LATE_CALLBACK"));
+    tty.done().await;
+    assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+    fcntl_setfl(
+        &tty.slave,
+        fcntl_getfl(&tty.slave).unwrap() | OFlags::NONBLOCK,
+    )
+    .unwrap();
+    assert_eq!(
+        (&tty.slave).read(&mut [0; 256]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
 async fn tui_login_suspends_and_resumes_then_logout_removes_the_key() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
@@ -414,7 +499,7 @@ async fn tui_login_suspends_and_resumes_then_logout_removes_the_key() {
     tty.send("\r").await;
     tty.until("API key for anthropic (input hidden): ").await;
     let mode = tcgetattr(&tty.slave).unwrap().local_modes;
-    assert!(mode.contains(LocalModes::ICANON) && !mode.contains(LocalModes::ECHO));
+    assert!(!mode.intersects(LocalModes::ICANON | LocalModes::ECHO));
     tty.send(&format!("{KEY}\r")).await;
     tty.until_clean("\x1b[2G\x1b[6n\x1b8", Some(KEY)).await;
     tty.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R").await;

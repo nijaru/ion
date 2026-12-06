@@ -11,7 +11,7 @@ use super::*;
 #[path = "auth/keys.rs"]
 mod keys;
 
-const FIRST: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJmaXJzdCJ9.signature";
+pub(super) const FIRST: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJmaXJzdCJ9.signature";
 const SECOND: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJzZWNvbmQifQ.signature";
 const ANTHROPIC_KEY: &str = "cli-anthropic-key-secret";
 const CODE: &str = "cli-browser-code-secret";
@@ -84,7 +84,7 @@ pub(super) async fn request(
     .unwrap()
 }
 
-async fn respond(mut conn: TcpStream, status: &str, ty: &str, body: &str) {
+pub(super) async fn respond(mut conn: TcpStream, status: &str, ty: &str, body: &str) {
     let buf = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -206,6 +206,34 @@ async fn busy_callback_port_keeps_registered_redirect_and_accepts_paste() {
     let cli = Cli::new();
     login_browser(&cli, &listen().await, true).await;
     assert!(cli.home().join("auth.json").is_file());
+}
+
+#[tokio::test]
+async fn busy_callback_port_with_no_stdin_fails_promptly() {
+    let busy = listen().await;
+    let issuer = listen().await;
+    let cli = Cli::new();
+    let out = timeout(
+        WAIT,
+        cli.cmd(["login", "openai-codex", "--no-browser"])
+            .env("ION_OAUTH_ISSUER", url(&issuer))
+            .env(
+                "ION_OAUTH_CALLBACK_PORT",
+                busy.local_addr().unwrap().port().to_string(),
+            )
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("No callback URL on stdin") && err.contains("--device-auth"),
+        "{err}"
+    );
+    assert!(!cli.home().join("auth.json").exists());
 }
 
 pub(super) async fn login_device(cli: &Cli) {
