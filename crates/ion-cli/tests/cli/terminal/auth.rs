@@ -418,6 +418,28 @@ async fn hidden_key_entry_is_not_limited_by_canonical_tty_lines() {
 }
 
 #[tokio::test]
+async fn sigquit_restores_hidden_login_terminal_without_saving() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut cli.cmd(["login", "anthropic"]));
+    tty.until("API key for anthropic (input hidden): ").await;
+    tty.send("unsent-key").await;
+    kill(
+        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
+        Signal::SIGQUIT,
+    )
+    .unwrap();
+    let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(131));
+    assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+    assert!(!cli.home().join("auth.json").exists());
+}
+
+#[tokio::test]
 async fn browser_callback_keeps_terminal_hidden_through_token_exchange() {
     use url::Url;
 

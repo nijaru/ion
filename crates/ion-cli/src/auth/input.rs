@@ -96,7 +96,7 @@ impl Drop for Hidden {
         use nix::sys::termios::{SetArg, tcsetattr};
 
         // Login input must not be delivered to the shell or the resumed composer.
-        let _ = tcsetattr(io::stdin(), SetArg::TCSAFLUSH, &self.0);
+        while tcsetattr(io::stdin(), SetArg::TCSAFLUSH, &self.0) == Err(nix::errno::Errno::EINTR) {}
     }
 }
 
@@ -125,6 +125,15 @@ pub(super) async fn console(tty: &Hidden) -> crate::Result<Line> {
             _ => {}
         }
     }
+}
+
+#[cfg(windows)]
+pub(super) async fn cancel(tty: &Hidden) -> crate::Result<()> {
+    while !matches!(
+        tty.key().await?,
+        ion_tui::Key::Escape | ion_tui::Key::Ctrl('c')
+    ) {}
+    Err(crate::setup::input("Login canceled").into())
 }
 
 #[cfg(not(any(unix, windows)))]

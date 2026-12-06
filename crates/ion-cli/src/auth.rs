@@ -149,9 +149,19 @@ pub async fn logout(args: LogoutArgs) -> Result<u8> {
 
 async fn with_shutdown(run: impl std::future::Future<Output = Result<()>>) -> Result<u8> {
     let stop = ion_proto::stdio::shutdown_signal()?;
+    #[cfg(unix)]
+    let mut quit = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::quit())?;
+    let quit = async {
+        #[cfg(unix)]
+        if quit.recv().await.is_some() {
+            return 131;
+        }
+        pending::<u8>().await
+    };
     tokio::select! {
         res = run => res.map(|()| 0),
         code = async { match stop.await { Some(code) => code, None => pending().await } } => Ok(code),
+        code = quit => Ok(code),
     }
 }
 
@@ -174,9 +184,12 @@ pub async fn login_provider(
     home.validate_api_key_login(provider)?;
     let hidden = hidden_input()?;
     let key = read_key(provider, hidden.as_ref()).await?;
-    AuthStore::new(home.clone())
-        .save_api_key(provider, key)
-        .await?;
+    let store = AuthStore::new(home.clone());
+    save_hidden(hidden.as_ref(), async {
+        store.save_api_key(provider, key).await?;
+        Ok(())
+    })
+    .await?;
     Ok(format!("Saved API key for {provider}"))
 }
 
@@ -309,9 +322,27 @@ async fn sign_in_browser(home: &IonHome, oauth: &OAuthEndpoints, no_browser: boo
     if hidden.is_some() {
         println!();
     }
-    let tok = oauth.exchange(code?, &pkce, &redirect).await?;
-    AuthStore::new(home.clone()).save_login(tok).await?;
-    Ok(())
+    let code = code?;
+    save_hidden(hidden.as_ref(), async {
+        let tok = oauth.exchange(code, &pkce, &redirect).await?;
+        AuthStore::new(home.clone()).save_login(tok).await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn save_hidden(
+    _hidden: Option<&Hidden>,
+    save: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    #[cfg(windows)]
+    if let Some(tty) = _hidden {
+        return tokio::select! {
+            res = save => res,
+            res = input::cancel(tty) => res,
+        };
+    }
+    save.await
 }
 
 async fn paste(
