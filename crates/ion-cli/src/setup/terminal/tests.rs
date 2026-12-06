@@ -93,6 +93,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         mcp_cfg: McpConfig::default(),
         notice: None,
         continuation: None,
+        paused: None,
     };
     setup
         .home

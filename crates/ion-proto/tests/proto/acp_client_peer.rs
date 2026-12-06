@@ -22,54 +22,56 @@ async fn permissions_and_unknown_methods_do_not_block_prompt_updates() {
             },
             64,
         );
-        let task =
-            tokio::spawn(async move {
-                let req = peer.recv().await.0;
-                assert_eq!(req["method"], "session/prompt");
-                assert_eq!(
-                    req["params"]["prompt"],
-                    json!([
-                        {"type":"text", "text":"work"},
-                        {"type":"resource_link", "uri":"file:///notes", "name":"notes"},
-                        {"type":"image", "data":"AA==", "mimeType":"image/png"},
-                    ])
-                );
-                for (id, method) in [
-                    (json!(req["id"]), "session/request_permission"),
-                    (json!("fs"), "fs/read_text_file"),
-                    (json!("term"), "terminal/create"),
-                ] {
-                    peer.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":{
+        let task = tokio::spawn(async move {
+            let req = peer.recv().await.0;
+            assert_eq!(req["method"], "session/prompt");
+            assert_eq!(
+                req["params"]["prompt"],
+                json!([
+                    {"type":"text", "text":"work"},
+                    {"type":"resource_link", "uri":"file:///notes", "name":"notes"},
+                    {"type":"image", "data":"AA==", "mimeType":"image/png"},
+                ])
+            );
+            for (id, method) in [
+                (json!(req["id"]), "session/request_permission"),
+                (json!("fs"), "fs/read_text_file"),
+                (json!("term"), "terminal/create"),
+            ] {
+                peer.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":{
                         "sessionId":"s",
                         "toolCall":{"toolCallId":"t1"},
                         "options":[
-                            {"kind":"reject_always", "optionId":"reject-sticky"},
-                            {"kind":"allow_once", "optionId":"allow"},
-                            {"kind":"reject_once", "optionId":"reject"},
+                            {"kind":"reject_always", "optionId":"reject-sticky", "name":"Reject always"},
+                            {"kind":"allow_once", "optionId":"allow", "name":"Allow once"},
+                            {"kind":"reject_once", "optionId":"reject", "name":"Reject once"},
                         ]
                     }}))
                     .await;
-                    let res = peer.recv().await.0;
-                    assert_eq!(res["id"], id);
-                    if method == "session/request_permission" {
-                        assert_eq!(
-                            res["result"]["outcome"],
-                            match option {
-                                Some(id) => json!({"outcome":"selected", "optionId":id}),
-                                None => json!({"outcome":"cancelled"}),
-                            }
-                        );
-                    } else {
-                        assert_eq!(res["error"]["code"], -32601);
-                    }
+                let res = peer.recv().await.0;
+                assert_eq!(res["id"], id);
+                if method == "session/request_permission" {
+                    assert_eq!(
+                        res["result"]["outcome"],
+                        match option {
+                            Some(id) => json!({"outcome":"selected", "optionId":id}),
+                            None => json!({"outcome":"cancelled"}),
+                        }
+                    );
+                } else {
+                    assert_eq!(res["error"]["code"], -32601);
                 }
-                for session in ["other", "s"] {
-                    peer.send(json!({"jsonrpc":"2.0", "method":"session/update", "params":{
-                    "sessionId":session, "update":{"sessionUpdate":"future_update","detail":42}
-                }})).await;
-                }
-                reply(&mut peer, &req["id"], json!({"stopReason":"end_turn"})).await;
-            });
+            }
+            for session in ["other", "s"] {
+                peer.send(
+                    json!({"jsonrpc":"2.0", "method":"session/update", "params":{
+                        "sessionId":session, "update":{"sessionUpdate":"future_update","detail":42}
+                    }}),
+                )
+                .await;
+            }
+            reply(&mut peer, &req["id"], json!({"stopReason":"end_turn"})).await;
+        });
         let mut blocks = text("work");
         blocks.push(PromptBlock::ResourceLink {
             uri: "file:///notes".into(),
@@ -227,7 +229,7 @@ async fn malformed_and_inactive_permissions_are_rejected_or_cancelled() {
                 "params":{
                     "sessionId":"s",
                     "toolCall":{"toolCallId":"t0"},
-                    "options":[{"kind":"allow_once","optionId":"allow"}]
+                    "options":[{"kind":"allow_once","optionId":"allow","name":"Allow"}]
                 }
             }))
             .await;
@@ -239,19 +241,34 @@ async fn malformed_and_inactive_permissions_are_rejected_or_cancelled() {
             for (id, params) in [
                 (
                     "no_session",
-                    json!({"toolCall":{}, "options":[{"kind":"allow_once","optionId":"a"}]}),
+                    json!({"toolCall":{"toolCallId":"t1"}, "options":[{"kind":"allow_once","optionId":"a","name":"Allow"}]}),
                 ),
                 (
                     "no_tool",
-                    json!({"sessionId":"s", "options":[{"kind":"allow_once","optionId":"a"}]}),
+                    json!({"sessionId":"s", "options":[{"kind":"allow_once","optionId":"a","name":"Allow"}]}),
+                ),
+                (
+                    "empty_tool_call",
+                    json!({"sessionId":"s", "toolCall":{}, "options":[{"kind":"allow_once","optionId":"a","name":"Allow"}]}),
                 ),
                 (
                     "empty_opts",
-                    json!({"sessionId":"s", "toolCall":{}, "options":[]}),
+                    json!({"sessionId":"s", "toolCall":{"toolCallId":"t1"}, "options":[]}),
+                ),
+                (
+                    "no_name",
+                    json!({"sessionId":"s", "toolCall":{"toolCallId":"t1"}, "options":[{"kind":"allow_once","optionId":"a"}]}),
+                ),
+                (
+                    "dup_id",
+                    json!({"sessionId":"s", "toolCall":{"toolCallId":"t1"}, "options":[
+                        {"kind":"allow_once","optionId":"same","name":"Allow"},
+                        {"kind":"reject_once","optionId":"same","name":"Reject"}
+                    ]}),
                 ),
                 (
                     "bad_opt",
-                    json!({"sessionId":"s", "toolCall":{}, "options":[{"optionId":"a"}]}),
+                    json!({"sessionId":"s", "toolCall":{"toolCallId":"t1"}, "options":[{"optionId":"a","name":"Allow"}]}),
                 ),
             ] {
                 peer.send(json!({
@@ -273,7 +290,7 @@ async fn malformed_and_inactive_permissions_are_rejected_or_cancelled() {
                 "params":{
                     "sessionId":"other",
                     "toolCall":{"toolCallId":"t1"},
-                    "options":[{"kind":"allow_once","optionId":"allow"}]
+                    "options":[{"kind":"allow_once","optionId":"allow","name":"Allow"}]
                 }
             }))
             .await;
@@ -292,7 +309,7 @@ async fn malformed_and_inactive_permissions_are_rejected_or_cancelled() {
                 "params":{
                     "sessionId":"s",
                     "toolCall":{"toolCallId":"t2"},
-                    "options":[{"kind":"allow_once","optionId":"allow"}]
+                    "options":[{"kind":"allow_once","optionId":"allow","name":"Allow"}]
                 }
             }))
             .await;

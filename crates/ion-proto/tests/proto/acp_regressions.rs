@@ -65,22 +65,17 @@ async fn failed_load_keeps_prior_binding_and_releases_candidate() {
     let target = "ca";
     let path = make_path(&dir, target);
     let script = ScriptedProvider::new([
-        response(
-            StopReason::ToolUse,
-            vec![ContentPart::ToolCall {
-                id: "call_big".into(),
-                name: "big".into(),
-                args: json!({"payload": "a".repeat(MAX_LINE_BYTES)}),
-                replay: None,
-            }],
-        ),
-        say("done"),
+        say("saved"),
+        say("saved"),
+        say("saved"),
         say("first"),
         say("still bound"),
     ]);
     let rt = Runtime::builder(script, model()).build().unwrap();
     let bad = rt.open_or_create(&path).await.unwrap();
-    bad.prompt("large").await.unwrap();
+    for _ in 0..3 {
+        bad.prompt("saved").await.unwrap();
+    }
     bad.close().await.unwrap();
     let (mut client, rx, tx) = Client::connect(4096);
     let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
@@ -107,7 +102,13 @@ async fn failed_load_keeps_prior_binding_and_releases_candidate() {
 
     client.send(load(&dir, json!("invalid/id"))).await;
     assert_eq!(client.reply("load").await["error"]["code"], -32602);
-    client.send(load(&dir, json!(target))).await;
+    // Cancel the candidate load in the same batch so replay fails after opening its journal.
+    let batch = format!(
+        "{}\n{}\n",
+        load(&dir, json!(target)),
+        cancel(&json!(target))
+    );
+    client.tx.write_all(batch.as_bytes()).await.unwrap();
     assert_eq!(client.reply("load").await["error"]["code"], -32603);
     let _db = SqliteJournal::open_existing(&path).unwrap();
     client.send(prompt("again", &id, "again")).await;
@@ -115,6 +116,49 @@ async fn failed_load_keeps_prior_binding_and_releases_candidate() {
         client.reply("again").await["result"]["stopReason"],
         "end_turn"
     );
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn oversized_tool_call_args_are_omitted_without_dropping_connection() {
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            response(
+                StopReason::ToolUse,
+                vec![ContentPart::ToolCall {
+                    id: "call_big".into(),
+                    name: "big".into(),
+                    args: json!({"payload": "a".repeat(MAX_LINE_BYTES)}),
+                    replay: None,
+                }],
+            ),
+            say("done"),
+        ]),
+        model(),
+    )
+    .build()
+    .unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("big", &id, "run")).await;
+    let mut saw_omitted = false;
+    loop {
+        let (msg, n) = client.recv().await;
+        assert!(n <= MAX_LINE_BYTES);
+        if msg["id"] == "big" {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+            break;
+        }
+        let u = &msg["params"]["update"];
+        if u["sessionUpdate"] == "tool_call" && u["rawInput"]["_omitted"].is_string() {
+            saw_omitted = true;
+        }
+    }
+    assert!(saw_omitted);
     client.eof().await;
     joined(task).await;
 }

@@ -145,7 +145,7 @@ fn millis(n: f64, scale: f64) -> Option<u64> {
     (n.is_finite() && n >= 0.0).then(|| (n * scale).ceil() as u64)
 }
 
-fn advice(msg: &str) -> Option<u64> {
+pub(crate) fn advice(msg: &str) -> Option<u64> {
     let msg = msg.to_ascii_lowercase();
     let (_, rest) = msg.split_once("try again in")?;
     let rest = rest.trim_start();

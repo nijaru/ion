@@ -40,6 +40,7 @@ pub struct Setup {
     mcp_cfg: McpConfig,
     notice: Option<String>,
     continuation: Option<reopen::Continuation>,
+    paused: Option<reopen::Paused>,
 }
 
 impl Setup {
@@ -48,12 +49,27 @@ impl Setup {
         let opts = Options::from(cli);
         let cwd = cli.cwd.clone();
         let continuing = cli.continue_session;
+        let session = (!continuing && !cli.no_session)
+            .then(|| cli.session.clone())
+            .flatten();
         tokio::task::spawn_blocking(move || {
             let home = IonHome::resolve()?;
             let continuation = continuing
                 .then(|| reopen::Continuation::find(&home, cwd))
                 .transpose()?;
-            Self::load(home, model.as_deref(), opts, interactive, continuation)
+            let paused = session
+                .as_deref()
+                .map(reopen::Saved::paused)
+                .transpose()?
+                .flatten();
+            Self::load(
+                home,
+                model.as_deref(),
+                opts,
+                interactive,
+                continuation,
+                paused,
+            )
         })
         .await?
     }
@@ -64,9 +80,13 @@ impl Setup {
         mut opts: Options,
         interactive: bool,
         continuation: Option<reopen::Continuation>,
+        paused_session: Option<reopen::Paused>,
     ) -> Result<Self> {
         let cfg = home.load()?;
-        let paused = continuation.as_ref().and_then(|c| c.model.as_ref());
+        let paused = continuation
+            .as_ref()
+            .and_then(|c| c.model.as_ref())
+            .or(paused_session.as_ref().map(|p| &p.model));
         let startup::Selection {
             selected,
             notice,
@@ -107,6 +127,7 @@ impl Setup {
             mcp_cfg,
             notice,
             continuation,
+            paused: paused_session,
         };
         setup.opts.prepare(
             &setup.cfg.compaction,
@@ -146,8 +167,12 @@ impl Setup {
     }
 
     pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
+        let cwd = cli
+            .cwd
+            .clone()
+            .or_else(|| self.paused.as_ref().and_then(|p| p.cwd.clone()));
         self.open_at(
-            cli.cwd.clone(),
+            cwd,
             cli.no_session,
             cli.session.clone(),
             cli.recover_turn,
@@ -243,12 +268,10 @@ impl Setup {
         tokio::task::spawn_blocking(move || {
             let history = ion_core::SqliteHistory::open(path)?;
             let notice = match history.last_workspace()? {
-                Some(old) if Path::new(&old).canonicalize().ok().as_ref() != Some(&cwd) => {
-                    Some(format!(
-                        "Session last used {old}; active workspace is {}",
-                        cwd.display()
-                    ))
-                }
+                Some(old) if Path::new(&old) != cwd => Some(format!(
+                    "Session last used {old}; active workspace is {}",
+                    cwd.display()
+                )),
                 None if history.rev()? > ion_core::Seq(0) => Some(format!(
                     "Session workspace was not recorded; active workspace is {}",
                     cwd.display()

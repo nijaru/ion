@@ -297,6 +297,7 @@ mod tests {
             mcp_cfg: McpConfig::default(),
             notice: None,
             continuation: None,
+            paused: None,
         };
         setup
             .opts

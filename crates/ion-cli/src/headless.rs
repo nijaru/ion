@@ -385,7 +385,7 @@ impl<W: AsyncWrite + Unpin> Output<W> {
             self.event(Event::Committed { record: rec }).await?;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
             for part in &msg.parts {
-                if let ContentPart::Text(text) = part {
+                if let ContentPart::Text(text) | ContentPart::ResponsesText { text, .. } = part {
                     let filtered;
                     let text = match &mut self.filter {
                         Some(filter) => {

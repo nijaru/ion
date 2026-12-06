@@ -67,15 +67,14 @@ impl Updates {
                                 seq: rec.seq,
                                 idx: n,
                             };
-                            update(
-                                tx,
-                                id,
-                                json!({
-                                    "sessionUpdate": "tool_call", "toolCallId": call_id(occ),
-                                    "title": name, "status": "pending", "rawInput": args
-                                }),
-                            )
-                            .await?;
+                            let mut body = json!({
+                                "sessionUpdate": "tool_call", "toolCallId": call_id(occ),
+                                "title": name, "status": "pending", "rawInput": args
+                            });
+                            if !fits(id, &body) {
+                                body["rawInput"] = json!({"_omitted": "exceeds ACP frame limit"});
+                            }
+                            update(tx, id, body).await?;
                             n = n.saturating_add(1);
                         }
                         ContentPart::Image(img) => {

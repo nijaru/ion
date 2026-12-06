@@ -97,12 +97,16 @@ impl Peer {
                         self.exited = true;
                         return;
                     }
-                    Ok(watch::Exit::Reaped) | Err(_) => {
-                        // Fall back to reaping if the OS cannot watch without reaping.
+                    Ok(watch::Exit::Reaped) => {
                         self.group.disarm();
                         self.status = Some(self.child.wait().await);
                         self.exited = true;
                         return;
+                    }
+                    Err(_) => {
+                        // Preserve process-group custody: leave cleanup to `finish()` instead of
+                        // disarming the group or reaping the leader PID early.
+                        std::future::pending::<()>().await;
                     }
                 }
             }

@@ -144,10 +144,15 @@ pub(super) async fn prepare(
     let mut rejected = Vec::new();
     if matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse) {
         let calls = resp.parts.iter_mut().filter_map(|part| match part {
-            ContentPart::ToolCall { id, name, args, .. } => Some((id, name, args)),
+            ContentPart::ToolCall {
+                id,
+                name,
+                args,
+                replay,
+            } => Some((id, name, args, replay)),
             _ => None,
         });
-        for (i, (id, name, args)) in calls.enumerate() {
+        for (i, (id, name, args, replay)) in calls.enumerate() {
             let idx =
                 u16::try_from(i).map_err(|_| WireError::Protocol("tool batch too large".into()))?;
             let call = PreToolCall {
@@ -162,7 +167,14 @@ pub(super) async fn prepare(
                 Err(ToolError::Cancelled) => {
                     return Err(WireError::Transport("model work cancelled".into()));
                 }
-                Ok(out) => *args = out,
+                Ok(out) => {
+                    if out != *args {
+                        if let Some(meta) = replay.as_mut() {
+                            meta.arguments = out.to_string();
+                        }
+                        *args = out;
+                    }
+                }
                 Err(err) => {
                     let reason = err.to_string();
                     rejected.push(RejectedCall {

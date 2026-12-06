@@ -161,8 +161,9 @@ impl Terminal {
             }
         }
         self.paste.feed(&input);
-        // After a failed probe, a delayed reply could be mistaken for a later one.
-        self.probe_failed = cursor.is_none();
+        // Disable future probing only when the terminal stayed silent; interleaved user input
+        // can interrupt a single probe without meaning DSR is unsupported.
+        self.probe_failed = cursor.is_none() && input.is_empty();
         self.early.extend(self.decoder.feed(&input));
         self.deadline = self
             .decoder

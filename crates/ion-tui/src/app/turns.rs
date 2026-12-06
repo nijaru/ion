@@ -227,7 +227,11 @@ impl TuiApp {
         let n = self.follow_ups.len();
         if n != 0 {
             let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
+            let was_empty = self.composer.text().is_empty();
             self.composer.prepend(text);
+            if was_empty && self.composer.text().trim_start().starts_with('/') {
+                self.literal_draft = Some(self.composer.text().into());
+            }
             self.dismiss_complete();
         }
         n

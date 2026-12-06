@@ -199,8 +199,15 @@ pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'
     else {
         return Err("expected non-empty sessionId");
     };
-    if !obj.get("toolCall").is_some_and(Value::is_object) {
+    let Some(tool_call) = obj.get("toolCall").and_then(Value::as_object) else {
         return Err("expected toolCall object");
+    };
+    if !tool_call
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err("expected non-empty toolCall.toolCallId");
     }
     let Some(raw_options) = obj.get("options").and_then(Value::as_array) else {
         return Err("expected options array");
@@ -209,6 +216,7 @@ pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'
         return Err("expected non-empty options array");
     }
     let mut options = Vec::with_capacity(raw_options.len());
+    let mut seen = std::collections::HashSet::with_capacity(raw_options.len());
     for opt in raw_options {
         let Some(opt) = opt.as_object() else {
             return Err("expected permission option object");
@@ -220,6 +228,17 @@ pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'
         else {
             return Err("expected non-empty optionId");
         };
+        if !seen.insert(id) {
+            return Err("duplicate permission optionId");
+        }
+        let Some(name) = opt
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err("expected non-empty option name");
+        };
+        let _ = name;
         let Some(kind) = opt
             .get("kind")
             .and_then(Value::as_str)

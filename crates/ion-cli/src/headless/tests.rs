@@ -410,3 +410,39 @@ async fn multi_prompt_streams_in_order_and_stops_at_the_output_limit() {
             .any(|msg| msg.parts == [ContentPart::Text("first reply".into())])
     );
 }
+
+#[tokio::test]
+async fn plain_output_prints_responses_text_parts() {
+    let provider = std::sync::Arc::new(ScriptedProvider::new([Response {
+        parts: vec![ContentPart::ResponsesText {
+            text: "responses reply".into(),
+            refusal: false,
+            replay: None,
+        }],
+        stop: StopReason::EndTurn,
+        usage: None,
+        response_id: None,
+    }]));
+    let rt = Runtime::builder(
+        provider,
+        ModelRef {
+            provider: ProviderId("script".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut out = Vec::new();
+    run_to(
+        rt.open_memory().await.unwrap(),
+        vec!["hi".into()],
+        false,
+        false,
+        false,
+        &mut out,
+        std::future::pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "responses reply\n");
+}

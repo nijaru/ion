@@ -65,6 +65,7 @@ struct Registry {
 
 pub(super) struct Shared {
     registry: Mutex<Registry>,
+    pub(super) send_gate: tokio::sync::Mutex<()>,
     pub(super) stop: CancellationToken,
     pub(super) done: CancellationToken,
     secrets: Secrets,
@@ -74,6 +75,7 @@ impl Shared {
     pub(super) fn new(secrets: Option<Secrets>) -> Self {
         Self {
             registry: Mutex::default(),
+            send_gate: tokio::sync::Mutex::new(()),
             stop: CancellationToken::new(),
             done: CancellationToken::new(),
             secrets: secrets.unwrap_or_default(),
@@ -329,6 +331,11 @@ async fn dispatch(
             if !id.is_string() && !id.is_number() && !id.is_null() {
                 return Err(Failure::Protocol("invalid peer request ID"));
             }
+            let _gate = if method == "session/request_permission" {
+                Some(shared.send_gate.lock().await)
+            } else {
+                None
+            };
             let reply = if method == "session/request_permission" {
                 match wire::permission_request(&msg["params"]) {
                     Ok(req) => {
@@ -359,6 +366,7 @@ async fn dispatch(
                 .await
                 .map_err(|_| Failure::Backpressure)?
                 .map_err(|_| Failure::Disconnected("writer closed".into()))?;
+            drop(_gate);
         } else if method == "session/update"
             && let Some(id) = msg["params"]["sessionId"].as_str()
         {

@@ -335,6 +335,7 @@ impl SessionActor {
     ) -> ToolContext {
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
         if self.profile.compaction.enabled
+            && self.summarizer_available()
             && self.pending_compaction.is_none()
             && !self.continuing
             && call.tool == "compact"

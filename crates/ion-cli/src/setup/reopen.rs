@@ -12,6 +12,12 @@ pub(super) struct Saved {
     pub model: Option<ModelRef>,
 }
 
+#[derive(Clone)]
+pub(super) struct Paused {
+    pub cwd: Option<PathBuf>,
+    pub model: ModelRef,
+}
+
 impl Saved {
     pub fn read(path: &Path) -> Result<Self> {
         let history = SqliteHistory::open(path)?;
@@ -25,6 +31,31 @@ impl Saved {
             cwd,
             model: auth.map(|a| a.model().clone()),
         })
+    }
+
+    pub fn paused(path: &Path) -> Result<Option<Paused>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let history = SqliteHistory::open(path)?;
+        let Some(active) = history.unfinished_turn()? else {
+            return Ok(None);
+        };
+        let Some(auth) = active.authority() else {
+            return Ok(None);
+        };
+        let cwd = match auth.cwd() {
+            Some(saved) => Some(workspace(Some(PathBuf::from(saved))).map_err(|_| {
+                input(format!(
+                    "Saved workspace {saved} unavailable; session was not opened"
+                ))
+            })?),
+            None => None,
+        };
+        Ok(Some(Paused {
+            cwd,
+            model: auth.model().clone(),
+        }))
     }
 
     pub fn workspace(&self, current: PathBuf) -> Result<PathBuf> {

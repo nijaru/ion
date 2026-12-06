@@ -223,6 +223,15 @@ impl SessionActor {
         started
     }
 
+    pub(super) fn summarizer_available(&self) -> bool {
+        self.profile
+            .compaction
+            .summarizer
+            .as_ref()
+            .map_or(&self.profile.provider, |(client, _)| client)
+            .available()
+    }
+
     pub(super) async fn start_compaction(
         &mut self,
         mode: Mode,
@@ -232,13 +241,8 @@ impl SessionActor {
         let cfg = p.clone();
         let envelope = cfg.envelope(&self.id);
         let forced = !matches!(mode, Mode::Automatic(..));
-        let provider = p
-            .compaction
-            .summarizer
-            .as_ref()
-            .map_or(&p.provider, |(client, _)| client);
-        if !provider.available() {
-            return if matches!(mode, Mode::Manual { .. }) {
+        if !self.summarizer_available() {
+            return if matches!(mode, Mode::Manual { resume: false }) {
                 Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
             } else {
                 Ok(false)
@@ -484,7 +488,7 @@ fn message_bytes(msg: &Message) -> u128 {
 
 async fn summarize(
     p: &RuntimeProfile,
-    plan: CompactionPlan,
+    mut plan: CompactionPlan,
     id: String,
     cancel: &CancellationToken,
 ) -> Result<Entry, WireError> {
@@ -495,6 +499,13 @@ async fn summarize(
         .map_or((&p.provider, &p.model), |(provider, model)| {
             (provider, model)
         });
+    for msg in &mut plan.messages_to_summarize {
+        for part in &mut msg.parts {
+            if let ContentPart::ToolCall { replay, .. } = part {
+                *replay = None;
+            }
+        }
+    }
     let prompt = serde_json::json!({
         "custom_instructions": plan.custom_instructions,
         "prior_summary": plan.prior_summary,
