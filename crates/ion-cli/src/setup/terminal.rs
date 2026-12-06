@@ -6,21 +6,18 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ion_coding::mcp::McpManager;
+use ion_coding::{
+    config::{ConfigError, Route},
+    mcp::McpManager,
+};
 use ion_core::{Entry, Seq, SqliteHistory};
-use ion_runtime::Session;
+use ion_runtime::{HttpProvider, Session};
 use ion_tui::{ModelRoute, PickerRow, TuiHost};
 use ion_wire::{ContentPart, ModelRef};
 
 use crate::Result;
 
-use super::{Setup, input, select};
-
-const BUILT_IN: &[(&str, &str)] = &[
-    ("openai", "gpt-5-mini"),
-    ("anthropic", "claude-sonnet-4-6"),
-    ("google", "gemini-2.5-flash"),
-];
+use super::{Setup, input, model_ref, select};
 
 pub struct Host<'a> {
     setup: &'a Setup,
@@ -35,6 +32,24 @@ impl<'a> Host<'a> {
             mcp,
             ephemeral,
         }
+    }
+
+    fn resolve_model(&self, id: &str) -> std::result::Result<(ModelRoute, Route), String> {
+        let route = self
+            .setup
+            .home
+            .load()
+            .ok()
+            .and_then(|cfg| select(&cfg, Some(id)).ok())
+            .or_else(|| select(&self.setup.cfg, Some(id)).ok())
+            .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))?;
+        let endpoint = self
+            .setup
+            .home
+            .resolve_endpoint(&route)
+            .map_err(|err| err.to_string())?;
+        let client = HttpProvider::new(endpoint).map_err(|err| err.to_string())?;
+        Ok(((Arc::new(client), model_ref(route.clone())), route))
     }
 
     async fn open_at(&self, current: &Session, id: Option<&str>) -> Result<Session> {
@@ -59,7 +74,7 @@ impl<'a> Host<'a> {
             settings.model
         };
         if setup.model != model {
-            let (provider, model) = self.model(&route_id(&model)).map_err(input)?;
+            let ((provider, model), _) = self.resolve_model(&route_id(&model)).map_err(input)?;
             setup.client = provider;
             setup.model = model;
         }
@@ -86,17 +101,22 @@ impl TuiHost for Host<'_> {
     fn models(&self) -> Vec<PickerRow<String>> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
-        s.cfg
-            .active
-            .iter()
-            .chain(&s.cfg.routes)
+        let live = s.home.load().ok();
+        let live_routes = live
+            .as_ref()
+            .into_iter()
+            .flat_map(|c| c.active.iter().chain(&c.routes));
+        live_routes
+            .chain(s.cfg.active.iter().chain(&s.cfg.routes))
             .map(|r| format!("{}/{}", r.provider, r.model))
             .chain([route_id(&s.model)])
-            .chain(BUILT_IN.iter().map(|(p, m)| format!("{p}/{m}")))
             .filter(|id| seen.insert(id.clone()))
             .map(|id| {
-                let available =
-                    select(&s.cfg, Some(&id)).is_ok_and(|r| s.home.resolve_endpoint(&r).is_ok());
+                let route = live
+                    .as_ref()
+                    .and_then(|c| select(c, Some(&id)).ok())
+                    .or_else(|| select(&s.cfg, Some(&id)).ok());
+                let available = route.is_some_and(|r| s.home.resolve_endpoint(&r).is_ok());
                 PickerRow {
                     label: id.clone(),
                     id,
@@ -107,7 +127,24 @@ impl TuiHost for Host<'_> {
     }
 
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
-        (self.setup.resolver())(id)
+        let (resolved, route) = self.resolve_model(id)?;
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                if let Some(prev) = cfg
+                    .routes
+                    .iter_mut()
+                    .find(|r| r.provider == route.provider && r.model == route.model)
+                {
+                    *prev = route.clone();
+                } else {
+                    cfg.routes.push(route.clone());
+                }
+                cfg.active = Some(route.clone());
+                Ok(())
+            })
+            .map_err(|err| err.to_string())?;
+        Ok(resolved)
     }
 
     async fn sessions(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
@@ -349,6 +386,14 @@ mod tests {
             api_key_env: None,
             chat_token_field: None,
         };
+        let alt = Route {
+            provider: "desktop".into(),
+            model: "alt-model".into(),
+            wire: WireFormat::ChatCompletions,
+            endpoint: "http://127.0.0.1:8001/v1".into(),
+            api_key_env: None,
+            chat_token_field: None,
+        };
         let cli =
             Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
         let setup = Setup {
@@ -362,7 +407,7 @@ mod tests {
             model: model_ref(route.clone()),
             cfg: Arc::new(Config {
                 active: Some(route.clone()),
-                routes: vec![route],
+                routes: vec![route.clone(), alt.clone()],
                 ..Config::default()
             }),
             opts: Options::from(&cli),
@@ -373,13 +418,15 @@ mod tests {
         let rows = host.models();
         assert_eq!(
             rows.iter()
-                .filter(|r| r.id == "desktop/local-model" && r.available)
-                .count(),
-            1
+                .map(|r| (r.id.as_str(), r.available))
+                .collect::<Vec<_>>(),
+            [("desktop/local-model", true), ("desktop/alt-model", true)]
         );
-        for &(p, m) in BUILT_IN {
-            assert!(rows.iter().any(|r| r.id == format!("{p}/{m}")));
-        }
+        host.model("desktop/alt-model").unwrap();
+        assert_eq!(
+            setup.home.load().unwrap().active.as_ref().map(|r| &r.model),
+            Some(&alt.model)
+        );
 
         let source = setup
             .open_at(Some(dir.path().into()), false, None, false, None)
