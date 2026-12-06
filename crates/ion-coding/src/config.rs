@@ -82,6 +82,7 @@ pub struct UiSettings {
     pub inline_diffs: bool,
     pub show_tokens: bool,
     pub show_cache_hit: bool,
+    pub show_thinking: bool,
 }
 
 impl Default for UiSettings {
@@ -91,6 +92,7 @@ impl Default for UiSettings {
             inline_diffs: true,
             show_tokens: false,
             show_cache_hit: false,
+            show_thinking: false,
         }
     }
 }

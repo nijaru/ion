@@ -14,6 +14,13 @@ mod actions;
 #[cfg(any(unix, windows))]
 mod artifacts;
 
+#[derive(Default)]
+pub struct TerminalStart {
+    pub prompt: Option<String>,
+    pub notice: Option<String>,
+    pub pick_session: bool,
+}
+
 #[cfg(any(unix, windows))]
 mod local {
     use std::{
@@ -29,7 +36,10 @@ mod local {
     use ion_wire::{ContentPart, Message, Role};
     use tokio::time::MissedTickBehavior;
 
-    use super::tty::{self, Terminal, shutdown};
+    use super::{
+        TerminalStart,
+        tty::{self, Terminal, shutdown},
+    };
     use super::{
         actions::{host_action, multi_provider, open_models},
         artifacts, replay,
@@ -67,27 +77,31 @@ mod local {
         session: &mut Session,
         mode: Mode,
         host: &impl TuiHost,
-        prompt: Option<String>,
+        start: TerminalStart,
     ) -> Result<(), TuiError> {
         let signal = shutdown()?;
         tokio::pin!(signal);
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
-        app.tool_display = host.tool_display();
-        app.status_options = host.status_options();
+        app.apply_ui_prefs(host.ui_prefs());
+        app.startup_notice = start.notice;
         app.set_mode(mode);
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.set_inline_origin(tty.initial_cursor());
         out.probe_geometry(Terminal::probe);
-        let mut events = if let Some(text) = prompt {
-            VecDeque::from([
+        let mut events = VecDeque::new();
+        if start.pick_session {
+            if let Some(text) = start.prompt {
+                app.composer.paste(&text);
+            }
+            app.start_sessions();
+        } else if let Some(text) = start.prompt {
+            events.extend([
                 crate::TermEvent::Paste(text),
                 crate::TermEvent::Key(crate::Key::Enter),
-            ])
-        } else {
-            VecDeque::new()
-        };
+            ]);
+        }
         loop {
             let result = drive(
                 session,
@@ -110,14 +124,8 @@ mod local {
             next.set_mode(app.mode);
             next.surface = app.surface;
             next.dock = app.dock;
-            next.tool_display = app.tool_display;
-            next.status_options = app.status_options;
-            next.actions.extend(app.actions.drain(..).filter(|action| {
-                matches!(
-                    action,
-                    Action::SaveStatusOptions(_) | Action::SaveToolDisplay(_)
-                )
-            }));
+            next.apply_ui_prefs(app.ui_prefs());
+            next.composer = std::mem::take(&mut app.composer);
             app = next;
         }
     }
@@ -158,27 +166,29 @@ mod local {
             let now = Instant::now();
             let open = tty.read(now, events)?;
             app.input(events)?;
-            if app.actions.front() == Some(&Action::Exit) {
-                let display = app.actions.iter().rev().find_map(|action| match action {
-                    Action::SaveToolDisplay(display) => Some(*display),
-                    _ => None,
-                });
-                let opts = app.actions.iter().rev().find_map(|action| match action {
-                    Action::SaveStatusOptions(opts) => Some(*opts),
-                    _ => None,
-                });
+            if let Some(msg) = app.startup_notice.take() {
+                app.status = Some(msg);
+            }
+            let exiting = app.actions.front() == Some(&Action::Exit);
+            let save = app
+                .actions
+                .iter()
+                .position(|a| matches!(a, Action::SaveUiPrefs(_)));
+            if let Some(i) = save
+                && let Some(Action::SaveUiPrefs(prefs)) = app.actions.remove(i)
+                && let Err(err) = host.save_ui_prefs(prefs)
+            {
+                let msg = format!("Could not save settings: {err}");
+                if exiting {
+                    stop(session).await?;
+                    clear_dock(app, out).await?;
+                    return Err(io::Error::other(msg).into());
+                }
+                app.status = Some(msg);
+            }
+            if exiting {
                 stop(session).await?;
                 clear_dock(app, out).await?;
-                if let Some(display) = display {
-                    host.save_tool_display(display).map_err(|err| {
-                        io::Error::other(format!("Could not save tool display: {err}"))
-                    })?;
-                }
-                if let Some(opts) = opts {
-                    host.save_status_options(opts).map_err(|err| {
-                        io::Error::other(format!("Could not save status options: {err}"))
-                    })?;
-                }
                 return Ok(None);
             }
             if app.actions.back() == Some(&Action::Models) {
@@ -205,11 +215,17 @@ mod local {
                 files =
                     scan.map(|(id, cwd)| (id, Box::pin(host.discover_files(cwd.to_path_buf()))));
             }
-            let token = app.sessions_token();
-            if sessions_load.as_ref().map(|(id, _)| *id) != token {
-                sessions_load = token
-                    .filter(|_| command.is_none())
-                    .map(|id| (id, Box::pin(host.sessions())));
+            let request = app.sessions_request();
+            if sessions_load.as_ref().map(|(id, _)| *id) != request.map(|(id, _)| id) {
+                sessions_load = request.map(|(id, all)| {
+                    let cwd = app
+                        .footer
+                        .settings
+                        .as_ref()
+                        .filter(|_| !all)
+                        .map(|s| s.cwd.clone());
+                    (id, Box::pin(host.sessions(cwd)))
+                });
             }
             if open {
                 match app.render_with_cursor(now, out, || tty.recover_cursor()) {
@@ -437,7 +453,7 @@ mod local {
             (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
                 app.activate(turn);
                 app.passive = true;
-                app.restore(text, "Type /resume to recover the paused turn");
+                app.restore(text, "Type /recover to recover the paused turn");
             }
             (
                 Action::Submit { intent, text },
@@ -506,7 +522,7 @@ pub async fn run_terminal_with_host(
     session: &mut ion_runtime::Session,
     mode: crate::Mode,
     _host: &impl crate::TuiHost,
-    _prompt: Option<String>,
+    _start: TerminalStart,
 ) -> Result<(), crate::TuiError> {
     run_terminal_with_mode(session, mode).await
 }

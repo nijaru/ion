@@ -268,7 +268,7 @@ fn huge_geometry_is_clamped_without_oom() {
     pty.resize(u16::MAX, u16::MAX);
     let out = pty.until("\x1b[65533;3H\x1b[?25h");
     assert!(out.contains(&"─".repeat(512)));
-    pty.send("/exit\r");
+    pty.send("/quit\r");
     pty.done();
 
     let frame = ion_tui::Frame::new(u16::MAX, u16::MAX);

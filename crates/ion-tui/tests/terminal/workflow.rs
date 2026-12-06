@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_runtime::{CloseMode, Session};
-use ion_tui::{ModelRoute, PickerRow, StatusOptions, ToolDisplay, TuiHost, run_terminal_with_host};
+use ion_tui::{ModelRoute, PickerRow, TerminalStart, TuiHost, UiPrefs, run_terminal_with_host};
 
 use super::*;
 
@@ -13,8 +13,8 @@ struct Host<'a> {
     saved: &'a Path,
     opens: RefCell<Vec<Option<String>>>,
     scans: RefCell<Vec<PathBuf>>,
-    saves: RefCell<Vec<ToolDisplay>>,
-    status_saves: RefCell<Vec<StatusOptions>>,
+    saves: RefCell<Vec<UiPrefs>>,
+    scopes: RefCell<Vec<Option<PathBuf>>>,
 }
 
 impl TuiHost for Host<'_> {
@@ -42,32 +42,26 @@ impl TuiHost for Host<'_> {
         Ok((self.provider.clone(), model(name)))
     }
 
-    fn tool_display(&self) -> ToolDisplay {
-        ToolDisplay {
-            grouped: false,
-            inline_diffs: true,
+    fn ui_prefs(&self) -> UiPrefs {
+        UiPrefs {
+            group_tools: false,
+            ..UiPrefs::default()
         }
     }
 
-    fn save_tool_display(&self, display: ToolDisplay) -> Result<(), String> {
-        self.saves.borrow_mut().push(display);
+    fn save_ui_prefs(&self, prefs: UiPrefs) -> Result<(), String> {
+        self.saves.borrow_mut().push(prefs);
         Ok(())
     }
 
-    fn status_options(&self) -> StatusOptions {
-        StatusOptions {
-            show_tokens: false,
-            show_cache_hit: true,
+    async fn sessions(&self, cwd: Option<PathBuf>) -> Result<Vec<PickerRow<String>>, String> {
+        let all = cwd.is_none();
+        self.scopes.borrow_mut().push(cwd);
+        let mut rows = vec![row("saved-context")];
+        if all {
+            rows.push(row("other-folder"));
         }
-    }
-
-    fn save_status_options(&self, opts: StatusOptions) -> Result<(), String> {
-        self.status_saves.borrow_mut().push(opts);
-        Ok(())
-    }
-
-    async fn sessions(&self) -> Result<Vec<PickerRow<String>>, String> {
-        Ok(vec![row("saved-context")])
+        Ok(rows)
     }
 
     async fn open(&self, _: &Session, id: Option<&str>) -> Result<Session, String> {
@@ -132,42 +126,32 @@ pub(super) async fn fixture(dir: &Path) {
         opens: RefCell::default(),
         scans: RefCell::default(),
         saves: RefCell::default(),
-        status_saves: RefCell::default(),
+        scopes: RefCell::default(),
     };
-    run_terminal_with_host(&mut session, Mode::Inline, &host, None)
+    run_terminal_with_host(&mut session, Mode::Inline, &host, TerminalStart::default())
         .await
         .unwrap();
     assert_eq!(
         host.opens.into_inner(),
-        [None, None, Some("saved-context".into())]
+        [None, Some("saved-context".into())]
     );
+    let prefs = UiPrefs {
+        group_tools: false,
+        inline_diffs: false,
+        ..UiPrefs::default()
+    };
     assert_eq!(
         host.saves.into_inner(),
         [
-            ToolDisplay {
-                grouped: false,
-                inline_diffs: false
-            },
-            ToolDisplay {
-                grouped: true,
-                inline_diffs: false
-            },
-        ]
-    );
-    assert_eq!(
-        host.status_saves.into_inner(),
-        [
-            StatusOptions {
+            prefs,
+            UiPrefs {
                 show_tokens: true,
-                show_cache_hit: true
-            },
-            StatusOptions {
-                show_tokens: true,
-                show_cache_hit: false
-            },
+                ..prefs
+            }
         ]
     );
     let dir = dir.canonicalize().unwrap();
+    assert_eq!(host.scopes.into_inner(), [Some(dir.join("fresh")), None]);
     assert_eq!(
         host.scans.into_inner(),
         [dir.join("initial"), dir.join("fresh"), dir.join("saved")]
@@ -192,15 +176,25 @@ pub(super) async fn fixture(dir: &Path) {
 fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     let mut pty = Pty::open("workflow");
     pty.wait_for("workflow/initial");
-    pty.send("/tools\r");
-    pty.wait_for("Tools: ungrouped, inline diffs");
+    pty.send("/settings\r");
+    pty.wait_for("Settings (1/6)");
+    pty.wait_for("Fold consecutive tool calls");
+    pty.send("inline");
+    pty.wait_for("Show colored diff hunks");
     pty.wait_for("\x1b[?2026l");
-    pty.send("/tools minimal\r");
+    pty.send("\r");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("\x1b");
+    pty.wait_for("Type to filter");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("\x1b[27u");
     pty.wait_for("\x1b[?2026l");
     pty.send("@old");
     pty.wait_for("@old");
     pty.send("\x03");
     pty.wait_for("Ctrl-C again to exit");
+    pty.send("/recover\r");
+    pty.wait_for("turn to recover");
     pty.send("/help\r");
     pty.wait_for("/compact [instructions]");
     pty.send("/compact keep the seed\r");
@@ -237,29 +231,35 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("\x1b[?2026l");
     pty.send("\r");
     pty.wait_for("\x1b[?25h");
-    pty.send("/status tokens on\r");
-    pty.wait_for("Status: tokens on, cache on");
+    pty.send("/settings\r");
+    pty.wait_for("Settings (1/6)");
+    pty.send("tokens");
+    pty.wait_for("Show cumulative");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("\x1b[C");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("\x03");
+    pty.wait_for("\x1b[?25h");
     pty.send("/new\r");
     pty.wait_for("workflow/fresh");
-    pty.send("/tools\r");
-    pty.wait_for("Tools: ungrouped, minimal");
     pty.send("@fr");
     pty.wait_for("@fresh-workspace.txt");
-    pty.send("\x03/clear\r/sessions\r");
+    pty.send("\x03/resume\r");
+    pty.wait_for("Sessions · folder");
     pty.wait_for("saved-context");
+    pty.send("\t");
+    pty.wait_for("other-folder");
     pty.wait_for("\x1b[?2026l");
     pty.send("\r");
     pty.wait_for("SEED_SAVED");
     pty.wait_for("workflow/saved");
-    pty.send("/status\r");
-    pty.wait_for("Status: tokens on, cache on");
     pty.send("@sa");
     pty.wait_for("@saved-workspace.txt");
     pty.send("\x03BLOCKPROMPT\r");
     pty.wait_for("Working");
     pty.send("/foo\r");
     pty.wait_for("Unknown command \"/foo\". Type /help for commands.");
-    pty.send("/tools group\r/status cache off\r/quit\r");
+    pty.send("/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
 }

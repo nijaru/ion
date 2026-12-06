@@ -61,6 +61,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Inspect { path }) => local::inspect(&path, cli.json)?,
         Some(Command::Models) => local::models(cli.json)?,
         Some(Command::Use(args)) => local::activate(args, cli.tuning.context_window, cli.json)?,
+        Some(Command::Config) => local::config(cli.json)?,
         Some(Command::Doctor) => return Ok(u8::from(!local::doctor(cli.json)?)),
         Some(Command::Rpc) => {
             let setup = Setup::new(&cli).await?;
@@ -112,7 +113,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         reason = &mut stop => return reason.exit(Ok(())),
         res = async {
             if headless {
-                headless::prompts(args, cli.resume).await
+                headless::prompts(args, cli.recover_turn).await
             } else {
                 headless::with_stdin(args).await
             }
@@ -125,29 +126,32 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     };
     setup
         .close_with(async |mcp| {
+            let (mut session, notice) = setup.start(&cli, headless, mcp).await?;
             if headless {
                 let out = stdio::stdout()?;
-                let session = setup.open(&cli, mcp).await?;
                 return headless::run_to(
                     session,
                     prompts,
                     cli.json,
                     io::stdout().is_terminal(),
-                    cli.resume,
+                    cli.recover_turn,
                     out,
                     stop.as_mut(),
                 )
                 .await;
             }
-            let mut session = setup.open(&cli, mcp).await?;
-            let host = setup::Host::new(&setup, mcp, cli.no_session);
+            let host = setup::Host::new(&setup, mcp, &cli);
             let mode = if cli.fullscreen {
                 ion_tui::Mode::Fullscreen
             } else {
                 ion_tui::Mode::Inline
             };
-            let terminal =
-                ion_tui::run_terminal_with_host(&mut session, mode, &host, prompts.pop());
+            let start = ion_tui::TerminalStart {
+                prompt: prompts.pop(),
+                notice,
+                pick_session: cli.resume,
+            };
+            let terminal = ion_tui::run_terminal_with_host(&mut session, mode, &host, start);
             let out = tokio::select! {
                 biased;
                 reason = &mut stop => Err(reason),

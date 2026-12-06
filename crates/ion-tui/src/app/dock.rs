@@ -1,6 +1,10 @@
 use std::ops::Range;
 
-use super::{Mode, TuiApp, commands::Choice, footer::Footer};
+use super::{
+    Mode, TuiApp,
+    commands::{Choice, MenuKind},
+    footer::Footer,
+};
 use crate::{
     Frame, Picker, Style,
     display::{clip, clip_left, spans, width},
@@ -14,7 +18,7 @@ pub(super) struct DockLayout {
     pub live: Range<u16>,
     pub inline_rows: Vec<Row>,
     footer: Range<u16>,
-    footer_rows: [Option<Row>; 2],
+    footer_rows: [Option<Row>; 3],
     dock: Option<BottomDock>,
 }
 
@@ -34,6 +38,7 @@ enum Body {
     Picker {
         filter: Option<u16>,
         list: Range<u16>,
+        description: Option<u16>,
     },
 }
 
@@ -69,7 +74,7 @@ impl TuiApp {
                 live: self.viewer_header_rows()..h,
                 inline_rows: Vec::new(),
                 footer: h..h,
-                footer_rows: [None, None],
+                footer_rows: [None, None, None],
                 dock: None,
             };
         }
@@ -77,14 +82,22 @@ impl TuiApp {
         // Keep a publication row whenever the mandatory chrome and input leave room.
         let reserve = u16::from(inline);
         let mut y = h;
-        let footer_rows = if h == 1 {
-            [None, None]
-        } else if let Some(menu) = &self.menu {
-            [
-                Some(Row::plain(Footer::hints_line(w, menu.filterable()), DIM)),
-                None,
-            ]
-        } else {
+        let hint = self.menu.as_ref().filter(|_| h > 1).map(|menu| {
+            let text = match menu.kind {
+                MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
+                MenuKind::Sessions => clip("Tab scope · ↑↓ · Enter · Esc close", w),
+                _ => Footer::hints_line(w, menu.filterable()),
+            };
+            Row::plain(text, DIM)
+        });
+        let [first, second] = if h > 1
+            && (self.menu.is_none()
+                || h >= 9
+                    && self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.kind == MenuKind::Settings))
+        {
             self.footer.lines(
                 w,
                 h,
@@ -93,18 +106,32 @@ impl TuiApp {
                 self.thinking,
                 self.follow_ups.len(),
             )
+        } else {
+            [None, None]
         };
+        let footer_rows = [hint, first, second];
         let footer = take(&mut y, footer_rows.iter().flatten().count() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
-            let bottom = (framed && room > u16::from(filter)).then(|| take(&mut y, 1).start);
+            let room = room.saturating_sub(u16::from(filter));
+            let describe = menu.kind == MenuKind::Settings && room > 0;
+            let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
+            let description = describe.then(|| take(&mut y, 1).start);
             let cap = y - u16::from(framed) - u16::from(filter);
             let n = menu.picker.len().clamp(1, Picker::<Choice>::MAX_VISIBLE) as u16;
             let list = take(&mut y, n.min(cap.saturating_sub(reserve).max(1)));
             let filter = filter.then(|| take(&mut y, 1).start);
             let top = framed.then(|| take(&mut y, 1).start);
-            (top, bottom, Body::Picker { filter, list })
+            (
+                top,
+                bottom,
+                Body::Picker {
+                    filter,
+                    list,
+                    description,
+                },
+            )
         } else {
             let rule = u16::from(framed);
             let max = h.div_ceil(2).min(y - 2 * rule).max(1);
@@ -188,7 +215,12 @@ impl TuiApp {
                 }
                 self.complete.paint(frame, popup.clone());
             }
-            Body::Picker { filter, list } => {
+            Body::Picker {
+                filter,
+                list,
+                description,
+            } => {
+                let prefs = self.ui_prefs();
                 let Some(menu) = &mut self.menu else { return };
                 if let Some(y) = dock.top {
                     paint_rule(
@@ -202,8 +234,24 @@ impl TuiApp {
                     paint_filter(frame, *y, &menu.query);
                 }
                 let empty = menu.empty_text();
-                menu.picker
-                    .paint_until(frame, 0, list.clone(), menu.active.as_ref(), Some(empty));
+                menu.picker.paint_until(
+                    frame,
+                    0,
+                    list.clone(),
+                    menu.active.as_ref(),
+                    Some(empty),
+                    |id| match id {
+                        Choice::Setting(setting) => Some(setting.value(prefs)),
+                        _ => None,
+                    },
+                );
+                if let Some(y) = description {
+                    let (text, style) = self.status.as_deref().map_or_else(
+                        || (menu.description().unwrap_or_default(), DIM),
+                        |err| (err, WARN),
+                    );
+                    frame.put_str(2, *y, &clip(text, w.saturating_sub(2)), style);
+                }
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None, None);
                 }
@@ -257,7 +305,7 @@ impl TuiApp {
         }
         let queued = self.queued();
         if self.passive {
-            let mut row = Row::plain("Interrupted turn paused; type /resume to recover", DIM);
+            let mut row = Row::plain("Interrupted turn paused; type /recover to recover", DIM);
             if queued != 0 {
                 row.push(&format!(" · {queued} queued"), DIM);
             }

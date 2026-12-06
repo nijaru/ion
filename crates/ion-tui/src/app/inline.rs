@@ -233,12 +233,7 @@ mod tests {
                 .unwrap();
         };
         app.render(now, &mut out).unwrap();
-        burst(&mut app, b"/tools\r");
         assert_eq!(app.tool_display, ToolDisplay::default());
-        assert_eq!(
-            app.status.as_deref(),
-            Some("Tools: grouped, inline diffs (/tools group|ungroup|diffs|minimal)")
-        );
         assert_eq!(app.next_action(), None);
 
         let tool = |app: &mut TuiApp, turn, seq, name: &str| {
@@ -292,7 +287,9 @@ mod tests {
         assert_eq!(app.next_item, 2);
         assert!(app.open_group_rows(6).is_empty());
 
-        burst(&mut app, b"/tools compact\r");
+        burst(&mut app, b"/settings\r");
+        app.render(now, &mut out).unwrap();
+        burst(&mut app, b"\r\x1b");
         assert_eq!(
             app.tool_display,
             ToolDisplay {
@@ -300,10 +297,7 @@ mod tests {
                 inline_diffs: true
             }
         );
-        assert_eq!(
-            app.next_action(),
-            Some(Action::SaveToolDisplay(app.tool_display))
-        );
+        assert_eq!(app.next_action(), Some(Action::SaveUiPrefs(app.ui_prefs())));
         tool(&mut app, 2, 4, "read");
         tool(&mut app, 2, 5, "write");
         for _ in 0..2 {

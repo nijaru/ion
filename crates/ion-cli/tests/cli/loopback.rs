@@ -77,6 +77,55 @@ async fn listen() -> Option<TcpListener> {
 }
 
 #[tokio::test]
+async fn print_continue_reopens_the_latest_session_in_this_folder() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let out = cli.run(&["-c", "-p", "no history"]).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("No previous session in this folder"));
+    assert_eq!(
+        fs::read_dir(cli.home().join("sessions")).unwrap().count(),
+        0
+    );
+    fs::create_dir(cli.path().join("other")).unwrap();
+    let server = tokio::spawn(async move {
+        let events = [
+            json!({"choices":[{"index":0,"delta":{"content":"reply"}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ];
+        for _ in 0..3 {
+            request(&sock, &events).await;
+        }
+        request(&sock, &events).await
+    });
+    for args in [
+        &["-p", "older here"][..],
+        &["-p", "latest here"],
+        &["-p", "another folder", "--cwd", "other"],
+        &["--continue", "-p", "follow-up"],
+    ] {
+        assert_eq!(success(cli.run(args).await).trim(), "reply");
+    }
+    let req = timeout(WAIT, server).await.unwrap().unwrap();
+    let messages = req["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["content"], "latest here");
+    assert_eq!(messages.last().unwrap()["content"], "follow-up");
+    let n = fs::read_dir(cli.home().join("sessions"))
+        .unwrap()
+        .filter(|file| {
+            file.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "db")
+        })
+        .count();
+    assert_eq!(n, 3);
+}
+
+#[tokio::test]
 async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
     let Some(mut sock) = listen().await else {
         return;

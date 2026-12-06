@@ -16,9 +16,15 @@ pub struct Cli {
     /// Keep the session in memory.
     #[arg(long, global = true, conflicts_with = "session")]
     pub no_session: bool,
-    /// Recover an interrupted turn in the journal named by --session before running a prompt.
-    #[arg(long, global = true, conflicts_with = "no_session")]
+    /// Reopen the most recent saved session for this folder without recovering its turn.
+    #[arg(short = 'c', long = "continue", global = true, conflicts_with_all = ["session", "no_session", "resume"])]
+    pub continue_session: bool,
+    /// Open the terminal session picker.
+    #[arg(short, long, global = true, conflicts_with_all = ["session", "no_session"])]
     pub resume: bool,
+    /// Explicitly recover an interrupted turn before running a print-mode prompt.
+    #[arg(long, global = true)]
+    pub recover_turn: bool,
     /// Skip workspace and agent-home instructions.
     #[arg(long, global = true)]
     pub no_instructions: bool,
@@ -68,10 +74,20 @@ impl Cli {
                 "--print and positional prompts are used without a subcommand",
             ));
         }
-        if self.resume && (self.session.is_none() || !headless) {
-            return Err(conflict("--resume requires --session and print mode"));
-        }
         let tui = self.cmd.is_none() && !headless;
+        if self.resume && !tui {
+            return Err(conflict(
+                "--resume requires terminal mode and cannot be used with --print",
+            ));
+        }
+        if self.continue_session && self.cmd.is_some() {
+            return Err(conflict("--continue requires terminal or print mode"));
+        }
+        if self.recover_turn && (!headless || !(self.session.is_some() || self.continue_session)) {
+            return Err(conflict(
+                "--recover-turn requires print mode and --session or --continue",
+            ));
+        }
         if self.fullscreen && !tui {
             return Err(conflict("--fullscreen requires terminal mode"));
         }
@@ -83,7 +99,7 @@ impl Cli {
         }
         if self.json && (tui || matches!(self.cmd, Some(Command::Rpc | Command::Acp))) {
             return Err(conflict(
-                "--json applies to print mode, inspect, models, use, and doctor",
+                "--json applies to print mode, inspect, models, use, config, and doctor",
             ));
         }
         if self.session.is_some() && matches!(self.cmd, Some(Command::Acp)) {
@@ -93,7 +109,13 @@ impl Cli {
         }
         if matches!(
             self.cmd,
-            Some(Command::Inspect { .. } | Command::Models | Command::Use(_) | Command::Doctor)
+            Some(
+                Command::Inspect { .. }
+                    | Command::Models
+                    | Command::Use(_)
+                    | Command::Config
+                    | Command::Doctor
+            )
         ) {
             for (set, flag) in self.tuning.flags().into_iter().chain([
                 (self.read_only, "--read-only"),
@@ -235,6 +257,8 @@ pub enum Command {
     Models,
     /// Save a route and make it active.
     Use(RouteArgs),
+    /// Show effective configuration without credentials.
+    Config,
     /// Check configuration, credentials, and session storage offline.
     Doctor,
 }

@@ -18,7 +18,7 @@ const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, thiserror::Error)]
 enum RunError {
     #[error(
-        "session has an interrupted turn (turn {turn}, generation {generation}); re-run with --resume to recover"
+        "session has an interrupted turn (turn {turn}, generation {generation}); re-run with --recover-turn to recover"
     )]
     Passive { turn: u64, generation: u64 },
     #[error("turn failed: {0}")]

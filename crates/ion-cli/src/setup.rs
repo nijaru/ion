@@ -102,10 +102,46 @@ impl Setup {
             cli.cwd.clone(),
             cli.no_session,
             cli.session.clone(),
-            cli.resume,
+            cli.recover_turn,
             mcp,
         )
         .await
+    }
+
+    pub async fn start(
+        &self,
+        cli: &Cli,
+        headless: bool,
+        mcp: Option<&Arc<McpManager>>,
+    ) -> Result<(Session, Option<String>)> {
+        if !cli.continue_session {
+            return Ok((self.open(cli, mcp).await?, None));
+        }
+        let cwd = cli.cwd.clone();
+        let dir = self.home.sessions();
+        let (cwd, path) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let cwd = workspace(cwd)?;
+            let path = terminal::recent(&dir, Some(&cwd), 1)?
+                .pop()
+                .map(|row| dir.join(row.id));
+            Ok((cwd, path))
+        })
+        .await??;
+        let notice = if path.is_none() {
+            if headless {
+                return Err(input(format!(
+                    "No previous session in this folder: {}",
+                    cwd.display()
+                ))
+                .into());
+            }
+            Some("No previous session in this folder; started a new session".into())
+        } else {
+            None
+        };
+        let existing = path.is_some();
+        let session = self.open_at(Some(cwd), false, path, existing, mcp).await?;
+        Ok((session, notice))
     }
 
     async fn open_at(
@@ -119,15 +155,7 @@ impl Setup {
         let setup = self.clone();
         let mcp_bg = mcp.cloned();
         let (rt, path) = tokio::task::spawn_blocking(move || {
-            let cwd = match cwd {
-                Some(path) => path.canonicalize()?,
-                None => env::current_dir()?.canonicalize()?,
-            };
-            if !cwd.metadata()?.is_dir() {
-                return Err(
-                    io::Error::new(io::ErrorKind::NotADirectory, "cwd is not a directory").into(),
-                );
-            }
+            let cwd = workspace(cwd)?;
             let rt = setup.runtime(cwd, mcp_bg.as_ref())?;
             let path = match (no_session, path) {
                 (true, _) => None,
@@ -228,6 +256,20 @@ impl Setup {
             Ok((Arc::new(client), model_ref(route)))
         })
     }
+}
+
+fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
+    let cwd = match cwd {
+        Some(path) => path.canonicalize()?,
+        None => env::current_dir()?.canonicalize()?,
+    };
+    if !cwd.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "cwd is not a directory",
+        ));
+    }
+    Ok(cwd)
 }
 
 fn model_ref(route: Route) -> ModelRef {

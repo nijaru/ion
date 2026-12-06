@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
@@ -12,47 +13,37 @@ use ion_coding::{
 };
 use ion_core::{Entry, Seq, SqliteHistory};
 use ion_runtime::{HttpProvider, Session};
-use ion_tui::{
-    ModelMeta, ModelPricing, ModelRoute, PickerRow, StatusOptions, ToolDisplay, TuiHost,
-};
+use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UiPrefs};
 use ion_wire::{ContentPart, ModelRef};
 
-use crate::Result;
+use crate::{Result, args::Cli};
 
-use super::{Setup, input, model_ref, saved, select};
+use super::{Setup, input, model_ref, profile::Options, saved, select};
 
 pub struct Host<'a> {
     setup: &'a Setup,
     mcp: Option<&'a Arc<McpManager>>,
-    ephemeral: bool,
+    cli: &'a Cli,
+    prefs: Cell<UiPrefs>,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(setup: &'a Setup, mcp: Option<&'a Arc<McpManager>>, ephemeral: bool) -> Self {
+    pub fn new(setup: &'a Setup, mcp: Option<&'a Arc<McpManager>>, cli: &'a Cli) -> Self {
+        let cfg = &setup.cfg;
+        let prefs = UiPrefs {
+            group_tools: cfg.ui.group_tools,
+            inline_diffs: cfg.ui.inline_diffs,
+            show_tokens: cfg.ui.show_tokens,
+            show_cache_hit: cfg.ui.show_cache_hit,
+            show_thinking: cfg.ui.show_thinking,
+            auto_compact: cfg.compaction.enabled,
+        };
         Self {
             setup,
             mcp,
-            ephemeral,
+            cli,
+            prefs: Cell::new(prefs),
         }
-    }
-
-    fn ui(&self) -> UiSettings {
-        let s = self.setup;
-        if s.home.path().join("config.json").is_file() {
-            s.home.load().map_or(s.cfg.ui, |cfg| cfg.ui)
-        } else {
-            s.cfg.ui
-        }
-    }
-
-    fn save_ui(&self, update: impl FnOnce(&mut UiSettings)) -> std::result::Result<(), String> {
-        self.setup
-            .home
-            .update_config::<_, ConfigError>(|cfg| {
-                update(&mut cfg.ui);
-                Ok(())
-            })
-            .map_err(|err| err.to_string())
     }
 
     fn route(&self, id: &str) -> Option<Route> {
@@ -104,14 +95,30 @@ impl<'a> Host<'a> {
             setup.client = provider;
             setup.model = model;
         }
-        setup
-            .opts
-            .set_context_window(self.model_meta(&setup.model).context_window);
-        setup.opts.effort = settings.effort;
+        let route = self.route(&route_id(&setup.model));
+        let window = route.as_ref().and_then(Route::effective_context_window);
+        let opts = Options::from(self.cli);
+        let setup = tokio::task::spawn_blocking(move || -> Result<_> {
+            let cfg = setup.home.load()?;
+            if cfg.compaction != setup.cfg.compaction {
+                setup.cfg = Arc::new(cfg);
+                setup.opts = opts;
+                setup
+                    .opts
+                    .prepare(&setup.cfg.compaction, window, setup.resolver())?;
+            } else {
+                setup
+                    .opts
+                    .set_context_window(setup.opts.context_window(&cfg.compaction, window));
+            }
+            setup.opts.effort = settings.effort;
+            Ok(setup)
+        })
+        .await??;
         setup
             .open_at(
                 Some(settings.cwd),
-                self.ephemeral && path.is_none(),
+                self.cli.no_session && path.is_none(),
                 path,
                 id.is_some(),
                 self.mcp,
@@ -155,34 +162,27 @@ impl TuiHost for Host<'_> {
             .collect()
     }
 
-    fn tool_display(&self) -> ToolDisplay {
-        let ui = self.ui();
-        ToolDisplay {
-            grouped: ui.group_tools,
-            inline_diffs: ui.inline_diffs,
-        }
+    fn ui_prefs(&self) -> UiPrefs {
+        self.prefs.get()
     }
 
-    fn save_tool_display(&self, display: ToolDisplay) -> std::result::Result<(), String> {
-        self.save_ui(|ui| {
-            ui.group_tools = display.grouped;
-            ui.inline_diffs = display.inline_diffs;
-        })
-    }
-
-    fn status_options(&self) -> StatusOptions {
-        let ui = self.ui();
-        StatusOptions {
-            show_tokens: ui.show_tokens,
-            show_cache_hit: ui.show_cache_hit,
-        }
-    }
-
-    fn save_status_options(&self, opts: StatusOptions) -> std::result::Result<(), String> {
-        self.save_ui(|ui| {
-            ui.show_tokens = opts.show_tokens;
-            ui.show_cache_hit = opts.show_cache_hit;
-        })
+    fn save_ui_prefs(&self, prefs: UiPrefs) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                cfg.ui = UiSettings {
+                    group_tools: prefs.group_tools,
+                    inline_diffs: prefs.inline_diffs,
+                    show_tokens: prefs.show_tokens,
+                    show_cache_hit: prefs.show_cache_hit,
+                    show_thinking: prefs.show_thinking,
+                };
+                cfg.compaction.enabled = prefs.auto_compact;
+                Ok(())
+            })
+            .map_err(|err| err.to_string())?;
+        self.prefs.set(prefs);
+        Ok(())
     }
 
     fn read_only(&self) -> bool {
@@ -227,9 +227,12 @@ impl TuiHost for Host<'_> {
         Ok(resolved)
     }
 
-    async fn sessions(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
+    async fn sessions(
+        &self,
+        cwd: Option<PathBuf>,
+    ) -> std::result::Result<Vec<PickerRow<String>>, String> {
         let dir = self.setup.home.sessions();
-        tokio::task::spawn_blocking(move || recent(&dir))
+        tokio::task::spawn_blocking(move || recent(&dir, cwd.as_deref(), 50))
             .await
             .map_err(|err| err.to_string())?
             .map_err(|err| err.to_string())
@@ -324,7 +327,11 @@ fn journal_path(dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir.join(path))
 }
 
-fn recent(dir: &Path) -> io::Result<Vec<PickerRow<String>>> {
+pub(super) fn recent(
+    dir: &Path,
+    cwd: Option<&Path>,
+    limit: usize,
+) -> io::Result<Vec<PickerRow<String>>> {
     let files = match fs::read_dir(dir) {
         Ok(files) => files,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -338,43 +345,41 @@ fn recent(dir: &Path) -> io::Result<Vec<PickerRow<String>>> {
             if path.extension()? != "db" || !file.file_type().ok()?.is_file() {
                 return None;
             }
-            let modified = file.metadata().ok()?.modified().ok()?;
-            let wal = dir.join(format!("{id}-wal"));
-            let modified = wal
-                .metadata()
-                .and_then(|m| m.modified())
-                .map_or(modified, |t| t.max(modified));
-            Some((modified, id, path))
+            let history = SqliteHistory::open(&path).ok()?;
+            let head = history.head().ok()?;
+            if head.rev == Seq(0) {
+                return None;
+            }
+            let workspace = history.last_workspace().ok()?;
+            if cwd.is_some_and(|cwd| workspace.as_deref().map(Path::new) != Some(cwd)) {
+                return None;
+            }
+            let modified = head
+                .last_activity_ms
+                .and_then(|t| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(t.0)))
+                .or_else(|| file.metadata().ok()?.modified().ok())?;
+            Some((modified, id, path, head.session.0, workspace))
         })
         .collect();
     files.sort_unstable_by(|a, b| b.cmp(a));
     let now = SystemTime::now();
     let rows = files
         .into_iter()
-        .take(50)
-        .filter_map(|(modified, id, path)| {
-            let history = SqliteHistory::open(path).ok()?;
-            let head = history.head().ok()?;
-            let short: String = head
-                .session
-                .0
+        .take(limit)
+        .map(|(modified, id, path, session, workspace)| {
+            let short: String = session
                 .rsplit('-')
                 .next()
-                .unwrap_or(&head.session.0)
+                .unwrap_or(&session)
                 .chars()
                 .take(8)
                 .collect();
-            let modified = head
-                .last_activity_ms
-                .and_then(|t| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(t.0)))
-                .map_or(modified, |t| t.max(modified));
             let age = age(now, modified);
             let mut label = format!("{short} · {age}");
-            if let Some(Entry::TurnStarted { input, .. }) = history
-                .page(Seq(0), 1)
-                .ok()?
-                .into_iter()
-                .next()
+            if let Some(Entry::TurnStarted { input, .. }) = SqliteHistory::open(path)
+                .and_then(|history| history.page(Seq(0), 1))
+                .ok()
+                .and_then(|rows| rows.into_iter().next())
                 .map(|rec| rec.entry)
                 && let Some(preview) = input.parts.iter().find_map(|p| match p {
                     ContentPart::Text(s) => s.trim().lines().next(),
@@ -384,11 +389,17 @@ fn recent(dir: &Path) -> io::Result<Vec<PickerRow<String>>> {
                 label.push_str(" · ");
                 label.extend(preview.chars().take(100));
             }
-            Some(PickerRow {
+            if cwd.is_none()
+                && let Some(workspace) = workspace
+            {
+                label.push_str(" · ");
+                label.push_str(&workspace);
+            }
+            PickerRow {
                 id,
                 label,
                 available: true,
-            })
+            }
         })
         .collect();
     Ok(rows)

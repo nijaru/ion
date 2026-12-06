@@ -26,8 +26,8 @@ mod terminal;
 mod tests;
 mod turns;
 mod usage;
-pub use host::{ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost};
-pub use terminal::{run_terminal, run_terminal_with_host, run_terminal_with_mode};
+pub use host::{ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UiPrefs};
+pub use terminal::{TerminalStart, run_terminal, run_terminal_with_host, run_terminal_with_mode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
@@ -56,10 +56,8 @@ pub enum Action {
     Models,
     Model(String),
     Think(Option<Effort>),
-    SaveToolDisplay(ToolDisplay),
-    SaveStatusOptions(StatusOptions),
+    SaveUiPrefs(UiPrefs),
     New,
-    Sessions,
     Switch(String),
     Exit,
 }
@@ -96,6 +94,7 @@ pub struct TuiApp {
     flush_group: Option<usize>,
     tool_display: ToolDisplay,
     status_options: StatusOptions,
+    auto_compact: bool,
     pending_row: Option<bool>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -114,6 +113,7 @@ pub struct TuiApp {
     follow_ups: VecDeque<String>,
     status: Option<String>,
     workspace_notice: Option<String>,
+    startup_notice: Option<String>,
     footer: footer::Footer,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
@@ -145,6 +145,7 @@ impl TuiApp {
             flush_group: None,
             tool_display: ToolDisplay::default(),
             status_options: StatusOptions::default(),
+            auto_compact: UiPrefs::default().auto_compact,
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),
@@ -163,6 +164,7 @@ impl TuiApp {
             follow_ups: VecDeque::new(),
             status: None,
             workspace_notice: None,
+            startup_notice: None,
             footer: footer::Footer::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
@@ -174,6 +176,37 @@ impl TuiApp {
         };
         app.resize(w, h);
         app
+    }
+
+    fn ui_prefs(&self) -> UiPrefs {
+        UiPrefs {
+            group_tools: self.tool_display.grouped,
+            inline_diffs: self.tool_display.inline_diffs,
+            show_tokens: self.status_options.show_tokens,
+            show_cache_hit: self.status_options.show_cache_hit,
+            show_thinking: self.thinking,
+            auto_compact: self.auto_compact,
+        }
+    }
+
+    fn apply_ui_prefs(&mut self, prefs: UiPrefs) {
+        if self.tool_display.grouped && !prefs.group_tools {
+            self.seal_open_group();
+        }
+        if self.thinking != prefs.show_thinking {
+            self.invalidate_search();
+        }
+        self.tool_display = ToolDisplay {
+            grouped: prefs.group_tools,
+            inline_diffs: prefs.inline_diffs,
+        };
+        self.status_options = StatusOptions {
+            show_tokens: prefs.show_tokens,
+            show_cache_hit: prefs.show_cache_hit,
+        };
+        self.thinking = prefs.show_thinking;
+        self.auto_compact = prefs.auto_compact;
+        self.scheduler.immediate();
     }
 
     pub fn mode(&self) -> Mode {
@@ -318,7 +351,8 @@ impl TuiApp {
             self.scheduler.immediate();
             return Ok(None);
         }
-        let status = out.paint(self.frame(&layout))?;
+        let frame = out.frame(self.size.0, self.size.1);
+        let status = out.paint(self.frame_into(&layout, frame))?;
         if let Some(menu) = &mut self.menu {
             menu.picker.acknowledge(out);
         }

@@ -1,10 +1,10 @@
 use ion_wire::Effort;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Action, TuiApp};
+use super::{Action, TuiApp, UiPrefs};
 use crate::{Key, Picker, PickerRow};
 
-const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/tools [group|ungroup|diffs|minimal] · /new, /clear · /sessions, /resume · /stats · /status [tokens|cache] · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
+const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /settings · /resume · /recover · /new\n/compact [instructions] · /stats · /help · /quit\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -22,13 +22,12 @@ pub(super) fn effort(level: Option<Effort>) -> &'static str {
 enum Kind {
     Model,
     Thinking,
-    Compact,
-    Tools,
-    Stats,
-    Status,
-    New,
-    Sessions,
+    Settings,
     Resume,
+    Recover,
+    New,
+    Compact,
+    Stats,
     Help,
     Exit,
 }
@@ -44,32 +43,24 @@ impl Command {
     pub const ALL: &[Self] = &[
         Self::new(Kind::Model, "/model", "Switch active model route", false),
         Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
-        Self::new(Kind::Compact, "/compact", "Compact older context", true),
+        Self::new(Kind::Settings, "/settings", "Change preferences", false),
+        Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(
-            Kind::Tools,
-            "/tools",
-            "Tool display (group|ungroup|diffs|minimal)",
-            true,
+            Kind::Recover,
+            "/recover",
+            "Recover the interrupted turn",
+            false,
         ),
         Self::new(Kind::New, "/new", "Start a fresh session", false),
-        Self::new(Kind::New, "/clear", "Clear and start fresh", false),
-        Self::new(Kind::Sessions, "/sessions", "Browse saved sessions", false),
-        Self::new(Kind::Resume, "/resume", "Resume or pick session", false),
+        Self::new(Kind::Compact, "/compact", "Compact older context", true),
         Self::new(
             Kind::Stats,
             "/stats",
             "Show session token, cache, context, and cost stats",
             false,
         ),
-        Self::new(
-            Kind::Status,
-            "/status",
-            "Toggle status bar items (tokens, cache)",
-            true,
-        ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
         Self::new(Kind::Exit, "/quit", "Exit Ion", false),
-        Self::new(Kind::Exit, "/exit", "Exit Ion", false),
     ];
 
     const fn new(kind: Kind, name: &'static str, description: &'static str, args: bool) -> Self {
@@ -87,23 +78,90 @@ pub(super) enum Choice {
     Model(String),
     Thinking(Option<Effort>),
     Session(String),
+    Setting(Setting),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Setting {
+    GroupTools,
+    InlineDiffs,
+    Tokens,
+    CacheHit,
+    ShowThinking,
+    AutoCompact,
+}
+
+impl Setting {
+    const ALL: [(Self, &'static str, &'static str); 6] = [
+        (
+            Self::GroupTools,
+            "Tool grouping",
+            "Fold consecutive tool calls into a compact tree",
+        ),
+        (
+            Self::InlineDiffs,
+            "Inline edit diffs",
+            "Show colored diff hunks inline under edits",
+        ),
+        (
+            Self::Tokens,
+            "Status: tokens",
+            "Show cumulative ↑in ↓out tokens in status bar",
+        ),
+        (
+            Self::CacheHit,
+            "Status: cache hit %",
+            "Show latest prompt cache hit rate in status bar",
+        ),
+        (
+            Self::ShowThinking,
+            "Show thinking",
+            "Show model reasoning blocks inline (also Ctrl+T)",
+        ),
+        (
+            Self::AutoCompact,
+            "Auto-compaction",
+            "Automatically compact near context limit (applies to new/reopened sessions)",
+        ),
+    ];
+
+    fn flag(self, prefs: &mut UiPrefs) -> &mut bool {
+        match self {
+            Self::GroupTools => &mut prefs.group_tools,
+            Self::InlineDiffs => &mut prefs.inline_diffs,
+            Self::Tokens => &mut prefs.show_tokens,
+            Self::CacheHit => &mut prefs.show_cache_hit,
+            Self::ShowThinking => &mut prefs.show_thinking,
+            Self::AutoCompact => &mut prefs.auto_compact,
+        }
+    }
+
+    pub fn value(self, mut prefs: UiPrefs) -> &'static str {
+        if *self.flag(&mut prefs) { "on" } else { "off" }
+    }
+
+    fn description(self) -> &'static str {
+        Self::ALL[self as usize].2
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuKind {
     Model,
     Thinking,
+    Settings,
     Sessions,
 }
 
 pub(super) struct Menu {
-    kind: MenuKind,
+    pub kind: MenuKind,
     pub picker: Picker<Choice>,
     pub query: String,
     all_rows: Vec<PickerRow<Choice>>,
     pub active: Option<Choice>,
     loading: bool,
     token: u64,
+    all_folders: bool,
 }
 
 impl Menu {
@@ -115,7 +173,9 @@ impl Menu {
         let title = match self.kind {
             MenuKind::Model => "Model",
             MenuKind::Thinking => "Thinking",
-            MenuKind::Sessions => "Sessions",
+            MenuKind::Settings => "Settings",
+            MenuKind::Sessions if self.all_folders => "Sessions · all",
+            MenuKind::Sessions => "Sessions · folder",
         };
         if self.loading {
             format!("{title} (loading)")
@@ -123,6 +183,13 @@ impl Menu {
             format!("{title} ({i}/{n})")
         } else {
             title.into()
+        }
+    }
+
+    pub fn description(&self) -> Option<&'static str> {
+        match self.picker.selected()?.id {
+            Choice::Setting(setting) => Some(setting.description()),
+            _ => None,
         }
     }
 
@@ -175,6 +242,13 @@ impl Menu {
     }
 
     fn key(&mut self, key: Key) -> Option<Choice> {
+        // Settings are local and their rows never change asynchronously.
+        if self.kind == MenuKind::Settings
+            && (matches!(key, Key::Enter | Key::Left | Key::Right)
+                || key == Key::Char(' ') && self.query.is_empty())
+        {
+            return self.picker.selected().map(|row| row.id.clone());
+        }
         if self.filterable() {
             match key {
                 Key::Char(c) if !c.is_control() => {
@@ -239,16 +313,12 @@ impl TuiApp {
                 return;
             }
             Kind::Compact => Action::Compact((!args.is_empty()).then(|| args.to_owned())),
-            Kind::Tools => {
-                self.set_tools(args);
+            Kind::Settings => {
+                self.settings_menu();
                 return;
             }
             Kind::Stats => {
                 self.status = Some(self.footer.stats(&self.usage));
-                return;
-            }
-            Kind::Status => {
-                self.set_status_options(args);
                 return;
             }
             Kind::Model => Action::Models,
@@ -265,79 +335,44 @@ impl TuiApp {
                 Action::Think(level)
             }
             Kind::New => Action::New,
-            Kind::Resume if self.passive => {
-                self.queue_admission(Action::Resume);
+            Kind::Recover => {
+                if self.passive {
+                    self.queue_admission(Action::Resume);
+                } else {
+                    self.status = Some("No paused turn to recover".into());
+                }
                 return;
             }
-            Kind::Sessions | Kind::Resume => Action::Sessions,
+            Kind::Resume => {
+                self.start_sessions();
+                return;
+            }
         };
         self.actions.push_back(action);
     }
 
-    fn set_tools(&mut self, args: &str) {
-        let mut display = self.tool_display;
-        match args {
-            "" => {}
-            "group" | "grouped" => display.grouped = true,
-            "ungroup" | "compact" => display.grouped = false,
-            "diffs" | "inline" => display.inline_diffs = true,
-            "minimal" => display.inline_diffs = false,
-            _ => {
-                self.status = Some("Usage: /tools [group|ungroup|diffs|minimal]".into());
-                return;
-            }
-        }
-        if !args.is_empty() {
-            if !display.grouped {
-                self.seal_open_group();
-            }
-            self.tool_display = display;
-            self.actions.push_back(Action::SaveToolDisplay(display));
-        }
-        let grouping = if display.grouped {
-            "grouped"
-        } else {
-            "ungrouped"
-        };
-        let detail = if display.inline_diffs {
-            "inline diffs"
-        } else {
-            "minimal"
-        };
-        self.status = Some(format!(
-            "Tools: {grouping}, {detail} (/tools group|ungroup|diffs|minimal)"
-        ));
-        self.scheduler.immediate();
+    fn settings_menu(&mut self) {
+        let rows = Setting::ALL
+            .into_iter()
+            .map(|(setting, label, _)| PickerRow {
+                id: Choice::Setting(setting),
+                label: label.into(),
+                available: true,
+            })
+            .collect();
+        self.status = None;
+        self.open_menu(MenuKind::Settings, rows, None);
     }
 
-    fn set_status_options(&mut self, args: &str) {
-        const USAGE: &str = "/status tokens [on|off] | cache [on|off]";
-        let mut opts = self.status_options;
-        if !args.is_empty() {
-            let mut words = args.split_whitespace();
-            let item = words.next();
-            let mode = words.next();
-            let flag = match (item, words.next()) {
-                (Some("tokens"), None) => Some(&mut opts.show_tokens),
-                (Some("cache"), None) => Some(&mut opts.show_cache_hit),
-                _ => None,
-            };
-            match (flag, mode) {
-                (Some(flag), None) => *flag = !*flag,
-                (Some(flag), Some("on")) => *flag = true,
-                (Some(flag), Some("off")) => *flag = false,
-                _ => {
-                    self.status = Some(format!("Usage: {USAGE}"));
-                    return;
-                }
-            }
-            self.status_options = opts;
-            self.actions.push_back(Action::SaveStatusOptions(opts));
-        }
-        let label = |on| if on { "on" } else { "off" };
-        let tokens = label(opts.show_tokens);
-        let cache = label(opts.show_cache_hit);
-        self.status = Some(format!("Status: tokens {tokens}, cache {cache} ({USAGE})"));
+    pub(super) fn toggle_setting(&mut self, setting: Setting) {
+        let mut prefs = self.ui_prefs();
+        let flag = setting.flag(&mut prefs);
+        *flag = !*flag;
+        self.apply_ui_prefs(prefs);
+        self.status = None;
+        self.actions
+            .retain(|a| !matches!(a, Action::SaveUiPrefs(_)));
+        self.actions.push_back(Action::SaveUiPrefs(prefs));
     }
 
     pub(super) fn cycle_thinking(&mut self) {
@@ -385,6 +420,7 @@ impl TuiApp {
             active,
             loading: kind == MenuKind::Sessions,
             token: self.menu_token,
+            all_folders: false,
         });
         self.scheduler.immediate();
     }
@@ -394,11 +430,11 @@ impl TuiApp {
         self.open_menu(MenuKind::Sessions, Vec::new(), None);
     }
 
-    pub(super) fn sessions_token(&self) -> Option<u64> {
+    pub(super) fn sessions_request(&self) -> Option<(u64, bool)> {
         self.menu
             .as_ref()
             .filter(|menu| menu.loading)
-            .map(|menu| menu.token)
+            .map(|menu| (menu.token, menu.all_folders))
     }
 
     pub(super) fn sessions_loaded(
@@ -432,13 +468,30 @@ impl TuiApp {
         let Some(menu) = &mut self.menu else {
             return false;
         };
-        if matches!(key, Key::Escape | Key::Ctrl('c')) {
+        if key == Key::Escape && menu.kind == MenuKind::Settings && !menu.query.is_empty() {
+            menu.query.clear();
+            menu.filter();
+        } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
-        } else if let Some(choice) = menu.key(key) {
+        } else if key == Key::Tab && menu.kind == MenuKind::Sessions {
+            self.menu_token += 1;
+            menu.token = self.menu_token;
+            menu.all_folders = !menu.all_folders;
+            menu.loading = true;
+            menu.all_rows.clear();
+            menu.filter();
+        } else {
+            let Some(choice) = menu.key(key) else {
+                return true;
+            };
             let action = match choice {
                 Choice::Model(id) => Action::Model(id),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
+                Choice::Setting(setting) => {
+                    self.toggle_setting(setting);
+                    return true;
+                }
             };
             self.menu = None;
             self.actions.push_back(action);

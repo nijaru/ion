@@ -33,7 +33,7 @@ async fn startup_failures_leave_session_storage_untouched() {
         (&["--compaction-model", "missing/model"], "unknown route"),
         (&["--system-prompt", "huge.txt"], "exceeds 262144 bytes"),
         (&["--cwd", "missing"], "No such file"),
-        (&["--resume", "--session", "missing.db"], "journal"),
+        (&["--recover-turn", "--session", "missing.db"], "journal"),
     ] {
         let mut args = vec!["-p", "valid prompt"];
         args.extend_from_slice(extra);
@@ -92,6 +92,41 @@ async fn doctor_reports_default_and_configured_compaction() {
     assert_eq!(out["compaction"]["hints"], true);
     assert_eq!(out["compaction"]["model"], "local/test");
     assert_eq!(out["compaction"]["context_window"], 12000);
+}
+
+#[tokio::test]
+async fn config_shows_defaults_and_saved_settings_without_credentials() {
+    let cli = Cli::new();
+    let path = cli.home().join("config.json");
+    let out = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(out["path"], json!(path));
+    assert_eq!(out["saved"], false);
+    assert!(out["active"].is_null());
+    assert_eq!(out["ui"]["show_thinking"], false);
+    assert_eq!(out["compaction"]["enabled"], true);
+    assert!(!path.exists());
+
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["active"]["endpoint"] = json!("http://localhost/v1?token=endpoint-secret");
+    cfg["active"]["api_key_env"] = json!("FIXTURE_KEY");
+    cfg["ui"]["show_thinking"] = json!(true);
+    cfg["compaction"]["enabled"] = json!(false);
+    fs::write(&path, cfg.to_string()).unwrap();
+    for args in [&["config"][..], &["config", "--json"]] {
+        let out = success(run(cli.cmd(args).env("FIXTURE_KEY", "credential-secret")).await);
+        assert!(!out.contains("secret") && !out.contains("FIXTURE_KEY"));
+        assert!(out.contains("local/test"));
+        if args.len() == 2 {
+            let cfg = decode(&out);
+            assert_eq!(cfg["saved"], true);
+            assert_eq!(cfg["ui"]["show_thinking"], true);
+            assert_eq!(cfg["compaction"]["enabled"], false);
+        } else {
+            assert!(out.contains("Auto-compaction: disabled"));
+            assert!(out.contains("Show thinking: on"));
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -240,6 +275,139 @@ async fn pipe_and_positional_input_commit_before_provider_work() {
         )
         .unwrap();
         timeout(WAIT, child.wait()).await.unwrap().unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tty_continuity_and_settings_use_the_saved_config() {
+    use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
+    use ion_wire::{Response, StopReason};
+    use nix::{
+        fcntl::{FcntlArg, OFlag, fcntl},
+        pty::{Winsize, openpty},
+    };
+    use std::io::{self, Read, Write};
+
+    async fn seen(master: &mut fs::File, child: &mut Child, needle: &str) {
+        let mut buf = Vec::new();
+        timeout(WAIT, async {
+            loop {
+                let mut bytes = [0; 4096];
+                match master.read(&mut bytes) {
+                    Ok(n) => buf.extend_from_slice(&bytes[..n]),
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(err) => panic!("PTY read: {err}"),
+                }
+                if String::from_utf8_lossy(&buf).contains(needle) {
+                    break;
+                }
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "looking for {needle:?}: {}",
+                    String::from_utf8_lossy(&buf)
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("looking for {needle:?}: {}", String::from_utf8_lossy(&buf)));
+    }
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let size = Winsize {
+        ws_row: 24,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let spawn = |flag| {
+        let pty = openpty(&size, None).unwrap();
+        let master = fs::File::from(pty.master);
+        fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+        let child = cli
+            .cmd([flag])
+            .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+            .stdout(Stdio::from(pty.slave))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        (master, child)
+    };
+    let (mut master, mut child) = spawn("-c");
+    seen(
+        &mut master,
+        &mut child,
+        "No previous session in this folder; started a new session",
+    )
+    .await;
+    master.write_all(b"/settings\r").unwrap();
+    seen(&mut master, &mut child, "Settings (1/6)").await;
+    master.write_all(b" \x1b[B\x1b[Dcache hit").unwrap();
+    seen(&mut master, &mut child, "Show latest prompt cache hit rate").await;
+    master.write_all(b"\r\x14\x03/quit\r").unwrap();
+    let out = timeout(WAIT, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    success(out);
+    let cfg = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    assert_eq!(cfg["ui"]["show_thinking"], true);
+    assert_eq!(cfg["ui"]["show_cache_hit"], true);
+    assert_eq!(cfg["ui"]["group_tools"], false);
+    assert_eq!(cfg["ui"]["inline_diffs"], false);
+
+    let other = cli.path().join("other");
+    fs::create_dir(&other).unwrap();
+    for (cwd, sample) in [
+        (cli.path(), "saved here"),
+        (other.as_path(), "saved elsewhere"),
+    ] {
+        let rt = Runtime::builder(
+            ScriptedProvider::new([Response {
+                parts: Vec::new(),
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            }]),
+            ModelRef {
+                provider: ProviderId("local".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .cwd(cwd)
+        .build()
+        .unwrap();
+        let s = rt
+            .open_or_create(cli.home().join("sessions").join(format!("{sample}.db")))
+            .await
+            .unwrap();
+        s.prompt(sample).await.unwrap();
+        s.close().await.unwrap();
+    }
+    let (mut master, mut child) = spawn("--continue");
+    seen(&mut master, &mut child, "saved here").await;
+    master.write_all(b"/quit\r").unwrap();
+    success(
+        timeout(WAIT, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+
+    for flag in ["-r", "--resume"] {
+        let (mut master, mut child) = spawn(flag);
+        seen(&mut master, &mut child, "saved here").await;
+        master.write_all(b"\t").unwrap();
+        seen(&mut master, &mut child, "saved elsewhere").await;
+        master.write_all(b"\x03/quit\r").unwrap();
+        success(
+            timeout(WAIT, child.wait_with_output())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
     }
 }
 

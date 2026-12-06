@@ -2,7 +2,11 @@ use std::collections::VecDeque;
 
 use ion_runtime::Notice;
 
-use super::{Action, Mode, TuiApp, TuiError, commands::MenuKind, turns::Admission};
+use super::{
+    Action, Mode, TuiApp, TuiError,
+    commands::{MenuKind, Setting},
+    turns::Admission,
+};
 use crate::{FrameScheduler, Key, TermEvent};
 
 impl TuiApp {
@@ -88,6 +92,10 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        if key == Key::Ctrl('t') {
+            self.toggle_setting(Setting::ShowThinking);
+            return true;
+        }
         if self.menu_key(key) {
             if self.menu.is_none() && matches!(self.actions.back(), Some(Action::Models)) {
                 self.actions.pop_back();
@@ -105,7 +113,6 @@ impl TuiApp {
             self.dismiss_complete();
         }
         match key {
-            Key::Ctrl('t') => self.thinking = !self.thinking,
             Key::Ctrl('p') if self.mode != Mode::Viewer => self.run_command("/model"),
             Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
             Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
@@ -194,13 +201,8 @@ impl TuiApp {
 
     pub(super) fn run_command(&mut self, text: &str) {
         self.command(text);
-        match self.actions.back() {
-            Some(Action::Sessions) => {
-                self.actions.pop_back();
-                self.start_sessions();
-            }
-            Some(Action::Models) => self.open_menu(MenuKind::Model, Vec::new(), None),
-            _ => {}
+        if self.actions.back() == Some(&Action::Models) {
+            self.open_menu(MenuKind::Model, Vec::new(), None);
         }
     }
 }

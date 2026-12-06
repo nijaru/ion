@@ -16,9 +16,15 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["--session", "wrong.db", "inspect", "missing.db"],
         &["models", "--no-session"],
         &["--resume", "doctor"],
-        &["--resume", "--no-session", "-p", "fix"],
+        &["-r", "--no-session"],
         &["--resume", "-p", "fix"],
-        &["--resume", "--session", "wrong.db", "rpc"],
+        &["--resume", "--session", "wrong.db"],
+        &["--continue", "--session", "wrong.db", "-p", "fix"],
+        &["-c", "--no-session", "-p", "fix"],
+        &["-c", "-r"],
+        &["--recover-turn", "--no-session", "-p", "fix"],
+        &["--recover-turn", "-p", "fix"],
+        &["--recover-turn", "--session", "wrong.db", "rpc"],
         &["--model", "openai/test", "use", "openai", "test"],
     ] {
         let out = cli.run(args).await;
@@ -354,7 +360,7 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
     .tools(ion_coding::read_only_tools())
     .build()
     .unwrap();
-    let path = cli.path().join("passive.db");
+    let path = home.sessions().join("passive.db");
     rt.open_or_create(&path)
         .await
         .unwrap()
@@ -388,17 +394,11 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
     let pending = before.active.as_ref().unwrap();
     drop(db);
 
-    let args = [
-        "--session",
-        "passive.db",
-        "--no-instructions",
-        "--read-only",
-        "--json",
-    ];
+    let args = ["-c", "--no-instructions", "--read-only", "--json"];
     let out = run(cli.cmd(args).args(["-p", "follow-up"])).await;
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8(out.stderr).unwrap().contains(&format!(
-        "session has an interrupted turn (turn {}, generation {}); re-run with --resume to recover",
+        "session has an interrupted turn (turn {}, generation {})",
         pending.turn.0, pending.generation,
     )));
     assert_eq!(
@@ -406,7 +406,7 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
         before
     );
 
-    let out = run(cli.cmd(args).args(["-p", "", "--resume"])).await;
+    let out = run(cli.cmd(args).args(["-p", "", "--recover-turn"])).await;
     assert!(!out.status.success());
     assert!(
         String::from_utf8(out.stderr)
@@ -432,5 +432,14 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
             .active
             .is_none()
     );
-    assert!(success(run(cli.cmd(args).args(["-p", "--resume"])).await).is_empty());
+    assert!(
+        success(
+            run(cli
+                .cmd(["--session"])
+                .arg(home.sessions().join("passive.db"))
+                .args(["-p", "--recover-turn"]))
+            .await
+        )
+        .is_empty()
+    );
 }

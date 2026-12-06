@@ -16,6 +16,83 @@ fn row(frame: &Frame, y: u16) -> String {
 }
 
 #[test]
+fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
+    let mut app = TuiApp::new(90, 24);
+    app.set_mode(Mode::Fullscreen);
+    app.usage.totals = ion_wire::Usage {
+        input: 12,
+        output: 5,
+        cache_read: 6,
+        ..Default::default()
+    };
+    app.usage.last = Some(app.usage.totals);
+    let mut out = ShadowDiff::new(Vec::new());
+    let mut render = |app: &mut TuiApp| {
+        app.render(Instant::now(), &mut out).unwrap();
+        let frame = out.shadow().unwrap();
+        (0..frame.size().1)
+            .map(|y| row(frame, y))
+            .collect::<Vec<_>>()
+    };
+    let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
+    app.run_command("/settings");
+    let rows = render(&mut app);
+    assert!(rows.iter().any(|s| s.contains("Settings (1/6)")));
+    assert!(
+        rows.iter()
+            .any(|s| s.contains("Tool grouping") && s.trim_end().ends_with("on"))
+    );
+    assert!(
+        rows.iter()
+            .any(|s| s.contains("Fold consecutive tool calls"))
+    );
+
+    key(&mut app, Key::Char(' '));
+    assert!(!app.tool_display.grouped);
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::SaveUiPrefs(app.ui_prefs()))
+    );
+    key(&mut app, Key::Down);
+    render(&mut app);
+    key(&mut app, Key::Left);
+    assert!(!app.tool_display.inline_diffs);
+    key(&mut app, Key::Down);
+    render(&mut app);
+    key(&mut app, Key::Right);
+    assert!(app.status_options.show_tokens);
+
+    for c in "cache hit".chars() {
+        key(&mut app, Key::Char(c));
+    }
+    let rows = render(&mut app);
+    assert_eq!(app.menu.as_ref().unwrap().query, "cache hit");
+    assert!(
+        rows.iter()
+            .any(|s| s.contains("Show latest prompt cache hit rate"))
+    );
+    key(&mut app, Key::Enter);
+    assert!(app.status_options.show_cache_hit);
+    assert_eq!(app.menu.as_ref().unwrap().query, "cache hit");
+    assert!(
+        render(&mut app)
+            .last()
+            .unwrap()
+            .contains("↑12 ↓5 · 50% cached")
+    );
+    key(&mut app, Key::Ctrl('t'));
+    assert!(app.thinking);
+    key(&mut app, Key::Escape);
+    assert!(app.menu.as_ref().unwrap().query.is_empty());
+    key(&mut app, Key::Escape);
+    assert!(app.menu.is_none());
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::SaveUiPrefs(app.ui_prefs()))
+    );
+}
+
+#[test]
 fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(72, 18);

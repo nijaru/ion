@@ -10,10 +10,6 @@ use ion_runtime::ScriptedProvider;
 use ion_wire::{Effort, Response, StopReason, http::WireFormat};
 
 use super::*;
-use crate::{
-    args::Cli,
-    setup::{model_ref, profile::Options},
-};
 
 #[test]
 fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
@@ -96,9 +92,15 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .opts
         .prepare(&setup.cfg.compaction, route.context_window, resolver)
         .unwrap();
-    let host = Host::new(&setup, None, false);
+    let host = Host::new(&setup, None, &cli);
     assert!(host.read_only());
-    assert_eq!(host.status_options(), StatusOptions::default());
+    assert_eq!(
+        host.ui_prefs(),
+        UiPrefs {
+            group_tools: false,
+            ..UiPrefs::default()
+        }
+    );
     assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
     let rows = host.models();
     assert_eq!(
@@ -107,34 +109,16 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             .collect::<Vec<_>>(),
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
-    assert_eq!(
-        host.tool_display(),
-        ToolDisplay {
-            grouped: false,
-            inline_diffs: true
-        }
-    );
     host.model("desktop/alt-model").unwrap();
-    let opts = StatusOptions {
-        show_tokens: true,
-        show_cache_hit: false,
-    };
-    host.save_status_options(opts).unwrap();
-    let display = ToolDisplay {
-        grouped: true,
+    let prefs = UiPrefs {
         inline_diffs: false,
-    };
-    host.save_tool_display(display).unwrap();
-    let host = Host::new(&setup, None, false);
-    assert_eq!(host.tool_display(), display);
-    assert_eq!(host.status_options(), opts);
-    let opts = StatusOptions {
-        show_tokens: false,
         show_cache_hit: true,
+        show_thinking: true,
+        auto_compact: false,
+        ..UiPrefs::default()
     };
-    host.save_status_options(opts).unwrap();
-    assert_eq!(host.tool_display(), display);
-    assert_eq!(Host::new(&setup, None, false).status_options(), opts);
+    host.save_ui_prefs(prefs).unwrap();
+    assert_eq!(host.ui_prefs(), prefs);
     let cfg = setup.home.load().unwrap();
     assert_eq!(
         cfg.ui,
@@ -142,10 +126,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             group_tools: true,
             inline_diffs: false,
             show_tokens: false,
-            show_cache_hit: true
+            show_cache_hit: true,
+            show_thinking: true,
         }
     );
     assert_eq!(cfg.active.as_ref().map(|r| &r.model), Some(&alt.model));
+    assert!(!cfg.compaction.enabled);
     setup
         .home
         .update_config::<_, ConfigError>(|cfg| {
@@ -178,7 +164,10 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(settings.auto_compact);
     source.set_effort(Some(Effort::High)).await.unwrap();
     source.prompt("Remember the working context").await.unwrap();
-    let rows = host.sessions().await.unwrap();
+    let rows = host
+        .sessions(Some(dir.path().canonicalize().unwrap()))
+        .await
+        .unwrap();
     let [row] = rows.as_slice() else {
         panic!("expected one recent session")
     };
@@ -189,6 +178,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_ne!(source.id(), fresh.id());
     assert!(fresh.page(Seq(0), 1).await.unwrap().is_empty());
     assert_eq!(fresh.settings().await.unwrap().effort, Some(Effort::High));
+    assert!(!fresh.settings().await.unwrap().auto_compact);
     let id = source.id().clone();
     source.close().await.unwrap();
 
@@ -206,6 +196,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let settings = reopened.settings().await.unwrap();
     assert_eq!(settings.cwd, cwd);
     assert_eq!(settings.context_window, Some(262_144));
+    assert!(!settings.auto_compact);
+    assert!(host.sessions(Some(cwd.clone())).await.unwrap().is_empty());
+    assert_eq!(host.sessions(None).await.unwrap().len(), 1);
     assert_eq!(host.discover_files(settings.cwd).await, ["other.txt"]);
     assert_eq!(
         host.workspace_notice(&reopened).await.unwrap(),

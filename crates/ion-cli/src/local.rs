@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_coding::config::{
-    CompactionSettings, Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route,
+    CompactionSettings, Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route, UiSettings,
 };
 use ion_core::{Seq, SqliteHistory};
 use serde::Serialize;
@@ -81,6 +81,85 @@ pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Res
         line(&mut out, &route)?;
     } else {
         writeln!(out, "Active route {}/{}", route.provider, route.model)?;
+    }
+    Ok(out.flush()?)
+}
+
+pub fn config(json: bool) -> Result<()> {
+    #[derive(Serialize)]
+    struct Report<'a> {
+        path: &'a Path,
+        saved: bool,
+        active: Option<String>,
+        compaction: CompactionSettings,
+        ui: UiSettings,
+    }
+    let home = IonHome::resolve()?;
+    let cfg = home.load()?;
+    let path = home.path().join("config.json");
+    let window = cfg
+        .active
+        .as_ref()
+        .and_then(Route::effective_context_window);
+    let report = Report {
+        path: &path,
+        saved: path.is_file(),
+        active: cfg
+            .active
+            .as_ref()
+            .map(|r| format!("{}/{}", r.provider, r.model)),
+        compaction: CompactionSettings {
+            hints: cfg.compaction.enabled && cfg.compaction.hints,
+            context_window: window.or(cfg.compaction.context_window),
+            ..cfg.compaction
+        },
+        ui: cfg.ui,
+    };
+    let mut out = io::stdout().lock();
+    if json {
+        line(&mut out, &report)?;
+    } else {
+        writeln!(
+            out,
+            "Config {} ({})",
+            path.display(),
+            if report.saved { "saved" } else { "defaults" }
+        )?;
+        writeln!(
+            out,
+            "Active route: {}",
+            report.active.as_deref().unwrap_or("none")
+        )?;
+        let c = report.compaction;
+        writeln!(out, "Auto-compaction: {}", enabled(c.enabled))?;
+        writeln!(out, "  Hints: {}", enabled(c.hints))?;
+        writeln!(
+            out,
+            "  Context window: {}",
+            c.context_window
+                .map_or_else(|| "unknown".into(), |n| n.to_string())
+        )?;
+        writeln!(
+            out,
+            "  Reserve: {} tokens · Keep recent: {} tokens",
+            c.reserve_tokens, c.keep_recent_tokens
+        )?;
+        writeln!(
+            out,
+            "  Summary route: {}",
+            c.model.as_deref().unwrap_or("active route")
+        )?;
+        writeln!(out, "UI:")?;
+        let ui = report.ui;
+        for (label, on) in [
+            ("Tool grouping", ui.group_tools),
+            ("Inline edit diffs", ui.inline_diffs),
+            ("Status: tokens", ui.show_tokens),
+            ("Status: cache hit %", ui.show_cache_hit),
+            ("Show thinking", ui.show_thinking),
+        ] {
+            writeln!(out, "  {label}: {}", if on { "on" } else { "off" })?;
+        }
     }
     Ok(out.flush()?)
 }

@@ -148,49 +148,47 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
 }
 
 #[test]
-fn status_command_completes_and_sets_each_option_independently() {
-    use crate::Action;
+fn settings_menu_toggles_status_options_independently_in_place() {
+    use crate::{Action, ShadowDiff, UiPrefs};
 
     let mut app = TuiApp::new(80, 24);
-    for (prefix, name) in [("/stats", "/stats"), ("/statu", "/status")] {
-        app.composer.insert(prefix);
-        app.update_complete();
-        key(&mut app, Key::Tab);
-        assert_eq!(app.composer.take().trim_end(), name);
+    let mut out = ShadowDiff::new(Vec::new());
+    let now = std::time::Instant::now();
+    app.composer.insert("/stat");
+    app.update_complete();
+    key(&mut app, Key::Tab);
+    assert_eq!(app.composer.take().trim_end(), "/stats");
+    app.update_complete();
+
+    app.composer.insert("/settings");
+    app.update_complete();
+    key(&mut app, Key::Enter);
+    app.render(now, &mut out).unwrap();
+    for ch in "status".chars() {
+        key(&mut app, Key::Char(ch));
     }
-    let mut run = |text: &str| {
-        app.composer.insert(text);
-        key(&mut app, Key::Enter);
-        (app.next_action(), app.status.clone().unwrap())
-    };
+    app.render(now, &mut out).unwrap();
+    key(&mut app, Key::Enter);
     assert_eq!(
-        run("/status"),
-        (
-            None,
-            "Status: tokens off, cache off (/status tokens [on|off] | cache [on|off])".into()
-        )
+        app.next_action(),
+        Some(Action::SaveUiPrefs(UiPrefs {
+            show_tokens: true,
+            ..UiPrefs::default()
+        }))
     );
-    for (cmd, show_tokens, show_cache_hit) in [
-        ("/status tokens", true, false),
-        ("/status cache on", true, true),
-        ("/status tokens off", false, true),
-        ("/status cache", false, false),
-    ] {
-        assert_eq!(
-            run(cmd).0,
-            Some(Action::SaveStatusOptions(StatusOptions {
-                show_tokens,
-                show_cache_hit
-            }))
-        );
-    }
-    for cmd in ["/status time", "/status tokens yes", "/status cache on off"] {
-        assert_eq!(
-            run(cmd),
-            (
-                None,
-                "Usage: /status tokens [on|off] | cache [on|off]".into()
-            )
-        );
-    }
+    app.render(now, &mut out).unwrap();
+    key(&mut app, Key::Down);
+    app.render(now, &mut out).unwrap();
+    key(&mut app, Key::Right);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::SaveUiPrefs(UiPrefs {
+            show_tokens: true,
+            show_cache_hit: true,
+            ..UiPrefs::default()
+        }))
+    );
+    key(&mut app, Key::Escape);
+    key(&mut app, Key::Escape);
+    assert!(app.menu.is_none());
 }

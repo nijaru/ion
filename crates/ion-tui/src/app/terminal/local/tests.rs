@@ -236,8 +236,8 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
-    assert!(screen.contains("Interrupted turn paused; type /resume to recover"));
-    app.composer.insert("/resume");
+    assert!(screen.contains("Interrupted turn paused; type /recover to recover"));
+    app.composer.insert("/recover");
     app.key(crate::Key::Enter);
     let act = app.next_action().unwrap();
     assert_eq!(act, Action::Resume);

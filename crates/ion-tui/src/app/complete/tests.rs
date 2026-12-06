@@ -123,12 +123,12 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     assert!(row(frame, 4).starts_with("  /thinking"));
-    assert!(row(frame, 5).starts_with("› /compact"));
+    assert!(row(frame, 5).starts_with("› /settings"));
     feed(&mut app, b"\x1b[A");
     app.render(Instant::now(), &mut out).unwrap();
     assert!(row(out.shadow().unwrap(), 4).starts_with("› /thinking"));
     feed(&mut app, b"\x1b[B\r");
-    assert_eq!(app.next_action(), Some(Action::Compact(None)));
+    assert!(app.menu.is_some());
 }
 
 fn row(frame: &Frame, y: usize) -> String {

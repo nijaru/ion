@@ -35,12 +35,7 @@ pub(super) async fn host_action(
     action: Action,
 ) -> Option<Session> {
     app.scheduler.immediate();
-    if !matches!(
-        action,
-        Action::SaveToolDisplay(_) | Action::SaveStatusOptions(_)
-    ) {
-        app.status = None;
-    }
+    app.status = None;
     match change(session, host, app, action).await {
         Ok(next) => next,
         Err(err) => {
@@ -69,14 +64,6 @@ async fn change(
             app.footer.multi_provider = multi_provider(host);
             app.usage.set_price(model, meta.pricing);
             app.usage.last = None;
-        }
-        Action::SaveToolDisplay(display) => {
-            host.save_tool_display(display)
-                .map_err(|err| format!("Could not save tool display: {err}"))?;
-        }
-        Action::SaveStatusOptions(opts) => {
-            host.save_status_options(opts)
-                .map_err(|err| format!("Could not save status options: {err}"))?;
         }
         Action::Think(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
@@ -110,7 +97,7 @@ fn notice(err: RuntimeError) -> String {
         RuntimeError::Machine(ion_core::MachineError::TurnActive(_)) => {
             "A turn is active. Press Esc to stop it first.".into()
         }
-        RuntimeError::PassiveTurn(_) => "A turn is paused. Type /resume to recover it.".into(),
+        RuntimeError::PassiveTurn(_) => "A turn is paused. Type /recover to recover it.".into(),
         _ => err.to_string(),
     }
 }

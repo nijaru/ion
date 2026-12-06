@@ -297,7 +297,7 @@ impl Drop for Pty {
 #[test]
 fn picker_claims_input_before_an_inflight_admission_completes() {
     for (request, title, draft) in [
-        ("/sessions\r", "Sessions (loading)", ""),
+        ("/resume\r", "Sessions · folder (loading)", ""),
         ("/model\r", "Model", ""),
         ("draft\x10", "Model", "draft"),
     ] {
@@ -443,8 +443,8 @@ fn compaction_accepts_input_holds_the_queue_and_can_be_stopped() {
 #[test]
 fn resume_mismatch_keeps_terminal_open_and_preserves_the_draft() {
     let mut pty = Pty::open("resume");
-    pty.wait_for("type /resume to recover");
-    pty.send("/resume\rkeep this");
+    pty.wait_for("type /recover to recover");
+    pty.send("/recover\rkeep this");
     let out = pty.wait_for("Resume refused: authority mismatch");
     assert!(out.contains("keep"));
     pty.send("\x0aand this");

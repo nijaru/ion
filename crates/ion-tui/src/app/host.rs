@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use ion_runtime::{ModelProvider, Session};
 use ion_wire::ModelRef;
 
-use crate::{PickerRow, ToolDisplay};
+use crate::PickerRow;
 
 pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
@@ -27,6 +27,29 @@ pub struct StatusOptions {
     pub show_cache_hit: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UiPrefs {
+    pub group_tools: bool,
+    pub inline_diffs: bool,
+    pub show_tokens: bool,
+    pub show_cache_hit: bool,
+    pub show_thinking: bool,
+    pub auto_compact: bool,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            group_tools: true,
+            inline_diffs: true,
+            show_tokens: false,
+            show_cache_hit: false,
+            show_thinking: false,
+            auto_compact: true,
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
@@ -39,19 +62,11 @@ pub trait TuiHost {
         Vec::new()
     }
 
-    fn tool_display(&self) -> ToolDisplay {
-        ToolDisplay::default()
+    fn ui_prefs(&self) -> UiPrefs {
+        UiPrefs::default()
     }
 
-    fn save_tool_display(&self, _display: ToolDisplay) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn status_options(&self) -> StatusOptions {
-        StatusOptions::default()
-    }
-
-    fn save_status_options(&self, _opts: StatusOptions) -> Result<(), String> {
+    fn save_ui_prefs(&self, _prefs: UiPrefs) -> Result<(), String> {
         Ok(())
     }
 
@@ -68,8 +83,8 @@ pub trait TuiHost {
     }
 
     /// Offload blocking I/O. The terminal polls this alongside input and drops
-    /// the future when the picker closes.
-    async fn sessions(&self) -> Result<Vec<PickerRow<String>>, String> {
+    /// the future when the picker closes. `None` searches all folders.
+    async fn sessions(&self, _cwd: Option<PathBuf>) -> Result<Vec<PickerRow<String>>, String> {
         Ok(Vec::new())
     }
 

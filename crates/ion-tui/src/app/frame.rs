@@ -21,9 +21,14 @@ impl TuiApp {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn frame(&mut self, layout: &DockLayout) -> Frame {
         let (w, h) = self.size;
-        let mut frame = Frame::new(w, h);
+        self.frame_into(layout, Frame::new(w, h))
+    }
+
+    pub(super) fn frame_into(&mut self, layout: &DockLayout, mut frame: Frame) -> Frame {
+        let w = self.size.0;
         if self.mode == Mode::Viewer {
             self.update_search();
             self.paint_viewer_header(&mut frame, layout.live.start);
@@ -31,23 +36,25 @@ impl TuiApp {
             self.paint_dock(&mut frame, layout);
         }
         let n = layout.live.len();
-        let rows = if self.mode == Mode::Inline {
-            layout.inline_rows.clone()
+        if self.mode == Mode::Inline {
+            for (y, row) in layout.live.clone().zip(&layout.inline_rows) {
+                frame.put_spans(0, y, &row.spans, w);
+            }
         } else {
             self.set_view_geometry();
             let live = self.live_rows.slices();
             let hit = self.search.as_ref().and_then(super::history::Search::hit);
-            self.viewport.render(self.transcript.items(), live, n, hit)
-        };
-        if self.mode == Mode::Fullscreen
-            && n != 0
-            && self.transcript.items().is_empty()
-            && rows.is_empty()
-        {
-            frame.put_spans(0, layout.live.start, &Footer::header().spans, w);
-        }
-        for (y, row) in layout.live.clone().zip(rows) {
-            frame.put_spans(0, y, &row.spans, w);
+            let rows = self.viewport.render(self.transcript.items(), live, n, hit);
+            if self.mode == Mode::Fullscreen
+                && n != 0
+                && self.transcript.items().is_empty()
+                && rows.is_empty()
+            {
+                frame.put_spans(0, layout.live.start, &Footer::header().spans, w);
+            }
+            for (y, row) in layout.live.clone().zip(rows) {
+                frame.put_spans(0, y, &row.spans, w);
+            }
         }
         frame
     }

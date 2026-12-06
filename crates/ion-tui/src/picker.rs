@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     Frame, Key, ShadowDiff,
-    list::{ListRow, Window, paint_list},
+    list::{ListRow, Window, paint_list, paint_values},
 };
 
 static NEXT_PAINT: AtomicU64 = AtomicU64::new(1);
@@ -110,7 +110,7 @@ impl<Id: Eq + Clone> Picker<Id> {
     }
 
     pub fn paint(&mut self, frame: &mut Frame, x: u16, y: u16) {
-        self.paint_until(frame, x, y..frame.size().1, None, None);
+        self.paint_until(frame, x, y..frame.size().1, None, None, |_| None);
     }
 
     pub(crate) fn paint_until(
@@ -120,6 +120,7 @@ impl<Id: Eq + Clone> Picker<Id> {
         area: Range<u16>,
         active: Option<&Id>,
         empty_text: Option<&str>,
+        value: impl Fn(&Id) -> Option<&'static str>,
     ) {
         self.invalidate_paint();
         frame.picker = None;
@@ -136,14 +137,19 @@ impl<Id: Eq + Clone> Picker<Id> {
             .enumerate()
             .map(|(i, row)| ListRow {
                 label: &row.label,
-                detail: None,
+                detail: value(&row.id),
                 selected: selected.is_some() && range.start + i == self.index,
                 available: row.available,
                 active: active == Some(&row.id),
                 elide_left: false,
             })
             .collect();
-        paint_list(frame, area, x, &rows, empty_text);
+        let paint = if rows.iter().any(|r| r.detail.is_some()) {
+            paint_values
+        } else {
+            paint_list
+        };
+        paint(frame, area, x, &rows, empty_text);
         if let Some(row) = selected.filter(|row| row.available && range.contains(&self.index)) {
             let id = NEXT_PAINT.fetch_add(1, Ordering::Relaxed);
             frame.picker = Some(id);

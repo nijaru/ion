@@ -270,7 +270,7 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
 fn failed_resume_restores_steers_without_guessing_a_turn() {
     let mut app = TuiApp::new(80, 24);
     app.passive = true;
-    burst(&mut app, b"/resume\rqueued\rdraft");
+    burst(&mut app, b"/recover\rqueued\rdraft");
     assert_eq!(app.next_action(), Some(Action::Resume));
     assert_eq!(app.next_action(), None);
     app.admission_failed();
@@ -280,21 +280,48 @@ fn failed_resume_restores_steers_without_guessing_a_turn() {
 }
 
 #[test]
-fn local_slash_quit_does_not_submit() {
-    for cmd in ["/quit", "/exit"] {
-        let mut app = TuiApp::new(80, 24);
-        app.composer.insert(cmd);
-        key(&mut app, Key::Enter);
-        assert_eq!(app.next_action(), Some(crate::Action::Exit));
-        assert_eq!(app.next_action(), None);
-    }
+fn resume_picks_sessions_even_if_recovery_is_available() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"/recover\r");
+    assert_eq!(app.status.as_deref(), Some("No paused turn to recover"));
+    assert_eq!(app.next_action(), None);
+    app.passive = true;
+    burst(&mut app, b"/resume\r");
+    let (folder, all) = app.sessions_request().unwrap();
+    assert!(!all);
+    key(&mut app, Key::Tab);
+    let (all_folders, all) = app.sessions_request().unwrap();
+    assert!(all && folder != all_folders);
+    app.sessions_loaded(folder, Err("stale".into()));
+    assert_eq!(app.sessions_request(), Some((all_folders, true)));
+    app.sessions_loaded(
+        all_folders,
+        Ok(vec![crate::PickerRow {
+            id: "saved".into(),
+            label: "Other folder".into(),
+            available: true,
+        }]),
+    );
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Sessions · all (1/1)");
+    assert_eq!(app.next_action(), None);
+    key(&mut app, Key::Escape);
+    burst(&mut app, b"/recover\r");
+    assert_eq!(app.next_action(), Some(Action::Resume));
 }
 
 #[test]
-fn local_slash_clear_resets_draft_and_status() {
+fn local_slash_quit_does_not_submit() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"/quit\r");
+    assert_eq!(app.next_action(), Some(Action::Exit));
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
+fn local_slash_new_resets_draft_and_status() {
     let mut app = TuiApp::new(80, 24);
     app.status = Some("previous".into());
-    app.composer.insert("/clear");
+    app.composer.insert("/new");
     key(&mut app, Key::Enter);
     assert_eq!(app.composer.text(), "");
     assert_eq!(app.status, None);
