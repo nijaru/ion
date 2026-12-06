@@ -399,7 +399,7 @@ async fn login_disables_paste_echo_and_restores_it_on_interrupt() {
 }
 
 #[tokio::test]
-async fn model_picker_only_adds_the_subscription_catalog_after_login() {
+async fn model_picker_limits_catalogs_to_credentialed_providers() {
     let cli = Cli::new();
     success(cli.run(&["use", "openai-codex", "explicit-codex"]).await);
     success(cli.run(&["use", "openai", "initial"]).await);
@@ -425,7 +425,12 @@ async fn model_picker_only_adds_the_subscription_catalog_after_login() {
     assert_eq!(route.provider, "openai-codex");
     assert_eq!(route.effective_context_window(), Some(500_000));
     assert_eq!(route.effective_pricing(), None);
-    tty.send("\x04").await;
+    tty.send("\x0c5-mini").await;
+    tty.until("openai/gpt-5-mini").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x1b[27u\x0cgemini").await;
+    tty.until("No matches").await;
+    tty.send("\x1b[27u\x04").await;
     tty.done().await;
 }
 

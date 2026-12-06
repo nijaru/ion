@@ -89,7 +89,6 @@ impl TuiApp {
                     clip("↑↓ · Enter/←/→/Space toggle · Esc clear", w)
                 }
                 MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
-                MenuKind::Sessions if filtered => clip("Tab scope · ↑↓ · Enter · Esc clear", w),
                 MenuKind::Sessions => clip("Tab scope · ↑↓ · Enter · Esc close", w),
                 _ => Footer::hints_line(w, menu.filterable(), filtered),
             };
@@ -194,11 +193,13 @@ impl TuiApp {
         if cap == 0 {
             return Vec::new();
         }
-        let mut group = self.open_group_rows(cap);
-        let live = self.live_rows.slices();
+        let [live @ .., tools] = self.live_rows.slices();
+        let body = cap - usize::from(!tools.is_empty());
+        let mut group = self.open_group_rows(body);
         let n = live.iter().map(|rows| rows.len()).sum::<usize>();
-        let skip = n.saturating_sub(cap - group.len());
+        let skip = n.saturating_sub(body - group.len());
         group.extend(live.into_iter().flatten().skip(skip).cloned());
+        group.extend(tools.iter().take(cap - group.len()).cloned());
         group
     }
 

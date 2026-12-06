@@ -3,7 +3,7 @@ use ion_core::LiveTail;
 use super::{
     markdown,
     row::{Row, Rows},
-    style::{BORDER, CODE, THINK},
+    style::{BORDER, CODE, DIM, THINK},
 };
 
 #[derive(Default)]
@@ -315,6 +315,8 @@ pub(crate) struct LiveRows {
     reasoning: Rows,
     reason_end: usize,
     reason_rows: usize,
+    tools: Vec<String>,
+    tool_rows: Vec<Row>,
     lead: Option<Row>,
 }
 
@@ -361,11 +363,33 @@ impl LiveRows {
             self.reasoning_len = live.reasoning.len();
             changed = true;
         }
+        if self.tools != live.active_tools {
+            self.tools.clone_from(&live.active_tools);
+            self.tool_rows.clear();
+            const LIMIT: usize = 32;
+            'tools: for tool in &self.tools {
+                let end = tool.floor_char_boundary(256);
+                let tail = if end == tool.len() { "" } else { "…" };
+                let text = format!("Tool · {}{tail}", &tool[..end]);
+                let mut rows = Rows::default();
+                let empty = Row::default();
+                rows.literal(&text, DIM, &empty, &empty, w, 0);
+                for row in rows.rows {
+                    if self.tool_rows.len() == LIMIT {
+                        self.tool_rows.push(Row::plain("…", DIM));
+                        break 'tools;
+                    }
+                    self.tool_rows.push(row);
+                }
+            }
+            changed = true;
+        }
         changed
     }
 
     pub fn has_content(&self) -> bool {
-        !self.reasoning.rows.is_empty()
+        !self.tool_rows.is_empty()
+            || !self.reasoning.rows.is_empty()
             || !self.stable.rows.is_empty()
             || !self.held.rows.is_empty()
     }
@@ -397,12 +421,19 @@ impl LiveRows {
         None
     }
 
-    pub fn slices(&self) -> [&[Row]; 4] {
+    pub fn is_tool_row(&self, row: usize) -> bool {
+        let [body @ .., tools] = self.slices();
+        let start = body.iter().map(|rows| rows.len()).sum::<usize>();
+        (start..start + tools.len()).contains(&row)
+    }
+
+    pub fn slices(&self) -> [&[Row]; 5] {
         [
             self.lead.as_slice(),
             &self.reasoning.rows,
             &self.stable.rows,
             &self.held.rows,
+            &self.tool_rows,
         ]
     }
 }

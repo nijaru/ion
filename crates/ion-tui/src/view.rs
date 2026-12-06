@@ -190,7 +190,7 @@ impl Viewport {
             .map(|s| Row::plain(s, Default::default()))
             .collect();
         self.set_geometry(w, expanded, expanded, ToolDisplay::default());
-        self.render(items, [&[], &[], &live, &[]], h, None)
+        self.render(items, [&[], &[], &live, &[], &[]], h, None)
             .iter()
             .map(Row::text)
             .collect()
@@ -199,7 +199,7 @@ impl Viewport {
     pub(crate) fn render(
         &mut self,
         items: &[Item],
-        live: [&[Row]; 4],
+        live: [&[Row]; 5],
         h: usize,
         hit: Option<Hit>,
     ) -> Vec<Row> {

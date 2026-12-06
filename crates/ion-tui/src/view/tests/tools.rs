@@ -30,7 +30,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
             inline_diffs,
         };
         view.set_geometry(80, false, false, display);
-        let rows = view.render(&items, [&[]; 4], 30, None);
+        let rows = view.render(&items, [&[]; 5], 30, None);
         assert_eq!(rows.len(), n, "{display:?}");
         assert!(!rows.iter().any(|r| r.text().trim().is_empty()));
         let diag = if grouped { "│ " } else { "  │ " };
@@ -67,7 +67,7 @@ fn tool_display_options_are_independent_and_history_is_always_expanded() {
         assert!(!rows.iter().any(|r| r.text().contains("read detail")));
 
         view.set_geometry(80, true, false, display);
-        let rows = view.render(&items, [&[]; 4], 30, None);
+        let rows = view.render(&items, [&[]; 5], 30, None);
         for text in ["read detail", "first", "full detail", "+new"] {
             line(&rows, &format!("  │ {text}"));
         }

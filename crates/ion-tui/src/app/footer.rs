@@ -216,17 +216,15 @@ impl Footer {
     }
 
     pub fn hints_line(w: u16, filterable: bool, filtered: bool) -> String {
-        let esc = if filtered { "Esc clear" } else { "Esc close" };
+        let medium = "↑↓ · Enter · Esc close";
         let full = if filtered {
-            "↑↓ · Enter · Esc clear"
+            medium
         } else if filterable {
             "Type to filter · ↑↓ · Enter · Esc close"
         } else {
             "↑↓ select · Enter confirm · Esc close"
         };
-        let medium = format!("↑↓ · Enter · {esc}");
-        let short = format!("Enter · {esc}");
-        [full, &medium, &short, esc, "Esc"]
+        [full, medium, "Enter · Esc close", "Esc close", "Esc"]
             .into_iter()
             .find(|s| width(s, w) <= usize::from(w))
             .map_or_else(|| clip("Esc", w), str::to_owned)

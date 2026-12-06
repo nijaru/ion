@@ -41,30 +41,43 @@ impl Activity {
         if room == 0 {
             return row;
         }
-        let time = format!("{}.{}s", self.tick / 10, self.tick % 10);
+        let secs = self.tick / 10;
+        let time = if secs < 60 {
+            format!("{secs}.{}s", self.tick % 10)
+        } else {
+            format!("{}m{}s", secs / 60, secs % 60)
+        };
         let timer = if hint.is_empty() {
             time
         } else {
             format!("{time} · {hint}")
         };
         let full = format!("{label} ({timer})");
-        let short = format!("{label} · {hint}");
         let fits = |s: &str| width(s, room) <= usize::from(room);
-        let mut text = if fits(&full) {
-            full
-        } else if !hint.is_empty() && fits(&short) {
-            short
-        } else if !hint.is_empty() && room >= 5 {
-            format!("{} Esc", clip(label, room - 4))
+        let short = (!hint.is_empty()).then(|| format!("{label} · {hint}"));
+        let bare = if hint.is_empty() {
+            label.to_owned()
         } else {
-            clip(label, room)
+            format!("{label} Esc")
         };
-        if queued != 0 {
-            let queue = format!(" · {queued} queued");
-            if fits(&format!("{text}{queue}")) {
-                text.push_str(&queue);
-            }
-        }
+        let variants = [Some(full), short, Some(bare)];
+        let with_queue = (queued != 0).then(|| format!(" · {queued} queued"));
+        let text = with_queue
+            .and_then(|queue| {
+                variants
+                    .iter()
+                    .flatten()
+                    .map(|s| format!("{s}{queue}"))
+                    .find(|s| fits(s))
+            })
+            .or_else(|| variants.into_iter().flatten().find(|s| fits(s)))
+            .unwrap_or_else(|| {
+                if !hint.is_empty() && room >= 5 {
+                    format!("{} Esc", clip(label, room - 4))
+                } else {
+                    clip(label, room)
+                }
+            });
         row.push(&format!(" {text}"), if thinking { THINK } else { DIM });
         row
     }
@@ -72,22 +85,36 @@ impl Activity {
 
 impl TuiApp {
     pub(super) fn queued(&self) -> usize {
-        self.follow_ups.len() + self.pending_steers.len()
+        self.follow_ups.len()
+            + self.pending_steers.len()
+            + self
+                .actions
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a,
+                        super::Action::Submit {
+                            intent: super::Intent::Steer(_),
+                            ..
+                        }
+                    )
+                })
+                .count()
     }
 
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {
         let live = self.transcript.live();
-        let tool = live.active_tools.first().map(|s| s.replacen(": ", " ", 1));
-        let thinking =
-            tool.is_none() && !self.thinking && !live.reasoning.is_empty() && live.text.is_empty();
+        let thinking = live.active_tools.is_empty()
+            && !self.thinking
+            && !live.reasoning.is_empty()
+            && live.text.is_empty();
         let (label, hint, thinking) = if self.stopping() {
             ("Stopping", "", false)
         } else if self.compacting {
             ("Compacting context", "Esc to cancel", false)
         } else if self.active.is_some() && !self.passive {
             (
-                tool.as_deref()
-                    .unwrap_or(if thinking { "Thinking" } else { "Working" }),
+                if thinking { "Thinking" } else { "Working" },
                 "Esc to stop",
                 thinking,
             )
@@ -95,5 +122,22 @@ impl TuiApp {
             return None;
         };
         Some(self.activity.row(label, hint, thinking, self.queued(), w))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_timer_rolls_over_at_one_minute() {
+        let start = Instant::now();
+        let mut a = Activity::default();
+        a.update(start, true);
+        for (ms, expected) in [(59_900, "59.9s"), (60_000, "1m0s"), (90_000, "1m30s")] {
+            a.update(start + Duration::from_millis(ms), true);
+            let row = a.row("Working", "Esc to stop", false, 0, 80);
+            assert!(row.text().contains(&format!("({expected} · Esc to stop)")));
+        }
     }
 }

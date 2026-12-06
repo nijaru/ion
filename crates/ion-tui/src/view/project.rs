@@ -137,17 +137,19 @@ fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
     })
 }
 
-fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: Option<&str>) {
-    let mut at = usize::from(user.is_some());
-    let mut prompt = user;
+fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
+    let mut at = usize::from(user);
+    let mut first = true;
     for part in &msg.parts {
         let Some(text) = part_text(part) else {
             continue;
         };
-        if user.is_some() {
-            let prefix = prompt
-                .take()
-                .map_or_else(|| Row::plain("  ", DIM), |s| Row::plain(s, BRAND));
+        if user {
+            let prefix = if std::mem::take(&mut first) {
+                Row::plain("› ", BRAND)
+            } else {
+                Row::plain("  ", DIM)
+            };
             out.wrap(
                 &[crate::Span::new(text.as_ref(), BOLD)],
                 |i, off| if i == 0 { at + off } else { at + text.len() },
@@ -257,14 +259,9 @@ impl Layout {
         let mut out = Rows::default();
         match &item.kind {
             ItemKind::User(msg) | ItemKind::Steer(msg) => {
-                let gutter = if matches!(item.kind, ItemKind::User(_)) {
-                    "› "
-                } else {
-                    "Steer › "
-                };
-                message(&mut out, msg, w, thinking, Some(gutter));
+                message(&mut out, msg, w, thinking, true);
             }
-            ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, None),
+            ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {
                 summary, pinned, ..
@@ -373,7 +370,7 @@ mod tests {
         };
         for thinking in [false, true, false, true] {
             view.set_geometry(80, false, thinking, tools);
-            let rows = view.render(&items, [&[]; 4], 20, None);
+            let rows = view.render(&items, [&[]; 5], 20, None);
             let cached = view.groups.clone();
             for item in &items {
                 assert_eq!(cached[&(item.id, thinking)], item_group(item, thinking));
@@ -385,7 +382,7 @@ mod tests {
                     diffs: true
                 }
             );
-            assert_eq!(rows, view.render(&items, [&[]; 4], 20, None));
+            assert_eq!(rows, view.render(&items, [&[]; 5], 20, None));
             assert_eq!(cached, view.groups);
         }
     }

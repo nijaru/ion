@@ -1,0 +1,139 @@
+use super::*;
+
+#[test]
+fn wraps_words_but_keeps_every_byte_and_hard_indent() {
+    let mut c = Composer::default();
+    c.set_wrap_width(8);
+    c.insert("hello world\r\n  indent\n12345678 tail");
+    let rows = c.layout();
+    assert_eq!(
+        rows.ranges
+            .iter()
+            .map(|r| &rows.text[r.clone()])
+            .collect::<Vec<_>>(),
+        ["hello ", "world", "  indent", "12345678 ", "tail"],
+    );
+    assert_eq!((rows.row, rows.col), (4, 4));
+    c.key(Key::Home);
+    c.key(Key::Backspace);
+    assert_eq!(c.text(), "hello world\r\n  indent\n12345678tail");
+    c.key(Key::Ctrl('z'));
+    assert_eq!(c.take(), "hello world\r\n  indent\n12345678 tail");
+}
+
+#[test]
+fn navigates_visible_rows_and_restores_the_preferred_display_column() {
+    let mut c = Composer::default();
+    c.set_wrap_width(8);
+    c.insert("界 word longer\nx\n界界界!");
+    let at = |c: &mut Composer| {
+        let rows = c.layout();
+        (rows.row, rows.col)
+    };
+    c.key(Key::Left);
+    assert_eq!(at(&mut c), (3, 6));
+    c.key(Key::Up);
+    assert_eq!(at(&mut c), (2, 1));
+    c.key(Key::Up);
+    assert_eq!(at(&mut c), (1, 6));
+    c.key(Key::Down);
+    c.key(Key::Down);
+    assert_eq!(at(&mut c), (3, 6));
+    c.key(Key::Up);
+    c.key(Key::Up);
+    c.key(Key::Home);
+    assert_eq!(at(&mut c), (1, 0));
+    c.key(Key::Left);
+    c.key(Key::End);
+    assert_eq!(at(&mut c), (0, 8));
+    c.key(Key::Home);
+    assert_eq!(at(&mut c), (0, 0));
+    c.key(Key::Right);
+    c.key(Key::End);
+    assert_eq!(at(&mut c), (0, 8));
+}
+
+#[test]
+fn vertical_motion_stops_before_an_invisible_separator() {
+    let mut c = Composer::default();
+    c.set_wrap_width(4);
+    c.insert("1234\r\nabcd tail");
+    for _ in 0..3 {
+        c.key(Key::Up);
+    }
+    c.key(Key::End);
+    assert_eq!(c.caret(), 4);
+    c.key(Key::Down);
+    assert_eq!(c.caret(), 10);
+    c.key(Key::Home);
+    c.key(Key::End);
+    assert_eq!(c.caret(), 10);
+    c.key(Key::Backspace);
+    assert_eq!(c.text(), "1234\r\nabc tail");
+}
+
+#[test]
+fn undo_and_recall_restore_the_visual_side_of_a_wrap_boundary() {
+    let mut c = Composer::default();
+    c.set_wrap_width(4);
+    c.remember("old".into()).unwrap();
+    c.insert("abcdef");
+    c.key(Key::Up);
+    c.key(Key::End);
+    assert_eq!((c.caret(), c.layout().row), (4, 0));
+    c.insert("?");
+    c.key(Key::Ctrl('z'));
+    assert_eq!((c.caret(), c.layout().row), (4, 0));
+    c.key(Key::Up);
+    c.key(Key::Up);
+    assert_eq!(c.text(), "old");
+    c.key(Key::Down);
+    assert_eq!((c.caret(), c.layout().row), (4, 0));
+    assert_eq!(c.text(), "abcdef");
+}
+
+#[test]
+fn breaks_on_unicode_whitespace_but_not_a_nonbreaking_space() {
+    let mut c = Composer::default();
+    c.set_wrap_width(8);
+    c.insert("abc\u{2003}hello\nabc\u{a0}hello");
+    let rows = c.layout();
+    assert_eq!(
+        rows.ranges
+            .iter()
+            .map(|r| &rows.text[r.clone()])
+            .collect::<Vec<_>>(),
+        ["abc\u{2003}", "hello", "abc\u{a0}hell", "o"],
+    );
+}
+
+#[test]
+fn a_tab_after_a_full_row_still_takes_cells() {
+    let mut c = Composer::default();
+    c.set_wrap_width(4);
+    c.insert("full\t\tletter");
+    let rows = c.layout();
+    assert_eq!(
+        rows.ranges
+            .iter()
+            .map(|r| &rows.text[r.clone()])
+            .collect::<Vec<_>>(),
+        ["full", "\t", "\t", "lett", "er"],
+    );
+}
+
+#[test]
+fn wraps_at_one_column_without_splitting_graphemes() {
+    let mut c = Composer::default();
+    c.set_wrap_width(1);
+    c.insert("e\u{301} 👩🏽‍💻\n");
+    let rows = c.layout();
+    assert_eq!(
+        rows.ranges
+            .iter()
+            .map(|r| &rows.text[r.clone()])
+            .collect::<Vec<_>>(),
+        ["e\u{301} ", "👩🏽‍💻", ""],
+    );
+    assert_eq!((rows.row, rows.col), (2, 0));
+}

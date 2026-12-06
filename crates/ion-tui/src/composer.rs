@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Key,
-    display::{glyph, spans, width},
+    display::{glyph, width},
     input::PASTE_LIMIT,
 };
 
@@ -22,6 +22,7 @@ struct Undo {
     range: Range<usize>,
     text: Box<str>,
     caret: usize,
+    affinity: RowAffinity,
 }
 
 impl Undo {
@@ -41,8 +42,8 @@ pub struct Composer {
     history: VecDeque<String>,
     history_bytes: usize,
     recall: Option<usize>,
-    saved: Option<(String, usize)>,
-    before_history: Option<usize>,
+    saved: Option<(String, usize, RowAffinity)>,
+    before_history: Option<(usize, RowAffinity)>,
     undo: VecDeque<Undo>,
     undo_bytes: usize,
 }
@@ -137,6 +138,7 @@ impl Composer {
                 range: range.start..at,
                 text: self.text[range.clone()].into(),
                 caret: self.caret,
+                affinity: self.affinity,
             });
             self.undo_bytes += bytes;
         }
@@ -179,7 +181,7 @@ impl Composer {
             }
             Key::Right | Key::Ctrl('f') => {
                 self.caret = self.next();
-                self.affinity = RowAffinity::Trailing;
+                self.affinity = RowAffinity::Leading;
             }
             Key::WordLeft | Key::AltChar('b') => {
                 self.caret = self.word_left();
@@ -187,7 +189,7 @@ impl Composer {
             }
             Key::WordRight | Key::AltChar('f') => {
                 self.caret = self.word_right();
-                self.affinity = RowAffinity::Trailing;
+                self.affinity = RowAffinity::Leading;
             }
             Key::DeleteWordBack | Key::Ctrl('w') => {
                 self.replace(self.word_left()..self.caret, "");
@@ -213,6 +215,7 @@ impl Composer {
                 self.detach();
                 self.text.replace_range(edit.range, &edit.text);
                 self.caret = edit.caret;
+                self.affinity = edit.affinity;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
             Key::Delete | Key::Ctrl('d') if self.caret < self.text.len() => {
@@ -224,7 +227,9 @@ impl Composer {
                 (self.caret, self.affinity) = if key == Key::Home || r.is_empty() {
                     (r.start, RowAffinity::Leading)
                 } else {
-                    (r.end, RowAffinity::Trailing)
+                    let w = self.wrap_width.max(1);
+                    let hidden = width(&self.text[r.clone()], w) > usize::from(w);
+                    (r.end - usize::from(hidden), RowAffinity::Trailing)
                 };
             }
             Key::Up => self.vertical(false),
@@ -236,10 +241,7 @@ impl Composer {
 
     pub(crate) fn layout(&mut self) -> EditorRows<'_> {
         let row = self.row();
-        let col = width(
-            &self.text[self.rows[row].start..self.caret],
-            self.wrap_width.max(1),
-        );
+        let col = self.column(row);
         EditorRows {
             text: &self.text,
             ranges: &self.rows,
@@ -255,11 +257,21 @@ impl Composer {
     fn wrap(&mut self) -> &[Range<usize>] {
         if self.rows.is_empty() {
             let w = self.wrap_width.max(1);
-            self.rows.extend(spans(&self.text, w));
+            let mut start = 0;
+            let mut lines = self.text.split('\n').peekable();
+            while let Some(line) = lines.next() {
+                let text = if lines.peek().is_some() {
+                    line.strip_suffix('\r').unwrap_or(line)
+                } else {
+                    line
+                };
+                wrap_line(text, start, w, &mut self.rows);
+                start += line.len() + 1;
+            }
             if self
                 .rows
                 .last()
-                .is_some_and(|r| width(&self.text[r.clone()], w) == usize::from(w))
+                .is_some_and(|r| width(&self.text[r.clone()], w) >= usize::from(w))
             {
                 let end = self.text.len();
                 self.rows.push(end..end);
@@ -282,6 +294,11 @@ impl Composer {
         } else {
             i
         }
+    }
+
+    fn column(&self, row: usize) -> usize {
+        let w = self.wrap_width.max(1);
+        width(&self.text[self.rows[row].start..self.caret], w).min(usize::from(w))
     }
 
     fn prev(&self) -> usize {
@@ -361,32 +378,30 @@ impl Composer {
         }
         if !down && i == 0 {
             if self.caret != 0 && self.recall.is_none() {
-                self.before_history = Some(self.caret);
+                self.before_history = Some((self.caret, self.affinity));
                 self.caret = 0;
             } else if let Some(n) = self.recall.unwrap_or(self.history.len()).checked_sub(1) {
                 if self.recall.is_none() {
-                    self.saved = Some((
-                        std::mem::take(&mut self.text),
-                        self.before_history.take().unwrap_or(self.caret),
-                    ));
+                    let (caret, affinity) = self
+                        .before_history
+                        .take()
+                        .unwrap_or((self.caret, self.affinity));
+                    self.saved = Some((std::mem::take(&mut self.text), caret, affinity));
                 }
                 self.recall(n, false);
             }
             return;
         }
-        let col = *self.col.get_or_insert_with(|| {
-            width(
-                &self.text[rows[i].start..self.caret],
-                self.wrap_width.max(1),
-            )
-        });
+        let col = self.col.unwrap_or_else(|| self.column(i));
+        self.col = Some(col);
         let i = if down { i + 1 } else { i - 1 };
         let r = &rows[i];
         let mut x = 0;
+        let w = self.wrap_width.max(1);
         self.caret = r.start;
         self.affinity = RowAffinity::Leading;
         for (j, g) in self.text[r.clone()].grapheme_indices(true) {
-            x += glyph(g, self.wrap_width.max(1), x).1;
+            x += glyph(g, w, x).1;
             let end = r.start + j + g.len();
             if x > col {
                 break;
@@ -405,10 +420,52 @@ impl Composer {
             self.text.clone_from(s);
             self.recall = Some(n);
             self.caret = if down { self.text.len() } else { 0 };
-        } else if let Some((s, caret)) = self.saved.take() {
+        } else if let Some((s, caret, affinity)) = self.saved.take() {
             self.text = s;
             self.caret = caret;
+            self.affinity = affinity;
             self.recall = None;
         }
     }
 }
+
+fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
+    let mut start = 0;
+    loop {
+        let mut col = 0;
+        let mut split = None;
+        let mut word = false;
+        let mut space = false;
+        let mut end = text.len();
+        for (i, g) in text[start..].grapheme_indices(true) {
+            let i = start + i;
+            let sep = g
+                .chars()
+                .all(|c| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{202f}'));
+            if word && space && !sep {
+                split = Some(i);
+            }
+            let x = if col == usize::from(w) { 0 } else { col };
+            col += glyph(g, w, x).1;
+            if col > usize::from(w) {
+                end = if g == " " && !space {
+                    // A separating space may hang off the row, but remains editable text.
+                    i + 1
+                } else {
+                    split.unwrap_or(i)
+                };
+                break;
+            }
+            word |= !sep;
+            space = sep;
+        }
+        rows.push(base + start..base + end);
+        if end == text.len() {
+            break;
+        }
+        start = end;
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -206,16 +206,15 @@ fn prompts_wrap_literally_and_visible_assistant_replies_follow_a_separator() {
         role: Role::User,
         parts: vec![ContentPart::Text("Check function\r\n\n**raw**\n".into())],
     };
-    for (kind, w, first, next) in [
-        (ItemKind::User(msg.clone()), 13, "› Check", "  function"),
-        (ItemKind::Steer(msg), 19, "Steer › Check", "  function"),
-    ] {
+    for kind in [ItemKind::User(msg.clone()), ItemKind::Steer(msg)] {
         let item = Item { id, kind };
-        let layout = Layout::new(&item, w, Detail::Inline(true), false, false, None);
-        assert_eq!(
-            layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
-            [first, next, "  ", "  **raw**", "  "]
-        );
+        for detail in [Detail::Inline(true), Detail::Expanded] {
+            let layout = Layout::new(&item, 13, detail, false, false, None);
+            assert_eq!(
+                layout.rows.iter().map(Row::text).collect::<Vec<_>>(),
+                ["› Check", "  function", "  ", "  **raw**", "  "]
+            );
+        }
     }
 
     let tool = Item {
@@ -375,7 +374,7 @@ fn spacing_skips_invisible_tool_call_items() {
             inline_diffs: true,
         },
     );
-    let rows = view.render(&items, [&[]; 4], 20, None);
+    let rows = view.render(&items, [&[]; 5], 20, None);
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [

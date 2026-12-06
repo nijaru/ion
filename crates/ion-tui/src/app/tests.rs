@@ -229,6 +229,25 @@ fn start_burst_binds_enter_to_the_admitted_turn() {
 }
 
 #[test]
+fn unsent_steers_count_as_queued_until_dispatch_or_recall() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(7);
+    app.activate(turn);
+    burst(&mut app, b"first\rsecond\rthird\r");
+    assert_eq!(app.queued(), 3);
+    assert!(app.transcript.items().is_empty());
+    assert_eq!(
+        app.next_action(),
+        Some(submit(Intent::Steer(turn), "first"))
+    );
+    assert_eq!(app.queued(), 2);
+    key(&mut app, Key::AltUp);
+    assert_eq!(app.composer.text(), "second\n\nthird");
+    assert_eq!(app.queued(), 0);
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
     for (bytes, draft) in [
         (b"first\r\x1b".as_slice(), "first"),
@@ -474,7 +493,7 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
 }
 
 #[test]
-fn active_tool_label_replaces_generic_working_status() {
+fn working_ruler_leaves_tool_arguments_to_the_transcript() {
     let mut app = TuiApp::new(80, 24);
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.activate(TurnId(1));
@@ -487,11 +506,59 @@ fn active_tool_label_replaces_generic_working_status() {
         },
     );
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    assert_eq!(app.dock, 5);
     let frame = out.shadow().unwrap();
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
-    assert!(all.contains("bash python3 hello.py (0.0s · Esc to stop)"));
+    assert!(all.contains("Working (0.0s · Esc to stop)"));
+    assert_eq!(all.matches("python3 hello.py").count(), 1);
+    assert!(all.contains("Tool · bash: python3 hello.py"));
+    app.set_mode(crate::Mode::Viewer);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let all: String = frame.cells().iter().map(|c| c.ch).collect();
+    assert!(all.contains("Tool · bash: python3 hello.py"));
     assert!(!all.contains("Working"));
+    app.live(TurnId(1), Seq(0), LiveTail::default());
+    app.update_live(crate::Paint::Stream);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let all: String = frame.cells().iter().map(|c| c.ch).collect();
+    assert!(!all.contains("python3 hello.py"));
+}
+
+#[test]
+fn history_finds_a_wrapped_running_tool_and_follows_when_it_finishes() {
+    use crate::{Mode, Paint, view::Anchor};
+
+    let mut app = TuiApp::new(24, 12);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.set_mode(Mode::Viewer);
+    app.live(
+        turn,
+        Seq(0),
+        LiveTail {
+            active_tools: vec!["bash: echo 123456789".into()],
+            ..LiveTail::default()
+        },
+    );
+    app.update_live(Paint::Stream);
+    key(&mut app, Key::Char('/'));
+    for c in "123456789".chars() {
+        key(&mut app, Key::Char(c));
+    }
+    key(&mut app, Key::Enter);
+    assert!(matches!(
+        app.viewport.anchor(),
+        Some(Anchor::LiveTail { .. })
+    ));
+    app.live(turn, Seq(0), LiveTail::default());
+    app.update_live(Paint::Stream);
+    app.update_search();
+    assert!(app.search.as_ref().unwrap().hit().is_none());
+    assert!(app.viewport.follow_tail());
+    app.live(turn, Seq(0), tail("streaming reply"));
+    app.update_live(Paint::Stream);
+    assert!(app.viewport.follow_tail());
 }
 
 #[test]

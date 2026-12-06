@@ -273,6 +273,63 @@ fn activity_gives_up_the_hairline_and_timer_before_the_label_and_escape() {
 }
 
 #[test]
+fn narrow_activity_drops_the_timer_before_the_queue_count() {
+    let mut app = TuiApp::new(40, 8);
+    app.activate(TurnId(1));
+    app.queue_prompt("follow up".into(), true);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(
+        row(&frame, layout.dock.unwrap().top.unwrap()).contains("Working · Esc to stop · 1 queued")
+    );
+    let all: String = frame.cells().iter().map(|c| c.ch).collect();
+    assert_eq!(all.matches("1 queued").count(), 1);
+}
+
+#[test]
+fn grouped_results_leave_room_for_the_next_tool_preview() {
+    use ion_core::{Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
+
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    for n in 1..=8 {
+        let seq = Seq(n);
+        app.committed(
+            &Record {
+                seq,
+                entry: Entry::ToolResult {
+                    turn,
+                    occ: OccurrenceId { seq, idx: 0 },
+                    call_id: n.to_string(),
+                    tool: "read".into(),
+                    status: ToolStatus::Ok,
+                    model_view: "file data".into(),
+                    artifact: None,
+                    images: Vec::new(),
+                },
+            },
+            false,
+            &(),
+        );
+    }
+    assert_eq!(app.open_group_rows(6).len(), 6);
+    app.live(
+        turn,
+        Seq(8),
+        LiveTail {
+            active_tools: vec!["bash: echo next".into()],
+            ..LiveTail::default()
+        },
+    );
+    app.update_live(Paint::Stream);
+    let rows = app.inline_rows(6);
+    assert_eq!(rows.len(), 6);
+    assert!(rows[0].text().contains("8 tool calls"));
+    assert_eq!(rows[5].text(), "Tool · bash: echo next");
+}
+
+#[test]
 fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     let mut app = TuiApp::new(30, 12);
     app.composer
@@ -466,7 +523,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
     assert_eq!(app.composer.text(), "draft stays safe");
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 13).contains("Esc clear"));
+    assert!(row(frame, 13).contains("Esc close"));
     app.step(TermEvent::Key(Key::Enter), None).unwrap();
     assert_eq!(app.next_action(), Some(Action::Model("beta/two".into())));
     assert_eq!(app.composer.text(), "draft stays safe");

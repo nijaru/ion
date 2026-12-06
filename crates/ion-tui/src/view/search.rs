@@ -67,7 +67,7 @@ fn match_run(text: &str, starts: &[(usize, usize)], query: &str, hits: &mut Vec<
     }
 }
 
-pub(crate) fn live_hits(live: [&[Row]; 4], query: &str) -> Vec<Hit> {
+pub(crate) fn live_hits(live: [&[Row]; 5], query: &str) -> Vec<Hit> {
     if query.is_empty() {
         return Vec::new();
     }
