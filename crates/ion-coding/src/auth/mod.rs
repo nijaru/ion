@@ -21,8 +21,21 @@ pub use store::{AuthStatus, AuthStore, FreshToken};
 pub const CODEX_PROVIDER_ID: &str = "openai-codex";
 pub const CODEX_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex";
 
+pub fn valid_provider_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
 #[derive(Debug, Error)]
 pub enum AuthError {
+    #[error("invalid provider ID")]
+    ProviderId,
+    #[error("openai-codex is subscription-only and does not accept API keys")]
+    SubscriptionOnly,
+    #[error("API key must be non-empty and contain no ASCII control characters")]
+    ApiKey,
     #[error("signed out of openai-codex; run ion login")]
     SignedOut,
     #[error("{0}; run ion login")]

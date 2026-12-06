@@ -69,6 +69,22 @@ pub trait TuiHost {
         Vec::new()
     }
 
+    fn login_providers(&self) -> Vec<PickerRow<String>> {
+        Vec::new()
+    }
+
+    fn logout_providers(&self) -> Vec<PickerRow<String>> {
+        Vec::new()
+    }
+
+    async fn login(&self, _provider: &str) -> Result<String, String> {
+        Err("Login is unavailable".into())
+    }
+
+    async fn logout(&self, _provider: &str) -> Result<String, String> {
+        Err("Logout is unavailable".into())
+    }
+
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs::default()
     }

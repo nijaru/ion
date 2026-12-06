@@ -14,11 +14,15 @@ use thiserror::Error;
 use url::Url;
 
 use crate::{
-    auth::{AuthStatus, AuthStore, CODEX_ENDPOINT, CODEX_PROVIDER_ID},
+    auth::{
+        AuthError, AuthStatus, AuthStore, CODEX_ENDPOINT, CODEX_PROVIDER_ID, valid_provider_id,
+    },
     file::{nofollow, read_regular},
 };
 
+mod credential;
 mod metadata;
+pub use credential::Credential;
 pub use metadata::CODEX_MODELS;
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
@@ -35,8 +39,10 @@ pub enum ConfigError {
     NoRoute,
     #[error("invalid route: {0}")]
     Route(String),
-    #[error("missing credential in {0}")]
+    #[error("missing credential in {0} or auth.json")]
     Credential(String),
+    #[error(transparent)]
+    Auth(#[from] AuthError),
     #[error(transparent)]
     Wire(#[from] WireError),
 }
@@ -138,12 +144,6 @@ pub struct DoctorReport {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Credential {
-    pub env: String,
-    pub present: bool,
-}
-
-#[derive(Debug, Serialize)]
 pub struct Provider {
     pub id: &'static str,
     pub wire: WireFormat,
@@ -201,22 +201,13 @@ impl Provider {
     pub fn is_subscription(&self) -> bool {
         self.id == CODEX_PROVIDER_ID
     }
-
-    pub fn credential(&self) -> Option<Credential> {
-        self.api_key_env.map(Credential::check)
-    }
 }
 
 impl Route {
-    fn credential_env(&self) -> Option<&str> {
+    pub fn credential_env(&self) -> Option<&str> {
         self.api_key_env
             .as_deref()
             .or_else(|| Provider::find(&self.provider).and_then(|p| p.api_key_env))
-    }
-
-    pub fn credential(&self) -> Result<Option<Credential>, ConfigError> {
-        self.endpoint()?;
-        Ok(self.credential_env().map(Credential::check))
     }
 
     fn endpoint(&self) -> Result<Endpoint, ConfigError> {
@@ -232,12 +223,7 @@ impl Route {
                 "pricing rates must be finite and nonnegative".into(),
             ));
         }
-        if self.provider.is_empty()
-            || !self
-                .provider
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        {
+        if !valid_provider_id(&self.provider) {
             return Err(ConfigError::Route("invalid provider ID".into()));
         }
         if let Some(p) = Provider::find(&self.provider)
@@ -299,15 +285,6 @@ impl Route {
         ep.validate_model(&self.model)?;
         ep.validate()?;
         Ok(ep)
-    }
-}
-
-impl Credential {
-    fn check(name: &str) -> Self {
-        Self {
-            env: name.into(),
-            present: key(name).is_some(),
-        }
     }
 }
 
@@ -384,15 +361,6 @@ impl IonHome {
         Ok(())
     }
 
-    pub fn resolve_endpoint(&self, route: &Route) -> Result<Endpoint, ConfigError> {
-        let mut ep = route.endpoint()?;
-        if let Some(env) = route.credential_env() {
-            ep.api_key = Some(key(env).ok_or_else(|| ConfigError::Credential(env.into()))?);
-        }
-        ep.validate()?;
-        Ok(ep)
-    }
-
     pub fn doctor(&self) -> DoctorReport {
         let codex_auth = AuthStore::new(self.clone()).status();
         let mut active = None;
@@ -400,7 +368,7 @@ impl IonHome {
         let route_error = (|| -> Result<(), ConfigError> {
             let route = self.load()?.active.ok_or(ConfigError::NoRoute)?;
             let route = active.insert(route);
-            credential = route.credential()?;
+            credential = self.route_credential(route)?;
             self.resolve_endpoint(route)?;
             if route.provider == CODEX_PROVIDER_ID && !codex_auth.is_usable() {
                 return Err(ConfigError::Route(codex_auth.label().into()));
@@ -440,10 +408,6 @@ fn config_lock(path: &Path) -> io::Result<File> {
         ));
     }
     Ok(file)
-}
-
-fn key(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|s| !s.trim().is_empty())
 }
 
 fn at(path: &Path, source: io::Error) -> ConfigError {

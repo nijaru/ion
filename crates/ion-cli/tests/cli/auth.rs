@@ -8,8 +8,12 @@ use url::{Url, form_urlencoded};
 
 use super::*;
 
+#[path = "auth/keys.rs"]
+mod keys;
+
 const FIRST: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJmaXJzdCJ9.signature";
 const SECOND: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJzZWNvbmQifQ.signature";
+const ANTHROPIC_KEY: &str = "cli-anthropic-key-secret";
 const CODE: &str = "cli-browser-code-secret";
 const REFRESH: &str = "cli-refresh-secret";
 const ROTATED: &str = "cli-rotated-refresh-secret";
@@ -31,6 +35,7 @@ fn redacted(s: &str) {
         DEVICE_CODE,
         DEVICE_VERIFIER,
         API_KEY,
+        ANTHROPIC_KEY,
     ] {
         assert!(!s.contains(secret), "credential leaked");
     }
@@ -92,7 +97,7 @@ fn form(body: &str) -> BTreeMap<String, String> {
 
 async fn login_browser(cli: &Cli, sock: &TcpListener) {
     let mut child = cli
-        .cmd(["login", "--no-browser"])
+        .cmd(["login", "openai-codex", "--no-browser"])
         .env("ION_OAUTH_ISSUER", url(sock))
         .env("ION_OAUTH_CALLBACK_PORT", "0")
         .stdin(Stdio::piped())
@@ -250,7 +255,7 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
     );
     login_device(&cli).await;
     assert_eq!(
-        checked(cli.run(&["logout"]).await).trim(),
+        checked(cli.run(&["logout", "openai-codex"]).await).trim(),
         "Signed out of openai-codex"
     );
     assert!(!cli.home().join("auth.json").exists());
@@ -301,7 +306,7 @@ async fn reserved_routes_and_non_loopback_overrides_fail_closed() {
         &["use", "openai-codex", MODEL, "--wire", "responses"],
         &["use", "openai", MODEL, "--wire", "codex"],
         &["login", "openai"],
-        &["logout", "anthropic"],
+        &["logout", "bad/id"],
     ] {
         let out = cli.run(args).await;
         assert!(!out.status.success(), "{args:?}");
@@ -314,7 +319,10 @@ async fn reserved_routes_and_non_loopback_overrides_fail_closed() {
             .await,
     );
     for (env, args) in [
-        ("ION_OAUTH_ISSUER", &["login", "--no-browser"][..]),
+        (
+            "ION_OAUTH_ISSUER",
+            &["login", "openai-codex", "--no-browser"][..],
+        ),
         ("ION_CODEX_ENDPOINT", &["-p", "hello", "--no-session"][..]),
     ] {
         for url in [

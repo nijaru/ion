@@ -269,9 +269,9 @@ pub enum Command {
     Config,
     /// Check configuration, credentials, and session storage offline.
     Doctor,
-    /// Sign in with a ChatGPT subscription.
+    /// Sign in to a provider or save an API key.
     Login(LoginArgs),
-    /// Remove local subscription credentials.
+    /// Remove stored credentials from auth.json.
     Logout(LogoutArgs),
 }
 

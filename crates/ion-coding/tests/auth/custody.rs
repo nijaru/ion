@@ -5,6 +5,7 @@ use std::{
 
 use ion_coding::auth::{AuthError, AuthStatus};
 
+use super::keys::KEY;
 use crate::*;
 
 #[tokio::test]
@@ -13,6 +14,7 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
     let server = Server::new().await;
     home.login(&server, "old", 299).await;
     let (a, b) = (home.store(), home.store());
+    a.save_api_key("openai", KEY.into()).await.unwrap();
     assert!(matches!(a.status(), AuthStatus::RefreshDue { .. }));
     let oauth = server.oauth();
     let old = jwt(ACCOUNT, "old");
@@ -30,6 +32,7 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
                 ])
             );
             assert_eq!(home.record()["refresh_in_flight"]["generation"], 2);
+            assert_eq!(b.api_key("openai").unwrap().as_deref(), Some(KEY));
             assert!(matches!(b.status(), AuthStatus::ReLoginRequired(_)));
             let mut second = std::pin::pin!(b.ensure_fresh(Some(&old), &oauth));
             poll_fn(|cx| {
@@ -55,6 +58,7 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
     assert!(row["refresh_in_flight"].is_null());
     assert_eq!(row["refresh_token"], REFRESH);
     assert_eq!(row["generation"], 2);
+    assert_eq!(b.api_key("openai").unwrap().as_deref(), Some(KEY));
     assert!(matches!(b.status(), AuthStatus::Ready { .. }));
 }
 
@@ -189,7 +193,8 @@ async fn unsafe_storage_is_refused_without_opening_or_mutating_it() {
     let oauth = server.oauth();
     let path = home.path();
     let target = path.with_file_name("untouched");
-    let doc = br#"{"version":1,"openai_codex":null}"#;
+    let doc =
+        br#"{"version":1,"openai_codex":null,"api_keys":{"openai":"fixture-stored-api-key"}}"#;
     fs::write(&target, doc).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     let store = home.store();
@@ -226,9 +231,14 @@ async fn unsafe_storage_is_refused_without_opening_or_mutating_it() {
             matches!(store.status(), AuthStatus::UnsafeStorage(_)),
             "{case}"
         );
-        let err = store.ensure_fresh(None, &oauth).await.unwrap_err();
-        assert!(matches!(err, AuthError::UnsafeStorage(_)), "{case}");
-        assert!(!format!("{err:?} {err}").contains(REFRESH));
+        for err in [
+            store.ensure_fresh(None, &oauth).await.unwrap_err(),
+            store.api_key("openai").unwrap_err(),
+        ] {
+            assert!(matches!(err, AuthError::UnsafeStorage(_)), "{case}");
+            let text = format!("{err:?} {err}");
+            assert!(!text.contains(REFRESH) && !text.contains(KEY));
+        }
         assert!(
             matches!(store.logout().await, Err(AuthError::UnsafeStorage(_))),
             "{case}"

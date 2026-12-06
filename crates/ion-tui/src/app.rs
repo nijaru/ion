@@ -27,6 +27,8 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UiPrefs};
+#[cfg(windows)]
+pub use terminal::{ConsoleInput, ConsoleOutput};
 pub use terminal::{TerminalStart, run_terminal, run_terminal_with_host, run_terminal_with_mode};
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +57,10 @@ pub enum Action {
     Compact(Option<String>),
     CycleModel { backward: bool },
     Model(String),
+    ShowLogin,
+    ShowLogout,
+    Login(String),
+    Logout(String),
     EditDraft,
     Think(Option<Effort>),
     SaveUiPrefs(UiPrefs),

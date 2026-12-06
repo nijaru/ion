@@ -14,6 +14,8 @@ pub use app::{
     TuiApp, TuiError, TuiHost, UiPrefs, run_terminal, run_terminal_with_host,
     run_terminal_with_mode,
 };
+#[cfg(windows)]
+pub use app::{ConsoleInput, ConsoleOutput};
 pub use composer::Composer;
 pub use input::{Decoder, FrameScheduler, Key, Paint, TermEvent};
 pub use picker::{Picker, PickerRow};

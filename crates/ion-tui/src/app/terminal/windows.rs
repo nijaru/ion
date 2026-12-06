@@ -21,14 +21,14 @@ pub(super) struct Terminal {
     modes: Modes,
     size: (u16, u16),
     initial_cursor: Option<(u16, u16)>,
-    _output_mode: OutputMode,
+    _output_mode: ConsoleOutput,
 }
 
 impl Terminal {
     pub fn open() -> io::Result<Self> {
         let (w, h) = terminal::size()?;
         let size = terminal_size(w, h);
-        let output_mode = OutputMode::enable()?;
+        let output_mode = ConsoleOutput::enable()?;
         terminal::enable_raw_mode()?;
         let tty = Self {
             size,
@@ -121,13 +121,40 @@ impl Drop for Terminal {
     }
 }
 
-struct OutputMode {
+pub struct ConsoleInput(());
+
+impl ConsoleInput {
+    pub fn open() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        Ok(Self(()))
+    }
+
+    pub async fn key(&self) -> io::Result<Key> {
+        loop {
+            if event::poll(Duration::ZERO)? {
+                if let Some(TermEvent::Key(key)) = translate(event::read()?) {
+                    return Ok(key);
+                }
+            } else {
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+        }
+    }
+}
+
+impl Drop for ConsoleInput {
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+pub struct ConsoleOutput {
     console: ConsoleMode,
     saved: u32,
 }
 
-impl OutputMode {
-    fn enable() -> io::Result<Self> {
+impl ConsoleOutput {
+    pub fn enable() -> io::Result<Self> {
         let console = ConsoleMode::new()?;
         let saved = console.mode()?;
         console.set_mode(vt_mode(saved))?;
@@ -135,7 +162,7 @@ impl OutputMode {
     }
 }
 
-impl Drop for OutputMode {
+impl Drop for ConsoleOutput {
     fn drop(&mut self) {
         // Terminal::drop emits the ANSI resets before the saved console mode is restored.
         let _ = self.console.set_mode(self.saved);

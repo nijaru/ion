@@ -9,7 +9,10 @@ use std::{
 
 use tokio::process::Command;
 
-use super::{local::clear_dock, tty::Terminal};
+use super::{
+    local::{resume, suspend},
+    tty::Terminal,
+};
 use crate::{ShadowDiff, TuiApp, TuiError, input::PASTE_LIMIT};
 
 pub(super) async fn edit<W: Write>(
@@ -37,9 +40,7 @@ pub(super) async fn edit<W: Write>(
     if let Some(cwd) = app.footer.settings.as_ref().map(|s| &s.cwd) {
         cmd.current_dir(cwd);
     }
-    clear_dock(app, out, true).await?;
-    app.finish_row(out);
-    tty.suspend()?;
+    suspend(app, tty, out).await?;
     let result = match cmd.kill_on_drop(true).spawn() {
         Ok(mut child) => tokio::select! {
             result = child.wait() => result,
@@ -51,10 +52,7 @@ pub(super) async fn edit<W: Write>(
         },
         Err(err) => Err(err),
     };
-    out.set_inline_origin(tty.resume()?);
-    let (w, h) = tty.size();
-    app.resize(w, h);
-    app.surface = None;
+    resume(app, tty, out)?;
     let text = result.and_then(|status| {
         if !status.success() {
             return Err(io::Error::other(format!("editor exited with {status}")));

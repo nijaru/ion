@@ -1,4 +1,7 @@
+mod selector;
+
 use std::{
+    collections::BTreeSet,
     env,
     future::pending,
     io::{self, IsTerminal, Write},
@@ -8,32 +11,258 @@ use std::{
 
 use ion_coding::{
     auth::{
-        AuthError, AuthStore, AuthorizationCode, CODEX_PROVIDER_ID, Callback, OAuthEndpoints, Pkce,
-        parse_callback_url,
+        AuthError, AuthStatus, AuthStore, AuthorizationCode, CODEX_PROVIDER_ID, Callback,
+        OAuthEndpoints, Pkce, parse_callback_url, valid_provider_id,
     },
-    config::IonHome,
+    config::{ConfigError, Credential, IonHome, PROVIDERS, Provider},
 };
+use ion_tui::PickerRow;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use crate::{
     Result,
     args::{LoginArgs, LogoutArgs},
+    local::credential_label,
     setup::input,
 };
 
+type ProviderItem = PickerRow<String>;
+
+pub const NO_STORED: &str =
+    "No stored credentials in auth.json (environment variables are unchanged)";
+
+pub fn login_providers(home: &IonHome) -> Vec<ProviderItem> {
+    let store = AuthStore::new(home.clone());
+    let codex = match store.status() {
+        AuthStatus::SignedOut => "signed out",
+        AuthStatus::ReLoginRequired(_) => "re-login required",
+        status => status.label(),
+    };
+    let mut rows = vec![item(CODEX_PROVIDER_ID, "subscription", codex)];
+    for p in PROVIDERS.iter().filter(|p| !p.is_subscription()) {
+        rows.push(item(
+            p.id,
+            "API key",
+            &login_label(home.provider_credential(p)),
+        ));
+    }
+    if let Ok(cfg) = home.load() {
+        let mut seen = BTreeSet::new();
+        for r in cfg.active.iter().chain(&cfg.routes) {
+            let id = r.provider.as_str();
+            if valid_provider_id(id) && Provider::find(id).is_none() && seen.insert(id) {
+                rows.push(item(id, "API key", &login_label(home.route_credential(r))));
+            }
+        }
+    }
+    rows
+}
+
+fn login_label(status: std::result::Result<Option<Credential>, ConfigError>) -> String {
+    match status {
+        Ok(Some(c)) if c.ready() => credential_label(&c),
+        Ok(_) => "not configured".into(),
+        Err(err) => err.to_string(),
+    }
+}
+
+pub fn logout_providers(home: &IonHome) -> Result<Vec<ProviderItem>> {
+    let store = AuthStore::new(home.clone());
+    let mut rows = Vec::new();
+    if store.has_codex_record()? {
+        rows.push(item(
+            CODEX_PROVIDER_ID,
+            "subscription",
+            "saved in auth.json",
+        ));
+    }
+    rows.extend(
+        store
+            .saved_api_keys()?
+            .iter()
+            .map(|id| item(id, "API key", "saved in auth.json")),
+    );
+    Ok(rows)
+}
+
+fn item(id: &str, kind: &str, status: &str) -> ProviderItem {
+    PickerRow {
+        id: id.into(),
+        label: format!("{id}  {kind} · {status}"),
+        available: true,
+    }
+}
+
 pub async fn login(args: LoginArgs) -> Result<u8> {
-    check_provider(args.provider.as_deref())?;
+    with_shutdown(async {
+        let home = IonHome::resolve()?;
+        let provider = match args.provider {
+            Some(id) => Some(id),
+            None if selector::interactive() => {
+                selector::choose("Sign in to a provider:", &login_providers(&home)).await?
+            }
+            None => {
+                return Err(input(
+                    "specify a provider: ion login <openai-codex|openai|anthropic|google>",
+                )
+                .into());
+            }
+        };
+        if let Some(id) = provider {
+            println!(
+                "{}",
+                login_provider(&home, &id, args.no_browser, args.device_auth).await?
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub async fn logout(args: LogoutArgs) -> Result<u8> {
+    with_shutdown(async {
+        let home = IonHome::resolve()?;
+        let provider = match args.provider {
+            Some(id) => Some(id),
+            None => {
+                let rows = logout_providers(&home)?;
+                if rows.is_empty() {
+                    println!("{NO_STORED}.");
+                    return Ok(());
+                }
+                if !selector::interactive() {
+                    return Err(input("specify a provider: ion logout <provider>").into());
+                }
+                selector::choose("Remove stored credentials:", &rows).await?
+            }
+        };
+        if let Some(id) = provider {
+            println!("{}", logout_provider(&home, &id).await?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn with_shutdown(run: impl std::future::Future<Output = Result<()>>) -> Result<u8> {
     let stop = ion_proto::stdio::shutdown_signal()?;
     tokio::select! {
-        res = sign_in(args) => res.map(|()| 0),
+        res = run => res.map(|()| 0),
         code = async { match stop.await { Some(code) => code, None => pending().await } } => Ok(code),
     }
 }
 
-async fn sign_in(args: LoginArgs) -> Result<()> {
-    let home = IonHome::resolve()?;
+pub async fn login_provider(
+    home: &IonHome,
+    provider: &str,
+    no_browser: bool,
+    device_auth: bool,
+) -> Result<String> {
+    if provider == CODEX_PROVIDER_ID {
+        sign_in(home, no_browser, device_auth).await?;
+        return Ok(format!("Signed in to {CODEX_PROVIDER_ID}"));
+    }
+    if !valid_provider_id(provider) {
+        return Err(AuthError::ProviderId.into());
+    }
+    if no_browser || device_auth {
+        return Err(input("--no-browser and --device-auth only apply to openai-codex").into());
+    }
+    let key = read_key(provider).await?;
+    AuthStore::new(home.clone())
+        .save_api_key(provider, key)
+        .await?;
+    Ok(format!("Saved API key for {provider}"))
+}
+
+pub async fn logout_provider(home: &IonHome, provider: &str) -> Result<String> {
+    let store = AuthStore::new(home.clone());
+    Ok(if provider == CODEX_PROVIDER_ID {
+        if store.logout().await? {
+            format!("Signed out of {CODEX_PROVIDER_ID}")
+        } else {
+            format!("Already signed out of {CODEX_PROVIDER_ID}")
+        }
+    } else if store.remove_api_key(provider).await? {
+        format!("Removed stored API key for {provider} (environment variables are unchanged)")
+    } else {
+        format!("No stored API key for {provider}")
+    })
+}
+
+async fn read_key(provider: &str) -> Result<String> {
+    const LIMIT: usize = 8 * 1024;
+    let tty = io::stdin().is_terminal();
+    #[cfg(unix)]
+    let echo = tty
+        .then(NoEcho::new)
+        .transpose()
+        .map_err(|_| input("Cannot hide terminal input"))?;
+    #[cfg(windows)]
+    if tty {
+        return windows_key(provider, LIMIT).await;
+    }
+    #[cfg(not(any(unix, windows)))]
+    if tty {
+        return Err(input("Cannot hide terminal input; pipe the key to ion login instead").into());
+    }
+    if tty {
+        print!("API key for {provider} (input hidden): ");
+        io::stdout().flush()?;
+    }
+    let mut buf = Vec::new();
+    BufReader::new(ion_proto::stdio::stdin()?)
+        .take((LIMIT + 2) as u64)
+        .read_until(b'\n', &mut buf)
+        .await?;
+    #[cfg(unix)]
+    drop(echo);
+    if tty {
+        println!();
+    }
+    let buf = if let Some(line) = buf.strip_suffix(b"\n") {
+        line.strip_suffix(b"\r").unwrap_or(line)
+    } else {
+        &buf
+    };
+    if buf.len() > LIMIT {
+        return Err(input("API key exceeds 8 KiB").into());
+    }
+    Ok(std::str::from_utf8(buf)
+        .map_err(|_| input("API key must be valid UTF-8"))?
+        .into())
+}
+
+#[cfg(windows)]
+async fn windows_key(provider: &str, limit: usize) -> Result<String> {
+    use ion_tui::{ConsoleInput, Key};
+
+    let tty = ConsoleInput::open().map_err(|_| input("Cannot hide terminal input"))?;
+    print!("API key for {provider} (input hidden): ");
+    io::stdout().flush()?;
+    let mut key = String::new();
+    let mut overflow = false;
+    let result = loop {
+        match tty.key().await? {
+            Key::Enter if overflow => break Err(input("API key exceeds 8 KiB").into()),
+            Key::Enter => break Ok(key),
+            Key::Escape | Key::Ctrl('c') => break Err(input("Login canceled").into()),
+            Key::Char(c) if key.len() + c.len_utf8() <= limit && !overflow => key.push(c),
+            Key::Char(_) => overflow = true,
+            Key::Backspace if !overflow => {
+                key.pop();
+            }
+            _ => {}
+        }
+    };
+    drop(tty);
+    println!();
+    result
+}
+
+async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<()> {
     let oauth = OAuthEndpoints::from_env()?;
-    let tok = if args.device_auth {
+    let tok = if device_auth {
         let code = oauth.request_device_code().await?;
         println!(
             "Open {} and enter code {}",
@@ -83,13 +312,13 @@ async fn sign_in(args: LoginArgs) -> Result<()> {
             );
         }
         io::stdout().flush()?;
-        if !args.no_browser {
+        if !no_browser {
             open_browser(url.as_str());
         }
         let code = tokio::time::timeout(Duration::from_secs(15 * 60), async {
             tokio::select! {
                 res = cb.wait(pkce.state()) => res.map_err(Into::into),
-                res = paste(&cb, &pkce, tty), if manual || (!tty && args.no_browser) => res,
+                res = paste(&cb, &pkce, tty), if manual || (!tty && no_browser) => res,
             }
         })
         .await
@@ -98,26 +327,7 @@ async fn sign_in(args: LoginArgs) -> Result<()> {
         drop(echo);
         oauth.exchange(code, &pkce, &redirect).await?
     };
-    AuthStore::new(home).save_login(tok).await?;
-    println!("Signed in to {CODEX_PROVIDER_ID}");
-    Ok(())
-}
-
-pub async fn logout(args: LogoutArgs) -> Result<()> {
-    check_provider(args.provider.as_deref())?;
-    if AuthStore::new(IonHome::resolve()?).logout().await? {
-        println!("Signed out of {CODEX_PROVIDER_ID}");
-    } else {
-        println!("Already signed out of {CODEX_PROVIDER_ID}");
-    }
-    Ok(())
-}
-
-fn check_provider(provider: Option<&str>) -> Result<()> {
-    if provider.is_some_and(|id| id != CODEX_PROVIDER_ID) {
-        return Err(input("unknown subscription provider; use openai-codex").into());
-    }
-    Ok(())
+    Ok(AuthStore::new(home.clone()).save_login(tok).await?)
 }
 
 async fn paste(cb: &Callback, pkce: &Pkce, tty: bool) -> Result<AuthorizationCode> {

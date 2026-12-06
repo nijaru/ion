@@ -15,6 +15,9 @@ use rustix::{
 
 use super::*;
 
+#[path = "terminal/auth.rs"]
+mod auth;
+
 struct Pty {
     child: Child,
     master: File,
@@ -84,10 +87,23 @@ impl Pty {
     }
 
     async fn until(&mut self, s: &str) {
+        self.until_clean(s, None).await;
+    }
+
+    async fn until_clean(&mut self, s: &str, secret: Option<&str>) {
         let out = timeout(WAIT, async {
             let mut poll = tokio::time::interval(Duration::from_millis(5));
             loop {
                 if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
+                    if let Some(secret) = secret {
+                        assert!(
+                            !self
+                                .buf
+                                .windows(secret.len())
+                                .any(|v| v == secret.as_bytes()),
+                            "credential echoed"
+                        );
+                    }
                     self.buf.drain(..i + s.len());
                     return;
                 }
@@ -340,7 +356,7 @@ async fn login_disables_paste_echo_and_restores_it_on_interrupt() {
 
     let cli = Cli::new();
     let mut tty = Pty::open(
-        cli.cmd(["login", "--no-browser"])
+        cli.cmd(["login", "openai-codex", "--no-browser"])
             .env("ION_OAUTH_ISSUER", "http://127.0.0.1:1")
             .env("ION_OAUTH_CALLBACK_PORT", "0"),
     );

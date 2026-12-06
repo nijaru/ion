@@ -50,10 +50,12 @@ fn route_metadata_round_trips_and_overrides_cloud_defaults() {
 
 #[test]
 fn route_metadata_rejects_invalid_windows_and_every_invalid_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
     let mut route = Provider::find("openai").unwrap().route("gpt-5");
     route.context_window = Some(0);
     assert!(
-        matches!(route.credential(), Err(ConfigError::Route(s)) if s.contains("context window"))
+        matches!(home.route_credential(&route), Err(ConfigError::Route(s)) if s.contains("context window"))
     );
     route.context_window = None;
     for n in [-0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -68,7 +70,7 @@ fn route_metadata_rejects_invalid_windows_and_every_invalid_rate() {
                 cache_write,
             });
             assert!(
-                matches!(route.credential(), Err(ConfigError::Route(s)) if s.contains("pricing"))
+                matches!(home.route_credential(&route), Err(ConfigError::Route(s)) if s.contains("pricing"))
             );
         }
     }

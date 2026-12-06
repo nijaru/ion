@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -16,7 +17,7 @@ use ion_runtime::Session;
 use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UiPrefs};
 use ion_wire::{Effort, ModelRef};
 
-use crate::{Result, args::Cli};
+use crate::{Result, args::Cli, auth};
 
 use super::{Setup, build_provider, discover, input, model_ref, profile::Options, saved, select};
 
@@ -220,6 +221,35 @@ impl TuiHost for Host<'_> {
             }
         }
         rows
+    }
+
+    fn login_providers(&self) -> Vec<PickerRow<String>> {
+        auth::login_providers(&self.setup.home)
+    }
+
+    fn logout_providers(&self) -> Vec<PickerRow<String>> {
+        auth::logout_providers(&self.setup.home).unwrap_or_else(|err| {
+            vec![PickerRow {
+                id: String::new(),
+                label: err.to_string(),
+                available: false,
+            }]
+        })
+    }
+
+    async fn login(&self, provider: &str) -> std::result::Result<String, String> {
+        if provider != CODEX_PROVIDER_ID && !io::stdin().is_terminal() {
+            return Err("API key entry requires terminal input; use ion login instead".into());
+        }
+        auth::login_provider(&self.setup.home, provider, false, false)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn logout(&self, provider: &str) -> std::result::Result<String, String> {
+        auth::logout_provider(&self.setup.home, provider)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     fn ui_prefs(&self) -> UiPrefs {

@@ -39,16 +39,18 @@ pub fn models(json: bool) -> Result<()> {
     let list = Models {
         providers: PROVIDERS
             .iter()
-            .map(|p| Model {
-                item: p,
-                credential: p.credential(),
+            .map(|p| {
+                Ok(Model {
+                    item: p,
+                    credential: home.provider_credential(p)?,
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
         routes: routes
             .map(|r| {
                 Ok(Model {
                     item: r,
-                    credential: r.credential()?,
+                    credential: home.route_credential(r)?,
                 })
             })
             .collect::<Result<_>>()?,
@@ -241,10 +243,17 @@ fn route_source(route: &Route, credential: Option<&Credential>, codex: &AuthStat
 }
 
 fn source(credential: Option<&Credential>) -> String {
-    credential.map_or_else(
-        || "no API key required".into(),
-        |c| format!("{} ({})", c.env, if c.present { "set" } else { "missing" }),
-    )
+    credential.map_or_else(|| "no API key required".into(), credential_label)
+}
+
+pub(crate) fn credential_label(c: &Credential) -> String {
+    if c.present {
+        format!("{} (set)", c.env)
+    } else if c.saved {
+        "saved in auth.json".into()
+    } else {
+        format!("{} (missing)", c.env)
+    }
 }
 
 pub fn inspect(path: &Path, json: bool) -> Result<()> {

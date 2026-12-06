@@ -89,6 +89,10 @@ impl TuiApp {
                         Action::New
                             | Action::Switch(_)
                             | Action::EditDraft
+                            | Action::ShowLogin
+                            | Action::ShowLogout
+                            | Action::Login(_)
+                            | Action::Logout(_)
                             | Action::Think(_)
                             | Action::CycleModel { .. }
                     )

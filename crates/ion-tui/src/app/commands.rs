@@ -8,7 +8,7 @@ mod models;
 mod settings;
 pub(super) use settings::Setting;
 
-const HELP: &str = "/model [query] (Ctrl+L) · Ctrl+P / Ctrl+Shift+P (Alt+P) cycle models\n/thinking (Shift+Tab) · /settings · /resume · /recover · /new\n/compact [instructions] · /stats · /help · /quit\nCtrl+G editor · Ctrl+B/F move · Ctrl+D delete or exit when idle and empty · Ctrl+Z undo\nShift+Enter / Ctrl+J newline · Alt+Enter queue · Alt+Up recall queue · Esc stop\nCtrl+O history · Ctrl+T thinking visibility · // literal slash";
+const HELP: &str = "/model [query] (Ctrl+L) · Ctrl+P / Ctrl+Shift+P (Alt+P) cycle models\n/thinking (Shift+Tab) · /settings · /resume · /recover · /new\n/compact [instructions] · /stats · /help · /quit\n/login sign in or save an API key · /logout remove stored credentials\nCtrl+G editor · Ctrl+B/F move · Ctrl+D delete or exit when idle and empty · Ctrl+Z undo\nShift+Enter / Ctrl+J newline · Alt+Enter queue · Alt+Up recall queue · Esc stop\nCtrl+O history · Ctrl+T thinking visibility · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -27,6 +27,8 @@ enum Kind {
     Model,
     Thinking,
     Settings,
+    Login,
+    Logout,
     Resume,
     Recover,
     New,
@@ -48,6 +50,13 @@ impl Command {
         Self::new(Kind::Model, "/model", "Find and switch model routes", true),
         Self::new(Kind::Thinking, "/thinking", "Set reasoning effort", true),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
+        Self::new(
+            Kind::Login,
+            "/login",
+            "Sign in to a provider or save an API key",
+            false,
+        ),
+        Self::new(Kind::Logout, "/logout", "Remove stored credentials", false),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(
             Kind::Recover,
@@ -82,6 +91,8 @@ pub(super) enum Choice {
     Model(String),
     Thinking(Option<Effort>),
     Session(String),
+    Login(String),
+    Logout(String),
     Setting(Setting),
 }
 
@@ -90,6 +101,8 @@ pub(super) enum MenuKind {
     Model,
     Thinking,
     Settings,
+    Login,
+    Logout,
     Sessions,
 }
 
@@ -114,6 +127,8 @@ impl Menu {
             MenuKind::Model => "Model",
             MenuKind::Thinking => "Thinking",
             MenuKind::Settings => "Settings",
+            MenuKind::Login => "Sign in to a provider",
+            MenuKind::Logout => "Remove stored credentials",
             MenuKind::Sessions if self.all_folders => "Sessions · all",
             MenuKind::Sessions => "Sessions · folder",
         };
@@ -290,6 +305,8 @@ impl TuiApp {
                 };
                 Action::Think(level)
             }
+            Kind::Login => Action::ShowLogin,
+            Kind::Logout => Action::ShowLogout,
             Kind::New => Action::New,
             Kind::Recover => {
                 if self.passive {
@@ -420,6 +437,8 @@ impl TuiApp {
                 Choice::Model(id) => Action::Model(id),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
+                Choice::Login(id) => Action::Login(id),
+                Choice::Logout(id) => Action::Logout(id),
                 Choice::Setting(setting) => {
                     self.toggle_setting(setting);
                     return true;

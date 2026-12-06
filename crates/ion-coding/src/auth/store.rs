@@ -1,17 +1,20 @@
+mod file;
+
 use std::{
+    collections::BTreeMap,
     fmt,
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Write},
-    path::Path,
     sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::{config::IonHome, file::nofollow};
+use crate::config::IonHome;
+use file::{check_file, open_options, sync_dir};
 
-use super::{AuthError, LoginTokens, OAuthEndpoints, now};
+use super::{AuthError, CODEX_PROVIDER_ID, LoginTokens, OAuthEndpoints, now, valid_provider_id};
 
 const LIMIT: u64 = 256 * 1024;
 const LEEWAY: u64 = 5 * 60;
@@ -56,6 +59,46 @@ pub struct AuthStore {
 struct Document {
     version: u32,
     openai_codex: Option<CodexRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    api_keys: BTreeMap<String, String>,
+}
+
+impl Document {
+    fn empty() -> Self {
+        Self {
+            version: 1,
+            openai_codex: None,
+            api_keys: BTreeMap::new(),
+        }
+    }
+
+    fn validate(&self) -> Result<(), AuthError> {
+        if self.version != 1
+            || self.openai_codex.as_ref().is_some_and(|rec| {
+                rec.access_token.trim().is_empty() || rec.account_id.trim().is_empty()
+            })
+            || self.api_keys.iter().any(|(id, key)| {
+                check_provider(id).is_err() || !valid_key(key) || key.trim() != key
+            })
+        {
+            return Err(AuthError::UnsafeStorage("invalid auth.json"));
+        }
+        Ok(())
+    }
+}
+
+fn check_provider(id: &str) -> Result<(), AuthError> {
+    if id == CODEX_PROVIDER_ID {
+        Err(AuthError::SubscriptionOnly)
+    } else if !valid_provider_id(id) {
+        Err(AuthError::ProviderId)
+    } else {
+        Ok(())
+    }
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.trim().is_empty() && !key.bytes().any(|b| b.is_ascii_control())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,10 +168,10 @@ impl CodexRecord {
         self.expires_at > now().saturating_add(LEEWAY)
     }
 
-    fn token(self) -> FreshToken {
+    fn token(&self) -> FreshToken {
         FreshToken {
-            access_token: self.access_token,
-            account_id: self.account_id,
+            access_token: self.access_token.clone(),
+            account_id: self.account_id.clone(),
         }
     }
 
@@ -148,7 +191,7 @@ impl AuthStore {
     }
 
     pub fn status(&self) -> AuthStatus {
-        match self.read() {
+        match self.read().map(|doc| doc.openai_codex) {
             Ok(Some(rec)) => {
                 if let Some(reason) = rec.relogin() {
                     AuthStatus::ReLoginRequired(reason.into())
@@ -175,23 +218,68 @@ impl AuthStore {
     pub async fn save_login(&self, tok: LoginTokens) -> Result<(), AuthError> {
         let _gate = self.gate.lock().await;
         let _lock = self.lock().await?;
-        let generation = self
-            .read()?
+        let mut doc = self.read()?;
+        let generation = doc
+            .openai_codex
             .as_ref()
             .map_or(Ok(1), CodexRecord::next_generation)?;
-        self.save(&CodexRecord::new(tok, generation))
+        doc.openai_codex = Some(CodexRecord::new(tok, generation));
+        self.save(&doc)
     }
 
     pub async fn logout(&self) -> Result<bool, AuthError> {
         let _gate = self.gate.lock().await;
         let _lock = self.lock().await?;
-        let signed_in = self.read()?.is_some();
-        match fs::remove_file(self.home.path().join("auth.json")) {
-            Ok(()) => self.sync_dir()?,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
+        let mut doc = self.read()?;
+        let removed = doc.openai_codex.take().is_some();
+        self.remove(&doc, removed)
+    }
+
+    pub async fn save_api_key(&self, provider: &str, key: String) -> Result<(), AuthError> {
+        check_provider(provider)?;
+        if !valid_key(&key) {
+            return Err(AuthError::ApiKey);
         }
-        Ok(signed_in)
+        let _gate = self.gate.lock().await;
+        let _lock = self.lock().await?;
+        let mut doc = self.read()?;
+        doc.api_keys.insert(provider.into(), key.trim().into());
+        self.save(&doc)
+    }
+
+    pub async fn remove_api_key(&self, provider: &str) -> Result<bool, AuthError> {
+        check_provider(provider)?;
+        let _gate = self.gate.lock().await;
+        let _lock = self.lock().await?;
+        let mut doc = self.read()?;
+        let removed = doc.api_keys.remove(provider).is_some();
+        self.remove(&doc, removed)
+    }
+
+    pub fn api_key(&self, provider: &str) -> Result<Option<String>, AuthError> {
+        check_provider(provider)?;
+        Ok(self.read()?.api_keys.remove(provider))
+    }
+
+    pub fn saved_api_keys(&self) -> Result<Vec<String>, AuthError> {
+        Ok(self.read()?.api_keys.into_keys().collect())
+    }
+
+    pub fn has_codex_record(&self) -> Result<bool, AuthError> {
+        Ok(self.read()?.openai_codex.is_some())
+    }
+
+    fn remove(&self, doc: &Document, removed: bool) -> Result<bool, AuthError> {
+        if doc.openai_codex.is_none() && doc.api_keys.is_empty() {
+            match fs::remove_file(self.home.path().join("auth.json")) {
+                Ok(()) => self.sync_dir()?,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        } else if removed {
+            self.save(doc)?;
+        }
+        Ok(removed)
     }
 
     pub async fn ensure_fresh(
@@ -200,7 +288,7 @@ impl AuthStore {
         endpoints: &OAuthEndpoints,
     ) -> Result<FreshToken, AuthError> {
         if stale_access_token.is_none()
-            && let Some(rec) = self.read()?
+            && let Some(rec) = self.read()?.openai_codex
             && rec.is_fresh()
             && rec.relogin().is_none()
         {
@@ -208,7 +296,8 @@ impl AuthStore {
         }
         let _gate = self.gate.lock().await;
         let _lock = self.lock().await?;
-        let mut rec = self.read()?.ok_or(AuthError::SignedOut)?;
+        let mut doc = self.read()?;
+        let rec = doc.openai_codex.as_mut().ok_or(AuthError::SignedOut)?;
         if let Some(reason) = rec.relogin() {
             return Err(AuthError::ReLoginRequired(reason));
         }
@@ -222,12 +311,18 @@ impl AuthStore {
         let client = endpoints.client()?;
         rec.refresh_in_flight = Some(RefreshFence { generation });
         // A cancelled or unacknowledged redemption must never be replayed.
-        self.save(&rec)?;
+        self.save(&doc)?;
+        #[expect(
+            clippy::expect_used,
+            reason = "saving the fence does not mutate the document"
+        )]
+        let rec = doc.openai_codex.as_mut().expect("fenced record exists");
         let reason = match endpoints.refresh(&client, &rec.refresh_token).await {
             Ok(tok) if tok.account_id == rec.account_id => {
-                let rec = CodexRecord::new(tok, generation);
-                self.save(&rec)?;
-                return Ok(rec.token());
+                let rec = doc.openai_codex.insert(CodexRecord::new(tok, generation));
+                let token = rec.token();
+                self.save(&doc)?;
+                return Ok(token);
             }
             Ok(_) => CHANGED,
             Err(err) if err.refresh_rejected() => REJECTED,
@@ -235,20 +330,20 @@ impl AuthStore {
         };
         rec.refresh_in_flight = None;
         rec.relogin_required = Some(reason.into());
-        self.save(&rec)?;
+        self.save(&doc)?;
         Err(AuthError::ReLoginRequired(reason))
     }
 
-    fn read(&self) -> Result<Option<CodexRecord>, AuthError> {
+    fn read(&self) -> Result<Document, AuthError> {
         let path = self.home.path().join("auth.json");
         match path.symlink_metadata() {
             Ok(meta) => check_file(&meta)?,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Document::empty()),
             Err(_) => return Err(AuthError::UnsafeStorage("cannot inspect auth.json")),
         }
         let file = match open_options().read(true).open(&path) {
             Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Document::empty()),
             Err(_) => return Err(AuthError::UnsafeStorage("cannot open auth.json")),
         };
         let meta = file
@@ -264,14 +359,8 @@ impl AuthStore {
         }
         let doc: Document = serde_json::from_slice(&buf)
             .map_err(|_| AuthError::UnsafeStorage("invalid auth.json"))?;
-        if doc.version != 1
-            || doc.openai_codex.as_ref().is_some_and(|rec| {
-                rec.access_token.trim().is_empty() || rec.account_id.trim().is_empty()
-            })
-        {
-            return Err(AuthError::UnsafeStorage("invalid auth.json"));
-        }
-        Ok(doc.openai_codex)
+        doc.validate()?;
+        Ok(doc)
     }
 
     async fn lock(&self) -> Result<File, AuthError> {
@@ -304,9 +393,9 @@ impl AuthStore {
         .map_err(|_| io::Error::other("auth lock task failed"))?
     }
 
-    fn save(&self, rec: &CodexRecord) -> Result<(), AuthError> {
-        let doc = serde_json::json!({"version": 1, "openai_codex": rec});
-        let buf = serde_json::to_vec(&doc)
+    fn save(&self, doc: &Document) -> Result<(), AuthError> {
+        doc.validate()?;
+        let buf = serde_json::to_vec(doc)
             .map_err(|_| AuthError::UnsafeStorage("cannot encode auth.json"))?;
         if buf.len() as u64 > LIMIT {
             return Err(AuthError::UnsafeStorage("auth file exceeds 256 KiB"));
@@ -334,56 +423,4 @@ impl AuthStore {
         sync_dir(self.home.path())?;
         Ok(())
     }
-}
-
-fn sync_dir(path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        // Windows only supports flushing a directory via the volume, not its handle.
-        let _ = path;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    File::open(path)?.sync_all()
-}
-
-fn open_options() -> OpenOptions {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let mut opts = nofollow();
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        opts
-    }
-    #[cfg(not(windows))]
-    nofollow()
-}
-
-fn check_file(meta: &Metadata) -> Result<(), AuthError> {
-    if !meta.is_file() {
-        return Err(AuthError::UnsafeStorage("auth files must be regular files"));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err(AuthError::UnsafeStorage(
-                "auth files must not be reparse points",
-            ));
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() > 1 || meta.mode() & 0o077 != 0 {
-            return Err(AuthError::UnsafeStorage(
-                "auth files must be private and not hard-linked",
-            ));
-        }
-    }
-    if meta.len() > LIMIT {
-        return Err(AuthError::UnsafeStorage("auth file exceeds 256 KiB"));
-    }
-    Ok(())
 }

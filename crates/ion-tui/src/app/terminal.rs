@@ -4,6 +4,8 @@ mod tty;
 #[cfg(windows)]
 #[path = "terminal/windows.rs"]
 mod tty;
+#[cfg(windows)]
+pub use tty::{ConsoleInput, ConsoleOutput};
 
 #[cfg(any(unix, windows))]
 mod replay;
@@ -13,6 +15,9 @@ mod actions;
 
 #[cfg(any(unix, windows))]
 mod artifacts;
+
+#[cfg(any(unix, windows))]
+mod auth;
 
 #[cfg(any(unix, windows))]
 mod editor;
@@ -44,7 +49,7 @@ mod local {
     };
     use super::{
         actions::{host_action, multi_provider},
-        artifacts, editor, replay,
+        artifacts, auth, editor, replay,
     };
     use crate::app::{footer::Footer, turns::Admission};
     use crate::{Action, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
@@ -216,6 +221,20 @@ mod local {
                             return Ok(None);
                         }
                     }
+                    Action::ShowLogin => auth::menu(app, host, false),
+                    Action::ShowLogout => auth::menu(app, host, true),
+                    Action::Login(id) => {
+                        if auth::login(session, app, tty, out, host.login(&id), signal.as_mut())
+                            .await?
+                        {
+                            stop(session).await?;
+                            return Ok(None);
+                        }
+                    }
+                    Action::Logout(id) => {
+                        app.status = Some(host.logout(&id).await.unwrap_or_else(|err| err));
+                        app.scheduler.immediate();
+                    }
                     action => {
                         if let Some(next) = host_action(session, host, app, action).await {
                             return Ok(Some(next));
@@ -339,7 +358,29 @@ mod local {
         }
     }
 
-    pub(super) async fn clear_dock<W: Write>(
+    pub(super) async fn suspend<W: Write>(
+        app: &mut TuiApp,
+        tty: &Terminal,
+        out: &mut ShadowDiff<W>,
+    ) -> Result<(), TuiError> {
+        clear_dock(app, out, true).await?;
+        app.finish_row(out);
+        Ok(tty.suspend()?)
+    }
+
+    pub(super) fn resume<W: Write>(
+        app: &mut TuiApp,
+        tty: &mut Terminal,
+        out: &mut ShadowDiff<W>,
+    ) -> Result<(), TuiError> {
+        out.set_inline_origin(tty.resume()?);
+        let (w, h) = tty.size();
+        app.resize(w, h);
+        app.surface = None;
+        Ok(())
+    }
+
+    async fn clear_dock<W: Write>(
         app: &TuiApp,
         out: &mut ShadowDiff<W>,
         editor: bool,

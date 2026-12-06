@@ -3,6 +3,7 @@
 mod auth {
     pub mod custody;
     pub mod flows;
+    pub mod keys;
     pub mod provider;
 }
 
