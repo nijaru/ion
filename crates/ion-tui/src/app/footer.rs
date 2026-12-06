@@ -215,22 +215,21 @@ impl Footer {
         (model, right)
     }
 
-    pub fn hints_line(w: u16, filterable: bool) -> String {
-        let full = if filterable {
+    pub fn hints_line(w: u16, filterable: bool, filtered: bool) -> String {
+        let esc = if filtered { "Esc clear" } else { "Esc close" };
+        let full = if filtered {
+            "↑↓ · Enter · Esc clear"
+        } else if filterable {
             "Type to filter · ↑↓ · Enter · Esc close"
         } else {
             "↑↓ select · Enter confirm · Esc close"
         };
-        [
-            full,
-            "↑↓ · Enter · Esc close",
-            "Enter · Esc close",
-            "Esc close",
-            "Esc",
-        ]
-        .into_iter()
-        .find(|s| width(s, w) <= usize::from(w))
-        .map_or_else(|| clip("Esc", w), str::to_owned)
+        let medium = format!("↑↓ · Enter · {esc}");
+        let short = format!("Enter · {esc}");
+        [full, &medium, &short, esc, "Esc"]
+            .into_iter()
+            .find(|s| width(s, w) <= usize::from(w))
+            .map_or_else(|| clip("Esc", w), str::to_owned)
     }
 }
 

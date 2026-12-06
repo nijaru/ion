@@ -178,7 +178,7 @@ impl Transcript {
                 summary: summary.clone(),
                 pinned: pinned.clone(),
             }),
-            Entry::TurnStopRequested { .. } => Some(ItemKind::Notice("Stop requested".into())),
+            Entry::TurnStopRequested { .. } => None,
             Entry::TurnEnded { outcome, .. } => {
                 self.live = LiveTail::default();
                 match outcome {

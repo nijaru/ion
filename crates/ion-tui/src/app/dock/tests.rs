@@ -247,6 +247,14 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     app.activate(TurnId(1));
     app.queue_prompt("one".into(), true);
     app.queue_prompt("two".into(), true);
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(row(&frame, layout.dock.unwrap().top.unwrap()).contains("2 queued"));
+    assert!(
+        row(&frame, 23)
+            .starts_with("project · 0/262k · read-only · ephemeral · no-compact · thinking  ")
+    );
+    app.settle(TurnId(1));
     assert!(footer(&mut app).starts_with(
         "project · 0/262k · read-only · ephemeral · no-compact · thinking · 2 queued  "
     ));
@@ -458,7 +466,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
     assert_eq!(app.composer.text(), "draft stays safe");
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    assert!(row(frame, 13).contains("Type to filter"));
+    assert!(row(frame, 13).contains("Esc clear"));
     app.step(TermEvent::Key(Key::Enter), None).unwrap();
     assert_eq!(app.next_action(), Some(Action::Model("beta/two".into())));
     assert_eq!(app.composer.text(), "draft stays safe");

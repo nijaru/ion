@@ -46,7 +46,7 @@ impl Guard {
         let reset = tty.clone();
         let hook = prior.clone();
         panic::set_hook(Box::new(move |info| {
-            let _ = reset.run();
+            let _ = reset.run(true);
             hook(info);
         }));
         Ok(Self {
@@ -65,7 +65,7 @@ impl Guard {
     }
 
     pub(super) fn suspend(&self) -> io::Result<()> {
-        self.tty.run()
+        self.tty.run(false)
     }
 
     pub(super) fn active(&self) -> bool {
@@ -75,7 +75,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.tty.run();
+        let _ = self.tty.run(true);
         let Some(prior) = self.prior.take() else {
             return;
         };
@@ -98,12 +98,16 @@ impl Drop for Guard {
 }
 
 impl Restore {
-    fn run(&self) -> io::Result<()> {
+    fn run(&self, newline: bool) -> io::Result<()> {
         let mut raw = self.raw.lock().unwrap_or_else(|err| err.into_inner());
         if !*raw {
             return Ok(());
         }
-        let reset = write(&self.fd, &self.modes.reset(), Duration::from_millis(500));
+        let reset = write(
+            &self.fd,
+            &self.modes.reset(newline),
+            Duration::from_millis(500),
+        );
         loop {
             match tcsetattr(&self.fd, OptionalActions::Now, &self.saved) {
                 Ok(()) => break,

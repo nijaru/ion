@@ -8,6 +8,13 @@ use super::{
     Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, dock::DockLayout, footer::Footer,
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum PendingRow {
+    LeadBlank,
+    Header,
+    Item,
+}
+
 pub(super) struct Publication {
     rows: Compact,
     end: usize,
@@ -48,14 +55,18 @@ impl TuiApp {
         let Some(status) = out.take_row() else {
             return true;
         };
-        if let Some(header) = self.pending_row.take()
+        if let Some(kind) = self.pending_row.take()
             && !matches!(status, RowStatus::Cancelled)
         {
             // A row may already be in history even if the terminal resized during the write.
-            if header {
-                self.header_consumed = true;
-            } else if let Some(publication) = &mut self.publication {
-                publication.rows.advance();
+            match kind {
+                PendingRow::LeadBlank => self.header_lead_blank = false,
+                PendingRow::Header => self.header_consumed = true,
+                PendingRow::Item => {
+                    if let Some(publication) = &mut self.publication {
+                        publication.rows.advance();
+                    }
+                }
             }
         }
         matches!(status, RowStatus::Published)
@@ -66,8 +77,14 @@ impl TuiApp {
             return Ok(true);
         }
         for _ in 0..8 {
-            let header = !self.header_consumed;
-            if !header {
+            let kind = if self.header_lead_blank {
+                PendingRow::LeadBlank
+            } else if !self.header_consumed {
+                PendingRow::Header
+            } else {
+                PendingRow::Item
+            };
+            if matches!(kind, PendingRow::Item) {
                 if self.publication.as_ref().is_some_and(|p| p.rows.done())
                     && let Some(p) = self.publication.take()
                 {
@@ -91,12 +108,15 @@ impl TuiApp {
                     p.rows.resize(self.size.0);
                 }
             }
+            let blank = Row::default();
             let startup;
-            let row = if header {
-                startup = Footer::header();
-                Some(&startup)
-            } else {
-                self.publication.as_ref().and_then(|p| p.rows.row())
+            let row = match kind {
+                PendingRow::LeadBlank => Some(&blank),
+                PendingRow::Header => {
+                    startup = Footer::header();
+                    Some(&startup)
+                }
+                PendingRow::Item => self.publication.as_ref().and_then(|p| p.rows.row()),
             };
             let Some(row) = row else {
                 self.scheduler.immediate();
@@ -105,7 +125,7 @@ impl TuiApp {
             let Some(status) = out.commit_row(&row.spans)? else {
                 break;
             };
-            self.pending_row = Some(header);
+            self.pending_row = Some(kind);
             self.scheduler.immediate();
             if status == WriteStatus::Accepted {
                 return Ok(false);

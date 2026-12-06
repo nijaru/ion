@@ -446,3 +446,67 @@ async fn plain_output_prints_responses_text_parts() {
     .unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "responses reply\n");
 }
+
+#[tokio::test]
+async fn plain_output_separates_multi_step_assistant_text_with_newline() {
+    use ion_runtime::{ToolOutput, ToolSpec, fn_tool};
+
+    let tool = fn_tool(
+        ToolSpec {
+            name: "noop".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        |_: Value, _| async {
+            Ok(ToolOutput {
+                model_view: "ok".into(),
+                ..ToolOutput::default()
+            })
+        },
+    );
+    let provider = std::sync::Arc::new(ScriptedProvider::new([
+        Response {
+            parts: vec![
+                ContentPart::Text("Checking file:".into()),
+                ContentPart::ToolCall {
+                    id: "c1".into(),
+                    name: "noop".into(),
+                    args: json!({}),
+                    replay: None,
+                },
+            ],
+            stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        },
+        Response {
+            parts: vec![ContentPart::Text("Done.".into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        },
+    ]));
+    let rt = Runtime::builder(
+        provider,
+        ModelRef {
+            provider: ProviderId("script".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .tools(vec![std::sync::Arc::new(tool)])
+    .build()
+    .unwrap();
+    let mut out = Vec::new();
+    run_to(
+        rt.open_memory().await.unwrap(),
+        vec!["hi".into()],
+        false,
+        false,
+        false,
+        &mut out,
+        std::future::pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "Checking file:\nDone.\n");
+}

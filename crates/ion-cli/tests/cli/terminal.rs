@@ -230,7 +230,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         .await;
     assert_eq!(active(&home).model, "first");
     tty.send("\x1b").await;
-    tty.until("Stopped").await;
+    tty.until("Turn stopped").await;
     tty.send("kept draft\x10").await;
     updated(&home, "second", Some(Effort::High)).await;
     tty.send("\r").await;
@@ -243,7 +243,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         "kept draft"
     );
     tty.send("\x1b").await;
-    tty.until("Stopped").await;
+    tty.until("Turn stopped").await;
     tty.send("\x1b[Z").await;
     updated(&home, "second", Some(Effort::XHigh)).await;
     tty.send("\x10").await;
@@ -254,7 +254,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     assert_eq!(req["model"], "third");
     assert!(req.get("reasoning_effort").is_none(), "{req}");
     tty.send("\x1b").await;
-    tty.until("Stopped").await;
+    tty.until("Turn stopped").await;
     tty.send("\x1b[112:80;6u").await;
     updated(&home, "second", Some(Effort::XHigh)).await;
     tty.send("\x1bp").await;

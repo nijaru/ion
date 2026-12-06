@@ -23,7 +23,7 @@ impl Modes {
         self.0.store(flags, Ordering::Relaxed);
     }
 
-    pub(crate) fn reset(&self) -> Vec<u8> {
+    pub(crate) fn reset(&self, newline: bool) -> Vec<u8> {
         let flags = self.get();
         let mut buf = b"\x18\x1b[?2026l".to_vec();
         for (flag, seq) in [
@@ -37,7 +37,11 @@ impl Modes {
                 buf.extend_from_slice(seq);
             }
         }
-        buf.extend_from_slice(b"\x1b[?7h\x1b[0m\x1b[?25h\r\n");
+        buf.extend_from_slice(if newline {
+            b"\x1b[?7h\x1b[0m\x1b[?25h\r\n"
+        } else {
+            b"\x1b[?7h\x1b[0m\x1b[?25h\r"
+        });
         buf
     }
 }

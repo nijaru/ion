@@ -392,7 +392,7 @@ async fn tui_login_does_not_suspend_during_a_turn() {
     );
     assert!(!home.path().join("auth.json").exists());
     tty.send("\x1b").await;
-    tty.until("Stopped").await;
+    tty.until("Turn stopped").await;
     tty.send("\x04").await;
     tty.done().await;
 }

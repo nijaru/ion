@@ -310,10 +310,13 @@ impl<'a> Updates<'a> {
             };
             buf.push(b'\n');
             Queued::Json(buf)
-        } else if let SessionUpdate::AgentMessageChunk(text) = update {
-            Queued::Text(text)
         } else {
-            return;
+            match update {
+                SessionUpdate::AgentMessageChunk(text) => Queued::Text(text),
+                // Separate text across tool steps without adding blank lines before the first chunk.
+                SessionUpdate::ToolCall { .. } => Queued::End,
+                _ => return,
+            }
         };
         let bytes = item.bytes();
         // ACP callbacks cannot wait for a slow output reader without blocking cancellation.

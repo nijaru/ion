@@ -137,6 +137,7 @@ mod local {
             next.set_mode(app.mode);
             next.surface = app.surface;
             next.dock = app.dock;
+            next.header_lead_blank = app.header_consumed && app.next_item > 0;
             next.apply_ui_prefs(app.ui_prefs());
             next.composer = std::mem::take(&mut app.composer);
             next.literal_draft = app.literal_draft.take();

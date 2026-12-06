@@ -83,10 +83,15 @@ impl TuiApp {
         let reserve = u16::from(inline);
         let mut y = h;
         let hint = self.menu.as_ref().filter(|_| h > 1).map(|menu| {
+            let filtered = !menu.query.is_empty();
             let text = match menu.kind {
+                MenuKind::Settings if filtered => {
+                    clip("↑↓ · Enter/←/→/Space toggle · Esc clear", w)
+                }
                 MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
+                MenuKind::Sessions if filtered => clip("Tab scope · ↑↓ · Enter · Esc clear", w),
                 MenuKind::Sessions => clip("Tab scope · ↑↓ · Enter · Esc close", w),
-                _ => Footer::hints_line(w, menu.filterable()),
+                _ => Footer::hints_line(w, menu.filterable(), filtered),
             };
             Row::plain(text, DIM)
         });
@@ -98,13 +103,18 @@ impl TuiApp {
                         .as_ref()
                         .is_some_and(|menu| menu.kind == MenuKind::Settings))
         {
+            let footer_queued = if framed && self.menu.is_none() && self.activity_row(w).is_some() {
+                0
+            } else {
+                self.follow_ups.len()
+            };
             self.footer.lines(
                 w,
                 h,
                 &self.usage,
                 self.status_options,
                 self.thinking,
-                self.follow_ups.len(),
+                footer_queued,
             )
         } else {
             [None, None]

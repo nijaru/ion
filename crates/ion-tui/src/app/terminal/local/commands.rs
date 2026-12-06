@@ -105,10 +105,11 @@ pub(super) fn completed(
         (Action::Interrupt, res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_))))) => {
             app.stop = Stop::Idle;
             let status = app.restore_queue();
-            app.status = Some(match res {
-                Err(err) => format!("{status} · {err}"),
-                Ok(_) => status.into(),
-            });
+            app.status = match res {
+                Err(err) => Some(format!("{status} · {err}")),
+                Ok(_) if status != "Stopped" => Some(status.into()),
+                Ok(_) => None,
+            };
         }
         (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
             app.stop = Stop::Idle;

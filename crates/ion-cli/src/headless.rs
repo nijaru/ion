@@ -384,6 +384,7 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         if self.json {
             self.event(Event::Committed { record: rec }).await?;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
+            let mut separated = false;
             for part in &msg.parts {
                 if let ContentPart::Text(text) | ContentPart::ResponsesText { text, .. } = part {
                     let filtered;
@@ -397,6 +398,11 @@ impl<W: AsyncWrite + Unpin> Output<W> {
                     if text.is_empty() {
                         continue;
                     }
+                    if !separated && self.newline {
+                        tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(b"\n"))
+                            .await??;
+                    }
+                    separated = true;
                     tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(text.as_bytes()))
                         .await??;
                     self.newline = !text.ends_with('\n');

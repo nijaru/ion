@@ -52,7 +52,7 @@ impl Terminal {
     pub fn suspend(&self) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let reset = out
-            .write_all(&self.modes.reset())
+            .write_all(&self.modes.reset(false))
             .and_then(|()| out.flush());
         terminal::disable_raw_mode()?;
         self.modes.set(0);
