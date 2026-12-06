@@ -19,16 +19,40 @@ pub(crate) fn encode_full(req: &Request) -> Result<Value, WireError> {
     encode(req, None)
 }
 
-fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
-    let mut out = json!({
-        "model": req.model.model.0, "store": false, "stream": true,
-        "max_output_tokens": req.max_output
+pub fn encode_codex_request(req: &Request) -> Value {
+    let mut out = body(req);
+    let instructions = req
+        .system
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    out["instructions"] = json!(if instructions.is_empty() {
+        "You are a helpful assistant."
+    } else {
+        &instructions
     });
+    out["include"] = json!(["reasoning.encrypted_content"]);
+    out["tool_choice"] = json!("auto");
+    out["parallel_tool_calls"] = json!(true);
+    if let Some(e) = req.effort {
+        let e = if e == Effort::Minimal { Effort::Low } else { e };
+        out["reasoning"] = reasoning(e);
+    }
+    let ids = Ids::new(&req.messages, IdFormat::Responses);
+    out["input"] = json!(input(req, 0, &ids));
+    out
+}
+
+fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
+    let mut out = body(req);
+    out["max_output_tokens"] = json!(req.max_output);
     if !req.system.is_empty() {
         out["instructions"] = json!(req.system.join("\n\n"));
     }
     if let Some(e) = req.effort {
-        out["reasoning"] = json!({"effort": effort(e), "summary": "auto"});
+        out["reasoning"] = reasoning(e);
     }
     if req.effort.is_some() || reasoning_model(&req.model.model.0) || reasoning_history(req) {
         out["include"] = json!(["reasoning.encrypted_content"]);
@@ -47,6 +71,15 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
         }
     }
     out["input"] = json!(input(req, start, &ids));
+    Ok(out)
+}
+
+fn reasoning(e: Effort) -> Value {
+    json!({"effort": effort(e), "summary": "auto"})
+}
+
+fn body(req: &Request) -> Value {
+    let mut out = json!({"model": req.model.model.0, "store": false, "stream": true});
     if !req.tools.is_empty() {
         out["tools"] = json!(
             req.tools
@@ -58,7 +91,7 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
                 .collect::<Vec<_>>()
         );
     }
-    Ok(out)
+    out
 }
 
 fn reasoning_model(model: &str) -> bool {
@@ -228,7 +261,8 @@ impl ResponsesDecoder {
     fn decode(&mut self, ev: &SseEvent) -> Result<Frame, WireError> {
         let val = packet(ev)?;
         let item = &val["item"];
-        let event = match tag(ev, &val) {
+        let kind = tag(ev, &val);
+        let event = match kind {
             "response.output_text.delta" | "response.refusal.delta" => {
                 let i = val["output_index"].as_u64().unwrap_or_default();
                 let j = val["content_index"].as_u64().unwrap_or_default();
@@ -287,7 +321,7 @@ impl ResponsesDecoder {
                 if call.args_done || self.items.contains_key(&i) {
                     return Err(protocol("arguments after Responses call completion"));
                 }
-                if tag(ev, &val).ends_with(".done") {
+                if kind == "response.function_call_arguments.done" {
                     call.args_done = true;
                     let s = field(&val, "arguments")?;
                     if !call.raw.is_empty() && call.raw != s {
@@ -319,9 +353,13 @@ impl ResponsesDecoder {
                 self.items.insert(i, item.clone());
                 return Ok(Frame::Progress(Vec::new()));
             }
-            "response.completed" | "response.incomplete" => {
-                let resp =
-                    self.complete(&val["response"], tag(ev, &val) == "response.incomplete")?;
+            "response.completed" | "response.incomplete" | "response.done" => {
+                let resp = &val["response"];
+                let resp = if kind == "response.done" {
+                    self.done(resp)?
+                } else {
+                    self.complete(resp, kind == "response.incomplete")?
+                };
                 return Ok(Frame::Progress(vec![StreamEvent::Done(resp)]));
             }
             _ => return Ok(Frame::Ignored),

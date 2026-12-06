@@ -20,6 +20,17 @@ impl ResponsesDecoder {
         tool(id, name, args(raw)?)
     }
 
+    pub(super) fn done(&self, val: &Value) -> Result<Response, WireError> {
+        match val.get("status") {
+            Some(s) if s == "completed" => self.complete(val, false),
+            Some(s) if s == "incomplete" => self.complete(val, true),
+            Some(s) if s == "failed" => Err(provider_error(&val["error"])),
+            Some(_) => Err(protocol("unsuccessful Responses response.done status")),
+            None if !val["error"].is_null() => Err(provider_error(&val["error"])),
+            None => self.complete(val, !val["incomplete_details"].is_null()),
+        }
+    }
+
     pub(super) fn complete(&self, val: &Value, incomplete: bool) -> Result<Response, WireError> {
         if !val.is_object() {
             return Err(protocol("missing Responses terminal response"));

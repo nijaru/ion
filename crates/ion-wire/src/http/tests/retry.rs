@@ -86,6 +86,38 @@ fn retries_transients_and_falls_back_with_full_input() {
 }
 
 #[test]
+fn fallback_401_is_not_a_pre_stream_rejection() {
+    let Some(sock) = listener() else { return };
+    let mut req = request("openai");
+    req.continuation = Some(crate::Continuation {
+        response_id: "expired".into(),
+        prefix_hash: crate::prefix_hash(&req),
+        prefix_len: req.messages.len(),
+        stateful: true,
+    });
+    let (url, join) = serve(
+        sock,
+        vec![
+            reply(
+                "200 OK",
+                "",
+                "data: {\"type\":\"error\",\"code\":\"previous_response_not_found\"}\n\n",
+            ),
+            reply("401 Unauthorized", "", "bad key"),
+        ],
+    );
+    let client = HttpClient::new(endpoint(&url, WireFormat::Responses)).unwrap();
+    runtime().block_on(async {
+        let rx = client.stream(&req).await.unwrap();
+        pin_mut!(rx);
+        let err = rx.next().await.unwrap().unwrap_err();
+        assert!(!err.is_unauthorized());
+        assert!(matches!(err, WireError::Auth(_)));
+    });
+    assert_eq!(join.join().unwrap().len(), 2);
+}
+
+#[test]
 fn respects_retry_budget_and_stops_on_terminal_errors() {
     for (status, hdr, body, retries, expected) in [
         (
@@ -266,7 +298,7 @@ fn classifies_http_status_and_provider_hints() {
             (429, "GoUsageLimitError", "", "invalid"),
             (429, "FreeUsageLimitError", "", "invalid"),
             (400, "bad parameters", "true", "invalid"),
-            (401, "bad key", "true", "auth"),
+            (401, "bad key", "true", "unauthorized"),
             (403, "forbidden", "", "auth"),
             (404, "unknown model", "", "invalid"),
             (405, "", "", "invalid"),
@@ -291,6 +323,7 @@ fn classifies_http_status_and_provider_hints() {
                 WireError::Transport(_) => "transport",
                 WireError::InvalidRequest(_) => "invalid",
                 WireError::Auth(_) => "auth",
+                WireError::Unauthorized(_) => "unauthorized",
                 WireError::ContextOverflow(_) => "overflow",
                 WireError::UnsupportedImage(_) => "image",
                 _ => panic!("{err}"),

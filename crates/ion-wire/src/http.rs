@@ -15,9 +15,10 @@ use std::{
 };
 
 use futures_core::Stream;
+use futures_util::{StreamExt, stream::BoxStream};
 use reqwest::{
     Client,
-    header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
     redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ const SSE_BYTES: usize = 16 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum WireFormat {
     Responses,
+    #[serde(rename = "codex")]
+    CodexResponses,
     Anthropic,
     Gemini,
     #[serde(rename = "chat")]
@@ -47,6 +50,18 @@ pub struct Endpoint {
     pub api_key: Option<String>,
     pub headers: Vec<(String, String)>,
     pub chat_token_field: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct RequestAuth {
+    pub bearer: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for RequestAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestAuth").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -137,9 +152,19 @@ impl HttpClient {
         &self,
         req: &Request,
     ) -> Result<impl Stream<Item = Result<StreamEvent, WireError>> + use<>, WireError> {
+        self.stream_with_auth(req, &RequestAuth::default()).await
+    }
+
+    pub async fn stream_with_auth(
+        &self,
+        req: &Request,
+        auth: &RequestAuth,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
+        let (headers, secrets) = self.request_headers(auth)?;
         let url = self.url(&req.model.model.0)?;
         let body = match self.wire {
             WireFormat::Responses => responses::encode_request(req)?,
+            WireFormat::CodexResponses => responses::encode_codex_request(req),
             WireFormat::Anthropic => anthropic::encode_request(req)?,
             WireFormat::Gemini => gemini::encode_request(req)?,
             WireFormat::ChatCompletions => chat::encode_request(
@@ -154,9 +179,29 @@ impl HttpClient {
         exchange::stream(req, url, body, self.retry, move |url, body| {
             let client = client.clone();
             let model = model.clone();
-            async move { client.send(url, &body, &model).await }
+            let headers = headers.clone();
+            let secrets = secrets.clone();
+            async move { client.send(url, &body, &model, headers, secrets).await }
         })
         .await
+        .map(StreamExt::boxed)
+    }
+
+    fn request_headers(&self, auth: &RequestAuth) -> Result<(HeaderMap, Secrets), WireError> {
+        let mut headers = self.headers.clone();
+        if auth.bearer.is_none() && auth.headers.is_empty() {
+            return Ok((headers, self.secrets.clone()));
+        }
+        validate_url(&self.base_url, true)?;
+        let mut extra = custom_headers(&auth.headers)?;
+        if let Some(token) = &auth.bearer {
+            let val = sensitive(&format!("Bearer {token}"))?;
+            if extra.insert(AUTHORIZATION, val).is_some() {
+                return Err(invalid("custom header duplicates the bearer header"));
+            }
+        }
+        headers.extend(extra);
+        Ok((headers, self.secrets.with_auth(auth)))
     }
 
     async fn send(
@@ -164,25 +209,23 @@ impl HttpClient {
         url: Url,
         body: &serde_json::Value,
         model: &crate::ModelRef,
+        headers: HeaderMap,
+        secrets: Secrets,
     ) -> Result<Incoming, WireError> {
-        let req = self
-            .client
-            .post(url)
-            .headers(self.headers.clone())
-            .json(body);
+        let req = self.client.post(url).headers(headers).json(body);
         let resp = tokio::time::timeout(self.timeouts.headers, req.send())
             .await
             .map_err(|_| WireError::Transport("provider response headers timed out".into()))?
-            .map_err(|err| self.secrets.error(transport(err)))?;
+            .map_err(|err| secrets.error(transport(err)))?;
         if !resp.status().is_success() {
-            return Err(status(resp, &self.secrets, self.timeouts.diagnostic).await);
+            return Err(status(resp, &secrets, self.timeouts.diagnostic).await);
         }
         Ok(Incoming::new(
             resp,
             self.wire,
             model.provider.clone(),
             &model.model.0,
-            self.secrets.clone(),
+            secrets,
             self.timeouts.sse_idle,
         ))
     }
@@ -191,7 +234,7 @@ impl HttpClient {
         let model = validate_model(self.wire, model)?;
         let mut url = self.base_url.clone();
         let resource = match self.wire {
-            WireFormat::Responses => "responses",
+            WireFormat::Responses | WireFormat::CodexResponses => "responses",
             WireFormat::Anthropic => "messages",
             WireFormat::Gemini => "models",
             WireFormat::ChatCompletions => "chat/completions",
@@ -201,7 +244,7 @@ impl HttpClient {
             .path_segments_mut()
             .map_err(|_| invalid("provider URL is not a base URL"))?;
         path.pop_if_empty();
-        if root {
+        if root && self.wire != WireFormat::CodexResponses {
             path.push(if self.wire == WireFormat::Gemini {
                 "v1beta"
             } else {
@@ -256,7 +299,8 @@ impl Endpoint {
     }
 
     fn validate_settings(&self) -> Result<(), WireError> {
-        let authenticated = self.api_key.is_some()
+        let authenticated = self.wire == WireFormat::CodexResponses
+            || self.api_key.is_some()
             || self.headers.iter().any(|(name, _)| {
                 ["authorization", "x-api-key", "x-goog-api-key"]
                     .iter()
@@ -272,30 +316,26 @@ impl Endpoint {
     }
 
     fn headers(&self) -> Result<HeaderMap, WireError> {
-        let mut out = HeaderMap::new();
+        let mut out = custom_headers(&self.headers)?;
         out.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
-        if self.wire == WireFormat::Anthropic {
-            out.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
-        }
-        for (name, val) in &self.headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| invalid("invalid header name"))?;
-            if matches!(
-                name.as_str(),
-                "host"
-                    | "content-length"
-                    | "transfer-encoding"
-                    | "connection"
-                    | "accept"
-                    | "anthropic-version"
-            ) || out.contains_key(&name)
-            {
-                return Err(invalid("reserved or repeated custom header"));
+        match self.wire {
+            WireFormat::Anthropic => {
+                out.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
             }
-            let mut val =
-                HeaderValue::from_str(val).map_err(|_| invalid("invalid header value"))?;
-            val.set_sensitive(true);
-            out.insert(name, val);
+            WireFormat::CodexResponses => {
+                // Static Codex wire headers stay outside Secrets so short values like "ion"
+                // never mangle diagnostic text such as "session" or "connection".
+                out.entry("openai-beta")
+                    .or_insert(HeaderValue::from_static("responses=experimental"));
+                out.entry("originator")
+                    .or_insert(HeaderValue::from_static("ion"));
+                out.entry(USER_AGENT)
+                    .or_insert(HeaderValue::from_static(concat!(
+                        "ion/",
+                        env!("CARGO_PKG_VERSION")
+                    )));
+            }
+            _ => {}
         }
         if let Some(key) = &self.api_key {
             let (name, val) = match self.wire {
@@ -303,15 +343,41 @@ impl Endpoint {
                 WireFormat::Gemini => (HeaderName::from_static("x-goog-api-key"), key.clone()),
                 _ => (AUTHORIZATION, format!("Bearer {key}")),
             };
-            let mut val =
-                HeaderValue::from_str(&val).map_err(|_| invalid("invalid API key header"))?;
-            val.set_sensitive(true);
+            let val = sensitive(&val).map_err(|_| invalid("invalid API key header"))?;
             if out.insert(name, val).is_some() {
                 return Err(invalid("custom header duplicates the API key header"));
             }
         }
         Ok(out)
     }
+}
+
+fn custom_headers(headers: &[(String, String)]) -> Result<HeaderMap, WireError> {
+    let mut out = HeaderMap::new();
+    for (name, val) in headers {
+        let name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid("invalid header name"))?;
+        if matches!(
+            name.as_str(),
+            "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "accept"
+                | "anthropic-version"
+        ) || out.contains_key(&name)
+        {
+            return Err(invalid("reserved or repeated custom header"));
+        }
+        out.insert(name, sensitive(val)?);
+    }
+    Ok(out)
+}
+
+fn sensitive(val: &str) -> Result<HeaderValue, WireError> {
+    let mut val = HeaderValue::from_str(val).map_err(|_| invalid("invalid header value"))?;
+    val.set_sensitive(true);
+    Ok(val)
 }
 
 fn invalid(msg: &str) -> WireError {

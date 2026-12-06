@@ -167,6 +167,8 @@ pub enum StreamEvent {
 pub enum WireError {
     #[error("authentication failed: {0}")]
     Auth(String),
+    #[error("authentication failed: {0}")]
+    Unauthorized(String),
     #[error("rate limited: {msg}")]
     RateLimit {
         retry_after_ms: Option<u64>,
@@ -191,6 +193,11 @@ pub enum WireError {
 }
 
 impl WireError {
+    /// Whether the HTTP request returned 401 before a stream was opened.
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Unauthorized(_))
+    }
+
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,

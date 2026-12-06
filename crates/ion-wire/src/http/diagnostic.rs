@@ -9,7 +9,7 @@ use reqwest::{
 };
 use serde_json::Value;
 
-use super::Endpoint;
+use super::{Endpoint, RequestAuth};
 use crate::{
     WireError,
     codec::{context_overflow, image_unsupported, throttled},
@@ -25,15 +25,6 @@ pub(super) struct Secrets(Arc<[String]>);
 impl Secrets {
     pub(super) fn new(ep: &Endpoint) -> Self {
         let mut vals: Vec<_> = ep.api_key.iter().cloned().collect();
-        for (name, val) in &ep.headers {
-            vals.push(val.clone());
-            vals.push(val.trim().to_owned());
-            if name.eq_ignore_ascii_case("authorization")
-                && let Some((_, token)) = val.trim().split_once(' ')
-            {
-                vals.push(token.trim().to_owned());
-            }
-        }
         for (_, val) in ep.base_url.query_pairs() {
             let mut encoded = url::form_urlencoded::Serializer::new(String::new());
             encoded.append_pair("", &val);
@@ -45,6 +36,28 @@ impl Secrets {
                 q.split('&')
                     .filter_map(|s| s.split_once('=').map(|(_, v)| v.to_owned())),
             );
+        }
+        Self::with_headers(vals, &ep.headers)
+    }
+
+    pub(super) fn with_auth(&self, auth: &RequestAuth) -> Self {
+        let mut vals = self.0.to_vec();
+        if let Some(token) = &auth.bearer {
+            vals.push(token.clone());
+            vals.push(token.trim().to_owned());
+        }
+        Self::with_headers(vals, &auth.headers)
+    }
+
+    fn with_headers(mut vals: Vec<String>, headers: &[(String, String)]) -> Self {
+        for (name, val) in headers {
+            vals.push(val.clone());
+            vals.push(val.trim().to_owned());
+            if name.eq_ignore_ascii_case("authorization")
+                && let Some((_, token)) = val.trim().split_once(' ')
+            {
+                vals.push(token.trim().to_owned());
+            }
         }
         vals.retain(|s| !s.is_empty());
         // A capped JSON body can lose its closing delimiters and reach redaction as raw text.
@@ -116,6 +129,7 @@ impl Secrets {
     pub(super) fn error(&self, mut err: WireError) -> WireError {
         let msg = match &mut err {
             WireError::Auth(msg)
+            | WireError::Unauthorized(msg)
             | WireError::RateLimit { msg, .. }
             | WireError::ContextOverflow(msg)
             | WireError::UnsupportedImage(msg)
@@ -228,7 +242,8 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
     };
     let raw = raw.to_ascii_lowercase();
     match status.as_u16() {
-        401 | 403 => WireError::Auth(msg),
+        401 => WireError::Unauthorized(msg),
+        403 => WireError::Auth(msg),
         _ if err["code"] == "previous_response_not_found"
             || val["code"] == "previous_response_not_found" =>
         {

@@ -46,6 +46,8 @@ where
                             rx = new;
                             rx.next().await
                         }
+                        // The caller already has a stream, so this 401 is not a pre-stream rejection.
+                        Err(WireError::Unauthorized(msg)) => Err(WireError::Auth(msg)),
                         Err(err) => Err(err),
                     },
                     Err(err) => Err(rx.redact(err)),

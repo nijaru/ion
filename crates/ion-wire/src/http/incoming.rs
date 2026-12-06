@@ -126,7 +126,9 @@ enum Decoder {
 impl Decoder {
     fn new(wire: WireFormat, provider: ProviderId, model: &str) -> Self {
         match wire {
-            WireFormat::Responses => Self::Responses(responses::ResponsesDecoder::new(provider)),
+            WireFormat::Responses | WireFormat::CodexResponses => {
+                Self::Responses(responses::ResponsesDecoder::new(provider))
+            }
             WireFormat::Anthropic => Self::Anthropic(anthropic::AnthropicDecoder::new(provider)),
             WireFormat::Gemini => Self::Gemini(gemini::GeminiDecoder::for_model(provider, model)),
             WireFormat::ChatCompletions => Self::Chat(chat::ChatDecoder::with_provider(provider)),

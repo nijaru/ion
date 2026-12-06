@@ -11,6 +11,7 @@ use futures_util::{StreamExt, pin_mut, stream};
 use super::{diagnostic::retry_after, *};
 use reqwest::header::RETRY_AFTER;
 
+mod codex;
 mod hardening;
 mod retry;
 mod review;
@@ -320,7 +321,8 @@ fn maps_http_errors_with_bounded_diagnostics() {
             Duration::from_secs(1),
         ));
         match status {
-            401 | 403 => assert!(matches!(err, WireError::Auth(s) if !s.contains("secret"))),
+            401 => assert!(matches!(err, WireError::Unauthorized(s) if !s.contains("secret"))),
+            403 => assert!(matches!(err, WireError::Auth(s) if !s.contains("secret"))),
             429 => assert!(
                 matches!(err, WireError::RateLimit { retry_after_ms: Some(2000), msg } if msg.len() < 600)
             ),

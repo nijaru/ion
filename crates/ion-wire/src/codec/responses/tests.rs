@@ -43,6 +43,131 @@ fn encodes_controls_and_exact_suffix() {
 }
 
 #[test]
+fn codex_replays_full_input_without_server_state() {
+    let mut req = fixture::request("codex");
+    req.model.model.0 = "gpt-5-codex".into();
+    req.system = vec!["first".into(), "second".into()];
+    req.effort = Some(Effort::Minimal);
+    req.tools.push(ToolSpec {
+        name: "run".into(),
+        description: "Run".into(),
+        schema: json!({"type":"object"}),
+    });
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![ContentPart::Reasoning {
+            text: String::new(),
+            sig: Some(crate::OpaqueSig {
+                provider: req.model.provider.clone(),
+                payload: json!({"type":"reasoning","encrypted_content":"opaque"}),
+            }),
+        }],
+    });
+    let full = encode_request(&req).unwrap();
+    req.continuation = Some(Continuation {
+        response_id: "prior".into(),
+        prefix_hash: prefix_hash(&req),
+        prefix_len: req.messages.len(),
+        stateful: true,
+    });
+    assert_eq!(
+        encode_request(&req).unwrap()["previous_response_id"],
+        "prior"
+    );
+    let out = encode_codex_request(&req);
+    assert_eq!(out["model"], "gpt-5-codex");
+    assert_eq!(out["store"], false);
+    assert_eq!(out["stream"], true);
+    assert_eq!(out["tool_choice"], "auto");
+    assert_eq!(out["parallel_tool_calls"], true);
+    assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(out["reasoning"], json!({"effort":"low","summary":"auto"}));
+    assert_eq!(out["tools"], full["tools"]);
+    assert_eq!(out["instructions"], "first\n\nsecond");
+    assert_eq!(out["input"], full["input"]);
+    for key in ["previous_response_id", "max_output_tokens"] {
+        assert!(out.get(key).is_none(), "{key}");
+    }
+    req.system.clear();
+    req.effort = None;
+    req.tools.clear();
+    let out = encode_codex_request(&req);
+    assert_eq!(out["instructions"], "You are a helpful assistant.");
+    assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
+    assert!(out.get("reasoning").is_none());
+    assert!(out.get("tools").is_none());
+}
+
+#[test]
+fn response_done_uses_terminal_status_or_infers_it_from_details() {
+    for (mut resp, want) in [
+        (json!({"status":"completed"}), StopReason::EndTurn),
+        (json!({}), StopReason::EndTurn),
+        (
+            json!({"error":null,"incomplete_details":null}),
+            StopReason::EndTurn,
+        ),
+        (
+            json!({"status":"incomplete","incomplete_details":{"reason":"content_filter"}}),
+            StopReason::ContentFilter,
+        ),
+        (
+            json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+            StopReason::MaxTokens,
+        ),
+    ] {
+        let mut dec = ResponsesDecoder::default();
+        dec.feed(&fixture::event(
+            json!({"type":"response.output_text.delta","delta":"partial"}),
+        ))
+        .unwrap();
+        if want != StopReason::EndTurn {
+            let call = json!({"type":"function_call","name":"run","call_id":"a","arguments":"{"});
+            dec.feed(&fixture::event(
+                json!({"type":"response.output_item.added","output_index":1,"item":call}),
+            ))
+            .unwrap();
+            resp["output"] = json!([
+                {"type":"message","content":[{"type":"output_text","text":"partial"}]}, call
+            ]);
+        }
+        let out = dec
+            .feed(&fixture::event(
+                json!({"type":"response.done","response":resp}),
+            ))
+            .unwrap();
+        let resp = fixture::done(out);
+        assert_eq!(resp.stop, want);
+        assert_eq!(resp.parts, [ContentPart::Text("partial".into())]);
+    }
+}
+
+#[test]
+fn response_done_rejects_failed_cancelled_and_nonterminal_statuses() {
+    for (resp, msg) in [
+        (
+            json!({"status":"failed","error":{"message":"failed upstream"}}),
+            "failed upstream",
+        ),
+        (
+            json!({"error":{"message":"inferred failure"},"incomplete_details":{}}),
+            "inferred failure",
+        ),
+        (json!({"status":"cancelled"}), "unsuccessful"),
+        (json!({"status":"in_progress"}), "unsuccessful"),
+    ] {
+        let mut dec = ResponsesDecoder::default();
+        let err = dec
+            .feed(&fixture::event(
+                json!({"type":"response.done","response":resp}),
+            ))
+            .unwrap_err();
+        assert!(matches!(&err, WireError::Protocol(s) if s.contains(msg)));
+        assert_eq!(dec.finish(), Err(err));
+    }
+}
+
+#[test]
 fn decodes_text_parallel_calls_usage_and_signed_replay() {
     let mut dec = ResponsesDecoder::default();
     let reasoning = json!({"type":"reasoning","id":"rs_1","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"thinking"}]});
