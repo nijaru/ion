@@ -34,7 +34,7 @@ pub struct Cli {
     /// Enable the bounded Python tool.
     #[arg(long, global = true)]
     pub code_mode: bool,
-    /// Emit JSON for local commands and JSONL in print mode.
+    /// Emit JSON for local commands and JSONL in print mode or ACP connect.
     #[arg(long, global = true)]
     pub json: bool,
     /// Print the answer and exit. Also used automatically when stdout is redirected.
@@ -74,6 +74,25 @@ impl Cli {
                 "--print and positional prompts are used without a subcommand",
             ));
         }
+        if matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: Some(_) }))) {
+            for (set, flag) in self.tuning.flags().into_iter().chain([
+                (self.model.is_some(), "--model"),
+                (self.session.is_some(), "--session"),
+                (self.no_session, "--no-session"),
+                (self.continue_session, "--continue"),
+                (self.resume, "--resume"),
+                (self.recover_turn, "--recover-turn"),
+                (self.read_only, "--read-only"),
+                (self.code_mode, "--code-mode"),
+                (self.no_instructions, "--no-instructions"),
+            ]) {
+                if set {
+                    return Err(conflict(&format!(
+                        "{flag} cannot be used with ion acp connect"
+                    )));
+                }
+            }
+        }
         let tui = self.cmd.is_none() && !headless;
         if self.resume && !tui {
             return Err(conflict(
@@ -101,14 +120,19 @@ impl Cli {
             && (tui
                 || matches!(
                     self.cmd,
-                    Some(Command::Rpc | Command::Acp | Command::Login(_) | Command::Logout(_))
+                    Some(
+                        Command::Rpc
+                            | Command::Acp(AcpArgs { cmd: None })
+                            | Command::Login(_)
+                            | Command::Logout(_)
+                    )
                 ))
         {
             return Err(conflict(
-                "--json applies to print mode, inspect, models, use, config, and doctor",
+                "--json applies to print mode, ACP connect, inspect, models, use, config, and doctor",
             ));
         }
-        if self.session.is_some() && matches!(self.cmd, Some(Command::Acp)) {
+        if self.session.is_some() && matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: None }))) {
             return Err(conflict(
                 "ACP stores sessions by ID and does not accept --session",
             ));
@@ -257,8 +281,8 @@ impl From<Thinking> for ion_wire::Effort {
 pub enum Command {
     /// Serve JSONL RPC over stdio.
     Rpc,
-    /// Serve ACP v1 over stdio.
-    Acp,
+    /// Serve ACP v1 over stdio, or connect to an ACP agent.
+    Acp(AcpArgs),
     /// Read a saved session.
     Inspect { path: PathBuf },
     /// List provider defaults and saved routes.
@@ -273,6 +297,61 @@ pub enum Command {
     Login(LoginArgs),
     /// Remove stored credentials from auth.json.
     Logout(LogoutArgs),
+}
+
+#[derive(Args)]
+pub struct AcpArgs {
+    #[command(subcommand)]
+    pub cmd: Option<AcpCommand>,
+}
+
+#[derive(Subcommand)]
+pub enum AcpCommand {
+    /// Run prompts against a spawned ACP v1 agent.
+    Connect(AcpConnectArgs),
+}
+
+#[derive(Args)]
+pub struct AcpConnectArgs {
+    /// Send a prompt. Repeat to send multiple prompts in order.
+    /// Piped stdin is prepended to the first prompt, or sent on its own.
+    #[arg(long, value_name = "TEXT")]
+    pub prompt: Vec<String>,
+    /// Resume this session on the peer.
+    #[arg(long, value_name = "ID")]
+    pub session_id: Option<String>,
+    /// Authenticate with this method after initialization.
+    #[arg(long, value_name = "METHOD_ID")]
+    pub auth: Option<String>,
+    /// Respond to peer permission requests with this policy.
+    #[arg(long, value_enum, default_value = "cancel", value_name = "POLICY")]
+    pub permission: Permission,
+    /// Limit the wall-clock duration, in seconds.
+    #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
+    pub timeout: Option<u64>,
+    /// Peer executable (use -- to separate the peer command from Ion options).
+    pub program: PathBuf,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Permission {
+    Cancel,
+    Reject,
+    AllowOnce,
+    AllowAlways,
+}
+
+impl From<Permission> for ion_proto::acp::client::PermissionPolicy {
+    fn from(policy: Permission) -> Self {
+        match policy {
+            Permission::Cancel => Self::Cancel,
+            Permission::Reject => Self::Reject,
+            Permission::AllowOnce => Self::AllowOnce,
+            Permission::AllowAlways => Self::AllowAlways,
+        }
+    }
 }
 
 #[derive(Args)]

@@ -129,12 +129,15 @@ pub async fn run_to(
     } else {
         tokio::select! {
             biased;
-            reason = stop.as_mut() => return reason.exit(closed),
+            reason = stop.as_mut() => return reason.exit("print mode", closed),
             res = flush => res,
         }
     };
     if let Some(stop) = interrupted {
-        return stop.exit(closed.and(settled.map(|_| ())).and_then(|()| flushed?));
+        return stop.exit(
+            "print mode",
+            closed.and(settled.map(|_| ())).and_then(|()| flushed?),
+        );
     }
     closed?;
     let end = settled?;

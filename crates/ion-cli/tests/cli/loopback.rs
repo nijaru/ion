@@ -17,14 +17,14 @@ mod extensions;
 #[path = "terminal.rs"]
 mod terminal;
 
-async fn request(sock: &TcpListener, events: &[Value]) -> Value {
+pub(super) async fn request(sock: &TcpListener, events: &[Value]) -> Value {
     let (mut conn, _) = sock.accept().await.unwrap();
     let req = read_request(&mut conn).await;
     respond(&mut conn, events).await;
     req
 }
 
-async fn read_request(conn: &mut tokio::net::TcpStream) -> Value {
+pub(super) async fn read_request(conn: &mut tokio::net::TcpStream) -> Value {
     let mut rx = BufReader::new(conn);
     let mut line = String::new();
     rx.read_line(&mut line).await.unwrap();
@@ -66,7 +66,7 @@ fn usage(input: u64, output: u64, read: u64, write: u64) -> Value {
     }})
 }
 
-async fn listen() -> Option<TcpListener> {
+pub(super) async fn listen() -> Option<TcpListener> {
     match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
         Ok(sock) => Some(sock),
         Err(err)

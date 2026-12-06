@@ -1,3 +1,4 @@
+mod acp_client;
 mod args;
 mod auth;
 mod headless;
@@ -18,7 +19,7 @@ use ion_proto::stdio;
 use ion_runtime::CloseMode;
 use ion_wire::{ContentPart, Message, Role};
 
-use args::{Cli, Command};
+use args::{AcpArgs, AcpCommand, Cli, Command};
 use setup::Setup;
 
 #[global_allocator]
@@ -29,15 +30,15 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let headless = cli.cmd.is_none() && (cli.print || !io::stdout().is_terminal());
+    if let Err(err) = cli.validate(headless) {
+        err.exit();
+    }
     if cli.code_mode
         && let Err(err) = monty_alloc::set_hard_limit(None)
     {
         eprintln!("ion: {err}");
         return ExitCode::FAILURE;
-    }
-    let headless = cli.cmd.is_none() && (cli.print || !io::stdout().is_terminal());
-    if let Err(err) = cli.validate(headless) {
-        err.exit();
     }
     let filter = io::stderr().is_terminal() && !cli.json;
     match run(cli, headless).await {
@@ -75,7 +76,12 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
                 })
                 .await?;
         }
-        Some(Command::Acp) => {
+        Some(Command::Acp(AcpArgs {
+            cmd: Some(AcpCommand::Connect(args)),
+        })) => {
+            return acp_client::run(args, cli.cwd, cli.json).await;
+        }
+        Some(Command::Acp(AcpArgs { cmd: None })) => {
             let setup = Setup::new(&cli, false).await.map_err(|err| {
                 if matches!(
                     err.downcast_ref::<ion_coding::config::ConfigError>(),
@@ -101,10 +107,9 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
     Ok(0)
 }
 
-async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
+fn shutdown(timeout: Option<u64>) -> io::Result<impl Future<Output = Stop>> {
     let signal = stdio::shutdown_signal()?;
-    let timeout = cli.timeout;
-    let stop = async {
+    Ok(async move {
         tokio::select! {
             reason = async {
                 match signal.await {
@@ -118,7 +123,11 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 Stop::Timeout(secs)
             } => reason,
         }
-    };
+    })
+}
+
+async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
+    let stop = shutdown(cli.timeout)?;
     tokio::pin!(stop);
     let args = std::mem::take(&mut cli.prompts);
     if !headless && args.iter().any(|s| s.trim().is_empty()) {
@@ -130,7 +139,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     }
     let mut prompts = tokio::select! {
         biased;
-        reason = &mut stop => return reason.exit(Ok(())),
+        reason = &mut stop => return reason.exit("print mode", Ok(())),
         res = async {
             if headless {
                 headless::prompts(args, cli.recover_turn).await
@@ -141,7 +150,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     };
     let setup = tokio::select! {
         biased;
-        reason = &mut stop => return reason.exit(Ok(())),
+        reason = &mut stop => return reason.exit("print mode", Ok(())),
         res = Setup::new(&cli, !headless && cli.cmd.is_none() && cli.model.is_none()) => res?,
     };
     setup
@@ -196,7 +205,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                     closed?;
                     Ok(0)
                 }
-                Err(reason) => reason.exit(closed),
+                Err(reason) => reason.exit("terminal mode", closed),
             }
         })
         .await
@@ -216,7 +225,7 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
-    fn exit(self, cleanup: Result<()>) -> Result<u8> {
+    fn exit(self, mode: &str, cleanup: Result<()>) -> Result<u8> {
         if let Err(err) = cleanup {
             eprintln!("ion: {err}");
         }
@@ -224,7 +233,7 @@ impl Stop {
             Self::Signal(code) => Ok(code),
             Self::Timeout(secs) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!("print mode timed out after {secs}s"),
+                format!("{mode} timed out after {secs}s"),
             )
             .into()),
         }

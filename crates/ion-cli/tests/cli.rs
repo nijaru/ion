@@ -1,6 +1,9 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
+#[cfg(unix)]
+#[path = "cli/acp_connect.rs"]
+mod acp_connect;
 #[path = "cli/auth.rs"]
 mod auth;
 #[path = "cli/loopback.rs"]

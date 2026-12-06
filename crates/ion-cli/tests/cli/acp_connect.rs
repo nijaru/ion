@@ -1,0 +1,368 @@
+use nix::{
+    errno::Errno,
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::{
+    loopback::{listen, read_request, request},
+    *,
+};
+
+const ION: &str = env!("CARGO_BIN_EXE_ion");
+
+async fn setup(peer: &Cli, sock: &TcpListener) {
+    peer.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+}
+
+fn connect(cli: &Cli, peer: &Cli, opts: &[&str], peer_opts: &[&str]) -> Command {
+    let mut cmd = cli.cmd(["acp", "connect"]);
+    cmd.args(opts)
+        .args(["--", "env"])
+        .arg(format!("ION_HOME={}", peer.home().display()))
+        .args([ION, "acp"])
+        .args(peer_opts);
+    cmd
+}
+
+fn delta(text: &str) -> Value {
+    json!({"choices":[{"index":0,"delta":{"content":text}}]})
+}
+
+fn stop() -> Value {
+    json!({"choices":[{"index":0,"finish_reason":"stop"}]})
+}
+
+fn messages(req: &Value) -> &[Value] {
+    req["messages"].as_array().unwrap()
+}
+
+async fn gated(sock: &TcpListener, text: &str) -> TcpStream {
+    timeout(WAIT, async {
+        let (mut conn, _) = sock.accept().await.unwrap();
+        read_request(&mut conn).await;
+        let frame = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {}\n\n",
+            delta(text),
+        );
+        conn.write_all(frame.as_bytes()).await.unwrap();
+        conn
+    }).await.unwrap()
+}
+
+async fn next(rx: &mut BufReader<ChildStdout>) -> Value {
+    let mut line = String::new();
+    assert_ne!(
+        timeout(WAIT, rx.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    decode(&line)
+}
+
+#[tokio::test]
+async fn plain_tool_and_sequential_prompts_without_local_config() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let peer = Cli::new();
+    setup(&peer, &sock).await;
+    fs::create_dir(cli.home()).unwrap();
+    fs::create_dir(cli.path().join("work")).unwrap();
+    let serve = tokio::spawn(async move {
+        let args = json!({"path":"answer.txt","content":"written by peer"});
+        let req = request(&sock, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":"call_1","function":{"name":"write","arguments":args.to_string()}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+        assert_eq!(
+            messages(&req).last().unwrap()["content"],
+            "piped input\n\nfirst"
+        );
+        let req = request(&sock, &[delta("wrote"), stop()]).await;
+        let tool = messages(&req).last().unwrap();
+        assert_eq!(tool["role"], "tool");
+        assert!(tool["content"].as_str().unwrap().contains("Wrote"));
+        let req = request(&sock, &[delta("next"), stop()]).await;
+        assert_eq!(messages(&req).last().unwrap()["content"], "second");
+        let req = request(&sock, &[delta("stdin"), stop()]).await;
+        assert_eq!(messages(&req).last().unwrap()["content"], "only stdin");
+    });
+    for (opts, input, answer) in [
+        (
+            &["--cwd", "work", "--prompt", "first", "--prompt", "second"][..],
+            "piped input\n",
+            "wrote\nnext\n",
+        ),
+        (&[][..], "only stdin\n", "stdin\n"),
+    ] {
+        let mut child = connect(&cli, &peer, opts, &["--no-session"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut tx = child.stdin.take().unwrap();
+        tx.write_all(input.as_bytes()).await.unwrap();
+        drop(tx);
+        let out = timeout(WAIT, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(success(out), answer);
+    }
+    timeout(WAIT, serve).await.unwrap().unwrap();
+    assert_eq!(
+        fs::read_to_string(cli.path().join("work/answer.txt")).unwrap(),
+        "written by peer"
+    );
+    assert_eq!(fs::read_dir(cli.home()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn json_streams_before_settlement_and_loads_a_saved_session() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let peer = Cli::new();
+    setup(&peer, &sock).await;
+    let mut child = connect(&cli, &peer, &["--json", "--prompt", "first"], &[])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rx = BufReader::new(child.stdout.take().unwrap());
+    let mut conn = gated(&sock, "reply").await;
+    let init = next(&mut rx).await;
+    assert_eq!(init["type"], "initialized");
+    assert_eq!(init["agent"]["name"], "ion");
+    assert_eq!(init["agent"]["load_session"], true);
+    let session = next(&mut rx).await;
+    assert_eq!(session["type"], "session");
+    let id = session["session_id"].as_str().unwrap();
+    assert_eq!(
+        next(&mut rx).await,
+        json!({
+            "type":"update", "session_id":id,
+            "update":{"kind":"agent_message_chunk","data":"reply"},
+        })
+    );
+    let tail = format!("data: {}\n\ndata: [DONE]\n\n", stop());
+    conn.write_all(tail.as_bytes()).await.unwrap();
+    drop(conn);
+    assert_eq!(
+        next(&mut rx).await,
+        json!({"type":"done","session_id":id,"stop_reason":"end_turn"})
+    );
+    success(
+        timeout(WAIT, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+
+    let serve = tokio::spawn(async move {
+        let req = request(&sock, &[delta("after load"), stop()]).await;
+        assert_eq!(messages(&req)[1]["content"], "first");
+        assert_eq!(messages(&req)[2]["content"], "reply");
+        assert_eq!(messages(&req)[3]["content"], "second");
+        let req = request(&sock, &[delta("plain reply"), stop()]).await;
+        assert_eq!(messages(&req).last().unwrap()["content"], "third");
+    });
+    let out = success(
+        run(&mut connect(
+            &cli,
+            &peer,
+            &["--session-id", id, "--prompt", "second", "--json"],
+            &[],
+        ))
+        .await,
+    );
+    let events: Vec<_> = out.lines().map(decode).collect();
+    assert_eq!(events[0]["type"], "initialized");
+    let n = events.iter().position(|e| e["type"] == "session").unwrap();
+    assert_eq!(events[n]["session_id"], id);
+    for (kind, text) in [
+        ("user_message_chunk", "first"),
+        ("agent_message_chunk", "reply"),
+    ] {
+        assert!(events[1..n].contains(
+            &json!({"type":"update", "session_id":id, "update":{"kind":kind, "data":text}})
+        ));
+    }
+    assert!(events[n+1..].contains(&json!({"type":"update", "session_id":id, "update":{"kind":"agent_message_chunk", "data":"after load"}})));
+    assert_eq!(
+        events.last().unwrap(),
+        &json!({"type":"done", "session_id":id, "stop_reason":"end_turn"})
+    );
+    assert_eq!(
+        success(
+            run(&mut connect(
+                &cli,
+                &peer,
+                &["--session-id", id, "--prompt", "third"],
+                &[]
+            ))
+            .await
+        ),
+        "plain reply\n"
+    );
+    timeout(WAIT, serve).await.unwrap().unwrap();
+
+    let out = run(&mut connect(
+        &cli,
+        &peer,
+        &["--session-id", id, "--prompt", "not sent"],
+        &["--no-session"],
+    ))
+    .await;
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not advertise loadSession"));
+    assert!(!cli.home().exists());
+}
+
+#[tokio::test]
+async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let peer = Cli::new();
+    setup(&peer, &sock).await;
+    fs::create_dir(cli.path().join("work")).unwrap();
+    let mut child = cli
+        .cmd([
+            "acp",
+            "connect",
+            "--json",
+            "--cwd",
+            "work",
+            "--prompt",
+            "stop me",
+            "--prompt",
+            "not admitted",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"$$\" > peer.pid; ION_HOME=$1; export ION_HOME; exec \"$2\" acp",
+            "peer",
+            peer.home().to_str().unwrap(),
+            ION,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rx = BufReader::new(child.stdout.take().unwrap());
+    let _conn = gated(&sock, "partial").await;
+    let pid = fs::read_to_string(cli.path().join("work/peer.pid")).unwrap();
+    let pid = Pid::from_raw(pid.parse().unwrap());
+    kill(pid, None).unwrap();
+    assert_eq!(next(&mut rx).await["type"], "initialized");
+    let session = next(&mut rx).await;
+    let id = session["session_id"].as_str().unwrap();
+    assert_eq!(next(&mut rx).await["update"]["data"], "partial");
+    kill(
+        Pid::from_raw(child.id().unwrap().try_into().unwrap()),
+        Signal::SIGTERM,
+    )
+    .unwrap();
+    // An ACP reply proves cancellation settled before the client closed the transport.
+    assert_eq!(
+        next(&mut rx).await,
+        json!({"type":"done","session_id":id,"stop_reason":"cancelled"})
+    );
+    let out = timeout(WAIT, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(143));
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+    let db = peer.home().join("sessions").join(id).join("journal.db");
+    let journal = decode(&success(
+        peer.run(&["inspect", db.to_str().unwrap(), "--json"]).await,
+    ));
+    assert_eq!(journal["turns"], 1);
+    assert_eq!(
+        journal["entries"].as_array().unwrap().last().unwrap()["entry"]["outcome"],
+        "Stopped"
+    );
+}
+
+#[tokio::test]
+async fn validates_connect_before_spawning_and_preserves_server_flags() {
+    let cli = Cli::new();
+    for opts in [
+        &["--model", "local/test"][..],
+        &["--session", "local.db"],
+        &["--no-session"],
+        &["--continue"],
+        &["--resume"],
+        &["--recover-turn"],
+        &["--read-only"],
+        &["--code-mode"],
+        &["--no-instructions"],
+        &["--thinking", "low"],
+        &["--no-tools"],
+    ] {
+        let mut args = vec!["acp", "connect", "--prompt", "hi"];
+        args.extend(opts);
+        args.extend(["--", "missing-peer", "--flag"]);
+        let out = cli.run(&args).await;
+        assert_eq!(out.status.code(), Some(2), "{opts:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(opts[0]) && err.contains("cannot be used with ion acp connect"),
+            "{err}"
+        );
+    }
+    for (opts, expected) in [
+        (&[][..], "non-empty prompt"),
+        (&["--prompt", "   "][..], "non-empty prompt"),
+        (&["--prompt", "hi", "--timeout", "0"][..], "--timeout"),
+        (
+            &["--prompt", "hi", "--timeout", "4294967296"][..],
+            "--timeout",
+        ),
+    ] {
+        let mut args = vec!["acp", "connect"];
+        args.extend(opts);
+        args.extend(["--", "missing-peer", "--flag"]);
+        let out = cli.run(&args).await;
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(expected));
+    }
+    let out = cli.run(&["acp", "--json"]).await;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--json applies"));
+    let out = cli.run(&["acp", "--no-session"]).await;
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ACP model unavailable"));
+}
+
+#[tokio::test]
+async fn timeout_includes_waiting_for_stdin() {
+    let cli = Cli::new();
+    let mut child = cli
+        .cmd(["acp", "connect", "--timeout", "1", "--", "missing-peer"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _open = child.stdin.take().unwrap();
+    let out = timeout(WAIT, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ACP connect timed out after 1s"));
+}

@@ -297,7 +297,7 @@ fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider
     Ok(Arc::new(HttpProvider::new(ep)?))
 }
 
-fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
+pub(crate) fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
     let cwd = match cwd {
         Some(path) => path.canonicalize()?,
         None => env::current_dir()?.canonicalize()?,
