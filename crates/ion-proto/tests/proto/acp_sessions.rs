@@ -89,7 +89,6 @@ async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
     for blocks in [
         json!([]),
         json!([{"type":"resource", "resource":{"uri":"file:///notes", "blob":"AA=="}}]),
-        json!([{"type":"resource", "resource":{"uri":"file:///notes", "text":""}}]),
         json!([{"type":"resource", "resource":{"uri":"file:///notes", "text":"abc", "blob":"AA=="}}]),
         json!([{"type":"resource", "resource":{"uri":"", "text":"abc"}}]),
     ] {
@@ -110,6 +109,7 @@ async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
             json!({"sessionId":a, "prompt":[
                 {"type":"text", "text":"Inspect this"},
                 {"type":"resource_link", "name":"notes", "uri":"file:///workspace/notes"},
+                {"type":"resource", "resource":{"uri":"file:///empty", "mimeType":"text/plain", "text":""}},
                 {"type":"resource", "resource":{"uri":"file:///notes", "mimeType":"text/plain", "text":"embedded notes"}}
             ]}),
         ))
@@ -137,7 +137,7 @@ async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
     client.send(req("full", "session/new", setup(&dir))).await;
     let load = |id: &Value| req("full", "session/load", json!({"sessionId":id,"cwd":dir.0}));
     let err = client.reply("full").await["error"].clone();
-    assert_eq!(err["code"], -32000);
+    assert_eq!(err["code"], -32010);
     assert!(
         err["message"]
             .as_str()

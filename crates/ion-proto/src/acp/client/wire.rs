@@ -77,12 +77,14 @@ pub enum SessionUpdate {
         title: String,
         status: String,
         raw_input: Option<Value>,
+        raw: Value,
     },
     ToolCallUpdate {
         id: String,
         title: Option<String>,
         status: Option<String>,
         text: Option<String>,
+        raw: Value,
     },
     Plan(Value),
     Other {
@@ -161,71 +163,140 @@ pub(super) fn required(res: &Value, key: &'static str) -> Result<String, ProtoEr
         .ok_or_else(|| ProtoError::Protocol(format!("expected non-empty {key} in result")))
 }
 
-pub(super) fn permission(params: &Value, policy: PermissionPolicy) -> Value {
-    let kinds: &[&str] = match policy {
-        PermissionPolicy::Cancel => &[],
-        PermissionPolicy::Reject => &["reject_once"],
-        PermissionPolicy::AllowOnce => &["allow_once"],
-        PermissionPolicy::AllowAlways => &["allow_always"],
-    };
-    if let Some(options) = params["options"].as_array() {
-        for kind in kinds {
-            if let Some(id) = options
-                .iter()
-                .filter(|v| v["kind"] == *kind)
-                .find_map(|v| v["optionId"].as_str().filter(|id| !id.is_empty()))
-            {
-                return json!({"outcome":{"outcome":"selected","optionId":id}});
-            }
+pub(super) struct PermissionRequest {
+    pub(super) session_id: String,
+    options: Vec<(String, String)>,
+}
+
+impl PermissionRequest {
+    pub(super) fn choose(&self, policy: PermissionPolicy) -> Value {
+        let kind = match policy {
+            PermissionPolicy::Cancel => return cancelled(),
+            PermissionPolicy::Reject => "reject_once",
+            PermissionPolicy::AllowOnce => "allow_once",
+            PermissionPolicy::AllowAlways => "allow_always",
+        };
+        if let Some((id, _)) = self.options.iter().find(|(_, k)| k == kind) {
+            json!({"outcome":{"outcome":"selected","optionId":id}})
+        } else {
+            cancelled()
         }
     }
+}
+
+pub(super) fn cancelled() -> Value {
     json!({"outcome":{"outcome":"cancelled"}})
 }
 
+pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'static str> {
+    let Some(obj) = params.as_object() else {
+        return Err("expected permission params object");
+    };
+    let Some(session_id) = obj
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err("expected non-empty sessionId");
+    };
+    if !obj.get("toolCall").is_some_and(Value::is_object) {
+        return Err("expected toolCall object");
+    }
+    let Some(raw_options) = obj.get("options").and_then(Value::as_array) else {
+        return Err("expected options array");
+    };
+    if raw_options.is_empty() {
+        return Err("expected non-empty options array");
+    }
+    let mut options = Vec::with_capacity(raw_options.len());
+    for opt in raw_options {
+        let Some(opt) = opt.as_object() else {
+            return Err("expected permission option object");
+        };
+        let Some(id) = opt
+            .get("optionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err("expected non-empty optionId");
+        };
+        let Some(kind) = opt
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err("expected non-empty option kind");
+        };
+        options.push((id.to_owned(), kind.to_owned()));
+    }
+    Ok(PermissionRequest {
+        session_id: session_id.to_owned(),
+        options,
+    })
+}
+
 pub(super) fn update(raw: Value) -> SessionUpdate {
-    let kind = raw["sessionUpdate"].as_str().unwrap_or_default();
+    let kind = raw["sessionUpdate"].as_str().unwrap_or_default().to_owned();
     let content = &raw["content"];
     let text = || text_block(content).map(str::to_owned);
-    let id = raw["toolCallId"].as_str();
-    let title = raw["title"].as_str();
-    let status = raw["status"].as_str();
-    let update = match kind {
-        "agent_message_chunk" => text().map(SessionUpdate::AgentMessageChunk),
-        "agent_thought_chunk" => text().map(SessionUpdate::AgentThoughtChunk),
-        "user_message_chunk" => text().map(SessionUpdate::UserMessageChunk),
-        "tool_call" => id.zip(title).map(|(id, title)| SessionUpdate::ToolCall {
-            id: id.into(),
-            title: title.into(),
-            status: status.unwrap_or("pending").into(),
-            raw_input: raw.get("rawInput").cloned(),
-        }),
-        "tool_call_update" => id.map(|id| SessionUpdate::ToolCallUpdate {
-            id: id.into(),
-            title: title.map(str::to_owned),
-            status: status.map(str::to_owned),
-            text: content.as_array().and_then(|arr| {
-                let mut parts = arr
-                    .iter()
-                    .filter(|v| v["type"] == "content")
-                    .filter_map(|v| text_block(&v["content"]));
-                let mut text = parts.next()?.to_owned();
-                for part in parts {
-                    text.push('\n');
-                    text.push_str(part);
-                }
-                Some(text)
-            }),
-        }),
+    let id = raw["toolCallId"].as_str().map(str::to_owned);
+    let title = raw["title"].as_str().map(str::to_owned);
+    let status = raw["status"].as_str().map(str::to_owned);
+    match kind.as_str() {
+        "agent_message_chunk" => {
+            if let Some(text) = text() {
+                return SessionUpdate::AgentMessageChunk(text);
+            }
+        }
+        "agent_thought_chunk" => {
+            if let Some(text) = text() {
+                return SessionUpdate::AgentThoughtChunk(text);
+            }
+        }
+        "user_message_chunk" => {
+            if let Some(text) = text() {
+                return SessionUpdate::UserMessageChunk(text);
+            }
+        }
+        "tool_call" => {
+            if let Some((id, title)) = id.zip(title) {
+                let raw_input = raw.get("rawInput").cloned();
+                return SessionUpdate::ToolCall {
+                    id,
+                    title,
+                    status: status.unwrap_or_else(|| "pending".into()),
+                    raw_input,
+                    raw,
+                };
+            }
+        }
+        "tool_call_update" => {
+            if let Some(id) = id {
+                let text = content.as_array().and_then(|arr| {
+                    let mut parts = arr
+                        .iter()
+                        .filter(|v| v["type"] == "content")
+                        .filter_map(|v| text_block(&v["content"]));
+                    let mut text = parts.next()?.to_owned();
+                    for part in parts {
+                        text.push('\n');
+                        text.push_str(part);
+                    }
+                    Some(text)
+                });
+                return SessionUpdate::ToolCallUpdate {
+                    id,
+                    title,
+                    status,
+                    text,
+                    raw,
+                };
+            }
+        }
         "plan" => return SessionUpdate::Plan(raw),
-        _ => None,
-    };
-    match update {
-        Some(update) => update,
-        None => SessionUpdate::Other {
-            kind: kind.into(),
-            raw,
-        },
+        _ => {}
     }
+    SessionUpdate::Other { kind, raw }
 }
 
 fn text_block(block: &Value) -> Option<&str> {

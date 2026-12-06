@@ -128,7 +128,7 @@ async fn self_interop_streams_tools_settles_cancel_replays_and_checks_capacity()
         for _ in 0..7 {
             client.new_session(&dir.0).await.unwrap();
         }
-        assert!(matches!(client.new_session(&dir.0).await, Err(ProtoError::Remote { code:-32000, message }) if message.contains("capacity")));
+        assert!(matches!(client.new_session(&dir.0).await, Err(ProtoError::Remote { code:-32010, message }) if message.contains("capacity")));
         client.close().await.unwrap();
         joined(task).await;
     }).await.unwrap();

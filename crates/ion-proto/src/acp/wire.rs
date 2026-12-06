@@ -127,8 +127,9 @@ impl Fault {
     }
 
     pub fn capacity(max: usize) -> Self {
+        // -32000 is reserved for ACP AuthRequired.
         Self::new(
-            -32000,
+            -32010,
             format!("ACP session capacity reached ({max} sessions)"),
         )
     }
@@ -182,10 +183,10 @@ impl Prompt {
         }
         if self.prompt.iter().any(|block| {
             matches!(block, Block::Resource { resource }
-                if resource.uri.trim().is_empty() || resource.text.is_empty() || resource.blob.is_some())
+                if resource.uri.trim().is_empty() || resource.blob.is_some())
         }) {
             return Err(Fault::params(
-                "embedded resource must have a URI and non-empty text, not a blob",
+                "embedded resource must have a URI and text, not a blob",
             ));
         }
         Ok(self)

@@ -31,8 +31,7 @@ pub(super) async fn run(
         Ok(adm) => adm.turn(),
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
-    let mut updates = Updates::default();
-    updates.seq = status.rev;
+    let updates = Updates { seq: status.rev };
     let stream = stream(bound, tx, obs, turn, updates);
     tokio::pin!(stream);
     tokio::select! {
@@ -57,18 +56,16 @@ async fn stream(
     turn: TurnId,
     mut updates: Updates,
 ) -> Result<Result<Value, Fault>, ProtoError> {
-    let mut live = true;
     loop {
         match obs.recv().await {
-            Some(Notice::Live { tail, .. }) if live => updates.live(tx, &bound.id, tail).await?,
+            // ACP v1 chunks are append-only, so publish committed assistant output rather than
+            // speculative live text that a retry could invalidate.
             Some(Notice::Committed(rec)) => updates.record(tx, &bound.id, &rec, false).await?,
             Some(Notice::TurnSettled { turn: ended, .. }) if ended == turn => break,
-            Some(Notice::Lagged { .. }) => {
-                // Snapshots already rendered by replay cannot be attributed to a specific attempt.
-                live = false;
-                if replay(bound, tx, &mut updates, false).await? == Some(turn) {
-                    break;
-                }
+            Some(Notice::Lagged { .. })
+                if replay(bound, tx, &mut updates, false).await? == Some(turn) =>
+            {
+                break;
             }
             None => break,
             _ => {}

@@ -1,32 +1,20 @@
 use super::output::Sender;
-use ion_core::{Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
+use ion_core::{Entry, OccurrenceId, Record, Seq, ToolStatus};
 use ion_wire::ContentPart;
 use serde_json::{Value, json};
 
 use super::wire::send;
-use crate::ProtoError;
+use crate::{
+    ProtoError,
+    framing::{MAX_LINE_BYTES, encode},
+};
 
 #[derive(Default)]
 pub(super) struct Updates {
     pub seq: Seq,
-    text: String,
-    reasoning: String,
 }
 
 impl Updates {
-    pub async fn live(&mut self, tx: &Sender, id: &str, live: LiveTail) -> Result<(), ProtoError> {
-        for (prev, next, kind) in [
-            (&mut self.text, live.text, "agent_message_chunk"),
-            (&mut self.reasoning, live.reasoning, "agent_thought_chunk"),
-        ] {
-            if let Some(delta) = next.get(prev.len()..).filter(|s| !s.is_empty()) {
-                text(tx, id, kind, delta).await?;
-                *prev = next;
-            }
-        }
-        Ok(())
-    }
-
     pub async fn record(
         &mut self,
         tx: &Sender,
@@ -48,27 +36,31 @@ impl Updates {
                         ContentPart::Image(img) => image(img),
                         _ => continue,
                     };
-                    update(
-                        tx,
-                        id,
-                        json!({
-                            "sessionUpdate": "user_message_chunk", "content": content
-                        }),
-                    )
-                    .await?;
+                    let body = json!({
+                        "sessionUpdate": "user_message_chunk", "content": content
+                    });
+                    if fits(id, &body) {
+                        update(tx, id, body).await?;
+                    } else {
+                        text(
+                            tx,
+                            id,
+                            "user_message_chunk",
+                            "[Image omitted: exceeds ACP frame limit]",
+                        )
+                        .await?;
+                    }
                 }
             }
             Entry::AssistantCommitted { msg, .. } => {
                 let mut n = 0u16;
-                let mut text = self.text.as_str();
-                let mut reasoning = self.reasoning.as_str();
                 for part in &msg.parts {
                     match part {
                         ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
-                            committed(tx, id, "agent_message_chunk", &mut text, s).await?;
+                            text(tx, id, "agent_message_chunk", s).await?;
                         }
-                        ContentPart::Reasoning { text, .. } => {
-                            committed(tx, id, "agent_thought_chunk", &mut reasoning, text).await?;
+                        ContentPart::Reasoning { text: s, .. } => {
+                            text(tx, id, "agent_thought_chunk", s).await?;
                         }
                         ContentPart::ToolCall { name, args, .. } => {
                             let occ = OccurrenceId {
@@ -87,20 +79,24 @@ impl Updates {
                             n = n.saturating_add(1);
                         }
                         ContentPart::Image(img) => {
-                            update(
-                                tx,
-                                id,
-                                json!({
-                                    "sessionUpdate": "agent_message_chunk", "content": image(img)
-                                }),
-                            )
-                            .await?;
+                            let body = json!({
+                                "sessionUpdate": "agent_message_chunk", "content": image(img)
+                            });
+                            if fits(id, &body) {
+                                update(tx, id, body).await?;
+                            } else {
+                                text(
+                                    tx,
+                                    id,
+                                    "agent_message_chunk",
+                                    "[Image omitted: exceeds ACP frame limit]",
+                                )
+                                .await?;
+                            }
                         }
                         _ => {}
                     }
                 }
-                self.text.clear();
-                self.reasoning.clear();
             }
             Entry::ToolIntent { occ, .. } => {
                 update(
@@ -125,27 +121,8 @@ impl Updates {
                 } else {
                     "failed"
                 };
-                let mut content = vec![json!({
-                    "type": "content", "content": {"type": "text", "text": model_view}
-                })];
-                content.extend(
-                    images
-                        .iter()
-                        .map(|img| json!({"type": "content", "content": image(img)})),
-                );
-                update(
-                    tx,
-                    id,
-                    json!({
-                        "sessionUpdate": "tool_call_update", "toolCallId": call_id(*occ),
-                        "status": status, "content": content
-                    }),
-                )
-                .await?;
-            }
-            Entry::ModelAborted { .. } | Entry::TurnEnded { .. } => {
-                self.text.clear();
-                self.reasoning.clear();
+                let body = bounded_tool_result(id, *occ, status, model_view, images);
+                update(tx, id, body).await?;
             }
             _ => {}
         }
@@ -154,21 +131,76 @@ impl Updates {
     }
 }
 
-async fn committed(
-    tx: &Sender,
+fn bounded_tool_result(
     id: &str,
-    kind: &str,
-    prev: &mut &str,
-    next: &str,
-) -> Result<(), ProtoError> {
-    if let Some(rest) = prev.strip_prefix(next) {
-        *prev = rest;
-    } else {
-        let delta = next.strip_prefix(*prev).map_or(next, |s| s);
-        text(tx, id, kind, delta).await?;
-        *prev = "";
+    occ: OccurrenceId,
+    status: &str,
+    model_view: &str,
+    images: &[ion_wire::ImageData],
+) -> Value {
+    let tool_id = call_id(occ);
+    let make = |text: &str, imgs: &[ion_wire::ImageData]| {
+        let mut content = vec![json!({
+            "type": "content", "content": {"type": "text", "text": text}
+        })];
+        content.extend(
+            imgs.iter()
+                .map(|img| json!({"type": "content", "content": image(img)})),
+        );
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_id,
+            "status": status,
+            "content": content
+        })
+    };
+    let full = make(model_view, images);
+    if fits(id, &full) {
+        return full;
     }
-    Ok(())
+    let note = if images.is_empty() {
+        String::new()
+    } else if model_view.is_empty() {
+        "[Image omitted: exceeds ACP frame limit]".into()
+    } else {
+        format!("{model_view}\n[Image omitted: exceeds ACP frame limit]")
+    };
+    let candidate = if images.is_empty() { model_view } else { &note };
+    let without_images = make(candidate, &[]);
+    if fits(id, &without_images) {
+        return without_images;
+    }
+    const SUFFIX: &str = "\n[Tool output truncated: exceeds ACP frame limit]";
+    let mut lo = 0;
+    let mut hi = candidate.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let end = candidate.floor_char_boundary(mid);
+        let text = format!("{}{SUFFIX}", &candidate[..end]);
+        if fits(id, &make(&text, &[])) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let end = candidate.floor_char_boundary(lo);
+    let text = if end == 0 {
+        SUFFIX.trim_start().to_owned()
+    } else {
+        format!("{}{SUFFIX}", &candidate[..end])
+    };
+    make(&text, &[])
+}
+
+fn envelope(id: &str, body: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": id, "update": body}
+    })
+}
+
+fn fits(id: &str, body: &Value) -> bool {
+    encode(&envelope(id, body), MAX_LINE_BYTES).is_ok()
 }
 
 fn call_id(occ: OccurrenceId) -> String {
@@ -212,39 +244,63 @@ async fn text(tx: &Sender, id: &str, kind: &str, mut s: &str) -> Result<(), Prot
 }
 
 async fn update(tx: &Sender, id: &str, body: Value) -> Result<(), ProtoError> {
-    send(
-        tx,
-        &json!({
-            "jsonrpc": "2.0", "method": "session/update",
-            "params": {"sessionId": id, "update": body}
-        }),
-    )
-    .await
+    send(tx, &envelope(id, &body)).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ion_core::{AttemptId, TurnId};
-    use ion_wire::{Message, Role, StopReason};
+    use ion_wire::{ImageData, Message, Role, StopReason};
 
     #[tokio::test]
-    async fn live_snapshots_emit_only_new_text() {
+    async fn oversized_tool_image_is_projected_within_the_frame_limit() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let mut updates = Updates::default();
-        for text in ["α", "αβ", ""] {
-            updates
-                .live(
-                    &tx,
-                    "s",
-                    LiveTail {
-                        text: text.into(),
-                        ..LiveTail::default()
+        updates
+            .record(
+                &tx,
+                "s",
+                &Record {
+                    seq: Seq(1),
+                    entry: Entry::ToolResult {
+                        turn: TurnId(1),
+                        occ: OccurrenceId {
+                            seq: Seq(1),
+                            idx: 0,
+                        },
+                        call_id: "c1".into(),
+                        tool: "read".into(),
+                        status: ToolStatus::Ok,
+                        model_view: "Read image file".into(),
+                        images: vec![ImageData {
+                            media_type: "image/png".into(),
+                            data_b64: "A".repeat(MAX_LINE_BYTES + 1024),
+                        }],
+                        artifact: None,
                     },
-                )
-                .await
-                .unwrap();
-        }
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        drop(tx);
+        let buf = rx.recv().await.unwrap();
+        assert!(buf.bytes.len() <= MAX_LINE_BYTES);
+        let msg: Value = serde_json::from_slice(&buf.bytes).unwrap();
+        assert_eq!(msg["params"]["update"]["status"], "completed");
+        let text = msg["params"]["update"]["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("Read image file"));
+        assert!(text.contains("Image omitted: exceeds ACP frame limit"));
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn committed_assistant_text_emits_once() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut updates = Updates::default();
         updates
             .record(
                 &tx,
@@ -269,11 +325,9 @@ mod tests {
             .await
             .unwrap();
         drop(tx);
-        for part in ["α", "β", "γ"] {
-            let buf = rx.recv().await.unwrap();
-            let msg: Value = serde_json::from_slice(&buf.bytes).unwrap();
-            assert_eq!(msg["params"]["update"]["content"]["text"], part);
-        }
+        let buf = rx.recv().await.unwrap();
+        let msg: Value = serde_json::from_slice(&buf.bytes).unwrap();
+        assert_eq!(msg["params"]["update"]["content"]["text"], "αβγ");
         assert!(rx.recv().await.is_none());
     }
 }

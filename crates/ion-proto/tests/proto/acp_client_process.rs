@@ -87,3 +87,36 @@ async fn close_terminates_child_process_group() {
     assert_eq!(killpg(pid(leader), None), Err(Errno::ESRCH));
     assert_eq!(kill(pid(worker), None), Err(Errno::ESRCH));
 }
+
+#[tokio::test]
+async fn multiline_secret_wrapped_across_stderr_eviction_is_redacted() {
+    let secret = "SECRET-LINE-ONE\nSECRET-LINE-TWO-TRAILING";
+    let mut cfg = shell(
+        r#"
+        IFS= read -r req || exit 90
+        i=0
+        while [ "$i" -lt 320 ]; do
+            printf 'padding-before-secret-padding-before-secret-0123456789\n' >&2
+            i=$((i+1))
+        done
+        printf 'prefix %s suffix\n' "$ION_MULTI_SECRET" >&2
+        i=0
+        while [ "$i" -lt 295 ]; do
+            printf 'padding-after-secret-padding-after-secret-0123456789ab\n' >&2
+            i=$((i+1))
+        done
+        exit 19
+    "#,
+    );
+    cfg.env.push(("ION_MULTI_SECRET".into(), secret.into()));
+    let client = AcpClient::spawn(cfg).unwrap();
+    let msg = timeout(DEADLINE, client.initialize())
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("exit status: 19"), "{msg}");
+    assert!(!msg.contains("SECRET-LINE-ONE"), "{msg}");
+    assert!(!msg.contains("SECRET-LINE-TWO-TRAILING"), "{msg}");
+    client.close().await.unwrap();
+}

@@ -46,13 +46,20 @@ type Reply = Result<Value, ProtoError>;
 
 struct Pending {
     reply: oneshot::Sender<Reply>,
-    updates: Option<(String, mpsc::Sender<SessionUpdate>)>,
+    updates: Option<mpsc::Sender<SessionUpdate>>,
+}
+
+struct SessionSlot {
+    call_id: u64,
+    prompt: bool,
+    cancelling: bool,
 }
 
 #[derive(Default)]
 struct Registry {
     next: u64,
     calls: HashMap<u64, Pending>,
+    sessions: HashMap<String, SessionSlot>,
     failure: Option<Failure>,
 }
 
@@ -73,7 +80,7 @@ impl Shared {
         }
     }
 
-    pub(super) fn register(&self, session: Option<&str>) -> Result<Call<'_>, ProtoError> {
+    pub(super) fn register(&self, session: Option<(&str, bool)>) -> Result<Call<'_>, ProtoError> {
         let mut reg = self.lock();
         if let Some(err) = &reg.failure {
             return Err(err.clone().into());
@@ -81,11 +88,8 @@ impl Shared {
         if self.stop.is_cancelled() {
             return Err(ProtoError::Disconnected("connection is closing".into()));
         }
-        if let Some(id) = session
-            && reg
-                .calls
-                .values()
-                .any(|p| p.updates.as_ref().is_some_and(|(s, _)| s == id))
+        if let Some((id, _)) = session
+            && reg.sessions.contains_key(id)
         {
             return Err(ProtoError::InvalidRequest(
                 "another load or prompt is active for this ACP session",
@@ -96,21 +100,44 @@ impl Shared {
             .checked_add(1)
             .ok_or(ProtoError::InvalidRequest("ACP request IDs exhausted"))?;
         let (tx, reply) = oneshot::channel();
-        let (updates, rx) = match session {
-            Some(session) => {
+        let (updates, rx, slot) = match session {
+            Some((session, prompt)) => {
                 let (tx, rx) = mpsc::channel(QUEUE);
-                (Some((session.to_owned(), tx)), Some(rx))
+                reg.sessions.insert(
+                    session.to_owned(),
+                    SessionSlot {
+                        call_id: id,
+                        prompt,
+                        cancelling: false,
+                    },
+                );
+                (Some(tx), Some(rx), Some(session.to_owned()))
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         reg.calls.insert(id, Pending { reply: tx, updates });
         Ok(Call {
             shared: self,
             id,
             sent: false,
+            session: slot,
             reply,
             updates: rx,
         })
+    }
+
+    pub(super) fn begin_cancel(&self, session: &str, call_id: u64) -> bool {
+        let mut reg = self.lock();
+        if !reg.calls.contains_key(&call_id) {
+            return false;
+        }
+        if let Some(slot) = reg.sessions.get_mut(session)
+            && slot.call_id == call_id
+        {
+            slot.cancelling = true;
+            return true;
+        }
+        false
     }
 
     pub(super) fn error(&self) -> ProtoError {
@@ -131,6 +158,7 @@ impl Shared {
         if reg.failure.is_none() {
             reg.failure = Some(err);
             reg.calls.clear();
+            reg.sessions.clear();
             self.done.cancel();
         }
     }
@@ -151,6 +179,7 @@ pub(super) struct Call<'a> {
     shared: &'a Shared,
     pub(super) id: u64,
     pub(super) sent: bool,
+    session: Option<String>,
     reply: oneshot::Receiver<Reply>,
     updates: Option<mpsc::Receiver<SessionUpdate>>,
 }
@@ -182,14 +211,19 @@ impl Call<'_> {
 impl Drop for Call<'_> {
     fn drop(&mut self) {
         let mut reg = self.shared.lock();
-        if reg
-            .calls
-            .remove(&self.id)
-            .is_some_and(|p| p.updates.is_some())
-            && self.sent
-        {
-            // Updates have no request ID: a late update could otherwise reach the next prompt.
-            self.shared.stop.cancel();
+        let unsettled = reg.calls.remove(&self.id).is_some();
+        if let Some(session) = self.session.take() {
+            if reg
+                .sessions
+                .get(&session)
+                .is_some_and(|slot| slot.call_id == self.id)
+            {
+                reg.sessions.remove(&session);
+            }
+            if unsettled && self.sent {
+                // Updates have no request ID: a late update could otherwise reach the next prompt.
+                self.shared.stop.cancel();
+            }
         }
     }
 }
@@ -219,7 +253,7 @@ pub(super) async fn run(
                     Err(ProtoError::Backpressure) => Failure::Backpressure,
                     _ => Failure::Disconnected("could not write to peer".into()),
                 }),
-                () = async { if let Some(p) = &mut peer { p.wait().await } }, if peer.is_some() && !exited => {
+                () = async { if let Some(p) = &mut peer { p.wait_exit().await } }, if peer.is_some() && !exited => {
                     // Preserve replies already in the pipe without waiting indefinitely for inherited stdout.
                     exited = true;
                     deadline.as_mut().reset(tokio::time::Instant::now() + peer::GRACE);
@@ -296,7 +330,27 @@ async fn dispatch(
                 return Err(Failure::Protocol("invalid peer request ID"));
             }
             let reply = if method == "session/request_permission" {
-                json!({"jsonrpc":"2.0", "id":id, "result":wire::permission(&msg["params"], policy)})
+                match wire::permission_request(&msg["params"]) {
+                    Ok(req) => {
+                        let active = {
+                            let reg = shared.lock();
+                            reg.sessions.get(&req.session_id).is_some_and(|slot| {
+                                slot.prompt
+                                    && !slot.cancelling
+                                    && reg.calls.contains_key(&slot.call_id)
+                            })
+                        };
+                        let outcome = if active {
+                            req.choose(policy)
+                        } else {
+                            wire::cancelled()
+                        };
+                        json!({"jsonrpc":"2.0", "id":id, "result":outcome})
+                    }
+                    Err(msg) => {
+                        json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32602,"message":msg}})
+                    }
+                }
             } else {
                 json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}})
             };
@@ -308,12 +362,13 @@ async fn dispatch(
         } else if method == "session/update"
             && let Some(id) = msg["params"]["sessionId"].as_str()
         {
-            let tx = shared.lock().calls.values().find_map(|p| {
-                p.updates
-                    .as_ref()
-                    .filter(|(session, _)| session == id)
-                    .map(|(_, tx)| tx.clone())
-            });
+            let tx = {
+                let reg = shared.lock();
+                reg.sessions
+                    .get(id)
+                    .and_then(|slot| reg.calls.get(&slot.call_id))
+                    .and_then(|p| p.updates.clone())
+            };
             if let Some(tx) = tx {
                 let raw = msg["params"]["update"].take();
                 let _ = timeout(OUTPUT_TIMEOUT, tx.send(wire::update(raw)))

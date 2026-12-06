@@ -170,7 +170,7 @@ impl AcpClient {
         let method = "session/load";
         let params = json!({"sessionId": session_id, "cwd":wire::path(cwd)?, "mcpServers": []});
         timeout(self.cfg.request_timeout, async {
-            self.call(method, &params, Some(session_id))
+            self.call(method, &params, Some((session_id, false)))
                 .await?
                 .wait(on_update)
                 .await
@@ -197,18 +197,23 @@ impl AcpClient {
         let mut call = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(PromptOutcome { stop_reason: "cancelled".into() }),
-            call = self.call("session/prompt", &params, Some(session_id)) => call?,
+            call = self.call("session/prompt", &params, Some((session_id, true))) => call?,
         };
+        let call_id = call.id;
         let res = call.wait(on_update);
         tokio::pin!(res);
         let res = tokio::select! {
             biased;
             out = &mut res => out?,
             () = cancel.cancelled() => {
-                timeout(self.cfg.cancel_timeout, async {
-                    self.send(&json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id}})).await?;
-                    res.await
-                }).await.map_err(|_| ProtoError::Timeout("session/cancel"))??
+                if self.shared.begin_cancel(session_id, call_id) {
+                    timeout(self.cfg.cancel_timeout, async {
+                        self.send(&json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id}})).await?;
+                        res.await
+                    }).await.map_err(|_| ProtoError::Timeout("session/cancel"))??
+                } else {
+                    res.await?
+                }
             }
         };
         Ok(PromptOutcome {
@@ -233,7 +238,7 @@ impl AcpClient {
         &self,
         method: &'static str,
         params: &impl serde::Serialize,
-        session: Option<&str>,
+        session: Option<(&str, bool)>,
     ) -> Result<Call<'_>, ProtoError> {
         let mut call = self.shared.register(session)?;
         self.send(&Request {

@@ -137,6 +137,18 @@ async fn json_streams_before_settlement_and_loads_a_saved_session() {
         .spawn()
         .unwrap();
     let mut rx = BufReader::new(child.stdout.take().unwrap());
+    let args = json!({"path":"note.txt","content":"hello"});
+    let _req = request(
+        &sock,
+        &[
+            delta("working"),
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":"call_1","function":{"name":"write","arguments":args.to_string()}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ],
+    )
+    .await;
     let mut conn = gated(&sock, "reply").await;
     let init = next(&mut rx).await;
     assert_eq!(init["type"], "initialized");
@@ -145,6 +157,26 @@ async fn json_streams_before_settlement_and_loads_a_saved_session() {
     let session = next(&mut rx).await;
     assert_eq!(session["type"], "session");
     let id = session["session_id"].as_str().unwrap();
+    // Committed step 1 streams before step 2 settles the turn.
+    assert_eq!(
+        next(&mut rx).await,
+        json!({
+            "type":"update", "session_id":id,
+            "update":{"kind":"agent_message_chunk","data":"working"},
+        })
+    );
+    let tc = next(&mut rx).await;
+    assert_eq!(tc["update"]["kind"], "tool_call");
+    assert_eq!(tc["update"]["data"]["raw"]["title"], "write");
+    let running = next(&mut rx).await;
+    assert_eq!(running["update"]["kind"], "tool_call_update");
+    assert_eq!(running["update"]["data"]["status"], "in_progress");
+    let done_tool = next(&mut rx).await;
+    assert_eq!(done_tool["update"]["kind"], "tool_call_update");
+    assert_eq!(done_tool["update"]["data"]["status"], "completed");
+    let tail = format!("data: {}\n\ndata: [DONE]\n\n", stop());
+    conn.write_all(tail.as_bytes()).await.unwrap();
+    drop(conn);
     assert_eq!(
         next(&mut rx).await,
         json!({
@@ -152,9 +184,6 @@ async fn json_streams_before_settlement_and_loads_a_saved_session() {
             "update":{"kind":"agent_message_chunk","data":"reply"},
         })
     );
-    let tail = format!("data: {}\n\ndata: [DONE]\n\n", stop());
-    conn.write_all(tail.as_bytes()).await.unwrap();
-    drop(conn);
     assert_eq!(
         next(&mut rx).await,
         json!({"type":"done","session_id":id,"stop_reason":"end_turn"})
@@ -169,8 +198,8 @@ async fn json_streams_before_settlement_and_loads_a_saved_session() {
     let serve = tokio::spawn(async move {
         let req = request(&sock, &[delta("after load"), stop()]).await;
         assert_eq!(messages(&req)[1]["content"], "first");
-        assert_eq!(messages(&req)[2]["content"], "reply");
-        assert_eq!(messages(&req)[3]["content"], "second");
+        assert!(messages(&req).iter().any(|m| m["content"] == "reply"));
+        assert_eq!(messages(&req).last().unwrap()["content"], "second");
         let req = request(&sock, &[delta("plain reply"), stop()]).await;
         assert_eq!(messages(&req).last().unwrap()["content"], "third");
     });
@@ -189,6 +218,7 @@ async fn json_streams_before_settlement_and_loads_a_saved_session() {
     assert_eq!(events[n]["session_id"], id);
     for (kind, text) in [
         ("user_message_chunk", "first"),
+        ("agent_message_chunk", "working"),
         ("agent_message_chunk", "reply"),
     ] {
         assert!(events[1..n].contains(
@@ -265,7 +295,6 @@ async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
     assert_eq!(next(&mut rx).await["type"], "initialized");
     let session = next(&mut rx).await;
     let id = session["session_id"].as_str().unwrap();
-    assert_eq!(next(&mut rx).await["update"]["data"], "partial");
     kill(
         Pid::from_raw(child.id().unwrap().try_into().unwrap()),
         Signal::SIGTERM,
@@ -296,6 +325,45 @@ async fn sigterm_cancels_an_inflight_turn_and_reaps_peer() {
         journal["entries"].as_array().unwrap().last().unwrap()["entry"]["outcome"],
         "Stopped"
     );
+}
+
+#[tokio::test]
+async fn non_end_turn_stop_reason_fails_and_stops_batch() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let peer = Cli::new();
+    setup(&peer, &sock).await;
+    let serve = tokio::spawn(async move {
+        let req = request(
+            &sock,
+            &[
+                delta("truncated"),
+                json!({"choices":[{"index":0,"finish_reason":"length"}]}),
+            ],
+        )
+        .await;
+        assert_eq!(messages(&req).last().unwrap()["content"], "first");
+    });
+    let out = run(&mut connect(
+        &cli,
+        &peer,
+        &["--json", "--prompt", "first", "--prompt", "must not run"],
+        &["--no-session"],
+    ))
+    .await;
+    timeout(WAIT, serve).await.unwrap().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ACP prompt stopped with max_tokens"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events: Vec<_> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(decode)
+        .collect();
+    assert_eq!(events.last().unwrap()["type"], "done");
+    assert_eq!(events.last().unwrap()["stop_reason"], "max_tokens");
 }
 
 #[tokio::test]

@@ -39,14 +39,15 @@ async fn permissions_and_unknown_methods_do_not_block_prompt_updates() {
                     (json!("fs"), "fs/read_text_file"),
                     (json!("term"), "terminal/create"),
                 ] {
-                    peer.send(
-                        json!({"jsonrpc":"2.0", "id":id, "method":method, "params":{"options":[
-                            {"optionId":"invalid"},
+                    peer.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":{
+                        "sessionId":"s",
+                        "toolCall":{"toolCallId":"t1"},
+                        "options":[
                             {"kind":"reject_always", "optionId":"reject-sticky"},
                             {"kind":"allow_once", "optionId":"allow"},
                             {"kind":"reject_once", "optionId":"reject"},
-                        ]}}),
-                    )
+                        ]
+                    }}))
                     .await;
                     let res = peer.recv().await.0;
                     assert_eq!(res["id"], id);
@@ -202,6 +203,199 @@ async fn cancel_timeout_fences_unsettled_session_and_notifies_once() {
             .await,
         Err(ProtoError::Disconnected(_))
     ));
+    timeout(DEADLINE, task).await.unwrap().unwrap();
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_and_inactive_permissions_are_rejected_or_cancelled() {
+    let (client, mut peer) = connect(
+        TransportConfig {
+            permission_policy: AllowOnce,
+            ..TransportConfig::default()
+        },
+        256,
+    );
+    let cancel = CancellationToken::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let task = tokio::spawn({
+        let (cancel, ready) = (cancel.clone(), ready.clone());
+        async move {
+            // Permission with no active prompt -> cancelled even under AllowOnce.
+            peer.send(json!({
+                "jsonrpc":"2.0", "id":"idle", "method":"session/request_permission",
+                "params":{
+                    "sessionId":"s",
+                    "toolCall":{"toolCallId":"t0"},
+                    "options":[{"kind":"allow_once","optionId":"allow"}]
+                }
+            }))
+            .await;
+            let res = peer.recv().await.0;
+            assert_eq!(res["id"], "idle");
+            assert_eq!(res["result"]["outcome"], json!({"outcome":"cancelled"}));
+
+            // Malformed permission payloads -> -32602.
+            for (id, params) in [
+                (
+                    "no_session",
+                    json!({"toolCall":{}, "options":[{"kind":"allow_once","optionId":"a"}]}),
+                ),
+                (
+                    "no_tool",
+                    json!({"sessionId":"s", "options":[{"kind":"allow_once","optionId":"a"}]}),
+                ),
+                (
+                    "empty_opts",
+                    json!({"sessionId":"s", "toolCall":{}, "options":[]}),
+                ),
+                (
+                    "bad_opt",
+                    json!({"sessionId":"s", "toolCall":{}, "options":[{"optionId":"a"}]}),
+                ),
+            ] {
+                peer.send(json!({
+                    "jsonrpc":"2.0", "id":id, "method":"session/request_permission", "params":params
+                }))
+                .await;
+                let res = peer.recv().await.0;
+                assert_eq!(res["id"], id);
+                assert_eq!(res["error"]["code"], -32602, "{res}");
+            }
+
+            ready.notify_one();
+            let req = peer.recv().await.0;
+            assert_eq!(req["method"], "session/prompt");
+
+            // Permission for a different session -> cancelled.
+            peer.send(json!({
+                "jsonrpc":"2.0", "id":"other", "method":"session/request_permission",
+                "params":{
+                    "sessionId":"other",
+                    "toolCall":{"toolCallId":"t1"},
+                    "options":[{"kind":"allow_once","optionId":"allow"}]
+                }
+            }))
+            .await;
+            let res = peer.recv().await.0;
+            assert_eq!(res["id"], "other");
+            assert_eq!(res["result"]["outcome"], json!({"outcome":"cancelled"}));
+
+            // Cancel the prompt, wait for session/cancel, then request permission -> cancelled.
+            cancel.cancel();
+            assert_eq!(
+                peer.recv().await.0,
+                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}})
+            );
+            peer.send(json!({
+                "jsonrpc":"2.0", "id":"after_cancel", "method":"session/request_permission",
+                "params":{
+                    "sessionId":"s",
+                    "toolCall":{"toolCallId":"t2"},
+                    "options":[{"kind":"allow_once","optionId":"allow"}]
+                }
+            }))
+            .await;
+            let res = peer.recv().await.0;
+            assert_eq!(res["id"], "after_cancel");
+            assert_eq!(res["result"]["outcome"], json!({"outcome":"cancelled"}));
+
+            reply(&mut peer, &req["id"], json!({"stopReason":"cancelled"})).await;
+        }
+    });
+    ready.notified().await;
+    let out = timeout(DEADLINE, client.prompt("s", text("work"), cancel, |_| {}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.stop_reason, "cancelled");
+    timeout(DEADLINE, task).await.unwrap().unwrap();
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_after_reply_does_not_emit_stale_cancel_for_next_prompt() {
+    let (client, mut peer) = connect(TransportConfig::default(), 256);
+    let task = tokio::spawn(async move {
+        let first = peer.recv().await.0;
+        assert_eq!(first["method"], "session/prompt");
+        reply(&mut peer, &first["id"], json!({"stopReason":"end_turn"})).await;
+
+        let second = peer.recv().await.0;
+        assert_eq!(
+            second["method"], "session/prompt",
+            "stale cancel arrived: {second}"
+        );
+        reply(&mut peer, &second["id"], json!({"stopReason":"end_turn"})).await;
+    });
+    let cancel = CancellationToken::new();
+    let out = timeout(
+        DEADLINE,
+        client.prompt("s", text("first"), cancel.clone(), |_| {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.stop_reason, "end_turn");
+    cancel.cancel();
+    let out = timeout(
+        DEADLINE,
+        client.prompt("s", text("second"), CancellationToken::new(), |_| {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.stop_reason, "end_turn");
+    timeout(DEADLINE, task).await.unwrap().unwrap();
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn tool_updates_preserve_raw_diff_and_locations() {
+    let (client, mut peer) = connect(TransportConfig::default(), 256);
+    let call_raw = json!({
+        "sessionUpdate":"tool_call",
+        "toolCallId":"t1",
+        "title":"edit",
+        "status":"pending",
+        "kind":"edit",
+        "locations":[{"path":"a.rs","line":3}],
+        "rawInput":{"path":"a.rs"}
+    });
+    let update_raw = json!({
+        "sessionUpdate":"tool_call_update",
+        "toolCallId":"t1",
+        "status":"completed",
+        "content":[{"type":"diff","path":"a.rs","oldText":"old","newText":"new"}],
+        "rawOutput":{"changed":true}
+    });
+    let task = tokio::spawn({
+        let (call_raw, update_raw) = (call_raw.clone(), update_raw.clone());
+        async move {
+            let req = peer.recv().await.0;
+            for update in [call_raw, update_raw] {
+                peer.send(json!({
+                    "jsonrpc":"2.0", "method":"session/update",
+                    "params":{"sessionId":"s", "update":update}
+                }))
+                .await;
+            }
+            reply(&mut peer, &req["id"], json!({"stopReason":"end_turn"})).await;
+        }
+    });
+    let mut updates = Vec::new();
+    timeout(
+        DEADLINE,
+        client.prompt("s", text("edit"), CancellationToken::new(), |u| {
+            updates.push(u)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(updates.len(), 2);
+    assert!(matches!(&updates[0], SessionUpdate::ToolCall { raw, .. } if raw == &call_raw));
+    assert!(matches!(&updates[1], SessionUpdate::ToolCallUpdate { raw, .. } if raw == &update_raw));
     timeout(DEADLINE, task).await.unwrap().unwrap();
     client.close().await.unwrap();
 }

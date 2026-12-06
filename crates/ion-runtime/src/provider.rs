@@ -128,6 +128,16 @@ impl ScriptedProvider {
         }
     }
 
+    pub fn from_events(
+        streams: impl IntoIterator<Item = Vec<Result<StreamEvent, WireError>>>,
+    ) -> Self {
+        Self::from_streams(
+            streams
+                .into_iter()
+                .map(|events| Ok(Box::pin(stream::iter(events)) as EventStream)),
+        )
+    }
+
     pub fn requests(&self) -> Vec<Request> {
         self.script
             .lock()

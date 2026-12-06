@@ -66,12 +66,15 @@ async fn failed_load_keeps_prior_binding_and_releases_candidate() {
     let path = make_path(&dir, target);
     let script = ScriptedProvider::new([
         response(
-            StopReason::EndTurn,
-            vec![ContentPart::Image(ion_wire::ImageData {
-                media_type: "image/png".into(),
-                data_b64: "a".repeat(MAX_LINE_BYTES),
-            })],
+            StopReason::ToolUse,
+            vec![ContentPart::ToolCall {
+                id: "call_big".into(),
+                name: "big".into(),
+                args: json!({"payload": "a".repeat(MAX_LINE_BYTES)}),
+                replay: None,
+            }],
         ),
+        say("done"),
         say("first"),
         say("still bound"),
     ]);
@@ -391,6 +394,126 @@ async fn cancel_received_before_submit_leaves_no_turn() {
         "end_turn"
     );
     assert_eq!(script.requests().len(), 1);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn oversized_tool_image_succeeds_live_and_on_session_load() {
+    let tool = fn_tool(spec(), |_: Value, _| async {
+        Ok(ToolOutput {
+            model_view: "Read image".into(),
+            images: vec![ion_wire::ImageData {
+                media_type: "image/png".into(),
+                data_b64: "A".repeat(MAX_LINE_BYTES - 64),
+            }],
+            ..ToolOutput::default()
+        })
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            response(StopReason::ToolUse, vec![call("img")]),
+            say("done"),
+        ]),
+        model(),
+    )
+    .context(ion_core::ContextConfig {
+        max_input_bytes: 8 * 1024 * 1024,
+        reply_reserve_bytes: 64 * 1024,
+        keep_recent_turns: 4,
+    })
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(65536);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt.clone(), &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("p", &id, "read image")).await;
+    let mut saw_omitted = false;
+    loop {
+        let (msg, n) = client.recv().await;
+        assert!(n <= MAX_LINE_BYTES);
+        if msg["id"] == "p" {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+            break;
+        }
+        let u = &msg["params"]["update"];
+        if u["sessionUpdate"] == "tool_call_update"
+            && u["status"] == "completed"
+            && u["content"][0]["content"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Image omitted: exceeds ACP frame limit"))
+        {
+            saw_omitted = true;
+        }
+    }
+    assert!(saw_omitted);
+    client.eof().await;
+    joined(task).await;
+
+    let (mut client, rx, tx) = Client::connect(65536);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    client.send(load(&dir, id)).await;
+    let mut saw_replay_omitted = false;
+    loop {
+        let (msg, n) = client.recv().await;
+        assert!(n <= MAX_LINE_BYTES);
+        if msg["id"] == "load" {
+            assert_eq!(msg["result"], json!({}));
+            break;
+        }
+        let u = &msg["params"]["update"];
+        if u["sessionUpdate"] == "tool_call_update"
+            && u["status"] == "completed"
+            && u["content"][0]["content"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Image omitted: exceeds ACP frame limit"))
+        {
+            saw_replay_omitted = true;
+        }
+    }
+    assert!(saw_replay_omitted);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn retried_model_stream_emits_only_final_committed_text() {
+    use ion_wire::{StreamEvent, WireError};
+
+    let provider = ScriptedProvider::from_events([
+        vec![
+            Ok(StreamEvent::TextDelta("obsolete prefix ".into())),
+            Err(WireError::Transport("reset mid-stream".into())),
+        ],
+        vec![
+            Ok(StreamEvent::TextDelta("clean final answer".into())),
+            Ok(StreamEvent::Done(say("clean final answer"))),
+        ],
+    ]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let id = new(&mut client, &dir).await;
+    client.send(prompt("retry", &id, "hello")).await;
+    let mut seen = String::new();
+    loop {
+        let (msg, _) = client.recv().await;
+        if msg["id"] == "retry" {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+            break;
+        }
+        let u = &msg["params"]["update"];
+        if u["sessionUpdate"] == "agent_message_chunk" {
+            seen.push_str(u["content"]["text"].as_str().unwrap());
+        }
+    }
+    assert_eq!(seen, "clean final answer");
     client.eof().await;
     joined(task).await;
 }

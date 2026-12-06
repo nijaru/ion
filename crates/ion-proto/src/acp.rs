@@ -143,7 +143,7 @@ impl Server {
                     "agentInfo": {"name": "ion", "version": env!("CARGO_PKG_VERSION")},
                     "agentCapabilities": {
                         "loadSession": self.factory.saved(),
-                        "promptCapabilities": {"image": self.factory.images(), "embeddedContext": true}
+                        "promptCapabilities": {"image": self.factory.images()}
                     }
                 }))
             }
