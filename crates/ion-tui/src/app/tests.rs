@@ -383,7 +383,7 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     let now = std::time::Instant::now();
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(now, &mut out).unwrap();
-    assert_eq!(app.dock, 4);
+    assert_eq!(app.dock, 5);
     let frame = out.shadow().unwrap();
     assert_eq!(frame.cursor(), Some((2, 21)));
     let row: String = frame.cells().iter().skip(23 * 80).map(|c| c.ch).collect();
@@ -460,7 +460,7 @@ fn active_tool_label_replaces_generic_working_status() {
         },
     );
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    assert_eq!(app.dock, 4);
+    assert_eq!(app.dock, 5);
     let frame = out.shadow().unwrap();
     let all: String = frame.cells().iter().map(|c| c.ch).collect();
     assert!(all.contains("bash python3 hello.py (0.0s · Esc to stop)"));

@@ -28,6 +28,7 @@ enum Body {
     Composer {
         input: Range<u16>,
         popup: Range<u16>,
+        status_top: u16,
         status: Vec<Row>,
     },
     Picker {
@@ -115,16 +116,22 @@ impl TuiApp {
             let top = framed.then(|| take(&mut y, 1).start);
             let status = self.status_rows(y.saturating_sub(reserve).min(6), framed);
             y -= status.len() as u16;
+            let status_top = y;
             (
                 top,
                 bottom,
                 Body::Composer {
                     input,
                     popup,
+                    status_top,
                     status,
                 },
             )
         };
+        // Keep one breathing row between transcript / live output and the framed dock.
+        if framed && y > reserve {
+            y -= 1;
+        }
         let (live, inline_rows) = if inline {
             let cap = usize::from(y.saturating_sub(reserve).min(6));
             let rows = self.inline_rows(cap);
@@ -160,9 +167,10 @@ impl TuiApp {
             Body::Composer {
                 input,
                 popup,
+                status_top,
                 status,
             } => {
-                for (y, row) in (layout.live.end..).zip(status) {
+                for (y, row) in (*status_top..).zip(status) {
                     frame.put_spans(0, y, &row.spans, w);
                 }
                 let (above, below) = self.paint_input(frame, input);
