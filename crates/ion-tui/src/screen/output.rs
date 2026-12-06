@@ -233,8 +233,14 @@ impl<W: Write> ShadowDiff<W> {
         while p.off < p.buf.len() {
             if let Some((start, end)) = p.park {
                 p.check_geometry(&self.out, self.probe);
-                if p.min_height.is_some() && (p.off == start || p.off == end - 3) {
-                    p.off = end;
+                if p.min_height.is_some() && (start..end).contains(&p.off) {
+                    // If a CSI is incomplete, CAN cancels it before the next command.
+                    if p.off == start || p.off == end - 3 {
+                        p.off = end;
+                    } else {
+                        p.off = end - 1;
+                        p.buf[p.off] = b'\x18';
+                    }
                     p.park = None;
                     p.dock = self.dock.clone();
                     if let Some(dock) = &mut p.dock {
