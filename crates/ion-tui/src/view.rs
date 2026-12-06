@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-use ion_core::{Item, ItemId};
+use ion_core::{Item, ItemId, SessionId};
 
 pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
@@ -107,6 +107,7 @@ impl Cache {
 
 #[derive(Default)]
 pub struct Viewport {
+    session: Option<SessionId>,
     cache: Cache,
     groups: HashMap<(ItemId, bool), Option<ItemGroup>>,
     artifact_version: u64,
@@ -163,14 +164,27 @@ impl Viewport {
         self.cache.bytes
     }
 
+    fn scope(&mut self, session: &SessionId) {
+        if self.session.as_ref() != Some(session) {
+            self.session = Some(session.clone());
+            self.cache = Cache::default();
+            self.groups.clear();
+            self.artifacts = Artifacts::default();
+            self.artifact_version += 1;
+            self.follow();
+        }
+    }
+
     pub fn rows(
         &mut self,
+        session: &SessionId,
         items: &[Item],
         live: &[String],
         w: u16,
         h: usize,
         expanded: bool,
     ) -> Vec<String> {
+        self.scope(session);
         let live: Vec<_> = live
             .iter()
             .map(|s| Row::plain(s, Default::default()))
@@ -308,7 +322,19 @@ impl Viewport {
         self.artifact_version += 1;
     }
 
-    pub fn scroll(&mut self, items: &[Item], live: usize, h: usize, by: isize) {
+    pub fn scroll(
+        &mut self,
+        session: &SessionId,
+        items: &[Item],
+        live: usize,
+        h: usize,
+        by: isize,
+    ) {
+        self.scope(session);
+        self.scroll_items(items, live, h, by);
+    }
+
+    pub(crate) fn scroll_items(&mut self, items: &[Item], live: usize, h: usize, by: isize) {
         let Some(tail) = self.tail(items, live, h) else {
             return;
         };

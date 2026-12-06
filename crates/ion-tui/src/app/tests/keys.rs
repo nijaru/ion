@@ -12,6 +12,59 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn held_slash_prompt_is_literal_until_the_first_text_edit() {
+    let mut app = TuiApp::new(80, 24);
+    app.hold_prompt("/help");
+    feed(&mut app, b"\x02\x06\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "/help".into()
+        })
+    );
+
+    let mut app = TuiApp::new(80, 24);
+    app.hold_prompt("/help");
+    feed(&mut app, b"x\x7f\r");
+    assert!(app.next_action().is_none());
+    assert!(app.status.as_deref().unwrap().contains("/model"));
+}
+
+#[test]
+fn same_batch_stop_cancels_queued_compaction_without_exiting() {
+    for key in [Key::Ctrl('c'), Key::Escape] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("/compact");
+        let mut events = [TermEvent::Key(Key::Enter), TermEvent::Key(key)].into();
+        app.input(&mut events).unwrap();
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.status.as_deref(), Some("Compaction cancelled"));
+        assert!(!app.busy());
+    }
+}
+
+#[test]
+fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
+    use ion_wire::Effort;
+
+    let mut app = TuiApp::new(80, 24);
+    app.footer.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
+    feed(&mut app, b"/thinking minimal\r");
+    assert!(app.next_action().is_none());
+    assert!(app.status.as_deref().unwrap().contains("unsupported"));
+    app.key(Key::ShiftTab);
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
+    feed(&mut app, b"/thinking\r");
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 5);
+    for label in ["off", "low", "medium", "high", "xhigh"] {
+        let row = app.menu.as_ref().unwrap().picker.selected().unwrap();
+        assert_eq!(row.label, label);
+        app.key(Key::Down);
+    }
+}
+
+#[test]
 fn model_keys_keep_draft_and_distinguish_directions() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"original\x0c");

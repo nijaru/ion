@@ -95,6 +95,7 @@ pub(super) fn completed(
                 err @ (RuntimeError::Machine(_)
                 | RuntimeError::PassiveTurn(_)
                 | RuntimeError::InvalidConfig(_)
+                | RuntimeError::Wire(ion_wire::WireError::Auth(_))
                 | RuntimeError::Journal(JournalError::Busy(_) | JournalError::LeaseHeld)),
             ),
         ) => {
@@ -112,6 +113,9 @@ pub(super) fn completed(
         (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
             app.stop = Stop::Idle;
             app.passive = true;
+        }
+        (Action::Submit { text, .. }, Err(RuntimeError::Wire(ion_wire::WireError::Auth(msg)))) => {
+            app.restore(text, &msg);
         }
         (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
             app.activate(turn);

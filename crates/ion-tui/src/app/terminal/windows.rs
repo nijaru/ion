@@ -186,8 +186,26 @@ fn vt_mode_preserves_existing_output_flags() {
     assert_eq!(vt_mode(vt_mode(saved)), vt_mode(saved));
 }
 
-pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {
-    Ok(tokio::signal::ctrl_c())
+pub(super) struct Shutdown(tokio::signal::windows::CtrlC);
+
+impl Shutdown {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self(tokio::signal::windows::ctrl_c()?))
+    }
+
+    pub async fn recv(&mut self, editor: bool) -> io::Result<u8> {
+        loop {
+            self.0.recv().await.ok_or(io::ErrorKind::BrokenPipe)?;
+            if !editor {
+                return Ok(130);
+            }
+        }
+    }
+
+    pub fn editor_done(&mut self) -> io::Result<()> {
+        *self = Self::new()?;
+        Ok(())
+    }
 }
 
 fn translate(ev: Event) -> Option<TermEvent> {

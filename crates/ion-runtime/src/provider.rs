@@ -14,6 +14,10 @@ pub type StreamFuture<'a> =
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
+    fn available(&self) -> bool {
+        true
+    }
+
     fn execution_identity(&self) -> &str {
         std::any::type_name::<Self>()
     }
@@ -26,6 +30,10 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
 
     fn execution_identity(&self) -> &str {
         (**self).execution_identity()
+    }
+
+    fn available(&self) -> bool {
+        (**self).available()
     }
 }
 

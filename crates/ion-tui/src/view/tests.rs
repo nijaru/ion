@@ -331,7 +331,14 @@ fn history_uses_semantic_tools_and_prints_the_diagnostic_once() {
             kind("bash", ToolStatus::Error, "failed once\nfull detail"),
         ),
     ];
-    let rows = super::Viewport::default().rows(&items, &[], 80, 20, true);
+    let rows = super::Viewport::default().rows(
+        &ion_core::SessionId("test".into()),
+        &items,
+        &[],
+        80,
+        20,
+        true,
+    );
     assert_eq!(
         rows,
         [
@@ -513,7 +520,8 @@ fn history_keeps_committed_failure_alongside_captured_output() {
     }
     let items = [item(1, kind)];
     let mut view = super::Viewport::default();
-    view.rows(&items, &[], 80, 20, true);
+    let session = ion_core::SessionId("test".into());
+    view.rows(&session, &items, &[], 80, 20, true);
     for (text, tail) in [
         ("partial output".to_owned(), None),
         (format!("partial output\n{err}"), None),
@@ -529,7 +537,7 @@ fn history_keeps_committed_failure_alongside_captured_output() {
                 clipped: false,
             }),
         );
-        let rows = view.rows(&items, &[], 80, 20, true);
+        let rows = view.rows(&session, &items, &[], 80, 20, true);
         assert_eq!(rows.iter().filter(|r| r.contains(err)).count(), 1);
         assert!(rows.iter().any(|r| r == "  │ partial output"));
         assert!(!rows.iter().any(|r| r.contains("artifact")));

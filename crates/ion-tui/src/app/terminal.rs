@@ -37,7 +37,6 @@ mod local {
         collections::VecDeque,
         future::pending,
         io::{self, Write},
-        pin::Pin,
         time::{Duration, Instant},
     };
 
@@ -47,10 +46,10 @@ mod local {
 
     use super::{
         TerminalStart,
-        tty::{self, Terminal, shutdown},
+        tty::{self, Shutdown, Terminal},
     };
     use super::{
-        actions::{compact_status, host_action, multi_provider},
+        actions::{compact_status, host_action, multi_provider, save_prefs},
         artifacts, auth, editor, replay,
     };
     use crate::app::{footer::Footer, turns::Admission};
@@ -61,8 +60,7 @@ mod local {
     use commands::{completed, execute, open_status, stop};
 
     pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
-        let signal = shutdown()?;
-        tokio::pin!(signal);
+        let mut signal = Shutdown::new()?;
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
@@ -76,7 +74,7 @@ mod local {
             &mut app,
             &mut tty,
             &mut out,
-            signal.as_mut(),
+            &mut signal,
             &mut VecDeque::new(),
         )
         .await?;
@@ -89,8 +87,7 @@ mod local {
         host: &impl TuiHost,
         start: TerminalStart,
     ) -> Result<(), TuiError> {
-        let signal = shutdown()?;
-        tokio::pin!(signal);
+        let mut signal = Shutdown::new()?;
         let mut tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
@@ -105,10 +102,10 @@ mod local {
             if start.hold_prompt
                 || start.pick_session
                 || start.pick_login
-                || session.settings().await?.model.provider.0 == crate::UNCONFIGURED_PROVIDER
+                || !session.settings().await?.model_available
                 || session.status_detail().await?.passive
             {
-                app.composer.paste(&text);
+                app.hold_prompt(&text);
             } else {
                 app.queue_prompt(text, false);
             }
@@ -125,7 +122,7 @@ mod local {
                 &mut app,
                 &mut tty,
                 &mut out,
-                signal.as_mut(),
+                &mut signal,
                 &mut events,
             )
             .await?;
@@ -142,6 +139,8 @@ mod local {
             next.dock = app.dock;
             next.apply_ui_prefs(app.ui_prefs());
             next.composer = std::mem::take(&mut app.composer);
+            next.literal_draft = app.literal_draft.take();
+            next.check_literal_draft();
             next.status = app.status.take();
             app = next;
         }
@@ -153,7 +152,7 @@ mod local {
         app: &mut TuiApp,
         tty: &mut Terminal,
         out: &mut ShadowDiff<W>,
-        mut signal: Pin<&mut impl Future<Output = io::Result<()>>>,
+        signal: &mut Shutdown,
         events: &mut VecDeque<crate::TermEvent>,
     ) -> Result<Option<Session>, TuiError> {
         app.workspace_notice = host
@@ -162,7 +161,28 @@ mod local {
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
         let (mut observer, status) = session.observe_with_status().await?;
         app.footer = Footer::read(session, host, multi_provider(host)).await?;
+        app.auto_compact_locked = host.auto_compact_locked();
         if let Some(s) = &app.footer.settings {
+            app.auto_compact = s.auto_compact;
+            if status.passive && !s.model_available && app.startup_notice.is_none() {
+                app.startup_notice = Some(format!(
+                    "Paused turn requires {}/{}; run /login to recover or /new",
+                    s.model.provider.0, s.model.model.0
+                ));
+            }
+            if let Some(m) = &s.compaction_model
+                && !s.compaction_available
+            {
+                let msg = format!(
+                    "Compaction model {}/{} unavailable; run /login",
+                    m.provider.0, m.model.0
+                );
+                let notice = app.startup_notice.get_or_insert_with(String::new);
+                if !notice.is_empty() {
+                    notice.push_str(" · ");
+                }
+                notice.push_str(&msg);
+            }
             app.usage
                 .set_price(s.model.clone(), app.footer.meta.pricing);
         }
@@ -174,7 +194,7 @@ mod local {
         let mut poll = tokio::time::interval(Duration::from_millis(8));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
-        let mut compact = None;
+        let mut compact: Option<ion_runtime::Compaction> = None;
         let mut artifact = None;
         let mut files = None;
         let mut sessions_load = None;
@@ -185,6 +205,11 @@ mod local {
             let now = Instant::now();
             let open = tty.read(now, events)?;
             app.input(events)?;
+            if std::mem::take(&mut app.cancel_compact)
+                && let Some(job) = &compact
+            {
+                job.cancel();
+            }
             if let Some(msg) = app.startup_notice.take() {
                 app.status = Some(msg);
             }
@@ -195,7 +220,7 @@ mod local {
                 .position(|a| matches!(a, Action::SaveUiPrefs(_)));
             if let Some(i) = save
                 && let Some(Action::SaveUiPrefs(prefs)) = app.actions.remove(i)
-                && let Err(err) = host.save_ui_prefs(prefs)
+                && let Err(err) = save_prefs(session, host, app, prefs).await
             {
                 let msg = format!("Could not save settings: {err}");
                 if exiting {
@@ -227,26 +252,24 @@ mod local {
                     }
                     Action::Compact(instructions) => {
                         app.scheduler.immediate();
-                        if compact.is_some() {
-                            app.status = Some("Compaction already running".into());
-                        } else {
-                            app.status = None;
-                            compact = Some(Box::pin(session.compact(instructions)));
+                        match session.start_compact(instructions).await {
+                            Ok(job) => {
+                                app.status = None;
+                                compact = Some(job);
+                            }
+                            Err(err) => {
+                                app.manual_compact = Admission::Idle;
+                                app.status = Some(compact_status(Err(err)));
+                            }
                         }
                     }
                     Action::EditDraft => {
-                        if editor::edit(app, tty, out, signal.as_mut()).await? {
-                            stop(session).await?;
-                            return Ok(None);
-                        }
+                        editor::edit(app, tty, out, signal).await?;
                     }
                     Action::ShowLogin => auth::menu(app, host, false),
                     Action::ShowLogout => auth::menu(app, host, true),
                     Action::Login(id) => {
-                        if auth::login(session, app, tty, out, host, &id, signal.as_mut()).await? {
-                            stop(session).await?;
-                            return Ok(None);
-                        }
+                        auth::login(session, app, tty, out, host, &id, signal).await?;
                     }
                     Action::Logout(id) => {
                         auth::logout(session, host, app, &id).await?;
@@ -291,7 +314,7 @@ mod local {
                     .map(|req| Box::pin(artifacts::read(session, req)));
             }
             tokio::select! {
-                res = &mut signal => return res.map(|()| None).map_err(TuiError::from),
+                res = signal.recv(false) => return Err(TuiError::Signal(res?)),
                 page = async {
                     match &mut replay {
                         Some(read) => read.await,
@@ -333,12 +356,19 @@ mod local {
                 }
                 out = async {
                     match &mut compact {
-                        Some(job) => job.await,
+                        Some(job) => job.wait().await,
                         None => pending().await,
                     }
                 } => {
                     compact = None;
-                    app.status = Some(compact_status(out));
+                    app.manual_compact = Admission::Idle;
+                    app.status = Some(
+                        if matches!(out, Ok(ion_runtime::CompactOutcome::Cancelled)) {
+                            app.cancelled_compaction().into()
+                        } else {
+                            compact_status(out)
+                        },
+                    );
                     app.scheduler.immediate();
                 }
                 (id, paths) = async {
@@ -359,14 +389,14 @@ mod local {
                     sessions_load = None;
                     app.sessions_loaded(id, rows);
                 }
-                (id, rows) = async {
+                id = async {
                     match &mut models_load {
-                        Some((id, load)) => (*id, load.await),
+                        Some((id, load)) => { load.await; *id },
                         None => pending().await,
                     }
                 } => {
                     models_load = None;
-                    app.model_rows(id, rows, true);
+                    app.model_rows(id, host.models(), true);
                 }
                 (req, preview) = async {
                     match &mut artifact {

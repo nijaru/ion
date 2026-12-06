@@ -60,7 +60,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         assert_eq!(app.next_action(), None);
         app.status.clone().unwrap()
     };
-    assert_eq!(stats(&mut app), "Context 0/262k (0%)");
+    assert_eq!(stats(&mut app), "Context 0/262k (0%) · Auto-compaction on");
     let line = |app: &TuiApp| {
         app.footer
             .lines(120, 24, &app.usage, app.status_options, false, 0)[0]
@@ -72,12 +72,12 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         (
             "one",
             "1.4k/262k 1% · $0.004",
-            "Context 1.4k/262k (1%) · Tokens ↑1.2k ↓240 · Cache 67% hit · Cost $0.004",
+            "Context 1.4k/262k (1%) · Tokens ↑1.2k ↓240 · Cache 67% hit · Cost $0.004 · Auto-compaction on",
         ),
         (
             "two",
             "3.5k/262k 1% · $0.013",
-            "Context 3.5k/262k (1%) · Tokens ↑4.2k ↓750 · Cache 50% hit · Cost $0.013",
+            "Context 3.5k/262k (1%) · Tokens ↑4.2k ↓750 · Cache 50% hit · Cost $0.013 · Auto-compaction on",
         ),
     ] {
         s.prompt(prompt).await.unwrap();
@@ -140,7 +140,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     assert_eq!(
         stats(&mut app),
         format!(
-            "Context {}/262k ({pct:.0}%) · Tokens ↑4.2k ↓750 · Cost $0.013",
+            "Context {}/262k ({pct:.0}%) · Tokens ↑4.2k ↓750 · Cost $0.013 · Auto-compaction on",
             super::super::usage::count(estimate)
         )
     );

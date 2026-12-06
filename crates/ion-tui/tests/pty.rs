@@ -75,7 +75,10 @@ async fn run(case: &str) {
         Mode::Inline
     };
     tokio::select! {
-        result = run_terminal_with_mode(&session, mode) => result.unwrap(),
+        result = run_terminal_with_mode(&session, mode) => match (case, result) {
+            ("full", Err(ion_tui::TuiError::Signal(143))) => {}
+            (_, res) => res.unwrap(),
+        },
         _ = async {
             trigger.recv().await;
             if case == "panic" {
@@ -304,7 +307,7 @@ fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
     let mut pty = Pty::open("geometry", 80, 24);
     pty.until("\x1b[6n");
     pty.send("early\x1b[8;");
-    pty.send("1Rkeys");
+    pty.send("1R\x1b[8;1R\x1b[8;2Rkeys");
     let out = pty.until("\x1b[11;12H\x1b[?25h");
     assert!(out.contains("earlykeys"));
     assert!(out.contains("\x1b[8;1H"));
@@ -312,7 +315,7 @@ fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
 
     pty.resize(65, 24);
     pty.until("\x1b[6n");
-    pty.send("\x1b[12;12R");
+    pty.send("\x1b[1;5R\x1b[3;10R\x1b[12;12R\x1b[12;1R\x1b[12;2R");
     let out = pty.until("\x1b[11;12H\x1b[?25h");
     assert!(out.contains("\x1b[3A\r\x1b[J\x1b[9;1H"));
     assert!(out.contains("earlykeys"));
@@ -327,7 +330,7 @@ fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
 fn resize_probe_leaves_cursor_shaped_paste_intact() {
     let mut pty = Pty::open("geometry", 80, 24);
     pty.until("\x1b[6n");
-    pty.send("\x1b[8;1R");
+    pty.send("\x1b[8;1R\x1b[8;1R\x1b[8;2R");
     pty.until("\x1b[11;3H\x1b[?25h");
     pty.resize(65, 24);
     pty.until("\x1b[6n");

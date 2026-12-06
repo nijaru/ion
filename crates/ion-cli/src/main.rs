@@ -153,7 +153,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     let setup = tokio::select! {
         biased;
         reason = &mut stop => return reason.exit("print mode", Ok(())),
-        res = Setup::new(&cli, !headless && cli.cmd.is_none() && cli.model.is_none()) => res?,
+        res = Setup::new(&cli, !headless && cli.cmd.is_none()) => res?,
     };
     setup
         .close_with(async |mcp| {
@@ -187,14 +187,15 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 pick_session: cli.resume,
                 pick_login: setup.needs_login() && setup.startup_notice().is_none() && !cli.resume,
             };
-            let terminal = ion_tui::run_terminal_with_host(&mut session, mode, &host, start);
-            let out = tokio::select! {
-                biased;
-                reason = &mut stop => Err(reason),
-                res = terminal => match ready_stop(stop.as_mut()).await {
-                    Some(reason) => Err(reason),
-                    None => Ok(res),
-                },
+            // Only the terminal owns signals once it can hand the tty to a cooked-mode child.
+            let out = match ready_stop(stop.as_mut()).await {
+                Some(reason) => Err(reason),
+                None => {
+                    match ion_tui::run_terminal_with_host(&mut session, mode, &host, start).await {
+                        Err(ion_tui::TuiError::Signal(code)) => Err(Stop::Signal(code)),
+                        res => Ok(res),
+                    }
+                }
             };
             let closed = session
                 .close_with(CloseMode::StopAndJoin)

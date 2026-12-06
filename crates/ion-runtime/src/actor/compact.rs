@@ -193,23 +193,27 @@ impl SessionActor {
             instructions.push_str(CONTINUATION);
         }
         let instructions = (!instructions.is_empty()).then_some(instructions);
-        self.start_manual(resume, instructions).await.map(|_| ())
+        self.start_manual(resume, instructions, self.root.child_token())
+            .await
+            .map(|_| ())
     }
 
     pub(super) async fn compact(
         &mut self,
         instructions: Option<String>,
+        cancel: CancellationToken,
     ) -> Result<bool, RuntimeError> {
         self.cleanup_start = self.report.cleanup_errors.len();
-        self.start_manual(false, instructions).await
+        self.start_manual(false, instructions, cancel).await
     }
 
     async fn start_manual(
         &mut self,
         resume: bool,
         instructions: Option<String>,
+        cancel: CancellationToken,
     ) -> Result<bool, RuntimeError> {
-        self.cancel = Some(self.root.child_token());
+        self.cancel = Some(cancel);
         let started = self
             .start_compaction(Mode::Manual { resume }, instructions)
             .await;
@@ -228,6 +232,18 @@ impl SessionActor {
         let cfg = p.clone();
         let envelope = cfg.envelope(&self.id);
         let forced = !matches!(mode, Mode::Automatic(..));
+        let provider = p
+            .compaction
+            .summarizer
+            .as_ref()
+            .map_or(&p.provider, |(client, _)| client);
+        if !provider.available() {
+            return if matches!(mode, Mode::Manual { .. }) {
+                Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
+            } else {
+                Ok(false)
+            };
+        }
         let cancel = self.token()?;
         let plan = self
             .store

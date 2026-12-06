@@ -137,6 +137,9 @@ pub struct SessionStatus {
 #[derive(Debug, Clone)]
 pub struct SessionSettings {
     pub model: ModelRef,
+    pub model_available: bool,
+    pub compaction_model: Option<ModelRef>,
+    pub compaction_available: bool,
     pub effort: Option<Effort>,
     pub cwd: PathBuf,
     pub context_window: Option<u64>,
@@ -150,6 +153,21 @@ pub enum CompactOutcome {
     LocalFallback,
     NothingToCompact,
     Cancelled,
+}
+
+pub struct Compaction {
+    cancel: tokio_util::sync::CancellationToken,
+    rx: oneshot::Receiver<Result<CompactOutcome, RuntimeError>>,
+}
+
+impl Compaction {
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub async fn wait(&mut self) -> Result<CompactOutcome, RuntimeError> {
+        (&mut self.rx).await.map_err(|_| RuntimeError::Closed)?
+    }
 }
 
 pub struct Session {
@@ -285,6 +303,18 @@ impl Session {
         .await
     }
 
+    pub async fn set_compaction_provider(
+        &self,
+        summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+    ) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetCompactionProvider { summarizer, tx })
+            .await
+    }
+
+    pub async fn set_auto_compact(&self, enabled: bool) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetAutoCompact { enabled, tx }).await
+    }
+
     pub async fn set_effort(&self, effort: Option<Effort>) -> Result<(), RuntimeError> {
         self.ask(|tx| Command::SetEffort { effort, tx }).await
     }
@@ -294,7 +324,24 @@ impl Session {
         &self,
         instructions: Option<String>,
     ) -> Result<CompactOutcome, RuntimeError> {
-        self.ask(|tx| Command::Compact { instructions, tx }).await
+        self.start_compact(instructions).await?.wait().await
+    }
+
+    pub async fn start_compact(
+        &self,
+        instructions: Option<String>,
+    ) -> Result<Compaction, RuntimeError> {
+        let (tx, rx) = oneshot::channel();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        self.tx
+            .send(Command::Compact {
+                instructions,
+                cancel: cancel.clone(),
+                tx,
+            })
+            .await
+            .map_err(|_| self.closed())?;
+        Ok(Compaction { cancel, rx })
     }
 
     pub fn terminal_error(&self) -> Option<RuntimeError> {

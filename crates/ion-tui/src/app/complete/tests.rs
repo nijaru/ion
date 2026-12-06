@@ -60,6 +60,7 @@ fn slash_filters_paints_completes_and_executes() {
 
     feed(&mut app, b"/co\r");
     assert_eq!(app.next_action(), Some(Action::Compact(None)));
+    app.manual_compact = crate::app::turns::Admission::Idle;
     feed(&mut app, b"//model");
     assert_eq!(app.complete.len(), 0);
     feed(&mut app, b"\r");
@@ -165,6 +166,9 @@ fn file_app() -> TuiApp {
         context_window: None,
         context_tokens: None,
         auto_compact: false,
+        model_available: true,
+        compaction_model: None,
+        compaction_available: true,
     });
     app
 }

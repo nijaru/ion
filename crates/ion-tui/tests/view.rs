@@ -1,8 +1,12 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
-use ion_core::{Item, ItemId, ItemKind, Seq, ToolStatus};
+use ion_core::{Item, ItemId, ItemKind, Seq, SessionId, ToolStatus};
 use ion_tui::{Anchor, Projector, Viewport};
+
+fn session() -> SessionId {
+    SessionId("test".into())
+}
 
 #[test]
 fn viewport_stays_anchored_and_bounds_layout_cache() {
@@ -16,10 +20,10 @@ fn viewport_stays_anchored_and_bounds_layout_cache() {
         })
         .collect();
     let mut view = Viewport::default();
-    view.rows(&items, &[], 14, 5, true);
-    view.scroll(&items, 0, 5, -23);
+    view.rows(&session(), &items, &[], 14, 5, true);
+    view.scroll(&session(), &items, 0, 5, -23);
     let anchor = view.anchor().unwrap();
-    let old = view.rows(&items, &[], 14, 5, true);
+    let old = view.rows(&session(), &items, &[], 14, 5, true);
     items.push(Item {
         id: ItemId {
             seq: Seq(601),
@@ -27,15 +31,66 @@ fn viewport_stays_anchored_and_bounds_layout_cache() {
         },
         kind: ItemKind::Notice("new".into()),
     });
-    assert_eq!(view.rows(&items, &[], 14, 5, true), old);
+    assert_eq!(view.rows(&session(), &items, &[], 14, 5, true), old);
     assert_eq!(view.anchor(), Some(anchor));
-    view.rows(&items, &[], 32, 5, false);
+    view.rows(&session(), &items, &[], 32, 5, false);
     assert_eq!(view.anchor(), Some(anchor));
     assert!(matches!(anchor, Anchor::Item { .. }));
-    view.scroll(&items, 0, 5, -3000);
+    view.scroll(&session(), &items, 0, 5, -3000);
     assert_eq!(view.cache_len(), 512);
-    view.scroll(&items, 0, 5, 3000);
+    view.scroll(&session(), &items, 0, 5, 3000);
     assert!(view.follow_tail());
+}
+
+#[test]
+fn viewport_discards_layout_and_visibility_across_journals() {
+    use ion_wire::{ContentPart, Message, Role};
+
+    let id = ItemId {
+        seq: Seq(1),
+        sub: 0,
+    };
+    let hidden = Item {
+        id,
+        kind: ItemKind::Assistant(Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Reasoning {
+                text: "hidden".into(),
+                sig: None,
+            }],
+        }),
+    };
+    let old = Item {
+        id: ItemId {
+            seq: Seq(2),
+            sub: 0,
+        },
+        kind: ItemKind::Notice("old".into()),
+    };
+    let mut view = Viewport::default();
+    assert_eq!(
+        view.rows(&session(), &[hidden, old.clone()], &[], 80, 10, false),
+        ["old"]
+    );
+    let visible = Item {
+        id,
+        kind: ItemKind::Notice("visible".into()),
+    };
+    let new = Item {
+        kind: ItemKind::Notice("new".into()),
+        ..old
+    };
+    let rows = view.rows(
+        &SessionId("other".into()),
+        &[visible, new],
+        &[],
+        80,
+        10,
+        false,
+    );
+    assert!(rows.iter().any(|r| r == "visible"));
+    assert!(rows.iter().any(|r| r == "new"));
+    assert!(!rows.iter().any(|r| r == "old"));
 }
 
 #[test]
@@ -55,28 +110,40 @@ fn manual_scroll_steps_through_table_header_divider_and_wrapped_cells() {
         }),
     }];
     let mut view = Viewport::default();
-    let rows = view.rows(&items, &[], 10, 30, true);
+    let rows = view.rows(&session(), &items, &[], 10, 30, true);
     assert!(
         rows[1].contains("heading") || rows[1].contains("head"),
         "{rows:?}"
     );
     assert!(rows.iter().position(|s| s.contains('┼')).unwrap() > 1);
     assert!(rows.iter().position(|s| s.contains("words")).unwrap() > 3);
-    assert_eq!(view.rows(&items, &[], 10, 1, true), ["End"]);
+    assert_eq!(view.rows(&session(), &items, &[], 10, 1, true), ["End"]);
     for row in rows[..rows.len() - 1].iter().rev() {
-        view.scroll(&items, 0, 1, -1);
-        assert_eq!(view.rows(&items, &[], 10, 1, true), [row.as_str()]);
+        view.scroll(&session(), &items, 0, 1, -1);
+        assert_eq!(
+            view.rows(&session(), &items, &[], 10, 1, true),
+            [row.as_str()]
+        );
     }
     for row in &rows[1..] {
-        view.scroll(&items, 0, 1, 1);
-        assert_eq!(view.rows(&items, &[], 10, 1, true), [row.as_str()]);
+        view.scroll(&session(), &items, 0, 1, 1);
+        assert_eq!(
+            view.rows(&session(), &items, &[], 10, 1, true),
+            [row.as_str()]
+        );
     }
-    view.scroll(&items, 0, 1, -1);
+    view.scroll(&session(), &items, 0, 1, -1);
     let divider = rows.iter().position(|s| s.contains('┼')).unwrap();
-    view.scroll(&items, 0, 1, -(rows.len() as isize - 2 - divider as isize));
-    assert!(view.rows(&items, &[], 80, 1, true)[0].contains('┼'));
-    view.scroll(&items, 0, 1, -1);
-    assert!(view.rows(&items, &[], 80, 1, true)[0].contains("Wide heading"));
+    view.scroll(
+        &session(),
+        &items,
+        0,
+        1,
+        -(rows.len() as isize - 2 - divider as isize),
+    );
+    assert!(view.rows(&session(), &items, &[], 80, 1, true)[0].contains('┼'));
+    view.scroll(&session(), &items, 0, 1, -1);
+    assert!(view.rows(&session(), &items, &[], 80, 1, true)[0].contains("Wide heading"));
 }
 
 #[test]
@@ -126,11 +193,11 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
 fn viewport_can_anchor_within_live_tail_without_committed_items() {
     let live: Vec<_> = (0..12).map(|i| format!("live{i}")).collect();
     let mut view = Viewport::default();
-    assert_eq!(view.rows(&[], &live, 20, 3, true), live[9..]);
-    view.scroll(&[], live.len(), 3, -1);
+    assert_eq!(view.rows(&session(), &[], &live, 20, 3, true), live[9..]);
+    view.scroll(&session(), &[], live.len(), 3, -1);
     assert_eq!(view.anchor(), Some(Anchor::LiveTail { row: 8 }));
-    assert_eq!(view.rows(&[], &live, 20, 3, true), live[8..11]);
-    view.scroll(&[], live.len(), 3, 1);
+    assert_eq!(view.rows(&session(), &[], &live, 20, 3, true), live[8..11]);
+    view.scroll(&session(), &[], live.len(), 3, 1);
     assert!(view.follow_tail());
 }
 
@@ -156,11 +223,17 @@ fn disclosure_preserves_source_position_after_reasoning_is_hidden() {
     };
     let items = [item];
     let mut view = Viewport::default();
-    view.rows(&items, &[], 20, 1, true);
-    view.scroll(&items, 0, 1, -2);
-    assert_eq!(view.rows(&items, &[], 20, 1, true), ["keep this line"]);
+    view.rows(&session(), &items, &[], 20, 1, true);
+    view.scroll(&session(), &items, 0, 1, -2);
+    assert_eq!(
+        view.rows(&session(), &items, &[], 20, 1, true),
+        ["keep this line"]
+    );
     let anchor = view.anchor();
-    assert_eq!(view.rows(&items, &[], 18, 1, false), ["keep this line"]);
+    assert_eq!(
+        view.rows(&session(), &items, &[], 18, 1, false),
+        ["keep this line"]
+    );
     assert_eq!(view.anchor(), anchor);
 }
 
@@ -183,9 +256,9 @@ fn oversized_layouts_do_not_displace_cached_rows() {
         },
     ];
     let mut view = Viewport::default();
-    view.rows(&items[..1], &[], 1, 2, true);
+    view.rows(&session(), &items[..1], &[], 1, 2, true);
     let bytes = view.cache_bytes();
-    view.rows(&items, &[], 1, 2, true);
+    view.rows(&session(), &items, &[], 1, 2, true);
     assert_eq!(view.cache_bytes(), bytes);
     assert_eq!(view.cache_len(), 1);
 }
@@ -306,7 +379,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
     ]) {
         assert_eq!(Projector::compact(item, 80)[0], label);
     }
-    let rows = Viewport::default().rows(log.items(), &[], 80, 24, true);
+    let rows = Viewport::default().rows(&session(), log.items(), &[], 80, 24, true);
     assert!(rows.iter().any(|s| s == "[image: image/png, 12 KiB]"));
     assert!(
         rows.iter()

@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use super::{Choice, MenuKind};
 use crate::{PickerRow, TuiApp};
 
@@ -37,26 +35,14 @@ impl TuiApp {
         else {
             return;
         };
-        let n = menu.all_rows.len();
-        let mut seen: HashSet<_> = menu
-            .all_rows
-            .iter()
-            .filter_map(|row| match &row.id {
-                Choice::Model(id) => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        let rows = rows
-            .into_iter()
-            .filter(|row| seen.insert(row.id.clone()))
-            .collect();
-        menu.all_rows.extend(Choice::rows(rows, Choice::Model));
-        if menu.all_rows.len() != n {
-            let preferred = if n == 0 {
-                menu.active.clone()
-            } else {
-                menu.picker.selected().map(|row| row.id.clone())
-            };
+        let rows = Choice::rows(rows, Choice::Model);
+        if rows != menu.all_rows {
+            let preferred = menu
+                .picker
+                .selected()
+                .map(|r| r.id.clone())
+                .or_else(|| menu.active.clone());
+            menu.all_rows = rows;
             menu.filter(preferred);
         }
         menu.loading = !done;
@@ -165,9 +151,9 @@ mod tests {
                 .clone()
         };
         assert_eq!(select(&app), "local/qwen-b");
-        assert_eq!(app.menu.as_ref().unwrap().picker.len(), 3);
+        assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
         app.key(Key::Char('e'));
-        assert_eq!(select(&app), "local/qwen-a");
+        assert_eq!(select(&app), "local/qwen-b");
         app.key(Key::Escape);
         app.start_models("");
         app.model_rows(token, vec![row("late")], true);

@@ -57,6 +57,9 @@ fn footer() -> Footer {
             context_window: None,
             context_tokens: None,
             auto_compact: true,
+            model_available: true,
+            compaction_model: None,
+            compaction_available: true,
         }),
         dir: "project (main)".into(),
         ..Footer::default()

@@ -20,6 +20,13 @@ pub struct ModelMeta {
     pub context_window: Option<u64>,
     pub pricing: Option<ModelPricing>,
     pub default_effort: Option<Effort>,
+    pub efforts: Option<&'static [Effort]>,
+}
+
+impl ModelMeta {
+    pub(super) fn supports(self, level: Option<Effort>) -> bool {
+        level.is_none_or(|level| self.efforts.is_none_or(|levels| levels.contains(&level)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -57,8 +64,8 @@ pub const UNCONFIGURED_PROVIDER: &str = "@unconfigured";
 struct UnconfiguredProvider;
 
 impl ModelProvider for UnconfiguredProvider {
-    fn execution_identity(&self) -> &str {
-        "unconfigured"
+    fn available(&self) -> bool {
+        false
     }
 
     fn stream(&self, _req: Request) -> StreamFuture<'_> {
@@ -68,13 +75,13 @@ impl ModelProvider for UnconfiguredProvider {
     }
 }
 
-pub fn unconfigured_route() -> ModelRoute {
+pub fn unavailable_route(model: Option<ModelRef>) -> ModelRoute {
     (
         Arc::new(UnconfiguredProvider),
-        ModelRef {
+        model.unwrap_or_else(|| ModelRef {
             provider: ProviderId(UNCONFIGURED_PROVIDER.into()),
             model: ModelId("no model".into()),
-        },
+        }),
     )
 }
 
@@ -94,11 +101,8 @@ pub trait TuiHost {
         Vec::new()
     }
 
-    /// Configured rows from `models` are already usable; this future is dropped
-    /// when the model picker closes.
-    async fn discover_models(&self) -> Vec<PickerRow<String>> {
-        Vec::new()
-    }
+    /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
+    async fn discover_models(&self) {}
 
     fn login_providers(&self) -> Vec<PickerRow<String>> {
         Vec::new()
@@ -118,6 +122,10 @@ pub trait TuiHost {
 
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs::default()
+    }
+
+    fn auto_compact_locked(&self) -> bool {
+        false
     }
 
     fn save_ui_prefs(&self, _prefs: UiPrefs) -> Result<(), String> {

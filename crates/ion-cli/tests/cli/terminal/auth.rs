@@ -2,18 +2,19 @@ use ion_coding::auth::AuthStore;
 
 use super::*;
 
-const KEY: &str = "hidden-pty-fixture-key";
+pub(super) const KEY: &str = "hidden-pty-fixture-key";
 const FRAME_END: &str = "\x1b[?2026l";
 const OLD_KEY: &str = "old-pty-fixture-key";
 const ENV_KEY: &str = "env-pty-fixture-key";
 const KEY_ENV: &str = "ION_PTY_FIXTURE_API_KEY";
 
-async fn rotate_local_key(tty: &mut Pty) {
-    tty.send("/login local\r").await;
-    tty.until("API key for local (input hidden): ").await;
+pub(super) async fn login_key(tty: &mut Pty, provider: &str) {
+    tty.send(&format!("/login {provider}\r")).await;
+    tty.until(&format!("API key for {provider} (input hidden): "))
+        .await;
     tty.send(&format!("{KEY}\r")).await;
-    tty.until_clean("\x1b[6n", Some(KEY)).await;
-    tty.send("\x1b[1;1R").await;
+    tty.until_clean("\x1b[2G\x1b[6n\x1b8", Some(KEY)).await;
+    tty.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R").await;
 }
 
 async fn prompt_with_key(tty: &mut Pty, sock: &TcpListener, key: &str) {
@@ -42,7 +43,7 @@ async fn tui_login_rotates_the_key_on_the_next_turn() {
     store.save_api_key("local", OLD_KEY.into()).await.unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
     tty.ready().await;
-    rotate_local_key(&mut tty).await;
+    login_key(&mut tty, "local").await;
     tty.until_clean("Saved API key for local", Some(KEY)).await;
     assert_eq!(store.api_key("local").unwrap().as_deref(), Some(KEY));
     prompt_with_key(&mut tty, &sock, KEY).await;
@@ -59,16 +60,28 @@ async fn tui_logout_disables_the_live_route_without_credentials() {
     let config = fs::read(home.path().join("config.json")).unwrap();
     let store = AuthStore::new(home);
     store.save_api_key("local", OLD_KEY.into()).await.unwrap();
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
     tty.ready().await;
     tty.send("/logout local\r").await;
     tty.until("Removed stored API key for local").await;
     tty.until("no model").await;
     assert!(store.api_key("local").unwrap().is_none());
     tty.send("hello\r").await;
-    tty.until("No model configured; run /login and /model")
-        .await;
-    tty.send("\x04").await;
+    // ShadowDiff can reuse shared cells like column 11's 'o' from the prior status line.
+    let frame = tty.take_until("run /login and /model").await;
+    if !String::from_utf8_lossy(&frame).contains("hello") {
+        tty.until("hello").await;
+    }
+    let path = fs::read_dir(cli.home().join("sessions"))
+        .unwrap()
+        .map(|r| r.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "db"))
+        .unwrap();
+    assert_eq!(
+        ion_core::SqliteHistory::open(path).unwrap().rev().unwrap(),
+        ion_core::Seq(0)
+    );
+    tty.send("\x03\x04").await;
     tty.done().await;
     assert_eq!(
         sock.into_std().unwrap().accept().unwrap_err().kind(),
@@ -91,7 +104,7 @@ async fn tui_auth_reports_env_precedence_and_logout_keeps_the_env_key() {
             .env(KEY_ENV, ENV_KEY),
     );
     tty.ready().await;
-    rotate_local_key(&mut tty).await;
+    login_key(&mut tty, "local").await;
     tty.until_clean(&format!("{KEY_ENV} overrides the saved key"), Some(KEY))
         .await;
     assert_eq!(store.api_key("local").unwrap().as_deref(), Some(KEY));
@@ -139,7 +152,7 @@ async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
         .await;
     assert!(!cli.home().join("config.json").exists());
 
-    tty.send("/login\r").await;
+    tty.send("\x15/login\r").await;
     tty.until("Sign in to a provider").await;
     tty.until(FRAME_END).await;
     tty.send("anthropic").await;
@@ -154,8 +167,8 @@ async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
             .contains(LocalModes::ECHO)
     );
     tty.send(&format!("{KEY}\r")).await;
-    tty.until_clean("\x1b[6n", Some(KEY)).await;
-    tty.send("\x1b[1;1R").await;
+    tty.until_clean("\x1b[2G\x1b[6n\x1b8", Some(KEY)).await;
+    tty.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R").await;
     tty.until_clean(
         "Saved API key for anthropic · selected anthropic/claude-opus-4-8",
         Some(KEY),
@@ -217,6 +230,24 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
 }
 
 #[tokio::test]
+async fn login_reactivates_the_exact_unavailable_saved_route() {
+    let cli = Cli::new();
+    let route = ion_coding::config::Provider::find("openai")
+        .unwrap()
+        .route("gpt-5-mini");
+    let home = save(&cli, vec![route]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.reply_cursor().await;
+    tty.until("Active route openai/gpt-5-mini unavailable")
+        .await;
+    login_key(&mut tty, "openai").await;
+    tty.until("Active model openai/gpt-5-mini reloaded").await;
+    assert_eq!(active(&home).model, "gpt-5-mini");
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn unavailable_active_route_holds_the_initial_prompt_without_falling_back() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
@@ -259,13 +290,13 @@ async fn first_run_holds_the_initial_prompt_until_confirmation() {
         Ok(())
     })
     .unwrap();
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only", "review-ready"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only", "/help"]));
     tty.reply_cursor().await;
     let frame = tty
         .take_until("Using local/ready (use /model to switch)")
         .await;
-    if !String::from_utf8_lossy(&frame).contains("review-ready") {
-        tty.until("review-ready").await;
+    if !String::from_utf8_lossy(&frame).contains("/help") {
+        tty.until("/help").await;
     }
     let sock = sock.into_std().unwrap();
     assert_eq!(sock.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
@@ -275,7 +306,7 @@ async fn first_run_holds_the_initial_prompt_until_confirmation() {
     let req = read_request(&mut conn).await;
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
-        "review-ready"
+        "/help"
     );
     tty.send("/quit\r").await;
     tty.done().await;
@@ -385,8 +416,8 @@ async fn tui_login_suspends_and_resumes_then_logout_removes_the_key() {
     let mode = tcgetattr(&tty.slave).unwrap().local_modes;
     assert!(mode.contains(LocalModes::ICANON) && !mode.contains(LocalModes::ECHO));
     tty.send(&format!("{KEY}\r")).await;
-    tty.until_clean("\x1b[6n", Some(KEY)).await;
-    tty.send("\x1b[1;1R").await;
+    tty.until_clean("\x1b[2G\x1b[6n\x1b8", Some(KEY)).await;
+    tty.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R").await;
     tty.until_clean("Saved API key for anthropic", Some(KEY))
         .await;
     assert!(

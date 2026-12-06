@@ -7,12 +7,13 @@ use ion_coding::{
 use ion_runtime::ModelProvider;
 use ion_wire::{ModelRef, WireError};
 
-use super::{build_provider, reopen::route_id, select};
+use super::{build_provider, model_ref, reopen::route_id, select};
 use crate::Result;
 
 pub(super) struct Selection {
     pub selected: Option<(Route, Arc<dyn ModelProvider>)>,
     pub notice: Option<String>,
+    pub unavailable: Option<ModelRef>,
 }
 
 pub(super) fn resolve(
@@ -22,36 +23,35 @@ pub(super) fn resolve(
     paused: Option<&ModelRef>,
     interactive: bool,
 ) -> Result<Selection> {
-    if model.is_none()
-        && let Some(paused) = paused
-        && let Ok(route) = select(cfg, Some(&route_id(paused)))
-        && let Ok(client) = build_provider(home, &route)
-    {
-        return Ok(Selection {
-            selected: Some((route, client)),
-            notice: None,
-        });
-    }
-    let err = match select(cfg, model).and_then(|route| {
+    let paused_id = paused.map(route_id);
+    let err = match select(cfg, paused_id.as_deref().or(model)).and_then(|route| {
         let client = build_provider(home, &route)?;
         Ok(Selection {
             selected: Some((route, client)),
             notice: None,
+            unavailable: None,
         })
     }) {
         Ok(selected) => return Ok(selected),
         Err(err) => err,
     };
-    if !interactive || model.is_some() {
+    if !interactive || (model.is_some() && paused.is_none()) {
         return Err(err);
     }
     if let status @ AuthStatus::UnsafeStorage(_) = AuthStore::new(home.clone()).status() {
         return Err(WireError::Auth(status.label()).into());
     }
-
+    if let Some(paused) = paused {
+        return Ok(Selection {
+            selected: None,
+            notice: Some(paused_notice(paused)),
+            unavailable: Some(paused.clone()),
+        });
+    }
     if let Some(route) = &cfg.active {
         return Ok(Selection {
             selected: None,
+            unavailable: Some(model_ref(route.clone())),
             notice: Some(format!(
                 "Active route {}/{} unavailable; run /login or /model",
                 route.provider, route.model
@@ -71,11 +71,20 @@ pub(super) fn resolve(
             return Ok(Selection {
                 selected: Some((route, client)),
                 notice: Some(notice),
+                unavailable: None,
             });
         }
     }
     Ok(Selection {
         selected: None,
         notice: None,
+        unavailable: None,
     })
+}
+
+pub(super) fn paused_notice(model: &ModelRef) -> String {
+    format!(
+        "Paused turn requires {}; run /login to recover or /new",
+        route_id(model)
+    )
 }

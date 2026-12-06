@@ -32,9 +32,9 @@ impl Saved {
             return Ok(current);
         };
         match workspace(Some(PathBuf::from(saved))) {
-            Ok(cwd) if cwd == Path::new(saved) => Ok(cwd),
+            Ok(cwd) => Ok(cwd),
             _ => Err(input(format!(
-                "Saved workspace {saved} unavailable or moved; session was not opened"
+                "Saved workspace {saved} unavailable; session was not opened"
             ))
             .into()),
         }

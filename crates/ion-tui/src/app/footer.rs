@@ -164,6 +164,10 @@ impl Footer {
         if let Some(cost) = u.cost_label() {
             out.push(format!("Cost {cost}"));
         }
+        if let Some(s) = &self.settings {
+            let state = if s.auto_compact { "on" } else { "off" };
+            out.push(format!("Auto-compaction {state}"));
+        }
         if out.is_empty() {
             "No session stats yet".into()
         } else {
@@ -195,6 +199,9 @@ impl Footer {
         let Some(s) = &self.settings else {
             return (String::new(), String::new());
         };
+        if !s.model_available {
+            return ("no model".into(), "no model".into());
+        }
         let model = if self.multi_provider && !is_unconfigured(&s.model) {
             format!("{}/{}", s.model.provider.0, s.model.model.0)
         } else {

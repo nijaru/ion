@@ -358,6 +358,45 @@ async fn manual_compaction_commits_a_cut_without_admitting_a_turn() {
 }
 
 #[tokio::test]
+async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replacement() {
+    #[derive(Default)]
+    struct Block(tokio::sync::Notify);
+    impl ModelProvider for Block {
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            self.0.notify_one();
+            Box::pin(std::future::pending())
+        }
+    }
+    let old = Arc::new(Block::default());
+    let rt = Runtime::builder(ScriptedProvider::new([say("answer")]), model())
+        .compaction(CompactionPolicy {
+            summarizer: Some((old.clone(), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("preserve this").await.unwrap();
+    let rev = s.status().await.unwrap().0;
+    let mut job = s.start_compact(None).await.unwrap();
+    old.0.notified().await;
+    assert!(matches!(
+        s.set_compaction_provider(None).await,
+        Err(RuntimeError::Compacting)
+    ));
+    job.cancel();
+    assert_eq!(job.wait().await.unwrap(), CompactOutcome::Cancelled);
+    assert_eq!(s.status().await.unwrap().0, rev);
+    let new = Arc::new(ScriptedProvider::new([say("replacement summary")]));
+    s.set_compaction_provider(Some((new.clone(), model())))
+        .await
+        .unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    assert_eq!(new.requests().len(), 1);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn manual_compaction_returns_the_summarizer_error_when_local_fallback_cannot_fit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.db");

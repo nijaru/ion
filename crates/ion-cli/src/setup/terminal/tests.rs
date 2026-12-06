@@ -94,6 +94,14 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         notice: None,
         continuation: None,
     };
+    setup
+        .home
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.active = setup.cfg.active.clone();
+            cfg.routes = setup.cfg.routes.clone();
+            Ok(())
+        })
+        .unwrap();
     let resolver = setup.resolver();
     setup
         .opts
@@ -117,7 +125,6 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
     host.model("desktop/alt-model").unwrap();
-    assert!(setup.home.load().unwrap().active.is_none());
     host.save_active_model("desktop/alt-model").unwrap();
     let prefs = UiPrefs {
         inline_diffs: false,
@@ -157,11 +164,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         })
         .unwrap();
     assert_eq!(
-        host.model_meta(&model_ref(alt)),
+        host.model_meta(&model_ref(alt.clone())),
         ModelMeta {
             context_window: Some(150_000),
             pricing: Some(ModelPricing::default()),
             default_effort: Some(Effort::Low),
+            efforts: Some(alt.supported_efforts()),
         }
     );
 
@@ -216,7 +224,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fresh.close().await.unwrap();
     fs::remove_dir_all(&old).unwrap();
     let err = host.open(&current, Some(&row.id)).await.err().unwrap();
-    assert!(err.contains("unavailable or moved; session was not opened"));
+    assert!(err.contains("unavailable; session was not opened"));
     assert_eq!(current.settings().await.unwrap().cwd, cwd);
     current.close().await.unwrap();
 }

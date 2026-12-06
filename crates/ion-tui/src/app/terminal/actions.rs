@@ -1,6 +1,27 @@
 use ion_runtime::{CompactOutcome, RuntimeError, Session};
 
-use crate::{Action, TuiApp, TuiHost};
+use crate::{Action, TuiApp, TuiHost, UiPrefs};
+
+pub(super) async fn save_prefs(
+    session: &Session,
+    host: &impl TuiHost,
+    app: &mut TuiApp,
+    prefs: UiPrefs,
+) -> Result<(), String> {
+    if let Err(err) = host.save_ui_prefs(prefs) {
+        if let Some(s) = &app.footer.settings {
+            app.auto_compact = s.auto_compact;
+        }
+        return Err(err);
+    }
+    let enabled = prefs.auto_compact && !host.auto_compact_locked();
+    session.set_auto_compact(enabled).await.map_err(notice)?;
+    app.auto_compact = enabled;
+    if let Some(s) = &mut app.footer.settings {
+        s.auto_compact = enabled;
+    }
+    Ok(())
+}
 
 pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
     let rows = host.models();
@@ -66,6 +87,10 @@ async fn change(
     match action {
         Action::Model(id) => select_model(session, host, app, &id).await?,
         Action::Think(effort) => {
+            let settings = session.settings().await.map_err(notice)?;
+            if !host.model_meta(&settings.model).supports(effort) {
+                return Err("Thinking level unsupported by this model".into());
+            }
             session.set_effort(effort).await.map_err(notice)?;
             let settings = session.settings().await.map_err(notice)?;
             let saved = host.save_model_effort(&settings.model, effort);

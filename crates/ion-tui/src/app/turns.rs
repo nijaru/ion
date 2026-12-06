@@ -45,6 +45,8 @@ impl TuiApp {
         })?;
         if action.admits() {
             self.starting = Admission::InFlight;
+        } else if matches!(action, Action::Compact(_)) {
+            self.manual_compact = Admission::InFlight;
         }
         Some(action)
     }
@@ -54,6 +56,7 @@ impl TuiApp {
             || self.starting != Admission::Idle
             || self.active.is_some()
             || self.compacting
+            || self.manual_compact != Admission::Idle
             || self.ready_follow_up()
     }
 
@@ -61,6 +64,7 @@ impl TuiApp {
         self.active.is_none()
             && self.starting == Admission::Idle
             && !self.compacting
+            && self.manual_compact == Admission::Idle
             && !self.stopping()
             && !self.follow_ups.is_empty()
     }
@@ -96,6 +100,7 @@ impl TuiApp {
     pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
         if self.stopping()
             || self.compacting
+            || self.manual_compact != Admission::Idle
             || (follow_up && (self.starting != Admission::Idle || self.active.is_some()))
         {
             self.follow_ups.push_back(text);
@@ -117,7 +122,14 @@ impl TuiApp {
     }
 
     pub(super) fn request_stop(&mut self) {
-        if self.starting == Admission::Queued || self.ready_follow_up() {
+        if self.manual_compact == Admission::Queued {
+            self.actions.retain(|a| !matches!(a, Action::Compact(_)));
+            self.manual_compact = Admission::Idle;
+            self.status = Some(self.cancelled_compaction().into());
+        } else if self.manual_compact == Admission::InFlight {
+            self.cancel_compact = true;
+            self.status = Some("Cancelling compaction".into());
+        } else if self.starting == Admission::Queued || self.ready_follow_up() {
             if let Some(i) = self.actions.iter().position(Action::admits)
                 && let Some(Action::Submit { text, .. }) = self.actions.remove(i)
             {
@@ -183,6 +195,14 @@ impl TuiApp {
             0 => "Stopped",
             1 => "Stopped — queued prompt restored",
             _ => "Stopped — queued prompts restored",
+        }
+    }
+
+    pub(super) fn cancelled_compaction(&mut self) -> &'static str {
+        match self.recall_queue() {
+            0 => "Compaction cancelled",
+            1 => "Compaction cancelled — queued prompt restored",
+            _ => "Compaction cancelled — queued prompts restored",
         }
     }
 

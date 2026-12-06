@@ -1,17 +1,15 @@
 use std::{
     env,
     fs::{File, OpenOptions},
-    future::Future,
     io::{self, Read, Write},
     path::Path,
-    pin::Pin,
 };
 
 use tokio::process::Command;
 
 use super::{
     local::{resume, suspend},
-    tty::Terminal,
+    tty::{Shutdown, Terminal},
 };
 use crate::{ShadowDiff, TuiApp, TuiError, input::PASTE_LIMIT};
 
@@ -19,8 +17,8 @@ pub(super) async fn edit<W: Write>(
     app: &mut TuiApp,
     tty: &mut Terminal,
     out: &mut ShadowDiff<W>,
-    signal: Pin<&mut impl Future<Output = io::Result<()>>>,
-) -> Result<bool, TuiError> {
+    signal: &mut Shutdown,
+) -> Result<(), TuiError> {
     app.scheduler.immediate();
     let Some(editor) = ["VISUAL", "EDITOR"]
         .into_iter()
@@ -28,13 +26,13 @@ pub(super) async fn edit<W: Write>(
         .find(|s| !s.trim().is_empty())
     else {
         app.status = Some("Set $VISUAL or $EDITOR to edit the draft".into());
-        return Ok(false);
+        return Ok(());
     };
     let (dir, mut cmd) = match prepare(app.composer.text(), &editor, tty) {
         Ok(prepared) => prepared,
         Err(err) => {
             app.status = Some(format!("Could not prepare editor: {err}"));
-            return Ok(false);
+            return Ok(());
         }
     };
     if let Some(cwd) = app.footer.settings.as_ref().map(|s| &s.cwd) {
@@ -43,16 +41,25 @@ pub(super) async fn edit<W: Write>(
     suspend(app, tty, out).await?;
     let result = match cmd.kill_on_drop(true).spawn() {
         Ok(mut child) => tokio::select! {
-            result = child.wait() => result,
-            res = signal => {
+            biased;
+            res = signal.recv(true) => {
                 child.kill().await?;
-                res?;
-                return Ok(true);
+                return Err(TuiError::Signal(res?));
             }
+            result = child.wait() => result,
         },
         Err(err) => Err(err),
     };
+    signal.editor_done()?;
     resume(app, tty, out)?;
+    #[cfg(unix)]
+    if result
+        .as_ref()
+        .is_ok_and(|s| std::os::unix::process::ExitStatusExt::signal(s).is_some())
+    {
+        app.status = Some("Editor cancelled; draft unchanged".into());
+        return Ok(());
+    }
     let text = result.and_then(|status| {
         if !status.success() {
             return Err(io::Error::other(format!("editor exited with {status}")));
@@ -63,13 +70,14 @@ pub(super) async fn edit<W: Write>(
         Ok(text) => {
             if text != app.composer.text() {
                 app.composer.replace(0..app.composer.text().len(), &text);
+                app.check_literal_draft();
                 app.dismiss_complete();
             }
             app.status = None;
         }
         Err(err) => app.status = Some(format!("Editor failed; draft unchanged: {err}")),
     }
-    Ok(false)
+    Ok(())
 }
 
 fn prepare(text: &str, editor: &str, tty: &Terminal) -> io::Result<(tempfile::TempDir, Command)> {

@@ -17,6 +17,8 @@ use super::*;
 
 #[path = "terminal/auth.rs"]
 mod auth;
+#[path = "terminal/compaction.rs"]
+mod compaction;
 #[path = "terminal/sessions.rs"]
 mod sessions;
 
@@ -133,8 +135,8 @@ impl Pty {
     }
 
     async fn reply_cursor(&mut self) {
-        self.until("\x1b[6n").await;
-        self.send("\x1b[1;1R").await;
+        self.until("\x1b[2G\x1b[6n\x1b8").await;
+        self.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R").await;
     }
 
     async fn ready(&mut self) {
@@ -425,6 +427,52 @@ async fn model_picker_only_adds_the_subscription_catalog_after_login() {
     assert_eq!(route.effective_pricing(), None);
     tty.send("\x04").await;
     tty.done().await;
+}
+
+#[tokio::test]
+async fn editor_sigint_cancels_only_the_edit_and_reaps_the_child() {
+    use nix::{
+        sys::signal::{Signal, killpg},
+        unistd::Pid,
+    };
+
+    let cli = Cli::new();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let editor = cli.path().join("interrupt.sh");
+    let path = cli.path().join("edit-path");
+    fs::write(&editor, "#!/bin/sh\nprintf '%s' \"$1\" > \"$EDIT_PATH\"\nprintf 'partial edit' > \"$1\"\nprintf 'EDITOR_READY\\n'\nread -r line\n").unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--read-only"])
+            .process_group(0)
+            .env("VISUAL", editor)
+            .env("EDIT_PATH", &path),
+    );
+    tty.ready().await;
+    tty.send("original draft\x07").await;
+    tty.until("EDITOR_READY").await;
+    assert!(
+        tcgetattr(&tty.slave)
+            .unwrap()
+            .local_modes
+            .contains(LocalModes::ISIG)
+    );
+    let draft = PathBuf::from(fs::read_to_string(path).unwrap());
+    assert!(draft.exists());
+    killpg(
+        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
+        Signal::SIGINT,
+    )
+    .unwrap();
+    tty.reply_cursor().await;
+    let frame = tty.take_until("Editor cancelled; draft unchanged").await;
+    if !String::from_utf8_lossy(&frame).contains("original draft") {
+        tty.until("original draft").await;
+    }
+    assert!(!draft.exists());
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+    assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
 }
 
 #[tokio::test]

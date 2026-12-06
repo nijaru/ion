@@ -28,7 +28,7 @@ mod turns;
 mod usage;
 pub use host::{
     ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    unconfigured_route,
+    unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -36,6 +36,8 @@ pub use terminal::{TerminalStart, run_terminal, run_terminal_with_host, run_term
 
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
+    #[error("Terminal interrupted (exit {0})")]
+    Signal(u8),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -116,6 +118,8 @@ pub struct TuiApp {
     starting: turns::Admission,
     stop: turns::Stop,
     compacting: bool,
+    manual_compact: turns::Admission,
+    cancel_compact: bool,
     thinking: bool,
     activity: activity::Activity,
     passive: bool,
@@ -124,6 +128,8 @@ pub struct TuiApp {
     status: Option<String>,
     workspace_notice: Option<String>,
     startup_notice: Option<String>,
+    literal_draft: Option<String>,
+    auto_compact_locked: bool,
     footer: footer::Footer,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
@@ -167,6 +173,8 @@ impl TuiApp {
             starting: turns::Admission::Idle,
             stop: turns::Stop::Idle,
             compacting: false,
+            manual_compact: turns::Admission::Idle,
+            cancel_compact: false,
             thinking: false,
             activity: activity::Activity::default(),
             passive: false,
@@ -175,6 +183,8 @@ impl TuiApp {
             status: None,
             workspace_notice: None,
             startup_notice: None,
+            literal_draft: None,
+            auto_compact_locked: false,
             footer: footer::Footer::default(),
             usage: usage::SessionUsage::default(),
             menu: None,

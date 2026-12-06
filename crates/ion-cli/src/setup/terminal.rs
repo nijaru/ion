@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io::{self, IsTerminal},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -8,13 +8,13 @@ use std::{
 
 use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
-    config::{ConfigError, PROVIDERS, Route, UiSettings, catalog_models, default_model},
+    config::{ConfigError, PROVIDERS, Provider, Route, UiSettings, catalog_models, default_model},
     mcp::McpManager,
 };
 use ion_runtime::Session;
 use ion_tui::{
     ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    unconfigured_route,
+    unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -24,7 +24,7 @@ use super::{
     Setup, build_provider, discover, input, model_ref,
     profile::Options,
     reopen::{Saved, route_id},
-    saved, select,
+    saved,
 };
 
 mod files;
@@ -37,7 +37,7 @@ pub struct Host<'a> {
     mcp: Option<&'a Arc<McpManager>>,
     cli: &'a Cli,
     prefs: Cell<UiPrefs>,
-    discovered: Mutex<BTreeMap<String, Route>>,
+    discovered: Mutex<discover::Cache>,
 }
 
 impl<'a> Host<'a> {
@@ -62,22 +62,26 @@ impl<'a> Host<'a> {
 
     fn route(&self, id: &str) -> Option<Route> {
         let (provider, model) = id.split_once('/')?;
-        let s = self.setup;
-        let cfg = s.home.load().ok();
-        let discovered = self.discovered.lock().ok()?.get(id).cloned();
-        let configured = cfg
-            .as_ref()
-            .and_then(|cfg| saved(cfg, provider, model))
-            .or_else(|| saved(&s.cfg, provider, model));
+        self.route_in(&self.setup.home.load().ok()?, provider, model)
+    }
+
+    fn route_in(&self, cfg: &super::Config, provider: &str, model: &str) -> Option<Route> {
+        let cache = self.discovered.lock().ok()?;
+        let configured = saved(cfg, provider, model);
+        let found = cache.routes(cfg).find(|r| {
+            r.provider == provider
+                && r.model == model
+                && configured.is_none_or(|route| discover::same_endpoint(route, r))
+        });
         if let Some(mut route) = configured.cloned() {
-            if route.context_window.is_none()
-                && let Some(found) = discovered.filter(|r| discover::same_endpoint(&route, r))
-            {
-                route.context_window = found.context_window;
-            }
+            route.context_window = route
+                .context_window
+                .or(found.and_then(|r| r.context_window));
             return Some(route);
         }
-        discovered.or_else(|| select(&s.cfg, Some(id)).ok())
+        found
+            .cloned()
+            .or_else(|| Provider::find(provider).map(|p| p.route(model)))
     }
 
     fn resolve_model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
@@ -105,37 +109,40 @@ impl<'a> Host<'a> {
         } else {
             (cwd, None)
         };
-        let model = paused.as_ref().unwrap_or(&settings.model);
-        (setup.client, setup.model) = if model.provider.0 == UNCONFIGURED_PROVIDER {
-            unconfigured_route()
+        let cfg = setup.home.load()?;
+        let model = if let Some(model) = paused {
+            Some(model)
+        } else if id.is_none()
+            && !settings.model_available
+            && current.passive_authority().await?.is_some()
+        {
+            cfg.active.clone().map(model_ref)
         } else {
-            self.resolve_model(&route_id(model)).map_err(input)?
+            (settings.model.provider.0 != UNCONFIGURED_PROVIDER).then_some(settings.model.clone())
         };
-        let route = self.route(&route_id(&setup.model));
+        let route = model
+            .as_ref()
+            .and_then(|m| self.route_in(&cfg, &m.provider.0, &m.model.0));
+        (setup.client, setup.model) = route
+            .as_ref()
+            .and_then(|r| {
+                build_provider(&setup.home, r)
+                    .ok()
+                    .map(|p| (p, model_ref(r.clone())))
+            })
+            .unwrap_or_else(|| unavailable_route(model));
         let window = route.as_ref().and_then(Route::effective_context_window);
-        let opts = Options::from(self.cli);
-        let effort = if paused.is_some() && setup.model != settings.model {
-            opts.effort.or(route.and_then(|r| r.default_effort))
-        } else {
+        setup.opts.effort = if setup.model == settings.model {
             settings.effort
+        } else {
+            Options::from(self.cli)
+                .effort
+                .or(route.as_ref().and_then(Route::supported_default_effort))
         };
-        let setup = tokio::task::spawn_blocking(move || -> Result<_> {
-            let cfg = setup.home.load()?;
-            if cfg.compaction != setup.cfg.compaction {
-                setup.cfg = Arc::new(cfg);
-                setup.opts = opts;
-                setup
-                    .opts
-                    .prepare(&setup.cfg.compaction, window, setup.resolver())?;
-            } else {
-                setup
-                    .opts
-                    .set_context_window(setup.opts.context_window(&cfg.compaction, window));
-            }
-            setup.opts.effort = effort;
-            Ok(setup)
-        })
-        .await??;
+        setup.cfg = Arc::new(cfg);
+        setup
+            .opts
+            .prepare_compaction(&setup.cfg.compaction, window, setup.summarizer(true))?;
         setup
             .open_at(
                 Some(cwd),
@@ -158,28 +165,26 @@ impl TuiHost for Host<'_> {
     fn models(&self) -> Vec<PickerRow<String>> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
-        let live = s.home.load().ok();
-        let cached = self
-            .discovered
-            .lock()
-            .map(|rows| rows.clone())
-            .unwrap_or_default();
-        let cfg = live.as_ref().unwrap_or(&s.cfg);
+        let Ok(cfg) = s.home.load() else {
+            return Vec::new();
+        };
+        let cached: Vec<_> = match self.discovered.lock() {
+            Ok(cache) => cache.routes(&cfg).cloned().collect(),
+            Err(_) => return Vec::new(),
+        };
         let codex = AuthStore::new(s.home.clone()).status().is_usable();
         let available = |route: &Route| {
             (route.provider != CODEX_PROVIDER_ID || codex) && s.home.resolve_endpoint(route).is_ok()
         };
-        let mut rows: Vec<_> = [cfg, &s.cfg]
-            .into_iter()
-            .flat_map(|cfg| cfg.routes.iter().chain(&cfg.active))
-            .chain(cached.values())
+        let mut rows: Vec<_> = discover::seeds(&cfg)
+            .chain(&cached)
             .filter(|r| !r.provider.is_empty())
             .map(|route| (route_key(route), route))
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| PickerRow {
                 label: id.clone(),
                 id,
-                available: available(saved(cfg, &route.provider, &route.model).unwrap_or(route)),
+                available: available(route),
             })
             .collect();
         let id = route_id(&s.model);
@@ -217,33 +222,22 @@ impl TuiHost for Host<'_> {
         rows
     }
 
-    async fn discover_models(&self) -> Vec<PickerRow<String>> {
+    async fn discover_models(&self) {
         let home = self.setup.home.clone();
         let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || home.load()).await else {
-            return Vec::new();
+            return;
         };
-        let routes: Vec<_> = cfg.active.iter().chain(&cfg.routes).cloned().collect();
-        let found = discover::models(&self.setup.home, &routes).await;
-        let Ok(mut cache) = self.discovered.lock() else {
-            return Vec::new();
+        let (generation, routes) = match self.discovered.lock() {
+            Ok(mut cache) => cache.begin(&cfg),
+            Err(_) => return,
         };
-        let mut rows = Vec::new();
-        let mut seen = BTreeSet::new();
-        for route in found {
-            let id = route_key(&route);
-            if saved(&cfg, &route.provider, &route.model)
-                .is_none_or(|r| discover::same_endpoint(r, &route))
-                && seen.insert(id.clone())
-            {
-                cache.insert(id.clone(), route);
-                rows.push(PickerRow {
-                    label: id.clone(),
-                    id,
-                    available: true,
-                });
-            }
+        let found = discover::models(self.setup.home.clone(), routes).await;
+        let home = self.setup.home.clone();
+        if let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || home.load()).await
+            && let Ok(mut cache) = self.discovered.lock()
+        {
+            cache.replace(generation, &cfg, found);
         }
-        rows
     }
 
     fn login_providers(&self) -> Vec<PickerRow<String>> {
@@ -279,6 +273,10 @@ impl TuiHost for Host<'_> {
         self.prefs.get()
     }
 
+    fn auto_compact_locked(&self) -> bool {
+        self.cli.tuning.no_compaction
+    }
+
     fn save_ui_prefs(&self, prefs: UiPrefs) -> std::result::Result<(), String> {
         self.setup
             .home
@@ -290,7 +288,9 @@ impl TuiHost for Host<'_> {
                     show_cache_hit: prefs.show_cache_hit,
                     show_thinking: prefs.show_thinking,
                 };
-                cfg.compaction.enabled = prefs.auto_compact;
+                if !self.auto_compact_locked() {
+                    cfg.compaction.enabled = prefs.auto_compact;
+                }
                 Ok(())
             })
             .map_err(|err| err.to_string())?;
@@ -308,7 +308,8 @@ impl TuiHost for Host<'_> {
         let s = self.setup;
         ModelMeta {
             context_window: s.opts.context_window(&s.cfg.compaction, window),
-            default_effort: route.as_ref().and_then(|r| r.default_effort),
+            default_effort: route.as_ref().and_then(Route::supported_default_effort),
+            efforts: route.as_ref().map(Route::supported_efforts),
             pricing: route
                 .and_then(|r| r.effective_pricing())
                 .map(|p| ModelPricing {
@@ -354,15 +355,15 @@ impl TuiHost for Host<'_> {
     }
 
     fn save_active_model(&self, id: &str) -> std::result::Result<(), String> {
-        let route = self
-            .route(id)
+        let (provider, model) = id
+            .split_once('/')
             .ok_or_else(|| format!("unknown route {id}"))?;
         self.setup
             .home
-            .update_config::<_, ConfigError>(|cfg| {
-                let route = saved(cfg, &route.provider, &route.model)
-                    .cloned()
-                    .unwrap_or(route);
+            .update_config(|cfg| -> Result<()> {
+                let route = self
+                    .route_in(cfg, provider, model)
+                    .ok_or_else(|| super::input(format!("unknown route {id}")))?;
                 store_route(cfg, &route);
                 cfg.active = Some(route);
                 Ok(())
@@ -375,16 +376,21 @@ impl TuiHost for Host<'_> {
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
-        let id = route_id(model);
-        let route = self
-            .route(&id)
-            .ok_or_else(|| format!("unknown route {id}"))?;
         self.setup
             .home
-            .update_config::<_, ConfigError>(|cfg| {
-                let mut route = saved(cfg, &route.provider, &route.model)
-                    .cloned()
-                    .unwrap_or(route);
+            .update_config(|cfg| -> Result<()> {
+                let mut route = self
+                    .route_in(cfg, &model.provider.0, &model.model.0)
+                    .ok_or_else(|| super::input(format!("unknown route {}", route_id(model))))?;
+                if let Some(level) = effort
+                    && !route.supported_efforts().contains(&level)
+                {
+                    return Err(super::input(format!(
+                        "Thinking level {} is unsupported by this model",
+                        level.label()
+                    ))
+                    .into());
+                }
                 route.default_effort = effort;
                 if cfg
                     .active

@@ -4,7 +4,7 @@ use std::{
 };
 
 use futures_util::{StreamExt, stream};
-use ion_coding::config::{IonHome, PROVIDERS, Route};
+use ion_coding::config::{Config, IonHome, PROVIDERS, Route};
 use ion_wire::http::{Endpoint, WireFormat};
 use reqwest::{
     Client, Url,
@@ -16,7 +16,63 @@ use serde_json::Value;
 const BODY_LIMIT: usize = 256 * 1024;
 const MODEL_LIMIT: usize = 200;
 
-pub(super) async fn models(home: &IonHome, routes: &[Route]) -> Vec<Route> {
+type Key = (String, Url);
+pub(super) type Snapshots = BTreeMap<Key, Snapshot>;
+
+pub(super) struct Snapshot {
+    seed: Route,
+    rows: Vec<Route>,
+}
+
+impl Snapshot {
+    fn backed_by(&self, cfg: &Config) -> bool {
+        let seed = &self.seed;
+        super::saved(cfg, &seed.provider, &seed.model).is_some_and(|r| {
+            same_endpoint(r, seed)
+                && r.api_key_env == seed.api_key_env
+                && r.chat_token_field == seed.chat_token_field
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    routes: Vec<Route>,
+    generation: u64,
+    snapshots: Snapshots,
+}
+
+pub(super) fn seeds(cfg: &Config) -> impl Iterator<Item = &Route> {
+    let mut seen = HashSet::new();
+    cfg.active
+        .iter()
+        .chain(&cfg.routes)
+        .filter(move |r| seen.insert((&r.provider, &r.model)))
+}
+
+impl Cache {
+    pub fn begin(&mut self, cfg: &Config) -> (u64, Vec<Route>) {
+        self.snapshots.retain(|_, snapshot| snapshot.backed_by(cfg));
+        self.routes = seeds(cfg).cloned().collect();
+        self.generation += 1;
+        (self.generation, self.routes.clone())
+    }
+
+    pub fn replace(&mut self, generation: u64, cfg: &Config, found: Snapshots) {
+        if generation == self.generation && seeds(cfg).eq(&self.routes) {
+            self.snapshots.extend(found);
+        }
+    }
+
+    pub fn routes<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = &'a Route> {
+        self.snapshots
+            .values()
+            .filter(|s| s.backed_by(cfg))
+            .flat_map(|s| &s.rows)
+    }
+}
+
+pub(super) async fn models(home: IonHome, routes: Vec<Route>) -> Snapshots {
     let Ok(client) = Client::builder()
         .timeout(Duration::from_secs(2))
         .redirect(Policy::none())
@@ -24,8 +80,25 @@ pub(super) async fn models(home: &IonHome, routes: &[Route]) -> Vec<Route> {
         .no_proxy()
         .build()
     else {
-        return Vec::new();
+        return BTreeMap::new();
     };
+    let Ok(endpoints) = tokio::task::spawn_blocking(move || endpoints(&home, routes)).await else {
+        return BTreeMap::new();
+    };
+    stream::iter(endpoints.into_iter().map(|(key, (seed, ep))| {
+        let client = &client;
+        async move {
+            let rows = probe(client, ep, key.1.clone(), &seed).await?;
+            Some((key, Snapshot { seed, rows }))
+        }
+    }))
+    .buffered(4)
+    .filter_map(std::future::ready)
+    .collect()
+    .await
+}
+
+fn endpoints(home: &IonHome, routes: Vec<Route>) -> BTreeMap<Key, (Route, Endpoint)> {
     let cloud: HashSet<_> = PROVIDERS
         .iter()
         .filter_map(|p| Url::parse(p.endpoint).ok())
@@ -38,7 +111,7 @@ pub(super) async fn models(home: &IonHome, routes: &[Route]) -> Vec<Route> {
         {
             continue;
         }
-        let Ok(ep) = home.resolve_endpoint(route) else {
+        let Ok(ep) = home.resolve_endpoint(&route) else {
             continue;
         };
         if ep
@@ -51,7 +124,7 @@ pub(super) async fn models(home: &IonHome, routes: &[Route]) -> Vec<Route> {
         let Some(url) = models_url(ep.base_url.clone()) else {
             continue;
         };
-        match endpoints.entry((route.provider.as_str(), url)) {
+        match endpoints.entry((route.provider.clone(), url)) {
             Entry::Vacant(entry) => {
                 entry.insert((route, ep));
             }
@@ -63,16 +136,7 @@ pub(super) async fn models(home: &IonHome, routes: &[Route]) -> Vec<Route> {
             _ => {}
         }
     }
-    stream::iter(endpoints.into_iter().map(|((_, url), (route, ep))| {
-        let client = &client;
-        async move { probe(client, ep, url, route).await.unwrap_or_default() }
-    }))
-    .buffered(4)
-    .collect::<Vec<_>>()
-    .await
-    .into_iter()
-    .flatten()
-    .collect()
+    endpoints
 }
 
 pub(super) fn same_endpoint(saved: &Route, found: &Route) -> bool {
@@ -113,6 +177,9 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
         buf.extend_from_slice(&bytes);
     }
     let body: Value = serde_json::from_slice(&buf).ok()?;
+    if !body["data"].is_array() && !body["models"].is_array() {
+        return None;
+    }
     let mut models = BTreeMap::<&str, Option<u64>>::new();
     for row in ["data", "models"]
         .iter()
@@ -145,6 +212,62 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
+    let route = |model: &str, port| Route {
+        provider: "local".into(),
+        model: model.into(),
+        endpoint: format!("http://localhost:{port}/v1"),
+        wire: WireFormat::ChatCompletions,
+        api_key_env: None,
+        chat_token_field: None,
+        context_window: None,
+        pricing: None,
+        default_effort: None,
+    };
+    let a = route("seed-a", 8000);
+    let b = route("seed-b", 8001);
+    let found = |seed: &Route, rows| {
+        let url = models_url(Url::parse(&seed.endpoint).unwrap()).unwrap();
+        (
+            (seed.provider.clone(), url),
+            Snapshot {
+                seed: seed.clone(),
+                rows,
+            },
+        )
+    };
+    let mut cfg = Config {
+        routes: vec![a.clone(), b.clone()],
+        ..Config::default()
+    };
+    let mut cache = Cache::default();
+    let (g, _) = cache.begin(&cfg);
+    cache.replace(
+        g,
+        &cfg,
+        [
+            found(&a, vec![route("old", 8000)]),
+            found(&b, vec![route("other", 8001)]),
+        ]
+        .into(),
+    );
+    let (g, _) = cache.begin(&cfg);
+    cache.replace(g, &cfg, [found(&a, vec![])].into());
+    assert_eq!(
+        cache
+            .routes(&cfg)
+            .map(|r| r.model.as_str())
+            .collect::<Vec<_>>(),
+        ["other"]
+    );
+    let (g, _) = cache.begin(&cfg);
+    cfg.routes[1] = route("seed-b", 8002);
+    cache.replace(g, &cfg, [found(&b, vec![route("late", 8001)])].into());
+    assert_eq!(cache.routes(&cfg).count(), 0);
 }
 
 #[cfg(test)]

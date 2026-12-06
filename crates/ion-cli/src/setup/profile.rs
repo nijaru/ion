@@ -48,10 +48,20 @@ impl Options {
         route_window: Option<u64>,
         resolve: RouteResolver,
     ) -> io::Result<()> {
-        let window = self.context_window(cfg, route_window);
         let t = &mut self.tuning;
         t.system_prompt = t.system_prompt.take().map(prompt_text).transpose()?;
         t.append_system_prompt = t.append_system_prompt.take().map(prompt_text).transpose()?;
+        self.prepare_compaction(cfg, route_window, resolve)
+    }
+
+    pub(super) fn prepare_compaction(
+        &mut self,
+        cfg: &CompactionSettings,
+        route_window: Option<u64>,
+        resolve: RouteResolver,
+    ) -> io::Result<()> {
+        let window = self.context_window(cfg, route_window);
+        let t = &self.tuning;
         let enabled = cfg.enabled && !t.no_compaction;
         let model = t.compaction_model.as_ref().or(cfg.model.as_ref());
         self.compaction = CompactionPolicy {
@@ -81,10 +91,6 @@ impl Options {
             .context_window
             .or(route_window)
             .or(cfg.context_window)
-    }
-
-    pub(super) fn set_context_window(&mut self, window: Option<u64>) {
-        self.compaction.context_window = window;
     }
 }
 

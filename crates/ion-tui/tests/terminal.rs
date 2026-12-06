@@ -97,7 +97,10 @@ async fn fixture() {
     } else {
         Mode::Inline
     };
-    run_terminal_with_mode(&session, mode).await.unwrap();
+    match run_terminal_with_mode(&session, mode).await {
+        Ok(()) | Err(ion_tui::TuiError::Signal(131 | 143)) => {}
+        Err(err) => panic!("{err}"),
+    }
     if scenario == "compact" {
         assert!(!session.status_detail().await.unwrap().compacting);
         let records = session.page(ion_core::Seq(0), 32).await.unwrap();

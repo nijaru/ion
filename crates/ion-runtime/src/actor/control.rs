@@ -108,6 +108,19 @@ impl SessionActor {
                     .await
                     .map(|tokens| crate::SessionSettings {
                         model: self.profile.model.clone(),
+                        model_available: self.profile.provider.available(),
+                        compaction_model: self
+                            .profile
+                            .compaction
+                            .summarizer
+                            .as_ref()
+                            .map(|(_, m)| m.clone()),
+                        compaction_available: self
+                            .profile
+                            .compaction
+                            .summarizer
+                            .as_ref()
+                            .is_none_or(|(p, _)| p.available()),
                         effort: self.profile.effort,
                         cwd: self.profile.cwd.clone(),
                         context_window: self.profile.compaction.context_window,
@@ -123,7 +136,22 @@ impl SessionActor {
                 effort,
                 tx,
             } => {
-                let out = self.idle().await.and_then(|()| {
+                let out = match self.idle().await {
+                    Err(RuntimeError::PassiveTurn(turn)) => self.head().await.and_then(|head| {
+                        if head
+                            .active
+                            .as_ref()
+                            .and_then(|a| a.authority())
+                            .is_some_and(|a| a.model() == &model)
+                        {
+                            Ok(())
+                        } else {
+                            Err(RuntimeError::PassiveTurn(turn))
+                        }
+                    }),
+                    out => out,
+                }
+                .and_then(|()| {
                     if model.provider.0.is_empty() || model.model.0.is_empty() {
                         return Err(RuntimeError::InvalidConfig("invalid model route".into()));
                     }
@@ -143,15 +171,37 @@ impl SessionActor {
                 });
                 reply(tx, out)?;
             }
+            Command::SetCompactionProvider { summarizer, tx } => {
+                let out = if self.compacting {
+                    Err(RuntimeError::Compacting)
+                } else if self.has_active_worker() {
+                    self.idle().await
+                } else {
+                    Arc::make_mut(&mut self.profile).compaction.summarizer = summarizer;
+                    Ok(())
+                };
+                reply(tx, out)?;
+            }
+            Command::SetAutoCompact { enabled, tx } => {
+                Arc::make_mut(&mut self.profile).compaction.enabled = enabled;
+                reply(tx, Ok(()))?;
+            }
             Command::SetEffort { effort, tx } => {
                 let out = self.idle().await.map(|()| {
                     Arc::make_mut(&mut self.profile).effort = effort;
                 });
                 reply(tx, out)?;
             }
-            Command::Compact { instructions, tx } => {
+            Command::Compact {
+                instructions,
+                cancel,
+                tx,
+            } => {
+                if cancel.is_cancelled() {
+                    return reply(tx, Ok(crate::CompactOutcome::Cancelled));
+                }
                 let out = match self.idle().await {
-                    Ok(()) => self.compact(instructions).await,
+                    Ok(()) => self.compact(instructions, cancel).await,
                     Err(err) => Err(err),
                 };
                 match out {
@@ -161,6 +211,12 @@ impl SessionActor {
                 }
             }
             Command::Submit { key, input, tx } => {
+                if !self.profile.provider.available() {
+                    return reply(
+                        tx,
+                        Err(ion_wire::WireError::Auth("No model available".into()).into()),
+                    );
+                }
                 if !self.compacting && self.head().await?.active.is_none() {
                     self.activate();
                 }

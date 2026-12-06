@@ -16,8 +16,10 @@ use crate::{
     screen::{Modes, terminal_size},
 };
 
+mod cursor;
 mod restore;
 
+use cursor::{Paste, Reply};
 use restore::Guard;
 
 pub(super) struct Terminal {
@@ -28,7 +30,7 @@ pub(super) struct Terminal {
     decoder: Decoder,
     paste: Paste,
     initial_cursor: Option<(u16, u16)>,
-    cursor_probe: CursorProbe,
+    probe_failed: bool,
     early: VecDeque<TermEvent>,
     deadline: Option<Instant>,
     eof: bool,
@@ -57,7 +59,7 @@ impl Terminal {
             decoder: Decoder::default(),
             paste: Paste::default(),
             initial_cursor: None,
-            cursor_probe: CursorProbe::default(),
+            probe_failed: false,
             early: VecDeque::new(),
             deadline: None,
             eof: false,
@@ -111,20 +113,22 @@ impl Terminal {
 
     fn probe_cursor(&mut self) -> Option<(u16, u16)> {
         const TIMEOUT: Duration = Duration::from_millis(100);
-        if !self.cursor_probe.ready(Instant::now(), &self.paste) {
+        if self.probe_failed || self.paste.active || self.paste.matched != 0 {
             return None;
         }
         let geometry = size(&self.fd).ok()?;
+        if geometry.0 < 2 {
+            return None;
+        }
         let at = Instant::now() + TIMEOUT;
-        write(&self.fd, b"\x1b[6n", TIMEOUT).ok()?;
+        self.probe_failed = true;
+        write(&self.fd, cursor::QUERY, TIMEOUT).ok()?;
         let mut input = Vec::new();
         let mut buf = [0; 4096];
         let mut cursor = None;
-        let mut timed_out = false;
         while input.len() < buf.len() {
             let left = at.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                timed_out = true;
                 break;
             }
             let timeout = Timespec {
@@ -132,10 +136,7 @@ impl Terminal {
                 tv_nsec: left.subsec_nanos().into(),
             };
             match poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&timeout)) {
-                Ok(0) => {
-                    timed_out = true;
-                    break;
-                }
+                Ok(0) => break,
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(_) => break,
@@ -145,9 +146,9 @@ impl Terminal {
                 Ok(0) => break,
                 Ok(n) => {
                     input.extend_from_slice(&buf[..n]);
-                    match take_cursor(&mut input, geometry) {
+                    match cursor::take(&mut input, geometry) {
                         Reply::Pending => {}
-                        Reply::Paste => break,
+                        Reply::Ambiguous => break,
                         Reply::Cursor(x, y) => {
                             cursor = Some((x, y));
                             break;
@@ -160,9 +161,8 @@ impl Terminal {
             }
         }
         self.paste.feed(&input);
-        if timed_out {
-            self.cursor_probe.timeout(Instant::now(), &self.paste);
-        }
+        // After a failed probe, a delayed reply could be mistaken for a later one.
+        self.probe_failed = cursor.is_none();
         self.early.extend(self.decoder.feed(&input));
         self.deadline = self
             .decoder
@@ -235,104 +235,6 @@ impl Terminal {
     }
 }
 
-#[derive(Default)]
-struct CursorProbe {
-    retry_at: Option<Instant>,
-}
-
-impl CursorProbe {
-    const COOLDOWN: Duration = Duration::from_millis(500);
-
-    fn ready(&self, now: Instant, paste: &Paste) -> bool {
-        !paste.active && paste.matched == 0 && self.retry_at.is_none_or(|at| now >= at)
-    }
-
-    fn timeout(&mut self, now: Instant, paste: &Paste) {
-        if !paste.active && paste.matched == 0 {
-            self.retry_at = Some(now + Self::COOLDOWN);
-        }
-    }
-}
-
-// CPR is demultiplexed before decoding, including when a paste spans reads.
-#[derive(Default)]
-struct Paste {
-    active: bool,
-    matched: usize,
-}
-
-impl Paste {
-    fn feed(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.push(b);
-        }
-    }
-
-    fn push(&mut self, b: u8) {
-        let marker = if self.active {
-            b"\x1b[201~"
-        } else {
-            b"\x1b[200~"
-        };
-        if b == marker[self.matched] {
-            self.matched += 1;
-            if self.matched == marker.len() {
-                self.active = !self.active;
-                self.matched = 0;
-            }
-        } else {
-            self.matched = usize::from(b == 27);
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Reply {
-    Pending,
-    Paste,
-    Cursor(u16, u16),
-}
-
-fn take_cursor(buf: &mut Vec<u8>, (w, h): (u16, u16)) -> Reply {
-    fn number(s: &[u8]) -> Option<(u16, &[u8])> {
-        let end = s.iter().take_while(|b| b.is_ascii_digit()).count();
-        Some((
-            std::str::from_utf8(&s[..end]).ok()?.parse().ok()?,
-            &s[end..],
-        ))
-    }
-
-    fn parse(s: &[u8]) -> Option<(u16, u16, &[u8])> {
-        let (row, tail) = number(s.strip_prefix(b"\x1b[")?)?;
-        let (col, tail) = number(tail.strip_prefix(b";")?)?;
-        Some((col, row, tail.strip_prefix(b"R")?))
-    }
-
-    let mut paste = Paste::default();
-    let mut reply = None;
-    for (i, &b) in buf.iter().enumerate() {
-        if !paste.active
-            && reply.is_none()
-            && b == 27
-            && let Some((x, y, tail)) = parse(&buf[i..])
-            && (1..=w).contains(&x)
-            && (1..=h).contains(&y)
-        {
-            reply = Some((i..buf.len() - tail.len(), x - 1, y - 1));
-        }
-        paste.push(b);
-    }
-    if paste.active {
-        return Reply::Paste;
-    }
-    if let Some((range, x, y)) = reply {
-        buf.drain(range);
-        Reply::Cursor(x, y)
-    } else {
-        Reply::Pending
-    }
-}
-
 fn size(fd: &File) -> io::Result<(u16, u16)> {
     let size = tcgetwinsize(fd)?;
     Ok(terminal_size(size.ws_col, size.ws_row))
@@ -377,38 +279,6 @@ fn write(mut fd: &File, mut buf: &[u8], timeout: Duration) -> io::Result<()> {
 
 #[cfg(test)]
 #[test]
-fn cursor_reply_can_split_without_consuming_keys() {
-    use crate::Key;
-
-    let mut buf = b"a\x1b[8;".to_vec();
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
-    buf.extend_from_slice(b"1R\x1b[Db");
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Cursor(0, 7));
-    assert_eq!(
-        Decoder::default().feed(&buf),
-        [Key::Char('a'), Key::Left, Key::Char('b')].map(TermEvent::Key)
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn cursor_reply_never_extracts_pasted_bytes() {
-    let mut buf = b"\x1b[20".to_vec();
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
-    buf.extend_from_slice(b"0~a\x1b[8;1Rb");
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Paste);
-    buf.extend_from_slice(b"\x1b[201~");
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
-    buf.extend_from_slice(b"\x1b[24;80R");
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Cursor(79, 23));
-    assert_eq!(
-        Decoder::default().feed(&buf),
-        [TermEvent::Paste("a\x1b[8;1Rb".into())]
-    );
-}
-
-#[cfg(test)]
-#[test]
 fn input_tracks_paste_across_reads() {
     let mut paste = Paste::default();
     paste.feed(b"\x1b[2");
@@ -419,52 +289,40 @@ fn input_tracks_paste_across_reads() {
     assert!(!paste.active);
 }
 
-#[cfg(test)]
-#[test]
-fn cursor_reply_rejects_coordinates_outside_the_viewport() {
-    let bytes = b"\x1b[0;1R\x1b[1;0R\x1b[25;1R\x1b[1;81R\x1b[65536;1R";
-    let mut buf = bytes.to_vec();
-    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
-    assert_eq!(buf, bytes);
+pub(super) struct Shutdown {
+    term: tokio::signal::unix::Signal,
+    int: tokio::signal::unix::Signal,
+    quit: tokio::signal::unix::Signal,
+    hup: tokio::signal::unix::Signal,
 }
 
-#[cfg(test)]
-#[test]
-fn cursor_timeout_skips_resize_probes_until_cooldown_expires() {
-    let now = Instant::now();
-    let mut probe = CursorProbe::default();
-    let mut paste = Paste::default();
-    assert!(probe.ready(now, &paste));
-    paste.feed(b"\x1b[20");
-    assert!(!probe.ready(now, &paste));
-    probe.timeout(now, &paste);
-    paste.feed(b"0~text");
-    assert!(!probe.ready(now, &paste));
-    probe.timeout(now, &paste);
-    paste.feed(b"\x1b[201~");
-    assert!(probe.ready(now, &paste));
-
-    probe.timeout(now, &paste);
-    for ms in [0, 16, 100, 499] {
-        assert!(!probe.ready(now + Duration::from_millis(ms), &paste));
+impl Shutdown {
+    pub fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            term: signal(SignalKind::terminate())?,
+            int: signal(SignalKind::interrupt())?,
+            quit: signal(SignalKind::quit())?,
+            hup: signal(SignalKind::hangup())?,
+        })
     }
-    assert!(probe.ready(now + CursorProbe::COOLDOWN, &paste));
-}
 
-pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let mut term = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut quit = signal(SignalKind::quit())?;
-    let mut hup = signal(SignalKind::hangup())?;
-    Ok(async move {
-        tokio::select! {
-            _ = term.recv() => {},
-            _ = interrupt.recv() => {},
-            _ = quit.recv() => {},
-            _ = hup.recv() => {},
+    pub async fn recv(&mut self, editor: bool) -> io::Result<u8> {
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.term.recv() => return Ok(143),
+                _ = self.hup.recv() => return Ok(129),
+                _ = self.quit.recv() => return Ok(131),
+                _ = self.int.recv() => if !editor { return Ok(130) },
+            }
         }
+    }
+
+    pub fn editor_done(&mut self) -> io::Result<()> {
+        // The child shares the foreground group. Don't replay its pending Ctrl-C in raw mode.
+        use tokio::signal::unix::{SignalKind, signal};
+        self.int = signal(SignalKind::interrupt())?;
         Ok(())
-    })
+    }
 }

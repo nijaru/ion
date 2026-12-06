@@ -4,13 +4,13 @@ use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
 
 use super::*;
 
-async fn request(sock: &TcpListener) -> (tokio::net::TcpStream, Value) {
+pub(super) async fn request(sock: &TcpListener) -> (tokio::net::TcpStream, Value) {
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
     (conn, req)
 }
 
-async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
+pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
     respond(
         conn,
         &[
@@ -50,7 +50,7 @@ async fn initial_cli_and_stdin_prompts_are_literal() {
     }
 }
 
-async fn paused(home: &IonHome, route: &Route, cwd: &Path) -> PathBuf {
+async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> PathBuf {
     let rt = Runtime::builder(
         HttpProvider::new(home.resolve_endpoint(route).unwrap()).unwrap(),
         ModelRef {
@@ -79,7 +79,10 @@ async fn paused(home: &IonHome, route: &Route, cwd: &Path) -> PathBuf {
                 role: Role::User,
                 parts: vec![ContentPart::Text("unfinished fixture".into())],
             },
-            authority: rt.profile().authority(),
+            authority: rt
+                .profile()
+                .authority()
+                .with_cwd(saved_cwd.to_str().unwrap()),
             wall_ms: WallMs(1),
         },
     )
@@ -105,7 +108,17 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
         today.default_effort = Some(Effort::High);
         let old = route("recorded", addr);
         let home = save(&cli, vec![today, old.clone()]);
-        let path = paused(&home, &old, &cwd).await;
+        let alias = cli.path().join("alias");
+        std::os::unix::fs::symlink(&cwd, &alias).unwrap();
+        let path = paused(&home, &old, &cwd, &alias).await;
+        assert_eq!(
+            SqliteHistory::open(&path)
+                .unwrap()
+                .last_workspace()
+                .unwrap()
+                .as_deref(),
+            alias.to_str()
+        );
         let mut cmd = cli.cmd(["--read-only"]);
         cmd.arg(if flag == "/resume" {
             "--no-session"
@@ -163,6 +176,62 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
                 .unwrap()
                 .is_none()
         );
+        assert_eq!(active(&home).model, "today");
+    }
+}
+
+#[tokio::test]
+async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
+    use ion_coding::auth::AuthStore;
+
+    let Some(sock) = listen().await else { return };
+    for flag in ["-c", "-r"] {
+        let cli = Cli::new();
+        let cwd = cli.path().join("workspace");
+        fs::create_dir(&cwd).unwrap();
+        let mut old = route("recorded", sock.local_addr().unwrap());
+        old.provider = "recorded-local".into();
+        old.api_key_env = Some("ION_PTY_RECORDED_KEY".into());
+        let home = save(
+            &cli,
+            vec![route("today", sock.local_addr().unwrap()), old.clone()],
+        );
+        let store = AuthStore::new(home.clone());
+        store
+            .save_api_key(&old.provider, "old-key".into())
+            .await
+            .unwrap();
+        let path = paused(&home, &old, &cwd, &cwd).await;
+        let before = SqliteHistory::open(&path).unwrap().head().unwrap().rev;
+        store.remove_api_key(&old.provider).await.unwrap();
+        let mut tty = Pty::open(cli.cmd(["--read-only", flag]).current_dir(&cwd));
+        tty.reply_cursor().await;
+        if flag == "-r" {
+            tty.until("unfinished fixture").await;
+            tty.send("\r").await;
+        }
+        tty.until("Paused turn requires recorded-local/recorded; run /login to recover or /new")
+            .await;
+        tty.send("/recover\r").await;
+        tty.until("Paused model unavailable").await;
+        assert_eq!(
+            SqliteHistory::open(&path).unwrap().head().unwrap().rev,
+            before
+        );
+        super::auth::login_key(&mut tty, &old.provider).await;
+        tty.until("Active model recorded-local/recorded reloaded")
+            .await;
+        tty.send("/recover\r").await;
+        let (mut conn, headers, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
+        assert_eq!(
+            headers["authorization"],
+            format!("Bearer {}", super::auth::KEY)
+        );
+        assert_eq!(decode(&req)["model"], "recorded");
+        say(&mut conn, "recovered exact route").await;
+        tty.until("recovered exact route").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
         assert_eq!(active(&home).model, "today");
     }
 }

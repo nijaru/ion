@@ -1,8 +1,4 @@
-use std::{
-    future::Future,
-    io::{self, Write},
-    pin::Pin,
-};
+use std::io::Write;
 
 use ion_runtime::Session;
 use ion_wire::ModelRef;
@@ -10,14 +6,14 @@ use ion_wire::ModelRef;
 use super::{
     actions::{multi_provider, select_model},
     local::{resume, suspend},
-    tty::Terminal,
+    tty::{Shutdown, Terminal},
 };
 use crate::{
     ShadowDiff, TuiApp, TuiError, TuiHost,
     app::{
         commands::{Choice, MenuKind},
         footer::Footer,
-        host::{is_unconfigured, unconfigured_route},
+        host::{is_unconfigured, unavailable_route},
     },
 };
 
@@ -53,28 +49,28 @@ pub(super) async fn login<W: Write>(
     out: &mut ShadowDiff<W>,
     host: &impl TuiHost,
     provider: &str,
-    signal: Pin<&mut impl Future<Output = io::Result<()>>>,
-) -> Result<bool, TuiError> {
+    signal: &mut Shutdown,
+) -> Result<(), TuiError> {
     app.scheduler.immediate();
     let status = session.status_detail().await?;
     if status.compacting
-        || (status.active_turn.is_some()
-            && (!status.passive || session.settings().await?.model.provider.0 == provider))
+        || app.manual_compact != crate::app::turns::Admission::Idle
+        || (status.active_turn.is_some() && !status.passive)
     {
         app.status = Some("Wait for the current turn to finish before signing in".into());
-        return Ok(false);
+        return Ok(());
     }
     suspend(app, tty, out).await?;
     let result = tokio::select! {
         result = host.login(provider) => result,
-        res = signal => return res.map(|()| true).map_err(Into::into),
+        res = signal.recv(false) => return Err(TuiError::Signal(res?)),
     };
     resume(app, tty, out)?;
     app.status = Some(match result {
         Ok(msg) => signed_in(session, host, app, provider, msg).await?,
         Err(err) => err,
     });
-    Ok(false)
+    Ok(())
 }
 
 async fn signed_in(
@@ -85,29 +81,20 @@ async fn signed_in(
     msg: String,
 ) -> Result<String, TuiError> {
     let model = session.settings().await?.model;
-    let msg = if model.provider.0 == provider {
-        let id = format!("{provider}/{}", model.model.0);
-        let route = host.model(&id);
-        if let Some(err) = apply_route(session, host, app, route).await? {
-            format!("{msg} · Could not reload {id}: {err}")
-        } else {
-            login_notice(host, &model, msg)
-        }
-    } else if is_unconfigured(&model)
+    let mut msg = reload(session, host, app, provider, msg, false).await?;
+    if is_unconfigured(&model)
+        && session.passive_authority().await?.is_none()
         && let Some(id) = host.default_model_for(provider)
     {
-        match select_model(session, host, app, &id).await {
+        msg = match select_model(session, host, app, &id).await {
             Ok(()) => login_notice(
                 host,
                 &session.settings().await?.model,
                 format!("{msg} · selected {id}"),
             ),
             Err(err) => format!("{msg} · {err}"),
-        }
-    } else {
-        msg
-    };
-    app.footer = Footer::read(session, host, multi_provider(host)).await?;
+        };
+    }
     Ok(msg)
 }
 
@@ -119,28 +106,90 @@ fn login_notice(host: &impl TuiHost, model: &ModelRef, msg: String) -> String {
     }
 }
 
-async fn apply_route(
+async fn reload(
     session: &Session,
     host: &impl TuiHost,
     app: &mut TuiApp,
-    route: Result<crate::ModelRoute, String>,
-) -> Result<Option<String>, TuiError> {
-    let ((client, model), err) = match route {
-        Ok(route) => (route, None),
-        Err(err) => (unconfigured_route(), Some(err)),
-    };
-    let meta = host.model_meta(&model);
-    session
-        .set_model(
-            client,
-            model.clone(),
-            meta.context_window,
-            meta.default_effort,
-        )
-        .await?;
-    app.usage.set_price(model, meta.pricing);
-    app.usage.last = None;
-    Ok(err)
+    provider: &str,
+    mut msg: String,
+    logout: bool,
+) -> Result<String, TuiError> {
+    let s = session.settings().await?;
+    for (model, summary) in s
+        .compaction_model
+        .into_iter()
+        .map(|m| (m, true))
+        .chain(std::iter::once((s.model, false)))
+        .filter(|(m, _)| m.provider.0 == provider)
+    {
+        let id = format!("{provider}/{}", model.model.0);
+        let label = if summary {
+            "Compaction model"
+        } else {
+            "Active model"
+        };
+        let mut env_override = None;
+        let route = if logout {
+            match host.model_credential_env(&model) {
+                Ok(Some(env)) => {
+                    env_override = Some(env);
+                    host.model(&id)
+                }
+                Ok(None) => Err("credentials removed".into()),
+                Err(err) => Err(err),
+            }
+        } else {
+            host.model(&id)
+        };
+        let (client, model) = match route {
+            Ok(route) => {
+                if let Some(env) = env_override {
+                    msg = if summary {
+                        format!("{label} still using {env} · {msg}")
+                    } else {
+                        format!("Still using {env} · {msg}")
+                    };
+                } else if logout {
+                    msg = format!("{label} {id} reloaded · {msg}");
+                } else {
+                    match host.model_credential_env(&model) {
+                        Ok(Some(env)) => {
+                            msg = format!("{msg} · {env} overrides the saved key");
+                        }
+                        Ok(None) => msg = format!("{msg} · {label} {id} reloaded"),
+                        Err(err) => {
+                            msg = format!("{msg} · Could not check credential source: {err}");
+                        }
+                    }
+                }
+                route
+            }
+            Err(err) => {
+                if summary {
+                    msg = format!("{label} {id} unavailable · {msg}");
+                } else if logout {
+                    msg = format!("{msg} · No model configured");
+                } else {
+                    msg = format!("{label} {id} unavailable: {err} · No model configured");
+                }
+                unavailable_route(Some(model))
+            }
+        };
+        if summary {
+            session
+                .set_compaction_provider(Some((client, model)))
+                .await?;
+        } else {
+            let meta = host.model_meta(&model);
+            session
+                .set_model(client, model.clone(), meta.context_window, s.effort)
+                .await?;
+            app.usage.set_price(model, meta.pricing);
+            app.usage.last = None;
+        }
+    }
+    app.footer = Footer::read(session, host, multi_provider(host)).await?;
+    Ok(msg)
 }
 
 pub(super) async fn logout(
@@ -150,35 +199,22 @@ pub(super) async fn logout(
     provider: &str,
 ) -> Result<(), TuiError> {
     app.scheduler.immediate();
-    let model = session.settings().await?.model;
-    let active = model.provider.0 == provider;
-    if active {
+    let s = session.settings().await?;
+    if s.model.provider.0 == provider
+        || s.compaction_model.is_some_and(|m| m.provider.0 == provider)
+    {
         let status = session.status_detail().await?;
-        if status.compacting || status.active_turn.is_some() {
+        if status.compacting
+            || app.manual_compact != crate::app::turns::Admission::Idle
+            || (status.active_turn.is_some() && !status.passive)
+        {
             app.status = Some("Wait for the current turn to finish before signing out".into());
             return Ok(());
         }
     }
     app.status = Some(match host.logout(provider).await {
-        Ok(msg) if active => {
-            let (route, env) = match host.model_credential_env(&model) {
-                Ok(Some(env)) => (
-                    host.model(&format!("{provider}/{}", model.model.0)),
-                    Some(env),
-                ),
-                Ok(None) => (Ok(unconfigured_route()), None),
-                Err(err) => (Err(err), None),
-            };
-            if let Some(err) = apply_route(session, host, app, route).await? {
-                format!("{msg} · Could not reload active model: {err}")
-            } else if let Some(env) = env {
-                format!("Still using {env} · {msg}")
-            } else {
-                format!("{msg} · No model configured")
-            }
-        }
-        Ok(msg) | Err(msg) => msg,
+        Ok(msg) => reload(session, host, app, provider, msg, true).await?,
+        Err(msg) => msg,
     });
-    app.footer = Footer::read(session, host, multi_provider(host)).await?;
     Ok(())
 }

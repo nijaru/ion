@@ -55,10 +55,11 @@ impl TuiApp {
             _ => false,
         };
         if changed {
+            self.check_literal_draft();
             if self.menu.is_some() || self.mode != mode {
                 self.complete.invalidate_paint();
             }
-            if pasted {
+            if pasted || self.literal_draft.as_deref() == Some(self.composer.text()) {
                 self.dismiss_complete();
             } else {
                 self.update_complete();
@@ -94,6 +95,7 @@ impl TuiApp {
                             | Action::Login(_)
                             | Action::Logout(_)
                             | Action::Think(_)
+                            | Action::SaveUiPrefs(_)
                             | Action::CycleModel { .. }
                     )
                 )
@@ -188,7 +190,7 @@ impl TuiApp {
     pub(super) fn scroll(&mut self, by: isize) {
         self.set_view_geometry();
         let h = self.history_height();
-        self.viewport.scroll(
+        self.viewport.scroll_items(
             self.transcript.items(),
             self.live_rows.slices().iter().map(|rows| rows.len()).sum(),
             h,
@@ -204,15 +206,46 @@ impl TuiApp {
         if self.composer.text().trim().is_empty() {
             return;
         }
-        let mut text = self.composer.take();
-        self.status = None;
+        let text = self.composer.text();
+        let literal = self.literal_draft.as_deref() == Some(text);
         let start = text.len() - text.trim_start().len();
-        if text[start..].starts_with("//") {
-            text.remove(start);
-        } else if text[start..].starts_with('/') {
+        let escaped = !literal && text[start..].starts_with("//");
+        if !literal && !escaped && text[start..].starts_with('/') {
+            let text = self.composer.take();
+            self.status = None;
             self.run_command(&text[start..]);
             return;
         }
+        if self
+            .footer
+            .settings
+            .as_ref()
+            .is_some_and(|s| !s.model_available)
+        {
+            self.status = Some("No model configured; run /login and /model".into());
+            return;
+        }
+        if self.passive && self.starting == super::turns::Admission::Idle {
+            self.status = Some("Turn paused; run /recover or /new".into());
+            return;
+        }
+        let mut text = self.composer.take();
+        self.status = None;
+        self.literal_draft = None;
+        if escaped {
+            text.remove(start);
+        }
         self.queue_prompt(text, key == Key::AltEnter);
+    }
+
+    pub(super) fn hold_prompt(&mut self, text: &str) {
+        self.composer.paste(text);
+        self.literal_draft = Some(self.composer.text().into());
+    }
+
+    pub(super) fn check_literal_draft(&mut self) {
+        if self.literal_draft.as_deref() != Some(self.composer.text()) {
+            self.literal_draft = None;
+        }
     }
 }

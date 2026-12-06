@@ -26,6 +26,7 @@ pub(in crate::setup) fn recent(
     cwd: Option<&Path>,
     limit: usize,
 ) -> io::Result<Vec<PickerRow<String>>> {
+    let cwd = cwd.map(Path::canonicalize).transpose()?;
     let files = match fs::read_dir(dir) {
         Ok(files) => files,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -45,7 +46,13 @@ pub(in crate::setup) fn recent(
                 return None;
             }
             let workspace = history.last_workspace().ok()?;
-            if cwd.is_some_and(|cwd| workspace.as_deref().map(Path::new) != Some(cwd)) {
+            if cwd.as_ref().is_some_and(|cwd| {
+                workspace
+                    .as_deref()
+                    .and_then(|p| Path::new(p).canonicalize().ok())
+                    .as_ref()
+                    != Some(cwd)
+            }) {
                 return None;
             }
             let modified = head

@@ -109,12 +109,21 @@ pub(crate) enum Command {
         effort: Option<ion_wire::Effort>,
         tx: Reply<()>,
     },
+    SetCompactionProvider {
+        summarizer: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
+        tx: Reply<()>,
+    },
+    SetAutoCompact {
+        enabled: bool,
+        tx: Reply<()>,
+    },
     SetEffort {
         effort: Option<ion_wire::Effort>,
         tx: Reply<()>,
     },
     Compact {
         instructions: Option<String>,
+        cancel: CancellationToken,
         tx: Reply<crate::CompactOutcome>,
     },
     MemoryArtifact {
@@ -316,6 +325,9 @@ impl SessionActor {
         };
         if self.cancel.is_some() {
             return Err(MachineError::TurnActive(a.turn).into());
+        }
+        if !self.profile.provider.available() {
+            return Err(ion_wire::WireError::Auth("Paused model unavailable".into()).into());
         }
         let turn = a.turn;
         self.activate();

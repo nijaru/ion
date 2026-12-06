@@ -43,7 +43,7 @@ impl Setting {
         (
             Self::AutoCompact,
             "Auto-compaction",
-            "Automatically compact near context limit (applies to new/reopened sessions)",
+            "Automatically compact near context limit",
         ),
     ];
 
@@ -74,7 +74,7 @@ impl TuiApp {
             .map(|(setting, label, _)| PickerRow {
                 id: Choice::Setting(setting),
                 label: label.into(),
-                available: true,
+                available: setting != Setting::AutoCompact || !self.auto_compact_locked,
             })
             .collect();
         self.status = None;
@@ -82,6 +82,10 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn toggle_setting(&mut self, setting: Setting) {
+        if setting == Setting::AutoCompact && self.auto_compact_locked {
+            self.status = Some("Auto-compaction disabled by --no-compaction".into());
+            return;
+        }
         let mut prefs = self.ui_prefs();
         let flag = setting.flag(&mut prefs);
         *flag = !*flag;

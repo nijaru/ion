@@ -280,7 +280,14 @@ impl TuiApp {
                 self.actions.push_front(Action::Exit);
                 return;
             }
-            Kind::Compact => Action::Compact((!args.is_empty()).then(|| args.to_owned())),
+            Kind::Compact => {
+                if self.compacting || self.manual_compact != super::turns::Admission::Idle {
+                    self.status = Some("Compaction already running".into());
+                    return;
+                }
+                self.manual_compact = super::turns::Admission::Queued;
+                Action::Compact((!args.is_empty()).then(|| args.to_owned()))
+            }
             Kind::Settings => {
                 self.settings_menu();
                 return;
@@ -303,6 +310,12 @@ impl TuiApp {
                         Some("Usage: /thinking [off|minimal|low|medium|high|xhigh]".into());
                     return;
                 };
+                if !self.footer.meta.supports(level) {
+                    self.status = Some(format!(
+                        "Thinking level {args} is unsupported by this model"
+                    ));
+                    return;
+                }
                 Action::Think(level)
             }
             Kind::Login if args.is_empty() => Action::ShowLogin,
@@ -328,17 +341,22 @@ impl TuiApp {
 
     pub(super) fn cycle_thinking(&mut self) {
         let level = self.footer.settings.as_ref().and_then(|s| s.effort);
-        let next = LEVELS
+        let levels: Vec<_> = LEVELS
+            .into_iter()
+            .filter(|&l| self.footer.meta.supports(l))
+            .collect();
+        let i = levels
             .iter()
             .position(|&l| l == level)
-            .map_or(0, |i| (i + 1) % LEVELS.len());
-        self.actions.push_back(Action::Think(LEVELS[next]));
+            .map_or(0, |i| (i + 1) % levels.len());
+        self.actions.push_back(Action::Think(levels[i]));
     }
 
     fn thinking_menu(&mut self) {
         let active = self.footer.settings.as_ref().and_then(|s| s.effort);
         let rows = LEVELS
             .into_iter()
+            .filter(|&l| self.footer.meta.supports(l))
             .map(|level| PickerRow {
                 id: Choice::Thinking(level),
                 label: effort(level).into(),

@@ -1,4 +1,14 @@
+use ion_wire::{Effort, http::WireFormat};
+
 use crate::auth::CODEX_PROVIDER_ID;
+
+const EFFORTS: &[Effort] = &[
+    Effort::Minimal,
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::XHigh,
+];
 
 use super::{Pricing, Provider, Route};
 
@@ -51,6 +61,26 @@ pub fn default_model(provider: &str) -> Option<&'static str> {
 }
 
 impl Route {
+    pub fn supported_efforts(&self) -> &'static [Effort] {
+        if self.wire == WireFormat::CodexResponses {
+            return &EFFORTS[1..];
+        }
+        match self.cloud_model() {
+            Some(("openai", m)) if family(m, "gpt-5.5-pro") => &EFFORTS[2..],
+            Some(("openai", m)) if family(m, "gpt-5.5") || m.starts_with("gpt-6") => &EFFORTS[1..],
+            Some(("openai", m)) if family(m, "gpt-5-mini") || family(m, "gpt-5-nano") => {
+                &EFFORTS[..4]
+            }
+            Some(("openai", m)) if family(m, "o3") || family(m, "o4-mini") => &EFFORTS[1..4],
+            _ => EFFORTS,
+        }
+    }
+
+    pub fn supported_default_effort(&self) -> Option<Effort> {
+        self.default_effort
+            .filter(|e| self.supported_efforts().contains(e))
+    }
+
     pub fn effective_context_window(&self) -> Option<u64> {
         self.context_window.or_else(|| {
             let (p, m) = self.cloud_model()?;
@@ -128,4 +158,21 @@ impl Route {
 
 fn family(model: &str, id: &str) -> bool {
     model == id || model.strip_prefix(id).is_some_and(|s| s.starts_with('-'))
+}
+
+#[cfg(test)]
+#[test]
+fn reasoning_levels_match_the_route_not_the_global_picker() {
+    for (provider, model) in [("openai", "gpt-5.5"), (CODEX_PROVIDER_ID, "gpt-6.2-sol")] {
+        let mut route = Provider::find(provider).unwrap().route(model);
+        route.default_effort = Some(Effort::Minimal);
+        assert_eq!(
+            route.supported_efforts(),
+            [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+        );
+        assert_eq!(route.supported_default_effort(), None);
+    }
+    let mini = Provider::find("openai").unwrap().route("gpt-5-mini");
+    assert!(mini.supported_efforts().contains(&Effort::Minimal));
+    assert!(!mini.supported_efforts().contains(&Effort::XHigh));
 }

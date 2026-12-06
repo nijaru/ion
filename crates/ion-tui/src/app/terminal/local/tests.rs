@@ -28,6 +28,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
                     context_window: Some(262_144),
                     pricing: Some(ModelPricing::default()),
                     default_effort: Some(ion_wire::Effort::High),
+                    ..Default::default()
                 }
             } else {
                 ModelMeta::default()

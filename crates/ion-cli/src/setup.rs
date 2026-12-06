@@ -19,7 +19,7 @@ use ion_coding::{
 };
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
-use ion_tui::{UNCONFIGURED_PROVIDER, unconfigured_route};
+use ion_tui::unavailable_route;
 use ion_wire::{ModelId, ModelRef, ProviderId, http::WireFormat};
 use uuid::Uuid;
 
@@ -67,11 +67,19 @@ impl Setup {
     ) -> Result<Self> {
         let cfg = home.load()?;
         let paused = continuation.as_ref().and_then(|c| c.model.as_ref());
-        let startup::Selection { selected, notice } =
-            startup::resolve(&home, &cfg, model, paused, interactive)?;
-        let route = selected.as_ref().map(|(r, _)| r);
+        let startup::Selection {
+            selected,
+            notice,
+            unavailable,
+        } = startup::resolve(&home, &cfg, model, paused, interactive)?;
+        let missing = unavailable
+            .as_ref()
+            .and_then(|m| select(&cfg, Some(&reopen::route_id(m))).ok());
+        let route = selected.as_ref().map(|(r, _)| r).or(missing.as_ref());
         let route_window = route.and_then(Route::effective_context_window);
-        opts.effort = opts.effort.or(route.and_then(|r| r.default_effort));
+        opts.effort = opts
+            .effort
+            .or(route.and_then(Route::supported_default_effort));
         let scrub_env = cfg
             .active
             .iter()
@@ -85,7 +93,10 @@ impl Setup {
         } else {
             McpConfig::load(&home)?
         };
-        let (client, model) = selected.map_or_else(unconfigured_route, |(r, p)| (p, model_ref(r)));
+        let (client, model) = selected.map_or_else(
+            || unavailable_route(unavailable),
+            |(r, p)| (p, model_ref(r)),
+        );
         let mut setup = Self {
             home,
             client,
@@ -97,14 +108,16 @@ impl Setup {
             notice,
             continuation,
         };
-        setup
-            .opts
-            .prepare(&setup.cfg.compaction, route_window, setup.resolver())?;
+        setup.opts.prepare(
+            &setup.cfg.compaction,
+            route_window,
+            setup.summarizer(interactive),
+        )?;
         Ok(setup)
     }
 
     pub fn needs_login(&self) -> bool {
-        self.model.provider.0 == UNCONFIGURED_PROVIDER
+        !self.client.available()
     }
 
     pub fn startup_notice(&self) -> Option<&str> {
@@ -230,10 +243,12 @@ impl Setup {
         tokio::task::spawn_blocking(move || {
             let history = ion_core::SqliteHistory::open(path)?;
             let notice = match history.last_workspace()? {
-                Some(old) if Path::new(&old) != cwd => Some(format!(
-                    "Session last used {old}; active workspace is {}",
-                    cwd.display()
-                )),
+                Some(old) if Path::new(&old).canonicalize().ok().as_ref() != Some(&cwd) => {
+                    Some(format!(
+                        "Session last used {old}; active workspace is {}",
+                        cwd.display()
+                    ))
+                }
                 None if history.rev()? > ion_core::Seq(0) => Some(format!(
                     "Session workspace was not recorded; active workspace is {}",
                     cwd.display()
@@ -270,6 +285,20 @@ impl Setup {
     fn mcp(&self) -> Option<Arc<McpManager>> {
         (!self.mcp_cfg.is_empty())
             .then(|| Arc::new(McpManager::with_env(self.mcp_cfg.clone(), self.env.clone())))
+    }
+
+    fn summarizer(&self, interactive: bool) -> RouteResolver {
+        let resolve = self.resolver();
+        Arc::new(move |spec| match resolve(spec) {
+            Err(err) if interactive => {
+                let (provider, model) = spec.split_once('/').ok_or(err)?;
+                Ok(unavailable_route(Some(ModelRef {
+                    provider: ProviderId(provider.into()),
+                    model: ModelId(model.into()),
+                })))
+            }
+            out => out,
+        })
     }
 
     fn resolver(&self) -> RouteResolver {
