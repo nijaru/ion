@@ -67,6 +67,7 @@ for line in sys.stdin:
                     id: format!("search-{i}"),
                     name: "mcp_search".into(),
                     args: json!({}),
+                    replay: None,
                 }],
                 stop: StopReason::ToolUse,
                 usage: None,

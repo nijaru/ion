@@ -19,8 +19,7 @@ pub(super) fn done(
     let dispatch =
         !active.stopping && matches!(resp.stop, StopReason::ToolUse | StopReason::EndTurn);
     if active.stopping || resp.stop == StopReason::MaxTokens {
-        resp.parts
-            .retain(|part| matches!(part, ContentPart::Text(_)));
+        resp.parts.retain(|part| part.text().is_some());
     } else if !dispatch {
         resp.parts
             .retain(|part| !matches!(part, ContentPart::ToolCall { .. }));

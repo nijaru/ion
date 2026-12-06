@@ -127,6 +127,7 @@ fn call() -> ContentPart {
         id: "provider may reuse this ID".into(),
         name: "tool".into(),
         args: json!({"arg": 1}),
+        replay: None,
     }
 }
 

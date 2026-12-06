@@ -102,14 +102,13 @@ pub(super) async fn run(
                     let _ = child.start_kill();
                 }
             }
-            () = at(deadline), if reason.is_none() && reaped.is_none() => {
-                reason = Some(format!("Command timed out after {}s.", timeout.map_or(0.0, |t| t.as_secs_f64())));
-                cleanup = group.kill().err();
-                if cleanup.is_some() {
-                    let _ = child.start_kill();
+            expired = async {
+                tokio::select! {
+                    biased;
+                    () = at(deadline), if reason.is_none() => true,
+                    _ = poll.tick() => false,
                 }
-            }
-            _ = poll.tick(), if reaped.is_none() => {
+            }, if reaped.is_none() => {
                 let exit = match watch.poll(&mut child) {
                     Ok(exit) => exit,
                     Err(err) => {
@@ -129,6 +128,12 @@ pub(super) async fn run(
                     cleanup = cleanup.or(err);
                     reaped = Some(child.wait().await);
                     drain = Some(Drain::new());
+                } else if expired {
+                    reason = Some(format!("Command timed out after {}s.", timeout.map_or(0.0, |t| t.as_secs_f64())));
+                    cleanup = group.kill().err();
+                    if cleanup.is_some() {
+                        let _ = child.start_kill();
+                    }
                 }
             }
             read = async {

@@ -147,6 +147,48 @@ fn stale_continuation_fails_without_a_retry_after_a_delta() {
     );
 }
 
+#[tokio::test]
+async fn structured_http_overflow_beats_throttling_text() {
+    let out = synthetic_response(
+        400,
+        json!({"error":{"code":"context_length_exceeded","message":"rate limit"}}).to_string(),
+    )
+    .await;
+    assert!(matches!(out, Err(WireError::ContextOverflow(_))));
+}
+
+#[tokio::test]
+async fn stream_errors_keep_the_redacted_upstream_request_id() {
+    let mut ep = endpoint("http://localhost", WireFormat::Responses);
+    ep.api_key = Some("fixture-secret".into());
+    for (body, expected) in [
+        (
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"fixture-secret\"}}}\n\n",
+            "protocol error: [redacted]",
+        ),
+        ("data: broken\n\n", "protocol error:"),
+        ("data: unfinished", "truncated stream:"),
+    ] {
+        let resp = ::http::Response::builder()
+            .status(200)
+            .header("x-request-id", "req-fixture-secret")
+            .body(body)
+            .unwrap();
+        let mut rx = Incoming::new(
+            resp.into(),
+            ep.wire,
+            ProviderId("openai".into()),
+            "model",
+            Secrets::new(&ep),
+            Duration::from_secs(1),
+        );
+        let msg = rx.next().await.unwrap_err().to_string();
+        assert!(msg.starts_with(expected), "{msg}");
+        assert!(msg.ends_with(" (request ID: req-[redacted])"), "{msg}");
+        assert!(!msg.contains("fixture-secret"));
+    }
+}
+
 async fn synthetic_response(code: u16, body: String) -> Result<Incoming, WireError> {
     let resp = ::http::Response::builder().status(code).body(body).unwrap();
     if code == 200 {

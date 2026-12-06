@@ -22,7 +22,7 @@ async fn mutations_preserve_credentials_for_other_providers() {
     assert!(store.remove_api_key("test_2").await.unwrap());
     assert!(matches!(store.status(), AuthStatus::RefreshDue { .. }));
     let oauth = server.oauth();
-    let (res, ()) = tokio::join!(store.ensure_fresh(None, &oauth), async {
+    let (res, ()) = tokio::join!(store.ensure_fresh(None, None, &oauth), async {
         let (conn, _) = server.accept("/oauth/token").await;
         respond(
             conn,

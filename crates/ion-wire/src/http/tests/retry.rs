@@ -368,7 +368,7 @@ fn classifies_http_status_and_provider_hints() {
             (413, r#"{"error":{"type":"request_too_large"}}"#, "", "overflow"),
             (413, "request body too large", "", "invalid"),
             (400, "Please reduce the length of the messages", "", "overflow"),
-            (400, r#"{"error":{"code":"context_length_exceeded","message":"rate limit: too many tokens"}}"#, "", "invalid"),
+            (400, r#"{"error":{"code":"context_length_exceeded","message":"rate limit: too many tokens"}}"#, "", "overflow"),
             (503, "overloaded", "false", "invalid"),
             (503, "", "true", "rate"),
             (307, "", "true", "invalid"),

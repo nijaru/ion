@@ -108,6 +108,11 @@ pub enum Entry {
         attempt: AttemptId,
         authority: Authority,
     },
+    ContextPruned {
+        turn: TurnId,
+        attempt: AttemptId,
+        keep_from: Seq,
+    },
     Compaction {
         covered_through: Seq,
         summary: String,
@@ -142,6 +147,7 @@ impl Entry {
             Self::ChildToolIntent { .. } => "child_tool_intent",
             Self::ChildToolObserved { .. } => "child_tool_observed",
             Self::AuthorityUpdated { .. } => "authority_updated",
+            Self::ContextPruned { .. } => "context_pruned",
             Self::Compaction { .. } => "compaction",
             Self::TurnResumed { .. } => "turn_resumed",
             Self::TurnStopRequested { .. } => "turn_stop_requested",
@@ -187,6 +193,7 @@ impl Entry {
             | Self::ChildToolObserved { turn, .. }
             | Self::ToolIntent { turn, .. }
             | Self::ToolResult { turn, .. }
+            | Self::ContextPruned { turn, .. }
             | Self::TurnResumed { turn, .. }
             | Self::TurnStopRequested { turn, .. }
             | Self::TurnEnded { turn, .. } => Some(*turn),
@@ -285,6 +292,7 @@ pub struct ActiveTurnSummary {
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
     pub steer_pending: bool,
     pub last_attempt_input_rev: Seq,
+    pub context_pruned: bool,
     pub(crate) authority: Option<Authority>,
     pub(crate) unrecovered: usize,
     pub(crate) assistant_stop: Option<StopReason>,

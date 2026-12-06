@@ -53,9 +53,10 @@ fn packet(ev: &SseEvent) -> Result<Value, WireError> {
         || val["type"] == "error"
         || val["type"] == "response.failed"
     {
-        let err = val
-            .get("error")
-            .or_else(|| val.pointer("/response/error"))
+        let err = [val.get("error"), val.pointer("/response/error")]
+            .into_iter()
+            .flatten()
+            .find(|err| err.is_object() || err.is_string())
             .unwrap_or(&val);
         return Err(provider_error(err));
     }
@@ -118,6 +119,7 @@ fn tool(id: &str, name: &str, args: Value) -> Result<ContentPart, WireError> {
         id: id.into(),
         name: name.into(),
         args: object_args(args)?,
+        replay: None,
     })
 }
 

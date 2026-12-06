@@ -16,6 +16,7 @@ fn call(id: &str) -> ContentPart {
         id: id.into(),
         name: "run".into(),
         args: json!({}),
+        replay: None,
     }
 }
 
@@ -366,6 +367,7 @@ fn preserves_tool_call_argument_key_order_for_prefix_caches() {
             id: "call_1".into(),
             name: "edit".into(),
             args,
+            replay: None,
         }],
     )];
     let out = chat::encode_request(&req, "max_completion_tokens").unwrap();

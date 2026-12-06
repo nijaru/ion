@@ -152,11 +152,12 @@ pub(crate) struct SessionActor {
     calls: VecDeque<DispatchedCall>,
     approved: bool,
     budget: usize,
+    image_room: usize,
     interrupts: Vec<Reply<InterruptReport>>,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
-    overflow: compact::Overflow,
+    overflow_retried: bool,
     images_unsupported: Option<ModelRef>,
     sent_images: bool,
     hint: hints::Hint,
@@ -214,11 +215,12 @@ impl SessionActor {
             calls: VecDeque::new(),
             approved: false,
             budget: 0,
+            image_room: crate::TOOL_IMAGE_BYTES,
             interrupts: Vec::new(),
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
-            overflow: compact::Overflow::Available,
+            overflow_retried: false,
             images_unsupported: None,
             sent_images: false,
             hint: hints::Hint::default(),
@@ -407,7 +409,7 @@ impl SessionActor {
             if matches!(rec.entry, Entry::TurnStarted { .. }) {
                 self.settled = watch::channel(None).0;
                 self.cleanup_start = self.report.cleanup_errors.len();
-                self.overflow = compact::Overflow::Available;
+                self.overflow_retried = false;
             }
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;

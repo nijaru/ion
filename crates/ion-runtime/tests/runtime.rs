@@ -59,6 +59,7 @@ fn call(id: &str, name: &str, args: Value) -> ContentPart {
         id: id.into(),
         name: name.into(),
         args,
+        replay: None,
     }
 }
 

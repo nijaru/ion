@@ -41,7 +41,9 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let filter = io::stderr().is_terminal() && !cli.json;
-    match run(cli, headless).await {
+    let out = run(cli, headless).await;
+    ion_coding::auth::AuthStore::drain_in_flight().await;
+    match out {
         Ok(code) => ExitCode::from(code),
         Err(err) => match err.downcast::<clap::Error>() {
             Ok(err) => err.exit(),

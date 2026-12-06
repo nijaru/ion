@@ -19,10 +19,13 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let mut msgs: Vec<(&str, Vec<Value>)> = Vec::new();
     for msg in &req.messages {
         if msg.role == Role::System {
-            sys.extend(msg.parts.iter().filter_map(|part| match part {
-                ContentPart::Text(s) if !s.is_empty() => Some(text(s)),
-                _ => None,
-            }));
+            sys.extend(
+                msg.parts
+                    .iter()
+                    .filter_map(ContentPart::text)
+                    .filter(|s| !s.is_empty())
+                    .map(text),
+            );
             continue;
         }
         let parts: Vec<_> = msg
@@ -113,8 +116,10 @@ fn image(img: &ImageData) -> Value {
 
 fn encode_part(part: &ContentPart, provider: &ProviderId, ids: &Ids<'_>) -> Option<Value> {
     Some(match part {
-        ContentPart::Text(s) if !s.is_empty() => text(s),
-        ContentPart::Text(_) => return None,
+        ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } if !s.is_empty() => {
+            text(s)
+        }
+        ContentPart::Text(_) | ContentPart::ResponsesText { .. } => return None,
         ContentPart::Image(img) => image(img),
         ContentPart::Reasoning { text: s, sig } => match sig {
             Some(sig) if &sig.provider == provider => {
@@ -129,7 +134,7 @@ fn encode_part(part: &ContentPart, provider: &ProviderId, ids: &Ids<'_>) -> Opti
             _ if !s.is_empty() => text(s),
             _ => return None,
         },
-        ContentPart::ToolCall { id, name, args } => {
+        ContentPart::ToolCall { id, name, args, .. } => {
             json!({"type":"tool_use","id":ids.get(id),"name":name,"input":args})
         }
         ContentPart::ToolResult {

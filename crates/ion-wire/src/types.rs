@@ -57,9 +57,40 @@ pub struct OpaqueSig {
     pub payload: Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponsesStatus {
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponsesMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    pub id: String,
+    pub status: ResponsesStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponsesCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    pub id: String,
+    pub status: ResponsesStatus,
+    pub arguments: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContentPart {
     Text(String),
+    ResponsesText {
+        text: String,
+        refusal: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay: Option<ResponsesMessage>,
+    },
     Image(ImageData),
     Reasoning {
         text: String,
@@ -69,6 +100,8 @@ pub enum ContentPart {
         id: String,
         name: String,
         args: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay: Option<ResponsesCall>,
     },
     ToolResult {
         call_id: String,
@@ -77,6 +110,15 @@ pub enum ContentPart {
         images: Vec<ImageData>,
         is_error: bool,
     },
+}
+
+impl ContentPart {
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) | Self::ResponsesText { text: s, .. } => Some(s),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

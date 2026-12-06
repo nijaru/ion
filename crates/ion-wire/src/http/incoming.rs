@@ -3,7 +3,7 @@ use std::{collections::VecDeque, time::Duration};
 use bytes::Bytes;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::{SSE_BYTES, Secrets, WireFormat, transport};
+use super::{SSE_BYTES, Secrets, WireFormat, diagnostic::request_id, transport};
 use crate::{
     ProviderId, Response, SseDecoder, SseEvent, StreamEvent, WireError,
     codec::{Frame, anthropic, chat, gemini, responses, truncated},
@@ -11,6 +11,7 @@ use crate::{
 
 pub(super) struct Incoming {
     secrets: Secrets,
+    id: String,
     idle: Duration,
     active: Option<(reqwest::Response, Decoder)>,
     chunk: Bytes,
@@ -29,6 +30,7 @@ impl Incoming {
         idle: Duration,
     ) -> Self {
         Self {
+            id: request_id(body.headers(), &secrets),
             secrets,
             idle,
             active: Some((body, Decoder::new(wire, provider, model))),
@@ -40,7 +42,7 @@ impl Incoming {
     }
 
     pub(super) fn redact(&self, err: WireError) -> WireError {
-        self.secrets.error(err)
+        self.secrets.stream_error(err, &self.id)
     }
 
     pub(super) async fn next(&mut self) -> Result<Option<StreamEvent>, WireError> {
@@ -127,7 +129,7 @@ impl Decoder {
     fn new(wire: WireFormat, provider: ProviderId, model: &str) -> Self {
         match wire {
             WireFormat::Responses | WireFormat::CodexResponses => {
-                Self::Responses(responses::ResponsesDecoder::new(provider))
+                Self::Responses(responses::ResponsesDecoder::for_model(provider, model))
             }
             WireFormat::Anthropic => Self::Anthropic(anthropic::AnthropicDecoder::new(provider)),
             WireFormat::Gemini => Self::Gemini(gemini::GeminiDecoder::for_model(provider, model)),

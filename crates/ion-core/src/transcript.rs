@@ -198,6 +198,7 @@ impl Transcript {
             | Entry::ChildToolIntent { .. }
             | Entry::ChildToolObserved { .. }
             | Entry::AuthorityUpdated { .. }
+            | Entry::ContextPruned { .. }
             | Entry::ModelAborted { .. } => None,
         };
         if let Some(kind) = kind {

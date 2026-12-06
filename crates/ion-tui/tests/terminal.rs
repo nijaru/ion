@@ -58,6 +58,7 @@ async fn fixture() {
                 id: "schedule".into(),
                 name: "compact".into(),
                 args: r#"{"continue_after_compaction":false}"#.parse().unwrap(),
+                replay: None,
             }],
             stop: StopReason::ToolUse,
             usage: None,

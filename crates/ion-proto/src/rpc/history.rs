@@ -169,7 +169,7 @@ fn oversized(rec: &Record) -> Result<OversizedEntry, ProtoError> {
         | Entry::TurnResumed { turn, .. }
         | Entry::TurnStopRequested { turn, .. }
         | Entry::TurnEnded { turn, .. } => Some(*turn),
-        Entry::Compaction { .. } => None,
+        Entry::Compaction { .. } | Entry::ContextPruned { .. } => None,
     };
     let artifact_id = match &rec.entry {
         Entry::ToolResult { artifact, .. } | Entry::ChildToolObserved { artifact, .. } => {

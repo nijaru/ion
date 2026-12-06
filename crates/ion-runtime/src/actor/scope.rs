@@ -127,7 +127,7 @@ pub(crate) struct Scope {
     pub(super) generation: u64,
     pub(super) occ: OccurrenceId,
     pub(super) cancel: CancellationToken,
-    pub(super) budget: Arc<AtomicUsize>,
+    pub(super) budget: Arc<Mutex<usize>>,
     pub(super) calls: Arc<AtomicUsize>,
     pub(super) terminal: watch::Sender<Option<RuntimeError>>,
 }
@@ -182,7 +182,7 @@ impl Scope {
         let ctx = ToolContext::new(
             self.profile.cwd.clone(),
             self.cancel.child_token(),
-            self.budget.load(Ordering::Relaxed),
+            *self.budget.lock().unwrap_or_else(|err| err.into_inner()),
         );
         scope.cancel = ctx.cancel.clone();
         scope.calls = Arc::default();
@@ -261,19 +261,12 @@ impl Scope {
             tool,
         };
         let mut done = work::run_scoped(self.profile.clone(), &call, args, turn, ctx, true).await;
-        let requested = work::view_bytes(&done.out);
-        let mut room = self.budget.load(Ordering::Relaxed);
-        loop {
-            let n = room.saturating_sub(requested);
-            match self
-                .budget
-                .compare_exchange_weak(room, n, Ordering::Relaxed, Ordering::Relaxed)
-            {
-                Ok(_) => break,
-                Err(actual) => room = actual,
-            }
+        {
+            let mut room = self.budget.lock().unwrap_or_else(|err| err.into_inner());
+            let n = done.admit_images((*room).min(crate::TOOL_IMAGE_BYTES));
+            work::bound(&mut done.out, room.saturating_sub(n));
+            *room = room.saturating_sub(work::view_bytes(&done.out));
         }
-        work::bound(&mut done.out, room);
         let raw = done.out.raw.take();
         let capture = done.out.capture.take();
         let complete = done.status != ToolStatus::Unknown && !done.out.raw_truncated;
@@ -338,11 +331,18 @@ impl Scope {
             return Err(ToolError::Cancelled.into());
         }
         let mut profile = (*self.profile).clone();
-        if let Some(tools) = spec.tools {
-            profile.tools = profile.tools.subset(tools)?;
-        }
-        if let Some(cwd) = spec.cwd {
-            let path = profile.cwd.join(cwd);
+        let narrowed = if let Some(tools) = spec.tools {
+            let subset = profile.tools.subset(tools)?;
+            let narrowed = subset.specs().len() != profile.tools.specs().len();
+            profile.tools = subset;
+            narrowed
+        } else {
+            false
+        };
+        if narrowed || spec.cwd.is_some() {
+            let path = spec
+                .cwd
+                .map_or_else(|| profile.cwd.clone(), |cwd| profile.cwd.join(cwd));
             profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
                 .await
                 .map_err(super::join_error)??;

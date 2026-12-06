@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::*;
-use crate::{OpaqueSig, StopReason, Usage};
+use crate::{OpaqueSig, ResponsesCall, ResponsesStatus, StopReason, Usage};
 
 impl ResponsesDecoder {
     fn call_part(&self, i: u64, item: &Value) -> Result<ContentPart, WireError> {
@@ -18,6 +18,20 @@ impl ResponsesDecoder {
             }
         }
         tool(id, name, args(raw)?)
+    }
+
+    fn message(&self, i: u64, item: &Value, model: &Option<ModelRef>) -> Option<ResponsesMessage> {
+        let done = self.items.get(&i).filter(|item| item["type"] == "message");
+        let added = self.messages.get(&i);
+        let get = |key| item[key].as_str().or_else(|| done?.get(key)?.as_str());
+        let id = get("id").or_else(|| added?.0.as_deref())?;
+        let phase = get("phase").or_else(|| added?.1.as_deref());
+        Some(ResponsesMessage {
+            model: model.clone(),
+            id: id.into(),
+            status: ResponsesStatus::Completed,
+            phase: phase.map(str::to_owned),
+        })
     }
 
     pub(super) fn done(&self, val: &Value) -> Result<Response, WireError> {
@@ -70,6 +84,17 @@ impl ResponsesDecoder {
             .chain(self.text.keys().map(|&(i, _)| i))
             .chain(self.reasoning.keys().copied())
             .collect();
+        let model = self
+            .model
+            .clone()
+            .or_else(|| val["model"].as_str().map(|s| ModelId(s.into())))
+            .map(|model| ModelRef {
+                provider: self.provider.clone(),
+                model,
+            });
+        let model_bytes = model
+            .as_ref()
+            .map_or(0, |m| m.model.0.len() + m.provider.0.len());
         let mut parts = Vec::new();
         let mut budget = Budget::default();
         let mut ids = HashSet::new();
@@ -87,7 +112,7 @@ impl ResponsesDecoder {
                     if unfinished(item) {
                         return Err(truncated("Responses function call is incomplete"));
                     }
-                    let part = self.call_part(i, item)?;
+                    let mut part = self.call_part(i, item)?;
                     if let Some(prev) = self.items.get(&i)
                         && (prev["type"] != "function_call"
                             || (prev.get("id").is_some()
@@ -101,10 +126,47 @@ impl ResponsesDecoder {
                         ));
                     }
                     bound_call(&mut budget, item)?;
+                    let item_id = item["id"]
+                        .as_str()
+                        .or_else(|| self.items.get(&i)?.get("id")?.as_str())
+                        .or_else(|| self.calls.get(&i)?.item_id.as_deref());
+                    if let ContentPart::ToolCall { replay, .. } = &mut part
+                        && let Some(id) = item_id.filter(|id| id.starts_with("fc_"))
+                    {
+                        let raw = field(item, "arguments")?;
+                        budget.metadata(id.len() + raw.len() + model_bytes)?;
+                        *replay = Some(ResponsesCall {
+                            model: model.clone(),
+                            id: id.into(),
+                            status: ResponsesStatus::Completed,
+                            arguments: raw.into(),
+                        });
+                    }
                     parts.push(part);
                 }
                 Some("message") | None => {
                     let content = array(&item["content"]);
+                    let meta = (!incomplete && !unfinished(item))
+                        .then(|| self.message(i, item, &model))
+                        .flatten();
+                    let text = |budget: &mut Budget, s: &str, refusal| {
+                        budget.add(1, s.len())?;
+                        Ok(match &meta {
+                            Some(meta) => {
+                                budget.metadata(
+                                    meta.id.len()
+                                        + meta.phase.as_ref().map_or(0, String::len)
+                                        + model_bytes,
+                                )?;
+                                ContentPart::ResponsesText {
+                                    text: s.into(),
+                                    refusal,
+                                    replay: Some(meta.clone()),
+                                }
+                            }
+                            None => ContentPart::Text(s.into()),
+                        })
+                    };
                     if !incomplete
                         && item.is_null()
                         && let Some(text) = self.reasoning.get(&i)
@@ -121,12 +183,10 @@ impl ResponsesDecoder {
                             Some("refusal") => field(part, "refusal")?,
                             _ => continue,
                         };
-                        budget.add(1, s.len())?;
-                        parts.push(ContentPart::Text(s.into()));
+                        parts.push(text(&mut budget, s, part["type"] == "refusal")?);
                     }
                     for (_, s) in self.text.range((i, content.len() as u64)..=(i, u64::MAX)) {
-                        budget.add(1, s.len())?;
-                        parts.push(ContentPart::Text(s.clone()));
+                        parts.push(text(&mut budget, s, false)?);
                     }
                 }
                 Some("reasoning") if !incomplete => {

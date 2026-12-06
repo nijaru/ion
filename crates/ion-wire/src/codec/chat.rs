@@ -37,7 +37,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         let mut reasoning = Vec::new();
         for part in &msg.parts {
             match part {
-                ContentPart::Text(s) if !s.is_empty() => content.push(text(s)),
+                ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } if !s.is_empty() => content.push(text(s)),
                 ContentPart::Image(img) => content.push(image(img)),
                 ContentPart::Reasoning { text: s, sig: Some(sig) }
                     if msg.role == Role::Assistant && sig.provider == req.model.provider && !s.is_empty() =>
@@ -45,8 +45,8 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                     reasoning.push(s.as_str());
                 }
                 ContentPart::Reasoning { text: s, .. } if !s.is_empty() => content.push(text(s)),
-                ContentPart::Text(_) | ContentPart::Reasoning { .. } => {}
-                ContentPart::ToolCall { id, name, args } => calls.push(json!({
+                ContentPart::Text(_) | ContentPart::ResponsesText { .. } | ContentPart::Reasoning { .. } => {}
+                ContentPart::ToolCall { id, name, args, .. } => calls.push(json!({
                     "type":"function","id":ids.get(id),"function":{"name":name,"arguments":args.to_string()}
                 })),
                 ContentPart::ToolResult {

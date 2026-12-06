@@ -52,6 +52,7 @@ async fn scripted_turn_runs_coding_tool_and_releases_writer_before_final_flush()
                     id: "write_1".into(),
                     name: "write".into(),
                     args: json!({"path":name,"content":"fixture"}),
+                    replay: None,
                 }],
                 stop: StopReason::ToolUse,
                 usage: Some(Usage {

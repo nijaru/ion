@@ -421,7 +421,9 @@ impl TuiApp {
                 .parts
                 .iter()
                 .filter_map(|p| match p {
-                    ContentPart::Text(s) => Some(s.as_str()),
+                    ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
+                        Some(s.as_str())
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()

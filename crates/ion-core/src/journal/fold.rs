@@ -94,6 +94,7 @@ pub(crate) fn apply_entry(
                 unstarted_calls: Default::default(),
                 steer_pending: false,
                 last_attempt_input_rev: Seq(0),
+                context_pruned: false,
                 authority: None,
                 unrecovered: 0,
                 assistant_stop: None,
@@ -206,6 +207,19 @@ pub(crate) fn apply_entry(
                 {
                     active.in_flight_attempt = None;
                     active.model_aborted = true;
+                }
+                Entry::ContextPruned {
+                    attempt, keep_from, ..
+                } => {
+                    if active.stopping
+                        || active.context_pruned
+                        || active.in_flight_attempt != Some(*attempt)
+                        || *keep_from <= head.covered
+                        || *keep_from > active.last_attempt_input_rev
+                    {
+                        return Err(transition("invalid active context pruning cut"));
+                    }
+                    active.context_pruned = true;
                 }
                 Entry::AuthorityUpdated {
                     attempt, authority, ..
@@ -381,7 +395,9 @@ pub(crate) fn tool_calls(
     msg.parts
         .iter()
         .filter_map(|part| match part {
-            ContentPart::ToolCall { id, name, args } => Some((id.as_str(), name.as_str(), args)),
+            ContentPart::ToolCall { id, name, args, .. } => {
+                Some((id.as_str(), name.as_str(), args))
+            }
             _ => None,
         })
         .enumerate()

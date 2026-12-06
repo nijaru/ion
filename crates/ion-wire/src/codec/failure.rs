@@ -77,7 +77,8 @@ pub(super) fn provider_error(err: &Value) -> WireError {
         // Gemini uses RESOURCE_EXHAUSTED for both context overflow and throttling.
         Some(Kind::Exhausted) if overflow(err, &msg) => WireError::ContextOverflow(msg),
         Some(kind @ (Kind::Rate | Kind::Exhausted | Kind::Transient)) => {
-            let retry_after_ms = retry_after(err);
+            let retry_after_ms = retry_after(err)
+                .or_else(|| (kind != Kind::Transient).then(|| advice(&msg)).flatten());
             if kind != Kind::Transient || retry_after_ms.is_some() {
                 WireError::RateLimit {
                     retry_after_ms,
@@ -99,15 +100,66 @@ fn overflow(err: &Value, msg: &str) -> bool {
 }
 
 fn retry_after(err: &Value) -> Option<u64> {
-    [
-        ("retry_after_ms", 1.0),
-        ("retry_after", 1000.0),
-        ("resets_in_seconds", 1000.0),
-    ]
-    .into_iter()
-    .find_map(|(key, scale)| {
-        let val = &err[key];
-        let n: f64 = val.as_f64().or_else(|| val.as_str()?.trim().parse().ok())?;
-        (n.is_finite() && n >= 0.0).then(|| (n * scale).ceil().min(60_000.0) as u64)
+    let header = err["headers"].as_object().and_then(|headers| {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
+            .filter_map(|(_, val)| header_delay(val))
+            .max()
+    });
+    header.or_else(|| {
+        [
+            ("retry_after_ms", 1.0),
+            ("retry_after", 1000.0),
+            ("resets_in_seconds", 1000.0),
+        ]
+        .into_iter()
+        .find_map(|(key, scale)| delay(&err[key], scale))
     })
+}
+
+fn header_delay(val: &Value) -> Option<u64> {
+    let ms = delay(val, 1000.0);
+    #[cfg(feature = "http")]
+    let ms = ms.or_else(|| retry_date(val.as_str()?.trim(), std::time::SystemTime::now()));
+    ms
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn retry_date(s: &str, now: std::time::SystemTime) -> Option<u64> {
+    let wait = httpdate::parse_http_date(s)
+        .ok()?
+        .duration_since(now)
+        .unwrap_or_default();
+    Some(wait.as_millis().try_into().unwrap_or(u64::MAX))
+}
+
+fn delay(val: &Value, scale: f64) -> Option<u64> {
+    millis(
+        val.as_f64().or_else(|| val.as_str()?.trim().parse().ok())?,
+        scale,
+    )
+}
+
+fn millis(n: f64, scale: f64) -> Option<u64> {
+    (n.is_finite() && n >= 0.0).then(|| (n * scale).ceil() as u64)
+}
+
+fn advice(msg: &str) -> Option<u64> {
+    let msg = msg.to_ascii_lowercase();
+    let (_, rest) = msg.split_once("try again in")?;
+    let rest = rest.trim_start();
+    let n = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b'.')
+        .count();
+    let unit = rest[n..].trim_start();
+    let unit = &unit[..unit.bytes().take_while(u8::is_ascii_alphabetic).count()];
+    let scale = match unit {
+        "ms" | "millisecond" | "milliseconds" => 1.0,
+        "s" | "second" | "seconds" => 1000.0,
+        "m" | "min" | "minute" | "minutes" => 60_000.0,
+        _ => return None,
+    };
+    millis(rest[..n].parse().ok()?, scale)
 }

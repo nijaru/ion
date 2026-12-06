@@ -19,7 +19,7 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
     let oauth = server.oauth();
     let old = jwt(ACCOUNT, "old");
     let fresh = jwt(ACCOUNT, "fresh");
-    let first = a.ensure_fresh(None, &oauth);
+    let first = a.ensure_fresh(None, None, &oauth);
     let (first, second) = timeout(WAIT, async {
         tokio::join!(first, async {
             let (conn, req) = server.accept("/oauth/token").await;
@@ -34,7 +34,7 @@ async fn due_refresh_is_fenced_coalesced_and_preserves_old_refresh_token() {
             assert_eq!(home.record()["refresh_in_flight"]["generation"], 2);
             assert_eq!(b.api_key("openai").unwrap().as_deref(), Some(KEY));
             assert!(matches!(b.status(), AuthStatus::ReLoginRequired(_)));
-            let mut second = std::pin::pin!(b.ensure_fresh(Some(&old), &oauth));
+            let mut second = std::pin::pin!(b.ensure_fresh(Some(&old), Some(ACCOUNT), &oauth));
             poll_fn(|cx| {
                 assert!(second.as_mut().poll(cx).is_pending());
                 Poll::Ready(())
@@ -70,7 +70,7 @@ async fn logout_serializes_with_a_refresh_and_cannot_be_undone() {
     let (a, b) = (home.store(), home.store());
     let oauth = server.oauth();
     let (res, removed) = timeout(WAIT, async {
-        tokio::join!(a.ensure_fresh(None, &oauth), async {
+        tokio::join!(a.ensure_fresh(None, None, &oauth), async {
             let (conn, _) = server.accept("/oauth/token").await;
             let mut logout = std::pin::pin!(b.logout());
             poll_fn(|cx| {
@@ -95,7 +95,7 @@ async fn logout_serializes_with_a_refresh_and_cannot_be_undone() {
     assert!(!home.path().exists());
     assert_eq!(a.status(), AuthStatus::SignedOut);
     assert!(matches!(
-        a.ensure_fresh(Some("old"), &oauth).await,
+        a.ensure_fresh(Some("old"), None, &oauth).await,
         Err(AuthError::SignedOut)
     ));
     assert!(!b.logout().await.unwrap());
@@ -121,7 +121,7 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
         ),
         (
             "401 Unauthorized",
-            json!({"error":{"code":"refresh_token_expired","message":REFRESH}}),
+            json!({"code":"refresh_token_expired","error":"unrecognized","message":REFRESH}),
             false,
             "refresh token expired",
         ),
@@ -158,7 +158,7 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
     ] {
         home.login(&server, "old", 0).await;
         let store = home.store();
-        let (res, ()) = tokio::join!(store.ensure_fresh(None, &oauth), async {
+        let (res, ()) = tokio::join!(store.ensure_fresh(None, None, &oauth), async {
             let (conn, _) = server.accept("/oauth/token").await;
             assert!(home.record()["refresh_in_flight"].is_object());
             respond(conn, status, "application/json", &body.to_string()).await;
@@ -175,7 +175,7 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
         assert!(matches!(status, AuthStatus::ReLoginRequired(_)));
         assert!(status.label().contains(reason));
         assert!(!status.label().contains(REFRESH));
-        let err = timeout(WAIT, home.store().ensure_fresh(None, &oauth))
+        let err = timeout(WAIT, home.store().ensure_fresh(None, None, &oauth))
             .await
             .unwrap()
             .unwrap_err();
@@ -190,18 +190,25 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
 }
 
 #[tokio::test]
-async fn dropping_the_waiter_after_post_still_saves_the_rotated_token() {
+async fn drain_waits_for_a_detached_refresh_to_save_the_rotated_token() {
     let home = Home::new();
     let server = Server::new().await;
     home.login(&server, "old", 0).await;
     let oauth = server.oauth();
     let store = home.store();
     let endpoints = oauth.clone();
-    let task = tokio::spawn(async move { store.ensure_fresh(None, &endpoints).await });
+    let task =
+        tokio::spawn(async move { store.ensure_fresh(None, Some(ACCOUNT), &endpoints).await });
     let (conn, _) = server.accept("/oauth/token").await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert!(home.record()["refresh_in_flight"].is_object());
+    let mut drain = std::pin::pin!(AuthStore::drain_in_flight());
+    poll_fn(|cx| {
+        assert!(drain.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
     let fresh = jwt(ACCOUNT, "fresh");
     respond(
         conn,
@@ -210,12 +217,9 @@ async fn dropping_the_waiter_after_post_still_saves_the_rotated_token() {
         &json!({"access_token":fresh,"refresh_token":"rotated-fixture"}).to_string(),
     )
     .await;
-    let token = timeout(WAIT, home.store().ensure_fresh(None, &oauth))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(token.access_token, fresh);
+    timeout(WAIT, drain).await.unwrap();
     let row = home.record();
+    assert_eq!(row["access_token"], fresh);
     assert!(row["refresh_in_flight"].is_null());
     assert_eq!(row["refresh_token"], "rotated-fixture");
 }
@@ -228,10 +232,10 @@ async fn truncated_refresh_response_leaves_a_durable_fence() {
     let oauth = server.oauth();
     let store = home.store();
     let (res, ()) = timeout(WAIT, async {
-        tokio::join!(store.ensure_fresh(None, &oauth), async {
+        tokio::join!(store.ensure_fresh(None, None, &oauth), async {
             let (mut conn, _) = server.accept("/oauth/token").await;
             assert!(home.record()["refresh_in_flight"].is_object());
-            conn.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 50\r\n\r\n{")
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{")
                 .await
                 .unwrap();
             conn.shutdown().await.unwrap();
@@ -246,13 +250,38 @@ async fn truncated_refresh_response_leaves_a_durable_fence() {
     let row = home.record();
     assert!(row["refresh_in_flight"].is_object());
     assert!(row["relogin_required"].is_null());
-    let err = timeout(WAIT, home.store().ensure_fresh(None, &oauth))
+    let err = timeout(WAIT, home.store().ensure_fresh(None, None, &oauth))
         .await
         .unwrap()
         .unwrap_err();
     assert!(err.to_string().contains("outcome uncertain"));
     home.login(&server, "after-loss", 3600).await;
     assert!(home.store().status().is_usable());
+}
+
+#[tokio::test]
+async fn truncated_unauthorized_refresh_retains_the_http_status() {
+    let home = Home::new();
+    let server = Server::new().await;
+    home.login(&server, "old", 0).await;
+    let store = home.store();
+    let oauth = server.oauth();
+    let (res, ()) = timeout(WAIT, async {
+        tokio::join!(store.ensure_fresh(None, Some(ACCOUNT), &oauth), async {
+            let (mut conn, _) = server.accept("/oauth/token").await;
+            conn.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 50\r\n\r\n{")
+                .await
+                .unwrap();
+            conn.shutdown().await.unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        res,
+        Err(AuthError::ReLoginRequired("refresh credentials rejected"))
+    ));
+    assert!(home.record()["refresh_in_flight"].is_null());
 }
 
 #[cfg(unix)]
@@ -305,7 +334,7 @@ async fn unsafe_storage_is_refused_without_opening_or_mutating_it() {
             "{case}"
         );
         for err in [
-            store.ensure_fresh(None, &oauth).await.unwrap_err(),
+            store.ensure_fresh(None, None, &oauth).await.unwrap_err(),
             store.api_key("openai").unwrap_err(),
         ] {
             assert!(matches!(err, AuthError::UnsafeStorage(_)), "{case}");

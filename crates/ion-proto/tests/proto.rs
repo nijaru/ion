@@ -184,6 +184,7 @@ fn call(id: &str) -> ContentPart {
         id: id.into(),
         name: "unit".into(),
         args: json!({}),
+        replay: None,
     }
 }
 

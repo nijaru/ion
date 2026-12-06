@@ -15,7 +15,9 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     while let Some(msg) = msgs.next() {
         if msg.role == Role::System {
             sys.extend(msg.parts.iter().filter_map(|p| match p {
-                ContentPart::Text(s) => Some(json!({"text":s})),
+                ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
+                    Some(json!({"text":s}))
+                }
                 _ => None,
             }));
             continue;
@@ -103,7 +105,7 @@ fn encode_parts(
     for part in parts {
         let sig = attached.take();
         let mut val = match part {
-            ContentPart::Text(s) => {
+            ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
                 let mut val = json!({"text":s});
                 if let Some(("text", s)) = sig {
                     val["thoughtSignature"] = json!(s);
@@ -133,7 +135,7 @@ fn encode_parts(
                 _ if !text.is_empty() => json!({"text":text}),
                 _ => continue,
             },
-            ContentPart::ToolCall { id, name, args } => {
+            ContentPart::ToolCall { id, name, args, .. } => {
                 let mut call = json!({"name":name,"args":args});
                 call_id(&mut call, id, ids);
                 let mut val = json!({"functionCall":call});

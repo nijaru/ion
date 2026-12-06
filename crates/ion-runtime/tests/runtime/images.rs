@@ -147,6 +147,117 @@ async fn retries_with_text_and_keeps_images_for_a_different_model() {
 }
 
 #[tokio::test]
+async fn parallel_image_results_share_one_admission_budget() {
+    struct Read {
+        ready: tokio::sync::Barrier,
+        bytes: usize,
+    }
+
+    impl Tool for Read {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "read".into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            }
+        }
+
+        fn parallel(&self) -> bool {
+            true
+        }
+
+        fn execute(&self, _: Value, _: ToolContext) -> ToolFuture<'_> {
+            Box::pin(async {
+                self.ready.wait().await;
+                Ok(ToolOutput {
+                    images: vec![ImageData {
+                        media_type: "image/png".into(),
+                        data_b64: "A".repeat(self.bytes),
+                    }],
+                    ..ToolOutput::default()
+                })
+            })
+        }
+    }
+
+    for (room, bytes) in [
+        (4 * 1024 * 1024, 2 * 1024 * 1024),
+        (16 * 1024 * 1024, 3 * 1024 * 1024),
+    ] {
+        let script = Arc::new(ScriptedProvider::new([
+            calls(
+                ["a", "b", "c"]
+                    .into_iter()
+                    .map(|id| call(id, "read", json!({})))
+                    .collect(),
+            ),
+            say("done"),
+        ]));
+        let s = Runtime::builder(script.clone(), model())
+            .tools(vec![Arc::new(Read {
+                ready: tokio::sync::Barrier::new(3),
+                bytes,
+            })])
+            .context(ContextConfig {
+                max_input_bytes: room,
+                reply_reserve_bytes: 0,
+                keep_recent_turns: 1,
+            })
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), s.prompt("read images"))
+                .await
+                .unwrap()
+                .unwrap()
+                .text,
+            "done"
+        );
+        let rows = s.page(Seq(0), 64).await.unwrap();
+        let out = rows
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::ToolResult {
+                    status,
+                    images,
+                    model_view,
+                    ..
+                } => Some((*status, images, model_view)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].0, ToolStatus::Ok);
+        assert_eq!(out[0].1.len(), 1);
+        for (status, images, text) in &out[1..] {
+            assert_eq!(*status, ToolStatus::Error);
+            assert!(images.is_empty());
+            assert!(text.contains("image budget exceeded"));
+        }
+        let reqs = script.requests();
+        let bytes: usize = reqs[1]
+            .messages
+            .iter()
+            .flat_map(|msg| &msg.parts)
+            .filter_map(|part| match part {
+                ContentPart::ToolResult { images, .. } => Some(
+                    images
+                        .iter()
+                        .map(|img| img.media_type.len() + img.data_b64.len())
+                        .sum::<usize>(),
+                ),
+                _ => None,
+            })
+            .sum();
+        assert!(bytes <= TOOL_IMAGE_BYTES && bytes > 0);
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_second_image_rejection_fails_without_another_retry() {
     let err = WireError::UnsupportedImage("text-only model".into());
     let script = Arc::new(ScriptedProvider::from_streams([

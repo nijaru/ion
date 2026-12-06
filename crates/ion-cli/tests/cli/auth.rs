@@ -329,6 +329,67 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn signal_shutdown_drains_a_refresh_after_the_turn_settles() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+
+    for sig in [Signal::SIGINT, Signal::SIGTERM] {
+        let cli = Cli::new();
+        let sock = listen().await;
+        let issuer = url(&sock);
+        checked(cli.run(&["use", "openai-codex", MODEL]).await);
+        login_browser(&cli, &sock, false).await;
+        let mut child = cli
+            .cmd(["--no-session", "-p", "hello", "--no-tools", "--json"])
+            .env("ION_OAUTH_ISSUER", &issuer)
+            .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut rx = BufReader::new(child.stdout.take().unwrap());
+        let (conn, _, _) = request(&sock, "/backend-api/codex/responses").await;
+        respond(conn, "401 Unauthorized", "application/json", "{}").await;
+        let (refresh, _, body) = request(&sock, "/oauth/token").await;
+        assert_eq!(form(&body)["refresh_token"], REFRESH);
+        kill(Pid::from_raw(child.id().unwrap().try_into().unwrap()), sig).unwrap();
+        timeout(WAIT, async {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert_ne!(rx.read_line(&mut line).await.unwrap(), 0);
+                if decode(&line)["event"] == "turn_settled" {
+                    assert_eq!(decode(&line)["outcome"], "Stopped");
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        respond(
+            refresh,
+            "200 OK",
+            "application/json",
+            &json!({"access_token":SECOND,"refresh_token":ROTATED}).to_string(),
+        )
+        .await;
+        let out = timeout(WAIT, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(128 + sig as i32));
+        redacted(&String::from_utf8_lossy(&out.stderr));
+        let doc = decode(&fs::read_to_string(cli.home().join("auth.json")).unwrap());
+        assert_eq!(doc["openai_codex"]["refresh_token"], ROTATED);
+        assert!(doc["openai_codex"]["refresh_in_flight"].is_null());
+    }
+}
+
 #[tokio::test]
 async fn reserved_routes_and_non_loopback_overrides_fail_closed() {
     let cli = Cli::new();

@@ -5,11 +5,11 @@ use std::{
     fmt,
     fs::{self, File},
     io::{self, Read, Write},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use crate::config::IonHome;
 use file::{check_file, open_options, sync_dir};
@@ -26,6 +26,23 @@ const REVOKED: &str = "refresh token revoked";
 const INVALID_GRANT: &str = "refresh grant invalid";
 const CHANGED: &str = "ChatGPT account changed during refresh";
 const NO_REFRESH: &str = "no refresh credentials";
+
+static REFRESHES: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::channel(0).0);
+
+struct Refresh;
+
+impl Refresh {
+    fn register() -> Self {
+        REFRESHES.send_modify(|n| *n += 1);
+        Self
+    }
+}
+
+impl Drop for Refresh {
+    fn drop(&mut self) {
+        REFRESHES.send_modify(|n| *n -= 1);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "status", content = "detail", rename_all = "snake_case")]
@@ -319,12 +336,20 @@ impl AuthStore {
         Ok(removed)
     }
 
+    /// Waits for detached redemptions after request producers have stopped.
+    pub async fn drain_in_flight() {
+        let mut rx = REFRESHES.subscribe();
+        let _ = rx.wait_for(|n| *n == 0).await;
+    }
+
     pub async fn ensure_fresh(
         &self,
         stale_access_token: Option<&str>,
+        expected_account: Option<&str>,
         endpoints: &OAuthEndpoints,
     ) -> Result<FreshToken, AuthError> {
-        if stale_access_token.is_none()
+        if expected_account.is_none()
+            && stale_access_token.is_none()
             && let Some(rec) = self.read()?.openai_codex
             && rec.is_fresh()
             && rec.relogin().is_none()
@@ -335,6 +360,9 @@ impl AuthStore {
         let lock = self.lock().await?;
         let doc = self.read()?;
         let rec = doc.openai_codex.as_ref().ok_or(AuthError::SignedOut)?;
+        if expected_account.is_some_and(|account| account != rec.account_id) {
+            return Err(AuthError::AccountChanged);
+        }
         if let Some(reason) = rec.relogin() {
             return Err(AuthError::ReLoginRequired(reason));
         }
@@ -347,7 +375,9 @@ impl AuthStore {
         let store = self.clone();
         let endpoints = endpoints.clone();
         // Stop drops only the join handle; the request deadline bounds the lock's custody.
+        let refresh = Refresh::register();
         tokio::spawn(async move {
+            let _refresh = refresh;
             let (_gate, _lock) = (gate, lock);
             store.redeem(doc, &endpoints).await
         })

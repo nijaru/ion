@@ -259,6 +259,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
                         id: (*name).into(),
                         name: (*name).into(),
                         args: args.parse().unwrap(),
+                        replay: None,
                     })
                     .collect(),
             },

@@ -8,7 +8,7 @@ use super::{
     ids::{IdFormat, Ids},
     *,
 };
-use crate::{ProviderId, Request, prefix_hash_of};
+use crate::{ModelId, ModelRef, ProviderId, Request, ResponsesMessage, prefix_hash_of};
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     encode(req, req.continuation.as_ref())
@@ -141,9 +141,24 @@ fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
         } else {
             "input_text"
         };
-        for part in &msg.parts {
+        let mut parts_in = msg.parts.iter().peekable();
+        while let Some(part) = parts_in.next() {
             let item = match part {
-                ContentPart::Text(s) => {
+                ContentPart::ResponsesText {
+                    replay: Some(meta), ..
+                } if msg.role == Role::Assistant && meta.model.as_ref() == Some(&req.model) => {
+                    let mut content = vec![output_text(part)];
+                    while matches!(parts_in.peek(), Some(ContentPart::ResponsesText { replay: Some(next), .. }) if next == meta)
+                    {
+                        content.extend(parts_in.next().map(output_text));
+                    }
+                    let mut item = json!({"type":"message", "role":"assistant", "id":meta.id, "status":meta.status, "content":content});
+                    if let Some(phase) = &meta.phase {
+                        item["phase"] = json!(phase);
+                    }
+                    item
+                }
+                ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
                     parts.push(json!({"type":kind,"text":s}));
                     continue;
                 }
@@ -151,8 +166,21 @@ fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
                     parts.push(image(img));
                     continue;
                 }
-                ContentPart::ToolCall { id, name, args } => {
-                    json!({"type":"function_call","call_id":ids.get(id),"name":name,"arguments":args.to_string()})
+                ContentPart::ToolCall {
+                    id,
+                    name,
+                    args,
+                    replay,
+                } => {
+                    let call_id = ids.get(id);
+                    if let Some(meta) = replay
+                        .as_ref()
+                        .filter(|meta| meta.model.as_ref() == Some(&req.model) && call_id == id)
+                    {
+                        json!({"type":"function_call", "id":meta.id, "call_id":call_id, "name":name, "arguments":meta.arguments, "status":meta.status})
+                    } else {
+                        json!({"type":"function_call","call_id":call_id,"name":name,"arguments":args.to_string()})
+                    }
                 }
                 ContentPart::ToolResult {
                     call_id,
@@ -194,12 +222,28 @@ fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
     out
 }
 
+fn output_text(part: &ContentPart) -> Value {
+    match part {
+        ContentPart::ResponsesText {
+            text,
+            refusal: true,
+            ..
+        } => json!({"type":"refusal", "refusal":text}),
+        ContentPart::ResponsesText { text, .. } => {
+            json!({"type":"output_text", "text":text, "annotations":[]})
+        }
+        _ => unreachable!("not a Responses message block"),
+    }
+}
+
 #[derive(Debug)]
 pub struct ResponsesDecoder {
     provider: ProviderId,
+    model: Option<ModelId>,
     calls: BTreeMap<u64, Call>,
     ids: HashMap<String, u64>,
     items: BTreeMap<u64, Value>,
+    messages: BTreeMap<u64, (Option<String>, Option<String>)>,
     text: BTreeMap<(u64, u64), String>,
     reasoning: BTreeMap<u64, String>,
     terminal: Terminal,
@@ -237,14 +281,23 @@ impl ResponsesDecoder {
     pub fn new(provider: ProviderId) -> Self {
         Self {
             provider,
+            model: None,
             calls: BTreeMap::new(),
             ids: HashMap::new(),
             items: BTreeMap::new(),
+            messages: BTreeMap::new(),
             text: BTreeMap::new(),
             reasoning: BTreeMap::new(),
             terminal: Terminal::default(),
             draft: Budget::default(),
             closed: Budget::default(),
+        }
+    }
+
+    pub fn for_model(provider: ProviderId, model: &str) -> Self {
+        Self {
+            model: Some(ModelId(model.into())),
+            ..Self::new(provider)
         }
     }
 
@@ -282,6 +335,23 @@ impl ResponsesDecoder {
                     .add(usize::from(!self.reasoning.contains_key(&i)), s.len())?;
                 self.reasoning.entry(i).or_default().push_str(s);
                 StreamEvent::ReasoningDelta(s.into())
+            }
+            "response.output_item.added" if item["type"] == "message" => {
+                let i = index(&val, "output_index")?;
+                let id = item["id"].as_str();
+                let phase = item["phase"].as_str();
+                if id.is_some() || phase.is_some() {
+                    self.draft
+                        .add(1, id.map_or(0, str::len) + phase.map_or(0, str::len))?;
+                    if self
+                        .messages
+                        .insert(i, (id.map(str::to_owned), phase.map(str::to_owned)))
+                        .is_some()
+                    {
+                        return Err(protocol("duplicate Responses message start"));
+                    }
+                }
+                return Ok(Frame::Progress(Vec::new()));
             }
             "response.output_item.added" if item["type"] == "function_call" => {
                 let i = index(&val, "output_index")?;

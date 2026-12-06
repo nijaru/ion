@@ -39,6 +39,7 @@ fn call(id: &str, name: &str, args: Value) -> ContentPart {
         id: id.into(),
         name: name.into(),
         args,
+        replay: None,
     }
 }
 
@@ -418,6 +419,50 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
         &rec.entry, Entry::ToolResult { status: ToolStatus::Ok, model_view, .. }
             if model_view.contains("alternate cwd")
     )));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
+    let dir = tempdir().unwrap();
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![call(
+            "a",
+            "subagent",
+            json!({"prompt":"review","read_only":true}),
+        )]),
+        say("child done"),
+        say("parent done"),
+    ]));
+    let mut ts = tools();
+    ts.push(Arc::new(SubagentTool::new()));
+    let rt = rt(p.clone()).cwd(dir.path()).tools(ts).build().unwrap();
+    let profile = (**rt.profile())
+        .clone()
+        .with_workspace_prompt(|cwd, tools| {
+            Ok(ion_coding::prompt::WorkspacePrompt::default()
+                .render(cwd, tools)?
+                .0)
+        })
+        .unwrap();
+    let s = Runtime::new(profile).open_memory().await.unwrap();
+    assert_eq!(s.prompt("parent").await.unwrap().text, "parent done");
+    let reqs = p.requests();
+    let [parent, child, _] = reqs.as_slice() else {
+        panic!("expected three requests")
+    };
+    let cwd = format!(
+        "<cwd>{}</cwd>",
+        dir.path().canonicalize().unwrap().display()
+    );
+    assert!(parent.system[0].contains(&cwd) && child.system[0].contains(&cwd));
+    for name in ["bash", "edit", "write"] {
+        let line = format!("- {name}:");
+        assert!(parent.system[0].contains(&line));
+        assert!(!child.system[0].contains(&line));
+        assert!(!child.tools.iter().any(|tool| tool.name == name));
+    }
+    assert!(child.system[0].contains("- read:"));
     s.close().await.unwrap();
 }
 

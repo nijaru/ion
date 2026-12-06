@@ -256,7 +256,7 @@ fn fit(text: &str, room: usize) -> (&str, usize) {
 fn note(label: &str, msg: &Message) -> String {
     let mut text = String::new();
     for part in &msg.parts {
-        if let ContentPart::Text(part) = part {
+        if let Some(part) = part.text() {
             if !text.is_empty() {
                 text.push(' ');
             }

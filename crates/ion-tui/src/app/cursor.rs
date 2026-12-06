@@ -17,6 +17,7 @@ impl Cursor {
             | ChildToolIntent { turn, .. }
             | ChildToolObserved { turn, .. }
             | AuthorityUpdated { turn, .. }
+            | ContextPruned { turn, .. }
             | ToolIntent { turn, .. }
             | ToolResult { turn, .. }
             | TurnStopRequested { turn, .. } => Some(turn),

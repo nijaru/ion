@@ -14,7 +14,7 @@ use crate::{
     WireError,
     codec::{
         context_overflow,
-        failure::{Kind, kind},
+        failure::{Kind, kind, retry_date},
         image_unsupported, throttled,
     },
 };
@@ -130,7 +130,11 @@ impl Secrets {
         out
     }
 
-    pub(super) fn error(&self, mut err: WireError) -> WireError {
+    pub(super) fn error(&self, err: WireError) -> WireError {
+        self.stream_error(err, "")
+    }
+
+    pub(super) fn stream_error(&self, mut err: WireError, id: &str) -> WireError {
         let msg = match &mut err {
             WireError::Auth(msg)
             | WireError::Unauthorized(msg)
@@ -145,6 +149,7 @@ impl Secrets {
             | WireError::Transport(msg) => msg,
         };
         *msg = self.diagnostic(msg);
+        msg.push_str(id);
         err
     }
 }
@@ -173,13 +178,7 @@ pub(super) fn retry_after(h: &HeaderMap, now: SystemTime) -> Option<u64> {
         return Some(n);
     }
     let s = h.get(RETRY_AFTER)?.to_str().ok()?.trim();
-    numeric(s, 1000.0).or_else(|| {
-        let dt = httpdate::parse_http_date(s)
-            .ok()?
-            .duration_since(now)
-            .unwrap_or_default();
-        Some(dt.as_millis().try_into().unwrap_or(u64::MAX))
-    })
+    numeric(s, 1000.0).or_else(|| retry_date(s, now))
 }
 
 async fn body(resp: &mut Response, buf: &mut Vec<u8>) -> bool {
@@ -198,7 +197,7 @@ async fn body(resp: &mut Response, buf: &mut Vec<u8>) -> bool {
     }
 }
 
-fn request_id(headers: &HeaderMap, secrets: &Secrets) -> String {
+pub(super) fn request_id(headers: &HeaderMap, secrets: &Secrets) -> String {
     let id = ["x-request-id", "request-id", "openai-request-id", "cf-ray"]
         .into_iter()
         .filter_map(|name| headers.get(name)?.to_str().ok())
@@ -270,6 +269,7 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
             WireError::InvalidRequest(format!("provider quota or plan limit: {msg}"))
         }
         _ if kind == Some(Kind::Stale) => WireError::PreviousResponseNotFound(msg),
+        _ if kind == Some(Kind::Overflow) => WireError::ContextOverflow(msg),
         400 | 415 | 422 | 500 | 501 if unsupported => WireError::UnsupportedImage(msg),
         400 | 413 | 422 | 500
             if overflow

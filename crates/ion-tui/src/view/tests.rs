@@ -306,6 +306,7 @@ fn call() -> ContentPart {
         id: "call".into(),
         name: "bash".into(),
         args: r#"{"command":"hidden argument"}"#.parse().unwrap(),
+        replay: None,
     }
 }
 

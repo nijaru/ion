@@ -64,7 +64,7 @@ impl Updates {
                 let mut reasoning = self.reasoning.as_str();
                 for part in &msg.parts {
                     match part {
-                        ContentPart::Text(s) => {
+                        ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
                             committed(tx, id, "agent_message_chunk", &mut text, s).await?;
                         }
                         ContentPart::Reasoning { text, .. } => {

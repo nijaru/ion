@@ -47,6 +47,7 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ContentPart {
         id: id.into(),
         name: name.into(),
         args,
+        replay: None,
     }
 }
 

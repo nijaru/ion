@@ -14,13 +14,13 @@ use ion_wire::{ContentPart, ImageData, Message, OpaqueSig, ProviderId, Role};
 use serde::Serialize;
 
 use crate::journal::tool_calls;
-use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus, TurnId};
+use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, ToolStatus, TurnId};
 
 #[derive(Clone, Copy)]
 enum Prune {
     None,
     Settled,
-    Active,
+    Active { pending: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,47 +69,14 @@ pub fn project_with_envelope(
     finish_projection(req, cfg, envelope)
 }
 
-/// Keeps the overflow retry's prefix stable if the model makes more tool calls.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct InTurnPruning {
-    turn: TurnId,
-    keep_from: Seq,
-}
-
-impl InTurnPruning {
-    pub fn project(
-        self,
-        records: &[Record],
-        provider: &ProviderId,
-        cfg: &ContextConfig,
-        envelope: usize,
-    ) -> ProjectedContext {
-        finish_projection(self.views(records, provider, cfg), cfg, envelope)
-    }
-
-    fn views<'a>(
-        self,
-        records: &'a [Record],
-        provider: &ProviderId,
-        cfg: &ContextConfig,
-    ) -> Projection<'a> {
-        project(
-            records,
-            provider,
-            cfg.keep_recent_turns,
-            latest_compaction(records),
-            Some(self),
-        )
-    }
-}
-
-/// Shrinks old tool results in the open turn for an overflow retry, without editing the journal.
+/// Plans a durable cut without rewriting committed tool observations.
 pub fn project_pruned(
     records: &[Record],
+    attempt: AttemptId,
     target_provider: &ProviderId,
     cfg: &ContextConfig,
     envelope: usize,
-) -> Option<(InTurnPruning, ProjectedContext)> {
+) -> Option<(Entry, ProjectedContext)> {
     let active = records.iter().rev().find_map(|rec| match rec.entry {
         Entry::TurnStarted { turn, .. } => Some(Some(turn)),
         Entry::TurnEnded { .. } => Some(None),
@@ -119,13 +86,30 @@ pub fn project_pruned(
         matches!(&rec.entry, Entry::AssistantCommitted { turn, msg, .. }
             if *turn == active && has_calls(msg))
     })?;
-    let cut = InTurnPruning {
-        turn: active,
-        keep_from: latest.seq,
-    };
-    let req = cut.views(records, target_provider, cfg);
-    req.pruned
-        .then(|| (cut, finish_projection(req, cfg, envelope)))
+    if records
+        .iter()
+        .any(|rec| matches!(rec.entry, Entry::ContextPruned { turn, .. } if turn == active))
+    {
+        return None;
+    }
+    let keep_from = latest.seq;
+    let req = project(
+        records,
+        target_provider,
+        cfg.keep_recent_turns,
+        latest_compaction(records),
+        Some((active, keep_from)),
+    );
+    req.pruned.then(|| {
+        (
+            Entry::ContextPruned {
+                turn: active,
+                attempt,
+                keep_from,
+            },
+            finish_projection(req, cfg, envelope),
+        )
+    })
 }
 
 fn finish_projection(
@@ -204,7 +188,7 @@ fn project<'a>(
     target_provider: &ProviderId,
     keep_recent_turns: usize,
     compaction: Option<&'a Record>,
-    active: Option<InTurnPruning>,
+    pending: Option<(TurnId, Seq)>,
 ) -> Projection<'a> {
     let mut out = Projection::default();
     let mut covered = Seq(0);
@@ -233,6 +217,8 @@ fn project<'a>(
 
     let mut results = BTreeMap::new();
     let mut settled = BTreeSet::new();
+    let mut cuts = BTreeMap::new();
+    let mut signed_through = covered;
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
             Entry::ToolResult { occ, .. } => {
@@ -241,8 +227,25 @@ fn project<'a>(
             Entry::TurnEnded { turn, .. } if rec.seq < boundary => {
                 settled.insert(*turn);
             }
+            Entry::AssistantCommitted { msg, .. }
+                if msg
+                    .parts
+                    .iter()
+                    .any(|part| matches!(part, ContentPart::Reasoning { sig: Some(_), .. })) =>
+            {
+                signed_through = rec.seq;
+            }
+            Entry::ContextPruned {
+                turn, keep_from, ..
+            } => {
+                // Later signatures were made against this cut and must not move it.
+                cuts.insert(*turn, (*keep_from, signed_through));
+            }
             _ => {}
         }
+    }
+    if let Some((turn, keep_from)) = pending {
+        cuts.insert(turn, (keep_from, signed_through));
     }
     // Count recent turns at the boundary so later turns cannot change the cached prefix.
     let recent = keep_recent_turns.checked_sub(1).and_then(|n| {
@@ -292,6 +295,7 @@ fn project<'a>(
                 provider = Some(&authority.model().provider);
             }
             Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
+            Entry::ContextPruned { .. } => out.usage = None,
             Entry::AssistantCommitted {
                 turn,
                 input_rev,
@@ -316,19 +320,23 @@ fn project<'a>(
                 {
                     out.usage = Some((out.messages.len(), tokens));
                 }
-                let prune =
-                    if active.is_some_and(|cut| cut.turn == *turn && rec.seq < cut.keep_from) {
-                        Prune::Active
-                    } else if rec.seq < boundary
-                        && settled.contains(turn)
-                        && recent.is_none_or(|first| *turn < first)
-                        && latest != Some(rec.seq)
-                        && signed.is_none_or(|seq| rec.seq > seq)
-                    {
-                        Prune::Settled
-                    } else {
-                        Prune::None
-                    };
+                let prune = if cuts
+                    .get(turn)
+                    .is_some_and(|(keep, signed)| rec.seq < *keep && rec.seq >= *signed)
+                {
+                    Prune::Active {
+                        pending: pending.is_some_and(|(t, _)| t == *turn),
+                    }
+                } else if rec.seq < boundary
+                    && settled.contains(turn)
+                    && recent.is_none_or(|first| *turn < first)
+                    && latest != Some(rec.seq)
+                    && signed.is_none_or(|seq| rec.seq > seq)
+                {
+                    Prune::Settled
+                } else {
+                    Prune::None
+                };
                 // Results must stay adjacent to their calls even when steering lands mid-batch.
                 for (occ, ..) in tool_calls(rec.seq, msg) {
                     if let Some(entry) = results.get(&occ) {
@@ -376,7 +384,7 @@ impl<'a> Projection<'a> {
                 let mut note = artifact
                     .as_ref()
                     .map_or_else(|| "[Tool output omitted]".into(), stub);
-                if matches!(prune, Prune::Active) {
+                if matches!(prune, Prune::Active { .. }) {
                     let text = compact::excerpt(model_view);
                     if !text.is_empty() {
                         note.push('\n');
@@ -387,7 +395,7 @@ impl<'a> Projection<'a> {
                 if size(&stub) < size(&part) {
                     part = stub;
                     self.microcompacted += 1;
-                    self.pruned |= matches!(prune, Prune::Active);
+                    self.pruned |= matches!(prune, Prune::Active { pending: true });
                 }
             }
             self.messages.push(MessageView {

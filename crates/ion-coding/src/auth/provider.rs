@@ -59,16 +59,11 @@ impl CodexProvider {
         })
     }
 
-    fn request_auth(&self, tok: &FreshToken) -> Result<RequestAuth, WireError> {
-        if tok.account_id != self.account_id {
-            return Err(WireError::Auth(
-                "ChatGPT account changed; reopen the route to use the new account".into(),
-            ));
-        }
-        Ok(RequestAuth {
+    fn request_auth(tok: &FreshToken) -> RequestAuth {
+        RequestAuth {
             bearer: Some(tok.access_token.clone()),
             headers: vec![("chatgpt-account-id".into(), tok.account_id.clone())],
-        })
+        }
     }
 }
 
@@ -81,23 +76,23 @@ impl ModelProvider for CodexProvider {
         Box::pin(async move {
             let tok = self
                 .store
-                .ensure_fresh(None, &self.oauth)
+                .ensure_fresh(None, Some(&self.account_id), &self.oauth)
                 .await
                 .map_err(auth_error)?;
             let out = self
                 .client
-                .stream_with_auth(&req, &self.request_auth(&tok)?)
+                .stream_with_auth(&req, &Self::request_auth(&tok))
                 .await;
             if !matches!(&out, Err(err) if err.is_unauthorized()) {
                 return out;
             }
             let tok = self
                 .store
-                .ensure_fresh(Some(&tok.access_token), &self.oauth)
+                .ensure_fresh(Some(&tok.access_token), Some(&self.account_id), &self.oauth)
                 .await
                 .map_err(auth_error)?;
             self.client
-                .stream_with_auth(&req, &self.request_auth(&tok)?)
+                .stream_with_auth(&req, &Self::request_auth(&tok))
                 .await
         })
     }

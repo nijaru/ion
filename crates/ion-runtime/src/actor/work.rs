@@ -144,7 +144,7 @@ pub(super) async fn prepare(
     let mut rejected = Vec::new();
     if matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse) {
         let calls = resp.parts.iter_mut().filter_map(|part| match part {
-            ContentPart::ToolCall { id, name, args } => Some((id, name, args)),
+            ContentPart::ToolCall { id, name, args, .. } => Some((id, name, args)),
             _ => None,
         });
         for (i, (id, name, args)) in calls.enumerate() {
@@ -321,14 +321,7 @@ async fn tool(
         raw.shrink_to_fit();
         done.out.raw_truncated = true;
     }
-    if image_bytes(&done.out) > TOOL_IMAGE_BYTES {
-        done.out.images.clear();
-        done.out.model_view = format!(
-            "Tool attachments exceed {TOOL_IMAGE_BYTES} encoded bytes. Retry with smaller images."
-        );
-        done.out.is_error = true;
-        done.status = ToolStatus::Error;
-    }
+    done.admit_images(TOOL_IMAGE_BYTES);
     bound(&mut done.out, budget);
     done
 }
@@ -357,6 +350,23 @@ fn failed(err: ToolError) -> ToolDone {
 
 pub(super) fn view_bytes(out: &ToolOutput) -> usize {
     out.model_view.len().saturating_add(image_bytes(out))
+}
+
+impl ToolDone {
+    pub(super) fn admit_images(&mut self, room: usize) -> usize {
+        let n = image_bytes(&self.out);
+        if n <= room {
+            return n;
+        }
+        self.out.images.clear();
+        self.out.model_view =
+            "Tool attachments omitted: image budget exceeded. Retry with smaller images.".into();
+        self.out.is_error = true;
+        if self.status == ToolStatus::Ok {
+            self.status = ToolStatus::Error;
+        }
+        0
+    }
 }
 
 fn image_bytes(out: &ToolOutput) -> usize {

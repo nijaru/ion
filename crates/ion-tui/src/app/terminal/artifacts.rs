@@ -105,6 +105,7 @@ mod tests {
                             id: "call".into(),
                             name: "edit".into(),
                             args: "{}".parse().unwrap(),
+                            replay: None,
                         }],
                         stop: StopReason::ToolUse,
                         response_id: None,

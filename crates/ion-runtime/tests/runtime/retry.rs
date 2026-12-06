@@ -407,6 +407,104 @@ async fn overflow_prunes_a_single_turn_and_retries_only_once() {
 }
 
 #[tokio::test]
+async fn overflow_prunes_active_tools_after_settled_compaction_succeeds_or_fails() {
+    for saved in [true, false] {
+        let batch = |id| {
+            Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(calls(vec![call(
+                id,
+                "large",
+                json!({}),
+            )])))])) as EventStream)
+        };
+        let script = Arc::new(ScriptedProvider::from_streams([
+            done("ok"),
+            batch("a"),
+            batch("b"),
+            Err(overflow()),
+            done("recovered"),
+            done("after reopen"),
+        ]));
+        let summaries = Arc::new(ScriptedProvider::from_streams([if saved {
+            done("small summary")
+        } else {
+            Err(WireError::InvalidRequest("summarizer refused".into()))
+        }]));
+        let tool = fn_tool(
+            ToolSpec {
+                name: "large".into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            },
+            |_: Value, _| async {
+                Ok(ToolOutput {
+                    model_view: "\"".repeat(18_000),
+                    ..ToolOutput::default()
+                })
+            },
+        );
+        let rt = Runtime::builder(script.clone(), model())
+            .tools(vec![Arc::new(tool)])
+            .context(ContextConfig {
+                max_input_bytes: 48 * 1024,
+                reply_reserve_bytes: 0,
+                keep_recent_turns: 1,
+            })
+            .compaction(CompactionPolicy {
+                summarizer: Some((summaries.clone(), model())),
+                ..CompactionPolicy::default()
+            })
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.db");
+        let s = rt.open_or_create(&path).await.unwrap();
+        assert_eq!(s.prompt("tiny").await.unwrap().text, "ok");
+        assert_eq!(
+            s.prompt("large active loop").await.unwrap().text,
+            "recovered"
+        );
+        assert_eq!(summaries.requests().len(), 1);
+        let rows = s.page(Seq(0), 64).await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .any(|r| matches!(r.entry, Entry::Compaction { .. })),
+            saved
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r.entry, Entry::ContextPruned { .. }))
+                .count(),
+            1
+        );
+        let reqs = script.requests();
+        assert_eq!(reqs.len(), 5);
+        let tool_view = |req: &Request, id: &str| {
+            req.messages
+                .iter()
+                .flat_map(|msg| &msg.parts)
+                .find_map(|part| match part {
+                    ContentPart::ToolResult { call_id, text, .. } if call_id == id => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(tool_view(&reqs[3], "a").len(), 18_000);
+        assert!(tool_view(&reqs[4], "a").starts_with("[Tool output omitted]"));
+        assert_eq!(tool_view(&reqs[3], "b"), tool_view(&reqs[4], "b"));
+        s.close().await.unwrap();
+        let s = rt.open_existing(&path).await.unwrap();
+        assert_eq!(s.prompt("continue").await.unwrap().text, "after reopen");
+        assert_eq!(
+            tool_view(&script.requests()[5], "a"),
+            tool_view(&reqs[4], "a")
+        );
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
     let (tx, rx) = oneshot::channel();
     let dropped: EventStream = Box::pin(

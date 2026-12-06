@@ -33,6 +33,7 @@ fn provider(args: Value) -> ScriptedProvider {
                 id: "script".into(),
                 name: "code_exec".into(),
                 args,
+                replay: None,
             }],
             StopReason::ToolUse,
         ),

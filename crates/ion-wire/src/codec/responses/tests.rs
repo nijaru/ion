@@ -103,11 +103,97 @@ fn codex_replays_full_input_without_server_state() {
     assert!(out.get("tools").is_none());
 }
 
+#[test]
+fn completed_items_round_trip_for_responses_and_codex_replay() {
+    let mut req = fixture::request("openai-codex");
+    req.model.model.0 = "gpt-6.2".into();
+    let mut dec = ResponsesDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
+    let mut feed = |data: Value| {
+        dec.feed(&SseEvent {
+            event: None,
+            data: data.to_string(),
+        })
+        .unwrap()
+    };
+    feed(json!({"type":"response.output_item.added","output_index":0,
+        "item":{"type":"message","id":"msg_note","phase":"commentary"}}));
+    feed(json!({"type":"response.output_item.added","output_index":2,
+        "item":{"type":"function_call","id":"fc_tool","call_id":"call_a","name":"read"}}));
+    let content = json!([
+        {"type":"output_text","text":"first","annotations":[]},
+        {"type":"output_text","text":"second","annotations":[]}
+    ]);
+    let reasoning =
+        json!({"type":"reasoning","id":"rs_one","encrypted_content":"opaque","summary":[]});
+    let args = r#"{ "path": "file" }"#;
+    let events = feed(json!({"type":"response.completed","response":{"output":[
+        {"type":"message","content":content,"status":"completed"},
+        reasoning,
+        {"type":"function_call","call_id":"call_a","name":"read","arguments":args,"status":"completed"},
+        {"type":"message","id":"msg_final","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}
+    ]}}));
+    let [StreamEvent::Done(resp)] = events.as_slice() else {
+        panic!("expected completed response")
+    };
+    let msg = Message {
+        role: Role::Assistant,
+        parts: resp.parts.clone(),
+    };
+    let saved = serde_json::to_value(&msg).unwrap();
+    assert_eq!(
+        saved["parts"][0]["ResponsesText"]["replay"]["id"],
+        "msg_note"
+    );
+    assert_eq!(
+        saved["parts"][3]["ToolCall"]["replay"]["status"],
+        "completed"
+    );
+    req.messages.push(serde_json::from_value(saved).unwrap());
+    for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+        let items = array(&out["input"]);
+        assert_eq!(items.len(), 5);
+        assert_eq!(
+            items[1],
+            json!({"type":"message","role":"assistant","id":"msg_note","phase":"commentary","status":"completed","content":content})
+        );
+        assert_eq!(items[2], reasoning);
+        assert_eq!(
+            items[3],
+            json!({"type":"function_call","id":"fc_tool","call_id":"call_a","name":"read","arguments":args,"status":"completed"})
+        );
+        assert_eq!(items[4]["id"], "msg_final");
+        assert_eq!(items[4]["phase"], "final_answer");
+        assert_eq!(items[4]["status"], "completed");
+    }
+    let mut foreign = req.clone();
+    foreign.model.provider.0 = "other".into();
+    let out = encode_request(&foreign).unwrap();
+    for item in array(&out["input"]) {
+        assert_ne!(item["type"], "reasoning");
+        for key in ["id", "phase", "status"] {
+            assert!(item.get(key).is_none(), "{item}");
+        }
+    }
+    req.model.model.0 = "other-model".into();
+    let out = encode_codex_request(&req);
+    for item in array(&out["input"])
+        .iter()
+        .filter(|item| item["type"] != "reasoning")
+    {
+        assert!(item.get("id").is_none());
+        assert!(item.get("phase").is_none());
+    }
+    let old: ContentPart =
+        serde_json::from_value(json!({"ToolCall":{"id":"a","name":"read","args":{}}})).unwrap();
+    assert!(matches!(old, ContentPart::ToolCall { replay: None, .. }));
+}
+
 fn stream_error(error: Value) -> WireError {
     let mut dec = ResponsesDecoder::new(ProviderId("test".into()));
     dec.feed(&SseEvent {
         event: None,
-        data: json!({"type":"response.failed", "response":{"error":error}}).to_string(),
+        data: json!({"type":"response.failed", "error":null, "response":{"error":error}})
+            .to_string(),
     })
     .unwrap_err()
 }
@@ -177,17 +263,41 @@ fn stream_errors_prefer_structured_codes() {
 }
 
 #[test]
-fn stream_errors_carry_bounded_retry_advice() {
+fn stream_errors_carry_unclamped_retry_advice() {
     for (field, val, want) in [
         ("retry_after_ms", json!(12.25), Some(13)),
         ("retry_after", json!("0.5"), Some(500)),
-        ("resets_in_seconds", json!(120), Some(60_000)),
+        ("resets_in_seconds", json!(120), Some(120_000)),
         ("retry_after_ms", json!("inf"), None),
         ("retry_after", json!(-2), None),
     ] {
         let err = stream_error(json!({"code":"server_error", (field):val}));
         assert_eq!(err.retry_after_ms(), want);
         assert!(err.is_retryable());
+    }
+}
+
+#[test]
+fn codex_rate_limit_retry_advice_prefers_headers_to_text() {
+    for (msg, headers, ms) in [
+        ("Please try again in 11.054s.", json!({}), 11_054),
+        ("Please try again in 500ms.", json!({}), 500),
+        ("Try again in 2m.", json!({}), 120_000),
+        #[cfg(feature = "http")]
+        (
+            "Try again in 2m.",
+            json!({"Retry-After":"Sun, 06 Nov 1994 08:49:37 GMT"}),
+            0,
+        ),
+        (
+            "Try again in 35 seconds.",
+            json!({"rEtRy-AfTeR":"120"}),
+            120_000,
+        ),
+    ] {
+        let err =
+            stream_error(json!({"code":"rate_limit_exceeded","message":msg,"headers":headers}));
+        assert_eq!(err.retry_after_ms(), Some(ms));
     }
 }
 

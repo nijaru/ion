@@ -115,6 +115,34 @@ async fn retries_pre_stream_401_once_without_changing_identity() {
 }
 
 #[tokio::test]
+async fn account_replaced_before_401_is_not_fenced_or_refreshed() {
+    let server = Server::new().await;
+    let home = Home::new();
+    home.login(&server, "old", 3600).await;
+    let replacement = server
+        .exchange(&json!({
+            "access_token":jwt("another-account","new"),"refresh_token":REFRESH,"expires_in":0
+        }))
+        .await;
+    let store = home.store();
+    let p = CodexProvider::new(store.clone(), server.oauth(), endpoint(&server)).unwrap();
+    let (out, ()) = timeout(WAIT, async {
+        tokio::join!(p.stream(request()), async {
+            let (conn, req) = server.accept("/backend-api/codex/responses").await;
+            assert_auth(&req, &jwt(ACCOUNT, "old"));
+            store.save_login(replacement).await.unwrap();
+            respond(conn, "401 Unauthorized", "application/json", "{}").await;
+        })
+    })
+    .await
+    .unwrap();
+    assert!(out.err().unwrap().to_string().contains("account changed"));
+    let row = home.record();
+    assert_eq!(row["account_id"], "another-account");
+    assert!(row["refresh_in_flight"].is_null());
+}
+
+#[tokio::test]
 async fn forbidden_or_mid_stream_error_never_refreshes() {
     for streamed in [false, true] {
         let server = Server::new().await;
@@ -173,7 +201,7 @@ async fn provider_pins_the_account_until_reopened() {
         .save_login(
             server
                 .exchange(
-                    &json!({"access_token":jwt("another-account","new"),"refresh_token":REFRESH}),
+                    &json!({"access_token":jwt("another-account","new"),"refresh_token":REFRESH,"expires_in":0}),
                 )
                 .await,
         )
@@ -185,6 +213,7 @@ async fn provider_pins_the_account_until_reopened() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("account changed"));
+    assert!(home.record()["refresh_in_flight"].is_null());
     let rebuilt = CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
     assert_ne!(p.execution_identity(), rebuilt.execution_identity());
 }

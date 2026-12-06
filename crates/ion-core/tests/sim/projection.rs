@@ -287,7 +287,7 @@ fn overflow_projection_prunes_only_older_active_results() {
     );
     let next = run(&mut j, observe(&calls(&a)[0], &raw, Some(span)));
     let b = run(&mut j, batch(model(&next), 1));
-    run(&mut j, observe(&calls(&b)[0], "latest output", None));
+    let attempt = model(&run(&mut j, observe(&calls(&b)[0], "latest output", None)));
 
     let records = j.all_records().unwrap();
     let provider = ProviderId("provider".into());
@@ -295,8 +295,7 @@ fn overflow_projection_prunes_only_older_active_results() {
     assert_eq!(select_compaction_cut(&records, 0), None);
     let orig = project_messages(&records, &provider, &cfg);
     assert!(orig.needs_compaction);
-    let (cut, out) = project_pruned(&records, &provider, &cfg, 0).unwrap();
-    assert_eq!(cut.project(&records, &provider, &cfg, 0), out);
+    let (entry, out) = project_pruned(&records, attempt, &provider, &cfg, 0).unwrap();
     assert_eq!(out.microcompacted, 2);
     assert!(!out.needs_compaction);
     let [user, first, a, b, steering, latest, result] = out.messages.as_slice() else {
@@ -330,6 +329,54 @@ fn overflow_projection_prunes_only_older_active_results() {
         matches!(&a.parts[..], [ContentPart::ToolResult { text, .. }] if text.starts_with("[Artifact saved"))
     );
     assert_eq!(j.all_records().unwrap(), records);
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![entry],
+    })
+    .unwrap();
+    let saved = j.all_records().unwrap();
+    assert_eq!(project_messages(&saved, &provider, &cfg), out);
+    assert!(
+        fold_head(sid(), &saved)
+            .unwrap()
+            .active
+            .unwrap()
+            .context_pruned
+    );
+
+    run(
+        &mut j,
+        done(
+            attempt,
+            StopReason::EndTurn,
+            vec![reasoning(), ContentPart::Text("done".into())],
+        ),
+    );
+    let req = project_messages(&j.all_records().unwrap(), &provider, &cfg);
+    assert_eq!(&req.messages[..out.messages.len()], &out.messages);
+}
+
+#[test]
+fn overflow_pruning_does_not_change_a_signed_prefix() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("start")));
+    let a = run(&mut j, batch(first, 1));
+    let next = run(&mut j, observe(&calls(&a)[0], &"x".repeat(8_000), None));
+    let b = run(
+        &mut j,
+        done(model(&next), StopReason::ToolUse, vec![reasoning(), call()]),
+    );
+    let attempt = model(&run(&mut j, observe(&calls(&b)[0], "latest output", None)));
+    assert!(
+        project_pruned(
+            &j.all_records().unwrap(),
+            attempt,
+            &ProviderId("provider".into()),
+            &config(2_000),
+            0
+        )
+        .is_none()
+    );
 }
 
 #[test]

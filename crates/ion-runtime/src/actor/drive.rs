@@ -5,7 +5,7 @@ use ion_core::{
 };
 use ion_wire::{ContentPart, Response, StopReason, WireError};
 use std::{
-    sync::{Arc, atomic::AtomicUsize},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -16,7 +16,7 @@ use crate::{EffectTracker, RuntimeError, ToolContext, ToolOutput};
 
 use super::{
     SessionActor,
-    compact::{Mode, Overflow},
+    compact::Mode,
     work::{self, CAP, Call, Model, ToolDone},
 };
 
@@ -146,10 +146,10 @@ impl SessionActor {
                 };
                 if let Err(err @ WireError::ContextOverflow(_)) = &out
                     && self.profile.compaction.enabled
-                    && self.overflow == Overflow::Available
+                    && !self.overflow_retried
                     && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
                 {
-                    self.overflow = Overflow::Retried;
+                    self.overflow_retried = true;
                     self.store.port().live(turn, LiveTail::default()).await?;
                     if self
                         .start_compaction(Mode::Overflow(turn, attempt, err.clone()), None)
@@ -210,10 +210,13 @@ impl SessionActor {
                         Ok(())
                     })
                     .await?;
-                for (call, done) in tools {
+                for (call, mut done) in tools {
                     if done.panic {
                         return Err(std::io::Error::other("tool panicked").into());
                     }
+                    let n = done.admit_images(self.image_room.min(self.budget));
+                    self.image_room -= n;
+                    work::bound(&mut done.out, self.budget.saturating_sub(n));
                     self.observe(call, done).await?;
                 }
             }
@@ -354,7 +357,7 @@ impl SessionActor {
             occ: call.occ,
             cancel: ctx.cancel.clone(),
             calls: Arc::default(),
-            budget: Arc::new(AtomicUsize::new(budget)),
+            budget: Arc::new(Mutex::new(budget)),
             terminal: self.terminal.clone(),
         });
         ctx

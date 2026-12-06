@@ -40,6 +40,8 @@ pub enum AuthError {
     ApiKey,
     #[error("signed out of openai-codex; run ion login")]
     SignedOut,
+    #[error("ChatGPT account changed; reopen the route to use the new account")]
+    AccountChanged,
     #[error("{0}; run ion login")]
     ReLoginRequired(&'static str),
     #[error("unsafe auth storage: {0}")]

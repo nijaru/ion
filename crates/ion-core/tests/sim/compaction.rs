@@ -240,6 +240,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
             id: i.to_string(),
             name: name.into(),
             args: json!({"path": if i < 4 { "shared" } else { "written" }}),
+            replay: None,
         })
         .collect();
     let step = run(&mut j, done_for(TurnId(2), a, StopReason::ToolUse, tools));

@@ -92,7 +92,7 @@ async fn pasted_pkce_callback_without_listener_and_jwt_expiry_fallback() {
             expires_at: 4_000_000_000
         }
     );
-    let tok = store.ensure_fresh(None, &oauth).await.unwrap();
+    let tok = store.ensure_fresh(None, None, &oauth).await.unwrap();
     assert!(!format!("{tok:?}").contains(&access));
 }
 

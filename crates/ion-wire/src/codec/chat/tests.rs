@@ -33,6 +33,7 @@ fn encodes_both_token_fields_and_tools() {
             id: "a".into(),
             name: "one".into(),
             args: json!({"x":1}),
+            replay: None,
         }],
     });
     for field in ["max_tokens", "max_completion_tokens"] {

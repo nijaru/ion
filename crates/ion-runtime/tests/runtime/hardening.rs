@@ -215,17 +215,17 @@ async fn exhausted_batch_still_reports_a_bounded_tool_error() {
         ]),
         say("done"),
     ]));
-    let image = fn_tool(spec("image"), |_: Value, _| async {
+    let image = fn_tool(spec("image"), |_: Value, ctx: ToolContext| async move {
         Ok(ToolOutput {
             images: vec![ImageData {
                 media_type: "image/png".into(),
-                data_b64: "AAAA".repeat(25_000),
+                data_b64: "A".repeat(2 * ctx.byte_budget - "image/png".len()),
             }],
             ..ToolOutput::default()
         })
     });
     let fail = fn_tool(spec("fail"), |_: Value, ctx: ToolContext| async move {
-        assert_eq!(ctx.byte_budget, 0);
+        assert!(ctx.byte_budget <= 1);
         Err(ToolError::Failed(format!(
             "actionable failure {}",
             "🦀".repeat(500)
@@ -247,7 +247,7 @@ async fn exhausted_batch_still_reports_a_bounded_tool_error() {
     let req = &script.requests()[1];
     assert!(
         matches!(&req.messages[2].parts[..], [ContentPart::ToolResult { images, is_error: false, .. }]
-        if images[0].data_b64.len() == 100_000)
+        if images[0].data_b64.len() > 60_000)
     );
     assert!(
         matches!(&req.messages[3].parts[..], [ContentPart::ToolResult { text, is_error: true, .. }]

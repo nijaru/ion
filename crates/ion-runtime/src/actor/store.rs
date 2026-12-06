@@ -9,7 +9,7 @@ use ion_core::{
     ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
     Record, Seq, SessionId, SqliteJournal, TurnId,
 };
-use ion_wire::{ContentPart, Usage};
+use ion_wire::Usage;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -382,7 +382,7 @@ impl Index {
         match &rec.entry {
             Entry::AssistantCommitted { msg, usage, .. } => {
                 for part in &msg.parts {
-                    if let ContentPart::Text(text) = part {
+                    if let Some(text) = part.text() {
                         self.text.push_str(text);
                     }
                 }
@@ -430,6 +430,7 @@ impl Index {
                 | Entry::AuthorityUpdated { .. }
                 | Entry::AssistantCommitted { .. }
                 | Entry::ToolResult { .. }
+                | Entry::ContextPruned { .. }
                 | Entry::Compaction { .. }
                 | Entry::TurnEnded { .. }
         ) {

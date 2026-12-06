@@ -111,8 +111,10 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
         };
         if matches!(
             (offset, part),
-            (LiveOffset::Text(_), ContentPart::Text(_))
-                | (LiveOffset::Reasoning(_), ContentPart::Reasoning { .. })
+            (
+                LiveOffset::Text(_),
+                ContentPart::Text(_) | ContentPart::ResponsesText { .. }
+            ) | (LiveOffset::Reasoning(_), ContentPart::Reasoning { .. })
         ) {
             if at < text.len() {
                 return Some(source + at);
@@ -127,7 +129,9 @@ pub(super) fn assistant_source(item: &Item, offset: LiveOffset) -> Option<usize>
 
 fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
     Some(match part {
-        ContentPart::Text(s) | ContentPart::Reasoning { text: s, .. } => s.as_str().into(),
+        ContentPart::Text(s)
+        | ContentPart::ResponsesText { text: s, .. }
+        | ContentPart::Reasoning { text: s, .. } => s.as_str().into(),
         ContentPart::Image(img) => tool::image(&ImageInfo::from(img)).into(),
         ContentPart::ToolCall { .. } | ContentPart::ToolResult { .. } => return None,
     })
@@ -153,7 +157,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: Option<&
             );
         } else {
             match part {
-                ContentPart::Text(_) => {
+                ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
                     let md = markdown::render(&text, w);
                     for (row, off) in md.rows.into_iter().zip(md.starts) {
                         out.push(row, at + off);
@@ -194,7 +198,10 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
             if !msg.parts.iter().any(|p| {
                 matches!(
                     p,
-                    ContentPart::Text(_) | ContentPart::Reasoning { .. } | ContentPart::Image(_)
+                    ContentPart::Text(_)
+                        | ContentPart::ResponsesText { .. }
+                        | ContentPart::Reasoning { .. }
+                        | ContentPart::Image(_)
                 )
             }) =>
         {
@@ -226,7 +233,7 @@ pub(crate) fn tool_run(items: &[Item], start: usize, thinking: bool) -> usize {
 
 fn assistant_part(part: &ContentPart, thinking: bool) -> bool {
     match part {
-        ContentPart::Text(s) => markdown::visible(s),
+        ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => markdown::visible(s),
         ContentPart::Reasoning { .. } => thinking,
         ContentPart::Image(_) => true,
         _ => false,
