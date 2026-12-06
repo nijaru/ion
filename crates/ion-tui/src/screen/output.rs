@@ -2,9 +2,10 @@ use std::io::{self, Write};
 
 use super::{Frame, Modes, Style, geometry};
 
+mod alternate;
 mod ansi;
 mod inline;
-use ansi::{attributes, mode, position};
+use ansi::{attributes, position};
 
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
@@ -441,64 +442,6 @@ impl<W: Write> ShadowDiff<W> {
             Some(Surface::Inline(rows)),
             Some(dock),
             Vec::new(),
-            None,
-        )
-    }
-
-    pub fn enter_alt(&mut self) -> io::Result<WriteStatus> {
-        self.require_idle()?;
-        if matches!(self.surface, Surface::Alt { .. }) {
-            return Ok(WriteStatus::Drained);
-        }
-        let mut buf = self.update();
-        let mut marks = Vec::new();
-        let flags = self.modes.get();
-        mode(&mut buf, &mut marks, b"\x1b[?1049h", flags | Modes::ALT);
-        mode(
-            &mut buf,
-            &mut marks,
-            b"\x1b[>5u",
-            flags | Modes::ALT | Modes::ALT_KITTY,
-        );
-        mode(
-            &mut buf,
-            &mut marks,
-            Modes::MOUSE_FORMAT_ON,
-            flags | Modes::ALT | Modes::ALT_KITTY | Modes::MOUSE,
-        );
-        buf.extend_from_slice(b"\x1b[?1000h\x1b[2J");
-        let surface = Surface::Alt {
-            inline: matches!(self.surface, Surface::Inline(_)),
-        };
-        self.start(buf, None, Some(surface), self.dock.clone(), marks, None)
-    }
-
-    pub fn leave_alt(&mut self, inline_rows: u16) -> io::Result<WriteStatus> {
-        self.require_idle()?;
-        let Surface::Alt { inline } = self.surface else {
-            return Ok(WriteStatus::Drained);
-        };
-        let mut buf = self.update();
-        let mut marks = Vec::new();
-        let flags = self.modes.get() & !Modes::MOUSE;
-        mode(&mut buf, &mut marks, Modes::MOUSE_OFF, flags);
-        let flags = flags & !Modes::ALT_KITTY;
-        mode(&mut buf, &mut marks, b"\x1b[<u", flags);
-        mode(&mut buf, &mut marks, b"\x1b[?1049l", flags & !Modes::ALT);
-        let dock = if inline {
-            self.dock.clone()
-        } else {
-            if self.min_height.is_some() {
-                self.inline_origin = None;
-            }
-            Some(self.open_dock(&mut buf, inline_rows)?)
-        };
-        self.start(
-            buf,
-            None,
-            Some(Surface::Inline(inline_rows)),
-            dock,
-            marks,
             None,
         )
     }

@@ -1,30 +1,33 @@
 use std::{
     cell::Cell,
-    collections::BTreeSet,
-    fs, io,
+    collections::{BTreeMap, BTreeSet},
+    fs,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
 };
 
 use ion_coding::{
     config::{ConfigError, Route, UiSettings},
     mcp::McpManager,
 };
-use ion_core::{Entry, Seq, SqliteHistory};
+use ion_core::SqliteHistory;
 use ion_runtime::{HttpProvider, Session};
 use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UiPrefs};
-use ion_wire::{ContentPart, ModelRef};
+use ion_wire::{Effort, ModelRef};
 
 use crate::{Result, args::Cli};
 
-use super::{Setup, input, model_ref, profile::Options, saved, select};
+use super::{Setup, discover, input, model_ref, profile::Options, saved, select};
+
+pub(super) mod sessions;
+use sessions::{journal_path, recent};
 
 pub struct Host<'a> {
     setup: &'a Setup,
     mcp: Option<&'a Arc<McpManager>>,
     cli: &'a Cli,
     prefs: Cell<UiPrefs>,
+    discovered: Mutex<BTreeMap<String, Route>>,
 }
 
 impl<'a> Host<'a> {
@@ -43,20 +46,31 @@ impl<'a> Host<'a> {
             mcp,
             cli,
             prefs: Cell::new(prefs),
+            discovered: Mutex::default(),
         }
     }
 
     fn route(&self, id: &str) -> Option<Route> {
         let (provider, model) = id.split_once('/')?;
         let s = self.setup;
-        s.home
-            .load()
-            .ok()
-            .and_then(|cfg| saved(&cfg, provider, model).cloned())
-            .or_else(|| select(&s.cfg, Some(id)).ok())
+        let cfg = s.home.load().ok();
+        let discovered = self.discovered.lock().ok()?.get(id).cloned();
+        let configured = cfg
+            .as_ref()
+            .and_then(|cfg| saved(cfg, provider, model))
+            .or_else(|| saved(&s.cfg, provider, model));
+        if let Some(mut route) = configured.cloned() {
+            if route.context_window.is_none()
+                && let Some(found) = discovered.filter(|r| discover::same_endpoint(&route, r))
+            {
+                route.context_window = found.context_window;
+            }
+            return Some(route);
+        }
+        discovered.or_else(|| select(&s.cfg, Some(id)).ok())
     }
 
-    fn resolve_model(&self, id: &str) -> std::result::Result<(ModelRoute, Route), String> {
+    fn resolve_model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
         let route = self
             .route(id)
             .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))?;
@@ -66,7 +80,7 @@ impl<'a> Host<'a> {
             .resolve_endpoint(&route)
             .map_err(|err| err.to_string())?;
         let client = HttpProvider::new(endpoint).map_err(|err| err.to_string())?;
-        Ok(((Arc::new(client), model_ref(route.clone())), route))
+        Ok((Arc::new(client), model_ref(route)))
     }
 
     async fn open_at(&self, current: &Session, id: Option<&str>) -> Result<Session> {
@@ -91,7 +105,7 @@ impl<'a> Host<'a> {
             settings.model
         };
         if setup.model != model {
-            let ((provider, model), _) = self.resolve_model(&route_id(&model)).map_err(input)?;
+            let (provider, model) = self.resolve_model(&route_id(&model)).map_err(input)?;
             setup.client = provider;
             setup.model = model;
         }
@@ -138,28 +152,67 @@ impl TuiHost for Host<'_> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
         let live = s.home.load().ok();
-        let live_routes = live
-            .as_ref()
+        let cached = self
+            .discovered
+            .lock()
+            .map(|rows| rows.clone())
+            .unwrap_or_default();
+        let cfg = live.as_ref().unwrap_or(&s.cfg);
+        let mut rows: Vec<_> = [cfg, &s.cfg]
             .into_iter()
-            .flat_map(|c| c.active.iter().chain(&c.routes));
-        live_routes
-            .chain(s.cfg.active.iter().chain(&s.cfg.routes))
-            .map(|r| format!("{}/{}", r.provider, r.model))
-            .chain([route_id(&s.model)])
-            .filter(|id| seen.insert(id.clone()))
-            .map(|id| {
-                let route = live
-                    .as_ref()
-                    .and_then(|c| select(c, Some(&id)).ok())
-                    .or_else(|| select(&s.cfg, Some(&id)).ok());
-                let available = route.is_some_and(|r| s.home.resolve_endpoint(&r).is_ok());
-                PickerRow {
+            .flat_map(|cfg| cfg.routes.iter().chain(&cfg.active))
+            .chain(cached.values())
+            .map(|route| (route_key(route), route))
+            .filter(|(id, _)| seen.insert(id.clone()))
+            .map(|(id, route)| PickerRow {
+                label: id.clone(),
+                id,
+                available: s
+                    .home
+                    .resolve_endpoint(saved(cfg, &route.provider, &route.model).unwrap_or(route))
+                    .is_ok(),
+            })
+            .collect();
+        let id = route_id(&s.model);
+        if seen.insert(id.clone()) {
+            rows.push(PickerRow {
+                available: self
+                    .route(&id)
+                    .is_some_and(|r| s.home.resolve_endpoint(&r).is_ok()),
+                label: id.clone(),
+                id,
+            });
+        }
+        rows
+    }
+
+    async fn discover_models(&self) -> Vec<PickerRow<String>> {
+        let home = self.setup.home.clone();
+        let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || home.load()).await else {
+            return Vec::new();
+        };
+        let routes: Vec<_> = cfg.active.iter().chain(&cfg.routes).cloned().collect();
+        let found = discover::models(&self.setup.home, &routes).await;
+        let Ok(mut cache) = self.discovered.lock() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        let mut seen = BTreeSet::new();
+        for route in found {
+            let id = route_key(&route);
+            if saved(&cfg, &route.provider, &route.model)
+                .is_none_or(|r| discover::same_endpoint(r, &route))
+                && seen.insert(id.clone())
+            {
+                cache.insert(id.clone(), route);
+                rows.push(PickerRow {
                     label: id.clone(),
                     id,
-                    available,
-                }
-            })
-            .collect()
+                    available: true,
+                });
+            }
+        }
+        rows
     }
 
     fn ui_prefs(&self) -> UiPrefs {
@@ -195,6 +248,7 @@ impl TuiHost for Host<'_> {
         let s = self.setup;
         ModelMeta {
             context_window: s.opts.context_window(&s.cfg.compaction, window),
+            default_effort: route.as_ref().and_then(|r| r.default_effort),
             pricing: route
                 .and_then(|r| r.effective_pricing())
                 .map(|p| ModelPricing {
@@ -207,24 +261,53 @@ impl TuiHost for Host<'_> {
     }
 
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
-        let (resolved, route) = self.resolve_model(id)?;
+        self.resolve_model(id)
+    }
+
+    fn save_active_model(&self, id: &str) -> std::result::Result<(), String> {
+        let route = self
+            .route(id)
+            .ok_or_else(|| format!("unknown route {id}"))?;
         self.setup
             .home
             .update_config::<_, ConfigError>(|cfg| {
-                if let Some(prev) = cfg
-                    .routes
-                    .iter_mut()
-                    .find(|r| r.provider == route.provider && r.model == route.model)
-                {
-                    *prev = route.clone();
-                } else {
-                    cfg.routes.push(route.clone());
-                }
-                cfg.active = Some(route.clone());
+                let route = saved(cfg, &route.provider, &route.model)
+                    .cloned()
+                    .unwrap_or(route);
+                store_route(cfg, &route);
+                cfg.active = Some(route);
                 Ok(())
             })
-            .map_err(|err| err.to_string())?;
-        Ok(resolved)
+            .map_err(|err| err.to_string())
+    }
+
+    fn save_model_effort(
+        &self,
+        model: &ModelRef,
+        effort: Option<Effort>,
+    ) -> std::result::Result<(), String> {
+        let id = route_id(model);
+        let route = self
+            .route(&id)
+            .ok_or_else(|| format!("unknown route {id}"))?;
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                let mut route = saved(cfg, &route.provider, &route.model)
+                    .cloned()
+                    .unwrap_or(route);
+                route.default_effort = effort;
+                if cfg
+                    .active
+                    .as_ref()
+                    .is_some_and(|r| r.provider == route.provider && r.model == route.model)
+                {
+                    cfg.active = Some(route.clone());
+                }
+                store_route(cfg, &route);
+                Ok(())
+            })
+            .map_err(|err| err.to_string())
     }
 
     async fn sessions(
@@ -313,109 +396,24 @@ fn workspace_files(cwd: &Path) -> Vec<String> {
     files
 }
 
+fn route_key(route: &Route) -> String {
+    format!("{}/{}", route.provider, route.model)
+}
+
+fn store_route(cfg: &mut super::Config, route: &Route) {
+    if let Some(prev) = cfg
+        .routes
+        .iter_mut()
+        .find(|r| r.provider == route.provider && r.model == route.model)
+    {
+        *prev = route.clone();
+    } else {
+        cfg.routes.push(route.clone());
+    }
+}
+
 fn route_id(model: &ModelRef) -> String {
     format!("{}/{}", model.provider.0, model.model.0)
-}
-
-fn journal_path(dir: &Path, id: &str) -> Result<PathBuf> {
-    let path = Path::new(id);
-    if path.file_name().is_none_or(|name| name != id)
-        || path.extension().is_none_or(|ext| ext != "db")
-    {
-        return Err(input("Invalid saved session").into());
-    }
-    Ok(dir.join(path))
-}
-
-pub(super) fn recent(
-    dir: &Path,
-    cwd: Option<&Path>,
-    limit: usize,
-) -> io::Result<Vec<PickerRow<String>>> {
-    let files = match fs::read_dir(dir) {
-        Ok(files) => files,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    let mut files: Vec<_> = files
-        .filter_map(|file| {
-            let file = file.ok()?;
-            let path = file.path();
-            let id = file.file_name().into_string().ok()?;
-            if path.extension()? != "db" || !file.file_type().ok()?.is_file() {
-                return None;
-            }
-            let history = SqliteHistory::open(&path).ok()?;
-            let head = history.head().ok()?;
-            if head.rev == Seq(0) {
-                return None;
-            }
-            let workspace = history.last_workspace().ok()?;
-            if cwd.is_some_and(|cwd| workspace.as_deref().map(Path::new) != Some(cwd)) {
-                return None;
-            }
-            let modified = head
-                .last_activity_ms
-                .and_then(|t| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(t.0)))
-                .or_else(|| file.metadata().ok()?.modified().ok())?;
-            Some((modified, id, path, head.session.0, workspace))
-        })
-        .collect();
-    files.sort_unstable_by(|a, b| b.cmp(a));
-    let now = SystemTime::now();
-    let rows = files
-        .into_iter()
-        .take(limit)
-        .map(|(modified, id, path, session, workspace)| {
-            let short: String = session
-                .rsplit('-')
-                .next()
-                .unwrap_or(&session)
-                .chars()
-                .take(8)
-                .collect();
-            let age = age(now, modified);
-            let mut label = format!("{short} · {age}");
-            if let Some(Entry::TurnStarted { input, .. }) = SqliteHistory::open(path)
-                .and_then(|history| history.page(Seq(0), 1))
-                .ok()
-                .and_then(|rows| rows.into_iter().next())
-                .map(|rec| rec.entry)
-                && let Some(preview) = input.parts.iter().find_map(|p| match p {
-                    ContentPart::Text(s) => s.trim().lines().next(),
-                    _ => None,
-                })
-            {
-                label.push_str(" · ");
-                label.extend(preview.chars().take(100));
-            }
-            if cwd.is_none()
-                && let Some(workspace) = workspace
-            {
-                label.push_str(" · ");
-                label.push_str(&workspace);
-            }
-            PickerRow {
-                id,
-                label,
-                available: true,
-            }
-        })
-        .collect();
-    Ok(rows)
-}
-
-fn age(now: SystemTime, modified: SystemTime) -> String {
-    let secs = now.duration_since(modified).unwrap_or_default().as_secs();
-    if secs < 60 {
-        "just now".into()
-    } else if secs < 3600 {
-        format!("{}m ago", secs / 60)
-    } else if secs < 86400 {
-        format!("{}h ago", secs / 3600)
-    } else {
-        format!("{}d ago", secs / 86400)
-    }
 }
 
 #[cfg(test)]

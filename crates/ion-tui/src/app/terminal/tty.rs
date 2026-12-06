@@ -46,11 +46,9 @@ impl Terminal {
         )?);
         let saved = tcgetattr(&fd)?;
         let size = size(&fd)?;
-        let mut raw = saved.clone();
-        raw.make_raw();
         let modes = Modes::default();
         let guard = Guard::new(fd.try_clone()?, saved, modes.clone())?;
-        guard.enable(&raw)?;
+        guard.enable()?;
         let mut tty = Self {
             fd,
             guard,
@@ -65,11 +63,41 @@ impl Terminal {
             eof: false,
         };
         tty.initial_cursor = tty.probe_cursor();
-        write(&tty.fd, b"\x1b[?2004h", Duration::from_millis(100))?;
-        tty.modes.set(Modes::PASTE);
-        write(&tty.fd, b"\x1b[>5u", Duration::from_millis(100))?;
-        tty.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
+        tty.enable_input()?;
         Ok(tty)
+    }
+
+    fn enable_input(&self) -> io::Result<()> {
+        write(&self.fd, b"\x1b[?2004h", Duration::from_millis(100))?;
+        self.modes.set(Modes::PASTE);
+        write(&self.fd, b"\x1b[>5u", Duration::from_millis(100))?;
+        self.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
+        Ok(())
+    }
+
+    pub fn suspend(&self) -> io::Result<()> {
+        self.guard.suspend()
+    }
+
+    pub fn resume(&mut self) -> io::Result<Option<(u16, u16)>> {
+        self.guard.enable()?;
+        self.enable_input()?;
+        self.size = size(&self.fd)?;
+        Ok(self.recover_cursor())
+    }
+
+    pub fn editor_stdio(&self, cmd: &mut tokio::process::Command) -> io::Result<()> {
+        // An editor must see a blocking tty even when Ion's stdio was redirected.
+        let path = ttyname(&self.fd, Vec::new())?;
+        let fd = File::from(open(
+            path.as_c_str(),
+            OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        cmd.stdin(fd.try_clone()?)
+            .stdout(fd.try_clone()?)
+            .stderr(fd);
+        Ok(())
     }
 
     pub fn initial_cursor(&self) -> Option<(u16, u16)> {

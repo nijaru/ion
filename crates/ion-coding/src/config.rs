@@ -63,6 +63,8 @@ pub struct Route {
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<Pricing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<ion_wire::Effort>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -180,6 +182,7 @@ impl Provider {
             chat_token_field: None,
             context_window: None,
             pricing: None,
+            default_effort: None,
         }
     }
 

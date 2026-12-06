@@ -1,0 +1,366 @@
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+};
+
+use ion_coding::config::{Config, ConfigError, IonHome, Route};
+use ion_wire::{Effort, http::WireFormat};
+use rustix::{
+    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
+    io::{FdFlags, fcntl_setfd},
+    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
+};
+
+use super::*;
+
+struct Pty {
+    child: Child,
+    master: File,
+    slave: File,
+    saved: LocalModes,
+    buf: Vec<u8>,
+}
+
+impl Pty {
+    fn open(cmd: &mut Command) -> Self {
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+        fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let path = ptsname(&master, Vec::new()).unwrap();
+        let slave = File::from(
+            open(
+                path,
+                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap(),
+        );
+        tcsetwinsize(
+            &slave,
+            Winsize {
+                ws_col: 100,
+                ws_row: 30,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        let saved = tcgetattr(&slave).unwrap().local_modes;
+        let child = cmd
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            master: master.into(),
+            slave,
+            saved,
+            buf: Vec::new(),
+        }
+    }
+
+    async fn send(&self, s: &str) {
+        let mut bytes = s.as_bytes();
+        timeout(WAIT, async {
+            let mut poll = tokio::time::interval(Duration::from_millis(5));
+            while !bytes.is_empty() {
+                match (&self.master).write(bytes) {
+                    Ok(n) if n > 0 => bytes = &bytes[n..],
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        poll.tick().await;
+                    }
+                    res => panic!("terminal write: {res:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn until(&mut self, s: &str) {
+        let out = timeout(WAIT, async {
+            let mut poll = tokio::time::interval(Duration::from_millis(5));
+            loop {
+                if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
+                    self.buf.drain(..i + s.len());
+                    return;
+                }
+                let mut buf = [0; 8192];
+                match (&self.master).read(&mut buf) {
+                    Ok(n) if n > 0 => self.buf.extend_from_slice(&buf[..n]),
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        poll.tick().await;
+                    }
+                    res => panic!("waiting for {s:?}: {res:?}"),
+                }
+            }
+        })
+        .await;
+        assert!(
+            out.is_ok(),
+            "waiting for {s:?}, tail {:?}",
+            String::from_utf8_lossy(&self.buf[self.buf.len().saturating_sub(800)..])
+        );
+    }
+
+    async fn ready(&mut self) {
+        self.until("\x1b[6n").await;
+        self.send("\x1b[1;1R").await;
+        self.until("\x1b[?25h").await;
+    }
+
+    async fn done(&mut self) {
+        let status = timeout(WAIT, async {
+            let mut poll = tokio::time::interval(Duration::from_millis(5));
+            let mut buf = [0; 8192];
+            loop {
+                while matches!((&self.master).read(&mut buf), Ok(n) if n > 0) {}
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    return status;
+                }
+                poll.tick().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(status.success(), "{status}");
+    }
+}
+
+fn route(model: &str, addr: impl std::fmt::Display) -> Route {
+    Route {
+        provider: "local".into(),
+        model: model.into(),
+        wire: WireFormat::ChatCompletions,
+        endpoint: format!("http://{addr}/v1/"),
+        api_key_env: None,
+        chat_token_field: None,
+        context_window: None,
+        pricing: None,
+        default_effort: None,
+    }
+}
+
+fn save(cli: &Cli, routes: Vec<Route>) -> IonHome {
+    let home = IonHome::new(cli.home());
+    home.update_config::<_, ConfigError>(|cfg| {
+        *cfg = Config {
+            active: routes.first().cloned(),
+            routes,
+            ..Config::default()
+        };
+        Ok(())
+    })
+    .unwrap();
+    home
+}
+
+fn active(home: &IonHome) -> Route {
+    home.load().unwrap().active.unwrap()
+}
+
+async fn updated(home: &IonHome, model: &str, effort: Option<Effort>) -> Route {
+    timeout(WAIT, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            poll.tick().await;
+            let route = active(home);
+            if route.model == model && route.default_effort == effort {
+                return route;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {model}/{effort:?}, got {:?}", active(home)))
+}
+
+#[tokio::test]
+async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort() {
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    let cli = Cli::new();
+    let mut alt = route("second", addr);
+    alt.default_effort = Some(Effort::High);
+    let home = save(&cli, vec![route("first", addr), alt, route("third", addr)]);
+    success(cli.run(&["use", "local", "second"]).await);
+    assert_eq!(active(&home).default_effort, Some(Effort::High));
+    success(cli.run(&["use", "local", "first"]).await);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("start\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    assert_eq!(read_request(&mut conn).await["model"], "first");
+    tty.send("\x04\x10").await;
+    tty.until("A turn is active. Press Esc to stop it first.")
+        .await;
+    assert_eq!(active(&home).model, "first");
+    tty.send("\x1b").await;
+    tty.until("Stopped").await;
+    tty.send("kept draft\x10").await;
+    updated(&home, "second", Some(Effort::High)).await;
+    tty.send("\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(req["model"], "second");
+    assert_eq!(req["reasoning_effort"], "high");
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "kept draft"
+    );
+    tty.send("\x1b").await;
+    tty.until("Stopped").await;
+    tty.send("\x1b[Z").await;
+    updated(&home, "second", Some(Effort::XHigh)).await;
+    tty.send("\x10").await;
+    updated(&home, "third", None).await;
+    tty.send("\x1b[112:80;6u").await;
+    updated(&home, "second", Some(Effort::XHigh)).await;
+    tty.send("\x1bp").await;
+    updated(&home, "first", None).await;
+    tty.send("/thinking low\r").await;
+    updated(&home, "first", Some(Effort::Low)).await;
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+async fn models_request(sock: &TcpListener) -> tokio::net::TcpStream {
+    timeout(WAIT, async {
+        let (mut conn, _) = sock.accept().await.unwrap();
+        let mut rx = BufReader::new(&mut conn);
+        let mut line = String::new();
+        rx.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
+        let mut auth = false;
+        loop {
+            line.clear();
+            assert_ne!(rx.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            auth |= line.eq_ignore_ascii_case("authorization: Bearer fixture-key\r\n");
+        }
+        assert!(auth);
+        conn
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    let cli = Cli::new();
+    let mut base = route("qwen-base", addr);
+    base.context_window = Some(96_000);
+    base.api_key_env = Some("ION_TEST_LIST_KEY".into());
+    let mut alt = route("qwen-variant", addr);
+    alt.endpoint.pop();
+    alt.api_key_env = base.api_key_env.clone();
+    alt.default_effort = Some(Effort::High);
+    let home = save(&cli, vec![base, alt]);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--read-only"])
+            .env("ION_TEST_LIST_KEY", "fixture-key"),
+    );
+    tty.ready().await;
+    tty.send("\x0c").await;
+    let mut conn = models_request(&sock).await;
+    tty.until("(loading)").await;
+    tty.send("\x1b[27u").await;
+    assert_eq!(
+        timeout(Duration::from_secs(1), conn.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    tty.send("/model qwen\r").await;
+    let mut conn = models_request(&sock).await;
+    tty.until("local/qwen-variant").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x1b[B").await;
+    tty.until("›").await;
+    tty.until("\x1b[?2026l").await;
+    let body = json!({
+        "data": [{"id":"qwen","meta":{"n_ctx":262144,"n_ctx_train":999999}},
+                 {"id":"qwen-base","meta":{"n_ctx":12345}}],
+        "models": [{"id":"llama-runtime","meta":{"n_ctx":131072}},
+                   {"model":"train-only","meta":{"n_ctx_train":8192}}]
+    })
+    .to_string();
+    conn.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    tty.until("(3/3)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    updated(&home, "qwen-variant", Some(Effort::High)).await;
+    let sock = sock.into_std().unwrap();
+    assert_eq!(sock.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    drop(sock);
+    for (model, window) in [
+        ("train-only", None),
+        ("llama-runtime", Some(131_072)),
+        ("qwen", Some(262_144)),
+    ] {
+        tty.send("\x10").await;
+        assert_eq!(updated(&home, model, None).await.context_window, window);
+    }
+    tty.send("/model qwen-base\r").await;
+    tty.until("1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    assert_eq!(
+        updated(&home, "qwen-base", None).await.context_window,
+        Some(96_000)
+    );
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn external_editor_gets_cooked_tty_and_private_file_then_undo_restores_draft() {
+    let cli = Cli::new();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let editor = cli.path().join("fixture.sh");
+    fs::write(&editor, "#!/bin/sh\nset -eu\n[ \"$(find \"$1\" -perm 600 -print)\" = \"$1\" ]\n[ \"$(cat \"$1\")\" = old-draft ]\nprintf 'EDITOR_READY\\n'\nread -r text\nprintf '%s' \"$text\" > \"$1\"\n").unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    for fullscreen in [false, true] {
+        let mut cmd = cli.cmd(["--no-session", "--read-only"]);
+        cmd.env("VISUAL", &editor).env("EDITOR", "/invalid");
+        if fullscreen {
+            cmd.arg("--fullscreen");
+        }
+        let mut tty = Pty::open(&mut cmd);
+        let saved = tty.saved;
+        tty.ready().await;
+        tty.send("old-draft\x07").await;
+        tty.until("EDITOR_READY").await;
+        assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, saved);
+        tty.send("new-draft\n").await;
+        tty.until("new-draft\r\n").await;
+        if fullscreen {
+            tty.until("\x1b[?1049h").await;
+        }
+        tty.until("new-draft").await;
+        assert_ne!(tcgetattr(&tty.slave).unwrap().local_modes, saved);
+        tty.send("\x1a").await;
+        tty.until("old").await;
+        tty.send("\x15\x04").await;
+        tty.done().await;
+        assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, saved);
+    }
+}

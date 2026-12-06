@@ -46,7 +46,7 @@ impl Guard {
         let reset = tty.clone();
         let hook = prior.clone();
         panic::set_hook(Box::new(move |info| {
-            reset.run();
+            let _ = reset.run();
             hook(info);
         }));
         Ok(Self {
@@ -55,11 +55,17 @@ impl Guard {
         })
     }
 
-    pub(super) fn enable(&self, raw: &Termios) -> io::Result<()> {
+    pub(super) fn enable(&self) -> io::Result<()> {
         let mut active = self.tty.raw.lock().unwrap_or_else(|err| err.into_inner());
-        tcsetattr(&self.tty.fd, OptionalActions::Now, raw)?;
+        let mut raw = self.tty.saved.clone();
+        raw.make_raw();
+        tcsetattr(&self.tty.fd, OptionalActions::Now, &raw)?;
         *active = true;
         Ok(())
+    }
+
+    pub(super) fn suspend(&self) -> io::Result<()> {
+        self.tty.run()
     }
 
     pub(super) fn active(&self) -> bool {
@@ -69,7 +75,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.tty.run();
+        let _ = self.tty.run();
         let Some(prior) = self.prior.take() else {
             return;
         };
@@ -92,20 +98,26 @@ impl Drop for Guard {
 }
 
 impl Restore {
-    fn run(&self) {
+    fn run(&self) -> io::Result<()> {
         let mut raw = self.raw.lock().unwrap_or_else(|err| err.into_inner());
         if !*raw {
-            return;
+            return Ok(());
+        }
+        let reset = write(&self.fd, &self.modes.reset(), Duration::from_millis(500));
+        loop {
+            match tcsetattr(&self.fd, OptionalActions::Now, &self.saved) {
+                Ok(()) => break,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(err) => return Err(err.into()),
+            }
         }
         *raw = false;
-        let _ = write(&self.fd, &self.modes.reset(), Duration::from_millis(500));
-        while let Err(rustix::io::Errno::INTR) =
-            tcsetattr(&self.fd, OptionalActions::Now, &self.saved)
-        {}
+        self.modes.set(0);
         #[cfg(target_os = "macos")]
         {
             // Darwin processes pending input on FIONREAD after switching back to canonical mode.
             let _ = rustix::io::ioctl_fionread(&self.fd);
         }
+        reset
     }
 }

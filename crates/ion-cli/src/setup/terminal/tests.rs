@@ -6,8 +6,9 @@ use ion_coding::{
     config::{Config, IonHome, Route},
     mcp::McpConfig,
 };
+use ion_core::Seq;
 use ion_runtime::ScriptedProvider;
-use ion_wire::{Effort, Response, StopReason, http::WireFormat};
+use ion_wire::{ContentPart, Effort, Response, StopReason, http::WireFormat};
 
 use super::*;
 
@@ -52,6 +53,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         chat_token_field: None,
         context_window: Some(262_144),
         pricing: None,
+        default_effort: None,
     };
     let alt = Route {
         provider: "desktop".into(),
@@ -62,6 +64,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         chat_token_field: None,
         context_window: Some(128_000),
         pricing: None,
+        default_effort: Some(Effort::Low),
     };
     let cli =
         Cli::try_parse_from(["ion", "--read-only", "--no-instructions", "--no-skills"]).unwrap();
@@ -110,6 +113,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
     host.model("desktop/alt-model").unwrap();
+    assert!(setup.home.load().unwrap().active.is_none());
+    host.save_active_model("desktop/alt-model").unwrap();
     let prefs = UiPrefs {
         inline_diffs: false,
         show_cache_hit: true,
@@ -151,7 +156,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         host.model_meta(&model_ref(alt)),
         ModelMeta {
             context_window: Some(150_000),
-            pricing: Some(ModelPricing::default())
+            pricing: Some(ModelPricing::default()),
+            default_effort: Some(Effort::Low),
         }
     );
 

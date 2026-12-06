@@ -305,6 +305,14 @@ fn prompt_history_direction_and_literal_paste() {
         })
     );
     app.step(key(Key::Ctrl('d')), None).unwrap();
+    assert_eq!(app.next_action(), None);
+    app.admitted(TurnId(2));
+    app.notice(Notice::TurnSettled {
+        turn: TurnId(2),
+        outcome: ion_core::TurnOutcome::Completed,
+    })
+    .unwrap();
+    app.step(key(Key::Ctrl('d')), None).unwrap();
     assert_eq!(app.next_action(), Some(Action::Exit));
 }
 

@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use ion_runtime::{ModelProvider, Session};
-use ion_wire::ModelRef;
+use ion_wire::{Effort, ModelRef};
 
 use crate::PickerRow;
 
@@ -19,6 +19,7 @@ pub struct ModelPricing {
 pub struct ModelMeta {
     pub context_window: Option<u64>,
     pub pricing: Option<ModelPricing>,
+    pub default_effort: Option<Effort>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -62,6 +63,12 @@ pub trait TuiHost {
         Vec::new()
     }
 
+    /// Configured rows from `models` are already usable; this future is dropped
+    /// when the model picker closes.
+    async fn discover_models(&self) -> Vec<PickerRow<String>> {
+        Vec::new()
+    }
+
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs::default()
     }
@@ -80,6 +87,14 @@ pub trait TuiHost {
 
     fn model(&self, _id: &str) -> Result<ModelRoute, String> {
         Err("No model routes available".into())
+    }
+
+    fn save_active_model(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {
+        Ok(())
     }
 
     /// Offload blocking I/O. The terminal polls this alongside input and drops

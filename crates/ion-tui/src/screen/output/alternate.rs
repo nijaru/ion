@@ -1,0 +1,62 @@
+use std::io::{self, Write};
+
+use super::{Modes, ShadowDiff, Surface, WriteStatus, ansi::mode};
+
+impl<W: Write> ShadowDiff<W> {
+    pub fn enter_alt(&mut self) -> io::Result<WriteStatus> {
+        self.require_idle()?;
+        if matches!(self.surface, Surface::Alt { .. }) {
+            return Ok(WriteStatus::Drained);
+        }
+        let mut buf = self.update();
+        let mut marks = Vec::new();
+        let flags = self.modes.get();
+        mode(&mut buf, &mut marks, b"\x1b[?1049h", flags | Modes::ALT);
+        mode(
+            &mut buf,
+            &mut marks,
+            b"\x1b[>5u",
+            flags | Modes::ALT | Modes::ALT_KITTY,
+        );
+        mode(
+            &mut buf,
+            &mut marks,
+            Modes::MOUSE_FORMAT_ON,
+            flags | Modes::ALT | Modes::ALT_KITTY | Modes::MOUSE,
+        );
+        buf.extend_from_slice(b"\x1b[?1000h\x1b[2J");
+        let surface = Surface::Alt {
+            inline: matches!(self.surface, Surface::Inline(_)),
+        };
+        self.start(buf, None, Some(surface), self.dock.clone(), marks, None)
+    }
+
+    /// `None` restores the primary screen without allocating a new inline dock.
+    pub fn leave_alt(&mut self, inline_rows: Option<u16>) -> io::Result<WriteStatus> {
+        self.require_idle()?;
+        let Surface::Alt { inline } = self.surface else {
+            return Ok(WriteStatus::Drained);
+        };
+        let mut buf = self.update();
+        let mut marks = Vec::new();
+        let flags = self.modes.get() & !Modes::MOUSE;
+        mode(&mut buf, &mut marks, Modes::MOUSE_OFF, flags);
+        let flags = flags & !Modes::ALT_KITTY;
+        mode(&mut buf, &mut marks, b"\x1b[<u", flags);
+        mode(&mut buf, &mut marks, b"\x1b[?1049l", flags & !Modes::ALT);
+        let dock = if inline {
+            self.dock.clone()
+        } else if let Some(rows) = inline_rows {
+            if self.min_height.is_some() {
+                self.inline_origin = None;
+            }
+            Some(self.open_dock(&mut buf, rows)?)
+        } else {
+            None
+        };
+        let surface = dock.as_ref().map_or(Surface::Screen, |dock| {
+            Surface::Inline(inline_rows.unwrap_or(dock.rows))
+        });
+        self.start(buf, None, Some(surface), dock, marks, None)
+    }
+}

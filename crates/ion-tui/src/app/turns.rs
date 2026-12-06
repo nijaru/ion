@@ -49,6 +49,14 @@ impl TuiApp {
         Some(action)
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.stopping()
+            || self.starting != Admission::Idle
+            || self.active.is_some()
+            || self.compacting
+            || self.ready_follow_up()
+    }
+
     pub(super) fn ready_follow_up(&self) -> bool {
         self.active.is_none()
             && self.starting == Admission::Idle
@@ -156,17 +164,37 @@ impl TuiApp {
         self.dismiss_complete();
     }
 
+    pub(super) fn dequeue(&mut self) {
+        if let Some(turn) = self.active {
+            self.defer_unsent(turn);
+        }
+        self.status = Some(
+            match self.recall_queue() {
+                0 => "No queued prompts to restore",
+                1 => "Queued prompt restored",
+                _ => "Queued prompts restored",
+            }
+            .into(),
+        );
+    }
+
     pub(super) fn restore_queue(&mut self) -> &'static str {
-        self.defer_steers();
-        let status = match self.follow_ups.len() {
-            0 => return "Stopped",
+        match self.recall_queue() {
+            0 => "Stopped",
             1 => "Stopped — queued prompt restored",
             _ => "Stopped — queued prompts restored",
-        };
-        let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
-        self.composer.prepend(text);
-        self.dismiss_complete();
-        status
+        }
+    }
+
+    fn recall_queue(&mut self) -> usize {
+        self.defer_steers();
+        let n = self.follow_ups.len();
+        if n != 0 {
+            let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
+            self.composer.prepend(text);
+            self.dismiss_complete();
+        }
+        n
     }
 
     pub(super) fn activate(&mut self, turn: TurnId) {

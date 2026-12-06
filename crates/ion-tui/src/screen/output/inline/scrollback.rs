@@ -249,7 +249,7 @@ fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
 
     out.enter_alt().unwrap();
     out.paint(Frame::new(24, 16)).unwrap();
-    out.leave_alt(4).unwrap();
+    out.leave_alt(Some(4)).unwrap();
     assert!(!out.resized_inline());
     repaint(&mut out, 4);
     out.enter_inline(7).unwrap();
@@ -475,7 +475,7 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
         out.invalidate_geometry(12);
         if alt {
             out.paint(Frame::new(24, 16)).unwrap();
-            out.leave_alt(4).unwrap();
+            out.leave_alt(Some(4)).unwrap();
             term.drain(&mut out);
         }
         assert!(out.resized_inline());

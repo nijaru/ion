@@ -1,0 +1,139 @@
+use std::{
+    env,
+    fs::{File, OpenOptions},
+    future::Future,
+    io::{self, Read, Write},
+    path::Path,
+    pin::Pin,
+};
+
+use tokio::process::Command;
+
+use super::{local::clear_dock, tty::Terminal};
+use crate::{ShadowDiff, TuiApp, TuiError, input::PASTE_LIMIT};
+
+pub(super) async fn edit<W: Write>(
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<W>,
+    signal: Pin<&mut impl Future<Output = io::Result<()>>>,
+) -> Result<bool, TuiError> {
+    app.scheduler.immediate();
+    let Some(editor) = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|name| env::var(name).ok())
+        .find(|s| !s.trim().is_empty())
+    else {
+        app.status = Some("Set $VISUAL or $EDITOR to edit the draft".into());
+        return Ok(false);
+    };
+    let (dir, mut cmd) = match prepare(app.composer.text(), &editor, tty) {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            app.status = Some(format!("Could not prepare editor: {err}"));
+            return Ok(false);
+        }
+    };
+    if let Some(cwd) = app.footer.settings.as_ref().map(|s| &s.cwd) {
+        cmd.current_dir(cwd);
+    }
+    clear_dock(app, out, true).await?;
+    app.finish_row(out);
+    tty.suspend()?;
+    let result = match cmd.kill_on_drop(true).spawn() {
+        Ok(mut child) => tokio::select! {
+            result = child.wait() => result,
+            res = signal => {
+                child.kill().await?;
+                res?;
+                return Ok(true);
+            }
+        },
+        Err(err) => Err(err),
+    };
+    out.set_inline_origin(tty.resume()?);
+    let (w, h) = tty.size();
+    app.resize(w, h);
+    app.surface = None;
+    let text = result.and_then(|status| {
+        if !status.success() {
+            return Err(io::Error::other(format!("editor exited with {status}")));
+        }
+        read(&dir.path().join("draft.md"))
+    });
+    match text {
+        Ok(text) => {
+            if text != app.composer.text() {
+                app.composer.replace(0..app.composer.text().len(), &text);
+                app.dismiss_complete();
+            }
+            app.status = None;
+        }
+        Err(err) => app.status = Some(format!("Editor failed; draft unchanged: {err}")),
+    }
+    Ok(false)
+}
+
+fn prepare(text: &str, editor: &str, tty: &Terminal) -> io::Result<(tempfile::TempDir, Command)> {
+    if text.len() > PASTE_LIMIT {
+        return Err(io::Error::other("draft exceeded 1 MiB"));
+    }
+    let mut dir = tempfile::Builder::new();
+    let mut file = OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        dir.permissions(std::fs::Permissions::from_mode(0o700));
+        file.mode(0o600);
+    }
+    let dir = dir.prefix("ion-editor-").tempdir()?;
+    let path = dir.path().join("draft.md");
+    file.open(&path)?.write_all(text.as_bytes())?;
+    let mut cmd = command(editor, &path);
+    tty.editor_stdio(&mut cmd)?;
+    Ok((dir, cmd))
+}
+
+#[cfg(unix)]
+fn command(editor: &str, path: &Path) -> Command {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(format!("exec {editor} \"$1\""))
+        .arg("ion-editor")
+        .arg(path);
+    cmd
+}
+
+#[cfg(windows)]
+fn command(editor: &str, path: &Path) -> Command {
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/D", "/V:OFF", "/S", "/C"])
+        .raw_arg(format!("\"{editor} \"%ION_EDIT_FILE%\"\""))
+        .env("ION_EDIT_FILE", path);
+    cmd
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(windows)]
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("edited draft is not a regular file"));
+    }
+    let mut text = String::new();
+    file.take(PASTE_LIMIT as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > PASTE_LIMIT {
+        return Err(io::Error::other("edited draft exceeded 1 MiB"));
+    }
+    Ok(text)
+}

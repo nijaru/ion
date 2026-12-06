@@ -13,6 +13,10 @@ mod print;
 #[path = "extensions.rs"]
 mod extensions;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "terminal.rs"]
+mod terminal;
+
 async fn request(sock: &TcpListener, events: &[Value]) -> Value {
     let (mut conn, _) = sock.accept().await.unwrap();
     let req = read_request(&mut conn).await;

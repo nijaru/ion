@@ -36,16 +36,16 @@ fn slash_filters_paints_completes_and_executes() {
     let frame = out.shadow().unwrap();
     let row = &frame.cells()[22 * 80..23 * 80];
     let text: String = row.iter().map(|c| c.ch).collect();
-    assert!(text.starts_with("› /model    Switch active model route"));
+    assert!(text.starts_with("› /model    Find and switch model routes"));
     assert_eq!(row[2].style.fg, Some(crate::Color::Cyan));
     assert!(row[2].style.bold);
     assert!(row[12].style.dim);
 
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "/model");
+    assert_eq!(app.composer.text(), "/model ");
     assert_eq!(app.next_action(), None);
     feed(&mut app, b"\r");
-    assert_eq!(app.next_action(), Some(Action::Models));
+    assert_eq!(app.next_action(), None);
     assert!(app.menu.is_some());
     feed(&mut app, b"\x1b");
 

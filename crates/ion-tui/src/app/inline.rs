@@ -36,7 +36,7 @@ impl TuiApp {
             (Some(Mode::Inline), Mode::Inline) if rows == self.dock => WriteStatus::Drained,
             (None | Some(Mode::Inline), Mode::Inline) => out.enter_inline(rows)?,
             (None | Some(Mode::Inline), _) => out.enter_alt()?,
-            (Some(_), Mode::Inline) => out.leave_alt(rows)?,
+            (Some(_), Mode::Inline) => out.leave_alt(Some(rows))?,
             _ => WriteStatus::Drained,
         };
         self.surface = Some(self.mode);

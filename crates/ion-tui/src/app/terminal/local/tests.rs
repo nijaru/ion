@@ -1,5 +1,8 @@
 use super::*;
+use crate::{Intent, app::turns::Stop};
+use ion_core::TurnId;
 use ion_runtime::{ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, StopReason};
+use ion_wire::{ContentPart, Message, Role};
 
 #[tokio::test]
 async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
@@ -24,6 +27,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
                 ModelMeta {
                     context_window: Some(262_144),
                     pricing: Some(ModelPricing::default()),
+                    default_effort: Some(ion_wire::Effort::High),
                 }
             } else {
                 ModelMeta::default()
@@ -48,6 +52,10 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     );
     assert!(app.status.is_none());
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
+    assert_eq!(
+        s.settings().await.unwrap().effort,
+        Some(ion_wire::Effort::High)
+    );
     app.status_options.show_tokens = true;
     let line = |app: &TuiApp| {
         app.footer
@@ -59,7 +67,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     let row = line(&app);
     assert!(row.contains("0/262k · ↑42 ↓0"));
     assert!(!row.contains('$'));
-    assert!(row.ends_with("priced"));
+    assert!(row.ends_with("priced · high"));
     host_action(&s, &Host, &mut app, Action::Model("unknown".into())).await;
     assert_eq!(s.settings().await.unwrap().context_window, None);
     let row = line(&app);

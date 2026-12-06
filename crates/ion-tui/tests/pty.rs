@@ -353,7 +353,7 @@ fn paste_survives_idle_pause() {
     assert!(!out.contains("REPLIED"));
     pty.send("\r");
     pty.until("REPLIED");
-    pty.send("\x04");
+    pty.send("/quit\r");
     pty.done();
 }
 

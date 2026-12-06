@@ -36,13 +36,43 @@ impl Terminal {
             modes: Modes::default(),
             _output_mode: output_mode,
         };
+        tty.enable_input()?;
+        Ok(tty)
+    }
+
+    fn enable_input(&self) -> io::Result<()> {
         let mut out = io::stdout().lock();
         out.write_all(b"\x1b[?2004h")?;
-        tty.modes.set(Modes::PASTE);
+        self.modes.set(Modes::PASTE);
         out.write_all(b"\x1b[>5u")?;
-        tty.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
-        out.flush()?;
-        Ok(tty)
+        self.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
+        out.flush()
+    }
+
+    pub fn suspend(&self) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        let reset = out
+            .write_all(&self.modes.reset())
+            .and_then(|()| out.flush());
+        terminal::disable_raw_mode()?;
+        self.modes.set(0);
+        reset
+    }
+
+    pub fn resume(&mut self) -> io::Result<Option<(u16, u16)>> {
+        terminal::enable_raw_mode()?;
+        self.enable_input()?;
+        let (w, h) = terminal::size()?;
+        self.size = terminal_size(w, h);
+        Ok(self.recover_cursor())
+    }
+
+    pub fn editor_stdio(&self, cmd: &mut tokio::process::Command) -> io::Result<()> {
+        use std::fs::OpenOptions;
+        cmd.stdin(OpenOptions::new().read(true).open("CONIN$")?)
+            .stdout(OpenOptions::new().write(true).open("CONOUT$")?)
+            .stderr(OpenOptions::new().write(true).open("CONOUT$")?);
+        Ok(())
     }
 
     pub fn output(&self) -> io::Result<io::Stdout> {
@@ -83,10 +113,11 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let mut out = io::stdout().lock();
-        let _ = out.write_all(&self.modes.reset());
-        let _ = out.flush();
-        let _ = terminal::disable_raw_mode();
+        if self.modes.get() != 0 {
+            let _ = self.suspend();
+        } else {
+            let _ = terminal::disable_raw_mode();
+        }
     }
 }
 
@@ -151,10 +182,13 @@ fn translate(ev: Event) -> Option<TermEvent> {
     let mods = key.modifiers;
     let word = mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
     let key = match key.code {
+        KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
+            Key::CtrlShift(c.to_ascii_lowercase())
+        }
         KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => {
             Key::Ctrl(c.to_ascii_lowercase())
         }
-        KeyCode::Char(c) if mods.contains(KeyModifiers::ALT) => Key::Alt(c),
+        KeyCode::Char(c) if mods.contains(KeyModifiers::ALT) => Key::AltChar(c),
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Enter if mods.contains(KeyModifiers::ALT) => Key::AltEnter,
         KeyCode::Enter if mods.contains(KeyModifiers::SHIFT) => Key::ShiftEnter,
@@ -170,6 +204,7 @@ fn translate(ev: Event) -> Option<TermEvent> {
         KeyCode::Left => Key::Left,
         KeyCode::Right if word => Key::WordRight,
         KeyCode::Right => Key::Right,
+        KeyCode::Up if mods.contains(KeyModifiers::ALT) => Key::AltUp,
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
         KeyCode::Home => Key::Home,

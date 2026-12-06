@@ -1,3 +1,4 @@
+mod discover;
 mod profile;
 mod terminal;
 pub use terminal::Host;
@@ -42,11 +43,12 @@ impl Setup {
         tokio::task::spawn_blocking(move || Self::load(model.as_deref(), opts)).await?
     }
 
-    fn load(model: Option<&str>, opts: Options) -> Result<Self> {
+    fn load(model: Option<&str>, mut opts: Options) -> Result<Self> {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
         let route = select(&cfg, model)?;
         let route_window = route.effective_context_window();
+        opts.effort = opts.effort.or(route.default_effort);
         let client = HttpProvider::new(home.resolve_endpoint(&route)?)?;
         let scrub_env = cfg
             .active
@@ -121,7 +123,7 @@ impl Setup {
         let dir = self.home.sessions();
         let (cwd, path) = tokio::task::spawn_blocking(move || -> Result<_> {
             let cwd = workspace(cwd)?;
-            let path = terminal::recent(&dir, Some(&cwd), 1)?
+            let path = terminal::sessions::recent(&dir, Some(&cwd), 1)?
                 .pop()
                 .map(|row| dir.join(row.id));
             Ok((cwd, path))
@@ -300,6 +302,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
                     chat_token_field: None,
                     context_window: None,
                     pricing: None,
+                    default_effort: None,
                 },
             },
         };

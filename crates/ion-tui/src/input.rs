@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 pub enum Key {
     Char(char),
     Ctrl(char),
-    Alt(char),
+    CtrlShift(char),
+    AltChar(char),
+    AltUp,
     WordLeft,
     WordRight,
     DeleteWordBack,
@@ -105,7 +107,7 @@ impl Decoder {
     }
 
     pub fn expire_escape(&mut self) -> Option<TermEvent> {
-        let escape = self.buf == b"\x1b";
+        let escape = matches!(self.buf.as_slice(), [27] | [27, 27]);
         if self.buf.starts_with(b"\x1b") && !self.buf.starts_with(b"\x1b[<") {
             self.buf.clear();
         }
@@ -190,7 +192,8 @@ impl Paste {
 
 fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
     match s {
-        [27] => None,
+        [27] | [27, 27] | [27, 27, b'[' | b'O'] => None,
+        [27, 27, b'[' | b'O', b'A', ..] => Some((4, Some(TermEvent::Key(Key::AltUp)))),
         [27, b'[' | b'O', rest @ ..] => {
             for (i, &c) in rest.iter().take(SEQUENCE_LIMIT).enumerate() {
                 if (0x40..=0x7e).contains(&c) {
@@ -206,7 +209,7 @@ fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
         [27, 8 | 127, ..] => Some((2, Some(TermEvent::Key(Key::DeleteWordBack)))),
         [27, c, ..] if *c >= 32 => decode(&s[1..]).map(|(n, event)| {
             let event = match event {
-                Some(TermEvent::Key(Key::Char(c))) => Some(TermEvent::Key(Key::Alt(c))),
+                Some(TermEvent::Key(Key::Char(c))) => Some(TermEvent::Key(Key::AltChar(c))),
                 _ => None,
             };
             (n + 1, event)
@@ -258,7 +261,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         return None;
     }
     match end {
-        b'A' => Some(Key::Up),
+        b'A' => code(57352, flags),
         b'B' => Some(Key::Down),
         b'C' => code(57351, flags),
         b'D' => code(57350, flags),
@@ -308,6 +311,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57350 => Some(Key::Left),
         57351 if mods & 6 != 0 => Some(Key::WordRight),
         57351 => Some(Key::Right),
+        57352 if mods & 2 != 0 => Some(Key::AltUp),
         57352 => Some(Key::Up),
         57353 => Some(Key::Down),
         57354 => Some(Key::PageUp),
@@ -318,10 +322,12 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         1..=26 => Some(Key::Ctrl(char::from_u32(n + 96)?)),
         32.. if !(57344..=63743).contains(&n) => {
             let c = char::from_u32(n)?;
-            if mods & 4 != 0 {
+            if mods & 5 == 5 {
+                Some(Key::CtrlShift(c.to_ascii_lowercase()))
+            } else if mods & 4 != 0 {
                 Some(Key::Ctrl(c.to_ascii_lowercase()))
             } else if mods & 2 != 0 {
-                Some(Key::Alt(c))
+                Some(Key::AltChar(c))
             } else {
                 Some(Key::Char(c))
             }

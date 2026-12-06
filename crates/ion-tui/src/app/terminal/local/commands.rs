@@ -1,0 +1,157 @@
+use ion_core::{JournalError, MachineError, RecoveryProof, TurnId};
+use ion_runtime::{RuntimeError, Session, ToolError};
+use ion_wire::{ContentPart, Message, Role};
+
+use crate::{Action, Intent, TuiApp, TuiError, app::turns::Stop};
+
+pub(super) async fn stop(session: &Session) -> Result<(), RuntimeError> {
+    match session.interrupt().await {
+        Ok(report) if report.cleanup_errors.is_empty() => Ok(()),
+        Ok(report) => Err(ToolError::Cleanup(report.cleanup_errors.join("\n")).into()),
+        Err(RuntimeError::PassiveTurn(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub(super) async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(), RuntimeError> {
+    let st = session.status_detail().await?;
+    app.sync_status(&st);
+    Ok(())
+}
+
+async fn resume(session: &Session) -> Result<Option<TurnId>, RuntimeError> {
+    let st = session.status_detail().await?;
+    match (st.passive, st.active_turn, st.generation) {
+        (true, Some(turn), Some(generation)) => {
+            session
+                .resume(RecoveryProof::CustodyLost {
+                    session_id: session.id().clone(),
+                    turn,
+                    generation,
+                })
+                .await
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(super) async fn execute(
+    session: &Session,
+    action: Action,
+) -> (Action, Result<Option<TurnId>, RuntimeError>) {
+    let res = match &action {
+        Action::Submit { intent, text } => {
+            let msg = Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text(text.clone())],
+            };
+            let res = match intent {
+                Intent::Steer(turn) => session.steer(*turn, None, msg).await,
+                Intent::Start | Intent::FollowUp => session.submit(msg).await,
+            };
+            res.map(|adm| Some(adm.turn()))
+        }
+        Action::Interrupt => session.interrupt().await.and_then(|report| {
+            if report.cleanup_errors.is_empty() {
+                Ok(None)
+            } else {
+                Err(RuntimeError::Tool(ToolError::Cleanup(
+                    report.cleanup_errors.join("\n"),
+                )))
+            }
+        }),
+        Action::Resume => resume(session).await,
+        _ => Err(RuntimeError::InvalidConfig("invalid session action".into())),
+    };
+    (action, res)
+}
+
+pub(super) fn completed(
+    app: &mut TuiApp,
+    action: Action,
+    res: Result<Option<TurnId>, RuntimeError>,
+) -> Result<(), TuiError> {
+    app.scheduler.immediate();
+    if action.admits() && !matches!(res, Ok(Some(_))) {
+        app.admission_failed();
+    }
+    match (action, res) {
+        (Action::Resume, Ok(turn)) => {
+            if let Some(turn) = turn {
+                app.passive = false;
+                app.admitted(turn);
+            } else {
+                app.status = Some("No paused turn to recover".into());
+            }
+        }
+        (Action::Resume, Err(RuntimeError::Machine(MachineError::AuthorityMismatch))) => {
+            app.status = Some(
+                "Resume refused: authority mismatch. Reopen with the original profile.".into(),
+            );
+        }
+        (
+            Action::Resume,
+            Err(
+                err @ (RuntimeError::Machine(_)
+                | RuntimeError::PassiveTurn(_)
+                | RuntimeError::InvalidConfig(_)
+                | RuntimeError::Journal(JournalError::Busy(_) | JournalError::LeaseHeld)),
+            ),
+        ) => {
+            app.status = Some(format!("Resume refused: {err}"));
+        }
+        (_, Ok(Some(turn))) => app.admitted(turn),
+        (Action::Interrupt, res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_))))) => {
+            app.stop = Stop::Idle;
+            let status = app.restore_queue();
+            app.status = Some(match res {
+                Err(err) => format!("{status} · {err}"),
+                Ok(_) => status.into(),
+            });
+        }
+        (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
+            app.stop = Stop::Idle;
+            app.passive = true;
+        }
+        (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
+            app.activate(turn);
+            app.passive = true;
+            app.restore(text, "Type /recover to recover the paused turn");
+        }
+        (
+            Action::Submit { intent, text },
+            Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
+        ) => {
+            if intent == Intent::FollowUp || app.compacting {
+                app.follow_ups.push_front(text);
+            } else {
+                app.restore(text, "A turn is already active");
+            }
+        }
+        (
+            Action::Submit {
+                intent: Intent::Steer(turn),
+                text,
+            },
+            Err(RuntimeError::Machine(MachineError::StaleTurn { active, .. })),
+        ) => {
+            app.settle(turn);
+            if let Some(turn) = active {
+                app.activate(turn);
+            }
+            app.follow_ups.push_front(text);
+        }
+        (
+            Action::Submit {
+                intent: Intent::Steer(_),
+                text,
+            },
+            Err(RuntimeError::Machine(MachineError::InvalidEvent(s))),
+        ) if s == "turn is stopping" => {
+            app.restore(text, "Target turn is stopping");
+        }
+        (_, Err(err)) => return Err(err.into()),
+        (_, Ok(None)) => {}
+    }
+    Ok(())
+}

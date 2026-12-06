@@ -14,6 +14,9 @@ mod actions;
 #[cfg(any(unix, windows))]
 mod artifacts;
 
+#[cfg(any(unix, windows))]
+mod editor;
+
 #[derive(Default)]
 pub struct TerminalStart {
     pub prompt: Option<String>,
@@ -31,9 +34,8 @@ mod local {
         time::{Duration, Instant},
     };
 
-    use ion_core::{JournalError, MachineError, RecoveryProof, TurnId};
-    use ion_runtime::{CloseMode, Notice, RuntimeError, Session, ToolError};
-    use ion_wire::{ContentPart, Message, Role};
+    use ion_core::MachineError;
+    use ion_runtime::{CloseMode, Notice, RuntimeError, Session};
     use tokio::time::MissedTickBehavior;
 
     use super::{
@@ -41,14 +43,15 @@ mod local {
         tty::{self, Terminal, shutdown},
     };
     use super::{
-        actions::{host_action, multi_provider, open_models},
-        artifacts, replay,
+        actions::{host_action, multi_provider},
+        artifacts, editor, replay,
     };
-    use crate::app::{
-        footer::Footer,
-        turns::{Admission, Stop},
-    };
-    use crate::{Action, Intent, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
+    use crate::app::{footer::Footer, turns::Admission};
+    use crate::{Action, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
+
+    #[path = "commands.rs"]
+    mod commands;
+    use commands::{completed, execute, open_status, stop};
 
     pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
         let signal = shutdown()?;
@@ -160,6 +163,7 @@ mod local {
         let mut artifact = None;
         let mut files = None;
         let mut sessions_load = None;
+        let mut models_load = None;
         let mut scanned = 0;
         app.viewport.artifacts.enable();
         loop {
@@ -181,19 +185,22 @@ mod local {
                 let msg = format!("Could not save settings: {err}");
                 if exiting {
                     stop(session).await?;
-                    clear_dock(app, out).await?;
+                    clear_dock(app, out, false).await?;
                     return Err(io::Error::other(msg).into());
                 }
                 app.status = Some(msg);
             }
             if exiting {
                 stop(session).await?;
-                clear_dock(app, out).await?;
+                clear_dock(app, out, false).await?;
                 return Ok(None);
             }
-            if app.actions.back() == Some(&Action::Models) {
-                app.actions.pop_back();
-                open_models(app, host);
+            let request = app.models_request();
+            if models_load.as_ref().map(|(id, _)| *id) != request {
+                models_load = request.map(|id| {
+                    app.model_rows(id, host.models(), false);
+                    (id, Box::pin(host.discover_models()))
+                });
             }
             if command.is_none()
                 && let Some(action) = app.next_action()
@@ -202,6 +209,12 @@ mod local {
                     Action::Submit { .. } | Action::Interrupt | Action::Resume => {
                         app.scheduler.immediate();
                         command = Some(Box::pin(execute(session, action)));
+                    }
+                    Action::EditDraft => {
+                        if editor::edit(app, tty, out, signal.as_mut()).await? {
+                            stop(session).await?;
+                            return Ok(None);
+                        }
                     }
                     action => {
                         if let Some(next) = host_action(session, host, app, action).await {
@@ -234,7 +247,7 @@ mod local {
                     Err(err) => return Err(err),
                 }
             } else if events.is_empty() && command.is_none() {
-                clear_dock(app, out).await?;
+                clear_dock(app, out, false).await?;
                 return Ok(None);
             }
 
@@ -301,6 +314,15 @@ mod local {
                     sessions_load = None;
                     app.sessions_loaded(id, rows);
                 }
+                (id, rows) = async {
+                    match &mut models_load {
+                        Some((id, load)) => (*id, load.await),
+                        None => pending().await,
+                    }
+                } => {
+                    models_load = None;
+                    app.model_rows(id, rows, true);
+                }
                 (req, preview) = async {
                     match &mut artifact {
                         Some(read) => read.await,
@@ -317,33 +339,28 @@ mod local {
         }
     }
 
-    async fn stop(session: &Session) -> Result<(), RuntimeError> {
-        match session.interrupt().await {
-            Ok(report) if report.cleanup_errors.is_empty() => Ok(()),
-            Ok(report) => Err(ToolError::Cleanup(report.cleanup_errors.join("\n")).into()),
-            Err(RuntimeError::PassiveTurn(_)) => Ok(()),
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(), RuntimeError> {
-        let st = session.status_detail().await?;
-        app.sync_status(&st);
-        Ok(())
-    }
-
-    async fn clear_dock<W: Write>(app: &TuiApp, out: &mut ShadowDiff<W>) -> Result<(), TuiError> {
-        out.set_geometry(app.terminal_size);
-        let flush = async {
+    pub(super) async fn clear_dock<W: Write>(
+        app: &TuiApp,
+        out: &mut ShadowDiff<W>,
+        editor: bool,
+    ) -> Result<(), TuiError> {
+        async fn drain<W: Write>(out: &mut ShadowDiff<W>) -> io::Result<()> {
             while out.drain()? == crate::WriteStatus::Accepted {
                 out.begin_tick();
                 tokio::time::sleep(Duration::from_millis(8)).await;
             }
-            out.clear_inline()?;
-            while out.drain()? == crate::WriteStatus::Accepted {
-                tokio::time::sleep(Duration::from_millis(8)).await;
+            Ok(())
+        }
+        out.set_geometry(app.terminal_size);
+        let flush = async {
+            drain(out).await?;
+            if editor {
+                // The inline dock may be hidden underneath the alternate screen.
+                out.leave_alt(None)?;
+                drain(out).await?;
             }
-            Ok::<_, io::Error>(())
+            out.clear_inline()?;
+            drain(out).await
         };
         match tokio::time::timeout(Duration::from_millis(100), flush).await {
             Ok(Ok(())) => Ok(()),
@@ -351,146 +368,6 @@ mod local {
             Ok(Err(err)) => Err(err.into()),
             Err(err) => Err(io::Error::new(io::ErrorKind::TimedOut, err).into()),
         }
-    }
-
-    async fn resume(session: &Session) -> Result<Option<TurnId>, RuntimeError> {
-        let st = session.status_detail().await?;
-        match (st.passive, st.active_turn, st.generation) {
-            (true, Some(turn), Some(generation)) => {
-                session
-                    .resume(RecoveryProof::CustodyLost {
-                        session_id: session.id().clone(),
-                        turn,
-                        generation,
-                    })
-                    .await
-            }
-            _ => Ok(None),
-        }
-    }
-
-    async fn execute(
-        session: &Session,
-        action: Action,
-    ) -> (Action, Result<Option<TurnId>, RuntimeError>) {
-        let res = match &action {
-            Action::Submit { intent, text } => {
-                let msg = Message {
-                    role: Role::User,
-                    parts: vec![ContentPart::Text(text.clone())],
-                };
-                let res = match intent {
-                    Intent::Steer(turn) => session.steer(*turn, None, msg).await,
-                    Intent::Start | Intent::FollowUp => session.submit(msg).await,
-                };
-                res.map(|adm| Some(adm.turn()))
-            }
-            Action::Interrupt => session.interrupt().await.and_then(|report| {
-                if report.cleanup_errors.is_empty() {
-                    Ok(None)
-                } else {
-                    Err(RuntimeError::Tool(ToolError::Cleanup(
-                        report.cleanup_errors.join("\n"),
-                    )))
-                }
-            }),
-            Action::Resume => resume(session).await,
-            _ => Err(RuntimeError::InvalidConfig("invalid session action".into())),
-        };
-        (action, res)
-    }
-
-    fn completed(
-        app: &mut TuiApp,
-        action: Action,
-        res: Result<Option<TurnId>, RuntimeError>,
-    ) -> Result<(), TuiError> {
-        app.scheduler.immediate();
-        if action.admits() && !matches!(res, Ok(Some(_))) {
-            app.admission_failed();
-        }
-        match (action, res) {
-            (Action::Resume, Ok(turn)) => {
-                if let Some(turn) = turn {
-                    app.passive = false;
-                    app.admitted(turn);
-                } else {
-                    app.status = Some("No paused turn to recover".into());
-                }
-            }
-            (Action::Resume, Err(RuntimeError::Machine(MachineError::AuthorityMismatch))) => {
-                app.status = Some(
-                    "Resume refused: authority mismatch. Reopen with the original profile.".into(),
-                );
-            }
-            (
-                Action::Resume,
-                Err(
-                    err @ (RuntimeError::Machine(_)
-                    | RuntimeError::PassiveTurn(_)
-                    | RuntimeError::InvalidConfig(_)
-                    | RuntimeError::Journal(JournalError::Busy(_) | JournalError::LeaseHeld)),
-                ),
-            ) => {
-                app.status = Some(format!("Resume refused: {err}"));
-            }
-            (_, Ok(Some(turn))) => app.admitted(turn),
-            (
-                Action::Interrupt,
-                res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_)))),
-            ) => {
-                app.stop = Stop::Idle;
-                let status = app.restore_queue();
-                app.status = Some(match res {
-                    Err(err) => format!("{status} · {err}"),
-                    Ok(_) => status.into(),
-                });
-            }
-            (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
-                app.stop = Stop::Idle;
-                app.passive = true;
-            }
-            (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
-                app.activate(turn);
-                app.passive = true;
-                app.restore(text, "Type /recover to recover the paused turn");
-            }
-            (
-                Action::Submit { intent, text },
-                Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
-            ) => {
-                if intent == Intent::FollowUp || app.compacting {
-                    app.follow_ups.push_front(text);
-                } else {
-                    app.restore(text, "A turn is already active");
-                }
-            }
-            (
-                Action::Submit {
-                    intent: Intent::Steer(turn),
-                    text,
-                },
-                Err(RuntimeError::Machine(MachineError::StaleTurn { active, .. })),
-            ) => {
-                app.settle(turn);
-                if let Some(turn) = active {
-                    app.activate(turn);
-                }
-                app.follow_ups.push_front(text);
-            }
-            (
-                Action::Submit {
-                    intent: Intent::Steer(_),
-                    text,
-                },
-                Err(RuntimeError::Machine(MachineError::InvalidEvent(s))),
-            ) if s == "turn is stopping" => {
-                app.restore(text, "Target turn is stopping");
-            }
-            (_, Err(err)) => return Err(err.into()),
-            (_, Ok(None)) => {}
-        }
-        Ok(())
     }
 
     #[cfg(test)]

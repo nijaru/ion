@@ -2,12 +2,12 @@ use std::collections::VecDeque;
 
 use ion_runtime::Notice;
 
-use super::{
-    Action, Mode, TuiApp, TuiError,
-    commands::{MenuKind, Setting},
-    turns::Admission,
-};
+use super::{Action, Mode, TuiApp, TuiError, commands::Setting};
 use crate::{FrameScheduler, Key, TermEvent};
+
+#[cfg(test)]
+#[path = "tests/keys.rs"]
+mod tests;
 
 impl TuiApp {
     pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
@@ -83,7 +83,16 @@ impl TuiApp {
             if moved
                 || (!menu && self.menu.is_some())
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
-                || matches!(self.actions.back(), Some(Action::New | Action::Switch(_)))
+                || matches!(
+                    self.actions.back(),
+                    Some(
+                        Action::New
+                            | Action::Switch(_)
+                            | Action::EditDraft
+                            | Action::Think(_)
+                            | Action::CycleModel { .. }
+                    )
+                )
             {
                 break;
             }
@@ -97,9 +106,6 @@ impl TuiApp {
             return true;
         }
         if self.menu_key(key) {
-            if self.menu.is_none() && matches!(self.actions.back(), Some(Action::Models)) {
-                self.actions.pop_back();
-            }
             return true;
         }
         if self.mode == Mode::Viewer {
@@ -113,16 +119,21 @@ impl TuiApp {
             self.dismiss_complete();
         }
         match key {
-            Key::Ctrl('p') if self.mode != Mode::Viewer => self.run_command("/model"),
+            Key::Ctrl('l') if self.mode != Mode::Viewer => self.start_models(""),
+            Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p')
+                if self.mode != Mode::Viewer =>
+            {
+                self.actions.push_back(Action::CycleModel {
+                    backward: key != Key::Ctrl('p'),
+                });
+            }
+            Key::AltUp if self.mode != Mode::Viewer => self.dequeue(),
+            Key::Ctrl('g') if self.mode != Mode::Viewer => {
+                self.actions.push_back(Action::EditDraft)
+            }
             Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
             Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
-            Key::Ctrl('c') | Key::Escape
-                if self.stopping()
-                    || self.starting != Admission::Idle
-                    || self.active.is_some()
-                    || self.compacting
-                    || self.ready_follow_up() =>
-            {
+            Key::Ctrl('c') | Key::Escape if self.busy() => {
                 self.request_stop();
             }
             Key::Ctrl('c') if !self.composer.text().is_empty() => {
@@ -137,7 +148,9 @@ impl TuiApp {
                 self.status = None;
             }
             Key::Ctrl('d') if self.composer.text().is_empty() => {
-                self.actions.push_front(Action::Exit)
+                if !self.busy() {
+                    self.actions.push_front(Action::Exit);
+                }
             }
             Key::Ctrl('o') if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('o') => self.set_mode(Mode::Viewer),
@@ -197,12 +210,5 @@ impl TuiApp {
             return;
         }
         self.queue_prompt(text, key == Key::AltEnter);
-    }
-
-    pub(super) fn run_command(&mut self, text: &str) {
-        self.command(text);
-        if self.actions.back() == Some(&Action::Models) {
-            self.open_menu(MenuKind::Model, Vec::new(), None);
-        }
     }
 }

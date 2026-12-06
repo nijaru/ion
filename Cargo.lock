@@ -1058,6 +1058,7 @@ name = "ion"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "futures-util",
  "ion-coding",
  "ion-core",
  "ion-proto",
@@ -1066,6 +1067,8 @@ dependencies = [
  "ion-wire",
  "monty-alloc",
  "nix",
+ "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

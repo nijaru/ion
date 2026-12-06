@@ -172,27 +172,27 @@ impl Composer {
         }
         match key {
             Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
-            Key::ShiftEnter | Key::AltEnter | Key::Ctrl('j') => self.insert("\n"),
-            Key::Left => {
+            Key::ShiftEnter | Key::Ctrl('j') => self.insert("\n"),
+            Key::Left | Key::Ctrl('b') => {
                 self.caret = self.prev();
                 self.affinity = RowAffinity::Leading;
             }
-            Key::Right => {
+            Key::Right | Key::Ctrl('f') => {
                 self.caret = self.next();
                 self.affinity = RowAffinity::Trailing;
             }
-            Key::WordLeft | Key::Alt('b') => {
+            Key::WordLeft | Key::AltChar('b') => {
                 self.caret = self.word_left();
                 self.affinity = RowAffinity::Leading;
             }
-            Key::WordRight | Key::Alt('f') => {
+            Key::WordRight | Key::AltChar('f') => {
                 self.caret = self.word_right();
                 self.affinity = RowAffinity::Trailing;
             }
             Key::DeleteWordBack | Key::Ctrl('w') => {
                 self.replace(self.word_left()..self.caret, "");
             }
-            Key::DeleteWordForward | Key::Alt('d') => {
+            Key::DeleteWordForward | Key::AltChar('d') => {
                 self.replace(self.caret..self.word_right(), "");
             }
             Key::Ctrl('a') => {
@@ -215,7 +215,7 @@ impl Composer {
                 self.caret = edit.caret;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
-            Key::Delete if self.caret < self.text.len() => {
+            Key::Delete | Key::Ctrl('d') if self.caret < self.text.len() => {
                 self.replace(self.caret..self.next(), "")
             }
             Key::Home | Key::End => {

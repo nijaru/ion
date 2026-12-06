@@ -299,7 +299,7 @@ fn picker_claims_input_before_an_inflight_admission_completes() {
     for (request, title, draft) in [
         ("/resume\r", "Sessions · folder (loading)", ""),
         ("/model\r", "Model", ""),
-        ("draft\x10", "Model", "draft"),
+        ("draft\x0c", "Model", "draft"),
     ] {
         let mut app = TuiApp::new(80, 24);
         let mut out = ShadowDiff::new(Vec::new());
