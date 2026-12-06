@@ -13,12 +13,14 @@ use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ModelProvider, PostToolCall, PreToolCall, RuntimeProfile, ToolContext, ToolError, ToolOutput,
+    ModelProvider, PostToolCall, PreToolCall, RuntimeProfile, TOOL_IMAGE_BYTES, ToolContext,
+    ToolError, ToolOutput,
 };
 
 use super::store::Port;
 
 pub(super) const CAP: usize = 50 * 1024;
+const DIAGNOSTIC_BYTES: usize = 512;
 
 pub(super) struct Model {
     pub response: Response,
@@ -319,6 +321,14 @@ async fn tool(
         raw.shrink_to_fit();
         done.out.raw_truncated = true;
     }
+    if image_bytes(&done.out) > TOOL_IMAGE_BYTES {
+        done.out.images.clear();
+        done.out.model_view = format!(
+            "Tool attachments exceed {TOOL_IMAGE_BYTES} encoded bytes. Retry with smaller images."
+        );
+        done.out.is_error = true;
+        done.status = ToolStatus::Error;
+    }
     bound(&mut done.out, budget);
     done
 }
@@ -346,21 +356,24 @@ fn failed(err: ToolError) -> ToolDone {
 }
 
 pub(super) fn view_bytes(out: &ToolOutput) -> usize {
-    out.images.iter().fold(out.model_view.len(), |n, img| {
+    out.model_view.len().saturating_add(image_bytes(out))
+}
+
+fn image_bytes(out: &ToolOutput) -> usize {
+    out.images.iter().fold(0_usize, |n, img| {
         n.saturating_add(img.media_type.len())
             .saturating_add(img.data_b64.len())
     })
 }
 
 pub(super) fn bound(out: &mut ToolOutput, mut remaining: usize) {
-    out.images.retain(|img| {
-        let n = img.media_type.len().saturating_add(img.data_b64.len());
-        if n > remaining {
-            return false;
+    if out.is_error {
+        // Diagnostics must survive even when successful tool views have exhausted the budget.
+        remaining = remaining.max(DIAGNOSTIC_BYTES);
+        if out.model_view.trim().is_empty() {
+            out.model_view = "Tool failed without a diagnostic.".into();
         }
-        remaining -= n;
-        true
-    });
+    }
     out.model_view
         .truncate(out.model_view.floor_char_boundary(remaining));
 }

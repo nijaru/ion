@@ -305,8 +305,25 @@ async fn explicit_subset_rejects_absent_tools_and_invalid_overrides() {
 #[tokio::test]
 async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     let dir = tempdir().unwrap();
-    let cwd = dir.path().join("nested");
+    let parent = dir.path().join("parent");
+    let root = dir.path().join("child");
+    let cwd = root.join("nested");
+    for (dir, rule, skill) in [
+        (&parent, "Parent repo rule", "parent-skill"),
+        (&root, "Child repo rule", "child-skill"),
+    ] {
+        let path = dir.join(".agents/skills").join(skill);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), rule).unwrap();
+        std::fs::write(
+            path.join("SKILL.md"),
+            format!("---\nname: {skill}\ndescription: {skill}\n---\n"),
+        )
+        .unwrap();
+    }
     std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("AGENTS.md"), "Nested rule").unwrap();
     std::fs::write(cwd.join("input"), "alternate cwd").unwrap();
     let p = Arc::new(ScriptedProvider::new([
         calls(vec![
@@ -315,7 +332,7 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
                 "subagent",
                 json!({
                     "prompt":"review", "model":"oracle/m2", "role":"Reviewer",
-                    "cwd":"nested", "max_steps":1,
+                    "cwd":"../child/nested", "max_steps":1, "read_only":true,
                 }),
             ),
             call(
@@ -340,12 +357,25 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     }));
     let mut ts = tools();
     ts.push(Arc::new(subagent));
-    let s = rt(p.clone())
-        .cwd(dir.path())
+    let prompt = ion_coding::prompt::WorkspacePrompt {
+        append_prompt: Some("Keep explicit profile addendum".into()),
+        ..Default::default()
+    };
+    let profile = rt(p.clone())
+        .cwd(&parent)
         .system(vec!["Parent instructions".into()])
         .tools(ts)
         .build()
-        .unwrap()
+        .unwrap();
+    let profile = (**profile.profile())
+        .clone()
+        .with_workspace_prompt(move |cwd, tools| {
+            let (text, warnings) = prompt.render(cwd, tools)?;
+            assert!(warnings.is_empty());
+            Ok(text)
+        })
+        .unwrap();
+    let s = Runtime::new(profile)
         .open_or_create(dir.path().join("parent.db"))
         .await
         .unwrap();
@@ -354,7 +384,28 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     let reqs = alternate.requests();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].model, model("oracle", "m2"));
-    assert_eq!(reqs[0].system, ["Reviewer\n\nParent instructions"]);
+    let [role, explicit, workspace] = reqs[0].system.as_slice() else {
+        panic!("expected role, explicit constraints, and workspace prompt");
+    };
+    assert_eq!(role, "Reviewer");
+    assert_eq!(explicit, "Parent instructions");
+    let cwd = cwd.canonicalize().unwrap();
+    let parent = parent.canonicalize().unwrap();
+    assert!(workspace.contains(&format!("<cwd>{}</cwd>", cwd.display())));
+    for text in [
+        "Child repo rule",
+        "Nested rule",
+        "<name>child-skill</name>",
+        "Keep explicit profile addendum",
+        "- read:",
+    ] {
+        assert!(workspace.contains(text), "missing {text}");
+    }
+    for text in ["Parent repo rule", "<name>parent-skill</name>", "- write:"] {
+        assert!(!workspace.contains(text), "inherited {text}");
+    }
+    assert!(p.requests()[0].system[1].contains(&format!("<cwd>{}</cwd>", parent.display())));
+    assert!(p.requests()[0].system[1].contains("Parent repo rule"));
     let [(status, view), (missing, err)] = results(&s).await.try_into().unwrap();
     assert_eq!(status, ToolStatus::Error);
     assert_eq!(missing, ToolStatus::Error);

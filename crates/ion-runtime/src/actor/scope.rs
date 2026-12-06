@@ -338,17 +338,17 @@ impl Scope {
             return Err(ToolError::Cancelled.into());
         }
         let mut profile = (*self.profile).clone();
+        if let Some(tools) = spec.tools {
+            profile.tools = profile.tools.subset(tools)?;
+        }
         if let Some(cwd) = spec.cwd {
             let path = profile.cwd.join(cwd);
             profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
                 .await
                 .map_err(super::join_error)??;
         }
-        if let Some(tools) = spec.tools {
-            profile.tools = profile.tools.subset(tools)?;
-        }
-        if let Some(system) = spec.system {
-            profile.system = vec![system];
+        if let Some(prefix) = spec.system_prefix {
+            profile.system.insert(0, prefix);
         }
         if let Some((provider, model)) = spec.model {
             if model.provider.0.is_empty() || model.model.0.is_empty() {

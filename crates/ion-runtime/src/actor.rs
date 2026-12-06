@@ -155,7 +155,7 @@ pub(crate) struct SessionActor {
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
-    overflow_retried: bool,
+    overflow: compact::Overflow,
     images_unsupported: Option<ModelRef>,
     sent_images: bool,
     hint: hints::Hint,
@@ -216,7 +216,7 @@ impl SessionActor {
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
-            overflow_retried: false,
+            overflow: compact::Overflow::Available,
             images_unsupported: None,
             sent_images: false,
             hint: hints::Hint::default(),
@@ -404,7 +404,7 @@ impl SessionActor {
             if matches!(rec.entry, Entry::TurnStarted { .. }) {
                 self.settled = watch::channel(None).0;
                 self.cleanup_start = self.report.cleanup_errors.len();
-                self.overflow_retried = false;
+                self.overflow = compact::Overflow::Available;
             }
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;

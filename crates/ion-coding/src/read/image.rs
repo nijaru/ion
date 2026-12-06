@@ -4,12 +4,10 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ion_runtime::{CancellationToken, ToolError, ToolOutput};
+use ion_runtime::{CancellationToken, TOOL_IMAGE_BYTES, ToolError, ToolOutput};
 use ion_wire::ImageData;
 
 use crate::{file, text};
-
-const LIMIT: u64 = 4 * 1024 * 1024;
 
 pub(super) fn read(
     f: &mut File,
@@ -23,12 +21,17 @@ pub(super) fn read(
     let Some(mime) = signature(&head[..n]) else {
         return Ok(None);
     };
-    if len > LIMIT {
-        return Err(ToolError::Failed(format!("image exceeds {LIMIT} bytes")));
+    // Base64 rounds up to whole four-byte groups; reject before reading or encoding the body.
+    let room = TOOL_IMAGE_BYTES - mime.len();
+    let limit = (room / 4 * 3) as u64;
+    if len > limit {
+        return Err(ToolError::Failed(format!(
+            "Image cannot fit the {TOOL_IMAGE_BYTES}-byte encoded attachment limit. Resize or compress it and retry."
+        )));
     }
 
     let mut buf = Vec::with_capacity(len as usize);
-    file::chunks(f, LIMIT, cancel, |chunk| buf.extend_from_slice(chunk))?;
+    file::chunks(f, limit, cancel, |chunk| buf.extend_from_slice(chunk))?;
     if (mime == "image/png" && !static_png(&buf)) || (mime == "image/jpeg" && !jpeg(&buf)) {
         f.rewind()?;
         return Ok(None);

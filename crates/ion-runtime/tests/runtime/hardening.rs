@@ -207,6 +207,56 @@ async fn fn_tool_reports_the_serde_argument_error() {
 }
 
 #[tokio::test]
+async fn exhausted_batch_still_reports_a_bounded_tool_error() {
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("a", "image", json!({})),
+            call("b", "fail", json!({})),
+        ]),
+        say("done"),
+    ]));
+    let image = fn_tool(spec("image"), |_: Value, _| async {
+        Ok(ToolOutput {
+            images: vec![ImageData {
+                media_type: "image/png".into(),
+                data_b64: "AAAA".repeat(25_000),
+            }],
+            ..ToolOutput::default()
+        })
+    });
+    let fail = fn_tool(spec("fail"), |_: Value, ctx: ToolContext| async move {
+        assert_eq!(ctx.byte_budget, 0);
+        Err(ToolError::Failed(format!(
+            "actionable failure {}",
+            "🦀".repeat(500)
+        )))
+    });
+    let s = Runtime::builder(script.clone(), model())
+        .context(ContextConfig {
+            max_input_bytes: 65_536,
+            reply_reserve_bytes: 512,
+            keep_recent_turns: 1,
+        })
+        .tools(vec![Arc::new(image), Arc::new(fail)])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    assert_eq!(s.prompt("run tools").await.unwrap().text, "done");
+    let req = &script.requests()[1];
+    assert!(
+        matches!(&req.messages[2].parts[..], [ContentPart::ToolResult { images, is_error: false, .. }]
+        if images[0].data_b64.len() == 100_000)
+    );
+    assert!(
+        matches!(&req.messages[3].parts[..], [ContentPart::ToolResult { text, is_error: true, .. }]
+        if text.contains("actionable failure") && (500..=512).contains(&text.len()))
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn custom_raw_output_obeys_the_memory_capture_limit() {
     let cap = 2 * 1024 * 1024;
     let tool = fn_tool(spec("capture"), move |_: Value, _| async move {

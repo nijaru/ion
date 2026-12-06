@@ -34,14 +34,18 @@ pub struct Discovery {
 pub fn discover(opts: SkillOptions<'_>) -> Discovery {
     let mut discovery = Discovery::default();
     let mut seen = HashSet::new();
-    let dirs = opts
-        .home
-        .into_iter()
-        .map(|home| home.join("skills"))
-        .chain([
-            opts.cwd.join(".ion/skills"),
-            opts.cwd.join(".agents/skills"),
-        ]);
+    let cwd = opts
+        .cwd
+        .canonicalize()
+        .unwrap_or_else(|_| opts.cwd.to_owned());
+    let root = crate::instructions::git_root(&cwd);
+    let dirs = std::iter::once(cwd.join(".ion/skills"))
+        .chain(
+            cwd.ancestors()
+                .take_while(|dir| root.is_none_or(|root| dir.starts_with(root)))
+                .map(|dir| dir.join(".agents/skills")),
+        )
+        .chain(opts.home.map(|home| home.join("skills")));
     for dir in dirs {
         scan(dir, &mut seen, &mut discovery);
     }
@@ -55,6 +59,10 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
             scan(path, &mut seen, &mut discovery);
         }
     }
+    let mut names = HashSet::new();
+    discovery
+        .skills
+        .retain(|skill| names.insert(skill.name.clone()));
     discovery
 }
 

@@ -23,6 +23,7 @@ pub fn estimate_context_tokens(
         target_provider,
         cfg.keep_recent_turns,
         latest_compaction(records),
+        None,
     );
     let (tokens, bytes, from_usage) = if let Some((i, tokens)) = out.usage {
         let rest = &out.messages[i..];

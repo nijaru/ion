@@ -6,13 +6,8 @@ use std::{
 };
 
 use ion_coding::{
-    RouteResolver, SubagentTool, ToolSelection,
-    code_mode::CodeExecTool,
-    config::CompactionSettings,
-    instructions,
-    mcp::McpManager,
-    prompt::{SystemPromptOptions, build_system_prompt},
-    select_tools, skills,
+    RouteResolver, SubagentTool, ToolSelection, code_mode::CodeExecTool,
+    config::CompactionSettings, mcp::McpManager, prompt::WorkspacePrompt, select_tools,
 };
 use ion_runtime::{CompactionPolicy, Runtime, RuntimeError, RuntimeProfile};
 
@@ -102,29 +97,6 @@ impl Setup {
         let cwd = cwd.canonicalize()?;
         let opts = &self.opts;
         let t = &opts.tuning;
-        let docs = if opts.no_instructions {
-            instructions::Discovery::default()
-        } else {
-            instructions::discover_with_warnings(&cwd, None, Some(self.home.path()))?
-        };
-        let skills = if t.no_skills {
-            skills::Discovery::default()
-        } else {
-            skills::discover(skills::SkillOptions {
-                cwd: &cwd,
-                home: Some(self.home.path()),
-                explicit: &t.skill,
-            })
-        };
-        if !opts.json {
-            for warn in docs.warnings.iter().chain(&skills.warnings) {
-                eprintln!(
-                    "ion: warning: {}",
-                    crate::terminal_text::Filter::default().strip(warn)
-                );
-            }
-        }
-
         let mut tools = select_tools(
             self.env.clone(),
             ToolSelection {
@@ -156,20 +128,27 @@ impl Setup {
         if let Some(n) = t.max_output {
             builder = builder.max_output(n);
         }
-        let mut profile = builder.build()?;
-        let names: Vec<_> = profile
-            .tools
-            .specs()
-            .map(|tool| tool.name.as_str())
-            .collect();
-        profile.system = vec![build_system_prompt(SystemPromptOptions {
-            cwd: &cwd,
-            active_tools: &names,
-            custom_prompt: t.system_prompt.as_deref(),
-            append_prompt: t.append_system_prompt.as_deref(),
-            instructions: &docs.docs,
-            skills: &skills.skills,
-        })];
+        let prompt = WorkspacePrompt {
+            home: Some(self.home.path().to_owned()),
+            no_instructions: opts.no_instructions,
+            no_skills: t.no_skills,
+            explicit_skills: t.skill.clone(),
+            custom_prompt: t.system_prompt.clone(),
+            append_prompt: t.append_system_prompt.clone(),
+        };
+        let json = opts.json;
+        let profile = builder.build()?.with_workspace_prompt(move |cwd, tools| {
+            let (text, warnings) = prompt.render(cwd, tools)?;
+            if !json {
+                for warn in warnings {
+                    eprintln!(
+                        "ion: warning: {}",
+                        crate::terminal_text::Filter::default().strip(&warn)
+                    );
+                }
+            }
+            Ok(text)
+        })?;
         Ok(Runtime::new(profile))
     }
 }
@@ -324,7 +303,8 @@ mod tests {
         assert_eq!(p.max_output, 123);
         assert_eq!(p.max_steps, 4);
         assert_eq!(p.cwd(), cwd);
-        let [system] = p.system.as_slice() else {
+        let systems: Vec<_> = p.system().collect();
+        let [system] = systems.as_slice() else {
             panic!("expected a single system prompt")
         };
         for text in [

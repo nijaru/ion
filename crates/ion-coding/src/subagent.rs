@@ -50,7 +50,7 @@ impl SubagentTool {
             ));
         }
         let mut child = ChildSession::new(a.prompt);
-        child.cwd = a.cwd.map(|cwd| ctx.cwd.join(cwd));
+        child.cwd = a.cwd;
         child.resume = a.resume;
         child.max_steps = a.max_steps;
         child.tools = if a.read_only {
@@ -73,11 +73,7 @@ impl SubagentTool {
         } else {
             a.tools
         };
-        child.system = a.role.map(|role| {
-            let mut system = vec![role];
-            system.extend_from_slice(ctx.system());
-            system.join("\n\n")
-        });
+        child.system_prefix = a.role;
         if let Some(route) = a.model {
             let resolve = self.resolve.as_ref().ok_or_else(|| {
                 ToolError::InvalidArgs(format!("no model route resolver for {route:?}"))

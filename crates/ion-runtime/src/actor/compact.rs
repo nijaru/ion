@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use ion_core::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, Event, MachineError, Record, Seq, TurnId,
-    estimate_context_tokens, plan_compaction, prepare_compaction_prefix, project_with_envelope,
+    AttemptId, CommitPlan, CompactionPlan, Entry, Event, InTurnPruning, MachineError,
+    ProjectedContext, Record, Seq, TurnId, estimate_context_tokens, plan_compaction,
+    prepare_compaction_prefix, project_pruned, project_with_envelope,
 };
 use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError};
 use tokio_util::sync::CancellationToken;
@@ -16,6 +17,13 @@ use crate::{Notice, RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
 
 const RESUME: &str = "Resume the active user request at its next concrete unfinished step. Use the summary as working context. Carry out remaining authorized work and checks, or give the user the still-needed final response.";
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Overflow {
+    Available,
+    Retried,
+    Pruned(InTurnPruning),
+}
 
 pub(super) enum Mode {
     Automatic(TurnId, AttemptId),
@@ -58,16 +66,17 @@ impl SessionActor {
         let p = self.profile.clone();
         let cfg = p.clone();
         let envelope = cfg.envelope(&self.id);
-        let cancel = self.token()?;
+        let overflow = self.overflow;
         let (out, tokens) = self
             .store
             .call(move |s| {
-                let head = s.journal().head()?;
-                let rev = head
-                    .active
-                    .ok_or(MachineError::NoActiveTurn)?
-                    .last_attempt_input_rev;
-                let records = attempt_context(s.context(), rev);
+                let records = frozen_context(s)?;
+                if let Overflow::Pruned(cut) = overflow {
+                    return Ok((
+                        cut.project(&records, &cfg.model.provider, &cfg.context, envelope),
+                        None,
+                    ));
+                }
                 let out =
                     project_with_envelope(&records, &cfg.model.provider, &cfg.context, envelope);
                 let tokens = (cfg.compaction.context_window.is_some() || cfg.compaction.hints)
@@ -99,6 +108,47 @@ impl SessionActor {
         {
             return Ok(());
         }
+        self.send_request(turn, attempt, out, tokens)
+    }
+
+    pub(super) async fn retry_pruned(
+        &mut self,
+        turn: TurnId,
+        attempt: AttemptId,
+    ) -> Result<bool, RuntimeError> {
+        let p = self.profile.clone();
+        let envelope = p.envelope(&self.id);
+        let out = self
+            .store
+            .call(move |s| {
+                let records = frozen_context(s)?;
+                Ok(project_pruned(
+                    &records,
+                    &p.model.provider,
+                    &p.context,
+                    envelope,
+                ))
+            })
+            .await?;
+        let Some((cut, out)) = out else {
+            return Ok(false);
+        };
+        self.overflow = Overflow::Pruned(cut);
+        // Reported usage belongs to the original prefix, not the pruned request.
+        self.send_request(turn, attempt, out, None)?;
+        Ok(true)
+    }
+
+    fn send_request(
+        &mut self,
+        turn: TurnId,
+        attempt: AttemptId,
+        out: ProjectedContext,
+        tokens: Option<u64>,
+    ) -> Result<(), RuntimeError> {
+        let p = self.profile.clone();
+        let cancel = self.token()?;
+        let window = p.compaction.context_window;
         if let Some(n) = tokens.filter(|_| window.is_some()) {
             self.publish(Notice::ContextTokens(n));
         }
@@ -313,6 +363,16 @@ impl SessionActor {
         }
         Ok(saved)
     }
+}
+
+fn frozen_context(s: &super::store::Owner) -> Result<Cow<'_, [Record]>, RuntimeError> {
+    let rev = s
+        .journal()
+        .head()?
+        .active
+        .ok_or(MachineError::NoActiveTurn)?
+        .last_attempt_input_rev;
+    Ok(attempt_context(s.context(), rev))
 }
 
 fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {

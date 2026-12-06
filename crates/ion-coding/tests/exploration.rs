@@ -229,14 +229,9 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         ],
     });
     assert!(found.warnings.is_empty(), "{:?}", found.warnings);
-    assert_eq!(
-        found
-            .skills
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>(),
-        ["global", "a'b", "manual", "extra"]
-    );
+    let mut names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a'b", "extra", "global", "manual"]);
 
     fs::write(home.join("CLAUDE.MD"), "global rule").unwrap();
     fs::write(cwd.join("AGENTS.md"), "local rule").unwrap();
@@ -300,6 +295,43 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         assert!(tool_snippet(tool).is_some());
         assert!(!tool_guidelines(tool).is_empty());
     }
+}
+
+#[test]
+fn ancestor_skills_stop_at_repo_root_and_prefer_the_nearest_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let cwd = root.join("src/deep");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+    for (base, path, name, desc) in [
+        (dir.path(), ".agents/skills/outer", "outer", "outside repo"),
+        (&root, ".agents/skills/test", "check", "root copy"),
+        (&root, ".agents/skills/build", "build", "inherited"),
+        (&root, "src/.agents/skills/test", "check", "nearest copy"),
+        (&home, "skills/test", "check", "home copy"),
+    ] {
+        let dir = base.join(path);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\n"),
+        )
+        .unwrap();
+    }
+    let found = skills::discover(SkillOptions {
+        cwd: &cwd,
+        home: Some(&home),
+        explicit: &[],
+    });
+    assert!(found.warnings.is_empty());
+    let skills: Vec<_> = found
+        .skills
+        .iter()
+        .map(|s| (s.name.as_str(), s.description.as_str()))
+        .collect();
+    assert_eq!(skills, [("check", "nearest copy"), ("build", "inherited")]);
 }
 
 #[test]

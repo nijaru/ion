@@ -66,6 +66,76 @@ fn ctx(cwd: &Path, byte_budget: usize) -> ToolContext {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn read_sends_large_pngs_and_rejects_oversized_attachments() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let mut png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO9sAAAAASUVORK5CYII=").unwrap();
+    let mut chunk = b"tEXtComment\0".to_vec();
+    chunk.resize(64 * 1024, b'x');
+    let crc = !chunk.iter().fold(u32::MAX, |crc, &b| {
+        (0..8).fold(crc ^ u32::from(b), |n, _| {
+            (n >> 1) ^ (0xedb8_8320 * (n & 1))
+        })
+    });
+    let len = ((chunk.len() - 4) as u32).to_be_bytes();
+    png.splice(
+        png.len() - 12..png.len() - 12,
+        len.into_iter().chain(chunk).chain(crc.to_be_bytes()),
+    );
+    std::fs::write(dir.path().join("shot.png"), &png).unwrap();
+    let path = dir.path().join("huge.png");
+    std::fs::write(&path, &png).unwrap();
+    let limit = ion_runtime::TOOL_IMAGE_BYTES;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(((limit - "image/png".len()) / 4 * 3 + 1) as u64)
+        .unwrap();
+
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("a", "read", json!({"path":"shot.png"})),
+            call("b", "read", json!({"path":"huge.png"})),
+        ]),
+        say("done"),
+    ]));
+    let s = Runtime::builder(script.clone(), model())
+        .cwd(dir.path())
+        .tools(vec![Arc::new(ReadTool::default())])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    assert_eq!(s.prompt("inspect screenshots").await.unwrap().text, "done");
+    let req = &script.requests()[1];
+    let [
+        ContentPart::ToolResult {
+            text,
+            images,
+            is_error: false,
+            ..
+        },
+    ] = &req.messages[2].parts[..]
+    else {
+        panic!("expected attached PNG");
+    };
+    assert!(text.contains("Read image file"));
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].media_type, "image/png");
+    assert_eq!(STANDARD.decode(&images[0].data_b64).unwrap(), png);
+    assert!(
+        matches!(&req.messages[3].parts[..], [ContentPart::ToolResult { text, images, is_error: true, .. }]
+        if images.is_empty() && text.contains("encoded attachment limit") && text.contains("Resize or compress") && !text.contains("Read image file"))
+    );
+    s.close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn repair_and_read_artifacts_across_writer_handoff() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("config");

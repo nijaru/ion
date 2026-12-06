@@ -120,12 +120,12 @@ impl Preview {
         label: &str,
         error: bool,
         spill: Option<&str>,
-        truncated: bool,
+        complete: bool,
     ) -> (String, bool) {
         let label = &label[..label.floor_char_boundary(cap)];
         let room = cap - label.len();
         let mut out = label.to_owned();
-        if !truncated {
+        if spill.is_none() && complete {
             for row in &self.last.rows {
                 out.push_str(&row.text);
             }
@@ -155,20 +155,24 @@ impl Preview {
         let mut used_path = false;
         let mut note = String::new();
         let mut reserved = 0;
-        for style in 0..2 {
-            if let Some(path) = spill {
+        if let Some(path) = spill {
+            let kind = if complete {
+                "Full output"
+            } else {
+                "Partial output"
+            };
+            for style in 0..2 {
                 let limit = if cap == crate::CAP {
                     "50.0KB".to_owned()
                 } else {
                     format!("{cap} byte")
                 };
-                let placeholder = if style == 0 {
-                    format!(
-                        "[Showing lines {0}-{0} of {0} ({limit} limit). Full output: {path}]\n",
+                let placeholder = match style {
+                    0 => format!(
+                        "[Showing lines {0}-{0} of {0} ({limit} limit). {kind}: {path}]\n",
                         self.total
-                    )
-                } else {
-                    format!("[Full output: {path}]\n")
+                    ),
+                    _ => format!("[{kind}: {path}]\n"),
                 };
                 if placeholder.len() < room {
                     reserved = placeholder.len();
@@ -179,6 +183,11 @@ impl Preview {
             }
         }
 
+        const PARTIAL: &str = "[Partial output]\n";
+        if !complete && !used_path && PARTIAL.len() < room {
+            note.push_str(PARTIAL);
+            reserved = PARTIAL.len();
+        }
         let mut n = room - reserved;
         let mut suffix = Vec::new();
         let rows = LINES - ids.iter().filter(|&&id| id != 0).count();

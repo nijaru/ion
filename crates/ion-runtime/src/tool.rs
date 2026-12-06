@@ -47,6 +47,9 @@ pub fn capture_limit() -> usize {
         .unwrap_or(32 * 1024 * 1024)
 }
 
+/// Maximum combined media-type and base64 bytes per tool result, separate from text.
+pub const TOOL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 pub struct ToolOutput {
     pub model_view: String,
@@ -89,7 +92,7 @@ pub struct ChildSession {
     pub cwd: Option<PathBuf>,
     pub memory: bool,
     pub tools: Option<Vec<String>>,
-    pub system: Option<String>,
+    pub system_prefix: Option<String>,
     pub model: Option<(Arc<dyn ModelProvider>, ModelRef)>,
     pub max_steps: Option<u32>,
     pub resume: Option<String>,
@@ -111,7 +114,7 @@ impl fmt::Debug for ChildSession {
             .field("cwd", &self.cwd)
             .field("memory", &self.memory)
             .field("tools", &self.tools)
-            .field("system", &self.system)
+            .field("system_prefix", &self.system_prefix)
             .field("model", &self.model.as_ref().map(|(_, model)| model))
             .field("max_steps", &self.max_steps)
             .field("resume", &self.resume)
@@ -143,12 +146,6 @@ impl ToolContext {
 
     pub fn active_tools(&self) -> Option<&ToolCatalog> {
         self.scope.as_ref().map(|scope| &scope.profile().tools)
-    }
-
-    pub fn system(&self) -> &[String] {
-        self.scope
-            .as_ref()
-            .map_or(&[], |scope| &scope.profile().system)
     }
 
     pub fn effects(&self) -> Option<&crate::EffectTracker> {

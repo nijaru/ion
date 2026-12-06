@@ -14,7 +14,14 @@ use ion_wire::{ContentPart, ImageData, Message, OpaqueSig, ProviderId, Role};
 use serde::Serialize;
 
 use crate::journal::tool_calls;
-use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus};
+use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus, TurnId};
+
+#[derive(Clone, Copy)]
+enum Prune {
+    None,
+    Settled,
+    Active,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextConfig {
@@ -57,7 +64,75 @@ pub fn project_with_envelope(
         target_provider,
         cfg.keep_recent_turns,
         latest_compaction(records),
+        None,
     );
+    finish_projection(req, cfg, envelope)
+}
+
+/// Keeps the overflow retry's prefix stable if the model makes more tool calls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InTurnPruning {
+    turn: TurnId,
+    keep_from: Seq,
+}
+
+impl InTurnPruning {
+    pub fn project(
+        self,
+        records: &[Record],
+        provider: &ProviderId,
+        cfg: &ContextConfig,
+        envelope: usize,
+    ) -> ProjectedContext {
+        finish_projection(self.views(records, provider, cfg), cfg, envelope)
+    }
+
+    fn views<'a>(
+        self,
+        records: &'a [Record],
+        provider: &ProviderId,
+        cfg: &ContextConfig,
+    ) -> Projection<'a> {
+        project(
+            records,
+            provider,
+            cfg.keep_recent_turns,
+            latest_compaction(records),
+            Some(self),
+        )
+    }
+}
+
+/// Shrinks old tool results in the open turn for an overflow retry, without editing the journal.
+pub fn project_pruned(
+    records: &[Record],
+    target_provider: &ProviderId,
+    cfg: &ContextConfig,
+    envelope: usize,
+) -> Option<(InTurnPruning, ProjectedContext)> {
+    let active = records.iter().rev().find_map(|rec| match rec.entry {
+        Entry::TurnStarted { turn, .. } => Some(Some(turn)),
+        Entry::TurnEnded { .. } => Some(None),
+        _ => None,
+    })??;
+    let latest = records.iter().rev().find(|rec| {
+        matches!(&rec.entry, Entry::AssistantCommitted { turn, msg, .. }
+            if *turn == active && has_calls(msg))
+    })?;
+    let cut = InTurnPruning {
+        turn: active,
+        keep_from: latest.seq,
+    };
+    let req = cut.views(records, target_provider, cfg);
+    req.pruned
+        .then(|| (cut, finish_projection(req, cfg, envelope)))
+}
+
+fn finish_projection(
+    req: Projection<'_>,
+    cfg: &ContextConfig,
+    envelope: usize,
+) -> ProjectedContext {
     let estimated_bytes = size(&req.messages).saturating_add(envelope);
     ProjectedContext {
         messages: req
@@ -95,6 +170,7 @@ pub fn estimate_with_recent(
             target_provider,
             keep_recent_turns,
             latest_compaction(records),
+            None,
         )
         .messages,
     )
@@ -107,6 +183,7 @@ struct Projection<'a> {
     pinned: &'a [String],
     microcompacted: usize,
     usage: Option<(usize, u64)>,
+    pruned: bool,
 }
 
 fn latest_compaction(records: &[Record]) -> Option<&Record> {
@@ -116,11 +193,18 @@ fn latest_compaction(records: &[Record]) -> Option<&Record> {
         .find(|rec| matches!(rec.entry, Entry::Compaction { .. }))
 }
 
+fn has_calls(msg: &Message) -> bool {
+    msg.parts
+        .iter()
+        .any(|part| matches!(part, ContentPart::ToolCall { .. }))
+}
+
 fn project<'a>(
     records: &'a [Record],
     target_provider: &ProviderId,
     keep_recent_turns: usize,
     compaction: Option<&'a Record>,
+    active: Option<InTurnPruning>,
 ) -> Projection<'a> {
     let mut out = Projection::default();
     let mut covered = Seq(0);
@@ -171,12 +255,7 @@ fn project<'a>(
     });
     let latest = records.iter().rev().find_map(|rec| match &rec.entry {
         Entry::AssistantCommitted { msg, .. }
-            if rec.seq > covered
-                && rec.seq < boundary
-                && msg
-                    .parts
-                    .iter()
-                    .any(|part| matches!(part, ContentPart::ToolCall { .. })) =>
+            if rec.seq > covered && rec.seq < boundary && has_calls(msg) =>
         {
             Some(rec.seq)
         }
@@ -237,17 +316,23 @@ fn project<'a>(
                 {
                     out.usage = Some((out.messages.len(), tokens));
                 }
+                let prune =
+                    if active.is_some_and(|cut| cut.turn == *turn && rec.seq < cut.keep_from) {
+                        Prune::Active
+                    } else if rec.seq < boundary
+                        && settled.contains(turn)
+                        && recent.is_none_or(|first| *turn < first)
+                        && latest != Some(rec.seq)
+                        && signed.is_none_or(|seq| rec.seq > seq)
+                    {
+                        Prune::Settled
+                    } else {
+                        Prune::None
+                    };
                 // Results must stay adjacent to their calls even when steering lands mid-batch.
                 for (occ, ..) in tool_calls(rec.seq, msg) {
                     if let Some(entry) = results.get(&occ) {
-                        out.add_result(
-                            entry,
-                            rec.seq < boundary
-                                && settled.contains(turn)
-                                && recent.is_none_or(|first| *turn < first)
-                                && latest != Some(rec.seq)
-                                && signed.is_none_or(|seq| rec.seq > seq),
-                        );
+                        out.add_result(entry, prune);
                     }
                 }
                 out.messages.extend(
@@ -268,7 +353,7 @@ fn project<'a>(
 }
 
 impl<'a> Projection<'a> {
-    fn add_result(&mut self, entry: &'a Entry, compact: bool) {
+    fn add_result(&mut self, entry: &'a Entry, prune: Prune) {
         if let Entry::ToolResult {
             call_id,
             tool,
@@ -287,16 +372,22 @@ impl<'a> Projection<'a> {
                 is_error: *status != ToolStatus::Ok,
             };
             let mut part = result(Cow::Borrowed(model_view.as_str()), images.as_slice());
-            if compact {
-                let text = artifact
+            if !matches!(prune, Prune::None) {
+                let mut note = artifact
                     .as_ref()
-                    .map_or(Cow::Borrowed("[Tool output omitted]"), |artifact| {
-                        Cow::Owned(stub(artifact))
-                    });
-                let stub = result(text, &[]);
+                    .map_or_else(|| "[Tool output omitted]".into(), stub);
+                if matches!(prune, Prune::Active) {
+                    let text = compact::excerpt(model_view);
+                    if !text.is_empty() {
+                        note.push('\n');
+                        note.push_str(text);
+                    }
+                }
+                let stub = result(Cow::Owned(note), &[]);
                 if size(&stub) < size(&part) {
                     part = stub;
                     self.microcompacted += 1;
+                    self.pruned |= matches!(prune, Prune::Active);
                 }
             }
             self.messages.push(MessageView {

@@ -16,6 +16,7 @@ use crate::{EffectTracker, RuntimeError, ToolContext, ToolOutput};
 
 use super::{
     SessionActor,
+    compact::{Mode, Overflow},
     work::{self, CAP, Call, Model, ToolDone},
 };
 
@@ -145,17 +146,15 @@ impl SessionActor {
                 };
                 if let Err(err @ WireError::ContextOverflow(_)) = &out
                     && self.profile.compaction.enabled
-                    && !self.overflow_retried
+                    && self.overflow == Overflow::Available
                     && self.cancel.as_ref().is_some_and(|c| !c.is_cancelled())
                 {
-                    self.overflow_retried = true;
+                    self.overflow = Overflow::Retried;
                     self.store.port().live(turn, LiveTail::default()).await?;
                     if self
-                        .start_compaction(
-                            super::compact::Mode::Overflow(turn, attempt, err.clone()),
-                            None,
-                        )
+                        .start_compaction(Mode::Overflow(turn, attempt, err.clone()), None)
                         .await?
+                        || self.retry_pruned(turn, attempt).await?
                     {
                         return Ok(());
                     }
@@ -365,6 +364,7 @@ impl SessionActor {
         if let Some(err) = done.cleanup {
             self.report.cleanup_errors.push(err);
         }
+        self.budget = self.budget.saturating_sub(work::view_bytes(&done.out));
         let ToolOutput {
             model_view,
             raw,
@@ -381,11 +381,6 @@ impl SessionActor {
         } else {
             None
         };
-        let n = images.iter().fold(model_view.len(), |n, img| {
-            n.saturating_add(img.media_type.len())
-                .saturating_add(img.data_b64.len())
-        });
-        self.budget = self.budget.saturating_sub(n);
         if done.compact.is_some() {
             self.pending_compaction = done.compact;
         }

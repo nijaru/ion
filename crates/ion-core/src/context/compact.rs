@@ -41,7 +41,7 @@ pub fn prepare_compaction_prefix(
     let a = records.partition_point(|rec| rec.seq <= covered);
     let b = records.partition_point(|rec| rec.seq <= covered_through);
     let prior_summary = prev.map(|(_, summary, _)| summary.to_owned());
-    let messages_to_summarize: Vec<_> = project(&records[a..b], provider, 0, None)
+    let messages_to_summarize: Vec<_> = project(&records[a..b], provider, 0, None, None)
         .messages
         .into_iter()
         .filter_map(|mut msg| {
@@ -107,6 +107,7 @@ pub fn plan_compaction(
         provider,
         cfg.keep_recent_turns,
         Some(&rec),
+        None,
     );
     let budget = cfg
         .max_input_bytes
@@ -272,7 +273,7 @@ fn note(label: &str, msg: &Message) -> String {
     }
 }
 
-fn excerpt(text: &str) -> &str {
+pub(super) fn excerpt(text: &str) -> &str {
     let text = text.trim();
     &text[..text.floor_char_boundary(EXCERPT_BYTES.min(text.len()))]
 }

@@ -1,10 +1,59 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+};
+
+use ion_runtime::ToolCatalog;
 
 use crate::{
-    instructions::Instruction,
+    instructions::{self, Instruction},
     search::posix,
-    skills::{Skill, escape, format_available_skills},
+    skills::{self, Skill, SkillOptions, escape, format_available_skills},
 };
+
+#[derive(Default)]
+pub struct WorkspacePrompt {
+    pub home: Option<PathBuf>,
+    pub no_instructions: bool,
+    pub no_skills: bool,
+    pub explicit_skills: Vec<PathBuf>,
+    pub custom_prompt: Option<String>,
+    pub append_prompt: Option<String>,
+}
+
+impl WorkspacePrompt {
+    pub fn render(&self, cwd: &Path, tools: &ToolCatalog) -> io::Result<(String, Vec<String>)> {
+        let home = self.home.as_deref();
+        let docs = if self.no_instructions {
+            instructions::Discovery::default()
+        } else {
+            instructions::discover_with_warnings(cwd, None, home)?
+        };
+        let skills = if self.no_skills {
+            skills::Discovery::default()
+        } else {
+            skills::discover(SkillOptions {
+                cwd,
+                home,
+                explicit: &self.explicit_skills,
+            })
+        };
+        let names: Vec<_> = tools.specs().map(|tool| tool.name.as_str()).collect();
+        let text = build_system_prompt(SystemPromptOptions {
+            cwd,
+            active_tools: &names,
+            custom_prompt: self.custom_prompt.as_deref(),
+            append_prompt: self.append_prompt.as_deref(),
+            instructions: &docs.docs,
+            skills: &skills.skills,
+        });
+        Ok((
+            text,
+            docs.warnings.into_iter().chain(skills.warnings).collect(),
+        ))
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct SystemPromptOptions<'a> {

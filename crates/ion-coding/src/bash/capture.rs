@@ -37,9 +37,12 @@ impl Capture {
     }
 
     pub(super) async fn push(&mut self, buf: &[u8], stderr: bool) -> Result<(), ToolError> {
+        let n = buf.len().min(self.limit.saturating_sub(self.seen));
         self.seen = self.seen.saturating_add(buf.len());
         self.preview.push(buf, stderr);
-        self.file.write_all(buf).await?;
+        if n != 0 {
+            self.file.write_all(&buf[..n]).await?;
+        }
         Ok(())
     }
 
@@ -51,15 +54,16 @@ impl Capture {
     ) -> Result<(String, ToolCapture), ToolError> {
         self.file.flush().await?;
         self.preview.end();
+        let complete = complete && self.seen <= self.limit;
         let room = self.cap.saturating_sub(label.len());
-        let truncated = self.seen > room || self.preview.truncated(room);
+        let spill = self.seen > self.limit || self.seen > room || self.preview.truncated(room);
         let path = self.path.to_string_lossy();
         let (view, kept) = self.preview.render(
             self.cap,
             label,
             is_error,
-            truncated.then_some(path.as_ref()),
-            truncated,
+            spill.then_some(path.as_ref()),
+            complete,
         );
         if kept {
             self.path.keep().map_err(|err| err.error)?;
@@ -69,7 +73,7 @@ impl Capture {
             ToolCapture {
                 file: self.file.into_std().await,
                 bytes: self.seen.min(self.limit),
-                complete: complete && self.seen <= self.limit,
+                complete,
             },
         ))
     }

@@ -4,7 +4,9 @@ use futures_util::{StreamExt, stream};
 use ion_runtime::*;
 use tokio::sync::oneshot;
 
-use super::{input, model, say};
+use serde_json::{Value, json};
+
+use super::{call, calls, input, model, say};
 
 fn done(s: &str) -> Result<EventStream, WireError> {
     Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(say(s)))])))
@@ -247,7 +249,7 @@ async fn overflow_retries_once_and_resets_for_the_next_turn() {
 }
 
 #[tokio::test]
-async fn silent_overflow_retries_only_when_a_settled_cut_exists() {
+async fn silent_overflow_with_prompt_only_requires_a_settled_cut() {
     for (prior, enabled, recovered) in [
         (true, true, true),
         (false, true, false),
@@ -290,6 +292,116 @@ async fn silent_overflow_retries_only_when_a_settled_cut_exists() {
             script.requests().len(),
             1 + usize::from(prior) + usize::from(recovered)
         );
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn overflow_prunes_a_single_turn_and_retries_only_once() {
+    for recover in [true, false] {
+        let batch = |ids: &[&str]| {
+            Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(calls(
+                ids.iter()
+                    .map(|id| call(id, "large", json!({"id": id})))
+                    .collect(),
+            )))])) as EventStream)
+        };
+        let script = Arc::new(ScriptedProvider::from_streams([
+            batch(&["a", "b"]),
+            batch(&["c", "d"]),
+            Err(overflow()),
+            if recover {
+                batch(&["e"])
+            } else {
+                Err(overflow())
+            },
+            done("recovered"),
+        ]));
+        let tool = fn_tool(
+            ToolSpec {
+                name: "large".into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            },
+            |args: Value, _| async move {
+                let text = args["id"].as_str().unwrap().repeat(20_000);
+                Ok(ToolOutput {
+                    raw: Some(text.as_bytes().to_vec()),
+                    model_view: text,
+                    ..ToolOutput::default()
+                })
+            },
+        );
+        let s = Runtime::builder(script.clone(), model())
+            .tools(vec![Arc::new(tool)])
+            .build()
+            .unwrap()
+            .open_memory()
+            .await
+            .unwrap();
+        let result = s.prompt("single turn").await.unwrap();
+        if recover {
+            assert_eq!(result.outcome, TurnOutcome::Completed);
+            assert_eq!(result.text, "recovered");
+        } else {
+            assert_eq!(result.outcome, TurnOutcome::Failed(overflow().to_string()));
+        }
+        let requests = script.requests();
+        assert_eq!(requests.len(), 4 + usize::from(recover));
+        let orig = &requests[2].messages;
+        let retry = &requests[3].messages;
+        assert_eq!(retry.len(), 7);
+        assert_eq!(retry[0], input("single turn"));
+        if recover {
+            let continued = &requests[4].messages;
+            assert_eq!(&continued[..7], retry);
+            assert!(
+                matches!(&continued[8].parts[..], [ContentPart::ToolResult { call_id, text, .. }]
+                if call_id == "e" && text.len() == 20_000)
+            );
+        }
+        for (i, ids) in [(1, ["a", "b"]), (4, ["c", "d"])] {
+            assert_eq!(retry[i], orig[i]);
+            for (j, id) in ids.into_iter().enumerate() {
+                let n = i + j + 1;
+                let [
+                    ContentPart::ToolResult {
+                        call_id,
+                        name,
+                        text,
+                        ..
+                    },
+                ] = &retry[n].parts[..]
+                else {
+                    panic!("expected tool result");
+                };
+                assert_eq!((call_id.as_str(), name.as_str()), (id, "large"));
+                if i == 1 {
+                    assert!(text.starts_with("[Artifact ") && text.len() < 300);
+                    assert!(text.ends_with(&id.repeat(160)));
+                } else {
+                    assert_eq!(retry[n], orig[n]);
+                }
+            }
+        }
+        let records = s.page(Seq(0), 64).await.unwrap();
+        assert!(
+            !records
+                .iter()
+                .any(|rec| matches!(rec.entry, Entry::Compaction { .. }))
+        );
+        let views: Vec<_> = records
+            .iter()
+            .filter_map(|rec| match &rec.entry {
+                Entry::ToolResult {
+                    model_view,
+                    artifact: Some(span),
+                    ..
+                } => Some((model_view.len(), span.bytes)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(views, vec![(20_000, 20_000); 4 + usize::from(recover)]);
         s.close().await.unwrap();
     }
 }

@@ -24,6 +24,8 @@ async fn bash_times_out_and_cancel_reaps() {
     .unwrap();
     assert!(out.is_error);
     assert!(out.model_view.contains("Command timed out after 0.5s."));
+    assert!(out.model_view.contains("[Partial output]"));
+    assert!(!out.capture.unwrap().complete);
     let pid = |name| {
         std::fs::read_to_string(cwd.join(name))
             .unwrap()
@@ -129,9 +131,12 @@ async fn bash_artifact_caps_follow_storage_without_losing_preview_tail() {
                 } = rec.entry
             {
                 assert!(model_view.ends_with("END"));
-                if let Some(path) = spill(&model_view) {
-                    std::fs::remove_file(path).unwrap();
-                }
+                assert!(
+                    model_view.contains("Partial output:") && !model_view.contains("Full output")
+                );
+                let path = spill(&model_view).unwrap();
+                assert_eq!(std::fs::metadata(path).unwrap().len(), bytes as u64);
+                std::fs::remove_file(path).unwrap();
                 break artifact.unwrap();
             }
         };
@@ -196,7 +201,9 @@ async fn leader_exit_terminates_background_members_that_hold_the_pipes() {
 }
 
 fn spill(view: &str) -> Option<&std::path::Path> {
-    let (_, rest) = view.split_once("Full output: ")?;
+    let (_, rest) = view
+        .split_once("Full output: ")
+        .or_else(|| view.split_once("Partial output: "))?;
     Some(std::path::Path::new(rest.split_once("]\n")?.0))
 }
 

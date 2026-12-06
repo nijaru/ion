@@ -59,12 +59,7 @@ pub fn discover_with_warnings(
     let root = root
         .map(Path::canonicalize)
         .transpose()?
-        .unwrap_or_else(|| {
-            cwd.ancestors()
-                .find(|dir| fs::metadata(dir.join(".git")).is_ok_and(|m| m.is_file() || m.is_dir()))
-                .unwrap_or(&cwd)
-                .to_owned()
-        });
+        .unwrap_or_else(|| git_root(&cwd).unwrap_or(&cwd).to_owned());
     if !cwd.starts_with(&root) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -98,6 +93,11 @@ pub fn discover_with_warnings(
     out.docs.extend(home);
     out.docs.reverse();
     Ok(out)
+}
+
+pub(crate) fn git_root(cwd: &Path) -> Option<&Path> {
+    cwd.ancestors()
+        .find(|dir| fs::metadata(dir.join(".git")).is_ok_and(|m| m.is_file() || m.is_dir()))
 }
 
 fn key(doc: &Instruction) -> PathBuf {

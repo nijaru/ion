@@ -259,6 +259,80 @@ fn active_older_tool_result_is_protected_from_microcompaction() {
 }
 
 #[test]
+fn overflow_projection_prunes_only_older_active_results() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("start")));
+    let a = run(
+        &mut j,
+        done(
+            first,
+            StopReason::ToolUse,
+            vec![reasoning(), call(), named_call(1)],
+        ),
+    );
+    let raw = "🦀".repeat(2_000);
+    let span = j
+        .write_artifact(ArtifactId("saved".into()), raw.as_bytes().to_vec(), true)
+        .unwrap();
+    run(&mut j, observe(&calls(&a)[1], &raw, None));
+    let steer = msg("keep steering verbatim");
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: steer.clone(),
+            wall_ms: WallMs(115),
+        },
+    );
+    let next = run(&mut j, observe(&calls(&a)[0], &raw, Some(span)));
+    let b = run(&mut j, batch(model(&next), 1));
+    run(&mut j, observe(&calls(&b)[0], "latest output", None));
+
+    let records = j.all_records().unwrap();
+    let provider = ProviderId("provider".into());
+    let cfg = config(2_000);
+    assert_eq!(select_compaction_cut(&records, 0), None);
+    let orig = project_messages(&records, &provider, &cfg);
+    assert!(orig.needs_compaction);
+    let (cut, out) = project_pruned(&records, &provider, &cfg, 0).unwrap();
+    assert_eq!(cut.project(&records, &provider, &cfg, 0), out);
+    assert_eq!(out.microcompacted, 2);
+    assert!(!out.needs_compaction);
+    let [user, first, a, b, steering, latest, result] = out.messages.as_slice() else {
+        panic!("expected two batches with intervening steering");
+    };
+    assert_eq!(*user, msg("start"));
+    assert_eq!(*steering, steer);
+    assert_eq!(first.parts, [reasoning(), call(), named_call(1)]);
+    assert_eq!(latest.parts, [call()]);
+    assert_eq!(*result, orig.messages[6]);
+    for (msg, original) in [(a, &orig.messages[2]), (b, &orig.messages[3])] {
+        let [
+            ContentPart::ToolResult {
+                call_id,
+                name,
+                text,
+                ..
+            },
+        ] = msg.parts.as_slice()
+        else {
+            panic!("expected a tool result");
+        };
+        assert!(
+            matches!(&original.parts[..], [ContentPart::ToolResult { call_id: id, name: tool, text, .. }]
+            if id == call_id && tool == name && text == &raw)
+        );
+        let (_, excerpt) = text.split_once('\n').unwrap();
+        assert!(!excerpt.is_empty() && excerpt.len() <= 160 && raw.starts_with(excerpt));
+    }
+    assert!(
+        matches!(&a.parts[..], [ContentPart::ToolResult { text, .. }] if text.starts_with("[Artifact saved"))
+    );
+    assert_eq!(j.all_records().unwrap(), records);
+}
+
+#[test]
 fn mid_batch_steer_projects_after_all_tool_results() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("start")));

@@ -47,11 +47,20 @@ impl Default for RetryPolicy {
     }
 }
 
+type PromptLoader = dyn Fn(&Path, &ToolCatalog) -> Result<String, RuntimeError> + Send + Sync;
+
+#[derive(Clone)]
+struct WorkspacePrompt {
+    load: Arc<PromptLoader>,
+    text: String,
+}
+
 #[derive(Clone)]
 pub struct RuntimeProfile {
     pub provider: Arc<dyn ModelProvider>,
     pub model: ModelRef,
     pub system: Vec<String>,
+    workspace_prompt: Option<WorkspacePrompt>,
     pub effort: Option<Effort>,
     pub max_output: u32,
     pub context: ContextConfig,
@@ -80,7 +89,31 @@ impl RuntimeProfile {
 
     pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
         self.cwd = canonical_cwd(cwd.as_ref())?;
+        if let Some(prompt) = &mut self.workspace_prompt {
+            prompt.text = (prompt.load)(&self.cwd, &self.tools)?;
+        }
         Ok(self)
+    }
+
+    /// Loads workspace-owned instructions separately from explicit system instructions.
+    pub fn with_workspace_prompt(
+        mut self,
+        load: impl Fn(&Path, &ToolCatalog) -> Result<String, RuntimeError> + Send + Sync + 'static,
+    ) -> Result<Self, RuntimeError> {
+        let text = load(&self.cwd, &self.tools)?;
+        self.workspace_prompt = Some(WorkspacePrompt {
+            load: Arc::new(load),
+            text,
+        });
+        Ok(self)
+    }
+
+    pub fn system(&self) -> impl Iterator<Item = &str> {
+        self.system.iter().map(String::as_str).chain(
+            self.workspace_prompt
+                .as_ref()
+                .map(|prompt| prompt.text.as_str()),
+        )
     }
 
     pub fn authority(&self) -> Authority {
@@ -132,7 +165,7 @@ impl RuntimeProfile {
     pub(crate) fn request(&self, id: &SessionId, messages: Vec<Message>) -> Request {
         Request {
             model: self.model.clone(),
-            system: self.system.clone(),
+            system: self.system().map(str::to_owned).collect(),
             messages,
             tools: self.tools.specs().cloned().collect(),
             max_output: self.max_output,
@@ -159,6 +192,7 @@ impl RuntimeProfileBuilder {
                 provider: Arc::new(provider),
                 model,
                 system: Vec::new(),
+                workspace_prompt: None,
                 effort: None,
                 max_output: 16_384,
                 compaction: CompactionPolicy::default(),

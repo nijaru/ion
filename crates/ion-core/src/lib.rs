@@ -11,9 +11,9 @@ pub mod transcript;
 
 pub use clock::{Clock, FakeClock, InstantMs, WallMs};
 pub use context::{
-    CompactionPlan, ContextConfig, ContextUsage, ProjectedContext, batch_allowance,
+    CompactionPlan, ContextConfig, ContextUsage, InTurnPruning, ProjectedContext, batch_allowance,
     estimate_context_tokens, estimate_request_bytes, plan_compaction, prepare_compaction_prefix,
-    project_messages, project_with_envelope, select_compaction_cut,
+    project_messages, project_pruned, project_with_envelope, select_compaction_cut,
 };
 pub use ids::{
     ArtifactId, ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId,
