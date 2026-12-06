@@ -7,6 +7,20 @@ use super::super::{
     footer::Footer,
 };
 
+pub(super) fn open_models(app: &mut TuiApp, host: &impl TuiHost) {
+    let active = app
+        .footer
+        .settings
+        .as_ref()
+        .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)));
+    app.status = None;
+    app.open_menu(
+        MenuKind::Model,
+        Choice::rows(host.models(), Choice::Model),
+        active,
+    );
+}
+
 pub(super) async fn host_action(
     session: &Session,
     host: &impl TuiHost,
@@ -31,18 +45,6 @@ async fn change(
     action: Action,
 ) -> Result<Option<Session>, String> {
     match action {
-        Action::Models => {
-            let active = app
-                .footer
-                .settings
-                .as_ref()
-                .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)));
-            app.open_menu(
-                MenuKind::Model,
-                Choice::rows(host.models(), Choice::Model),
-                active,
-            );
-        }
         Action::Model(id) => {
             let (provider, model) = host.model(&id)?;
             session.set_model(provider, model).await.map_err(notice)?;

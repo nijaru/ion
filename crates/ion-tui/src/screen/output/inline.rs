@@ -10,7 +10,7 @@ impl<W: Write> ShadowDiff<W> {
         &mut self,
         cursor: impl FnOnce() -> Option<(u16, u16)>,
     ) -> io::Result<WriteStatus> {
-        let (Surface::Inline(rows), Some(dock)) = (self.surface, self.dock) else {
+        let (Surface::Inline(rows), Some(dock)) = (self.surface, &self.dock) else {
             return Ok(WriteStatus::Drained);
         };
         if !self.dock_moved(dock) {
@@ -18,33 +18,35 @@ impl<W: Write> ShadowDiff<W> {
         }
         self.require_idle()?;
         let mut buf = self.update();
-        let dock = self.prepare_dock(&mut buf, rows, cursor().map(|(_, y)| y))?;
+        let (w, h) = self.geometry;
+        let y = cursor().filter(|&(x, y)| x < w && y < h).map(|(_, y)| y);
+        let dock = self.prepare_dock(&mut buf, rows, y)?;
         self.start(buf, None, Some(self.surface), Some(dock), Vec::new(), None)
     }
 
     pub(crate) fn clear_inline(&mut self) -> io::Result<WriteStatus> {
-        let (Surface::Inline(_), Some(dock)) = (self.surface, self.dock) else {
+        let (Surface::Inline(_), Some(dock)) = (self.surface, &self.dock) else {
             return Ok(WriteStatus::Drained);
         };
         self.require_idle()?;
         let mut buf = self.update();
-        self.erase_dock(&mut buf, dock)?;
+        self.erase_dock(&mut buf, dock, None)?;
         self.start(buf, None, Some(Surface::Screen), None, Vec::new(), None)
     }
 
-    fn dock_moved(&self, dock: Dock) -> bool {
-        dock.relative || dock.size != self.geometry
+    fn dock_moved(&self, dock: &Dock) -> bool {
+        self.min_height.is_some() || dock.size != self.geometry
     }
 
     pub(super) fn resized_inline(&self) -> bool {
-        matches!((self.surface, self.dock), (Surface::Inline(rows), Some(dock))
+        matches!((self.surface, &self.dock), (Surface::Inline(rows), Some(dock))
             if dock.rows != rows.min(self.geometry.1.max(1)) || self.dock_moved(dock))
     }
 
-    fn erase_dock(&self, buf: &mut Vec<u8>, dock: Dock) -> io::Result<()> {
+    fn erase_dock(&self, buf: &mut Vec<u8>, dock: &Dock, y: Option<u16>) -> io::Result<()> {
         if self.dock_moved(dock) {
             // The emulator can move the cursor with the dock as rows reflow or scroll.
-            let offset = self.dock_offset(dock);
+            let offset = self.dock_offset(dock).min(y.unwrap_or(u16::MAX));
             if offset != 0 {
                 write!(buf, "\x1b[{offset}A")?;
             }
@@ -76,10 +78,17 @@ impl<W: Write> ShadowDiff<W> {
         Ok(Dock::bottom(self.geometry, rows))
     }
 
-    fn dock_offset(&self, dock: Dock) -> u16 {
-        dock.cursor
-            .saturating_sub(dock.top)
-            .min(self.geometry.1.saturating_sub(1))
+    fn dock_offset(&self, dock: &Dock) -> u16 {
+        let (w, h) = self.geometry;
+        let n = dock.cursor.saturating_sub(dock.top);
+        let mut offset = n;
+        if w != 0 && w < dock.size.0 {
+            for &cols in dock.widths.iter().take(usize::from(n)) {
+                offset = offset.saturating_add(cols.saturating_sub(1) / w);
+            }
+            offset = offset.saturating_add(dock.x / w);
+        }
+        offset.min(h.saturating_sub(1))
     }
 
     pub(super) fn prepare_dock(
@@ -90,23 +99,23 @@ impl<W: Write> ShadowDiff<W> {
     ) -> io::Result<Dock> {
         let dock = self
             .dock
+            .as_ref()
             .ok_or_else(|| io::Error::other("inline dock is missing"))?;
         let h = self.geometry.1.max(1);
         let rows = rows.min(h);
         let moved = self.dock_moved(dock);
         if !moved && dock.rows == rows {
-            return Ok(dock);
+            return Ok(dock.clone());
         }
-        self.erase_dock(buf, dock)?;
-        let top = if let Some(y) = cursor_y.filter(|&y| y < h) {
+        self.erase_dock(buf, dock, cursor_y)?;
+        let top = if let Some(y) = cursor_y {
             // Only the emulator knows how many physical rows survived reflow.
             y.saturating_sub(self.dock_offset(dock))
         } else if dock.size.0 != self.geometry.0 {
             h - rows
-        } else if !dock.relative && h < dock.size.1 {
-            dock.surviving_top(h)
         } else {
-            dock.top
+            // Growth cannot undo a shrink that already moved primary rows to history.
+            dock.surviving_top(self.min_height.unwrap_or(h))
         };
         let next = self.place_dock(buf, rows, top)?;
         if moved || next.top != dock.top {
@@ -167,11 +176,15 @@ impl<W: Write> ShadowDiff<W> {
         if style != Style::default() {
             buf.extend_from_slice(b"\x1b[0m");
         }
+        dock.widths.clear();
+        dock.x = 0;
         let row = if top < h.saturating_sub(dock.rows) {
-            dock.top += 1;
-            dock.cursor = dock.top;
-            position(&mut buf, 0, dock.cursor)?;
-            RowWrite::Slack
+            dock.cursor = top;
+            buf.push(b'\r');
+            // A relative advance stays below the row even if slack disappears during resize.
+            let ind = buf.len();
+            buf.extend_from_slice(b"\x1bD");
+            RowWrite::Slack { ind }
         } else {
             dock.cursor = h - 1;
             position(&mut buf, 0, dock.cursor)?;

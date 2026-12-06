@@ -26,6 +26,7 @@ pub(super) struct Terminal {
     modes: Modes,
     size: (u16, u16),
     decoder: Decoder,
+    paste: Paste,
     initial_cursor: Option<(u16, u16)>,
     early: VecDeque<TermEvent>,
     deadline: Option<Instant>,
@@ -55,6 +56,7 @@ impl Terminal {
             size,
             modes,
             decoder: Decoder::default(),
+            paste: Paste::default(),
             initial_cursor: None,
             early: VecDeque::new(),
             deadline: None,
@@ -79,6 +81,10 @@ impl Terminal {
 
     fn probe_cursor(&mut self) -> Option<(u16, u16)> {
         const TIMEOUT: Duration = Duration::from_millis(100);
+        if self.paste.active || self.paste.matched != 0 {
+            return None;
+        }
+        let geometry = size(&self.fd).ok()?;
         let at = Instant::now() + TIMEOUT;
         write(&self.fd, b"\x1b[6n", TIMEOUT).ok()?;
         let mut input = Vec::new();
@@ -104,9 +110,13 @@ impl Terminal {
                 Ok(0) => break,
                 Ok(n) => {
                     input.extend_from_slice(&buf[..n]);
-                    cursor = take_cursor(&mut input);
-                    if cursor.is_some() {
-                        break;
+                    match take_cursor(&mut input, geometry) {
+                        Reply::Pending => {}
+                        Reply::Paste => break,
+                        Reply::Cursor(x, y) => {
+                            cursor = Some((x, y));
+                            break;
+                        }
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -114,12 +124,13 @@ impl Terminal {
                 Err(_) => break,
             }
         }
+        self.paste.feed(&input);
         self.early.extend(self.decoder.feed(&input));
         self.deadline = self
             .decoder
             .awaiting_escape()
             .then(|| Instant::now() + Self::ESCAPE);
-        cursor
+        cursor.filter(|_| size(&self.fd).ok() == Some(geometry))
     }
 
     pub fn output(&self) -> io::Result<File> {
@@ -158,12 +169,16 @@ impl Terminal {
             match self.fd.read(&mut buf) {
                 Ok(0) => return Ok(self.finish(events)),
                 Ok(n) => {
+                    self.paste.feed(&buf[..n]);
                     events.extend(self.decoder.feed(&buf[..n]));
                     self.deadline = self.decoder.awaiting_escape().then_some(now + Self::ESCAPE);
                 }
                 Err(e) if disconnected(&e) => return Ok(self.finish(events)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     if self.deadline.is_some_and(|at| now >= at) {
+                        if !self.paste.active {
+                            self.paste.matched = 0;
+                        }
                         events.extend(self.decoder.expire_escape());
                         self.deadline = None;
                     }
@@ -182,7 +197,46 @@ impl Terminal {
     }
 }
 
-fn take_cursor(buf: &mut Vec<u8>) -> Option<(u16, u16)> {
+// CPR is demultiplexed before decoding, including when a paste spans reads.
+#[derive(Default)]
+struct Paste {
+    active: bool,
+    matched: usize,
+}
+
+impl Paste {
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.push(b);
+        }
+    }
+
+    fn push(&mut self, b: u8) {
+        let marker = if self.active {
+            b"\x1b[201~"
+        } else {
+            b"\x1b[200~"
+        };
+        if b == marker[self.matched] {
+            self.matched += 1;
+            if self.matched == marker.len() {
+                self.active = !self.active;
+                self.matched = 0;
+            }
+        } else {
+            self.matched = usize::from(b == 27);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reply {
+    Pending,
+    Paste,
+    Cursor(u16, u16),
+}
+
+fn take_cursor(buf: &mut Vec<u8>, (w, h): (u16, u16)) -> Reply {
     fn number(s: &[u8]) -> Option<(u16, &[u8])> {
         let end = s.iter().take_while(|b| b.is_ascii_digit()).count();
         Some((
@@ -191,21 +245,35 @@ fn take_cursor(buf: &mut Vec<u8>) -> Option<(u16, u16)> {
         ))
     }
 
-    let (at, end, pos) = buf.windows(2).enumerate().find_map(|(i, seq)| {
-        if seq != b"\x1b[" {
-            return None;
-        }
-        let (row, tail) = number(&buf[i + 2..])?;
+    fn parse(s: &[u8]) -> Option<(u16, u16, &[u8])> {
+        let (row, tail) = number(s.strip_prefix(b"\x1b[")?)?;
         let (col, tail) = number(tail.strip_prefix(b";")?)?;
-        let tail = tail.strip_prefix(b"R")?;
-        Some((
-            i,
-            buf.len() - tail.len(),
-            (col.saturating_sub(1), row.saturating_sub(1)),
-        ))
-    })?;
-    buf.drain(at..end);
-    Some(pos)
+        Some((col, row, tail.strip_prefix(b"R")?))
+    }
+
+    let mut paste = Paste::default();
+    let mut reply = None;
+    for (i, &b) in buf.iter().enumerate() {
+        if !paste.active
+            && reply.is_none()
+            && b == 27
+            && let Some((x, y, tail)) = parse(&buf[i..])
+            && (1..=w).contains(&x)
+            && (1..=h).contains(&y)
+        {
+            reply = Some((i..buf.len() - tail.len(), x - 1, y - 1));
+        }
+        paste.push(b);
+    }
+    if paste.active {
+        return Reply::Paste;
+    }
+    if let Some((range, x, y)) = reply {
+        buf.drain(range);
+        Reply::Cursor(x, y)
+    } else {
+        Reply::Pending
+    }
 }
 
 fn size(fd: &File) -> io::Result<(u16, u16)> {
@@ -256,13 +324,51 @@ fn cursor_reply_can_split_without_consuming_keys() {
     use crate::Key;
 
     let mut buf = b"a\x1b[8;".to_vec();
-    assert_eq!(take_cursor(&mut buf), None);
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
     buf.extend_from_slice(b"1R\x1b[Db");
-    assert_eq!(take_cursor(&mut buf), Some((0, 7)));
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Cursor(0, 7));
     assert_eq!(
         Decoder::default().feed(&buf),
         [Key::Char('a'), Key::Left, Key::Char('b')].map(TermEvent::Key)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_reply_never_extracts_pasted_bytes() {
+    let mut buf = b"\x1b[20".to_vec();
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
+    buf.extend_from_slice(b"0~a\x1b[8;1Rb");
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Paste);
+    buf.extend_from_slice(b"\x1b[201~");
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
+    buf.extend_from_slice(b"\x1b[24;80R");
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Cursor(79, 23));
+    assert_eq!(
+        Decoder::default().feed(&buf),
+        [TermEvent::Paste("a\x1b[8;1Rb".into())]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn input_tracks_paste_across_reads() {
+    let mut paste = Paste::default();
+    paste.feed(b"\x1b[2");
+    assert_eq!(paste.matched, 3);
+    paste.feed(b"00~a\x1b[8;1R\x1b[201");
+    assert!(paste.active);
+    paste.feed(b"~");
+    assert!(!paste.active);
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_reply_rejects_coordinates_outside_the_viewport() {
+    let bytes = b"\x1b[0;1R\x1b[1;0R\x1b[25;1R\x1b[1;81R\x1b[65536;1R";
+    let mut buf = bytes.to_vec();
+    assert_eq!(take_cursor(&mut buf, (80, 24)), Reply::Pending);
+    assert_eq!(buf, bytes);
 }
 
 pub(super) fn shutdown() -> io::Result<impl Future<Output = io::Result<()>>> {

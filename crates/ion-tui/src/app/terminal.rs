@@ -30,7 +30,10 @@ mod local {
     use tokio::time::MissedTickBehavior;
 
     use super::tty::{self, Terminal, shutdown};
-    use super::{actions::host_action, artifacts, replay};
+    use super::{
+        actions::{host_action, open_models},
+        artifacts, replay,
+    };
     use crate::app::{
         footer::Footer,
         turns::{Admission, Stop},
@@ -146,6 +149,10 @@ mod local {
                 clear_dock(app, out).await?;
                 return Ok(None);
             }
+            if app.actions.back() == Some(&Action::Models) {
+                app.actions.pop_back();
+                open_models(app, host);
+            }
             if command.is_none()
                 && let Some(action) = app.next_action()
             {
@@ -154,7 +161,6 @@ mod local {
                         app.scheduler.immediate();
                         command = Some(Box::pin(execute(session, action)));
                     }
-                    Action::Sessions => app.start_sessions(),
                     action => {
                         if let Some(next) = host_action(session, host, app, action).await {
                             return Ok(Some(next));
@@ -169,11 +175,13 @@ mod local {
             }
             let token = app.sessions_token();
             if sessions_load.as_ref().map(|(id, _)| *id) != token {
-                sessions_load = token.map(|id| (id, Box::pin(host.sessions())));
+                sessions_load = token
+                    .filter(|_| command.is_none())
+                    .map(|id| (id, Box::pin(host.sessions())));
             }
             if open {
                 match app.render_with_cursor(now, out, || tty.recover_cursor()) {
-                    Ok(_) => {}
+                    Ok(_) => app.complete.acknowledge(out),
                     Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
                     Err(err) => return Err(err),
                 }

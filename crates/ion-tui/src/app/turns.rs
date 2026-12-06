@@ -34,11 +34,7 @@ impl Action {
 impl TuiApp {
     pub fn next_action(&mut self) -> Option<Action> {
         let action = self.actions.pop_front().or_else(|| {
-            if self.active.is_none()
-                && self.starting == Admission::Idle
-                && !self.compacting
-                && !self.stopping()
-            {
+            if self.ready_follow_up() {
                 self.follow_ups.pop_front().map(|text| Action::Submit {
                     intent: Intent::FollowUp,
                     text,
@@ -51,6 +47,14 @@ impl TuiApp {
             self.starting = Admission::InFlight;
         }
         Some(action)
+    }
+
+    pub(super) fn ready_follow_up(&self) -> bool {
+        self.active.is_none()
+            && self.starting == Admission::Idle
+            && !self.compacting
+            && !self.stopping()
+            && !self.follow_ups.is_empty()
     }
 
     pub fn admitted(&mut self, turn: TurnId) {
@@ -94,16 +98,18 @@ impl TuiApp {
                 intent: Intent::Steer(turn),
                 text,
             });
-        } else {
+        } else if self.follow_ups.is_empty() {
             self.queue_admission(Action::Submit {
                 intent: Intent::Start,
                 text,
             });
+        } else {
+            self.follow_ups.push_back(text);
         }
     }
 
     pub(super) fn request_stop(&mut self) {
-        if self.starting == Admission::Queued {
+        if self.starting == Admission::Queued || self.ready_follow_up() {
             if let Some(i) = self.actions.iter().position(Action::admits)
                 && let Some(Action::Submit { text, .. }) = self.actions.remove(i)
             {
@@ -138,7 +144,7 @@ impl TuiApp {
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
         let detail = if self.composer.text().is_empty() {
-            self.composer.insert(&text);
+            self.composer.prepend(text);
             "Prompt restored"
         } else if let Err(text) = self.composer.remember(text) {
             self.composer.prepend(text);

@@ -114,6 +114,102 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
 }
 
 #[test]
+fn streaming_reply_keeps_its_separator_when_committed() {
+    use ion_core::{AttemptId, Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
+    use ion_runtime::Notice;
+    use ion_wire::{ContentPart, Message, Role, StopReason};
+
+    for mode in [Mode::Inline, Mode::Fullscreen, Mode::Viewer] {
+        let mut app = TuiApp::new(40, 12);
+        app.set_mode(mode);
+        let turn = TurnId(1);
+        app.notice(Notice::Committed(Record {
+            seq: Seq(1),
+            entry: Entry::ToolResult {
+                turn,
+                occ: OccurrenceId {
+                    seq: Seq(0),
+                    idx: 0,
+                },
+                call_id: "run".into(),
+                tool: "bash".into(),
+                status: ToolStatus::Ok,
+                model_view: "tool output".into(),
+                artifact: None,
+                images: Vec::new(),
+            },
+        }))
+        .unwrap();
+        let now = Instant::now();
+        let mut out = ShadowDiff::new(Vec::new());
+        app.render(now, &mut out).unwrap();
+        app.live(
+            turn,
+            Seq(1),
+            LiveTail {
+                text: "Reply".into(),
+                ..Default::default()
+            },
+        );
+        app.update_live(Paint::Stream);
+        let layout = app.dock_layout();
+        if mode == Mode::Inline {
+            assert_eq!(
+                layout.inline_rows.iter().map(Row::text).collect::<Vec<_>>(),
+                ["", "Reply"]
+            );
+        }
+        let streamed = app.frame(&layout);
+        let reply = layout
+            .live
+            .clone()
+            .find(|&y| row(&streamed, y).trim_end() == "Reply")
+            .unwrap();
+        assert!(row(&streamed, reply - 1).trim().is_empty());
+        if mode != Mode::Inline {
+            assert!(row(&streamed, reply - 2).contains("tool output"));
+        }
+
+        app.notice(Notice::Committed(Record {
+            seq: Seq(2),
+            entry: Entry::AssistantCommitted {
+                turn,
+                attempt: AttemptId(1),
+                input_rev: Seq(1),
+                msg: Message {
+                    role: Role::Assistant,
+                    parts: vec![ContentPart::Text("Reply".into())],
+                },
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            },
+        }))
+        .unwrap();
+        app.render(now, &mut out).unwrap();
+        if mode == Mode::Inline {
+            let ansi = String::from_utf8(out.into_inner()).unwrap();
+            let rows: Vec<_> = ansi
+                .split("\x1b[?25l\x1b[?7l\x1b[0m")
+                .skip(1)
+                .map(|s| s.split_once("\x1b[?7h").unwrap().0)
+                .collect();
+            let [tool, blank, reply] = &rows[rows.len() - 3..] else {
+                unreachable!()
+            };
+            assert!(tool.contains("tool output"), "{rows:?}");
+            assert!(!blank.contains("Reply") && blank.is_ascii(), "{rows:?}");
+            assert!(reply.contains("Reply"), "{rows:?}");
+        } else {
+            let frame = out.shadow().unwrap();
+            for y in reply - 2..=reply {
+                assert_eq!(row(frame, y), row(&streamed, y));
+            }
+        }
+    }
+}
+
+#[test]
 fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize() {
     use crate::{Action, PickerRow};
 

@@ -1,17 +1,29 @@
 use std::{
     borrow::Cow,
+    io::Write,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
-    Frame, Key,
+    Frame, Key, ShadowDiff,
     list::{ListRow, Window, paint_list},
 };
 
 use super::{Mode, TuiApp, commands::Command};
 
 const ROWS: usize = 6;
+// Completion and modal pickers share the frame's acknowledgment slot.
+static NEXT_PAINT: AtomicU64 = AtomicU64::new(1 << 63);
+
+fn terminates(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '\'' | '"'
+        )
+}
 
 #[derive(Clone, Eq, PartialEq)]
 enum Token {
@@ -35,7 +47,7 @@ impl Token {
                 break;
             }
             if c != '@' || !boundary {
-                boundary = c.is_whitespace() || matches!(c, '(' | '[' | '{' | '\'' | '"');
+                boundary = terminates(c);
                 continue;
             }
 
@@ -43,7 +55,7 @@ impl Token {
             let mut end = i + 1 + usize::from(quoted);
             let mut query = String::new();
             while let Some((j, c)) =
-                chars.next_if(|&(_, c)| c != '\n' && (quoted || !c.is_whitespace()))
+                chars.next_if(|&(_, c)| c != '\n' && (quoted || !terminates(c)))
             {
                 end = j + c.len_utf8();
                 if quoted && c == '"' {
@@ -79,6 +91,11 @@ enum Choice {
     File(usize),
 }
 
+struct Painted {
+    range: Range<usize>,
+    path: String,
+}
+
 #[derive(Default)]
 pub(super) struct Complete {
     token: Option<Token>,
@@ -90,6 +107,8 @@ pub(super) struct Complete {
     choices: Vec<Choice>,
     selected: usize,
     window: Window,
+    pending: Option<(u64, Painted)>,
+    painted: Option<Painted>,
 }
 
 impl Complete {
@@ -145,6 +164,38 @@ impl Complete {
             })
             .collect();
         paint_list(frame, area, 0, &rows, self.empty_text());
+        if frame.size().0 > 2
+            && range.contains(&self.selected)
+            && let Some(Token::File { range, .. }) = &self.token
+            && let Some(path) = self.selected_file()
+        {
+            let id = NEXT_PAINT.fetch_add(1, Ordering::Relaxed);
+            frame.picker = Some(id);
+            self.pending = Some((
+                id,
+                Painted {
+                    range: range.clone(),
+                    path: path.into(),
+                },
+            ));
+        } else {
+            self.invalidate_paint();
+        }
+    }
+
+    pub(super) fn acknowledge<W: Write>(&mut self, out: &ShadowDiff<W>) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(id, _)| out.shadow().and_then(|frame| frame.picker) == Some(*id))
+        {
+            self.painted = self.pending.take().map(|(_, painted)| painted);
+        }
+    }
+
+    pub(super) fn invalidate_paint(&mut self) {
+        self.pending = None;
+        self.painted = None;
     }
 
     fn selected_file(&self) -> Option<&str> {
@@ -155,6 +206,7 @@ impl Complete {
     }
 
     fn rebuild(&mut self, selected: Option<&str>) {
+        self.invalidate_paint();
         self.selected = 0;
         self.choices = match &self.token {
             Some(Token::Slash(prefix)) => Command::ALL
@@ -192,6 +244,7 @@ impl TuiApp {
         c.dismissed = true;
         c.choices.clear();
         c.selected = 0;
+        c.invalidate_paint();
         self.scheduler.immediate();
     }
 
@@ -204,6 +257,7 @@ impl TuiApp {
         let c = &mut self.complete;
         let moved = c.cwd.as_deref() != cwd;
         if moved {
+            c.invalidate_paint();
             c.cwd = cwd.map(Path::to_path_buf);
             c.files = None;
             c.scan = None;
@@ -262,11 +316,15 @@ impl TuiApp {
             Key::Escape => self.dismiss_complete(),
             Key::Up | Key::Down => {
                 c.window.reveal(c.selected, c.choices.len(), visible);
-                c.selected = if key == Key::Up {
+                let i = if key == Key::Up {
                     c.selected.saturating_sub(1)
                 } else {
                     (c.selected + 1).min(c.choices.len() - 1)
                 };
+                if i != c.selected {
+                    c.invalidate_paint();
+                    c.selected = i;
+                }
                 c.window.reveal(c.selected, c.choices.len(), visible);
             }
             Key::Tab | Key::Enter => match c.choices[c.selected] {
@@ -274,25 +332,34 @@ impl TuiApp {
                     if key == Key::Enter {
                         self.composer.take();
                         self.status = None;
-                        self.command(cmd.name);
+                        self.run_command(cmd.name);
                     } else {
                         let text = if cmd.args {
                             format!("{} ", cmd.name)
                         } else {
                             cmd.name.into()
                         };
-                        self.composer
-                            .replace_atomic(0..self.composer.text().len(), &text);
+                        self.composer.replace(0..self.composer.text().len(), &text);
                     }
                 }
                 Choice::File(i) => {
                     if let (Some(Token::File { range, .. }), Some(path)) =
                         (&c.token, c.files.as_ref().and_then(|files| files.get(i)))
+                        && c.painted
+                            .as_ref()
+                            .is_some_and(|p| p.range == *range && p.path == *path)
                     {
                         let mut range = range.clone();
-                        range.end +=
-                            usize::from(self.composer.text()[range.end..].starts_with(' '));
-                        self.composer.replace_atomic(range, &reference(path));
+                        let tail = &self.composer.text()[range.end..];
+                        let mut text = reference(path);
+                        if tail.starts_with(' ') {
+                            range.end += 1;
+                            text.push(' ');
+                        } else if tail.is_empty() {
+                            text.push(' ');
+                        }
+                        self.composer.replace(range, &text);
+                        self.dismiss_complete();
                     }
                 }
             },
@@ -303,8 +370,8 @@ impl TuiApp {
 }
 
 fn reference(path: &str) -> String {
-    if !path.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')) {
-        return format!("@{path} ");
+    if !path.contains(terminates) {
+        return format!("@{path}");
     }
     let mut text = String::from("@\"");
     for c in path.chars() {
@@ -313,7 +380,7 @@ fn reference(path: &str) -> String {
         }
         text.push(c);
     }
-    text.push_str("\" ");
+    text.push('"');
     text
 }
 

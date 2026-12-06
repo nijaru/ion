@@ -109,19 +109,78 @@ fn wrapped_phrase_jumps_to_its_starting_row() {
 }
 
 #[test]
-fn narrow_search_header_keeps_escape_visible() {
+fn narrow_search_header_keeps_query_before_count_and_hints() {
+    let query = "a very long search phrase";
     let mut app = TuiApp::new(24, 8);
+    tool(&mut app, 1, "bash", query.into());
+    tool(&mut app, 2, "bash", query.into());
     keys(&mut app, b"\x0f/a very long search phrase");
     for confirm in [false, true] {
         if confirm {
             keys(&mut app, b"\r");
         }
-        let layout = app.dock_layout();
-        let frame = app.frame(&layout);
-        let header: String = frame.cells()[..24].iter().map(|c| c.ch).collect();
-        assert!(
-            header.starts_with("Search: ") && header.trim_end().ends_with("Esc"),
-            "{header:?}"
+        for (w, tail, escape) in [(10, "…rase", false), (16, "…phrase", true)] {
+            app.resize(w, 8);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let header: String = frame.cells()[..usize::from(w)]
+                .iter()
+                .map(|c| c.ch)
+                .collect();
+            assert!(header.starts_with(&format!("/{tail} 1/2")), "{header:?}");
+            assert_eq!(header.trim_end().ends_with("Esc"), escape, "{header:?}");
+        }
+    }
+}
+
+#[test]
+fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
+    use ion_core::{AttemptId, LiveTail};
+    use ion_wire::{ContentPart, Message, Role, StopReason};
+
+    let mut app = TuiApp::new(24, 9);
+    let turn = TurnId(1);
+    app.thinking = true;
+    app.notice(Notice::Committed(Record {
+        seq: Seq(1),
+        entry: Entry::AssistantCommitted {
+            turn,
+            attempt: AttemptId(1),
+            input_rev: Seq(0),
+            msg: Message {
+                role: Role::Assistant,
+                parts: vec![ContentPart::Text("alpha\n\nbeta  \ngamma".into())],
+            },
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        },
+    }))
+    .unwrap();
+    app.notice(Notice::Live {
+        rev: Seq(1),
+        turn: Some(turn),
+        tail: LiveTail {
+            reasoning: "delta".into(),
+            text: "epsilon".into(),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    app.update_live(crate::Paint::Stream);
+    keys(&mut app, b"\x0f");
+    for (keys_with_query, hits) in [
+        (b"/alpha beta\r".as_slice(), 0),
+        (b"/beta gamma\r", 0),
+        (b"/delta epsilon\r", 0),
+        (b"/delta\r", 1),
+        (b"/epsilon\r", 1),
+    ] {
+        keys(&mut app, keys_with_query);
+        assert_eq!(
+            app.search.as_ref().unwrap().hits.len(),
+            hits,
+            "{keys_with_query:?}"
         );
     }
 }

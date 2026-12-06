@@ -18,7 +18,7 @@ pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
 pub(crate) use {
     live::LiveRows,
-    project::{Compact, ItemGroup, item_group, tool_run},
+    project::{Compact, ItemGroup, item_group, last_group, tool_run},
     tool::render_group,
 };
 
@@ -28,8 +28,14 @@ pub(crate) use {row::Row, search::Hit};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Anchor {
-    Item { id: ItemId, source: usize },
-    LiveTail { row: usize },
+    Item {
+        id: ItemId,
+        source: usize,
+        sub_row: usize,
+    },
+    LiveTail {
+        row: usize,
+    },
 }
 
 type LayoutKey = (ItemId, u16, bool, bool, bool);
@@ -100,7 +106,7 @@ impl Cache {
 pub struct Viewport {
     cache: Cache,
     anchor: Option<Anchor>,
-    jump: Option<Hit>,
+    at_hit: bool,
     geometry: (u16, bool, bool),
     tool_display: ToolDisplay,
     pub(crate) artifacts: Artifacts,
@@ -123,12 +129,17 @@ impl Viewport {
     pub(crate) fn commit_live(&mut self, item: Option<&Item>, live: &LiveRows) {
         if let Some(Anchor::LiveTail { row }) = self.anchor {
             self.leave_hit();
-            self.anchor = item.map(|item| Anchor::Item {
-                id: item.id,
-                source: live
+            self.anchor = item.map(|item| {
+                let (source, sub_row) = live
                     .offset(row)
-                    .and_then(|at| project::assistant_source(item, at))
-                    .unwrap_or(0),
+                    .and_then(|(at, sub)| project::assistant_source(item, at).map(|s| (s, sub)))
+                    .unwrap_or_default();
+                Anchor::Item {
+                    id: item.id,
+                    source,
+                    // The separator and the first content row can both start at byte zero.
+                    sub_row: sub_row + usize::from(source == 0 && row > 0 && live.has_lead()),
+                }
             });
         }
     }
@@ -160,7 +171,7 @@ impl Viewport {
             .map(|s| Row::plain(s, Default::default()))
             .collect();
         self.set_geometry(w, expanded, expanded, ToolDisplay::Compact);
-        self.render(items, [&[], &live, &[]], h, None)
+        self.render(items, [&[], &[], &live, &[]], h, None)
             .iter()
             .map(Row::text)
             .collect()
@@ -169,7 +180,7 @@ impl Viewport {
     pub(crate) fn render(
         &mut self,
         items: &[Item],
-        live: [&[Row]; 3],
+        live: [&[Row]; 4],
         h: usize,
         hit: Option<Hit>,
     ) -> Vec<Row> {
@@ -235,10 +246,7 @@ impl Viewport {
         let Some(group) = item_group(item, thinking) else {
             return Arc::new(Layout::from_rows(Default::default()));
         };
-        let prev = items[..i]
-            .iter()
-            .rev()
-            .find_map(|item| item_group(item, thinking));
+        let prev = last_group(&items[..i], thinking);
         let lead_blank = group.lead_blank(prev);
         if self.grouped() && group == ItemGroup::Tool {
             // Keep each child under its own item ID even when the group grows or expands.
@@ -303,11 +311,7 @@ impl Viewport {
         self.anchor = if at >= tail {
             None
         } else if let Some(item) = items.get(at.0) {
-            let layout = self.layout(items, at.0);
-            layout.starts.get(at.1).map(|&source| Anchor::Item {
-                id: item.id,
-                source,
-            })
+            self.layout(items, at.0).anchor(item.id, at.1)
         } else {
             Some(Anchor::LiveTail { row: at.1 })
         };
@@ -316,19 +320,13 @@ impl Viewport {
     fn start(&mut self, items: &[Item], live: usize) -> Option<(usize, usize)> {
         let anchor = self.anchor?;
         match anchor {
-            Anchor::Item { id, source } => {
+            Anchor::Item {
+                id,
+                source,
+                sub_row,
+            } => {
                 let i = items.binary_search_by_key(&id, |item| item.id).ok()?;
-                let layout = self.layout(items, i);
-                let r = self
-                    .jump
-                    .and_then(|hit| hit.exact_row(anchor, &layout.starts))
-                    .unwrap_or_else(|| {
-                        layout
-                            .starts
-                            .partition_point(|&at| at <= source)
-                            .saturating_sub(1)
-                    });
-                Some((i, r))
+                Some((i, self.layout(items, i).row_at(source, sub_row)))
             }
             Anchor::LiveTail { row } => Some((items.len(), row.min(live.checked_sub(1)?))),
         }

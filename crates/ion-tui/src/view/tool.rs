@@ -57,27 +57,19 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         changes.iter().map(|&(_, style)| style),
         partial || clipped,
     );
-    match status {
-        ToolStatus::Error => {
-            let label = " · error";
-            let room = w.saturating_sub(width(label, w) as u16);
-            if room > 0 {
-                head = head.clipped(room);
-                head.push(label, ERR);
-            } else {
-                head = Row::plain("error", ERR);
-            }
-        }
-        ToolStatus::Skipped => head.push(" · skipped", WARN),
-        ToolStatus::Unknown => head.push(" · outcome unknown", WARN),
-        ToolStatus::Ok
-            if partial || (captured.is_none() && preview.contains("[output omitted]")) =>
-        {
-            head.push(" · partial output", DIM);
-        }
-        _ => {}
-    }
-    out.push(head.clipped(w), 0);
+    let head = if *status != ToolStatus::Ok {
+        status_head(head, *status, w)
+    } else if partial || (captured.is_none() && preview.contains("[output omitted]")) {
+        suffix(
+            head,
+            w,
+            &[" · partial output", " · partial", "partial", "P"],
+            DIM,
+        )
+    } else {
+        head.clipped(w)
+    };
+    out.push(head, 0);
 
     let error = *status == ToolStatus::Error;
     let rail = rail(
@@ -92,7 +84,20 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
         let mut hunk = false;
         let mut at = 1;
         let tail = captured.and_then(|p| p.tail.as_deref());
-        let text = if error && text.trim().is_empty() && tail.is_none_or(|s| s.trim().is_empty()) {
+        if error
+            && captured.is_some()
+            && let Some(err) = diagnostic(preview)
+            && !text.contains(err)
+            && !tail.is_some_and(|s| s.contains(err))
+        {
+            out.literal(err, ERR, &rail, &rail, w, at);
+            at += err.len() + 1;
+        }
+        let text = if error
+            && out.rows.len() == 1
+            && text.trim().is_empty()
+            && tail.is_none_or(|s| s.trim().is_empty())
+        {
             "Tool failed"
         } else {
             text
@@ -188,12 +193,44 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: bool, captured: Option<&Pr
 }
 
 fn first_error<'a>(preview: &'a str, text: &'a str) -> &'a str {
-    [preview, text]
-        .into_iter()
-        .flat_map(str::lines)
+    diagnostic(preview)
+        .or_else(|| diagnostic(text))
+        .unwrap_or("Tool failed")
+}
+
+fn diagnostic(text: &str) -> Option<&str> {
+    text.lines()
         .map(str::trim)
         .find(|s| !s.is_empty() && *s != "[output omitted]")
-        .unwrap_or("Tool failed")
+}
+
+fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
+    for &label in labels {
+        let n = width(label, w);
+        if let Some(room) = usize::from(w).checked_sub(n) {
+            if label.starts_with(' ') && room < 2 {
+                continue;
+            }
+            let mut row = if label.starts_with(' ') {
+                head.clipped(room as u16)
+            } else {
+                Row::default()
+            };
+            row.push(label, style);
+            return row;
+        }
+    }
+    Row::default()
+}
+
+fn status_head(head: Row, status: ToolStatus, w: u16) -> Row {
+    let labels = match status {
+        ToolStatus::Error => [" · error", " · err", "error", "err", "E"],
+        ToolStatus::Skipped => [" · skipped", " · skip", "skipped", "skip", "S"],
+        ToolStatus::Unknown => [" · outcome unknown", " · unknown", "unknown", "unk", "U"],
+        ToolStatus::Ok => return head.clipped(w),
+    };
+    suffix(head, w, &labels, status_style(status))
 }
 
 fn status_style(status: ToolStatus) -> Style {
@@ -285,10 +322,39 @@ pub(super) fn group_head(out: &mut Rows, items: &[&Item], w: u16, lead_blank: bo
         row.push(if i == 0 { " · " } else { ", " }, DIM);
         row.push(&format!("{tool} {n}"), DIM);
     }
+    let title = format!("{n} tool call{plural}");
+    let short = format!("{n} calls");
+    let count = n.to_string();
+    let fit_head = |room| {
+        if width(&title, w) <= usize::from(room) {
+            if width(&row.text(), w) <= usize::from(room) {
+                row.clone()
+            } else {
+                Row::plain(&title, BOLD)
+            }
+        } else if width(&short, w) <= usize::from(room) {
+            Row::plain(&short, BOLD)
+        } else {
+            Row::plain(&count, BOLD).clipped(room)
+        }
+    };
+    let mut head = fit_head(w);
     if failed > 0 {
-        row.push(&format!(" · {failed} failed"), ERR);
+        let full = format!(" · {failed} failed");
+        let short = format!(" · {failed}!");
+        let tiny = format!(" {failed}!");
+        let total = width(&count, w);
+        if let Some(label) = [&full, &short, &tiny]
+            .into_iter()
+            .find(|s| total + width(s, w) <= usize::from(w))
+        {
+            head = fit_head(w - width(label, w) as u16);
+            head.push(label, ERR);
+        } else {
+            head = suffix(head, w, &[tiny.trim(), "!"], ERR);
+        }
     }
-    out.push(row.clipped(w), 0);
+    out.push(head, 0);
 }
 
 pub(super) fn group_child(out: &mut Rows, item: &Item, w: u16, last: bool, artifacts: &Artifacts) {
@@ -313,9 +379,19 @@ pub(super) fn group_child(out: &mut Rows, item: &Item, w: u16, last: bool, artif
             changes(text).map(|(_, style)| style),
             captured.is_some_and(|p| p.clipped) || artifact.as_ref().is_some_and(|a| !a.complete),
         ),
-        ToolStatus::Error => row.push(&format!(" · {}", first_error(preview, text)), ERR),
-        ToolStatus::Skipped => row.push(" · skipped", WARN),
-        ToolStatus::Unknown => row.push(" · outcome unknown", WARN),
+        ToolStatus::Error => {
+            let diagnostic = format!(" · {}", first_error(preview, text));
+            let min_head = width(tool, w) + 2;
+            let room = usize::from(w).saturating_sub(min_head);
+            if room >= 10 || width(&diagnostic, w) <= room {
+                let diagnostic = Row::plain(diagnostic, ERR).clipped(room as u16);
+                row = row.clipped(w - width(&diagnostic.text(), w) as u16);
+                row.push(&diagnostic.text(), ERR);
+            } else {
+                row = status_head(row, *status, w);
+            }
+        }
+        ToolStatus::Skipped | ToolStatus::Unknown => row = status_head(row, *status, w),
         ToolStatus::Ok => {}
     }
     out.push(row.clipped(w), 1);

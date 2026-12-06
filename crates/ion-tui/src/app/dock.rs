@@ -5,7 +5,7 @@ use crate::{
     Frame, Picker, Style,
     display::{clip, clip_left, spans, width},
     view::{
-        Row,
+        ItemGroup, Row, last_group,
         style::{BORDER, BRAND, DIM, WARN},
     },
 };
@@ -52,6 +52,16 @@ impl DockLayout {
 impl TuiApp {
     pub(super) fn dock_layout(&mut self) -> DockLayout {
         let (w, h) = self.size;
+        let inline = self.mode == Mode::Inline;
+        let lead = self.live_rows.has_content() && {
+            let prev = if inline {
+                Some(self.prev_visible_group)
+            } else {
+                last_group(self.transcript.items(), self.thinking)
+            };
+            ItemGroup::Message.lead_blank(prev)
+        };
+        self.live_rows.set_lead(lead);
         if self.mode == Mode::Viewer {
             return DockLayout {
                 live: self.viewer_header_rows()..h,
@@ -60,7 +70,6 @@ impl TuiApp {
             };
         }
         let framed = h >= 4;
-        let inline = self.mode == Mode::Inline;
         // Keep a publication row whenever the mandatory chrome and input leave room.
         let reserve = u16::from(inline);
         let mut y = h;

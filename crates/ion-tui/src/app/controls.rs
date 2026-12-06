@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use ion_runtime::Notice;
 
-use super::{Action, Mode, TuiApp, TuiError, turns::Admission};
+use super::{Action, Mode, TuiApp, TuiError, commands::MenuKind, turns::Admission};
 use crate::{FrameScheduler, Key, TermEvent};
 
 impl TuiApp {
@@ -10,9 +10,9 @@ impl TuiApp {
         if let Some(notice) = notice {
             self.notice(notice)?;
         }
-        let pasted = self.menu.is_none()
-            && self.mode != Mode::Viewer
-            && matches!(event, TermEvent::Paste(_));
+        let mode = self.mode;
+        let pasted =
+            self.menu.is_none() && mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
             TermEvent::Paste(text) if let Some(menu) = &mut self.menu => {
@@ -32,7 +32,10 @@ impl TuiApp {
                 self.status = Some("Paste exceeded 1 MiB limit and was discarded".into());
                 true
             }
-            TermEvent::MouseWheel(n) if let Some(menu) = &mut self.menu => {
+            TermEvent::MouseWheel(n)
+                if self.mode != Mode::Inline
+                    && let Some(menu) = &mut self.menu =>
+            {
                 menu.picker.scroll_by(isize::from(n));
                 true
             }
@@ -41,12 +44,16 @@ impl TuiApp {
                 true
             }
             TermEvent::Resize(w, h) => {
+                self.complete.invalidate_paint();
                 self.resize(w, h);
                 true
             }
             _ => false,
         };
         if changed {
+            if self.menu.is_some() || self.mode != mode {
+                self.complete.invalidate_paint();
+            }
             if pasted {
                 self.dismiss_complete();
             } else {
@@ -64,20 +71,15 @@ impl TuiApp {
             };
             let menu = self.menu.is_some();
             let moved = menu
-                && matches!(
+                && (matches!(
                     event,
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
-                        | TermEvent::MouseWheel(_)
-                );
+                ) || self.mode != Mode::Inline && matches!(event, TermEvent::MouseWheel(_)));
             self.step(event, None)?;
             if moved
+                || (!menu && self.menu.is_some())
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
-                || self.actions.back().is_some_and(|action| {
-                    matches!(
-                        action,
-                        Action::Models | Action::Sessions | Action::New | Action::Switch(_)
-                    )
-                })
+                || matches!(self.actions.back(), Some(Action::New | Action::Switch(_)))
             {
                 break;
             }
@@ -87,6 +89,9 @@ impl TuiApp {
 
     pub(super) fn key(&mut self, key: Key) -> bool {
         if self.menu_key(key) {
+            if self.menu.is_none() && matches!(self.actions.back(), Some(Action::Models)) {
+                self.actions.pop_back();
+            }
             return true;
         }
         if self.mode == Mode::Viewer {
@@ -101,14 +106,15 @@ impl TuiApp {
         }
         match key {
             Key::Ctrl('t') => self.thinking = !self.thinking,
-            Key::Ctrl('p') if self.mode != Mode::Viewer => self.command("/model"),
+            Key::Ctrl('p') if self.mode != Mode::Viewer => self.run_command("/model"),
             Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
             Key::Escape if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('c') | Key::Escape
                 if self.stopping()
                     || self.starting != Admission::Idle
                     || self.active.is_some()
-                    || self.compacting =>
+                    || self.compacting
+                    || self.ready_follow_up() =>
             {
                 self.request_stop();
             }
@@ -116,7 +122,7 @@ impl TuiApp {
                 self.composer.clear();
                 self.status = Some("Cleared draft (Ctrl-C again to exit)".into());
             }
-            Key::Ctrl('c') => self.actions.push_back(Action::Exit),
+            Key::Ctrl('c') => self.actions.push_front(Action::Exit),
             Key::Ctrl('z') if self.mode != Mode::Viewer => {
                 if !self.composer.key(key) {
                     return false;
@@ -124,7 +130,7 @@ impl TuiApp {
                 self.status = None;
             }
             Key::Ctrl('d') if self.composer.text().is_empty() => {
-                self.actions.push_back(Action::Exit)
+                self.actions.push_front(Action::Exit)
             }
             Key::Ctrl('o') if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('o') => self.set_mode(Mode::Viewer),
@@ -180,9 +186,21 @@ impl TuiApp {
         if text[start..].starts_with("//") {
             text.remove(start);
         } else if text[start..].starts_with('/') {
-            self.command(&text[start..]);
+            self.run_command(&text[start..]);
             return;
         }
         self.queue_prompt(text, key == Key::AltEnter);
+    }
+
+    pub(super) fn run_command(&mut self, text: &str) {
+        self.command(text);
+        match self.actions.back() {
+            Some(Action::Sessions) => {
+                self.actions.pop_back();
+                self.start_sessions();
+            }
+            Some(Action::Models) => self.open_menu(MenuKind::Model, Vec::new(), None),
+            _ => {}
+        }
     }
 }

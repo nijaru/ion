@@ -39,6 +39,47 @@ fn viewport_stays_anchored_and_bounds_layout_cache() {
 }
 
 #[test]
+fn manual_scroll_steps_through_table_header_divider_and_wrapped_cells() {
+    use ion_wire::{ContentPart, Message, Role};
+
+    let items = [Item {
+        id: ItemId {
+            seq: Seq(1),
+            sub: 0,
+        },
+        kind: ItemKind::Assistant(Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text(
+                "| Wide heading | B |\n|---|---|\n| several words | z |\n\nEnd".into(),
+            )],
+        }),
+    }];
+    let mut view = Viewport::default();
+    let rows = view.rows(&items, &[], 10, 30, true);
+    assert!(
+        rows[1].contains("heading") || rows[1].contains("head"),
+        "{rows:?}"
+    );
+    assert!(rows.iter().position(|s| s.contains('┼')).unwrap() > 1);
+    assert!(rows.iter().position(|s| s.contains("words")).unwrap() > 3);
+    assert_eq!(view.rows(&items, &[], 10, 1, true), ["End"]);
+    for row in rows[..rows.len() - 1].iter().rev() {
+        view.scroll(&items, 0, 1, -1);
+        assert_eq!(view.rows(&items, &[], 10, 1, true), [row.as_str()]);
+    }
+    for row in &rows[1..] {
+        view.scroll(&items, 0, 1, 1);
+        assert_eq!(view.rows(&items, &[], 10, 1, true), [row.as_str()]);
+    }
+    view.scroll(&items, 0, 1, -1);
+    let divider = rows.iter().position(|s| s.contains('┼')).unwrap();
+    view.scroll(&items, 0, 1, -(rows.len() as isize - 2 - divider as isize));
+    assert!(view.rows(&items, &[], 80, 1, true)[0].contains('┼'));
+    view.scroll(&items, 0, 1, -1);
+    assert!(view.rows(&items, &[], 80, 1, true)[0].contains("Wide heading"));
+}
+
+#[test]
 fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
     fn tool(status: ToolStatus, preview: &str) -> Item {
         Item {

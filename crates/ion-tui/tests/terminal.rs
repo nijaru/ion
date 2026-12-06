@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    collections::VecDeque,
     fs::File,
     io::{Read, Write},
     process::{Child, Command, Stdio},
@@ -10,8 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ion_runtime::{ModelProvider, Runtime, ScriptedProvider, StreamFuture};
-use ion_tui::{Mode, run_terminal_with_mode};
+use ion_core::{TurnId, TurnOutcome};
+use ion_runtime::{ModelProvider, Notice, Runtime, ScriptedProvider, StreamFuture};
+use ion_tui::{
+    Action, Decoder, Intent, Key, Mode, ShadowDiff, TermEvent, TuiApp, run_terminal_with_mode,
+};
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason};
 use rustix::{
     fs::{Mode as Perms, OFlags, open},
@@ -288,6 +292,76 @@ impl Drop for Pty {
             std::env::temp_dir().join(format!("ion-tui-mismatch-{}", self.child.id())),
         );
     }
+}
+
+#[test]
+fn picker_claims_input_before_an_inflight_admission_completes() {
+    for (request, title, draft) in [
+        ("/sessions\r", "Sessions (loading)", ""),
+        ("/model\r", "Model", ""),
+        ("draft\x10", "Model", "draft"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        let mut out = ShadowDiff::new(Vec::new());
+        let mut dec = Decoder::default();
+        for event in dec.feed(b"first\r") {
+            app.step(event, None).unwrap();
+        }
+        assert!(matches!(app.next_action(), Some(Action::Submit { .. })));
+
+        // Leave the admission in flight while draining more than one batch of input.
+        let mut events: VecDeque<_> = dec.feed(request.as_bytes()).into();
+        events.extend(dec.feed(b"type\x1b[200~ pasted\x1b[201~\r"));
+        while !events.is_empty() {
+            app.pump(&mut events, Instant::now(), &mut out).unwrap();
+        }
+        let frame: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+        assert!(frame.contains(title));
+        assert!(frame.contains("type pasted"));
+        assert_eq!(app.composer().text(), draft);
+        app.step(TermEvent::Key(Key::Escape), None).unwrap();
+        assert_eq!(app.next_action(), None);
+        app.step(TermEvent::Key(Key::Char('!')), None).unwrap();
+        assert_eq!(app.composer().text(), format!("{draft}!"));
+        app.admitted(TurnId(1));
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
+fn input_drained_after_settlement_cannot_overtake_a_follow_up() {
+    let mut app = TuiApp::new(80, 24);
+    let mut out = ShadowDiff::new(Vec::new());
+    app.admitted(TurnId(1));
+    app.step(TermEvent::Paste("older".into()), None).unwrap();
+    app.step(TermEvent::Key(Key::AltEnter), None).unwrap();
+    app.notice(Notice::TurnSettled {
+        turn: TurnId(1),
+        outcome: TurnOutcome::Completed,
+    })
+    .unwrap();
+    let mut events = VecDeque::from([TermEvent::Paste("newer".into()), TermEvent::Key(Key::Enter)]);
+    app.pump(&mut events, Instant::now(), &mut out).unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::FollowUp,
+            text: "older".into()
+        })
+    );
+    app.admitted(TurnId(2));
+    app.notice(Notice::TurnSettled {
+        turn: TurnId(2),
+        outcome: TurnOutcome::Completed,
+    })
+    .unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::FollowUp,
+            text: "newer".into()
+        })
+    );
 }
 
 #[test]

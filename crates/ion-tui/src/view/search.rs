@@ -1,6 +1,6 @@
 use ion_core::{Item, ItemId};
 
-use super::{Anchor, Row, Viewport};
+use super::{Anchor, Row, Viewport, row::Wrap};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct Hit {
@@ -15,13 +15,6 @@ impl Hit {
             Anchor::LiveTail { .. } => None,
         };
         (item, self.row) == (id, row)
-    }
-
-    pub(super) fn exact_row(self, anchor: Anchor, starts: &[usize]) -> Option<usize> {
-        let Anchor::Item { source, .. } = anchor else {
-            return None;
-        };
-        (self.anchor == anchor && starts.get(self.row) == Some(&source)).then_some(self.row)
     }
 }
 
@@ -41,14 +34,26 @@ fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> 
             hits.push(i);
         }
         let body = normalize(&row.content());
+        if row.wrap == Wrap::Break || body.is_empty() {
+            match_run(&text, &starts, query, &mut hits);
+            text.clear();
+            starts.clear();
+        }
         if !body.is_empty() {
-            if !text.is_empty() && !row.joins_word {
+            if !text.is_empty() && row.wrap == Wrap::Space {
                 text.push(' ');
             }
             starts.push((text.len(), i));
             text.push_str(&body);
         }
     }
+    match_run(&text, &starts, query, &mut hits);
+    hits.sort_unstable();
+    hits.dedup();
+    hits
+}
+
+fn match_run(text: &str, starts: &[(usize, usize)], query: &str, hits: &mut Vec<usize>) {
     let mut from = 0;
     while let Some(off) = text[from..].find(query) {
         let at = from + off;
@@ -60,13 +65,10 @@ fn matching<'a>(rows: impl Iterator<Item = &'a Row>, query: &str) -> Vec<usize> 
         };
         from = next;
     }
-    hits.sort_unstable();
-    hits.dedup();
-    hits
 }
 
 impl Viewport {
-    pub(crate) fn find(&mut self, items: &[Item], live: [&[Row]; 3], query: &str) -> Vec<Hit> {
+    pub(crate) fn find(&mut self, items: &[Item], live: [&[Row]; 4], query: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
         let query = normalize(query);
         if query.is_empty() {
@@ -77,12 +79,11 @@ impl Viewport {
             hits.extend(
                 matching(layout.rows.iter(), &query)
                     .into_iter()
-                    .map(|row| Hit {
-                        anchor: Anchor::Item {
-                            id: item.id,
-                            source: layout.starts[row],
-                        },
-                        row,
+                    .filter_map(|row| {
+                        Some(Hit {
+                            anchor: layout.anchor(item.id, row)?,
+                            row,
+                        })
                     }),
             );
         }
@@ -99,14 +100,14 @@ impl Viewport {
 
     pub(crate) fn jump(&mut self, hit: Hit) {
         self.anchor = Some(hit.anchor);
-        self.jump = Some(hit);
+        self.at_hit = true;
     }
 
     pub(crate) fn is_at_hit(&self) -> bool {
-        self.jump.is_some()
+        self.at_hit
     }
 
     pub(crate) fn leave_hit(&mut self) {
-        self.jump = None;
+        self.at_hit = false;
     }
 }

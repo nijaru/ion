@@ -23,7 +23,14 @@ enum Block {
         mark: u8,
         len: usize,
         body: usize,
+        containers: Vec<Container>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum Container {
+    Quote,
+    List(usize),
 }
 
 impl MarkdownCut {
@@ -34,17 +41,25 @@ impl MarkdownCut {
             }
             let start = self.scanned;
             self.scanned += line.len();
-            let (mark, len, rest) = fence(line);
             if let Block::Fence {
-                mark: c, len: n, ..
+                mark,
+                len,
+                ref containers,
+                ..
             } = self.block
             {
-                if mark == c && len >= n && rest.is_empty() {
-                    self.block = Block::Plain;
-                    self.stable = self.scanned;
+                if let Some(src) = inside(line, containers) {
+                    let (c, n, rest) = fence(src);
+                    if c == mark && n >= len && rest.is_empty() {
+                        self.block = Block::Plain;
+                        self.stable = self.scanned;
+                    }
+                    continue;
                 }
-                continue;
+                self.block = Block::Plain;
             }
+            let (src, containers) = opening(line);
+            let (mark, len, rest) = fence(src);
             match self.block {
                 Block::Header(n) if columns(line.trim(), separator) == Some(n) => {
                     self.block = Block::Table;
@@ -58,6 +73,7 @@ impl MarkdownCut {
                     mark,
                     len,
                     body: self.scanned,
+                    containers,
                 }
             } else if let Some(n) = columns(line.trim(), |_| true)
                 && table_body(line)
@@ -77,13 +93,63 @@ fn table_body(line: &str) -> bool {
     matches!(Parser::new(line).next(), Some(Event::Start(Tag::Paragraph)))
 }
 
+fn unindent(line: &str) -> &str {
+    let n = line.bytes().take(3).take_while(|&b| b == b' ').count();
+    &line[n..]
+}
+
+fn quote(line: &str) -> Option<&str> {
+    let rest = unindent(line).strip_prefix('>')?;
+    Some(rest.strip_prefix([' ', '\t']).unwrap_or(rest))
+}
+
+fn opening(mut line: &str) -> (&str, Vec<Container>) {
+    let mut containers = Vec::new();
+    loop {
+        if let Some(rest) = quote(line) {
+            containers.push(Container::Quote);
+            line = rest;
+            continue;
+        }
+        let src = unindent(line);
+        let digits = src.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = if (1..=9).contains(&digits) && src[digits..].starts_with(['.', ')']) {
+            digits + 1
+        } else if src.starts_with(['-', '+', '*']) {
+            1
+        } else {
+            break;
+        };
+        let spaces = src[marker..].bytes().take_while(|&b| b == b' ').count();
+        if !(1..=4).contains(&spaces) {
+            break;
+        }
+        let rest = &src[marker + spaces..];
+        containers.push(Container::List(line.len() - rest.len()));
+        line = rest;
+    }
+    (line, containers)
+}
+
+fn inside<'a>(mut line: &'a str, containers: &[Container]) -> Option<&'a str> {
+    for &container in containers {
+        line = match container {
+            Container::Quote => quote(line)?,
+            Container::List(_) if line.trim().is_empty() => line.trim_start_matches(' '),
+            Container::List(n) => {
+                let indent = line.as_bytes().get(..n)?;
+                if indent.iter().any(|&b| b != b' ') {
+                    return None;
+                }
+                &line[n..]
+            }
+        };
+    }
+    Some(line)
+}
+
 fn fence(line: &str) -> (u8, usize, &str) {
-    let src = line.trim_start_matches(' ');
-    let line = if line.len() - src.len() <= 3 {
-        src
-    } else {
-        line
-    };
+    let line = unindent(line);
     let c = line.as_bytes().first().copied().unwrap_or_default();
     let n = if matches!(c, b'`' | b'~') {
         line.bytes().take_while(|&b| b == c).count()
@@ -132,35 +198,42 @@ fn held(src: &str, at: usize, block: &Block, w: u16, has_stable: bool) -> Rows {
     if text.is_empty() {
         return out;
     }
-    if let Block::Fence { mark, body, .. } = *block {
-        let lang = fence(&src[at..body]).2.split_whitespace().next();
-        let code = &src[body..];
-        let start = code.rfind('\n').map_or(0, |i| i + 1);
-        let line = &code[start..];
-        let (c, _, rest) = fence(line);
-        // A closing line is not code, even while its fence marker is still arriving.
-        let code = if c == mark && rest.is_empty() {
-            &code[..start]
-        } else {
-            code
-        };
+    if let Block::Fence {
+        mark,
+        body,
+        containers,
+        ..
+    } = block
+    {
+        let lang = fence(opening(&src[at..*body]).0)
+            .2
+            .split_whitespace()
+            .next();
         let rail = Row::plain("│ ", BORDER);
-        if has_stable && (lang.is_some() || !code.is_empty()) {
-            out.push(Row::default(), at.saturating_sub(1));
-        }
         if let Some(lang) = lang {
             out.literal(lang, CODE, &rail, &rail, w, at);
         }
-        if !code.is_empty() {
-            let text = code.strip_suffix('\n').unwrap_or(code);
-            out.literal(
-                text.strip_suffix('\r').unwrap_or(text),
-                Default::default(),
-                &rail,
-                &rail,
-                w,
-                body,
-            );
+        let mut start = *body;
+        for line in src[*body..].split_inclusive('\n') {
+            let content = inside(line, containers).unwrap_or(line);
+            let (c, _, rest) = fence(content);
+            // A closing line is not code, even while its fence marker is still arriving.
+            if line.ends_with('\n') || c != *mark || !rest.is_empty() {
+                let text = content.strip_suffix('\n').unwrap_or(content);
+                out.literal(
+                    text.strip_suffix('\r').unwrap_or(text),
+                    Default::default(),
+                    &rail,
+                    &rail,
+                    w,
+                    start + line.len() - content.len(),
+                );
+            }
+            start += line.len();
+        }
+        if has_stable && !out.rows.is_empty() {
+            out.rows.insert(0, Row::default());
+            out.starts.insert(0, at.saturating_sub(1));
         }
     } else {
         let empty = Row::default();
@@ -199,6 +272,7 @@ pub(crate) struct LiveRows {
     stable: Rows,
     held: Rows,
     reasoning: Rows,
+    lead: Option<Row>,
 }
 
 impl LiveRows {
@@ -233,22 +307,45 @@ impl LiveRows {
         }
     }
 
-    pub(super) fn offset(&self, row: usize) -> Option<LiveOffset> {
-        let n = self.reasoning.starts.len();
-        if row < n {
-            Some(LiveOffset::Reasoning(self.reasoning.starts[row]))
-        } else {
-            let row = row - n;
-            self.stable
-                .starts
-                .get(row)
-                .or_else(|| self.held.starts.get(row - self.stable.starts.len()))
-                .copied()
-                .map(LiveOffset::Text)
-        }
+    pub fn has_content(&self) -> bool {
+        !self.reasoning.rows.is_empty()
+            || !self.stable.rows.is_empty()
+            || !self.held.rows.is_empty()
     }
 
-    pub fn slices(&self) -> [&[Row]; 3] {
-        [&self.reasoning.rows, &self.stable.rows, &self.held.rows]
+    pub fn set_lead(&mut self, lead: bool) {
+        self.lead = lead.then(Row::default);
+    }
+
+    pub(super) fn has_lead(&self) -> bool {
+        self.lead.is_some()
+    }
+
+    pub(super) fn offset(&self, row: usize) -> Option<(LiveOffset, usize)> {
+        let mut row = row.checked_sub(usize::from(self.has_lead()))?;
+        for (starts, offset) in [
+            (
+                &self.reasoning.starts,
+                LiveOffset::Reasoning as fn(usize) -> LiveOffset,
+            ),
+            (&self.stable.starts, LiveOffset::Text),
+            (&self.held.starts, LiveOffset::Text),
+        ] {
+            if let Some(&at) = starts.get(row) {
+                let first = starts.partition_point(|&start| start < at);
+                return Some((offset(at), row - first));
+            }
+            row -= starts.len();
+        }
+        None
+    }
+
+    pub fn slices(&self) -> [&[Row]; 4] {
+        [
+            self.lead.as_slice(),
+            &self.reasoning.rows,
+            &self.stable.rows,
+            &self.held.rows,
+        ]
     }
 }

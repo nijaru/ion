@@ -31,18 +31,17 @@ enum Surface {
     Inline(u16),
     Alt {
         inline: bool,
-        resized: bool,
-        min_height: u16,
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Dock {
     size: (u16, u16),
     rows: u16,
     top: u16,
     cursor: u16,
-    relative: bool,
+    x: u16,
+    widths: Vec<u16>,
 }
 
 impl Dock {
@@ -52,7 +51,8 @@ impl Dock {
             rows,
             top,
             cursor: top,
-            relative: false,
+            x: 0,
+            widths: Vec::new(),
         }
     }
 
@@ -60,32 +60,52 @@ impl Dock {
         Self::at(size, rows, size.1.saturating_sub(rows))
     }
 
-    fn surviving_top(self, h: u16) -> u16 {
-        self.top
-            .saturating_sub((self.top + self.rows).saturating_sub(h))
+    fn surviving_top(&self, h: u16) -> u16 {
+        let n = self
+            .widths
+            .iter()
+            .rposition(|&w| w != 0)
+            .map_or(0, |i| i as u16 + 1);
+        let end = (self.top + n).max(self.cursor + 1);
+        self.top.saturating_sub(end.saturating_sub(h))
     }
 }
 
 #[derive(Clone, Copy)]
 enum RowWrite {
     Scroll { lf: usize },
-    Slack,
+    Slack { ind: usize },
+}
+
+fn note_resize(min_height: &mut Option<u16>, h: u16) {
+    *min_height = Some(min_height.unwrap_or(h).min(h));
 }
 
 struct Pending {
     buf: Vec<u8>,
     off: usize,
     geometry: (u16, u16),
-    resized: bool,
+    min_height: Option<u16>,
     frame: Option<Frame>,
     surface: Option<Surface>,
     dock: Option<Dock>,
     marks: Vec<(usize, u8)>,
     row: Option<RowWrite>,
-    scrolled: bool,
+    advanced: bool,
 }
 
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
+
+impl Pending {
+    fn check_geometry<W>(&mut self, out: &W, probe: Option<Probe<W>>) {
+        if let Some(size) = probe
+            .and_then(|probe| probe(out))
+            .filter(|&size| size != self.geometry)
+        {
+            note_resize(&mut self.min_height, size.1);
+        }
+    }
+}
 
 pub struct ShadowDiff<W> {
     out: W,
@@ -93,6 +113,7 @@ pub struct ShadowDiff<W> {
     pending: Option<Pending>,
     surface: Surface,
     geometry: (u16, u16),
+    min_height: Option<u16>,
     modes: Modes,
     dock: Option<Dock>,
     inline_origin: Option<(u16, u16)>,
@@ -118,6 +139,7 @@ impl<W: Write> ShadowDiff<W> {
             pending: None,
             surface: Surface::Screen,
             geometry: (0, 0),
+            min_height: None,
             row: None,
             publishing: false,
             row_bytes: ROW_BYTES,
@@ -145,31 +167,15 @@ impl<W: Write> ShadowDiff<W> {
     pub fn set_geometry(&mut self, size: (u16, u16)) {
         if self.geometry != size {
             self.geometry = size;
-            self.invalidate_geometry();
+            self.invalidate_geometry(size.1);
         }
     }
 
-    pub(crate) fn invalidate_geometry(&mut self) {
-        fn resize(surface: &mut Surface, h: u16) {
-            if let Surface::Alt {
-                resized,
-                min_height,
-                ..
-            } = surface
-            {
-                *resized = true;
-                *min_height = (*min_height).min(h);
-            }
-        }
-
+    pub(crate) fn invalidate_geometry(&mut self, h: u16) {
         self.shadow = None;
-        let h = self.geometry.1;
-        resize(&mut self.surface, h);
+        note_resize(&mut self.min_height, h);
         if let Some(p) = &mut self.pending {
-            p.resized = true;
-            if let Some(surface) = &mut p.surface {
-                resize(surface, h);
-            }
+            note_resize(&mut p.min_height, h);
         }
     }
 
@@ -186,29 +192,27 @@ impl<W: Write> ShadowDiff<W> {
         let Some(p) = &mut self.pending else {
             return Ok(WriteStatus::Drained);
         };
-        let actual = || self.probe.and_then(|probe| probe(&self.out));
-        p.resized |= actual().is_some_and(|size| size != p.geometry);
-        if p.resized && p.off == 0 && p.surface.is_none() {
+        p.check_geometry(&self.out, self.probe);
+        if let Some(h) = p.min_height.filter(|_| p.off == 0 && p.surface.is_none()) {
             self.shadow = None;
+            note_resize(&mut self.min_height, h);
             if p.row.is_some() {
                 self.row = Some(RowStatus::Cancelled);
             }
             self.pending = None;
             return Ok(WriteStatus::Drained);
         }
-        let lf = match p.row {
-            Some(RowWrite::Scroll { lf }) => Some(lf),
-            _ => None,
+        let advance = match p.row {
+            Some(RowWrite::Scroll { lf }) => Some((lf, 1)),
+            Some(RowWrite::Slack { ind }) => Some((ind, 2)),
+            None => None,
         };
         while p.off < p.buf.len() {
-            if lf == Some(p.off) {
-                p.resized |= self
-                    .probe
-                    .and_then(|probe| probe(&self.out))
-                    .is_some_and(|size| size != p.geometry);
-                if p.resized {
-                    // The prefix ends at a CSI boundary. Skip its geometry-dependent LF.
-                    p.off += 1;
+            if let Some((at, n)) = advance.filter(|&(at, _)| at == p.off) {
+                p.check_geometry(&self.out, self.probe);
+                if p.min_height.is_some() {
+                    // Recovery must erase the tentative row before publication is retried.
+                    p.off = at + n;
                 }
             }
             let mut end = p.buf.len();
@@ -217,10 +221,10 @@ impl<W: Write> ShadowDiff<W> {
                     return Ok(WriteStatus::Accepted);
                 }
                 end = end.min(p.off + self.row_bytes);
-                if let Some(lf) = lf
-                    && p.off < lf
+                if let Some((at, _)) = advance
+                    && p.off < at
                 {
-                    end = end.min(lf);
+                    end = end.min(at);
                 }
             }
             if let Some(&(at, _)) = p.marks.first() {
@@ -229,7 +233,7 @@ impl<W: Write> ShadowDiff<W> {
             match self.out.write(&p.buf[p.off..end]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
-                    p.scrolled |= lf.is_some_and(|lf| p.off <= lf && lf < p.off + n);
+                    p.advanced |= advance.is_some_and(|(at, _)| p.off <= at && at < p.off + n);
                     p.off += n;
                     if p.row.is_some() {
                         self.row_bytes -= n;
@@ -260,11 +264,8 @@ impl<W: Write> ShadowDiff<W> {
         }
         if let Some(mut p) = self.pending.take() {
             self.publishing = p.row.is_some();
-            p.resized |= self
-                .probe
-                .and_then(|probe| probe(&self.out))
-                .is_some_and(|size| size != p.geometry);
-            if p.resized {
+            p.check_geometry(&self.out, self.probe);
+            if p.min_height.is_some() {
                 self.shadow = None;
             } else if p.row.is_some() {
                 if let Some(frame) = &mut self.shadow {
@@ -273,26 +274,36 @@ impl<W: Write> ShadowDiff<W> {
             } else {
                 self.shadow = p.frame;
             }
+            // History swaps buffers without rebuilding the primary dock.
+            match (self.surface, p.surface) {
+                (Surface::Alt { .. }, None)
+                | (_, Some(Surface::Alt { inline: true }))
+                | (Surface::Alt { inline: true }, Some(Surface::Inline(_))) => {
+                    if let Some(h) = p.min_height {
+                        note_resize(&mut self.min_height, h);
+                    }
+                }
+                _ => self.min_height = p.min_height,
+            }
             if let Some(surface) = p.surface {
                 self.surface = surface;
             }
-            self.dock = p.dock;
-            if p.resized
-                && let Surface::Alt { resized, .. } = &mut self.surface
-            {
-                *resized = true;
-            }
             if let Some(row) = p.row {
-                let written = matches!(row, RowWrite::Slack) || p.scrolled;
-                self.rows_left -= u8::from(written);
-                self.row = Some(if !p.resized {
-                    RowStatus::Published
-                } else if !written {
-                    RowStatus::Cancelled
-                } else {
-                    RowStatus::Uncertain
+                if matches!(row, RowWrite::Slack { .. })
+                    && p.advanced
+                    && let Some(dock) = &mut p.dock
+                {
+                    dock.top += 1;
+                    dock.cursor = dock.top;
+                }
+                self.rows_left -= u8::from(p.advanced);
+                self.row = Some(match (p.min_height, p.advanced) {
+                    (None, true) => RowStatus::Published,
+                    (_, false) => RowStatus::Cancelled,
+                    (Some(_), true) => RowStatus::Uncertain,
                 });
             }
+            self.dock = p.dock;
         }
         Ok(WriteStatus::Drained)
     }
@@ -313,12 +324,18 @@ impl<W: Write> ShadowDiff<W> {
             Surface::Inline(n) => Some(self.prepare_dock(&mut buf, n, None)?),
             _ => None,
         };
-        let (top, physical) = dock.map_or((0, 0), |d| (h.saturating_sub(d.rows), d.top));
+        let (top, physical) = dock
+            .as_ref()
+            .map_or((0, 0), |d| (h.saturating_sub(d.rows), d.top));
+        if let Some(dock) = &mut dock {
+            dock.widths.clear();
+        }
         let old = self.shadow.as_ref().filter(|_| !resized);
         buf.extend_from_slice(b"\x1b[?25l\x1b[?7l");
         let mut style = Style::default();
         for y in top..h {
             let row = usize::from(y) * usize::from(w);
+            let mut painted = 0;
             let mut x = 0;
             let mut at = None;
             while x < w {
@@ -330,6 +347,13 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 let n = u16::from(cell.width);
                 let end = i + usize::from(n);
+                if dock.is_some()
+                    && (cell.ch != ' '
+                        || cell.style != Style::default()
+                        || frame.extra.contains_key(&i))
+                {
+                    painted = x + n;
+                }
                 if old.is_none_or(|old| {
                     old.cells[i..end] != frame.cells[i..end]
                         || old.extra.get(&i) != frame.extra.get(&i)
@@ -351,6 +375,9 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 x += n;
             }
+            if let Some(dock) = &mut dock {
+                dock.widths.push(painted);
+            }
         }
         if style != Style::default() {
             buf.extend_from_slice(b"\x1b[0m");
@@ -360,14 +387,17 @@ impl<W: Write> ShadowDiff<W> {
             position(&mut buf, x, y)?;
             if let Some(dock) = &mut dock {
                 dock.cursor = y;
+                dock.x = x;
             }
             buf.extend_from_slice(b"\x1b[?25h");
         } else if let Some(dock) = &mut dock {
             dock.cursor = physical + dock.rows.saturating_sub(1);
+            dock.x = 0;
             position(&mut buf, 0, dock.cursor)?;
         }
         buf.extend_from_slice(b"\x1b[?7h");
-        self.start(buf, Some(frame), None, dock.or(self.dock), Vec::new(), None)
+        let dock = dock.or_else(|| self.dock.clone());
+        self.start(buf, Some(frame), None, dock, Vec::new(), None)
     }
 
     pub fn enter_inline(&mut self, rows: u16) -> io::Result<WriteStatus> {
@@ -412,20 +442,13 @@ impl<W: Write> ShadowDiff<W> {
         buf.extend_from_slice(b"\x1b[?1000h\x1b[2J");
         let surface = Surface::Alt {
             inline: matches!(self.surface, Surface::Inline(_)),
-            resized: false,
-            min_height: self.geometry.1,
         };
-        self.start(buf, None, Some(surface), self.dock, marks, None)
+        self.start(buf, None, Some(surface), self.dock.clone(), marks, None)
     }
 
     pub fn leave_alt(&mut self, inline_rows: u16) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        let Surface::Alt {
-            inline,
-            resized,
-            min_height,
-        } = self.surface
-        else {
+        let Surface::Alt { inline } = self.surface else {
             return Ok(WriteStatus::Drained);
         };
         let mut buf = self.update();
@@ -436,18 +459,9 @@ impl<W: Write> ShadowDiff<W> {
         mode(&mut buf, &mut marks, b"\x1b[<u", flags);
         mode(&mut buf, &mut marks, b"\x1b[?1049l", flags & !Modes::ALT);
         let dock = if inline {
-            self.dock.map(|mut dock| {
-                if resized || dock.size != self.geometry {
-                    // Growth cannot undo a shrink that already moved primary rows to history.
-                    let top = dock.surviving_top(min_height);
-                    dock.cursor = top + dock.cursor.saturating_sub(dock.top);
-                    dock.top = top;
-                    dock.relative = true;
-                }
-                dock
-            })
+            self.dock.clone()
         } else {
-            if resized {
+            if self.min_height.is_some() {
                 self.inline_origin = None;
             }
             Some(self.open_dock(&mut buf, inline_rows)?)
@@ -494,13 +508,13 @@ impl<W: Write> ShadowDiff<W> {
             buf,
             off: 0,
             geometry: self.geometry,
-            resized: false,
+            min_height: None,
             frame,
             surface,
             dock,
             marks,
             row,
-            scrolled: false,
+            advanced: false,
         });
         self.drain()
     }

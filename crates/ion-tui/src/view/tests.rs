@@ -398,7 +398,7 @@ fn grouped_tools_show_the_run_tree_diff_stats_and_error_summary() {
     ];
     let mut view = super::Viewport::default();
     view.set_geometry(80, false, false, tool::ToolDisplay::Grouped);
-    let rows = view.render(&items, [&[]; 3], 20, None);
+    let rows = view.render(&items, [&[]; 4], 20, None);
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
         [
@@ -408,7 +408,7 @@ fn grouped_tools_show_the_run_tree_diff_stats_and_error_summary() {
         ]
     );
     view.set_geometry(80, true, false, tool::ToolDisplay::Grouped);
-    let rows = view.render(&items, [&[]; 3], 20, None);
+    let rows = view.render(&items, [&[]; 4], 20, None);
     line(&rows, "  │ full detail");
     assert!(!rows[0].text().starts_with('●'));
 }
@@ -424,26 +424,27 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
     };
     rows.update(&live, 80, true, false);
     let body = live.text.find("**literal**").unwrap();
-    assert_eq!(rows.slices()[1][0].text(), "é intro");
-    line(rows.slices()[2], "│ **literal**");
-    assert_eq!(rows.offset(0), Some(Reasoning(0)));
-    assert_eq!(rows.offset(4), Some(Text(body)));
+    assert_eq!(rows.slices()[2][0].text(), "é intro");
+    line(rows.slices()[3], "│ **literal**");
+    assert_eq!(rows.offset(0), Some((Reasoning(0), 0)));
+    assert_eq!(rows.offset(4), Some((Text(body), 0)));
     live.text += "\n``";
     rows.update(&live, 80, true, true);
-    assert_eq!(rows.offset(4), Some(Text(body)));
+    assert_eq!(rows.offset(4), Some((Text(body), 0)));
     assert_eq!(rows.offset(5), None);
     live.text += "`\n\n| A | B |\n|---|---|\n| x | y |\n";
     rows.update(&live, 80, true, true);
-    assert_eq!(rows.offset(4), Some(Text(body)));
+    assert_eq!(rows.offset(4), Some((Text(body), 0)));
     let header = live.text.find("| A").unwrap();
-    line(rows.slices()[2], "| A | B |");
-    assert_eq!(rows.offset(6), Some(Text(header)));
+    line(rows.slices()[3], "| A | B |");
+    assert_eq!(rows.offset(6), Some((Text(header), 0)));
     live.text += "\nend";
     rows.update(&live, 80, true, true);
-    line(rows.slices()[1], "A │ B");
-    line(rows.slices()[1], "x │ y");
-    assert_eq!(rows.offset(6), Some(Text(header)));
-    assert_eq!(rows.offset(10), Some(Text(live.text.len() - 3)));
+    line(rows.slices()[2], "A │ B");
+    line(rows.slices()[2], "x │ y");
+    assert_eq!(rows.offset(6), Some((Text(header), 0)));
+    assert_eq!(rows.offset(7), Some((Text(header), 1)));
+    assert_eq!(rows.offset(10), Some((Text(live.text.len() - 3), 0)));
     assert_eq!(rows.offset(11), None);
 }
 
@@ -471,6 +472,112 @@ fn tables_align_columns_and_autolinks_are_plain_single_urls() {
 }
 
 #[test]
+fn long_tool_targets_leave_room_for_plain_text_status() {
+    let mut items = Vec::new();
+    for (i, (status, full, short, narrow)) in [
+        (ToolStatus::Unknown, "outcome unknown", "unknown", 12),
+        (ToolStatus::Skipped, "skipped", "skip", 10),
+        (ToolStatus::Error, "error", "err", 8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut kind = kind("bash", status, "failed once");
+        if let ItemKind::Tool { target, .. } = &mut kind {
+            *target = Some("very-long-target/".repeat(10));
+        }
+        for (w, label) in [(30, full), (narrow, short)] {
+            let rows = tool::render(&kind, w, false, None).rows;
+            assert!(rows[0].text().ends_with(label), "{:?}", rows[0].text());
+        }
+        items.push(item(i as u64, kind));
+    }
+    let refs: Vec<_> = items.iter().collect();
+    let rows = tool::render_group(&refs, 30, false, &Default::default()).rows;
+    assert!(rows[0].text().contains("3 tool calls"));
+    assert!(rows[0].text().ends_with("1 failed"));
+    let narrow = tool::render_group(&refs, 10, false, &Default::default()).rows;
+    assert!(narrow[0].text().starts_with('3') && narrow[0].text().ends_with("1!"));
+    for (rows, labels) in [
+        (&rows, ["outcome unknown", "skipped", "failed once"]),
+        (&narrow, ["unknown", "skip", "error"]),
+    ] {
+        for (row, label) in rows[1..].iter().zip(labels) {
+            assert!(row.text().ends_with(label), "{:?}", row.text());
+        }
+    }
+}
+
+#[test]
+fn history_keeps_committed_failure_alongside_captured_output() {
+    let err = "Child session closed early";
+    let mut kind = kind(
+        "subagent",
+        ToolStatus::Error,
+        &format!("{err}\npartial output"),
+    );
+    let id = ion_core::ArtifactId("captured".into());
+    if let ItemKind::Tool { artifact, .. } = &mut kind {
+        *artifact = Some(ion_core::ArtifactRef {
+            id: id.clone(),
+            bytes: 40,
+            sha256: [0; 32],
+            complete: false,
+        });
+    }
+    let items = [item(1, kind)];
+    let mut view = super::Viewport::default();
+    view.rows(&items, &[], 80, 20, true);
+    for (text, tail) in [
+        ("partial output".to_owned(), None),
+        (format!("partial output\n{err}"), None),
+        ("partial output".to_owned(), Some(err.to_string())),
+    ] {
+        let separate = text == "partial output" && tail.is_none();
+        view.artifact_loaded(
+            items[0].id,
+            id.clone(),
+            Some(Preview {
+                text,
+                tail,
+                clipped: false,
+            }),
+        );
+        let rows = view.rows(&items, &[], 80, 20, true);
+        assert_eq!(rows.iter().filter(|r| r.contains(err)).count(), 1);
+        assert!(rows.iter().any(|r| r == "  │ partial output"));
+        assert!(!rows.iter().any(|r| r.contains("artifact")));
+        if separate {
+            assert_eq!(rows[1].trim_start(), format!("│ {err}"));
+        }
+    }
+}
+
+#[test]
+fn live_container_fences_hold_partial_closers_without_rendering_them_as_code() {
+    use super::{LiveRows, Projector};
+
+    for (open, prefix) in [(" > ", "> "), ("12. ", "    "), ("> - ", ">   ")] {
+        let mut rows = LiveRows::default();
+        let mut live = ion_core::LiveTail {
+            text: format!("Intro\n\n{open}```rust\n"),
+            ..Default::default()
+        };
+        rows.update(&live, 80, false, false);
+        live.text += &format!("{prefix}**literal**\n{prefix}``");
+        rows.update(&live, 80, false, true);
+        assert_eq!(Projector::live(&live).complete, "Intro\n\n");
+        let held = rows.slices()[3];
+        line(held, "│ **literal**");
+        assert!(!held.iter().any(|row| row.text().contains('`')));
+        live.text += "`\n";
+        rows.update(&live, 80, false, true);
+        assert!(Projector::live(&live).held.is_empty());
+        assert!(rows.slices()[3].is_empty());
+    }
+}
+
+#[test]
 fn narrow_tool_rows_keep_diagnostics_and_fit() {
     let err = kind("bash", ToolStatus::Error, "first\nsecond");
     for w in 1..=24 {
@@ -479,8 +586,8 @@ fn narrow_tool_rows_keep_diagnostics_and_fit() {
             rows.iter()
                 .all(|r| crate::display::width(&r.text(), w) <= usize::from(w))
         );
-        if w >= 5 {
-            assert!(rows[0].text().ends_with("error"));
+        if w >= 3 {
+            assert!(rows[0].text().ends_with("err") || rows[0].text().ends_with("error"));
         }
         assert!(
             rows[1..]

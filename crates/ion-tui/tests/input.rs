@@ -249,3 +249,61 @@ fn ctrl_z_undoes_mid_draft_multiline_paste_and_ctrl_c_clear_with_caret() {
     assert_eq!(app.composer().text(), "hello world");
     assert_eq!(app.composer().caret(), caret);
 }
+
+#[test]
+fn undo_reverses_typing_and_deletes_before_the_paste() {
+    let mut c = Composer::default();
+    c.paste("界a");
+    c.key(Key::Char('b'));
+    c.key(Key::Backspace);
+    c.key(Key::Left);
+    c.key(Key::Delete);
+    assert_eq!(c.text(), "界");
+    for (text, caret) in [("界a", 3), ("界ab", 5), ("界a", 4), ("", 0)] {
+        assert!(c.key(Key::Ctrl('z')));
+        assert_eq!((c.text(), c.caret()), (text, caret));
+    }
+}
+
+#[test]
+fn undo_after_stop_keeps_the_restored_prompts() {
+    let mut app = TuiApp::new(80, 24);
+    for event in [
+        TermEvent::Paste("first".into()),
+        TermEvent::Key(Key::Enter),
+        TermEvent::Paste("second".into()),
+        TermEvent::Key(Key::AltEnter),
+        TermEvent::Paste("draft".into()),
+        TermEvent::Key(Key::Escape),
+        TermEvent::Key(Key::Char('!')),
+        TermEvent::Key(Key::Ctrl('z')),
+        TermEvent::Key(Key::Ctrl('z')),
+    ] {
+        app.step(event, None).unwrap();
+    }
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer().text(), "first\n\nsecond\n\ndraft");
+}
+
+#[test]
+fn undo_evicts_old_large_edits_and_cannot_cross_an_oversized_edit() {
+    let mut c = Composer::default();
+    let n = 768 * 1024;
+    for s in ["a", "b", "c"] {
+        c.paste(&s.repeat(n));
+        c.key(Key::Ctrl('u'));
+    }
+    for (prefix, len) in [("c", n), ("", 0), ("b", n), ("", 0)] {
+        assert!(c.key(Key::Ctrl('z')));
+        assert_eq!(c.text().len(), len);
+        assert!(c.text().starts_with(prefix));
+    }
+    assert!(!c.key(Key::Ctrl('z')));
+
+    for _ in 0..3 {
+        c.paste(&"x".repeat(n));
+    }
+    c.key(Key::Ctrl('u'));
+    assert!(!c.key(Key::Ctrl('z')));
+    assert_eq!(c.text(), "");
+}

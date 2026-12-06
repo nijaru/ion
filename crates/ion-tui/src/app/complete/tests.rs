@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{cell::Cell, io, time::Instant};
 
 use ion_core::TurnId;
 use ion_runtime::SessionSettings;
@@ -13,6 +13,11 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
         events.push(event);
     }
     app.input(&mut events.into()).unwrap();
+}
+
+fn paint(app: &mut TuiApp, out: &mut ShadowDiff<impl io::Write>) {
+    app.render(Instant::now(), out).unwrap();
+    app.complete.acknowledge(out);
 }
 
 #[test]
@@ -41,6 +46,8 @@ fn slash_filters_paints_completes_and_executes() {
     assert_eq!(app.next_action(), None);
     feed(&mut app, b"\r");
     assert_eq!(app.next_action(), Some(Action::Models));
+    assert!(app.menu.is_some());
+    feed(&mut app, b"\x1b");
 
     feed(&mut app, b"/th\x1b[9u");
     assert_eq!(app.composer.text(), "/thinking ");
@@ -220,7 +227,9 @@ fn file_completion_replaces_the_full_mid_draft_token() {
         .into(),
     );
     assert_eq!(app.complete.len(), 4);
-    feed(&mut app, b"\x1b[B\t");
+    feed(&mut app, b"\x1b[B");
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "see @run/tool.rs tail");
     assert_eq!(app.composer.caret(), "see @run/tool.rs ".len());
 
@@ -248,8 +257,51 @@ fn new_file_token_refreshes_the_snapshot_without_moving_selection() {
     );
     assert_eq!(app.complete.len(), 3);
     assert_eq!(app.complete.selected_file(), Some("file-b.txt"));
-    feed(&mut app, b".txt\t");
+    feed(&mut app, b".txt");
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "@file.txt ");
+}
+
+#[test]
+fn refresh_does_not_confirm_an_unseen_replacement() {
+    struct Output<'a>(&'a Cell<bool>);
+    impl io::Write for Output<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.0.get() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut app = file_app();
+    let blocked = Cell::new(false);
+    let mut out = ShadowDiff::new(Output(&blocked));
+    feed(&mut app, b"@file");
+    let (id, _) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["file-old.txt".into()]);
+    feed(&mut app, b" \x1b[D");
+    let (id, _) = app.file_scan().unwrap();
+    paint(&mut app, &mut out);
+    assert!(row(out.shadow().unwrap(), 22).starts_with("› @file-old.txt"));
+
+    app.files_loaded(id, vec!["file-new.txt".into()]);
+    feed(&mut app, b"\r\t");
+    assert_eq!(app.composer.text(), "@file ");
+    assert_eq!(app.next_action(), None);
+    blocked.set(true);
+    paint(&mut app, &mut out);
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "@file ");
+    blocked.set(false);
+    paint(&mut app, &mut out);
+    feed(&mut app, b"\r");
+    assert_eq!(app.composer.text(), "@file-new.txt ");
 }
 
 #[test]
@@ -259,6 +311,7 @@ fn file_completion_in_wrappers() {
         feed(&mut app, format!("{prefix}@fo").as_bytes());
         let (id, _) = app.file_scan().unwrap();
         app.files_loaded(id, vec!["foo.rs".into()]);
+        paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
         assert_eq!(app.composer.text(), format!("{prefix}@foo.rs "));
     }
@@ -268,24 +321,56 @@ fn file_completion_in_wrappers() {
 }
 
 #[test]
-fn quoted_file_completion_round_trips_spaces_and_quotes() {
-    for path in ["my file.txt", "my \\\"file\".txt"] {
-        let token = reference(path);
-        let token = token.trim_end();
+fn file_completion_preserves_trailing_punctuation() {
+    for suffix in [")", "]", "}", ",", ";", ":", "'", "\""] {
         let mut app = file_app();
-        feed(&mut app, b"see @\"my ");
+        feed(
+            &mut app,
+            format!("(see @src/fix{suffix}\x1b[D\x1b[D").as_bytes(),
+        );
+        let (id, _) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["src/file.rs".into()]);
+        paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+        feed(&mut app, b"\t");
+        let text = format!("(see @src/file.rs{suffix}");
+        assert_eq!(app.composer.text(), text);
+        feed(&mut app, b"\r");
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::Start,
+                text
+            })
+        );
+    }
+}
+
+#[test]
+fn quoted_file_completion_round_trips_spaces_and_quotes() {
+    for path in [
+        "my file.txt",
+        "my \\\"file\".txt",
+        "my(file),a;b:c[d]{e}.txt",
+    ] {
+        let token = reference(path);
+        assert!(token.starts_with("@\""));
+        let mut app = file_app();
+        let mut out = ShadowDiff::new(Vec::new());
+        feed(&mut app, b"see @\"my");
         let (id, _) = app.file_scan().unwrap();
         app.files_loaded(id, vec![path.into()]);
+        paint(&mut app, &mut out);
         feed(&mut app, b"\tmore");
         let text = format!("see {token} more");
         assert_eq!(app.composer.text(), text);
 
-        let caret = "see @\"my ".len();
+        let caret = "see @\"my".len();
         for _ in caret..text.len() {
             feed(&mut app, b"\x1b[D");
         }
         assert_eq!(app.composer.caret(), caret);
         assert_eq!(app.complete.len(), 1);
+        paint(&mut app, &mut out);
         feed(&mut app, b"\t");
         assert_eq!(app.composer.text(), text);
         assert_eq!(app.composer.caret(), format!("see {token} ").len());
@@ -303,6 +388,7 @@ fn closing_quote_is_part_of_the_token_but_not_the_query() {
     feed(&mut app, b"@\"my file\"");
     let (id, _) = app.file_scan().unwrap();
     app.files_loaded(id, vec!["my file.txt".into()]);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.composer.text(), "@\"my file.txt\" ");
 }

@@ -81,7 +81,7 @@ pub struct TuiApp {
     scheduler: FrameScheduler,
     size: (u16, u16),
     terminal_size: (u16, u16),
-    resized: bool,
+    min_height: Option<u16>,
     mode: Mode,
     previous: Mode,
     surface: Option<Mode>,
@@ -129,7 +129,7 @@ impl TuiApp {
             scheduler: FrameScheduler::default(),
             size: geometry(w, h),
             terminal_size: terminal_size(w, h),
-            resized: false,
+            min_height: None,
             mode: Mode::Inline,
             previous: Mode::Inline,
             surface: None,
@@ -247,7 +247,9 @@ impl TuiApp {
             menu.picker.invalidate_paint();
         }
         let size = terminal_size(w, h);
-        self.resized |= self.terminal_size != size;
+        if self.terminal_size != size {
+            self.min_height = Some(self.min_height.unwrap_or(size.1).min(size.1));
+        }
         self.terminal_size = size;
         self.size = geometry(w, h);
         let w = self.size.0;
@@ -280,8 +282,8 @@ impl TuiApp {
     ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
         out.set_geometry(self.terminal_size);
-        if std::mem::take(&mut self.resized) {
-            out.invalidate_geometry();
+        if let Some(h) = self.min_height.take() {
+            out.invalidate_geometry(h);
         }
         if out.drain()? == WriteStatus::Accepted {
             return Ok(None);

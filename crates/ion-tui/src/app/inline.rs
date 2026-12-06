@@ -204,3 +204,103 @@ impl TuiApp {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use ion_core::{Entry, OccurrenceId, Record, Seq, ToolStatus, TurnId, TurnOutcome, WallMs};
+    use ion_runtime::Notice;
+
+    use super::*;
+    use crate::Decoder;
+
+    #[test]
+    fn tools_command_holds_and_publishes_one_group_then_restores_compact_rows() {
+        let mut app = TuiApp::new(80, 24);
+        let mut out = ShadowDiff::new(Vec::new());
+        let now = Instant::now();
+        let burst = |app: &mut TuiApp, bytes: &[u8]| {
+            app.input(&mut Decoder::default().feed(bytes).into())
+                .unwrap();
+        };
+        app.render(now, &mut out).unwrap();
+        burst(&mut app, b"/tools grouped\r");
+        assert_eq!(app.tool_display, ToolDisplay::Grouped);
+        assert_eq!(app.next_action(), None);
+
+        let tool = |app: &mut TuiApp, turn, seq, name: &str| {
+            app.notice(Notice::Committed(Record {
+                seq: Seq(seq),
+                entry: Entry::ToolResult {
+                    turn: TurnId(turn),
+                    occ: OccurrenceId {
+                        seq: Seq(seq),
+                        idx: 0,
+                    },
+                    call_id: seq.to_string(),
+                    tool: name.into(),
+                    status: ToolStatus::Ok,
+                    model_view: String::new(),
+                    artifact: None,
+                    images: vec![],
+                },
+            }))
+            .unwrap();
+        };
+        tool(&mut app, 1, 1, "read");
+        app.render(now, &mut out).unwrap();
+        tool(&mut app, 1, 2, "write");
+        app.render(now, &mut out).unwrap();
+        let frame: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+        assert!(
+            frame.contains("● 2 tool calls · read 1, write 1"),
+            "{frame}"
+        );
+        assert_eq!(app.next_item, 0);
+        assert!(app.publication.is_none());
+
+        app.notice(Notice::Committed(Record {
+            seq: Seq(3),
+            entry: Entry::TurnEnded {
+                turn: TurnId(1),
+                outcome: TurnOutcome::Completed,
+                wall_ms: WallMs(1),
+            },
+        }))
+        .unwrap();
+        app.notice(Notice::TurnSettled {
+            turn: TurnId(1),
+            outcome: TurnOutcome::Completed,
+        })
+        .unwrap();
+        for _ in 0..2 {
+            app.render(now, &mut out).unwrap();
+        }
+        assert_eq!(app.next_item, 2);
+        assert!(app.open_group_rows().is_empty());
+
+        burst(&mut app, b"/tools compact\r");
+        assert_eq!(app.tool_display, ToolDisplay::Compact);
+        tool(&mut app, 2, 4, "read");
+        tool(&mut app, 2, 5, "write");
+        for _ in 0..2 {
+            app.render(now, &mut out).unwrap();
+        }
+        assert_eq!(app.active, Some(TurnId(2)));
+        assert_eq!(app.next_item, 4);
+        let ansi = String::from_utf8(out.into_inner()).unwrap();
+        let published: Vec<_> = ansi
+            .split("\x1b[?25l\x1b[?7l\x1b[0m")
+            .skip(1)
+            .map(|s| s.split_once("\x1b[?7h").unwrap().0)
+            .collect();
+        assert_eq!(published.len(), 7, "{published:?}");
+        assert!(published[0].contains("ion"));
+        assert!(published[1].is_ascii());
+        assert_eq!(published[2].matches("2 tool calls").count(), 1);
+        for (row, text) in published[3..].iter().zip(["├", "└", "•", "•"]) {
+            assert!(row.contains(text), "{row:?}");
+        }
+    }
+}

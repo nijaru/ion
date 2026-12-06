@@ -15,6 +15,7 @@ use ion_runtime::{Runtime, ScriptedProvider};
 use ion_tui::{Mode, run_terminal_with_mode};
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason};
 use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode as Perms, OFlags, fcntl_getfl, fcntl_setfl, open},
     io::{FdFlags, fcntl_getfd, fcntl_setfd},
     pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
@@ -209,12 +210,23 @@ impl Pty {
             match self.master.read(&mut buf) {
                 Ok(n) if n != 0 => self.buf.extend_from_slice(&buf[..n]),
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    let left = end.saturating_duration_since(Instant::now());
                     assert!(
-                        Instant::now() < end,
+                        !left.is_zero(),
                         "waiting for {s:?}, tail {:?}",
                         String::from_utf8_lossy(&self.buf[self.buf.len().saturating_sub(400)..])
                     );
-                    thread::sleep(Duration::from_millis(5));
+                    let timeout = Timespec {
+                        tv_sec: left.as_secs() as _,
+                        tv_nsec: left.subsec_nanos().into(),
+                    };
+                    match poll(
+                        &mut [PollFd::new(&self.master, PollFlags::IN)],
+                        Some(&timeout),
+                    ) {
+                        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                        Err(err) => panic!("{err} waiting for {s:?}"),
+                    }
                 }
                 result => panic!("{result:?} waiting for {s:?}"),
             }
@@ -280,7 +292,7 @@ fn inline_resize_clears_old_dock() {
     }
     pty.resize(65, 36);
     let out = pty.until("\x1b[34;12H\x1b[?25h");
-    assert!(out.contains("\x1b[1A\r\x1b[J\x1b[33;1H"));
+    assert!(out.contains("\x1b[2A\r\x1b[J\x1b[33;1H"));
     pty.send("\x03");
     pty.until("Cleared draft (Ctrl-C again to exit)");
     pty.send("\x03");
@@ -301,10 +313,29 @@ fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
     pty.resize(65, 24);
     pty.until("\x1b[6n");
     pty.send("\x1b[11;12R");
-    let out = pty.until("\x1b[11;12H\x1b[?25h");
-    assert!(out.contains("\x1b[1A\r\x1b[J\x1b[10;1H"));
+    let out = pty.until("\x1b[10;12H\x1b[?25h");
+    assert!(out.contains("\x1b[2A\r\x1b[J\x1b[9;1H"));
     assert!(out.contains("earlykeys"));
     assert!(!out.contains('\n'));
+    pty.send("\x03");
+    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.send("\x03");
+    pty.done();
+}
+
+#[test]
+fn resize_probe_leaves_cursor_shaped_paste_intact() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[6n");
+    pty.send("\x1b[8;1R");
+    pty.until("\x1b[10;3H\x1b[?25h");
+    pty.resize(65, 24);
+    pty.until("\x1b[6n");
+    pty.send("\x1b[200~draft\x1b[1;1R");
+    let out = pty.until("\x1b[22;3H\x1b[?25h");
+    assert!(out.contains("\x1b[2A\r\x1b[J\x1b[21;1H"));
+    pty.send("tail\x1b[201~");
+    pty.until("[1;1Rtail");
     pty.send("\x03");
     pty.until("Cleared draft (Ctrl-C again to exit)");
     pty.send("\x03");

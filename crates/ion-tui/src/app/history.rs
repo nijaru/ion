@@ -1,7 +1,11 @@
 use ion_core::Seq;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Key, ToolDisplay, display::width, view::Hit};
+use crate::{
+    Key, ToolDisplay,
+    display::{clip_left, width},
+    view::Hit,
+};
 
 use super::TuiApp;
 
@@ -28,28 +32,37 @@ impl Search {
             ("_", " · Enter jump · Esc clear", " · Enter · Esc")
         };
         let count = format!(" · {at}/{n}");
+        let query = &self.query;
+        let cols = width(query, w);
         let full = format!("{caret}{count}{full}");
         let short = format!("{caret}{count}{short}");
-        let shorter = format!("{caret}{count} · Esc");
-        let prefix = "Search: ";
-        let (prefix, keys) = [full.as_str(), short.as_str(), shorter.as_str(), " · Esc"]
-            .into_iter()
-            .find(|s| width(prefix, w) + width(s, w) < usize::from(w))
-            .map_or(("", "Esc"), |keys| (prefix, keys));
-        if prefix.is_empty() {
-            return keys.into();
-        }
-        let room = usize::from(w).saturating_sub(width(prefix, w) + width(keys, w));
-        let mut start = self.query.len();
-        let mut cols = 0;
-        for (i, g) in self.query.grapheme_indices(true).rev() {
-            cols += width(g, w);
-            if cols > room {
-                break;
+        let escape = format!("{caret}{count} · Esc");
+        for keys in [&full, &short, &escape] {
+            if "Search: ".len() + cols + width(keys, w) <= usize::from(w) {
+                return format!("Search: {query}{keys}");
             }
-            start = i;
         }
-        format!("{prefix}{}{keys}", &self.query[start..])
+        let count = format!(" {at}/{n}");
+        let escape = format!("{count} Esc");
+        let min_query = if cols <= 3 {
+            cols
+        } else {
+            1 + query
+                .graphemes(true)
+                .next_back()
+                .map_or(0, |g| width(g, w))
+                .max(2)
+        };
+        for keys in [escape.as_str(), &count] {
+            let used = 1 + width(keys, w);
+            if used + min_query <= usize::from(w) {
+                return format!("/{}{keys}", clip_left(query, w - used as u16));
+            }
+        }
+        if w == 0 {
+            return String::new();
+        }
+        format!("/{}", clip_left(query, w - 1))
     }
 
     fn insert(&mut self, text: &str) {

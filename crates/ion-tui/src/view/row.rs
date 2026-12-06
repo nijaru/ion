@@ -11,7 +11,15 @@ use crate::{
 pub(crate) struct Row {
     pub spans: Vec<Span>,
     prefix: usize,
-    pub joins_word: bool,
+    pub wrap: Wrap,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Wrap {
+    #[default]
+    Break,
+    Space,
+    Word,
 }
 
 impl Row {
@@ -23,7 +31,7 @@ impl Row {
         Self {
             spans: vec![Span::new(s, style)],
             prefix: 0,
-            joins_word: false,
+            wrap: Wrap::Break,
         }
     }
 
@@ -137,9 +145,18 @@ impl Rows {
                 next.clone()
             };
             row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
-            row.joins_word = end == Some(r.start)
-                && !text[..r.start].ends_with(char::is_whitespace)
-                && !text[r.clone()].starts_with(char::is_whitespace);
+            if let Some(end) = end
+                && !text[end..r.start].contains('\n')
+            {
+                row.wrap = if end == r.start
+                    && !text[..end].ends_with(char::is_whitespace)
+                    && !text[r.clone()].starts_with(char::is_whitespace)
+                {
+                    Wrap::Word
+                } else {
+                    Wrap::Space
+                };
+            }
             end = Some(r.end);
             let mut col = 0;
             for (off, g) in text[r.clone()].grapheme_indices(true) {

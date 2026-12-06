@@ -6,6 +6,7 @@ use ion_wire::{ContentPart, Message};
 use crate::Style;
 
 use super::{
+    Anchor,
     artifact::Preview,
     live::{LiveOffset, MarkdownCut},
     markdown,
@@ -207,6 +208,13 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
     })
 }
 
+pub(crate) fn last_group(items: &[Item], thinking: bool) -> Option<ItemGroup> {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| item_group(item, thinking))
+}
+
 pub(crate) fn tool_run(items: &[Item], start: usize, thinking: bool) -> usize {
     start
         + items[start..]
@@ -279,6 +287,22 @@ impl Layout {
             rows: out.rows,
             starts: out.starts,
         }
+    }
+
+    pub fn anchor(&self, id: ion_core::ItemId, row: usize) -> Option<Anchor> {
+        let source = *self.starts.get(row)?;
+        let first = self.starts.partition_point(|&at| at < source);
+        Some(Anchor::Item {
+            id,
+            source,
+            sub_row: row - first,
+        })
+    }
+
+    pub fn row_at(&self, source: usize, sub_row: usize) -> usize {
+        let first = self.starts.partition_point(|&at| at < source);
+        let end = self.starts.partition_point(|&at| at <= source);
+        first.saturating_add(sub_row).min(end.saturating_sub(1))
     }
 
     pub fn bytes(&self) -> usize {

@@ -20,6 +20,7 @@ struct Out {
     arm_after: Option<&'static str>,
     blocked: bool,
     accept_lf: bool,
+    slack: bool,
     at: Option<usize>,
 }
 
@@ -37,7 +38,12 @@ impl Write for Writer {
                     .ok()
                     .is_some_and(|buf| buf.contains(needle))
             });
-        if ready && s.starts_with(b"\n") {
+        let advance = if out.slack {
+            b"\x1bD".as_slice()
+        } else {
+            b"\n"
+        };
+        if ready && s.starts_with(advance) {
             out.armed = false;
             out.blocked = true;
             out.at = Some(out.buf.len());
@@ -108,11 +114,45 @@ fn resize_retries_only_rows_whose_lf_never_reached_the_writer() {
 }
 
 #[test]
+fn resize_retries_a_slack_row_before_consuming_the_next_row() {
+    let mut app = TuiApp::new(40, 16);
+    let writer = Rc::new(RefCell::new(Out::default()));
+    let mut out = ShadowDiff::new(Writer(writer.clone()));
+    out.set_inline_origin(Some((0, 7)));
+    let now = Instant::now();
+    let mut events = VecDeque::new();
+    app.pump(&mut events, now, &mut out).unwrap();
+    {
+        let mut writer = writer.borrow_mut();
+        writer.slack = true;
+        writer.armed = true;
+        writer.arm_after = Some("FIRSTROW");
+    }
+    add(&mut app, "FIRSTROW\nSECONDROW");
+    assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
+    assert!(writer.borrow().at.is_some());
+
+    events.push_back(TermEvent::Resize(40, 8));
+    writer.borrow_mut().blocked = false;
+    assert_eq!(
+        app.pump(&mut events, now, &mut out).unwrap(),
+        Some(Paint::Immediate)
+    );
+    let writer = writer.borrow();
+    let rest = std::str::from_utf8(&writer.buf[writer.at.unwrap()..]).unwrap();
+    let first = rest.find("FIRSTROW").unwrap();
+    assert!(rest.find("\x1b[J").unwrap() < first);
+    assert!(first < rest.find("SECONDROW").unwrap());
+    assert_eq!(rest.matches("FIRSTROW").count(), 1);
+    assert_eq!(rest.matches("SECONDROW").count(), 1);
+}
+
+#[test]
 fn history_return_publishes_queued_items_once_after_coalesced_resize() {
     let mut app = TuiApp::new(40, 16);
     let writer = Rc::new(RefCell::new(Out::default()));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
-    out.set_inline_origin(Some((0, 3)));
+    out.set_inline_origin(Some((0, 12)));
     let now = Instant::now();
     let mut events = VecDeque::new();
     app.pump(&mut events, now, &mut out).unwrap();
@@ -132,7 +172,7 @@ fn history_return_publishes_queued_items_once_after_coalesced_resize() {
     let writer = writer.borrow();
     let buf = std::str::from_utf8(&writer.buf[at..]).unwrap();
     let (_, primary) = buf.split_once("\x1b[?1049l").unwrap();
-    let erase = primary.find("\x1b[1A\r\x1b[J").unwrap();
+    let erase = primary.find("\x1b[1A\r\x1b[J\x1b[9;1H").unwrap();
     assert!(erase < primary.find("HISTORYROW").unwrap());
     assert_eq!(primary.matches("HISTORYROW").count(), 1);
     assert!(!primary.contains(['\n']));

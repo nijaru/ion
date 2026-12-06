@@ -16,10 +16,18 @@ enum RowAffinity {
 }
 
 const UNDO_LIMIT: usize = 50;
+const UNDO_BYTES: usize = 2 * 1024 * 1024;
 
-struct UndoSnapshot {
-    text: String,
+struct Undo {
+    range: Range<usize>,
+    text: Box<str>,
     caret: usize,
+}
+
+impl Undo {
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.text.len()
+    }
 }
 
 #[derive(Default)]
@@ -35,7 +43,8 @@ pub struct Composer {
     recall: Option<usize>,
     saved: Option<(String, usize)>,
     before_history: Option<usize>,
-    undo: VecDeque<UndoSnapshot>,
+    undo: VecDeque<Undo>,
+    undo_bytes: usize,
 }
 
 pub(crate) struct EditorRows<'a> {
@@ -92,7 +101,7 @@ impl Composer {
     }
 
     pub fn take(&mut self) -> String {
-        self.undo.clear();
+        self.clear_undo();
         self.caret = 0;
         self.detach();
         std::mem::take(&mut self.text)
@@ -103,35 +112,47 @@ impl Composer {
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.replace_atomic(self.caret..self.caret, text);
+        self.insert(text);
     }
 
     pub(crate) fn clear(&mut self) {
-        self.replace_atomic(0..self.text.len(), "");
+        self.replace(0..self.text.len(), "");
     }
 
-    pub(crate) fn replace_atomic(&mut self, range: Range<usize>, text: &str) {
+    pub(crate) fn replace(&mut self, range: Range<usize>, text: &str) {
         if range.is_empty() && text.is_empty() {
             return;
         }
-        if self.undo.len() == UNDO_LIMIT {
-            self.undo.pop_front();
-        }
-        self.undo.push_back(UndoSnapshot {
-            text: self.text.clone(),
-            caret: self.caret,
-        });
-        self.replace(range, text);
-    }
-
-    fn replace(&mut self, range: Range<usize>, text: &str) {
-        self.detach();
         let at = range.start + text.len();
+        let bytes = size_of::<Undo>() + range.len();
+        if bytes > UNDO_BYTES {
+            self.clear_undo();
+        } else {
+            while self.undo.len() == UNDO_LIMIT || self.undo_bytes + bytes > UNDO_BYTES {
+                if let Some(old) = self.undo.pop_front() {
+                    self.undo_bytes -= old.bytes();
+                }
+            }
+            self.undo.push_back(Undo {
+                range: range.start..at,
+                text: self.text[range.clone()].into(),
+                caret: self.caret,
+            });
+            self.undo_bytes += bytes;
+        }
+        self.detach();
         self.text.replace_range(range, text);
         self.caret = self.boundary(at);
     }
 
+    fn clear_undo(&mut self) {
+        self.undo.clear();
+        self.undo_bytes = 0;
+    }
+
     pub(crate) fn prepend(&mut self, mut text: String) {
+        // Restored prompts aren't user edits, and older inverse ranges refer to the old draft.
+        self.clear_undo();
         if !self.text.is_empty() {
             text.push_str("\n\n");
         }
@@ -169,10 +190,10 @@ impl Composer {
                 self.affinity = RowAffinity::Trailing;
             }
             Key::DeleteWordBack | Key::Ctrl('w') => {
-                self.replace_atomic(self.word_left()..self.caret, "");
+                self.replace(self.word_left()..self.caret, "");
             }
             Key::DeleteWordForward | Key::Alt('d') => {
-                self.replace_atomic(self.caret..self.word_right(), "");
+                self.replace(self.caret..self.word_right(), "");
             }
             Key::Ctrl('a') => {
                 self.caret = self.line_start();
@@ -182,15 +203,16 @@ impl Composer {
                 self.caret = self.line_end();
                 self.affinity = RowAffinity::Trailing;
             }
-            Key::Ctrl('k') => self.replace_atomic(self.caret..self.line_end(), ""),
-            Key::Ctrl('u') => self.replace_atomic(self.line_start()..self.caret, ""),
+            Key::Ctrl('k') => self.replace(self.caret..self.line_end(), ""),
+            Key::Ctrl('u') => self.replace(self.line_start()..self.caret, ""),
             Key::Ctrl('z') => {
-                let Some(snapshot) = self.undo.pop_back() else {
+                let Some(edit) = self.undo.pop_back() else {
                     return false;
                 };
+                self.undo_bytes -= edit.bytes();
                 self.detach();
-                self.text = snapshot.text;
-                self.caret = snapshot.caret;
+                self.text.replace_range(edit.range, &edit.text);
+                self.caret = edit.caret;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
             Key::Delete if self.caret < self.text.len() => {
@@ -375,6 +397,7 @@ impl Composer {
     }
 
     fn recall(&mut self, n: usize, down: bool) {
+        self.clear_undo();
         self.rows.clear();
         self.affinity = RowAffinity::Leading;
         self.col = None;
