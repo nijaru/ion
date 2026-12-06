@@ -1,0 +1,189 @@
+use std::future::poll_fn;
+
+use ion_coding::auth::CodexProvider;
+use ion_runtime::{EventStream, ModelProvider};
+use ion_wire::http::{Endpoint, WireFormat};
+use ion_wire::{ModelId, ModelRef, ProviderId, Request, StreamEvent};
+
+use crate::*;
+
+fn endpoint(server: &Server) -> Endpoint {
+    Endpoint {
+        wire: WireFormat::CodexResponses,
+        base_url: format!("{}/backend-api/codex", server.url())
+            .parse()
+            .unwrap(),
+        api_key: None,
+        headers: vec![],
+        chat_token_field: None,
+    }
+}
+
+fn request() -> Request {
+    Request {
+        model: ModelRef {
+            provider: ProviderId("openai-codex".into()),
+            model: ModelId("gpt-6.2-sol".into()),
+        },
+        system: vec!["fixture instructions".into()],
+        messages: vec![],
+        tools: vec![],
+        max_output: 100,
+        effort: None,
+        continuation: None,
+    }
+}
+
+fn assert_auth(req: &HttpRequest, token: &str) {
+    assert_eq!(req.headers["authorization"], format!("Bearer {token}"));
+    assert_eq!(req.headers["chatgpt-account-id"], ACCOUNT);
+    let doc: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(doc["model"], "gpt-6.2-sol");
+    assert_eq!(doc["instructions"], "fixture instructions");
+    assert_eq!(doc["store"], false);
+}
+
+async fn next(rx: &mut EventStream) -> Result<StreamEvent, ion_wire::WireError> {
+    poll_fn(|cx| rx.as_mut().poll_next(cx)).await.unwrap()
+}
+
+#[tokio::test]
+async fn retries_pre_stream_401_once_without_changing_identity() {
+    for retry_succeeds in [true, false] {
+        let server = Server::new().await;
+        let home = Home::new();
+        home.login(&server, "old", 3600).await;
+        let p = CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+        let old = jwt(ACCOUNT, "old");
+        let new = jwt(ACCOUNT, "new");
+        let serve = async {
+            let (conn, req) = server.accept("/backend-api/codex/responses").await;
+            assert_auth(&req, &old);
+            respond(
+                conn,
+                "401 Unauthorized",
+                "application/json",
+                &json!({"error":{"message":old}}).to_string(),
+            )
+            .await;
+            let (conn, req) = server.accept("/oauth/token").await;
+            assert_eq!(req.form()["refresh_token"], REFRESH);
+            respond(
+                conn,
+                "200 OK",
+                "application/json",
+                &json!({"access_token":new,"refresh_token":"rotated"}).to_string(),
+            )
+            .await;
+            let (conn, req) = server.accept("/backend-api/codex/responses").await;
+            assert_auth(&req, &new);
+            if retry_succeeds {
+                respond(conn, "200 OK", "text/event-stream", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.done\",\"response\":{\"id\":\"id\",\"status\":\"completed\"}}\n\n").await;
+            } else {
+                respond(
+                    conn,
+                    "401 Unauthorized",
+                    "application/json",
+                    &json!({"error":{"message":new}}).to_string(),
+                )
+                .await;
+            }
+        };
+        let (out, ()) = timeout(WAIT, async { tokio::join!(p.stream(request()), serve) })
+            .await
+            .unwrap();
+        if retry_succeeds {
+            let mut rx = out.unwrap();
+            assert_eq!(
+                next(&mut rx).await.unwrap(),
+                StreamEvent::TextDelta("ok".into())
+            );
+            assert!(matches!(next(&mut rx).await.unwrap(), StreamEvent::Done(_)));
+        } else {
+            let err = out.err().unwrap();
+            assert!(err.is_unauthorized());
+            assert!(!err.to_string().contains(&new));
+        }
+        let rebuilt = CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+        assert_eq!(p.execution_identity(), rebuilt.execution_identity());
+        assert!(!p.execution_identity().contains(&old));
+        assert!(!p.execution_identity().contains(&new));
+        assert_eq!(home.record()["refresh_token"], "rotated");
+        assert_eq!(home.record()["generation"], 2);
+    }
+}
+
+#[tokio::test]
+async fn forbidden_or_mid_stream_error_never_refreshes() {
+    for streamed in [false, true] {
+        let server = Server::new().await;
+        let home = Home::new();
+        home.login(&server, "old", 3600).await;
+        let p = CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+        let old = jwt(ACCOUNT, "old");
+        let serve = async {
+            let (conn, req) = server.accept("/backend-api/codex/responses").await;
+            assert_auth(&req, &old);
+            let msg = format!("expired {old} for {ACCOUNT}");
+            if streamed {
+                let err = json!({"type":"response.done", "response":{"status":"failed","error":{"code":"invalid_api_key","message":msg}}});
+                respond(conn, "200 OK", "text/event-stream", &format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}}\n\ndata: {err}\n\n")).await;
+            } else {
+                respond(
+                    conn,
+                    "403 Forbidden",
+                    "application/json",
+                    &json!({"error":{"message":msg}}).to_string(),
+                )
+                .await;
+            }
+        };
+        let (out, ()) = timeout(WAIT, async { tokio::join!(p.stream(request()), serve) })
+            .await
+            .unwrap();
+        let err = if streamed {
+            let mut rx = out.unwrap();
+            assert_eq!(
+                next(&mut rx).await.unwrap(),
+                StreamEvent::TextDelta("hi".into())
+            );
+            timeout(WAIT, next(&mut rx)).await.unwrap().unwrap_err()
+        } else {
+            out.err().unwrap()
+        };
+        assert!(!err.is_unauthorized());
+        assert!(!err.to_string().contains(&old));
+        assert!(!err.to_string().contains(ACCOUNT));
+        assert_eq!(home.record()["generation"], 1);
+    }
+}
+
+#[tokio::test]
+async fn provider_pins_the_account_until_reopened() {
+    let server = Server::new().await;
+    let home = Home::new();
+    let err = CodexProvider::new(home.store(), server.oauth(), endpoint(&server))
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("run ion login"));
+    home.login(&server, "old", 3600).await;
+    let p = CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+    home.store()
+        .save_login(
+            server
+                .exchange(
+                    &json!({"access_token":jwt("another-account","new"),"refresh_token":REFRESH}),
+                )
+                .await,
+        )
+        .await
+        .unwrap();
+    let err = timeout(WAIT, p.stream(request()))
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("account changed"));
+    let rebuilt = CodexProvider::new(home.store(), server.oauth(), endpoint(&server)).unwrap();
+    assert_ne!(p.execution_identity(), rebuilt.execution_identity());
+}

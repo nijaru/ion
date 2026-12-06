@@ -97,7 +97,13 @@ impl Cli {
         if self.timeout.is_some() && !headless {
             return Err(conflict("--timeout requires print mode"));
         }
-        if self.json && (tui || matches!(self.cmd, Some(Command::Rpc | Command::Acp))) {
+        if self.json
+            && (tui
+                || matches!(
+                    self.cmd,
+                    Some(Command::Rpc | Command::Acp | Command::Login(_) | Command::Logout(_))
+                ))
+        {
             return Err(conflict(
                 "--json applies to print mode, inspect, models, use, config, and doctor",
             ));
@@ -115,6 +121,8 @@ impl Cli {
                     | Command::Use(_)
                     | Command::Config
                     | Command::Doctor
+                    | Command::Login(_)
+                    | Command::Logout(_)
             )
         ) {
             for (set, flag) in self.tuning.flags().into_iter().chain([
@@ -261,6 +269,26 @@ pub enum Command {
     Config,
     /// Check configuration, credentials, and session storage offline.
     Doctor,
+    /// Sign in with a ChatGPT subscription.
+    Login(LoginArgs),
+    /// Remove local subscription credentials.
+    Logout(LogoutArgs),
+}
+
+#[derive(Args)]
+pub struct LoginArgs {
+    pub provider: Option<String>,
+    /// Print the browser URL without opening it.
+    #[arg(long, conflicts_with = "device_auth")]
+    pub no_browser: bool,
+    /// Sign in with a one-time device code instead of a local callback.
+    #[arg(long)]
+    pub device_auth: bool,
+}
+
+#[derive(Args)]
+pub struct LogoutArgs {
+    pub provider: Option<String>,
 }
 
 #[derive(Args)]
@@ -285,6 +313,7 @@ fn endpoint(s: &str) -> Result<String, &'static str> {
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Wire {
     Responses,
+    Codex,
     Anthropic,
     Gemini,
     Chat,
@@ -294,6 +323,7 @@ impl From<Wire> for WireFormat {
     fn from(wire: Wire) -> Self {
         match wire {
             Wire::Responses => Self::Responses,
+            Wire::Codex => Self::CodexResponses,
             Wire::Anthropic => Self::Anthropic,
             Wire::Gemini => Self::Gemini,
             Wire::Chat => Self::ChatCompletions,

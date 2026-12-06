@@ -11,12 +11,13 @@ use std::{
 
 use ion_coding::{
     ChildEnv, RouteResolver,
+    auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
     config::{Config, ConfigError, IonHome, Provider, Route},
     mcp::{McpConfig, McpManager},
 };
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
-use ion_wire::{ModelId, ModelRef, ProviderId};
+use ion_wire::{ModelId, ModelRef, ProviderId, http::WireFormat};
 use uuid::Uuid;
 
 use crate::{
@@ -49,7 +50,7 @@ impl Setup {
         let route = select(&cfg, model)?;
         let route_window = route.effective_context_window();
         opts.effort = opts.effort.or(route.default_effort);
-        let client = HttpProvider::new(home.resolve_endpoint(&route)?)?;
+        let client = build_provider(&home, &route)?;
         let scrub_env = cfg
             .active
             .iter()
@@ -65,7 +66,7 @@ impl Setup {
         };
         let mut setup = Self {
             home,
-            client: Arc::new(client),
+            client,
             model: model_ref(route),
             cfg: Arc::new(cfg),
             opts,
@@ -251,13 +252,25 @@ impl Setup {
         let (home, cfg) = (self.home.clone(), self.cfg.clone());
         Arc::new(move |spec| {
             let route = select(&cfg, Some(spec)).map_err(|err| err.to_string())?;
-            let endpoint = home
-                .resolve_endpoint(&route)
-                .map_err(|err| err.to_string())?;
-            let client = HttpProvider::new(endpoint).map_err(|err| err.to_string())?;
-            Ok((Arc::new(client), model_ref(route)))
+            let client = build_provider(&home, &route).map_err(|err| err.to_string())?;
+            Ok((client, model_ref(route)))
         })
     }
+}
+
+fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {
+    let mut ep = home.resolve_endpoint(route)?;
+    if ep.wire == WireFormat::CodexResponses {
+        if let Some(url) = codex_endpoint_override()? {
+            ep.base_url = url;
+        }
+        return Ok(Arc::new(CodexProvider::new(
+            AuthStore::new(home.clone()),
+            OAuthEndpoints::from_env()?,
+            ep,
+        )?));
+    }
+    Ok(Arc::new(HttpProvider::new(ep)?))
 }
 
 fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {

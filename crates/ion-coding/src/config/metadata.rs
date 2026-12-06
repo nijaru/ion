@@ -1,10 +1,28 @@
+use crate::auth::CODEX_PROVIDER_ID;
+
 use super::{Pricing, Provider, Route};
+
+pub const CODEX_MODELS: &[(&str, u64)] = &[
+    ("gpt-6.2-sol", 500_000),
+    ("gpt-6.2-astra", 272_000),
+    ("gpt-6.1-sol", 500_000),
+    ("gpt-6.1-terra", 500_000),
+    ("gpt-6-sol", 272_000),
+    ("gpt-6-astra", 272_000),
+    ("gpt-6-luna", 272_000),
+    ("gpt-5.6-sol", 272_000),
+    ("gpt-5.6-luna", 272_000),
+    ("gpt-5.6-terra", 272_000),
+];
 
 impl Route {
     pub fn effective_context_window(&self) -> Option<u64> {
         self.context_window.or_else(|| {
             let (p, m) = self.cloud_model()?;
             match p {
+                CODEX_PROVIDER_ID => CODEX_MODELS
+                    .iter()
+                    .find_map(|&(id, n)| (id == m).then_some(n)),
                 "anthropic" if m.starts_with("claude-") => Some(200_000),
                 "google" if m.starts_with("gemini-") => Some(1_048_576),
                 "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => Some(400_000),
@@ -16,6 +34,9 @@ impl Route {
 
     /// Built-in prices are estimates at standard (non-batch, short-context) rates.
     pub fn effective_pricing(&self) -> Option<Pricing> {
+        if self.provider == CODEX_PROVIDER_ID {
+            return None;
+        }
         self.pricing.or_else(|| {
             let (p, m) = self.cloud_model()?;
             let (input, output, cache_read, cache_write) = match p {

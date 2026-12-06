@@ -332,6 +332,68 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
 }
 
 #[tokio::test]
+async fn login_disables_paste_echo_and_restores_it_on_interrupt() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+
+    let cli = Cli::new();
+    let mut tty = Pty::open(
+        cli.cmd(["login", "--no-browser"])
+            .env("ION_OAUTH_ISSUER", "http://127.0.0.1:1")
+            .env("ION_OAUTH_CALLBACK_PORT", "0"),
+    );
+    tty.until("paste its full callback URL here.").await;
+    assert!(
+        !tcgetattr(&tty.slave)
+            .unwrap()
+            .local_modes
+            .contains(LocalModes::ECHO)
+    );
+    kill(
+        Pid::from_raw(tty.child.id().unwrap().try_into().unwrap()),
+        Signal::SIGINT,
+    )
+    .unwrap();
+    let status = timeout(WAIT, tty.child.wait()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(130));
+    assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+    assert!(!cli.home().exists());
+}
+
+#[tokio::test]
+async fn model_picker_only_adds_the_subscription_catalog_after_login() {
+    let cli = Cli::new();
+    success(cli.run(&["use", "openai-codex", "explicit-codex"]).await);
+    success(cli.run(&["use", "openai", "initial"]).await);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--read-only"])
+            .env("OPENAI_API_KEY", "fixture-key"),
+    );
+    tty.ready().await;
+    tty.send("/model explicit-codex\r").await;
+    tty.until("openai-codex/explicit-codex").await;
+    tty.until("unavailable").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
+    tty.until("No matches").await;
+    tty.until("\x1b[?2026l").await;
+    crate::auth::login_device(&cli).await;
+    tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
+    tty.until("openai-codex/gpt-6.2-sol").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    let home = IonHome::new(cli.home());
+    let route = updated(&home, "gpt-6.2-sol", None).await;
+    assert_eq!(route.provider, "openai-codex");
+    assert_eq!(route.effective_context_window(), Some(500_000));
+    assert_eq!(route.effective_pricing(), None);
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn external_editor_gets_cooked_tty_and_private_file_then_undo_restores_draft() {
     let cli = Cli::new();
     save(&cli, vec![route("first", "127.0.0.1:1")]);

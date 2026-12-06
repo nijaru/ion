@@ -1,6 +1,8 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
+#[path = "cli/auth.rs"]
+mod auth;
 #[path = "cli/loopback.rs"]
 mod loopback;
 #[path = "cli/offline.rs"]
@@ -53,6 +55,9 @@ impl Cli {
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("GEMINI_API_KEY")
+            .env_remove("ION_OAUTH_ISSUER")
+            .env_remove("ION_CODEX_ENDPOINT")
+            .env_remove("ION_OAUTH_CALLBACK_PORT")
             .kill_on_drop(true);
         cmd
     }
@@ -97,7 +102,7 @@ async fn version_models_use_and_doctor() {
         concat!("ion ", env!("CARGO_PKG_VERSION"))
     );
     let models = success(cli.run(&["models"]).await);
-    for id in ["openai", "anthropic", "google"] {
+    for id in ["openai", "openai-codex", "anthropic", "google"] {
         assert!(models.contains(id));
     }
     assert!(!cli.run(&["doctor"]).await.status.success());

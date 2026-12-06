@@ -1,4 +1,5 @@
 mod args;
+mod auth;
 mod headless;
 mod local;
 mod setup;
@@ -62,6 +63,8 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Models) => local::models(cli.json)?,
         Some(Command::Use(args)) => local::activate(args, cli.tuning.context_window, cli.json)?,
         Some(Command::Config) => local::config(cli.json)?,
+        Some(Command::Login(args)) => return auth::login(args).await,
+        Some(Command::Logout(args)) => auth::logout(args).await?,
         Some(Command::Doctor) => return Ok(u8::from(!local::doctor(cli.json)?)),
         Some(Command::Rpc) => {
             let setup = Setup::new(&cli).await?;

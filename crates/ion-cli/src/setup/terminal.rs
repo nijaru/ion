@@ -7,17 +7,18 @@ use std::{
 };
 
 use ion_coding::{
-    config::{ConfigError, Route, UiSettings},
+    auth::{AuthStore, CODEX_PROVIDER_ID},
+    config::{CODEX_MODELS, ConfigError, Route, UiSettings},
     mcp::McpManager,
 };
 use ion_core::SqliteHistory;
-use ion_runtime::{HttpProvider, Session};
+use ion_runtime::Session;
 use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UiPrefs};
 use ion_wire::{Effort, ModelRef};
 
 use crate::{Result, args::Cli};
 
-use super::{Setup, discover, input, model_ref, profile::Options, saved, select};
+use super::{Setup, build_provider, discover, input, model_ref, profile::Options, saved, select};
 
 pub(super) mod sessions;
 use sessions::{journal_path, recent};
@@ -74,13 +75,8 @@ impl<'a> Host<'a> {
         let route = self
             .route(id)
             .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))?;
-        let endpoint = self
-            .setup
-            .home
-            .resolve_endpoint(&route)
-            .map_err(|err| err.to_string())?;
-        let client = HttpProvider::new(endpoint).map_err(|err| err.to_string())?;
-        Ok((Arc::new(client), model_ref(route)))
+        let client = build_provider(&self.setup.home, &route).map_err(|err| err.to_string())?;
+        Ok((client, model_ref(route)))
     }
 
     async fn open_at(&self, current: &Session, id: Option<&str>) -> Result<Session> {
@@ -158,6 +154,10 @@ impl TuiHost for Host<'_> {
             .map(|rows| rows.clone())
             .unwrap_or_default();
         let cfg = live.as_ref().unwrap_or(&s.cfg);
+        let codex = AuthStore::new(s.home.clone()).status().is_usable();
+        let available = |route: &Route| {
+            (route.provider != CODEX_PROVIDER_ID || codex) && s.home.resolve_endpoint(route).is_ok()
+        };
         let mut rows: Vec<_> = [cfg, &s.cfg]
             .into_iter()
             .flat_map(|cfg| cfg.routes.iter().chain(&cfg.active))
@@ -167,21 +167,28 @@ impl TuiHost for Host<'_> {
             .map(|(id, route)| PickerRow {
                 label: id.clone(),
                 id,
-                available: s
-                    .home
-                    .resolve_endpoint(saved(cfg, &route.provider, &route.model).unwrap_or(route))
-                    .is_ok(),
+                available: available(saved(cfg, &route.provider, &route.model).unwrap_or(route)),
             })
             .collect();
         let id = route_id(&s.model);
         if seen.insert(id.clone()) {
             rows.push(PickerRow {
-                available: self
-                    .route(&id)
-                    .is_some_and(|r| s.home.resolve_endpoint(&r).is_ok()),
+                available: self.route(&id).as_ref().is_some_and(available),
                 label: id.clone(),
                 id,
             });
+        }
+        if codex {
+            for (model, _) in CODEX_MODELS {
+                let id = format!("{CODEX_PROVIDER_ID}/{model}");
+                if seen.insert(id.clone()) {
+                    rows.push(PickerRow {
+                        label: id.clone(),
+                        id,
+                        available: true,
+                    });
+                }
+            }
         }
         rows
     }

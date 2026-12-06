@@ -26,6 +26,19 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["--recover-turn", "-p", "fix"],
         &["--recover-turn", "--session", "wrong.db", "rpc"],
         &["--model", "openai/test", "use", "openai", "test"],
+        &["login", "--no-browser", "--device-auth"],
+        &["login", "--tools", "read"],
+        &["logout", "--thinking", "low"],
+        &["--read-only", "login"],
+        &["logout", "--code-mode"],
+        &["login", "--model", "openai-codex/test"],
+        &["logout", "--session", "wrong.db"],
+        &["login", "--no-session"],
+        &["logout", "--continue"],
+        &["--resume", "login"],
+        &["login", "--no-instructions"],
+        &["login", "--json"],
+        &["--json", "logout"],
     ] {
         let out = cli.run(args).await;
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -141,7 +154,18 @@ async fn concurrent_use_preserves_all_routes_and_models_lists_builtin_routes() {
     }
     let text = success(cli.run(&["models"]).await);
     let models = decode(&success(cli.run(&["models", "--json"]).await));
-    assert_eq!(models["providers"].as_array().unwrap().len(), 3);
+    let providers = models["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 4);
+    let codex = providers
+        .iter()
+        .find(|p| p["id"] == "openai-codex")
+        .unwrap();
+    assert_eq!(codex["wire"], "codex");
+    assert!(codex["credential"].is_null());
+    assert_eq!(models["codex_auth"]["status"], "signed_out");
+    assert!(
+        text.contains("openai-codex (subscription, CodexResponses)  signed out (run ion login)")
+    );
     assert_eq!(models["routes"].as_array().unwrap().len(), ids.len());
     for id in ids {
         assert!(text.contains(&format!("openai/{id} ")));

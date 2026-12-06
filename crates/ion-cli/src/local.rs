@@ -3,8 +3,12 @@ use std::{
     path::Path,
 };
 
-use ion_coding::config::{
-    CompactionSettings, Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route, UiSettings,
+use ion_coding::{
+    auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
+    config::{
+        CompactionSettings, Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route,
+        UiSettings,
+    },
 };
 use ion_core::{Seq, SqliteHistory};
 use serde::Serialize;
@@ -22,10 +26,12 @@ struct Model<'a, T> {
 struct Models<'a> {
     providers: Vec<Model<'a, Provider>>,
     routes: Vec<Model<'a, Route>>,
+    codex_auth: AuthStatus,
 }
 
 pub fn models(json: bool) -> Result<()> {
-    let cfg = IonHome::resolve()?.load()?;
+    let home = IonHome::resolve()?;
+    let cfg = home.load()?;
     let routes = cfg
         .routes
         .iter()
@@ -35,7 +41,7 @@ pub fn models(json: bool) -> Result<()> {
             .iter()
             .map(|p| Model {
                 item: p,
-                credential: Some(p.credential()),
+                credential: p.credential(),
             })
             .collect(),
         routes: routes
@@ -46,19 +52,19 @@ pub fn models(json: bool) -> Result<()> {
                 })
             })
             .collect::<Result<_>>()?,
+        codex_auth: AuthStore::new(home).status(),
     };
     let mut out = io::stdout().lock();
     if json {
         line(&mut out, &list)?;
     } else {
         for p in list.providers {
-            writeln!(
-                out,
-                "{} (built-in, {:?})  {}",
-                p.item.id,
-                p.item.wire,
-                source(p.credential.as_ref())
-            )?;
+            let (kind, auth) = if p.item.is_subscription() {
+                ("subscription", list.codex_auth.label().into())
+            } else {
+                ("built-in", source(p.credential.as_ref()))
+            };
+            writeln!(out, "{} ({kind}, {:?})  {auth}", p.item.id, p.item.wire)?;
         }
         for r in list.routes {
             writeln!(
@@ -67,7 +73,7 @@ pub fn models(json: bool) -> Result<()> {
                 r.item.provider,
                 r.item.model,
                 r.item.wire,
-                source(r.credential.as_ref())
+                route_source(r.item, r.credential.as_ref(), &list.codex_auth)
             )?;
         }
     }
@@ -208,9 +214,14 @@ fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
             "Active route {}/{}  {}",
             route.provider,
             route.model,
-            source(report.credential.as_ref())
+            route_source(route, report.credential.as_ref(), &report.codex_auth)
         )?;
     }
+    writeln!(
+        out,
+        "openai-codex subscription: {}",
+        report.codex_auth.label()
+    )?;
     if let Some(err) = &report.route_error {
         writeln!(out, "Route error: {err}")?;
     }
@@ -218,6 +229,14 @@ fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
     match &report.session_error {
         Some(err) => writeln!(out, "  {err}"),
         None => writeln!(out, "  ready"),
+    }
+}
+
+fn route_source(route: &Route, credential: Option<&Credential>, codex: &AuthStatus) -> String {
+    if route.provider == CODEX_PROVIDER_ID {
+        codex.label().into()
+    } else {
+        source(credential)
     }
 }
 

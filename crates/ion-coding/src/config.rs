@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-use crate::file::{nofollow, read_regular};
+use crate::{
+    auth::{AuthStatus, AuthStore, CODEX_ENDPOINT, CODEX_PROVIDER_ID},
+    file::{nofollow, read_regular},
+};
 
 mod metadata;
+pub use metadata::CODEX_MODELS;
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 
@@ -128,6 +132,7 @@ pub struct DoctorReport {
     pub active: Option<Route>,
     pub credential: Option<Credential>,
     pub route_error: Option<String>,
+    pub codex_auth: AuthStatus,
     pub session_dir: PathBuf,
     pub session_error: Option<String>,
 }
@@ -143,27 +148,34 @@ pub struct Provider {
     pub id: &'static str,
     pub wire: WireFormat,
     pub endpoint: &'static str,
-    pub api_key_env: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<&'static str>,
 }
 
-pub const PROVIDERS: [Provider; 3] = [
+pub const PROVIDERS: [Provider; 4] = [
     Provider {
         id: "openai",
         wire: WireFormat::Responses,
         endpoint: "https://api.openai.com/v1",
-        api_key_env: "OPENAI_API_KEY",
+        api_key_env: Some("OPENAI_API_KEY"),
+    },
+    Provider {
+        id: CODEX_PROVIDER_ID,
+        wire: WireFormat::CodexResponses,
+        endpoint: CODEX_ENDPOINT,
+        api_key_env: None,
     },
     Provider {
         id: "anthropic",
         wire: WireFormat::Anthropic,
         endpoint: "https://api.anthropic.com/v1",
-        api_key_env: "ANTHROPIC_API_KEY",
+        api_key_env: Some("ANTHROPIC_API_KEY"),
     },
     Provider {
         id: "google",
         wire: WireFormat::Gemini,
         endpoint: "https://generativelanguage.googleapis.com/v1beta",
-        api_key_env: "GEMINI_API_KEY",
+        api_key_env: Some("GEMINI_API_KEY"),
     },
 ];
 
@@ -186,8 +198,12 @@ impl Provider {
         }
     }
 
-    pub fn credential(&self) -> Credential {
-        Credential::check(self.api_key_env)
+    pub fn is_subscription(&self) -> bool {
+        self.id == CODEX_PROVIDER_ID
+    }
+
+    pub fn credential(&self) -> Option<Credential> {
+        self.api_key_env.map(Credential::check)
     }
 }
 
@@ -195,7 +211,7 @@ impl Route {
     fn credential_env(&self) -> Option<&str> {
         self.api_key_env
             .as_deref()
-            .or_else(|| Provider::find(&self.provider).map(|p| p.api_key_env))
+            .or_else(|| Provider::find(&self.provider).and_then(|p| p.api_key_env))
     }
 
     pub fn credential(&self) -> Result<Option<Credential>, ConfigError> {
@@ -233,11 +249,22 @@ impl Route {
             )));
         }
 
+        if self.provider == CODEX_PROVIDER_ID {
+            if self.wire != WireFormat::CodexResponses || self.api_key_env.is_some() {
+                return Err(ConfigError::Route(
+                    "openai-codex requires codex wire format and does not accept --api-key-env"
+                        .into(),
+                ));
+            }
+        } else if self.wire == WireFormat::CodexResponses {
+            return Err(ConfigError::Route(
+                "codex wire format is reserved for openai-codex".into(),
+            ));
+        }
         if let Some(env) = &self.api_key_env {
-            if PROVIDERS
-                .iter()
-                .any(|p| p.id != self.provider && p.api_key_env.eq_ignore_ascii_case(env))
-            {
+            if PROVIDERS.iter().any(|p| {
+                p.id != self.provider && p.api_key_env.is_some_and(|s| s.eq_ignore_ascii_case(env))
+            }) {
                 return Err(ConfigError::Route(
                     "catalog credentials are reserved for their built-in providers".into(),
                 ));
@@ -367,13 +394,18 @@ impl IonHome {
     }
 
     pub fn doctor(&self) -> DoctorReport {
+        let codex_auth = AuthStore::new(self.clone()).status();
         let mut active = None;
         let mut credential = None;
-        let route_error = (|| {
+        let route_error = (|| -> Result<(), ConfigError> {
             let route = self.load()?.active.ok_or(ConfigError::NoRoute)?;
-            credential = route.credential_env().map(Credential::check);
             let route = active.insert(route);
-            self.resolve_endpoint(route).map(|_| ())
+            credential = route.credential()?;
+            self.resolve_endpoint(route)?;
+            if route.provider == CODEX_PROVIDER_ID && !codex_auth.is_usable() {
+                return Err(ConfigError::Route(codex_auth.label().into()));
+            }
+            Ok(())
         })()
         .err()
         .map(|err| err.to_string());
@@ -386,6 +418,7 @@ impl IonHome {
             active,
             credential,
             route_error,
+            codex_auth,
             session_dir,
             session_error,
         }

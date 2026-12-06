@@ -1,0 +1,343 @@
+use std::{collections::BTreeMap, io, net::Ipv4Addr};
+
+use tokio::{
+    io::AsyncReadExt,
+    net::{TcpListener, TcpStream},
+};
+use url::{Url, form_urlencoded};
+
+use super::*;
+
+const FIRST: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJmaXJzdCJ9.signature";
+const SECOND: &str = "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiY2xpLWFjY291bnQifSwiZXhwIjo0MDAwMDAwMDAwLCJqdGkiOiJzZWNvbmQifQ.signature";
+const CODE: &str = "cli-browser-code-secret";
+const REFRESH: &str = "cli-refresh-secret";
+const ROTATED: &str = "cli-rotated-refresh-secret";
+const DEVICE_ID: &str = "cli-device-id-secret";
+const DEVICE_CODE: &str = "cli-device-code-secret";
+const DEVICE_VERIFIER: &str = "cli-device-verifier-secret";
+const API_KEY: &str = "cli-openai-key-not-for-codex";
+const CLIENT: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const MODEL: &str = "gpt-6.2-sol";
+
+fn redacted(s: &str) {
+    for secret in [
+        FIRST,
+        SECOND,
+        CODE,
+        REFRESH,
+        ROTATED,
+        DEVICE_ID,
+        DEVICE_CODE,
+        DEVICE_VERIFIER,
+        API_KEY,
+    ] {
+        assert!(!s.contains(secret), "credential leaked");
+    }
+}
+
+fn checked(out: Output) -> String {
+    redacted(&String::from_utf8_lossy(&out.stderr));
+    let text = success(out);
+    redacted(&text);
+    text
+}
+
+async fn listen() -> TcpListener {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap()
+}
+
+fn url(sock: &TcpListener) -> String {
+    format!("http://{}", sock.local_addr().unwrap())
+}
+
+async fn request(sock: &TcpListener, path: &str) -> (TcpStream, BTreeMap<String, String>, String) {
+    timeout(WAIT, async {
+        let (mut conn, _) = sock.accept().await.unwrap();
+        let mut rx = BufReader::new(&mut conn);
+        let mut line = String::new();
+        rx.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), format!("POST {path} HTTP/1.1"));
+        let mut hdr = BTreeMap::new();
+        loop {
+            line.clear();
+            assert_ne!(rx.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            let (key, val) = line.split_once(':').unwrap();
+            hdr.insert(key.to_ascii_lowercase(), val.trim().to_owned());
+        }
+        let mut buf = vec![0; hdr["content-length"].parse().unwrap()];
+        rx.read_exact(&mut buf).await.unwrap();
+        (conn, hdr, String::from_utf8(buf).unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+async fn respond(mut conn: TcpStream, status: &str, ty: &str, body: &str) {
+    let buf = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    conn.write_all(buf.as_bytes()).await.unwrap();
+}
+
+fn form(body: &str) -> BTreeMap<String, String> {
+    form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+async fn login_browser(cli: &Cli, sock: &TcpListener) {
+    let mut child = cli
+        .cmd(["login", "--no-browser"])
+        .env("ION_OAUTH_ISSUER", url(sock))
+        .env("ION_OAUTH_CALLBACK_PORT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut tx = child.stdin.take().unwrap();
+    let mut rx = BufReader::new(child.stdout.take().unwrap());
+    let mut err = child.stderr.take().unwrap();
+    timeout(WAIT, async {
+        let mut line = String::new();
+        rx.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), "Open this URL to sign in:");
+        line.clear();
+        rx.read_line(&mut line).await.unwrap();
+        redacted(&line);
+        let authorize = Url::parse(line.trim()).unwrap();
+        assert_eq!(authorize.path(), "/oauth/authorize");
+        assert_eq!(authorize.port(), sock.local_addr().unwrap().port().into());
+        let q: BTreeMap<_, _> = authorize.query_pairs().into_owned().collect();
+        assert_eq!(q["client_id"], CLIENT);
+        let redirect = &q["redirect_uri"];
+        let state = &q["state"];
+        let callback = format!("{redirect}?code={CODE}&state={state}\n");
+        tx.write_all(callback.as_bytes()).await.unwrap();
+        // Keep the pipe open until exit so the login cannot depend on EOF.
+        let (conn, hdr, body) = request(sock, "/oauth/token").await;
+        assert_eq!(hdr["content-type"], "application/x-www-form-urlencoded");
+        let fields = form(&body);
+        assert_eq!(fields["grant_type"], "authorization_code");
+        assert_eq!(fields["code"], CODE);
+        assert_eq!(fields["redirect_uri"], *redirect);
+        respond(
+            conn,
+            "200 OK",
+            "application/json",
+            &json!({"access_token":FIRST,"refresh_token":REFRESH}).to_string(),
+        )
+        .await;
+        let mut text = String::new();
+        let mut stderr = String::new();
+        let (_, _, status) = tokio::join!(
+            rx.read_to_string(&mut text),
+            err.read_to_string(&mut stderr),
+            child.wait()
+        );
+        redacted(&text);
+        redacted(&stderr);
+        for secret in [state, redirect, &fields["code_verifier"]] {
+            assert!(!text.contains(secret) && !stderr.contains(secret));
+        }
+        assert!(status.unwrap().success(), "{stderr}");
+        assert_eq!(text.trim(), "Signed in to openai-codex");
+    })
+    .await
+    .unwrap();
+}
+
+pub(super) async fn login_device(cli: &Cli) {
+    let sock = listen().await;
+    let issuer = url(&sock);
+    let mut cmd = cli.cmd(["login", "openai-codex", "--device-auth"]);
+    cmd.env("ION_OAUTH_ISSUER", &issuer);
+    let (out, ()) = tokio::join!(run(&mut cmd), async {
+        let (conn, _, body) = request(&sock, "/api/accounts/deviceauth/usercode").await;
+        assert_eq!(decode(&body), json!({"client_id":CLIENT}));
+        respond(
+            conn,
+            "200 OK",
+            "application/json",
+            &json!({"device_auth_id":DEVICE_ID,"user_code":"ONE-TIME","interval":0}).to_string(),
+        )
+        .await;
+        let (conn, _, body) = request(&sock, "/api/accounts/deviceauth/token").await;
+        assert_eq!(
+            decode(&body),
+            json!({"device_auth_id":DEVICE_ID,"user_code":"ONE-TIME"})
+        );
+        respond(conn, "403 Forbidden", "application/json", "pending").await;
+        let (conn, _, _) = request(&sock, "/api/accounts/deviceauth/token").await;
+        respond(conn, "200 OK", "application/json", &json!({"authorization_code":DEVICE_CODE,"code_verifier":DEVICE_VERIFIER,"code_challenge":"challenge"}).to_string()).await;
+        let (conn, _, body) = request(&sock, "/oauth/token").await;
+        let fields = form(&body);
+        assert_eq!(fields["code"], DEVICE_CODE);
+        assert_eq!(fields["code_verifier"], DEVICE_VERIFIER);
+        assert_eq!(
+            fields["redirect_uri"],
+            format!("{issuer}/deviceauth/callback")
+        );
+        respond(
+            conn,
+            "200 OK",
+            "application/json",
+            &json!({"access_token":FIRST,"refresh_token":REFRESH}).to_string(),
+        )
+        .await;
+    });
+    assert_eq!(
+        checked(out),
+        format!("Open {issuer}/codex/device and enter code ONE-TIME\nSigned in to openai-codex\n")
+    );
+}
+
+#[tokio::test]
+async fn login_refresh_device_relogin_offline_reports_and_logout() {
+    let cli = Cli::new();
+    let sock = listen().await;
+    let issuer = url(&sock);
+    checked(cli.run(&["use", "openai-codex", MODEL]).await);
+    let config = cli.home().join("config.json");
+    let saved = fs::read(&config).unwrap();
+    login_browser(&cli, &sock).await;
+    for args in [["doctor", "--json"], ["models", "--json"]] {
+        let out = run(cli
+            .cmd(args)
+            .env("ION_OAUTH_ISSUER", "https://invalid.example")
+            .env("ION_CODEX_ENDPOINT", "https://invalid.example"))
+        .await;
+        let doc = decode(&checked(out));
+        assert_eq!(doc["codex_auth"]["status"], "ready");
+        assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
+        assert!(doc["route_error"].is_null());
+    }
+    assert!(checked(cli.run(&["models"]).await).contains("(subscription, CodexResponses)  ready"));
+    assert!(checked(cli.run(&["doctor"]).await).contains("openai-codex subscription: ready"));
+    let mut cmd = cli.cmd(["--no-session", "-p", "hello", "--no-tools"]);
+    cmd.env("ION_OAUTH_ISSUER", &issuer)
+        .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex"))
+        .env("OPENAI_API_KEY", API_KEY);
+    let (out, ()) = tokio::join!(run(&mut cmd), async {
+        for (tok, status, ty, body) in [
+            (FIRST, "401 Unauthorized", "application/json", json!({"error":{"message":FIRST}}).to_string()),
+            (SECOND, "200 OK", "text/event-stream", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Codex reply\"}\n\ndata: {\"type\":\"response.done\",\"response\":{\"status\":\"completed\",\"id\":\"reply\"}}\n\n".into()),
+        ] {
+            let (conn, hdr, req) = request(&sock, "/backend-api/codex/responses").await;
+            assert_eq!(hdr["authorization"], format!("Bearer {tok}"));
+            assert_eq!(hdr["chatgpt-account-id"], "cli-account");
+            assert_eq!(hdr["originator"], "ion");
+            assert_eq!(decode(&req)["model"], MODEL);
+            respond(conn, status, ty, &body).await;
+            if tok == FIRST {
+                let (conn, _, body) = request(&sock, "/oauth/token").await;
+                let fields = form(&body);
+                assert_eq!(fields["grant_type"], "refresh_token");
+                assert_eq!(fields["refresh_token"], REFRESH);
+                respond(conn, "200 OK", "application/json", &json!({"access_token":SECOND,"refresh_token":ROTATED}).to_string()).await;
+            }
+        }
+    });
+    assert_eq!(checked(out).trim(), "Codex reply");
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    login_device(&cli).await;
+    assert_eq!(
+        checked(cli.run(&["logout"]).await).trim(),
+        "Signed out of openai-codex"
+    );
+    assert!(!cli.home().join("auth.json").exists());
+    assert_eq!(
+        checked(cli.run(&["logout", "openai-codex"]).await).trim(),
+        "Already signed out of openai-codex"
+    );
+    assert_eq!(fs::read(&config).unwrap(), saved);
+    let out = cli.run(&["doctor", "--json"]).await;
+    assert!(!out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    redacted(&text);
+    let doc = decode(&text);
+    assert_eq!(doc["codex_auth"]["status"], "signed_out");
+    assert!(
+        doc["route_error"]
+            .as_str()
+            .unwrap()
+            .contains("run ion login")
+    );
+}
+
+#[tokio::test]
+async fn reserved_routes_and_non_loopback_overrides_fail_closed() {
+    let cli = Cli::new();
+    for args in [
+        &[
+            "use",
+            "openai-codex",
+            MODEL,
+            "--endpoint",
+            "http://127.0.0.1:8080",
+        ][..],
+        &[
+            "use",
+            "openai-codex",
+            MODEL,
+            "--api-key-env",
+            "OPENAI_API_KEY",
+        ],
+        &[
+            "use",
+            "openai-codex",
+            MODEL,
+            "--api-key-env",
+            "OTHER_SECRET",
+        ],
+        &["use", "openai-codex", MODEL, "--wire", "responses"],
+        &["use", "openai", MODEL, "--wire", "codex"],
+        &["login", "openai"],
+        &["logout", "anthropic"],
+    ] {
+        let out = cli.run(args).await;
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!cli.home().join("auth.json").exists());
+    assert!(!cli.home().join("config.json").exists());
+    checked(
+        cli.run(&["use", "openai-codex", MODEL, "--wire", "codex"])
+            .await,
+    );
+    for (env, args) in [
+        ("ION_OAUTH_ISSUER", &["login", "--no-browser"][..]),
+        ("ION_CODEX_ENDPOINT", &["-p", "hello", "--no-session"][..]),
+    ] {
+        for url in [
+            "https://localhost",
+            "http://external.example/secret",
+            "http://127.0.0.2",
+            "http://localhost/?secret",
+        ] {
+            let out = run(cli.cmd(args).env(env, url)).await;
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(err.contains(env) && err.contains("loopback"));
+            assert!(!err.contains(url));
+        }
+    }
+    let out = run(cli
+        .cmd(["-p", "hello", "--no-session"])
+        .env("OPENAI_API_KEY", API_KEY))
+    .await;
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("run ion login"));
+    assert!(!err.contains("OPENAI_API_KEY"));
+    redacted(&err);
+}

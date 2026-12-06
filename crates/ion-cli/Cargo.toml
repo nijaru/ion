@@ -34,5 +34,5 @@ tokio = { workspace = true, features = ["net", "process", "time"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 rustix = { version = "1.1.6", features = ["fs", "pty", "termios"] }
 
-[target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["signal"] }
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.3", default-features = false, features = ["signal", "term"] }

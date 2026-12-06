@@ -1,5 +1,6 @@
 //! File and shell tools for the Ion runtime.
 
+pub mod auth;
 mod bash;
 mod child_env;
 #[cfg(feature = "code-mode")]
