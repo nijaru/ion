@@ -26,7 +26,7 @@ mod terminal;
 mod tests;
 mod turns;
 mod usage;
-pub use host::{ModelMeta, ModelPricing, ModelRoute, TuiHost};
+pub use host::{ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost};
 pub use terminal::{run_terminal, run_terminal_with_host, run_terminal_with_mode};
 
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +57,7 @@ pub enum Action {
     Model(String),
     Think(Option<Effort>),
     SaveToolDisplay(ToolDisplay),
+    SaveStatusOptions(StatusOptions),
     New,
     Sessions,
     Switch(String),
@@ -94,6 +95,7 @@ pub struct TuiApp {
     prev_visible_group: ItemGroup,
     flush_group: Option<usize>,
     tool_display: ToolDisplay,
+    status_options: StatusOptions,
     pending_row: Option<bool>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -142,6 +144,7 @@ impl TuiApp {
             prev_visible_group: ItemGroup::Other,
             flush_group: None,
             tool_display: ToolDisplay::default(),
+            status_options: StatusOptions::default(),
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),

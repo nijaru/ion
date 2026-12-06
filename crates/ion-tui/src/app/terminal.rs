@@ -75,6 +75,7 @@ mod local {
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
         app.tool_display = host.tool_display();
+        app.status_options = host.status_options();
         app.set_mode(mode);
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.set_inline_origin(tty.initial_cursor());
@@ -110,6 +111,13 @@ mod local {
             next.surface = app.surface;
             next.dock = app.dock;
             next.tool_display = app.tool_display;
+            next.status_options = app.status_options;
+            next.actions.extend(app.actions.drain(..).filter(|action| {
+                matches!(
+                    action,
+                    Action::SaveStatusOptions(_) | Action::SaveToolDisplay(_)
+                )
+            }));
             app = next;
         }
     }
@@ -155,11 +163,20 @@ mod local {
                     Action::SaveToolDisplay(display) => Some(*display),
                     _ => None,
                 });
+                let opts = app.actions.iter().rev().find_map(|action| match action {
+                    Action::SaveStatusOptions(opts) => Some(*opts),
+                    _ => None,
+                });
                 stop(session).await?;
                 clear_dock(app, out).await?;
                 if let Some(display) = display {
                     host.save_tool_display(display).map_err(|err| {
                         io::Error::other(format!("Could not save tool display: {err}"))
+                    })?;
+                }
+                if let Some(opts) = opts {
+                    host.save_status_options(opts).map_err(|err| {
+                        io::Error::other(format!("Could not save status options: {err}"))
                     })?;
                 }
                 return Ok(None);

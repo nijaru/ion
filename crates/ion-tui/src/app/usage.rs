@@ -20,6 +20,24 @@ impl SessionUsage {
         self.prices.insert(model, price);
     }
 
+    pub fn tokens_label(&self) -> Option<String> {
+        let t = self.totals;
+        (t != Usage::default()).then(|| format!("↑{} ↓{}", count(t.input), count(t.output)))
+    }
+
+    pub fn cost_label(&self) -> Option<String> {
+        let cost = self.cost_usd;
+        if cost <= 0.0 || !cost.is_finite() {
+            None
+        } else if cost >= 1.0 {
+            Some(format!("${cost:.2}"))
+        } else if cost < 0.0005 {
+            Some("<$0.001".into())
+        } else {
+            Some(format!("${cost:.3}"))
+        }
+    }
+
     pub fn record(&mut self, entry: &Entry, host: &impl TuiHost) {
         match entry {
             Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. } => {
@@ -61,6 +79,16 @@ pub(super) fn context(u: Usage) -> u64 {
 pub(super) fn cache_hit(u: Usage) -> Option<f64> {
     (u.input > 0 && (u.cache_read > 0 || u.cache_write > 0))
         .then(|| (100.0 * u.cache_read as f64 / u.input as f64).min(100.0))
+}
+
+pub(super) fn count(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..10_000 => format!("{:.1}k", n as f64 / 1_000.0),
+        10_000..1_000_000 => format!("{:.0}k", n as f64 / 1_000.0),
+        1_000_000..10_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
+        _ => format!("{:.0}M", n as f64 / 1_000_000.0),
+    }
 }
 
 fn cost(u: Usage, p: ModelPricing) -> f64 {

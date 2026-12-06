@@ -12,7 +12,9 @@ use ion_coding::{
 };
 use ion_core::{Entry, Seq, SqliteHistory};
 use ion_runtime::{HttpProvider, Session};
-use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, ToolDisplay, TuiHost};
+use ion_tui::{
+    ModelMeta, ModelPricing, ModelRoute, PickerRow, StatusOptions, ToolDisplay, TuiHost,
+};
 use ion_wire::{ContentPart, ModelRef};
 
 use crate::Result;
@@ -32,6 +34,25 @@ impl<'a> Host<'a> {
             mcp,
             ephemeral,
         }
+    }
+
+    fn ui(&self) -> UiSettings {
+        let s = self.setup;
+        if s.home.path().join("config.json").is_file() {
+            s.home.load().map_or(s.cfg.ui, |cfg| cfg.ui)
+        } else {
+            s.cfg.ui
+        }
+    }
+
+    fn save_ui(&self, update: impl FnOnce(&mut UiSettings)) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                update(&mut cfg.ui);
+                Ok(())
+            })
+            .map_err(|err| err.to_string())
     }
 
     fn route(&self, id: &str) -> Option<Route> {
@@ -135,12 +156,7 @@ impl TuiHost for Host<'_> {
     }
 
     fn tool_display(&self) -> ToolDisplay {
-        let s = self.setup;
-        let ui = if s.home.path().join("config.json").is_file() {
-            s.home.load().map_or(s.cfg.ui, |cfg| cfg.ui)
-        } else {
-            s.cfg.ui
-        };
+        let ui = self.ui();
         ToolDisplay {
             grouped: ui.group_tools,
             inline_diffs: ui.inline_diffs,
@@ -148,16 +164,29 @@ impl TuiHost for Host<'_> {
     }
 
     fn save_tool_display(&self, display: ToolDisplay) -> std::result::Result<(), String> {
-        self.setup
-            .home
-            .update_config::<_, ConfigError>(|cfg| {
-                cfg.ui = UiSettings {
-                    group_tools: display.grouped,
-                    inline_diffs: display.inline_diffs,
-                };
-                Ok(())
-            })
-            .map_err(|err| err.to_string())
+        self.save_ui(|ui| {
+            ui.group_tools = display.grouped;
+            ui.inline_diffs = display.inline_diffs;
+        })
+    }
+
+    fn status_options(&self) -> StatusOptions {
+        let ui = self.ui();
+        StatusOptions {
+            show_tokens: ui.show_tokens,
+            show_cache_hit: ui.show_cache_hit,
+        }
+    }
+
+    fn save_status_options(&self, opts: StatusOptions) -> std::result::Result<(), String> {
+        self.save_ui(|ui| {
+            ui.show_tokens = opts.show_tokens;
+            ui.show_cache_hit = opts.show_cache_hit;
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        self.setup.opts.read_only
     }
 
     fn model_meta(&self, model: &ModelRef) -> ModelMeta {
@@ -379,209 +408,4 @@ fn age(now: SystemTime, modified: SystemTime) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use clap::Parser;
-    use ion_coding::{
-        ChildEnv,
-        config::{Config, IonHome, Route},
-        mcp::McpConfig,
-    };
-    use ion_runtime::ScriptedProvider;
-    use ion_wire::{Effort, Response, StopReason, http::WireFormat};
-
-    use super::*;
-    use crate::{
-        args::Cli,
-        setup::{model_ref, profile::Options},
-    };
-
-    #[test]
-    fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in [
-            ".git",
-            "target",
-            "src/node_modules",
-            ".venv",
-            "__pycache__",
-            "dist",
-            "build",
-            "src",
-        ] {
-            let path = dir.path().join(name);
-            fs::create_dir_all(&path).unwrap();
-            fs::write(path.join("file"), "").unwrap();
-        }
-        fs::write(dir.path().join("README.md"), "").unwrap();
-        fs::write(dir.path().join("src/.git"), "").unwrap();
-        #[cfg(unix)]
-        {
-            fs::write(dir.path().join("src/bad\nname"), "").unwrap();
-            let path = dir.path().join("bad\x1bdir");
-            fs::create_dir(&path).unwrap();
-            fs::write(path.join("file"), "").unwrap();
-        }
-        assert_eq!(workspace_files(dir.path()), ["README.md", "src/file"]);
-    }
-
-    #[tokio::test]
-    async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
-        let dir = tempfile::tempdir().unwrap();
-        let route = Route {
-            provider: "desktop".into(),
-            model: "local-model".into(),
-            wire: WireFormat::ChatCompletions,
-            endpoint: "http://127.0.0.1:8000/v1".into(),
-            api_key_env: None,
-            chat_token_field: None,
-            context_window: Some(262_144),
-            pricing: None,
-        };
-        let alt = Route {
-            provider: "desktop".into(),
-            model: "alt-model".into(),
-            wire: WireFormat::ChatCompletions,
-            endpoint: "http://127.0.0.1:8001/v1".into(),
-            api_key_env: None,
-            chat_token_field: None,
-            context_window: Some(128_000),
-            pricing: None,
-        };
-        let cli =
-            Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
-        let mut setup = Setup {
-            home: IonHome::new(dir.path().join("ion")),
-            client: Arc::new(ScriptedProvider::new([Response {
-                parts: vec![ContentPart::Text("done".into())],
-                stop: StopReason::EndTurn,
-                usage: None,
-                response_id: None,
-            }])),
-            model: model_ref(route.clone()),
-            cfg: Arc::new(Config {
-                active: Some(route.clone()),
-                routes: vec![route.clone(), alt.clone()],
-                ui: UiSettings {
-                    group_tools: false,
-                    inline_diffs: true,
-                },
-                ..Config::default()
-            }),
-            opts: Options::from(&cli),
-            env: ChildEnv::default(),
-            mcp_cfg: McpConfig::default(),
-        };
-        let resolver = setup.resolver();
-        setup
-            .opts
-            .prepare(&setup.cfg.compaction, route.context_window, resolver)
-            .unwrap();
-        let host = Host::new(&setup, None, false);
-        assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
-        let rows = host.models();
-        assert_eq!(
-            rows.iter()
-                .map(|r| (r.id.as_str(), r.available))
-                .collect::<Vec<_>>(),
-            [("desktop/local-model", true), ("desktop/alt-model", true)]
-        );
-        assert_eq!(
-            host.tool_display(),
-            ToolDisplay {
-                grouped: false,
-                inline_diffs: true
-            }
-        );
-        host.model("desktop/alt-model").unwrap();
-        let display = ToolDisplay {
-            grouped: true,
-            inline_diffs: false,
-        };
-        host.save_tool_display(display).unwrap();
-        assert_eq!(Host::new(&setup, None, false).tool_display(), display);
-        let cfg = setup.home.load().unwrap();
-        assert_eq!(
-            cfg.ui,
-            UiSettings {
-                group_tools: true,
-                inline_diffs: false
-            }
-        );
-        assert_eq!(cfg.active.as_ref().map(|r| &r.model), Some(&alt.model));
-        setup
-            .home
-            .update_config::<_, ConfigError>(|cfg| {
-                if let Some(r) = &mut cfg.active {
-                    r.context_window = Some(150_000);
-                    r.pricing = Some(ion_coding::config::Pricing {
-                        input: 0.0,
-                        output: 0.0,
-                        cache_read: 0.0,
-                        cache_write: 0.0,
-                    });
-                }
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(
-            host.model_meta(&model_ref(alt)),
-            ModelMeta {
-                context_window: Some(150_000),
-                pricing: Some(ModelPricing::default())
-            }
-        );
-
-        let source = setup
-            .open_at(Some(dir.path().into()), false, None, false, None)
-            .await
-            .unwrap();
-        let settings = source.settings().await.unwrap();
-        assert_eq!(settings.context_window, Some(262_144));
-        assert!(settings.auto_compact);
-        source.set_effort(Some(Effort::High)).await.unwrap();
-        source.prompt("Remember the working context").await.unwrap();
-        let rows = host.sessions().await.unwrap();
-        let [row] = rows.as_slice() else {
-            panic!("expected one recent session")
-        };
-        assert!(row.label.contains("just now"));
-        assert!(row.label.contains("Remember the working context"));
-
-        let fresh = host.open(&source, None).await.unwrap();
-        assert_ne!(source.id(), fresh.id());
-        assert!(fresh.page(Seq(0), 1).await.unwrap().is_empty());
-        assert_eq!(fresh.settings().await.unwrap().effort, Some(Effort::High));
-        let id = source.id().clone();
-        source.close().await.unwrap();
-
-        let other = dir.path().join("other");
-        fs::create_dir(&other).unwrap();
-        fs::write(other.join("other.txt"), "").unwrap();
-        let current = setup
-            .open_at(Some(other.clone()), true, None, false, None)
-            .await
-            .unwrap();
-        let reopened = host.open(&current, Some(&row.id)).await.unwrap();
-        assert_eq!(reopened.id(), &id);
-        let old = dir.path().canonicalize().unwrap();
-        let cwd = other.canonicalize().unwrap();
-        let settings = reopened.settings().await.unwrap();
-        assert_eq!(settings.cwd, cwd);
-        assert_eq!(settings.context_window, Some(262_144));
-        assert_eq!(host.discover_files(settings.cwd).await, ["other.txt"]);
-        assert_eq!(
-            host.workspace_notice(&reopened).await.unwrap(),
-            Some(format!(
-                "Session last used {}; active workspace is {}",
-                old.display(),
-                cwd.display()
-            ))
-        );
-        current.close().await.unwrap();
-        assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
-        reopened.close().await.unwrap();
-        fresh.close().await.unwrap();
-    }
-}
+mod tests;

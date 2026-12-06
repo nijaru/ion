@@ -48,18 +48,23 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     );
     assert!(app.status.is_none());
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
-    let [Some(row), None] = app.footer.lines(100, 24, &app.usage, false, false) else {
-        unreachable!()
+    app.status_options.show_tokens = true;
+    let line = |app: &TuiApp| {
+        app.footer
+            .lines(100, 24, &app.usage, app.status_options, false, 0)[0]
+            .clone()
+            .unwrap()
+            .text()
     };
-    assert!(row.text().contains("↑42 ↓0 $0.000 0.0%/262k (auto)"));
-    assert!(row.text().ends_with("priced"));
+    let row = line(&app);
+    assert!(row.contains("0/262k · ↑42 ↓0"));
+    assert!(!row.contains('$'));
+    assert!(row.ends_with("priced"));
     host_action(&s, &Host, &mut app, Action::Model("unknown".into())).await;
     assert_eq!(s.settings().await.unwrap().context_window, None);
-    let [Some(row), None] = app.footer.lines(100, 24, &app.usage, false, false) else {
-        unreachable!()
-    };
-    assert!(row.text().contains("↑42 ↓0"));
-    assert!(!row.text().contains('$'));
+    let row = line(&app);
+    assert!(row.contains("↑42 ↓0"));
+    assert!(!row.contains('$'));
     s.close().await.unwrap();
 }
 

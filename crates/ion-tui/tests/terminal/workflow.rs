@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_runtime::{CloseMode, Session};
-use ion_tui::{ModelRoute, PickerRow, ToolDisplay, TuiHost, run_terminal_with_host};
+use ion_tui::{ModelRoute, PickerRow, StatusOptions, ToolDisplay, TuiHost, run_terminal_with_host};
 
 use super::*;
 
@@ -14,6 +14,7 @@ struct Host<'a> {
     opens: RefCell<Vec<Option<String>>>,
     scans: RefCell<Vec<PathBuf>>,
     saves: RefCell<Vec<ToolDisplay>>,
+    status_saves: RefCell<Vec<StatusOptions>>,
 }
 
 impl TuiHost for Host<'_> {
@@ -50,6 +51,18 @@ impl TuiHost for Host<'_> {
 
     fn save_tool_display(&self, display: ToolDisplay) -> Result<(), String> {
         self.saves.borrow_mut().push(display);
+        Ok(())
+    }
+
+    fn status_options(&self) -> StatusOptions {
+        StatusOptions {
+            show_tokens: false,
+            show_cache_hit: true,
+        }
+    }
+
+    fn save_status_options(&self, opts: StatusOptions) -> Result<(), String> {
+        self.status_saves.borrow_mut().push(opts);
         Ok(())
     }
 
@@ -119,6 +132,7 @@ pub(super) async fn fixture(dir: &Path) {
         opens: RefCell::default(),
         scans: RefCell::default(),
         saves: RefCell::default(),
+        status_saves: RefCell::default(),
     };
     run_terminal_with_host(&mut session, Mode::Inline, &host, None)
         .await
@@ -137,6 +151,19 @@ pub(super) async fn fixture(dir: &Path) {
             ToolDisplay {
                 grouped: true,
                 inline_diffs: false
+            },
+        ]
+    );
+    assert_eq!(
+        host.status_saves.into_inner(),
+        [
+            StatusOptions {
+                show_tokens: true,
+                show_cache_hit: true
+            },
+            StatusOptions {
+                show_tokens: true,
+                show_cache_hit: false
             },
         ]
     );
@@ -210,6 +237,8 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("\x1b[?2026l");
     pty.send("\r");
     pty.wait_for("\x1b[?25h");
+    pty.send("/status tokens on\r");
+    pty.wait_for("Status: tokens on, cache on");
     pty.send("/new\r");
     pty.wait_for("workflow/fresh");
     pty.send("/tools\r");
@@ -222,13 +251,15 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\r");
     pty.wait_for("SEED_SAVED");
     pty.wait_for("workflow/saved");
+    pty.send("/status\r");
+    pty.wait_for("Status: tokens on, cache on");
     pty.send("@sa");
     pty.wait_for("@saved-workspace.txt");
     pty.send("\x03BLOCKPROMPT\r");
     pty.wait_for("Working");
     pty.send("/foo\r");
     pty.wait_for("Unknown command \"/foo\". Type /help for commands.");
-    pty.send("/tools group\r/quit\r");
+    pty.send("/tools group\r/status cache off\r/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();
 }

@@ -390,7 +390,7 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     assert!(row.starts_with("ion-tui"), "{row}");
     assert!(row.ends_with("qwen4-35b-a3b · high"), "{row}");
     assert!(row.contains(" · ephemeral"));
-    assert!(row.contains("0.0%/262k (auto)"));
+    assert!(row.contains("0/262k · ephemeral"));
     assert!(!row.contains("/help") && !row.contains("desktop/"));
     app.render(now, &mut out).unwrap();
     let ansi = String::from_utf8(out.into_inner()).unwrap();
@@ -560,7 +560,8 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.text(), "  │ **thought**");
             assert_eq!(row.spans[1].style, THINK);
             assert!(
-                app.footer.lines(80, 24, &app.usage, true, app.thinking)[0]
+                app.footer
+                    .lines(80, 24, &app.usage, app.status_options, app.thinking, 0)[0]
                     .as_ref()
                     .is_some_and(|row| row.text() == "thinking")
             );

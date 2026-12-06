@@ -35,7 +35,10 @@ pub(super) async fn host_action(
     action: Action,
 ) -> Option<Session> {
     app.scheduler.immediate();
-    if !matches!(action, Action::SaveToolDisplay(_)) {
+    if !matches!(
+        action,
+        Action::SaveToolDisplay(_) | Action::SaveStatusOptions(_)
+    ) {
         app.status = None;
     }
     match change(session, host, app, action).await {
@@ -70,6 +73,10 @@ async fn change(
         Action::SaveToolDisplay(display) => {
             host.save_tool_display(display)
                 .map_err(|err| format!("Could not save tool display: {err}"))?;
+        }
+        Action::SaveStatusOptions(opts) => {
+            host.save_status_options(opts)
+                .map_err(|err| format!("Could not save status options: {err}"))?;
         }
         Action::Think(effort) => {
             session.set_effort(effort).await.map_err(notice)?;

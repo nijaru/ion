@@ -85,9 +85,14 @@ impl TuiApp {
                 None,
             ]
         } else {
-            let context_active = self.active.is_some() || !self.transcript.items().is_empty();
-            self.footer
-                .lines(w, h, &self.usage, context_active, self.thinking)
+            self.footer.lines(
+                w,
+                h,
+                &self.usage,
+                self.status_options,
+                self.thinking,
+                self.follow_ups.len(),
+            )
         };
         let footer = take(&mut y, footer_rows.iter().flatten().count() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {

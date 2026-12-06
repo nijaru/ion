@@ -68,59 +68,114 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     let mut f = footer();
     f.meta.context_window = Some(262_144);
     let mut u = SessionUsage::default();
-    assert_eq!(f.context(&u, false), Some(("0.0%/262k (auto)".into(), DIM)));
-    assert!(
-        !f.lines(80, 24, &u, false, false)[0]
-            .as_ref()
+    let opts = StatusOptions::default();
+    let line = |f: &Footer, u: &SessionUsage| {
+        f.lines(80, 24, u, opts, false, 0)[0]
+            .clone()
             .unwrap()
             .text()
-            .contains('$')
-    );
+    };
     f.meta.pricing = Some(Default::default());
-    assert_eq!(f.stats(&u), ["$0.000"]);
+    assert!(line(&f, &u).starts_with("project (main) · 0/262k  "));
+    u.totals = ion_wire::Usage {
+        input: 32_000,
+        output: 2_000,
+        cache_read: 23_680,
+        cache_write: 100,
+    };
+    u.last = Some(u.totals);
+    assert_eq!(
+        line(&f, &u),
+        format!("{:<69}qwen · high", "project (main) · 34k/262k 13%")
+    );
+
     f.settings.as_mut().unwrap().context_window = Some(1000);
     for (input, pct, style) in [
-        (700, "70.0", DIM),
-        (701, "70.1", WARN),
-        (900, "90.0", WARN),
-        (901, "90.1", ERR),
+        (700, 70, DIM),
+        (701, 70, WARN),
+        (900, 90, WARN),
+        (901, 90, ERR),
     ] {
         u.last = Some(ion_wire::Usage {
             input,
             ..Default::default()
         });
-        let [Some(row), None] = f.lines(80, 24, &u, true, false) else {
+        let [Some(row), None] = f.lines(80, 24, &u, opts, false, 0) else {
             unreachable!()
         };
         assert!(
             row.spans
                 .iter()
-                .any(|s| s.style == style && s.text.contains(&format!("{pct}%/1.0k (auto)")))
+                .any(|s| s.style == style && s.text.contains(&format!("{input}/1.0k {pct}%")))
         );
     }
     u.last = None;
     u.compacted = true;
-    assert_eq!(f.context(&u, true), Some(("?/1.0k (auto)".into(), DIM)));
+    assert!(line(&f, &u).contains(" · ?/1.0k  "));
+    f.settings.as_mut().unwrap().context_tokens = Some(0);
+    assert!(line(&f, &u).contains(" · 0/1.0k  "));
     f.meta.context_window = None;
-    let s = f.settings.as_mut().unwrap();
-    s.context_window = None;
-    s.context_tokens = Some(250);
-    assert_eq!(f.context(&u, true), Some(("ctx 250".into(), DIM)));
+    f.settings.as_mut().unwrap().context_window = None;
+    assert!(line(&f, &u).starts_with("project (main)  "));
+    f.settings.as_mut().unwrap().context_tokens = Some(250);
+    assert!(line(&f, &u).contains(" · ctx 250  "));
+}
+
+#[test]
+fn cost_precision_and_telemetry_are_independent() {
+    let f = footer();
+    let mut u = SessionUsage::default();
+    u.totals = ion_wire::Usage {
+        input: 12_000,
+        output: 1_800,
+        cache_read: 8_880,
+        cache_write: 100,
+    };
+    u.last = Some(u.totals);
+    for (tokens, cache, expected) in [
+        (false, false, ""),
+        (true, false, " · ↑12k ↓1.8k"),
+        (false, true, " · 74% cached"),
+        (true, true, " · ↑12k ↓1.8k · 74% cached"),
+    ] {
+        let opts = StatusOptions {
+            show_tokens: tokens,
+            show_cache_hit: cache,
+        };
+        for (cost, label) in [
+            (-1.0, ""),
+            (0.0, ""),
+            (0.0001, " · <$0.001"),
+            (0.039, " · $0.039"),
+            (1.25, " · $1.25"),
+        ] {
+            u.cost_usd = cost;
+            let [Some(row), None] = f.lines(100, 24, &u, opts, false, 0) else {
+                unreachable!()
+            };
+            let left = row.text();
+            assert_eq!(
+                left.split_once("  ").unwrap().0,
+                format!("project (main) · ctx 14k{label}{expected}")
+            );
+        }
+    }
 }
 
 #[test]
 fn footer_uses_display_width_and_keeps_the_model_visible() {
     let mut f = footer();
     let u = SessionUsage::default();
+    let opts = StatusOptions::default();
     assert_eq!(
-        f.lines(40, 24, &u, false, false)[0]
+        f.lines(40, 24, &u, opts, false, 0)[0]
             .as_ref()
             .unwrap()
             .text(),
         "project (main)               qwen · high"
     );
     f.multi_provider = true;
-    let [Some(ws), Some(model)] = f.lines(23, 8, &u, false, true) else {
+    let [Some(ws), Some(model)] = f.lines(23, 8, &u, opts, true, 0) else {
         unreachable!()
     };
     assert_eq!(ws.text(), "project (main) · think…");
@@ -131,7 +186,7 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
     for w in 1..30 {
         for h in [7, 8] {
-            for row in f.lines(w, h, &u, false, false).into_iter().flatten() {
+            for row in f.lines(w, h, &u, opts, false, 0).into_iter().flatten() {
                 assert!(width(&row.text(), w) <= usize::from(w), "{row:?}");
             }
         }

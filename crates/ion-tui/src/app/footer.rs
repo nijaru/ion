@@ -3,8 +3,8 @@ use std::{env, fs::File, io::Read, path::Path};
 use ion_runtime::{Session, SessionSettings};
 
 use super::{
-    ModelMeta, TuiHost,
-    usage::{self, SessionUsage},
+    ModelMeta, StatusOptions, TuiHost,
+    usage::{self, SessionUsage, count},
 };
 use crate::{
     Style,
@@ -21,6 +21,7 @@ pub(super) struct Footer {
     pub meta: ModelMeta,
     dir: String,
     ephemeral: bool,
+    read_only: bool,
     pub multi_provider: bool,
 }
 
@@ -56,6 +57,7 @@ impl Footer {
             meta,
             dir: single_line(&dir),
             ephemeral: session.history_path().is_none(),
+            read_only: host.read_only(),
             multi_provider,
         })
     }
@@ -71,126 +73,138 @@ impl Footer {
         w: u16,
         h: u16,
         usage: &SessionUsage,
-        context_active: bool,
+        opts: StatusOptions,
         thinking: bool,
+        queued: usize,
     ) -> [Option<Row>; 2] {
-        let ws = [
-            (!self.dir.is_empty()).then_some(self.dir.as_str()),
+        let queue = (queued > 0).then(|| format!("{queued} queued"));
+        let badges = [
+            self.read_only.then_some("read-only"),
             self.ephemeral.then_some("ephemeral"),
+            self.settings
+                .as_ref()
+                .is_some_and(|s| !s.auto_compact)
+                .then_some("no-compact"),
             thinking.then_some("thinking"),
+            queue.as_deref(),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let right = self.model();
-        let parts = self.stats(usage);
-        let ctx = self.context(usage, context_active);
-        let mut stats = Row::default();
-        for text in &parts {
-            append(&mut stats, " ", text, DIM);
-        }
-        if let Some((text, style)) = &ctx {
-            append(&mut stats, " ", text, *style);
-        }
+        let (model, right) = self.model();
+        let ctx = self.context(usage);
+        let (text, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
+        let cost = usage.cost_label();
+        let tokens = opts.show_tokens.then(|| usage.tokens_label()).flatten();
+        let cache = usage
+            .last
+            .filter(|_| opts.show_cache_hit)
+            .and_then(usage::cache_hit)
+            .map(|pct| format!("{pct:.0}% cached"));
+        let telemetry = [tokens.as_deref(), cache.as_deref()];
 
         let mut left = Row::default();
-        left.push(&ws, DIM);
-        if !ws.is_empty() && !stats.spans.is_empty() {
-            left.push(" · ", DIM);
+        append(&mut left, &self.dir, DIM);
+        append(&mut left, &text, style);
+        for s in [cost.as_deref(), telemetry[0], telemetry[1]]
+            .into_iter()
+            .flatten()
+        {
+            append(&mut left, s, DIM);
         }
-        for span in &stats.spans {
-            left.push(&span.text, span.style);
-        }
-        let sep = if left.spans.is_empty() || right.is_empty() {
-            0
-        } else {
-            2
-        };
-        if cols(&left, w) + sep + width(&right, w) <= usize::from(w) {
+        append(&mut left, &badges, DIM);
+        if fits(&left, &right, w) {
             return [Some(split(left, &right, w)), None];
         }
-        let room =
-            usize::from(w).saturating_sub(width(&right, w) + usize::from(!right.is_empty()) * 2);
-        if h >= 8 && !ws.is_empty() {
-            let stats = if ctx.is_some() && cols(&stats, w) > room {
-                priority(w, room, ctx.as_ref(), &parts, "")
-            } else {
-                stats
-            };
-            return [
-                Some(Row::plain(clip(&ws, w), DIM)),
-                Some(split(stats, &right, w)),
-            ];
+
+        let mut ws = Row::default();
+        append(&mut ws, &self.dir, DIM);
+        append(&mut ws, &badges, DIM);
+        let wrap = h >= 8 && !ws.spans.is_empty();
+        let short = match ctx {
+            Some(ctx @ Context::Window { .. }) => ctx.label(),
+            _ => text.clone(),
+        };
+        let (mut left, right) =
+            priority(w, &right, &model, [&text, &short], style, cost.as_deref());
+        if wrap {
+            for s in telemetry.into_iter().flatten() {
+                let mut next = left.clone();
+                append(&mut next, s, DIM);
+                if fits(&next, &right, w) {
+                    left = next;
+                }
+            }
+            [
+                Some(Row::plain(clip(&ws.text(), w), DIM)),
+                Some(split(left, &right, w)),
+            ]
+        } else {
+            [Some(split(left, &right, w)), None]
         }
-        let left = priority(w, room, ctx.as_ref(), &parts, &ws);
-        [Some(split(left, &right, w)), None]
     }
 
-    fn stats(&self, u: &SessionUsage) -> Vec<String> {
-        let mut parts = Vec::new();
-        let t = u.totals;
-        if t != Default::default() {
-            parts.push(format!("↑{}", count(t.input)));
-            parts.push(format!("↓{}", count(t.output)));
-            if t.cache_read > 0 {
-                parts.push(format!("R{}", count(t.cache_read)));
-            }
-            if t.cache_write > 0 {
-                parts.push(format!("W{}", count(t.cache_write)));
-            }
-            if let Some(pct) = u.last.and_then(usage::cache_hit) {
-                parts.push(format!("CH{pct:.0}%"));
-            }
+    pub fn stats(&self, u: &SessionUsage) -> String {
+        let mut out = Vec::new();
+        if let Some(ctx) = self.context(u) {
+            let label = ctx.label();
+            out.push(match ctx.percent() {
+                Some(pct) => format!("Context {label} ({pct:.0}%)"),
+                None => format!("Context {label}"),
+            });
         }
-        if u.cost_usd > 0.0 || self.meta.pricing.is_some() {
-            parts.push(format!("${:.3}", u.cost_usd));
+        if let Some(tokens) = u.tokens_label() {
+            out.push(format!("Tokens {tokens}"));
         }
-        parts
+        if let Some(pct) = u.last.and_then(usage::cache_hit) {
+            out.push(format!("Cache {pct:.0}% hit"));
+        }
+        if let Some(cost) = u.cost_label() {
+            out.push(format!("Cost {cost}"));
+        }
+        if out.is_empty() {
+            "No session stats yet".into()
+        } else {
+            out.join(" · ")
+        }
     }
 
-    fn context(&self, u: &SessionUsage, active: bool) -> Option<(String, Style)> {
-        let s = self.settings.as_ref()?;
+    fn context(&self, u: &SessionUsage) -> Option<Context> {
         let used = u
             .last
             .map(usage::context)
-            .or(s.context_tokens.filter(|&n| active || n > 0));
-        let Some(win) = s
-            .context_window
+            .or(self.settings.as_ref().and_then(|s| s.context_tokens));
+        let win = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.context_window)
             .or(self.meta.context_window)
-            .filter(|&n| n > 0)
-        else {
-            return used.map(|n| (format!("ctx {}", count(n)), DIM));
-        };
-        let auto = if s.auto_compact { " (auto)" } else { "" };
-        if u.compacted && used.is_none() {
-            return Some((format!("?/{}{auto}", count(win)), DIM));
+            .filter(|&n| n > 0);
+        match win {
+            Some(win) => Some(Context::Window {
+                used: used.or((!u.compacted).then_some(0)),
+                win,
+            }),
+            None => used.filter(|&n| n > 0).map(Context::Used),
         }
-        let pct = 100.0 * used.unwrap_or(0) as f64 / win as f64;
-        let style = if pct > 90.0 {
-            ERR
-        } else if pct > 70.0 {
-            WARN
-        } else {
-            DIM
-        };
-        Some((format!("{pct:.1}%/{}{auto}", count(win)), style))
     }
 
-    fn model(&self) -> String {
+    fn model(&self) -> (String, String) {
         let Some(s) = &self.settings else {
-            return String::new();
+            return (String::new(), String::new());
         };
-        let mut model = if self.multi_provider {
+        let model = if self.multi_provider {
             format!("{}/{}", s.model.provider.0, s.model.model.0)
         } else {
             s.model.model.0.clone()
         };
-        if let Some(effort) = s.effort {
-            model.push_str(" · ");
-            model.push_str(effort.label());
-        }
-        single_line(&model)
+        let model = single_line(&model);
+        let right = s.effort.map_or_else(
+            || model.clone(),
+            |effort| format!("{model} · {}", effort.label()),
+        );
+        (model, right)
     }
 
     pub fn hints_line(w: u16, filterable: bool) -> String {
@@ -212,35 +226,87 @@ impl Footer {
     }
 }
 
-fn priority(w: u16, room: usize, ctx: Option<&(String, Style)>, parts: &[String], ws: &str) -> Row {
-    let mut row = Row::default();
-    if let Some((text, style)) = ctx {
-        let short = text.trim_end_matches(" (auto)");
-        let pct = short.split_once('/').map_or(short, |(pct, _)| pct);
-        if let Some(text) = [text.as_str(), short, pct]
-            .into_iter()
-            .find(|s| width(s, w) <= room)
-        {
-            row.push(text, *style);
-        }
-    }
-    for (text, sep) in parts.iter().map(|s| (s.as_str(), " ")).chain([(ws, " · ")]) {
-        let pad = if row.spans.is_empty() {
-            0
-        } else {
-            width(sep, w)
-        };
-        if cols(&row, w) + pad + width(text, w) <= room {
-            append(&mut row, sep, text, DIM);
-        }
-    }
-    row
+#[derive(Clone, Copy)]
+enum Context {
+    Window { used: Option<u64>, win: u64 },
+    Used(u64),
 }
 
-fn append(row: &mut Row, sep: &str, text: &str, style: Style) {
+impl Context {
+    fn label(self) -> String {
+        match self {
+            Self::Window { used, win } => {
+                format!("{}/{}", used.map_or_else(|| "?".into(), count), count(win))
+            }
+            Self::Used(used) => count(used),
+        }
+    }
+
+    fn percent(self) -> Option<f64> {
+        match self {
+            Self::Window {
+                used: Some(used),
+                win,
+            } => Some(100.0 * used as f64 / win as f64),
+            _ => None,
+        }
+    }
+
+    fn status(self) -> (String, Style) {
+        let label = self.label();
+        if matches!(self, Self::Used(_)) {
+            return (format!("ctx {label}"), DIM);
+        }
+        match self.percent() {
+            Some(pct) if pct > 0.0 => {
+                let style = if pct > 90.0 {
+                    ERR
+                } else if pct > 70.0 {
+                    WARN
+                } else {
+                    DIM
+                };
+                (format!("{label} {pct:.0}%"), style)
+            }
+            _ => (label, DIM),
+        }
+    }
+}
+
+fn priority(
+    w: u16,
+    right: &str,
+    model: &str,
+    ctx: [&str; 2],
+    style: Style,
+    cost: Option<&str>,
+) -> (Row, String) {
+    for cost in cost.into_iter().chain([""]) {
+        for text in ctx {
+            let mut row = Row::default();
+            append(&mut row, text, style);
+            append(&mut row, cost, DIM);
+            for right in [right, model] {
+                if fits(&row, right, w) {
+                    return (row, right.into());
+                }
+            }
+            let room = usize::from(w).saturating_sub(cols(&row, w) + 2);
+            if room >= 8 {
+                return (row, clip(model, room as u16));
+            }
+        }
+    }
+    (
+        Row::default(),
+        clip(if model.is_empty() { ctx[0] } else { model }, w),
+    )
+}
+
+fn append(row: &mut Row, text: &str, style: Style) {
     if !text.is_empty() {
         if !row.spans.is_empty() {
-            row.push(sep, DIM);
+            row.push(" · ", DIM);
         }
         row.push(text, style);
     }
@@ -250,36 +316,22 @@ fn cols(row: &Row, w: u16) -> usize {
     width(&row.text(), w)
 }
 
+fn fits(left: &Row, right: &str, w: u16) -> bool {
+    let gap = usize::from(!left.spans.is_empty() && !right.is_empty()) * 2;
+    cols(left, w) + gap + width(right, w) <= usize::from(w)
+}
+
 fn split(mut left: Row, right: &str, w: u16) -> Row {
-    if right.is_empty() {
-        return left.clipped(w);
+    if !right.is_empty() {
+        let pad = usize::from(w) - width(right, w) - cols(&left, w);
+        left.push(&" ".repeat(pad), DIM);
+        left.push(right, DIM);
     }
-    let right = clip(right, w);
-    let room = usize::from(w) - width(&right, w);
-    let cap = room.saturating_sub(2);
-    if cols(&left, w) > cap {
-        left = left.clipped(cap as u16);
-        if cols(&left, w) > cap {
-            left = Row::plain("…", DIM);
-        }
-    }
-    left.push(&" ".repeat(room - cols(&left, w)), DIM);
-    left.push(&right, DIM);
     left
 }
 
 fn single_line(s: &str) -> String {
     s.replace(char::is_control, " ")
-}
-
-fn count(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        1000..10_000 => format!("{:.1}k", n as f64 / 1_000.0),
-        10_000..1_000_000 => format!("{:.0}k", n as f64 / 1_000.0),
-        1_000_000..10_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
-        _ => format!("{:.0}M", n as f64 / 1_000_000.0),
-    }
 }
 
 fn branch(cwd: &Path) -> Option<String> {

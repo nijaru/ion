@@ -21,6 +21,12 @@ pub struct ModelMeta {
     pub pricing: Option<ModelPricing>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatusOptions {
+    pub show_tokens: bool,
+    pub show_cache_hit: bool,
+}
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
@@ -39,6 +45,18 @@ pub trait TuiHost {
 
     fn save_tool_display(&self, _display: ToolDisplay) -> Result<(), String> {
         Ok(())
+    }
+
+    fn status_options(&self) -> StatusOptions {
+        StatusOptions::default()
+    }
+
+    fn save_status_options(&self, _opts: StatusOptions) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn read_only(&self) -> bool {
+        false
     }
 
     fn model_meta(&self, _model: &ModelRef) -> ModelMeta {

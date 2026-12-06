@@ -69,7 +69,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
     .await
     .unwrap();
     let ws = "project (main)";
-    let stats = "↑210k ↓0 80.2%/262k (auto)";
+    let stats = "210k/262k 80% · $0.039";
     let left = format!("{ws} · {stats}");
     let right = "qwen4-35b-a3b · high";
     for mode in [Mode::Inline, Mode::Fullscreen] {
@@ -78,10 +78,16 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         app.footer = Footer::read(&session, &(), false).await.unwrap();
         app.usage.totals = Usage {
             input: 210_000,
+            cache_read: 155_400,
             ..Usage::default()
         };
         app.usage.last = Some(app.usage.totals);
-        for (w, h, n) in [(80, 24, 1), (48, 8, 2), (32, 8, 2), (32, 7, 1)] {
+        app.usage.cost_usd = 0.039;
+        for (w, h, n) in [(80, 24, 1), (52, 8, 2), (38, 8, 2), (38, 7, 1)] {
+            app.status_options = crate::StatusOptions {
+                show_tokens: w < 80,
+                show_cache_hit: w < 80,
+            };
             app.resize(w, h);
             let layout = app.dock_layout();
             assert_eq!(layout.footer, h - n..h);
@@ -96,19 +102,17 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                     let pad = usize::from(w) - left.chars().count() - right.chars().count();
                     assert_eq!(row, format!("{left}{:pad$}{right}", ""));
                 }
-                (32, 2) => {
-                    assert_eq!(row(&frame, h - 2).trim_end(), ws);
-                    assert_eq!(row(&frame, h - 1), format!("80.2%/262k  {right}"));
+                _ => {
+                    if n == 2 {
+                        assert_eq!(row(&frame, h - 2).trim_end(), ws);
+                    }
+                    let model = if w == 38 { "qwen4-35b-a3b" } else { right };
+                    let pad = usize::from(w) - stats.chars().count() - model.chars().count();
+                    assert_eq!(row(&frame, h - 1), format!("{stats}{:pad$}{model}", ""));
                 }
-                (_, 2) => {
-                    assert_eq!(row(&frame, h - 2).trim_end(), ws);
-                    let pad = usize::from(w) - stats.chars().count() - right.chars().count();
-                    assert_eq!(row(&frame, h - 1), format!("{stats}{:pad$}{right}", ""));
-                }
-                _ => assert_eq!(row(&frame, h - 1), format!("80.2%/262k  {right}")),
             }
             let text = row(&frame, h - 1);
-            let (before, _) = text.split_once("80.2%").unwrap();
+            let (before, _) = text.split_once("210k/262k").unwrap();
             let x = before.chars().count();
             assert_eq!(frame.cells()[usize::from((h - 1) * w) + x].style, WARN);
         }
@@ -119,6 +123,57 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         assert!(row(&app.frame(&layout), 7).contains("Esc close"));
     }
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn footer_shows_only_active_badges_and_tracks_local_followups() {
+    use ion_runtime::{CompactionPolicy, ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
+
+    struct Host;
+    impl crate::TuiHost for Host {
+        fn read_only(&self) -> bool {
+            true
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let s = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("fixture".into()),
+            model: ModelId("model".into()),
+        },
+    )
+    .cwd(cwd)
+    .compaction(CompactionPolicy {
+        enabled: false,
+        ..Default::default()
+    })
+    .context_window(262_144)
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let mut app = TuiApp::new(100, 24);
+    app.footer = Footer::read(&s, &Host, false).await.unwrap();
+    let footer = |app: &mut TuiApp| {
+        let layout = app.dock_layout();
+        row(&app.frame(&layout), 23)
+    };
+    assert!(
+        footer(&mut app).starts_with("project · 0/262k · read-only · ephemeral · no-compact  ")
+    );
+    app.step(TermEvent::Key(Key::Ctrl('t')), None).unwrap();
+    app.activate(TurnId(1));
+    app.queue_prompt("one".into(), true);
+    app.queue_prompt("two".into(), true);
+    assert!(footer(&mut app).starts_with(
+        "project · 0/262k · read-only · ephemeral · no-compact · thinking · 2 queued  "
+    ));
+    s.close().await.unwrap();
 }
 
 #[test]

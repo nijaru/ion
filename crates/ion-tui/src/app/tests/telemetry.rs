@@ -2,7 +2,9 @@ use ion_runtime::{Notice, Runtime, ScriptedProvider};
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason, Usage};
 
 use crate::app::{TuiApp, footer::Footer};
-use crate::{ModelMeta, ModelPricing, TuiHost};
+use crate::{Key, ModelMeta, ModelPricing, StatusOptions, TuiHost};
+
+use super::key;
 
 struct Host;
 
@@ -52,15 +54,31 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     let mut app = TuiApp::new(120, 24);
     app.footer = Footer::read(&s, &Host, false).await.unwrap();
     let mut obs = s.observe();
+    let stats = |app: &mut TuiApp| {
+        app.composer.insert("/stats");
+        key(app, Key::Enter);
+        assert_eq!(app.next_action(), None);
+        app.status.clone().unwrap()
+    };
+    assert_eq!(stats(&mut app), "Context 0/262k (0%)");
     let line = |app: &TuiApp| {
-        app.footer.lines(120, 24, &app.usage, true, false)[0]
+        app.footer
+            .lines(120, 24, &app.usage, app.status_options, false, 0)[0]
             .as_ref()
             .unwrap()
             .text()
     };
-    for (prompt, expected) in [
-        ("one", "↑1.2k ↓240 R800 W100 CH67% $0.004 0.5%/262k"),
-        ("two", "↑4.2k ↓750 R2.3k W100 CH50% $0.013 1.3%/262k"),
+    for (prompt, footer, summary) in [
+        (
+            "one",
+            "1.4k/262k 1% · $0.004",
+            "Context 1.4k/262k (1%) · Tokens ↑1.2k ↓240 · Cache 67% hit · Cost $0.004",
+        ),
+        (
+            "two",
+            "3.5k/262k 1% · $0.013",
+            "Context 3.5k/262k (1%) · Tokens ↑4.2k ↓750 · Cache 50% hit · Cost $0.013",
+        ),
     ] {
         s.prompt(prompt).await.unwrap();
         loop {
@@ -74,8 +92,18 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
                 break;
             }
         }
-        assert!(line(&app).contains(expected), "{}", line(&app));
+        assert!(
+            line(&app).contains(&format!("{footer} · ephemeral")),
+            "{}",
+            line(&app)
+        );
+        assert_eq!(stats(&mut app), summary);
     }
+    app.status_options = StatusOptions {
+        show_tokens: true,
+        show_cache_hit: true,
+    };
+    assert!(line(&app).contains("$0.013 · ↑4.2k ↓750 · 50% cached"));
     assert!(s.compact(None).await.unwrap());
     loop {
         let n = tokio::time::timeout(std::time::Duration::from_secs(2), obs.recv())
@@ -105,9 +133,64 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     );
     let pct = 100.0 * estimate as f64 / 262_144.0;
     assert!(
-        line(&app).contains(&format!("↑4.2k ↓750 R2.3k W100 $0.013 {pct:.1}%/262k")),
+        line(&app).contains("$0.013 · ↑4.2k ↓750 · ephemeral"),
         "{}",
         line(&app)
     );
+    assert_eq!(
+        stats(&mut app),
+        format!(
+            "Context {}/262k ({pct:.0}%) · Tokens ↑4.2k ↓750 · Cost $0.013",
+            super::super::usage::count(estimate)
+        )
+    );
     s.close().await.unwrap();
+}
+
+#[test]
+fn status_command_completes_and_sets_each_option_independently() {
+    use crate::Action;
+
+    let mut app = TuiApp::new(80, 24);
+    for (prefix, name) in [("/stats", "/stats"), ("/statu", "/status")] {
+        app.composer.insert(prefix);
+        app.update_complete();
+        key(&mut app, Key::Tab);
+        assert_eq!(app.composer.take().trim_end(), name);
+    }
+    let mut run = |text: &str| {
+        app.composer.insert(text);
+        key(&mut app, Key::Enter);
+        (app.next_action(), app.status.clone().unwrap())
+    };
+    assert_eq!(
+        run("/status"),
+        (
+            None,
+            "Status: tokens off, cache off (/status tokens [on|off] | cache [on|off])".into()
+        )
+    );
+    for (cmd, show_tokens, show_cache_hit) in [
+        ("/status tokens", true, false),
+        ("/status cache on", true, true),
+        ("/status tokens off", false, true),
+        ("/status cache", false, false),
+    ] {
+        assert_eq!(
+            run(cmd).0,
+            Some(Action::SaveStatusOptions(StatusOptions {
+                show_tokens,
+                show_cache_hit
+            }))
+        );
+    }
+    for cmd in ["/status time", "/status tokens yes", "/status cache on off"] {
+        assert_eq!(
+            run(cmd),
+            (
+                None,
+                "Usage: /status tokens [on|off] | cache [on|off]".into()
+            )
+        );
+    }
 }

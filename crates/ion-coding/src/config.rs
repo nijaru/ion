@@ -80,6 +80,8 @@ pub struct Config {
 pub struct UiSettings {
     pub group_tools: bool,
     pub inline_diffs: bool,
+    pub show_tokens: bool,
+    pub show_cache_hit: bool,
 }
 
 impl Default for UiSettings {
@@ -87,6 +89,8 @@ impl Default for UiSettings {
         Self {
             group_tools: true,
             inline_diffs: true,
+            show_tokens: false,
+            show_cache_hit: false,
         }
     }
 }

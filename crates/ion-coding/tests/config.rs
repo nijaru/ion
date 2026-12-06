@@ -76,18 +76,28 @@ fn route_metadata_rejects_invalid_windows_and_every_invalid_rate() {
 
 #[test]
 fn ui_settings_default_each_field_and_round_trip_through_config_json() {
-    for (json, group_tools, inline_diffs) in [
-        ("{}", true, true),
-        (r#"{"ui":{}}"#, true, true),
-        (r#"{"ui":{"group_tools":false}}"#, false, true),
-        (r#"{"ui":{"inline_diffs":false}}"#, true, false),
+    for (json, group_tools, inline_diffs, show_tokens, show_cache_hit) in [
+        ("{}", true, true, false, false),
+        (r#"{"ui":{}}"#, true, true, false, false),
+        (r#"{"ui":{"group_tools":false}}"#, false, true, false, false),
+        (
+            r#"{"ui":{"inline_diffs":false}}"#,
+            true,
+            false,
+            false,
+            false,
+        ),
+        (r#"{"ui":{"show_tokens":true}}"#, true, true, true, false),
+        (r#"{"ui":{"show_cache_hit":true}}"#, true, true, false, true),
     ] {
         let cfg: Config = serde_json::from_str(json).unwrap();
         assert_eq!(
             cfg.ui,
             UiSettings {
                 group_tools,
-                inline_diffs
+                inline_diffs,
+                show_tokens,
+                show_cache_hit,
             }
         );
     }
@@ -98,6 +108,8 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
             let ui = UiSettings {
                 group_tools,
                 inline_diffs,
+                show_tokens: !group_tools,
+                show_cache_hit: !inline_diffs,
             };
             home.update_config::<_, ConfigError>(|cfg| {
                 cfg.ui = ui;

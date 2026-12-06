@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
-const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/tools [group|ungroup|diffs|minimal] · /new, /clear · /sessions, /resume · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
+const HELP: &str = "/model (Ctrl+P) · /thinking (Shift+Tab) · /compact [instructions]\n/tools [group|ungroup|diffs|minimal] · /new, /clear · /sessions, /resume · /stats · /status [tokens|cache] · /quit, /exit · /help\nCtrl+O history · Ctrl+T thinking visibility · Esc stop · Alt+Enter queue · Ctrl+Z undo · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -24,6 +24,8 @@ enum Kind {
     Thinking,
     Compact,
     Tools,
+    Stats,
+    Status,
     New,
     Sessions,
     Resume,
@@ -53,6 +55,18 @@ impl Command {
         Self::new(Kind::New, "/clear", "Clear and start fresh", false),
         Self::new(Kind::Sessions, "/sessions", "Browse saved sessions", false),
         Self::new(Kind::Resume, "/resume", "Resume or pick session", false),
+        Self::new(
+            Kind::Stats,
+            "/stats",
+            "Show session token, cache, context, and cost stats",
+            false,
+        ),
+        Self::new(
+            Kind::Status,
+            "/status",
+            "Toggle status bar items (tokens, cache)",
+            true,
+        ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
         Self::new(Kind::Exit, "/quit", "Exit Ion", false),
         Self::new(Kind::Exit, "/exit", "Exit Ion", false),
@@ -229,6 +243,14 @@ impl TuiApp {
                 self.set_tools(args);
                 return;
             }
+            Kind::Stats => {
+                self.status = Some(self.footer.stats(&self.usage));
+                return;
+            }
+            Kind::Status => {
+                self.set_status_options(args);
+                return;
+            }
             Kind::Model => Action::Models,
             Kind::Thinking if args.is_empty() => {
                 self.thinking_menu();
@@ -286,6 +308,36 @@ impl TuiApp {
             "Tools: {grouping}, {detail} (/tools group|ungroup|diffs|minimal)"
         ));
         self.scheduler.immediate();
+    }
+
+    fn set_status_options(&mut self, args: &str) {
+        const USAGE: &str = "/status tokens [on|off] | cache [on|off]";
+        let mut opts = self.status_options;
+        if !args.is_empty() {
+            let mut words = args.split_whitespace();
+            let item = words.next();
+            let mode = words.next();
+            let flag = match (item, words.next()) {
+                (Some("tokens"), None) => Some(&mut opts.show_tokens),
+                (Some("cache"), None) => Some(&mut opts.show_cache_hit),
+                _ => None,
+            };
+            match (flag, mode) {
+                (Some(flag), None) => *flag = !*flag,
+                (Some(flag), Some("on")) => *flag = true,
+                (Some(flag), Some("off")) => *flag = false,
+                _ => {
+                    self.status = Some(format!("Usage: {USAGE}"));
+                    return;
+                }
+            }
+            self.status_options = opts;
+            self.actions.push_back(Action::SaveStatusOptions(opts));
+        }
+        let label = |on| if on { "on" } else { "off" };
+        let tokens = label(opts.show_tokens);
+        let cache = label(opts.show_cache_hit);
+        self.status = Some(format!("Status: tokens {tokens}, cache {cache} ({USAGE})"));
     }
 
     pub(super) fn cycle_thinking(&mut self) {
