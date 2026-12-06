@@ -12,7 +12,8 @@ use std::{
 use ion_coding::{
     auth::{
         AuthError, AuthStatus, AuthStore, AuthorizationCode, CODEX_PROVIDER_ID, Callback,
-        OAuthEndpoints, Pkce, parse_callback_url, valid_provider_id,
+        DEFAULT_CALLBACK_PORT, OAuthEndpoints, Pkce, callback_redirect_uri, parse_callback_url,
+        valid_provider_id,
     },
     config::{ConfigError, Credential, IonHome, PROVIDERS, Provider},
 };
@@ -34,11 +35,10 @@ pub const NO_STORED: &str =
 pub fn login_providers(home: &IonHome) -> Vec<ProviderItem> {
     let store = AuthStore::new(home.clone());
     let codex = match store.status() {
-        AuthStatus::SignedOut => "signed out",
-        AuthStatus::ReLoginRequired(_) => "re-login required",
+        AuthStatus::SignedOut => "signed out".into(),
         status => status.label(),
     };
-    let mut rows = vec![item(CODEX_PROVIDER_ID, "subscription", codex)];
+    let mut rows = vec![item(CODEX_PROVIDER_ID, "subscription", &codex)];
     for p in PROVIDERS.iter().filter(|p| !p.is_subscription()) {
         rows.push(item(
             p.id,
@@ -168,6 +168,7 @@ pub async fn login_provider(
     if no_browser || device_auth {
         return Err(input("--no-browser and --device-auth only apply to openai-codex").into());
     }
+    home.validate_api_key_login(provider)?;
     let key = read_key(provider).await?;
     AuthStore::new(home.clone())
         .save_api_key(provider, key)
@@ -200,7 +201,10 @@ async fn read_key(provider: &str) -> Result<String> {
         .map_err(|_| input("Cannot hide terminal input"))?;
     #[cfg(windows)]
     if tty {
-        return windows_key(provider, LIMIT).await;
+        let key =
+            windows_secret(&format!("API key for {provider} (input hidden): "), LIMIT).await?;
+        println!();
+        return Ok(key);
     }
     #[cfg(not(any(unix, windows)))]
     if tty {
@@ -234,19 +238,19 @@ async fn read_key(provider: &str) -> Result<String> {
 }
 
 #[cfg(windows)]
-async fn windows_key(provider: &str, limit: usize) -> Result<String> {
+async fn windows_secret(prompt: &str, limit: usize) -> Result<String> {
     use ion_tui::{ConsoleInput, Key};
 
     let tty = ConsoleInput::open().map_err(|_| input("Cannot hide terminal input"))?;
-    print!("API key for {provider} (input hidden): ");
+    print!("{prompt}");
     io::stdout().flush()?;
     let mut key = String::new();
     let mut overflow = false;
-    let result = loop {
+    loop {
         match tty.key().await? {
-            Key::Enter if overflow => break Err(input("API key exceeds 8 KiB").into()),
-            Key::Enter => break Ok(key),
-            Key::Escape | Key::Ctrl('c') => break Err(input("Login canceled").into()),
+            Key::Enter if overflow => return Err(input("Input exceeds 8 KiB").into()),
+            Key::Enter => return Ok(key),
+            Key::Escape | Key::Ctrl('c') => return Err(input("Login canceled").into()),
             Key::Char(c) if key.len() + c.len_utf8() <= limit && !overflow => key.push(c),
             Key::Char(_) => overflow = true,
             Key::Backspace if !overflow => {
@@ -254,10 +258,7 @@ async fn windows_key(provider: &str, limit: usize) -> Result<String> {
             }
             _ => {}
         }
-    };
-    drop(tty);
-    println!();
-    result
+    }
 }
 
 async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<()> {
@@ -272,19 +273,28 @@ async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<
         io::stdout().flush()?;
         oauth.finish_device(code).await?
     } else {
-        let cb = match env::var("ION_OAUTH_CALLBACK_PORT") {
-            Ok(s) => {
-                Callback::bind_port(
-                    s.parse()
-                        .map_err(|_| input("invalid ION_OAUTH_CALLBACK_PORT"))?,
-                )
-                .await?
+        let cb = if env::var_os("ION_OAUTH_ISSUER").is_some()
+            && let Some(port) = env::var_os("ION_OAUTH_CALLBACK_PORT")
+        {
+            let port = port
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| input("invalid ION_OAUTH_CALLBACK_PORT"))?;
+            Some(Callback::bind_port(port).await?)
+        } else {
+            match Callback::bind_port(DEFAULT_CALLBACK_PORT).await {
+                Ok(cb) => Some(cb),
+                Err(_) => {
+                    eprintln!(
+                        "Local callback port {DEFAULT_CALLBACK_PORT} is busy or unavailable. Paste the full callback URL after signing in, or use --device-auth."
+                    );
+                    None
+                }
             }
-            Err(env::VarError::NotPresent) => Callback::bind().await?,
-            Err(_) => return Err(input("invalid ION_OAUTH_CALLBACK_PORT").into()),
         };
+        let port = cb.as_ref().map_or(DEFAULT_CALLBACK_PORT, Callback::port);
         let pkce = Pkce::generate();
-        let redirect = cb.redirect_uri();
+        let redirect = callback_redirect_uri(port);
         let url = pkce.authorize_url(&oauth, &redirect);
         let tty = io::stdin().is_terminal();
         #[cfg(unix)]
@@ -303,8 +313,13 @@ async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<
         };
         #[cfg(unix)]
         let manual = echo.is_some();
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let manual = tty;
+        #[cfg(not(any(unix, windows)))]
         let manual = false;
+        if cb.is_none() && tty && !manual {
+            return Err(input("Cannot hide callback input; use --device-auth").into());
+        }
         println!("Open this URL to sign in:\n{url}");
         if manual {
             println!(
@@ -317,8 +332,13 @@ async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<
         }
         let code = tokio::time::timeout(Duration::from_secs(15 * 60), async {
             tokio::select! {
-                res = cb.wait(pkce.state()) => res.map_err(Into::into),
-                res = paste(&cb, &pkce, tty), if manual || (!tty && no_browser) => res,
+                res = async {
+                    match &cb {
+                        Some(cb) => cb.wait(pkce.state()).await.map_err(Into::into),
+                        None => pending().await,
+                    }
+                } => res,
+                res = paste(port, &pkce, tty), if manual || (!tty && (no_browser || cb.is_none())) => res,
             }
         })
         .await
@@ -330,14 +350,20 @@ async fn sign_in(home: &IonHome, no_browser: bool, device_auth: bool) -> Result<
     Ok(AuthStore::new(home.clone()).save_login(tok).await?)
 }
 
-async fn paste(cb: &Callback, pkce: &Pkce, tty: bool) -> Result<AuthorizationCode> {
+async fn paste(port: u16, pkce: &Pkce, tty: bool) -> Result<AuthorizationCode> {
+    #[cfg(windows)]
+    if tty {
+        let line = windows_secret("Callback URL (input hidden): ", 8192).await?;
+        println!();
+        return Ok(parse_callback_url(&line, port, pkce.state())?);
+    }
     let mut stdin = BufReader::new(ion_proto::stdio::stdin()?);
     loop {
         let mut line = String::new();
         if (&mut stdin).take(8193).read_line(&mut line).await? == 0 {
             return pending().await;
         }
-        match parse_callback_url(&line, cb.port(), pkce.state()) {
+        match parse_callback_url(&line, port, pkce.state()) {
             Err(AuthError::Callback) if tty => {
                 eprintln!("Invalid callback; paste the full URL for this login.")
             }

@@ -9,6 +9,8 @@ use url::Url;
 
 use super::{AuthError, oauth_code};
 
+pub const DEFAULT_CALLBACK_PORT: u16 = 1455;
+
 const PATH: &str = "/auth/callback";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const LIMIT: usize = 8192;
@@ -19,6 +21,10 @@ impl fmt::Debug for AuthorizationCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthorizationCode").finish_non_exhaustive()
     }
+}
+
+pub fn callback_redirect_uri(port: u16) -> String {
+    format!("http://localhost:{port}{PATH}")
 }
 
 pub fn parse_callback_url(
@@ -76,13 +82,6 @@ pub struct Callback {
 }
 
 impl Callback {
-    pub async fn bind() -> Result<Self, AuthError> {
-        match Self::bind_port(1455).await {
-            Ok(out) => Ok(out),
-            Err(_) => Self::bind_port(1457).await,
-        }
-    }
-
     pub async fn bind_port(port: u16) -> Result<Self, AuthError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
@@ -93,10 +92,6 @@ impl Callback {
 
     pub fn port(&self) -> u16 {
         self.port
-    }
-
-    pub fn redirect_uri(&self) -> String {
-        format!("http://localhost:{}{PATH}", self.port)
     }
 
     pub async fn wait(&self, expected_state: &str) -> Result<AuthorizationCode, AuthError> {

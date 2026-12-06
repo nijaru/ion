@@ -303,6 +303,10 @@ fn validate_url(url: &Url, authenticated: bool) -> Result<(), WireError> {
 }
 
 impl Endpoint {
+    pub fn validate_authenticated_url(&self) -> Result<(), WireError> {
+        validate_url(&self.base_url, true)
+    }
+
     pub fn validate(&self) -> Result<(), WireError> {
         self.validate_settings()?;
         self.headers().map(|_| ())

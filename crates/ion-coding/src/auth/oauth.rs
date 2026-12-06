@@ -274,22 +274,22 @@ pub fn parse_access_jwt(token: &str) -> Result<(String, Option<u64>), AuthError>
 
 pub(super) async fn checked_body(resp: Response) -> Result<Vec<u8>, AuthError> {
     let status = resp.status();
-    let body = read_body(resp).await;
+    let body = read_body(resp).await?;
     if !status.is_success() {
-        let code = body.ok().and_then(|buf| {
-            let doc: Value = serde_json::from_slice(&buf).ok()?;
+        let code = (|| {
+            let doc: Value = serde_json::from_slice(&body).ok()?;
             oauth_code(
                 doc["error"]
                     .as_str()
                     .or_else(|| doc["error"]["code"].as_str())?,
             )
-        });
+        })();
         return Err(AuthError::Http {
             status: status.as_u16(),
             code,
         });
     }
-    body
+    Ok(body)
 }
 
 async fn read_body(mut resp: Response) -> Result<Vec<u8>, AuthError> {

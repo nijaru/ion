@@ -62,7 +62,7 @@ pub fn models(json: bool) -> Result<()> {
     } else {
         for p in list.providers {
             let (kind, auth) = if p.item.is_subscription() {
-                ("subscription", list.codex_auth.label().into())
+                ("subscription", list.codex_auth.label())
             } else {
                 ("built-in", source(p.credential.as_ref()))
             };
@@ -236,7 +236,7 @@ fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
 
 fn route_source(route: &Route, credential: Option<&Credential>, codex: &AuthStatus) -> String {
     if route.provider == CODEX_PROVIDER_ID {
-        codex.label().into()
+        codex.label()
     } else {
         source(credential)
     }

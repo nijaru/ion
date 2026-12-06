@@ -21,6 +21,27 @@ impl Credential {
 }
 
 impl IonHome {
+    pub fn validate_api_key_login(&self, provider: &str) -> Result<(), ConfigError> {
+        let cfg = self.load()?;
+        // A provider-scoped key applies to every route with that provider ID.
+        for route in cfg
+            .active
+            .iter()
+            .chain(&cfg.routes)
+            .filter(|r| r.provider == provider)
+        {
+            route
+                .endpoint()?
+                .validate_authenticated_url()
+                .map_err(|_| {
+                    ConfigError::Route(
+                        "API key login requires HTTPS for non-loopback routes".into(),
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
     pub fn provider_credential(&self, p: &Provider) -> Result<Option<Credential>, ConfigError> {
         self.credential(p.id, p.api_key_env)
     }

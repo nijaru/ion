@@ -17,9 +17,9 @@ use ion_coding::{
     mcp::{McpConfig, McpManager},
 };
 use ion_proto::acp::SessionFactory;
-use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session, StreamFuture};
-use ion_tui::UNCONFIGURED_PROVIDER;
-use ion_wire::{ModelId, ModelRef, ProviderId, Request, WireError, http::WireFormat};
+use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
+use ion_tui::{UNCONFIGURED_PROVIDER, unconfigured_route};
+use ion_wire::{ModelId, ModelRef, ProviderId, http::WireFormat};
 use uuid::Uuid;
 
 use crate::{
@@ -50,20 +50,16 @@ impl Setup {
     fn load(model: Option<&str>, mut opts: Options, interactive: bool) -> Result<Self> {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
-        let startup::Selection {
-            route,
-            client,
-            notice,
-        } = startup::resolve(&home, &cfg, model, interactive)?;
-        let route_window = route.as_ref().and_then(Route::effective_context_window);
-        opts.effort = opts
-            .effort
-            .or(route.as_ref().and_then(|r| r.default_effort));
+        let startup::Selection { selected, notice } =
+            startup::resolve(&home, &cfg, model, interactive)?;
+        let route = selected.as_ref().map(|(r, _)| r);
+        let route_window = route.and_then(Route::effective_context_window);
+        opts.effort = opts.effort.or(route.and_then(|r| r.default_effort));
         let scrub_env = cfg
             .active
             .iter()
             .chain(&cfg.routes)
-            .chain(&route)
+            .chain(route)
             .filter_map(|r| r.api_key_env.clone())
             .collect();
         let env = ChildEnv::new(Vec::new(), scrub_env);
@@ -72,10 +68,11 @@ impl Setup {
         } else {
             McpConfig::load(&home)?
         };
+        let (client, model) = selected.map_or_else(unconfigured_route, |(r, p)| (p, model_ref(r)));
         let mut setup = Self {
             home,
             client,
-            model: route.map_or_else(unconfigured_model, model_ref),
+            model,
             cfg: Arc::new(cfg),
             opts,
             env,
@@ -272,27 +269,6 @@ impl Setup {
             let client = build_provider(&home, &route).map_err(|err| err.to_string())?;
             Ok((client, model_ref(route)))
         })
-    }
-}
-
-struct UnconfiguredProvider;
-
-impl ModelProvider for UnconfiguredProvider {
-    fn execution_identity(&self) -> &str {
-        "unconfigured"
-    }
-
-    fn stream(&self, _req: Request) -> StreamFuture<'_> {
-        Box::pin(std::future::ready(Err(WireError::Auth(
-            "No model configured; run /login and /model".into(),
-        ))))
-    }
-}
-
-fn unconfigured_model() -> ModelRef {
-    ModelRef {
-        provider: ProviderId(UNCONFIGURED_PROVIDER.into()),
-        model: ModelId("no model".into()),
     }
 }
 

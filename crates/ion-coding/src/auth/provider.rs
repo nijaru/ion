@@ -42,7 +42,7 @@ impl CodexProvider {
             AuthStatus::Ready { account_id, .. } | AuthStatus::RefreshDue { account_id, .. } => {
                 account_id
             }
-            _ => return Err(WireError::Auth(status.label().into())),
+            _ => return Err(WireError::Auth(status.label())),
         };
         let identity =
             serde_json::json!([endpoint.base_url.as_str(), endpoint.wire, account_id]).to_string();

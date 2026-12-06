@@ -117,6 +117,36 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
             "400 Bad Request",
             json!({"error":"refresh_token_reused","detail":REFRESH}),
             false,
+            "refresh token reused",
+        ),
+        (
+            "401 Unauthorized",
+            json!({"error":{"code":"refresh_token_expired","message":REFRESH}}),
+            false,
+            "refresh token expired",
+        ),
+        (
+            "401 Unauthorized",
+            json!({"error":"refresh_token_revoked"}),
+            false,
+            "refresh token revoked",
+        ),
+        (
+            "401 Unauthorized",
+            json!({"error":"refresh_token_invalidated"}),
+            false,
+            "refresh token revoked",
+        ),
+        (
+            "400 Bad Request",
+            json!({"error":"invalid_grant"}),
+            false,
+            "refresh grant invalid",
+        ),
+        (
+            "400 Bad Request",
+            json!({"error":REFRESH}),
+            false,
             "refresh credentials rejected",
         ),
         (
@@ -141,10 +171,10 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
         assert_eq!(row["refresh_in_flight"].is_object(), fenced);
         assert_eq!(row["relogin_required"].is_null(), fenced);
         assert_eq!(row["account_id"], ACCOUNT);
-        assert!(matches!(
-            home.store().status(),
-            AuthStatus::ReLoginRequired(_)
-        ));
+        let status = home.store().status();
+        assert!(matches!(status, AuthStatus::ReLoginRequired(_)));
+        assert!(status.label().contains(reason));
+        assert!(!status.label().contains(REFRESH));
         let err = timeout(WAIT, home.store().ensure_fresh(None, &oauth))
             .await
             .unwrap()
@@ -160,7 +190,7 @@ async fn refresh_failure_dispositions_persist_without_replaying() {
 }
 
 #[tokio::test]
-async fn dropping_refresh_after_post_leaves_a_durable_fence() {
+async fn dropping_the_waiter_after_post_still_saves_the_rotated_token() {
     let home = Home::new();
     let server = Server::new().await;
     home.login(&server, "old", 0).await;
@@ -171,14 +201,57 @@ async fn dropping_refresh_after_post_leaves_a_durable_fence() {
     let (conn, _) = server.accept("/oauth/token").await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    drop(conn);
     assert!(home.record()["refresh_in_flight"].is_object());
+    let fresh = jwt(ACCOUNT, "fresh");
+    respond(
+        conn,
+        "200 OK",
+        "application/json",
+        &json!({"access_token":fresh,"refresh_token":"rotated-fixture"}).to_string(),
+    )
+    .await;
+    let token = timeout(WAIT, home.store().ensure_fresh(None, &oauth))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.access_token, fresh);
+    let row = home.record();
+    assert!(row["refresh_in_flight"].is_null());
+    assert_eq!(row["refresh_token"], "rotated-fixture");
+}
+
+#[tokio::test]
+async fn truncated_refresh_response_leaves_a_durable_fence() {
+    let home = Home::new();
+    let server = Server::new().await;
+    home.login(&server, "old", 0).await;
+    let oauth = server.oauth();
+    let store = home.store();
+    let (res, ()) = timeout(WAIT, async {
+        tokio::join!(store.ensure_fresh(None, &oauth), async {
+            let (mut conn, _) = server.accept("/oauth/token").await;
+            assert!(home.record()["refresh_in_flight"].is_object());
+            conn.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 50\r\n\r\n{")
+                .await
+                .unwrap();
+            conn.shutdown().await.unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        res,
+        Err(AuthError::ReLoginRequired("refresh outcome uncertain"))
+    ));
+    let row = home.record();
+    assert!(row["refresh_in_flight"].is_object());
+    assert!(row["relogin_required"].is_null());
     let err = timeout(WAIT, home.store().ensure_fresh(None, &oauth))
         .await
         .unwrap()
         .unwrap_err();
     assert!(err.to_string().contains("outcome uncertain"));
-    home.login(&server, "after-cancel", 3600).await;
+    home.login(&server, "after-loss", 3600).await;
     assert!(home.store().status().is_usable());
 }
 

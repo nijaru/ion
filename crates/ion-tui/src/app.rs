@@ -28,6 +28,7 @@ mod turns;
 mod usage;
 pub use host::{
     ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    unconfigured_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};

@@ -371,7 +371,7 @@ impl IonHome {
             credential = self.route_credential(route)?;
             self.resolve_endpoint(route)?;
             if route.provider == CODEX_PROVIDER_ID && !codex_auth.is_usable() {
-                return Err(ConfigError::Route(codex_auth.label().into()));
+                return Err(ConfigError::Route(codex_auth.label()));
             }
             Ok(())
         })()

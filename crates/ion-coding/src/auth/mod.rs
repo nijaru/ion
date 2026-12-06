@@ -12,7 +12,9 @@ use std::{
 use thiserror::Error;
 use url::{Host, Url};
 
-pub use callback::{AuthorizationCode, Callback, parse_callback_url};
+pub use callback::{
+    AuthorizationCode, Callback, DEFAULT_CALLBACK_PORT, callback_redirect_uri, parse_callback_url,
+};
 pub use device::DeviceCode;
 pub use oauth::{LoginTokens, OAuthEndpoints, Pkce, parse_access_jwt};
 pub use provider::CodexProvider;
@@ -67,27 +69,6 @@ pub enum AuthError {
     Timeout,
 }
 
-impl AuthError {
-    fn refresh_rejected(&self) -> bool {
-        matches!(
-            self,
-            Self::Http {
-                status: 400 | 401,
-                ..
-            } | Self::Http {
-                status: 100..=499,
-                code: Some(
-                    "invalid_grant"
-                        | "refresh_token_reused"
-                        | "refresh_token_expired"
-                        | "refresh_token_invalidated"
-                ),
-                ..
-            }
-        )
-    }
-}
-
 fn error_suffix(code: Option<&str>) -> String {
     code.map_or_else(String::new, |s| format!(" ({s})"))
 }
@@ -106,6 +87,7 @@ fn oauth_code(s: &str) -> Option<&'static str> {
         "refresh_token_reused",
         "refresh_token_expired",
         "refresh_token_invalidated",
+        "refresh_token_revoked",
     ]
     .into_iter()
     .find(|&code| code == s)

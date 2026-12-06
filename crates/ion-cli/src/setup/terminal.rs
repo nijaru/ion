@@ -13,7 +13,10 @@ use ion_coding::{
 };
 use ion_core::SqliteHistory;
 use ion_runtime::Session;
-use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UiPrefs};
+use ion_tui::{
+    ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    unconfigured_route,
+};
 use ion_wire::{Effort, ModelRef};
 
 use crate::{Result, args::Cli, auth};
@@ -102,11 +105,11 @@ impl<'a> Host<'a> {
         } else {
             settings.model
         };
-        if setup.model != model {
-            let (provider, model) = self.resolve_model(&route_id(&model)).map_err(input)?;
-            setup.client = provider;
-            setup.model = model;
-        }
+        (setup.client, setup.model) = if model.provider.0 == UNCONFIGURED_PROVIDER {
+            unconfigured_route()
+        } else {
+            self.resolve_model(&route_id(&model)).map_err(input)?
+        };
         let route = self.route(&route_id(&setup.model));
         let window = route.as_ref().and_then(Route::effective_context_window);
         let opts = Options::from(self.cli);
@@ -315,18 +318,33 @@ impl TuiHost for Host<'_> {
         if let Some(model) = default_model(provider) {
             return Some(format!("{provider}/{model}"));
         }
-        self.setup
-            .home
-            .load()
-            .ok()?
-            .routes
+        let cfg = self.setup.home.load().ok()?;
+        cfg.active
             .iter()
+            .chain(&cfg.routes)
             .find(|r| r.provider == provider)
             .map(route_key)
     }
 
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
         self.resolve_model(id)
+    }
+
+    fn model_credential_env(
+        &self,
+        model: &ModelRef,
+    ) -> std::result::Result<Option<String>, String> {
+        let id = route_id(model);
+        let route = self
+            .route(&id)
+            .ok_or_else(|| format!("unknown route {id}"))?;
+        Ok(self
+            .setup
+            .home
+            .route_credential(&route)
+            .map_err(|err| err.to_string())?
+            .filter(|c| c.present)
+            .map(|c| c.env))
     }
 
     fn save_active_model(&self, id: &str) -> std::result::Result<(), String> {

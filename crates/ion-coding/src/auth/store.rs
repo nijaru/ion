@@ -20,6 +20,10 @@ const LIMIT: u64 = 256 * 1024;
 const LEEWAY: u64 = 5 * 60;
 const UNCERTAIN: &str = "refresh outcome uncertain";
 const REJECTED: &str = "refresh credentials rejected";
+const REUSED: &str = "refresh token reused";
+const EXPIRED: &str = "refresh token expired";
+const REVOKED: &str = "refresh token revoked";
+const INVALID_GRANT: &str = "refresh grant invalid";
 const CHANGED: &str = "ChatGPT account changed during refresh";
 const NO_REFRESH: &str = "no refresh credentials";
 
@@ -38,14 +42,20 @@ impl AuthStatus {
         matches!(self, Self::Ready { .. } | Self::RefreshDue { .. })
     }
 
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
             Self::Ready { .. } => "ready",
             Self::RefreshDue { .. } => "refresh due",
             Self::SignedOut => "signed out (run ion login)",
-            Self::ReLoginRequired(_) => "re-login required (run ion login)",
+            Self::ReLoginRequired(reason) => {
+                return format!(
+                    "re-login required: {} (run ion login)",
+                    relogin_reason(reason)
+                );
+            }
             Self::UnsafeStorage(_) => "unsafe storage (check auth.json)",
         }
+        .into()
     }
 }
 
@@ -150,18 +160,10 @@ impl CodexRecord {
     }
 
     fn relogin(&self) -> Option<&'static str> {
-        if let Some(reason) = self.relogin_required.as_deref() {
-            // The saved reason is untrusted input, not a diagnostic to echo.
-            return Some(match reason {
-                CHANGED => CHANGED,
-                REJECTED => REJECTED,
-                _ => "credentials need reauthorization",
-            });
-        }
         if self.refresh_in_flight.is_some() {
             return Some(UNCERTAIN);
         }
-        None
+        self.relogin_required.as_deref().map(relogin_reason)
     }
 
     fn is_fresh(&self) -> bool {
@@ -179,6 +181,41 @@ impl CodexRecord {
         self.generation
             .checked_add(1)
             .ok_or(AuthError::UnsafeStorage("invalid auth generation"))
+    }
+}
+
+fn relogin_reason(reason: &str) -> &'static str {
+    // Neither the issuer nor a hand-edited auth.json can supply diagnostic text.
+    [
+        UNCERTAIN,
+        REJECTED,
+        REUSED,
+        EXPIRED,
+        REVOKED,
+        INVALID_GRANT,
+        CHANGED,
+        NO_REFRESH,
+    ]
+    .into_iter()
+    .find(|&s| s == reason)
+    .unwrap_or("credentials need reauthorization")
+}
+
+fn refresh_rejection(err: AuthError) -> Option<&'static str> {
+    let AuthError::Http {
+        status: status @ 400..=499,
+        code,
+    } = err
+    else {
+        return None;
+    };
+    match code {
+        Some("refresh_token_reused") => Some(REUSED),
+        Some("refresh_token_expired") => Some(EXPIRED),
+        Some("refresh_token_revoked" | "refresh_token_invalidated") => Some(REVOKED),
+        Some("invalid_grant") => Some(INVALID_GRANT),
+        _ if matches!(status, 400 | 401) => Some(REJECTED),
+        _ => None,
     }
 }
 
@@ -294,10 +331,10 @@ impl AuthStore {
         {
             return Ok(rec.token());
         }
-        let _gate = self.gate.lock().await;
-        let _lock = self.lock().await?;
-        let mut doc = self.read()?;
-        let rec = doc.openai_codex.as_mut().ok_or(AuthError::SignedOut)?;
+        let gate = self.gate.clone().lock_owned().await;
+        let lock = self.lock().await?;
+        let doc = self.read()?;
+        let rec = doc.openai_codex.as_ref().ok_or(AuthError::SignedOut)?;
         if let Some(reason) = rec.relogin() {
             return Err(AuthError::ReLoginRequired(reason));
         }
@@ -307,10 +344,27 @@ impl AuthStore {
         if rec.refresh_token.is_empty() {
             return Err(AuthError::ReLoginRequired(NO_REFRESH));
         }
+        let store = self.clone();
+        let endpoints = endpoints.clone();
+        // Stop drops only the join handle; the request deadline bounds the lock's custody.
+        tokio::spawn(async move {
+            let (_gate, _lock) = (gate, lock);
+            store.redeem(doc, &endpoints).await
+        })
+        .await
+        .map_err(|_| io::Error::other("auth refresh task failed"))?
+    }
+
+    async fn redeem(
+        &self,
+        mut doc: Document,
+        endpoints: &OAuthEndpoints,
+    ) -> Result<FreshToken, AuthError> {
+        let rec = doc.openai_codex.as_mut().ok_or(AuthError::SignedOut)?;
         let generation = rec.next_generation()?;
         let client = endpoints.client()?;
         rec.refresh_in_flight = Some(RefreshFence { generation });
-        // A cancelled or unacknowledged redemption must never be replayed.
+        // A crash or unacknowledged redemption must never be replayed.
         self.save(&doc)?;
         #[expect(
             clippy::expect_used,
@@ -325,8 +379,7 @@ impl AuthStore {
                 return Ok(token);
             }
             Ok(_) => CHANGED,
-            Err(err) if err.refresh_rejected() => REJECTED,
-            Err(_) => return Err(AuthError::ReLoginRequired(UNCERTAIN)),
+            Err(err) => refresh_rejection(err).ok_or(AuthError::ReLoginRequired(UNCERTAIN))?,
         };
         rec.refresh_in_flight = None;
         rec.relogin_required = Some(reason.into());

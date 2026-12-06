@@ -138,6 +138,46 @@ fn route_metadata_rejects_invalid_windows_and_every_invalid_rate() {
 }
 
 #[test]
+fn api_key_login_checks_every_route_that_would_receive_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let lan = Route {
+        provider: "local".into(),
+        endpoint: "http://192.168.1.2/v1".into(),
+        ..Provider::find("openai").unwrap().route("test")
+    };
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.routes = [
+            "http://localhost/v1",
+            "http://127.0.0.1/v1",
+            "http://[::1]/v1",
+            "https://192.168.1.2/v1",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, endpoint)| Route {
+            model: format!("test-{i}"),
+            endpoint: endpoint.into(),
+            ..lan.clone()
+        })
+        .collect();
+        cfg.active = cfg.routes.first().cloned();
+        Ok(())
+    })
+    .unwrap();
+    home.validate_api_key_login("local").unwrap();
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.routes.push(lan);
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        matches!(home.validate_api_key_login("local"), Err(ConfigError::Route(s)) if s.contains("HTTPS"))
+    );
+    home.validate_api_key_login("openai").unwrap();
+}
+
+#[test]
 fn ui_settings_default_each_field_and_round_trip_through_config_json() {
     for (json, group_tools, inline_diffs, show_tokens, show_cache_hit) in [
         ("{}", true, true, false, false),

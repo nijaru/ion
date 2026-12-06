@@ -4,6 +4,121 @@ use super::*;
 
 const KEY: &str = "hidden-pty-fixture-key";
 const FRAME_END: &str = "\x1b[?2026l";
+const OLD_KEY: &str = "old-pty-fixture-key";
+const ENV_KEY: &str = "env-pty-fixture-key";
+const KEY_ENV: &str = "ION_PTY_FIXTURE_API_KEY";
+
+async fn rotate_local_key(tty: &mut Pty) {
+    tty.send("/login local\r").await;
+    tty.until("API key for local (input hidden): ").await;
+    tty.send(&format!("{KEY}\r")).await;
+    tty.until_clean("\x1b[6n", Some(KEY)).await;
+    tty.send("\x1b[1;1R").await;
+}
+
+async fn prompt_with_key(tty: &mut Pty, sock: &TcpListener, key: &str) {
+    tty.send("hello\r").await;
+    let (mut conn, hdr, req) = crate::auth::request(sock, "/v1/chat/completions").await;
+    assert_eq!(hdr["authorization"], format!("Bearer {key}"));
+    assert_eq!(decode(&req)["model"], "first");
+    respond(
+        &mut conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":"key accepted"}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ],
+    )
+    .await;
+    tty.until_clean("key accepted", Some(key)).await;
+}
+
+#[tokio::test]
+async fn tui_login_rotates_the_key_on_the_next_turn() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let config = fs::read(home.path().join("config.json")).unwrap();
+    let store = AuthStore::new(home);
+    store.save_api_key("local", OLD_KEY.into()).await.unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    rotate_local_key(&mut tty).await;
+    tty.until_clean("Saved API key for local", Some(KEY)).await;
+    assert_eq!(store.api_key("local").unwrap().as_deref(), Some(KEY));
+    prompt_with_key(&mut tty, &sock, KEY).await;
+    tty.send("\x04").await;
+    tty.done().await;
+    assert_eq!(fs::read(cli.home().join("config.json")).unwrap(), config);
+}
+
+#[tokio::test]
+async fn tui_logout_disables_the_live_route_without_credentials() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let config = fs::read(home.path().join("config.json")).unwrap();
+    let store = AuthStore::new(home);
+    store.save_api_key("local", OLD_KEY.into()).await.unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("/logout local\r").await;
+    tty.until("Removed stored API key for local").await;
+    tty.until("no model").await;
+    assert!(store.api_key("local").unwrap().is_none());
+    tty.send("hello\r").await;
+    tty.until("No model configured; run /login and /model")
+        .await;
+    tty.send("\x04").await;
+    tty.done().await;
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read(cli.home().join("config.json")).unwrap(), config);
+}
+
+#[tokio::test]
+async fn tui_auth_reports_env_precedence_and_logout_keeps_the_env_key() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut r = route("first", sock.local_addr().unwrap());
+    r.api_key_env = Some(KEY_ENV.into());
+    let home = save(&cli, vec![r]);
+    let store = AuthStore::new(home);
+    store.save_api_key("local", OLD_KEY.into()).await.unwrap();
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--read-only"])
+            .env(KEY_ENV, ENV_KEY),
+    );
+    tty.ready().await;
+    rotate_local_key(&mut tty).await;
+    tty.until_clean(&format!("{KEY_ENV} overrides the saved key"), Some(KEY))
+        .await;
+    assert_eq!(store.api_key("local").unwrap().as_deref(), Some(KEY));
+    tty.send("/logout local\r").await;
+    tty.until(&format!("Still using {KEY_ENV}")).await;
+    assert!(store.api_key("local").unwrap().is_none());
+    prompt_with_key(&mut tty, &sock, ENV_KEY).await;
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn tui_login_refuses_plain_http_lan_without_prompting_for_a_key() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "192.168.1.2")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("/login local\r").await;
+    tty.reply_cursor().await;
+    let text = tty
+        .take_until("API key login requires HTTPS for non-loopback routes")
+        .await;
+    assert!(!String::from_utf8_lossy(&text).contains("API key for local"));
+    assert!(!home.path().join("auth.json").exists());
+    tty.send("\x04").await;
+    tty.done().await;
+}
 
 #[tokio::test]
 async fn first_run_opens_login_and_selects_the_default_after_sign_in() {

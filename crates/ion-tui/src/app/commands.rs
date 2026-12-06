@@ -54,9 +54,9 @@ impl Command {
             Kind::Login,
             "/login",
             "Sign in to a provider or save an API key",
-            false,
+            true,
         ),
-        Self::new(Kind::Logout, "/logout", "Remove stored credentials", false),
+        Self::new(Kind::Logout, "/logout", "Remove stored credentials", true),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
         Self::new(
             Kind::Recover,
@@ -305,8 +305,10 @@ impl TuiApp {
                 };
                 Action::Think(level)
             }
-            Kind::Login => Action::ShowLogin,
-            Kind::Logout => Action::ShowLogout,
+            Kind::Login if args.is_empty() => Action::ShowLogin,
+            Kind::Login => Action::Login(args.into()),
+            Kind::Logout if args.is_empty() => Action::ShowLogout,
+            Kind::Logout => Action::Logout(args.into()),
             Kind::New => Action::New,
             Kind::Recover => {
                 if self.passive {

@@ -56,7 +56,10 @@ fn url(sock: &TcpListener) -> String {
     format!("http://{}", sock.local_addr().unwrap())
 }
 
-async fn request(sock: &TcpListener, path: &str) -> (TcpStream, BTreeMap<String, String>, String) {
+pub(super) async fn request(
+    sock: &TcpListener,
+    path: &str,
+) -> (TcpStream, BTreeMap<String, String>, String) {
     timeout(WAIT, async {
         let (mut conn, _) = sock.accept().await.unwrap();
         let mut rx = BufReader::new(&mut conn);
@@ -95,11 +98,13 @@ fn form(body: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn login_browser(cli: &Cli, sock: &TcpListener) {
-    let mut child = cli
-        .cmd(["login", "openai-codex", "--no-browser"])
-        .env("ION_OAUTH_ISSUER", url(sock))
-        .env("ION_OAUTH_CALLBACK_PORT", "0")
+async fn login_browser(cli: &Cli, sock: &TcpListener, busy: bool) {
+    let mut cmd = cli.cmd(["login", "openai-codex", "--no-browser"]);
+    cmd.env("ION_OAUTH_ISSUER", url(sock));
+    if !busy {
+        cmd.env("ION_OAUTH_CALLBACK_PORT", "0");
+    }
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -121,6 +126,9 @@ async fn login_browser(cli: &Cli, sock: &TcpListener) {
         let q: BTreeMap<_, _> = authorize.query_pairs().into_owned().collect();
         assert_eq!(q["client_id"], CLIENT);
         let redirect = &q["redirect_uri"];
+        if busy {
+            assert_eq!(redirect, "http://localhost:1455/auth/callback");
+        }
         let state = &q["state"];
         let callback = format!("{redirect}?code={CODE}&state={state}\n");
         tx.write_all(callback.as_bytes()).await.unwrap();
@@ -151,10 +159,53 @@ async fn login_browser(cli: &Cli, sock: &TcpListener) {
             assert!(!text.contains(secret) && !stderr.contains(secret));
         }
         assert!(status.unwrap().success(), "{stderr}");
+        if busy {
+            assert!(stderr.contains("Local callback port 1455 is busy"));
+            assert!(stderr.contains("Paste the full callback URL"));
+            assert!(stderr.contains("--device-auth"));
+        }
         assert_eq!(text.trim(), "Signed in to openai-codex");
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn api_key_login_refuses_plain_http_lan_before_reading_stdin() {
+    let cli = Cli::new();
+    cli.use_local("http://192.168.1.2/v1").await;
+    let mut child = cli
+        .cmd(["login", "local"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _stdin = child.stdin.take().unwrap();
+    let out = timeout(WAIT, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("API key login requires HTTPS for non-loopback routes")
+    );
+    assert!(!cli.home().join("auth.json").exists());
+}
+
+#[tokio::test]
+async fn busy_callback_port_keeps_registered_redirect_and_accepts_paste() {
+    let _busy = match TcpListener::bind((Ipv4Addr::LOCALHOST, 1455)).await {
+        Ok(sock) => Some(sock),
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse => None,
+        Err(err) => panic!("cannot occupy OAuth callback port: {err}"),
+    };
+    let cli = Cli::new();
+    login_browser(&cli, &listen().await, true).await;
+    assert!(cli.home().join("auth.json").is_file());
 }
 
 pub(super) async fn login_device(cli: &Cli) {
@@ -210,7 +261,7 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
     checked(cli.run(&["use", "openai-codex", MODEL]).await);
     let config = cli.home().join("config.json");
     let saved = fs::read(&config).unwrap();
-    login_browser(&cli, &sock).await;
+    login_browser(&cli, &sock, false).await;
     for args in [["doctor", "--json"], ["models", "--json"]] {
         let out = run(cli
             .cmd(args)

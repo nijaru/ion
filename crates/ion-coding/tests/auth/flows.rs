@@ -1,14 +1,18 @@
-use ion_coding::auth::{AuthError, AuthStatus, Callback, parse_access_jwt};
+use ion_coding::auth::{
+    AuthError, AuthStatus, Callback, DEFAULT_CALLBACK_PORT, callback_redirect_uri, parse_access_jwt,
+};
 use sha2::{Digest, Sha256};
 
 use crate::*;
 
 #[tokio::test]
-async fn pkce_exchange_and_jwt_expiry_fallback() {
+async fn pasted_pkce_callback_without_listener_and_jwt_expiry_fallback() {
     let server = Server::new().await;
     let oauth = server.oauth();
     let pkce = Pkce::generate();
-    let redirect = "http://localhost:1455/auth/callback";
+    let redirect = callback_redirect_uri(DEFAULT_CALLBACK_PORT);
+    assert_eq!(redirect, "http://localhost:1455/auth/callback");
+    let redirect = redirect.as_str();
     let url = pkce.authorize_url(&oauth, redirect);
     assert_eq!(url.path(), "/oauth/authorize");
     let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
@@ -30,7 +34,7 @@ async fn pkce_exchange_and_jwt_expiry_fallback() {
     assert_ne!(pkce.state(), Pkce::generate().state());
     let code = parse_callback_url(
         &format!("{redirect}?code={CODE}&state={}", pkce.state()),
-        1455,
+        DEFAULT_CALLBACK_PORT,
         pkce.state(),
     )
     .ok()
@@ -97,7 +101,7 @@ async fn callback_ignores_other_paths_and_wrong_state_without_echo() {
     let cb = Callback::bind_port(0).await.unwrap();
     let state = "keep-this-state-private";
     let port = cb.port();
-    let url = cb.redirect_uri();
+    let url = callback_redirect_uri(port);
     let server = async {
         for (path, status) in [
             ("/favicon.ico".into(), "404"),

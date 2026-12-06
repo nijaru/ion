@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
-use ion_runtime::{ModelProvider, Session};
-use ion_wire::{Effort, ModelRef};
+use ion_runtime::{ModelProvider, Session, StreamFuture};
+use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
 
@@ -53,6 +53,30 @@ impl Default for UiPrefs {
 
 // Runtime profiles require a nonempty provider ID; this one cannot name a saved route.
 pub const UNCONFIGURED_PROVIDER: &str = "@unconfigured";
+
+struct UnconfiguredProvider;
+
+impl ModelProvider for UnconfiguredProvider {
+    fn execution_identity(&self) -> &str {
+        "unconfigured"
+    }
+
+    fn stream(&self, _req: Request) -> StreamFuture<'_> {
+        Box::pin(std::future::ready(Err(WireError::Auth(
+            "No model configured; run /login and /model".into(),
+        ))))
+    }
+}
+
+pub fn unconfigured_route() -> ModelRoute {
+    (
+        Arc::new(UnconfiguredProvider),
+        ModelRef {
+            provider: ProviderId(UNCONFIGURED_PROVIDER.into()),
+            model: ModelId("no model".into()),
+        },
+    )
+}
 
 pub(super) fn is_unconfigured(model: &ModelRef) -> bool {
     model.provider.0.is_empty() || model.provider.0 == UNCONFIGURED_PROVIDER
@@ -114,6 +138,10 @@ pub trait TuiHost {
 
     fn model(&self, _id: &str) -> Result<ModelRoute, String> {
         Err("No model routes available".into())
+    }
+
+    fn model_credential_env(&self, _model: &ModelRef) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     fn save_active_model(&self, _id: &str) -> Result<(), String> {
