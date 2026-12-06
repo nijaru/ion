@@ -50,8 +50,10 @@ impl Options {
     pub(super) fn prepare(
         &mut self,
         cfg: &CompactionSettings,
+        route_window: Option<u64>,
         resolve: RouteResolver,
     ) -> io::Result<()> {
+        let window = self.context_window(cfg, route_window);
         let t = &mut self.tuning;
         t.system_prompt = t.system_prompt.take().map(prompt_text).transpose()?;
         t.append_system_prompt = t.append_system_prompt.take().map(prompt_text).transpose()?;
@@ -63,7 +65,7 @@ impl Options {
                 && !t.no_tools
                 && !t.no_compaction_hints
                 && (t.compaction_hints || cfg.hints),
-            context_window: t.context_window.or(cfg.context_window),
+            context_window: window,
             reserve_tokens: cfg.reserve_tokens,
             keep_recent_tokens: cfg.keep_recent_tokens,
             summarizer: model
@@ -73,6 +75,21 @@ impl Options {
                 .transpose()?,
         };
         Ok(())
+    }
+
+    pub(super) fn context_window(
+        &self,
+        cfg: &CompactionSettings,
+        route_window: Option<u64>,
+    ) -> Option<u64> {
+        self.tuning
+            .context_window
+            .or(route_window)
+            .or(cfg.context_window)
+    }
+
+    pub(super) fn set_context_window(&mut self, window: Option<u64>) {
+        self.compaction.context_window = window;
     }
 }
 
@@ -207,8 +224,9 @@ mod tests {
                 },
             ))
         });
-        for (args, window, model, enabled, hints) in [
-            (&["ion"][..], 300, "default", true, true),
+        for (args, route_window, window, model, enabled, hints) in [
+            (&["ion"][..], None, 300, "default", true, true),
+            (&["ion"], Some(350), 350, "default", true, true),
             (
                 &[
                     "ion",
@@ -218,17 +236,25 @@ mod tests {
                     "local/summary",
                     "--no-compaction-hints",
                 ],
+                Some(350),
                 400,
                 "summary",
                 true,
                 false,
             ),
-            (&["ion", "--no-tools"], 300, "default", true, false),
-            (&["ion", "--no-compaction"], 300, "default", false, false),
+            (&["ion", "--no-tools"], None, 300, "default", true, false),
+            (
+                &["ion", "--no-compaction"],
+                None,
+                300,
+                "default",
+                false,
+                false,
+            ),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             let mut opts = Options::from(&cli);
-            opts.prepare(&cfg, resolve.clone()).unwrap();
+            opts.prepare(&cfg, route_window, resolve.clone()).unwrap();
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
             assert_eq!(p.summarizer.unwrap().1.model.0, model);
@@ -287,7 +313,7 @@ mod tests {
         };
         setup
             .opts
-            .prepare(&setup.cfg.compaction, setup.resolver())
+            .prepare(&setup.cfg.compaction, None, setup.resolver())
             .unwrap();
         let rt = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();

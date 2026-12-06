@@ -105,6 +105,7 @@ pub(crate) enum Command {
     SetModel {
         provider: Arc<dyn crate::ModelProvider>,
         model: ModelRef,
+        context_window: Option<u64>,
         tx: Reply<()>,
     },
     SetEffort {

@@ -37,6 +37,9 @@ impl SessionActor {
         let p = self.profile.clone();
         self.store
             .call(move |s| {
+                if s.context().is_empty() {
+                    return Ok(None);
+                }
                 Ok(Some(
                     estimate_context_tokens(
                         s.context(),

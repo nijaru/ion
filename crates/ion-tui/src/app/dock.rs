@@ -14,7 +14,7 @@ pub(super) struct DockLayout {
     pub live: Range<u16>,
     pub inline_rows: Vec<Row>,
     footer: Range<u16>,
-    footer_rows: [Option<String>; 2],
+    footer_rows: [Option<Row>; 2],
     dock: Option<BottomDock>,
 }
 
@@ -79,11 +79,14 @@ impl TuiApp {
         let footer_rows = if h == 1 {
             [None, None]
         } else if let Some(menu) = &self.menu {
-            [Some(Footer::hints_line(w, menu.filterable())), None]
+            [
+                Some(Row::plain(Footer::hints_line(w, menu.filterable()), DIM)),
+                None,
+            ]
         } else {
             let context_active = self.active.is_some() || !self.transcript.items().is_empty();
             self.footer
-                .lines(w, h, self.usage, context_active, self.thinking)
+                .lines(w, h, &self.usage, context_active, self.thinking)
         };
         let footer = take(&mut y, footer_rows.iter().flatten().count() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {
@@ -193,12 +196,12 @@ impl TuiApp {
                 }
             }
         }
-        for (y, text) in layout
+        for (y, row) in layout
             .footer
             .clone()
             .zip(layout.footer_rows.iter().flatten())
         {
-            frame.put_str(0, y, text, DIM);
+            frame.put_spans(0, y, &row.spans, w);
         }
     }
 

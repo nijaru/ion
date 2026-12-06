@@ -2,7 +2,7 @@ use std::{collections::VecDeque, io::Write, time::Instant};
 
 use ion_core::{Entry, ItemKind, Record, Seq, Transcript, TurnId};
 use ion_runtime::{Notice, RuntimeError};
-use ion_wire::{ContentPart, Effort, Usage};
+use ion_wire::{ContentPart, Effort};
 
 use crate::{
     Composer, Frame, FrameScheduler, Paint, ShadowDiff, TermEvent, ToolDisplay, Viewport,
@@ -25,7 +25,8 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 mod turns;
-pub use host::{ModelRoute, TuiHost};
+mod usage;
+pub use host::{ModelMeta, ModelPricing, ModelRoute, TuiHost};
 pub use terminal::{run_terminal, run_terminal_with_host, run_terminal_with_mode};
 
 #[derive(Debug, thiserror::Error)]
@@ -112,7 +113,7 @@ pub struct TuiApp {
     status: Option<String>,
     workspace_notice: Option<String>,
     footer: footer::Footer,
-    usage: Option<Usage>,
+    usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
     menu_token: u64,
     complete: complete::Complete,
@@ -160,7 +161,7 @@ impl TuiApp {
             status: None,
             workspace_notice: None,
             footer: footer::Footer::default(),
-            usage: None,
+            usage: usage::SessionUsage::default(),
             menu: None,
             menu_token: 0,
             complete: complete::Complete::default(),
@@ -199,6 +200,10 @@ impl TuiApp {
     }
 
     pub fn notice(&mut self, notice: Notice) -> Result<(), TuiError> {
+        self.observe(notice, &())
+    }
+
+    fn observe(&mut self, notice: Notice, host: &impl TuiHost) -> Result<(), TuiError> {
         match notice {
             Notice::Committed(rec) => {
                 if rec.seq.0 > self.transcript.rev().0.saturating_add(1) {
@@ -210,7 +215,7 @@ impl TuiApp {
                 if let Some(turn) = self.observed.turn {
                     self.activate(turn);
                 }
-                self.committed(&rec, false);
+                self.committed(&rec, false, host);
             }
             Notice::Live {
                 rev,
@@ -230,7 +235,6 @@ impl TuiApp {
             Notice::ContextTokens(tokens) => {
                 if let Some(settings) = &mut self.footer.settings {
                     settings.context_tokens = Some(tokens);
-                    self.usage = None;
                     self.scheduler.immediate();
                 }
             }
@@ -322,7 +326,7 @@ impl TuiApp {
         Ok(Some(paint))
     }
 
-    fn committed(&mut self, rec: &Record, replaying: bool) {
+    fn committed(&mut self, rec: &Record, replaying: bool, host: &impl TuiHost) {
         if rec.seq <= self.transcript.rev() {
             return;
         }
@@ -346,11 +350,13 @@ impl TuiApp {
             );
             self.clear_live();
         }
+        self.usage.record(&rec.entry, host);
         match &rec.entry {
-            Entry::AssistantCommitted {
-                usage: Some(usage), ..
-            } => self.usage = Some(*usage),
-            Entry::Compaction { .. } => self.usage = None,
+            Entry::Compaction { .. } if !replaying => {
+                if let Some(s) = &mut self.footer.settings {
+                    s.context_tokens = None;
+                }
+            }
             Entry::TurnStopRequested { turn, .. }
                 if !replaying
                     && self.active == Some(*turn)

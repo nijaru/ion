@@ -7,6 +7,20 @@ use crate::{PickerRow, ToolDisplay};
 
 pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelPricing {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelMeta {
+    pub context_window: Option<u64>,
+    pub pricing: Option<ModelPricing>,
+}
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
@@ -25,6 +39,10 @@ pub trait TuiHost {
 
     fn save_tool_display(&self, _display: ToolDisplay) -> Result<(), String> {
         Ok(())
+    }
+
+    fn model_meta(&self, _model: &ModelRef) -> ModelMeta {
+        ModelMeta::default()
     }
 
     fn model(&self, _id: &str) -> Result<ModelRoute, String> {

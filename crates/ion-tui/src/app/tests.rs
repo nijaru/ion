@@ -341,6 +341,7 @@ fn sgr_mouse_wheel_scrolls_viewer() {
                 },
             },
             true,
+            &(),
         );
         let mut dec = Decoder::default();
         for event in dec.feed(b"\x1b[<64;5;5M") {
@@ -358,7 +359,7 @@ fn sgr_mouse_wheel_scrolls_viewer() {
 #[tokio::test]
 async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace() {
     use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
-    use ion_wire::{Effort, Usage};
+    use ion_wire::Effort;
 
     let session = Runtime::builder(
         ScriptedProvider::new([]),
@@ -376,7 +377,9 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     .await
     .unwrap();
     let mut app = TuiApp::new(80, 24);
-    app.footer = super::footer::Footer::read(&session, false).await.unwrap();
+    app.footer = super::footer::Footer::read(&session, &(), false)
+        .await
+        .unwrap();
     let now = std::time::Instant::now();
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(now, &mut out).unwrap();
@@ -387,7 +390,8 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     assert!(row.starts_with("ion-tui"), "{row}");
     assert!(row.ends_with("qwen4-35b-a3b · high"), "{row}");
     assert!(row.contains(" · ephemeral"));
-    assert!(!row.contains('%') && !row.contains("/help") && !row.contains("desktop/"));
+    assert!(row.contains("0.0%/262k (auto)"));
+    assert!(!row.contains("/help") && !row.contains("desktop/"));
     app.render(now, &mut out).unwrap();
     let ansi = String::from_utf8(out.into_inner()).unwrap();
     let rows: Vec<_> = ansi
@@ -401,23 +405,10 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     }
     assert!(!rows[0].contains("qwen") && !rows[0].contains("ion-tui"));
 
-    app.usage = Some(Usage {
-        input: 36_000,
-        output: 1000,
-        ..Usage::default()
-    });
-    let [Some(active), None] = app.footer.lines(80, 24, app.usage, true, false) else {
-        unreachable!()
-    };
-    assert!(active.contains(" · 14%/262k · ephemeral"), "{active}");
-    app.notice(ion_runtime::Notice::ContextTokens(9000))
-        .unwrap();
-    let [Some(compacted), None] = app.footer.lines(80, 24, app.usage, true, false) else {
-        unreachable!()
-    };
-    assert!(compacted.contains(" · 3%/262k · ephemeral"), "{compacted}");
     session.close().await.unwrap();
 }
+
+mod telemetry;
 
 #[test]
 fn slash_dispatch_stays_local_even_when_work_is_active() {
@@ -569,8 +560,9 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.text(), "  │ **thought**");
             assert_eq!(row.spans[1].style, THINK);
             assert!(
-                app.footer.lines(80, 24, None, true, app.thinking)[0].as_deref()
-                    == Some("thinking")
+                app.footer.lines(80, 24, &app.usage, true, app.thinking)[0]
+                    .as_ref()
+                    .is_some_and(|row| row.text() == "thinking")
             );
         } else {
             assert!(app.live_rows.slices()[1].is_empty());

@@ -3,7 +3,7 @@ use std::io;
 use ion_core::{Record, Seq, SqliteHistory};
 use ion_runtime::{Session, SessionStatus};
 
-use crate::{TuiApp, TuiError};
+use crate::{TuiApp, TuiError, TuiHost};
 
 const PAGE: usize = 256;
 
@@ -92,9 +92,9 @@ fn page(
     })
 }
 
-pub(super) fn apply(app: &mut TuiApp, page: Page) -> Option<Snapshot> {
+pub(super) fn apply(app: &mut TuiApp, page: Page, host: &impl TuiHost) -> Option<Snapshot> {
     for rec in &page.records {
-        app.committed(rec, true);
+        app.committed(rec, true, host);
     }
     if app.transcript.rev() < page.snapshot.status.rev {
         return Some(page.snapshot);
@@ -117,9 +117,25 @@ mod tests {
     use std::{future::poll_fn, path::PathBuf, sync::mpsc, task::Poll};
 
     use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
-    use ion_wire::{Response, StopReason};
+    use ion_wire::{Response, StopReason, Usage};
+
+    use crate::{ModelMeta, ModelPricing};
 
     use super::*;
+
+    struct Host;
+
+    impl TuiHost for Host {
+        fn model_meta(&self, model: &ModelRef) -> ModelMeta {
+            ModelMeta {
+                pricing: Some(ModelPricing {
+                    input: if model.model.0 == "test" { 1.0 } else { 2.0 },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        }
+    }
 
     struct Dir(PathBuf);
 
@@ -137,36 +153,53 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let responses = (0..100).map(|_| Response {
-                parts: vec![],
-                stop: StopReason::EndTurn,
-                response_id: None,
-                usage: None,
-            });
-            let runtime = Runtime::builder(
-                ScriptedProvider::new(responses),
-                ModelRef {
-                    provider: ProviderId("test".into()),
-                    model: ModelId("test".into()),
-                },
-            )
-            .build()
-            .unwrap();
+            let responses = || {
+                (0..50).map(|_| Response {
+                    parts: vec![],
+                    stop: StopReason::EndTurn,
+                    response_id: None,
+                    usage: Some(Usage {
+                        input: 1000,
+                        ..Default::default()
+                    }),
+                })
+            };
+            let model = ModelRef {
+                provider: ProviderId("test".into()),
+                model: ModelId("test".into()),
+            };
+            let runtime = Runtime::builder(ScriptedProvider::new(responses()), model.clone())
+                .build()
+                .unwrap();
             let dir =
                 Dir(std::env::temp_dir().join(format!("ion-tui-replay-{}", std::process::id())));
             std::fs::create_dir(&dir.0).unwrap();
-            let session = runtime
-                .open_or_create(dir.0.join("history.db"))
-                .await
-                .unwrap();
+            let path = dir.0.join("history.db");
+            let session = runtime.open_or_create(&path).await.unwrap();
             let mut observer = session.observe();
             let mut app = TuiApp::new(80, 24);
             app.composer.insert("unsubmitted draft");
             for i in 0..100 {
+                if i == 50 {
+                    let alt = ModelRef {
+                        model: ModelId("alt".into()),
+                        ..model.clone()
+                    };
+                    session
+                        .set_model(
+                            std::sync::Arc::new(ScriptedProvider::new(responses())),
+                            alt,
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                }
                 session.prompt(format!("saved {i}")).await.unwrap();
             }
             let through = session.status().await.unwrap().0;
             app.notice(observer.recv().await.unwrap()).unwrap();
+            session.close().await.unwrap();
+            let session = runtime.open_existing(&path).await.unwrap();
             let mut next = Snapshot::new(&mut app, session.status_detail().await.unwrap());
             let mut pages = 0;
             loop {
@@ -185,7 +218,7 @@ mod tests {
                 let page = read.await.unwrap();
                 assert!(page.records.len() <= PAGE);
                 pages += 1;
-                let Some(snapshot) = apply(&mut app, page) else {
+                let Some(snapshot) = apply(&mut app, page, &Host) else {
                     break;
                 };
                 next = snapshot;
@@ -194,6 +227,8 @@ mod tests {
             assert_eq!(app.transcript.rev(), through);
             assert_eq!(app.observed.rev, through);
             assert_eq!(app.composer.text(), "unsubmitted draft");
+            assert_eq!(app.usage.totals.input, 100_000);
+            assert!((app.usage.cost_usd - 0.150).abs() < 1e-10);
             session.close().await.unwrap();
         });
     }

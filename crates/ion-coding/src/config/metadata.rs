@@ -1,0 +1,75 @@
+use super::{Pricing, Provider, Route};
+
+impl Route {
+    pub fn effective_context_window(&self) -> Option<u64> {
+        self.context_window.or_else(|| {
+            let (p, m) = self.cloud_model()?;
+            match p {
+                "anthropic" if m.starts_with("claude-") => Some(200_000),
+                "google" if m.starts_with("gemini-") => Some(1_048_576),
+                "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => Some(400_000),
+                "openai" if family(m, "o3") || family(m, "o4") => Some(200_000),
+                _ => None,
+            }
+        })
+    }
+
+    /// Built-in prices are estimates at standard (non-batch, short-context) rates.
+    pub fn effective_pricing(&self) -> Option<Pricing> {
+        self.pricing.or_else(|| {
+            let (p, m) = self.cloud_model()?;
+            let (input, output, cache_read, cache_write) = match p {
+                "anthropic" if m.starts_with("claude-sonnet-4") => (3.0, 15.0, 0.30, 3.75),
+                "anthropic" if m.starts_with("claude-haiku-4") => (1.0, 5.0, 0.10, 1.25),
+                "anthropic" if m.starts_with("claude-opus-4-") => {
+                    if family(m, "claude-opus-4-0")
+                        || family(m, "claude-opus-4-1")
+                        || family(m, "claude-opus-4-20250514")
+                    {
+                        (15.0, 75.0, 1.50, 18.75)
+                    } else {
+                        (5.0, 25.0, 0.50, 6.25)
+                    }
+                }
+                "google" if family(m, "gemini-2.5-flash-lite") => (0.10, 0.40, 0.01, 0.0),
+                "google" if family(m, "gemini-2.5-flash") => (0.30, 2.50, 0.03, 0.0),
+                "google" if family(m, "gemini-2.5-pro") => (1.25, 10.0, 0.125, 0.0),
+                "google" if family(m, "gemini-3-flash") => (0.50, 3.0, 0.05, 0.0),
+                "google" if family(m, "gemini-3-pro") || family(m, "gemini-3.1-pro") => {
+                    (2.0, 12.0, 0.20, 0.0)
+                }
+                "openai" if family(m, "gpt-5-mini") => (0.25, 2.0, 0.025, 0.0),
+                "openai" if family(m, "gpt-5-nano") => (0.05, 0.40, 0.005, 0.0),
+                "openai" if family(m, "gpt-5.2-pro") => (21.0, 168.0, 0.0, 0.0),
+                "openai" if family(m, "gpt-5-pro") => (15.0, 120.0, 0.0, 0.0),
+                "openai" if family(m, "gpt-5.2") => (1.75, 14.0, 0.175, 0.0),
+                "openai" if family(m, "gpt-5") || family(m, "gpt-5.1") => (1.25, 10.0, 0.125, 0.0),
+                "openai" if family(m, "o3-pro") => (20.0, 80.0, 0.0, 0.0),
+                "openai" if family(m, "o3-mini") || family(m, "o4-mini") => (1.10, 4.40, 0.55, 0.0),
+                "openai" if family(m, "o3") => (2.0, 8.0, 0.50, 0.0),
+                _ => return None,
+            };
+            Some(Pricing {
+                input,
+                output,
+                cache_read,
+                cache_write,
+            })
+        })
+    }
+
+    fn cloud_model(&self) -> Option<(&str, &str)> {
+        let p = Provider::find(&self.provider)?;
+        let model = self.model.as_str();
+        let model = if p.id == "google" {
+            model.strip_prefix("models/").unwrap_or(model)
+        } else {
+            model
+        };
+        (self.endpoint == p.endpoint).then_some((p.id, model))
+    }
+}
+
+fn family(model: &str, id: &str) -> bool {
+    model == id || model.strip_prefix(id).is_some_and(|s| s.starts_with('-'))
+}

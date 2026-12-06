@@ -123,12 +123,16 @@ mod local {
         mut signal: Pin<&mut impl Future<Output = io::Result<()>>>,
         events: &mut VecDeque<crate::TermEvent>,
     ) -> Result<Option<Session>, TuiError> {
-        app.footer = Footer::read(session, multi_provider(host)).await?;
         app.workspace_notice = host
             .workspace_notice(session)
             .await
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
         let (mut observer, status) = session.observe_with_status().await?;
+        app.footer = Footer::read(session, host, multi_provider(host)).await?;
+        if let Some(s) = &app.footer.settings {
+            app.usage
+                .set_price(s.model.clone(), app.footer.meta.pricing);
+        }
         let mut replay = Some(Box::pin(replay::read(
             session,
             replay::Snapshot::new(app, status),
@@ -213,7 +217,7 @@ mod local {
                         None => pending().await,
                     }
                 } => {
-                    let next = replay::apply(app, page?);
+                    let next = replay::apply(app, page?, host);
                     replay = next.map(|snapshot| {
                         Box::pin(replay::read(session, snapshot, app.transcript.rev()))
                     });
@@ -222,10 +226,13 @@ mod local {
                 notice = observer.recv(), if replay.is_none() && app.starting != Admission::InFlight => {
                     let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
                     let lagged = matches!(notice, Notice::Lagged { .. });
-                    app.notice(notice)?;
+                    app.observe(notice, host)?;
                     if lagged {
                         let (next, status) = session.observe_with_status().await?;
                         observer = next;
+                        if let Some(s) = &mut app.footer.settings {
+                            s.context_tokens = session.settings().await?.context_tokens;
+                        }
                         replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.transcript.rev())));
                     }
                 }

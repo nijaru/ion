@@ -45,9 +45,8 @@ fn git_head_handles_ancestors_worktrees_and_detached_heads() {
     assert_eq!(branch(&worktree), None);
 }
 
-#[test]
-fn footer_shows_usage_only_after_it_is_known_and_qualifies_multiple_providers() {
-    let mut footer = Footer {
+fn footer() -> Footer {
+    Footer {
         settings: Some(SessionSettings {
             model: ModelRef {
                 provider: ProviderId("desktop".into()),
@@ -57,38 +56,84 @@ fn footer_shows_usage_only_after_it_is_known_and_qualifies_multiple_providers() 
             cwd: "/project".into(),
             context_window: None,
             context_tokens: None,
+            auto_compact: true,
         }),
         dir: "project (main)".into(),
         ..Footer::default()
-    };
-    let line = footer.lines(40, 24, None, false, false)[0].clone().unwrap();
-    assert_eq!(line, "project (main)               qwen · high");
-    footer.multi_provider = true;
-    let usage = Some(Usage {
-        input: 1200,
-        output: 340,
-        ..Usage::default()
-    });
-    let [Some(left), Some(right)] = footer.lines(30, 8, usage, true, true) else {
-        unreachable!()
-    };
-    assert_eq!(left, "project (main) · ↑1.2k ↓340 ·…");
-    assert_eq!(right, "desktop/qwen · high");
-    let [Some(line), None] = footer.lines(34, 7, usage, true, false) else {
-        unreachable!()
-    };
-    assert_eq!(line, "desktop/qwen · high · ↑1.2k ↓340");
+    }
+}
 
-    footer.dir = "猫猫".into();
-    footer.multi_provider = false;
-    footer.settings.as_mut().unwrap().model.model.0 = "猫a".into();
-    assert_eq!(
-        footer.lines(2, 8, None, false, false),
-        [Some("…".into()), Some("…".into())]
+#[test]
+fn context_is_visible_at_startup_and_styles_strict_thresholds() {
+    let mut f = footer();
+    f.meta.context_window = Some(262_144);
+    let mut u = SessionUsage::default();
+    assert_eq!(f.context(&u, false), Some(("0.0%/262k (auto)".into(), DIM)));
+    assert!(
+        !f.lines(80, 24, &u, false, false)[0]
+            .as_ref()
+            .unwrap()
+            .text()
+            .contains('$')
     );
-    footer.dir.clear();
+    f.meta.pricing = Some(Default::default());
+    assert_eq!(f.stats(&u), ["$0.000"]);
+    f.settings.as_mut().unwrap().context_window = Some(1000);
+    for (input, pct, style) in [
+        (700, "70.0", DIM),
+        (701, "70.1", WARN),
+        (900, "90.0", WARN),
+        (901, "90.1", ERR),
+    ] {
+        u.last = Some(ion_wire::Usage {
+            input,
+            ..Default::default()
+        });
+        let [Some(row), None] = f.lines(80, 24, &u, true, false) else {
+            unreachable!()
+        };
+        assert!(
+            row.spans
+                .iter()
+                .any(|s| s.style == style && s.text.contains(&format!("{pct}%/1.0k (auto)")))
+        );
+    }
+    u.last = None;
+    u.compacted = true;
+    assert_eq!(f.context(&u, true), Some(("?/1.0k (auto)".into(), DIM)));
+    f.meta.context_window = None;
+    let s = f.settings.as_mut().unwrap();
+    s.context_window = None;
+    s.context_tokens = Some(250);
+    assert_eq!(f.context(&u, true), Some(("ctx 250".into(), DIM)));
+}
+
+#[test]
+fn footer_uses_display_width_and_keeps_the_model_visible() {
+    let mut f = footer();
+    let u = SessionUsage::default();
     assert_eq!(
-        footer.lines(2, 7, None, false, false),
-        [Some(" …".into()), None]
+        f.lines(40, 24, &u, false, false)[0]
+            .as_ref()
+            .unwrap()
+            .text(),
+        "project (main)               qwen · high"
     );
+    f.multi_provider = true;
+    let [Some(ws), Some(model)] = f.lines(23, 8, &u, false, true) else {
+        unreachable!()
+    };
+    assert_eq!(ws.text(), "project (main) · think…");
+    assert!(model.text().ends_with("desktop/qwen · high"));
+
+    f.dir = "猫猫".into();
+    f.multi_provider = false;
+    f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
+    for w in 1..30 {
+        for h in [7, 8] {
+            for row in f.lines(w, h, &u, false, false).into_iter().flatten() {
+                assert!(width(&row.text(), w) <= usize::from(w), "{row:?}");
+            }
+        }
+    }
 }

@@ -2,10 +2,7 @@ use ion_runtime::{RuntimeError, Session};
 
 use crate::{Action, TuiApp, TuiHost};
 
-use super::super::{
-    commands::{Choice, MenuKind},
-    footer::Footer,
-};
+use super::super::commands::{Choice, MenuKind};
 
 pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
     let rows = host.models();
@@ -59,11 +56,16 @@ async fn change(
     match action {
         Action::Model(id) => {
             let (provider, model) = host.model(&id)?;
-            session.set_model(provider, model).await.map_err(notice)?;
-            app.footer = Footer::read(session, multi_provider(host))
+            let meta = host.model_meta(&model);
+            session
+                .set_model(provider, model.clone(), meta.context_window)
                 .await
                 .map_err(notice)?;
-            app.usage = None;
+            app.footer.settings = Some(session.settings().await.map_err(notice)?);
+            app.footer.meta = meta;
+            app.footer.multi_provider = multi_provider(host);
+            app.usage.set_price(model, meta.pricing);
+            app.usage.last = None;
         }
         Action::SaveToolDisplay(display) => {
             host.save_tool_display(display)

@@ -104,7 +104,8 @@ impl Cli {
                 (self.cwd.is_some(), "--cwd"),
                 (self.no_instructions, "--no-instructions"),
             ]) {
-                if set {
+                if set && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
+                {
                     return Err(Cli::command().error(
                         ErrorKind::ArgumentConflict,
                         format!("{flag} requires a session command"),
@@ -172,7 +173,7 @@ pub struct Tuning {
     /// Use this route to summarize old conversation context.
     #[arg(long, global = true, value_name = "PROVIDER/MODEL")]
     pub compaction_model: Option<String>,
-    /// Set the context window used for compaction.
+    /// Set the context window used for compaction, or save it with `ion use`.
     #[arg(long, global = true, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1..))]
     pub context_window: Option<u64>,
 }

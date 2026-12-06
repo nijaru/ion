@@ -164,6 +164,7 @@ fn file_app() -> TuiApp {
         cwd: "workspace".into(),
         context_window: None,
         context_tokens: None,
+        auto_compact: false,
     });
     app
 }

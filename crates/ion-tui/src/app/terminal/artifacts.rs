@@ -140,7 +140,7 @@ mod tests {
             let page = super::super::replay::read(&session, snapshot, app.transcript.rev())
                 .await
                 .unwrap();
-            assert!(super::super::replay::apply(&mut app, page).is_none());
+            assert!(super::super::replay::apply(&mut app, page, &()).is_none());
 
             let mut out = ShadowDiff::new(Vec::new());
             let now = Instant::now();

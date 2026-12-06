@@ -1,30 +1,37 @@
 use std::{env, fs::File, io::Read, path::Path};
 
 use ion_runtime::{Session, SessionSettings};
-use ion_wire::Usage;
 
+use super::{
+    ModelMeta, TuiHost,
+    usage::{self, SessionUsage},
+};
 use crate::{
+    Style,
     display::{clip, width},
     view::{
         Row,
-        style::{BRAND, DIM},
+        style::{BRAND, DIM, ERR, WARN},
     },
 };
 
 #[derive(Default)]
 pub(super) struct Footer {
     pub settings: Option<SessionSettings>,
+    pub meta: ModelMeta,
     dir: String,
     ephemeral: bool,
-    multi_provider: bool,
+    pub multi_provider: bool,
 }
 
 impl Footer {
     pub async fn read(
         session: &Session,
+        host: &impl TuiHost,
         multi_provider: bool,
     ) -> Result<Self, ion_runtime::RuntimeError> {
         let settings = session.settings().await?;
+        let meta = host.model_meta(&settings.model);
         let cwd = settings.cwd.clone();
         let branch = tokio::task::spawn_blocking(move || branch(&cwd))
             .await
@@ -46,6 +53,7 @@ impl Footer {
         };
         Ok(Self {
             settings: Some(settings),
+            meta,
             dir: single_line(&dir),
             ephemeral: session.history_path().is_none(),
             multi_provider,
@@ -62,65 +70,111 @@ impl Footer {
         &self,
         w: u16,
         h: u16,
-        usage: Option<Usage>,
+        usage: &SessionUsage,
         context_active: bool,
         thinking: bool,
-    ) -> [Option<String>; 2] {
-        let tokens = self.tokens(usage, context_active);
-        let dir = (!self.dir.is_empty()).then_some(self.dir.as_str());
-        let ephemeral = self.ephemeral.then_some("ephemeral");
-        let thinking = thinking.then_some("thinking");
-        let left = [dir, tokens.as_deref(), ephemeral, thinking]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut right = self.model();
-        let n = usize::from(w);
-        let (l, r) = (width(&left, w), width(&right, w));
-        if left.is_empty() || right.is_empty() || l + 2 + r <= n {
-            let line = if right.is_empty() {
-                clip(&left, w)
+    ) -> [Option<Row>; 2] {
+        let ws = [
+            (!self.dir.is_empty()).then_some(self.dir.as_str()),
+            self.ephemeral.then_some("ephemeral"),
+            thinking.then_some("thinking"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let right = self.model();
+        let parts = self.stats(usage);
+        let ctx = self.context(usage, context_active);
+        let mut stats = Row::default();
+        for text in &parts {
+            append(&mut stats, " ", text, DIM);
+        }
+        if let Some((text, style)) = &ctx {
+            append(&mut stats, " ", text, *style);
+        }
+
+        let mut left = Row::default();
+        left.push(&ws, DIM);
+        if !ws.is_empty() && !stats.spans.is_empty() {
+            left.push(" · ", DIM);
+        }
+        for span in &stats.spans {
+            left.push(&span.text, span.style);
+        }
+        let sep = if left.spans.is_empty() || right.is_empty() {
+            0
+        } else {
+            2
+        };
+        if cols(&left, w) + sep + width(&right, w) <= usize::from(w) {
+            return [Some(split(left, &right, w)), None];
+        }
+        let room =
+            usize::from(w).saturating_sub(width(&right, w) + usize::from(!right.is_empty()) * 2);
+        if h >= 8 && !ws.is_empty() {
+            let stats = if ctx.is_some() && cols(&stats, w) > room {
+                priority(w, room, ctx.as_ref(), &parts, "")
             } else {
-                let right = clip(&right, w);
-                let pad = n - l - width(&right, w);
-                format!("{left}{:pad$}{right}", "")
+                stats
             };
-            return [Some(line), None];
+            return [
+                Some(Row::plain(clip(&ws, w), DIM)),
+                Some(split(stats, &right, w)),
+            ];
         }
-        if h >= 8 {
-            return [Some(clip(&left, w)), Some(clip(&right, w))];
-        }
-        if r > n {
-            return [Some(clip(&right, w)), None];
-        }
-        let mut room = n - r;
-        for text in [tokens.as_deref(), dir, ephemeral, thinking]
-            .into_iter()
-            .flatten()
-        {
-            let cols = 3 + width(text, w);
-            if cols <= room {
-                right.push_str(" · ");
-                right.push_str(text);
-                room -= cols;
-            }
-        }
-        [Some(right), None]
+        let left = priority(w, room, ctx.as_ref(), &parts, &ws);
+        [Some(split(left, &right, w)), None]
     }
 
-    fn tokens(&self, usage: Option<Usage>, context_active: bool) -> Option<String> {
-        let s = self.settings.as_ref()?;
-        if let Some(win) = s.context_window.filter(|&n| n != 0) {
-            let n = usage
-                .map(|u| u.input.saturating_add(u.output))
-                .or(s.context_tokens.filter(|_| context_active))?;
-            let pct = u128::from(n) * 100 / u128::from(win);
-            Some(format!("{pct}%/{}", count(win)))
-        } else {
-            let u = usage?;
-            Some(format!("↑{} ↓{}", count(u.input), count(u.output)))
+    fn stats(&self, u: &SessionUsage) -> Vec<String> {
+        let mut parts = Vec::new();
+        let t = u.totals;
+        if t != Default::default() {
+            parts.push(format!("↑{}", count(t.input)));
+            parts.push(format!("↓{}", count(t.output)));
+            if t.cache_read > 0 {
+                parts.push(format!("R{}", count(t.cache_read)));
+            }
+            if t.cache_write > 0 {
+                parts.push(format!("W{}", count(t.cache_write)));
+            }
+            if let Some(pct) = u.last.and_then(usage::cache_hit) {
+                parts.push(format!("CH{pct:.0}%"));
+            }
         }
+        if u.cost_usd > 0.0 || self.meta.pricing.is_some() {
+            parts.push(format!("${:.3}", u.cost_usd));
+        }
+        parts
+    }
+
+    fn context(&self, u: &SessionUsage, active: bool) -> Option<(String, Style)> {
+        let s = self.settings.as_ref()?;
+        let used = u
+            .last
+            .map(usage::context)
+            .or(s.context_tokens.filter(|&n| active || n > 0));
+        let Some(win) = s
+            .context_window
+            .or(self.meta.context_window)
+            .filter(|&n| n > 0)
+        else {
+            return used.map(|n| (format!("ctx {}", count(n)), DIM));
+        };
+        let auto = if s.auto_compact { " (auto)" } else { "" };
+        if u.compacted && used.is_none() {
+            return Some((format!("?/{}{auto}", count(win)), DIM));
+        }
+        let pct = 100.0 * used.unwrap_or(0) as f64 / win as f64;
+        let style = if pct > 90.0 {
+            ERR
+        } else if pct > 70.0 {
+            WARN
+        } else {
+            DIM
+        };
+        Some((format!("{pct:.1}%/{}{auto}", count(win)), style))
     }
 
     fn model(&self) -> String {
@@ -158,6 +212,62 @@ impl Footer {
     }
 }
 
+fn priority(w: u16, room: usize, ctx: Option<&(String, Style)>, parts: &[String], ws: &str) -> Row {
+    let mut row = Row::default();
+    if let Some((text, style)) = ctx {
+        let short = text.trim_end_matches(" (auto)");
+        let pct = short.split_once('/').map_or(short, |(pct, _)| pct);
+        if let Some(text) = [text.as_str(), short, pct]
+            .into_iter()
+            .find(|s| width(s, w) <= room)
+        {
+            row.push(text, *style);
+        }
+    }
+    for (text, sep) in parts.iter().map(|s| (s.as_str(), " ")).chain([(ws, " · ")]) {
+        let pad = if row.spans.is_empty() {
+            0
+        } else {
+            width(sep, w)
+        };
+        if cols(&row, w) + pad + width(text, w) <= room {
+            append(&mut row, sep, text, DIM);
+        }
+    }
+    row
+}
+
+fn append(row: &mut Row, sep: &str, text: &str, style: Style) {
+    if !text.is_empty() {
+        if !row.spans.is_empty() {
+            row.push(sep, DIM);
+        }
+        row.push(text, style);
+    }
+}
+
+fn cols(row: &Row, w: u16) -> usize {
+    width(&row.text(), w)
+}
+
+fn split(mut left: Row, right: &str, w: u16) -> Row {
+    if right.is_empty() {
+        return left.clipped(w);
+    }
+    let right = clip(right, w);
+    let room = usize::from(w) - width(&right, w);
+    let cap = room.saturating_sub(2);
+    if cols(&left, w) > cap {
+        left = left.clipped(cap as u16);
+        if cols(&left, w) > cap {
+            left = Row::plain("…", DIM);
+        }
+    }
+    left.push(&" ".repeat(room - cols(&left, w)), DIM);
+    left.push(&right, DIM);
+    left
+}
+
 fn single_line(s: &str) -> String {
     s.replace(char::is_control, " ")
 }
@@ -165,8 +275,10 @@ fn single_line(s: &str) -> String {
 fn count(n: u64) -> String {
     match n {
         0..1000 => n.to_string(),
-        1000..10_000 => format!("{}.{}k", n / 1000, n / 100 % 10),
-        _ => format!("{}k", n / 1000),
+        1000..10_000 => format!("{:.1}k", n as f64 / 1_000.0),
+        10_000..1_000_000 => format!("{:.0}k", n as f64 / 1_000.0),
+        1_000_000..10_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
+        _ => format!("{:.0}M", n as f64 / 1_000_000.0),
     }
 }
 

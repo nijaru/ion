@@ -2,6 +2,68 @@ use super::*;
 use ion_runtime::{ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider, StopReason};
 
 #[tokio::test]
+async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
+    use crate::{ModelMeta, ModelPricing, ModelRoute};
+    use ion_wire::Usage;
+    use std::sync::Arc;
+
+    struct Host;
+    impl TuiHost for Host {
+        fn model(&self, id: &str) -> Result<ModelRoute, String> {
+            Ok((
+                Arc::new(ScriptedProvider::new([])),
+                ModelRef {
+                    provider: ProviderId("test".into()),
+                    model: ModelId(id.into()),
+                },
+            ))
+        }
+
+        fn model_meta(&self, model: &ModelRef) -> ModelMeta {
+            if model.model.0 == "priced" {
+                ModelMeta {
+                    context_window: Some(262_144),
+                    pricing: Some(ModelPricing::default()),
+                }
+            } else {
+                ModelMeta::default()
+            }
+        }
+    }
+    let (_, model) = Host.model("unknown").unwrap();
+    let rt = Runtime::builder(ScriptedProvider::new([]), model)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let mut app = TuiApp::new(100, 24);
+    app.footer = Footer::read(&s, &Host, false).await.unwrap();
+    app.usage.totals = Usage {
+        input: 42,
+        ..Default::default()
+    };
+    assert!(
+        host_action(&s, &Host, &mut app, Action::Model("priced".into()))
+            .await
+            .is_none()
+    );
+    assert!(app.status.is_none());
+    assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
+    let [Some(row), None] = app.footer.lines(100, 24, &app.usage, false, false) else {
+        unreachable!()
+    };
+    assert!(row.text().contains("↑42 ↓0 $0.000 0.0%/262k (auto)"));
+    assert!(row.text().ends_with("priced"));
+    host_action(&s, &Host, &mut app, Action::Model("unknown".into())).await;
+    assert_eq!(s.settings().await.unwrap().context_window, None);
+    let [Some(row), None] = app.footer.lines(100, 24, &app.usage, false, false) else {
+        unreachable!()
+    };
+    assert!(row.text().contains("↑42 ↓0"));
+    assert!(!row.text().contains('$'));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lag_replays_commits_and_restores_stalled_live_text() {
     use futures_util::{StreamExt, stream};
     use ion_core::LiveTail;
@@ -83,7 +145,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
         let page = replay::read(&s, snapshot, app.transcript.rev())
             .await
             .unwrap();
-        let Some(next) = replay::apply(&mut app, page) else {
+        let Some(next) = replay::apply(&mut app, page, &()) else {
             break;
         };
         snapshot = next;

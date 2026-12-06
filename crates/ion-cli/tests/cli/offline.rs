@@ -29,6 +29,52 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
 }
 
 #[tokio::test]
+async fn use_saves_context_window_and_preserves_pricing_when_reselecting() {
+    let cli = Cli::new();
+    let out = cli
+        .run(&[
+            "use",
+            "local",
+            "test",
+            "--wire",
+            "chat",
+            "--endpoint",
+            "http://127.0.0.1:8000/v1",
+            "--context-window",
+            "262144",
+            "--json",
+        ])
+        .await;
+    assert_eq!(decode(&success(out))["context_window"], 262_144);
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    let pricing = json!({"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0});
+    cfg["active"]["pricing"] = pricing.clone();
+    fs::write(&path, cfg.to_string()).unwrap();
+    for (args, win) in [
+        (&["use", "local", "test", "--json"][..], 262_144),
+        (
+            &[
+                "--context-window",
+                "128000",
+                "use",
+                "local",
+                "test",
+                "--json",
+            ],
+            128_000,
+        ),
+    ] {
+        let r = decode(&success(cli.run(args).await));
+        assert_eq!(r["context_window"], win);
+        assert_eq!(r["pricing"], pricing);
+        let cfg = decode(&fs::read_to_string(&path).unwrap());
+        assert_eq!(cfg["active"], r);
+        assert_eq!(cfg["routes"][0], r);
+    }
+}
+
+#[tokio::test]
 async fn code_mode_flag_is_accepted_by_stdio_protocols() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

@@ -15,6 +15,8 @@ use url::Url;
 
 use crate::file::{nofollow, read_regular};
 
+mod metadata;
+
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Debug, Error)]
@@ -38,7 +40,18 @@ pub enum ConfigError {
 #[derive(Debug, Clone)]
 pub struct IonHome(PathBuf);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Pricing {
+    pub input: f64,
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Route {
     pub provider: String,
     pub model: String,
@@ -46,6 +59,10 @@ pub struct Route {
     pub endpoint: String,
     pub api_key_env: Option<String>,
     pub chat_token_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<Pricing>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -155,6 +172,8 @@ impl Provider {
             endpoint: self.endpoint.into(),
             api_key_env: None,
             chat_token_field: None,
+            context_window: None,
+            pricing: None,
         }
     }
 
@@ -176,6 +195,18 @@ impl Route {
     }
 
     fn endpoint(&self) -> Result<Endpoint, ConfigError> {
+        if self.context_window == Some(0) {
+            return Err(ConfigError::Route("context window must be positive".into()));
+        }
+        if let Some(p) = self.pricing
+            && [p.input, p.output, p.cache_read, p.cache_write]
+                .into_iter()
+                .any(|n| !n.is_finite() || n < 0.0)
+        {
+            return Err(ConfigError::Route(
+                "pricing rates must be finite and nonnegative".into(),
+            ));
+        }
         if self.provider.is_empty()
             || !self
                 .provider

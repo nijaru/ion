@@ -12,12 +12,12 @@ use ion_coding::{
 };
 use ion_core::{Entry, Seq, SqliteHistory};
 use ion_runtime::{HttpProvider, Session};
-use ion_tui::{ModelRoute, PickerRow, ToolDisplay, TuiHost};
+use ion_tui::{ModelMeta, ModelPricing, ModelRoute, PickerRow, ToolDisplay, TuiHost};
 use ion_wire::{ContentPart, ModelRef};
 
 use crate::Result;
 
-use super::{Setup, input, model_ref, select};
+use super::{Setup, input, model_ref, saved, select};
 
 pub struct Host<'a> {
     setup: &'a Setup,
@@ -34,14 +34,19 @@ impl<'a> Host<'a> {
         }
     }
 
-    fn resolve_model(&self, id: &str) -> std::result::Result<(ModelRoute, Route), String> {
-        let route = self
-            .setup
-            .home
+    fn route(&self, id: &str) -> Option<Route> {
+        let (provider, model) = id.split_once('/')?;
+        let s = self.setup;
+        s.home
             .load()
             .ok()
-            .and_then(|cfg| select(&cfg, Some(id)).ok())
-            .or_else(|| select(&self.setup.cfg, Some(id)).ok())
+            .and_then(|cfg| saved(&cfg, provider, model).cloned())
+            .or_else(|| select(&s.cfg, Some(id)).ok())
+    }
+
+    fn resolve_model(&self, id: &str) -> std::result::Result<(ModelRoute, Route), String> {
+        let route = self
+            .route(id)
             .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))?;
         let endpoint = self
             .setup
@@ -78,6 +83,9 @@ impl<'a> Host<'a> {
             setup.client = provider;
             setup.model = model;
         }
+        setup
+            .opts
+            .set_context_window(self.model_meta(&setup.model).context_window);
         setup.opts.effort = settings.effort;
         setup
             .open_at(
@@ -150,6 +158,23 @@ impl TuiHost for Host<'_> {
                 Ok(())
             })
             .map_err(|err| err.to_string())
+    }
+
+    fn model_meta(&self, model: &ModelRef) -> ModelMeta {
+        let route = self.route(&route_id(model));
+        let window = route.as_ref().and_then(Route::effective_context_window);
+        let s = self.setup;
+        ModelMeta {
+            context_window: s.opts.context_window(&s.cfg.compaction, window),
+            pricing: route
+                .and_then(|r| r.effective_pricing())
+                .map(|p| ModelPricing {
+                    input: p.input,
+                    output: p.output,
+                    cache_read: p.cache_read,
+                    cache_write: p.cache_write,
+                }),
+        }
     }
 
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
@@ -411,6 +436,8 @@ mod tests {
             endpoint: "http://127.0.0.1:8000/v1".into(),
             api_key_env: None,
             chat_token_field: None,
+            context_window: Some(262_144),
+            pricing: None,
         };
         let alt = Route {
             provider: "desktop".into(),
@@ -419,10 +446,12 @@ mod tests {
             endpoint: "http://127.0.0.1:8001/v1".into(),
             api_key_env: None,
             chat_token_field: None,
+            context_window: Some(128_000),
+            pricing: None,
         };
         let cli =
             Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
-        let setup = Setup {
+        let mut setup = Setup {
             home: IonHome::new(dir.path().join("ion")),
             client: Arc::new(ScriptedProvider::new([Response {
                 parts: vec![ContentPart::Text("done".into())],
@@ -444,7 +473,13 @@ mod tests {
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
         };
+        let resolver = setup.resolver();
+        setup
+            .opts
+            .prepare(&setup.cfg.compaction, route.context_window, resolver)
+            .unwrap();
         let host = Host::new(&setup, None, false);
+        assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
         let rows = host.models();
         assert_eq!(
             rows.iter()
@@ -475,11 +510,36 @@ mod tests {
             }
         );
         assert_eq!(cfg.active.as_ref().map(|r| &r.model), Some(&alt.model));
+        setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                if let Some(r) = &mut cfg.active {
+                    r.context_window = Some(150_000);
+                    r.pricing = Some(ion_coding::config::Pricing {
+                        input: 0.0,
+                        output: 0.0,
+                        cache_read: 0.0,
+                        cache_write: 0.0,
+                    });
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            host.model_meta(&model_ref(alt)),
+            ModelMeta {
+                context_window: Some(150_000),
+                pricing: Some(ModelPricing::default())
+            }
+        );
 
         let source = setup
             .open_at(Some(dir.path().into()), false, None, false, None)
             .await
             .unwrap();
+        let settings = source.settings().await.unwrap();
+        assert_eq!(settings.context_window, Some(262_144));
+        assert!(settings.auto_compact);
         source.set_effort(Some(Effort::High)).await.unwrap();
         source.prompt("Remember the working context").await.unwrap();
         let rows = host.sessions().await.unwrap();
@@ -509,6 +569,7 @@ mod tests {
         let cwd = other.canonicalize().unwrap();
         let settings = reopened.settings().await.unwrap();
         assert_eq!(settings.cwd, cwd);
+        assert_eq!(settings.context_window, Some(262_144));
         assert_eq!(host.discover_files(settings.cwd).await, ["other.txt"]);
         assert_eq!(
             host.workspace_notice(&reopened).await.unwrap(),

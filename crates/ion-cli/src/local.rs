@@ -74,8 +74,8 @@ pub fn models(json: bool) -> Result<()> {
     Ok(out.flush()?)
 }
 
-pub fn activate(args: RouteArgs, json: bool) -> Result<()> {
-    let route = setup::set_route(&IonHome::resolve()?, args)?;
+pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Result<()> {
+    let route = setup::set_route(&IonHome::resolve()?, args, context_window)?;
     let mut out = io::stdout().lock();
     if json {
         line(&mut out, &route)?;

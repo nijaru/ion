@@ -112,21 +112,29 @@ impl SessionActor {
                         cwd: self.profile.cwd.clone(),
                         context_window: self.profile.compaction.context_window,
                         context_tokens: tokens,
+                        auto_compact: self.profile.compaction.enabled,
                     });
                 reply(tx, out)?;
             }
             Command::SetModel {
                 provider,
                 model,
+                context_window,
                 tx,
             } => {
                 let out = self.idle().await.and_then(|()| {
                     if model.provider.0.is_empty() || model.model.0.is_empty() {
                         return Err(RuntimeError::InvalidConfig("invalid model route".into()));
                     }
+                    if context_window == Some(0) {
+                        return Err(RuntimeError::InvalidConfig(
+                            "context window must be positive".into(),
+                        ));
+                    }
                     let p = Arc::make_mut(&mut self.profile);
                     p.provider = provider;
                     p.model = model;
+                    p.compaction.context_window = context_window;
                     self.images_unsupported = None;
                     self.hint = Default::default();
                     Ok(())

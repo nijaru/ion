@@ -46,6 +46,7 @@ impl Setup {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
         let route = select(&cfg, model)?;
+        let route_window = route.effective_context_window();
         let client = HttpProvider::new(home.resolve_endpoint(&route)?)?;
         let scrub_env = cfg
             .active
@@ -71,7 +72,7 @@ impl Setup {
         };
         setup
             .opts
-            .prepare(&setup.cfg.compaction, setup.resolver())?;
+            .prepare(&setup.cfg.compaction, route_window, setup.resolver())?;
         Ok(setup)
     }
 
@@ -236,7 +237,7 @@ fn model_ref(route: Route) -> ModelRef {
     }
 }
 
-pub fn set_route(home: &IonHome, args: RouteArgs) -> Result<Route> {
+pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
     home.update_config(|cfg| {
         let mut route = match saved(cfg, &args.provider, &args.model).cloned() {
             Some(route) => route,
@@ -255,6 +256,8 @@ pub fn set_route(home: &IonHome, args: RouteArgs) -> Result<Route> {
                         .ok_or_else(|| input("custom routes require --endpoint"))?,
                     api_key_env: None,
                     chat_token_field: None,
+                    context_window: None,
+                    pricing: None,
                 },
             },
         };
@@ -276,6 +279,9 @@ pub fn set_route(home: &IonHome, args: RouteArgs) -> Result<Route> {
         }
         if args.chat_token_field.is_some() {
             route.chat_token_field = args.chat_token_field;
+        }
+        if context_window.is_some() {
+            route.context_window = context_window;
         }
         if let Some(prev) = cfg
             .routes

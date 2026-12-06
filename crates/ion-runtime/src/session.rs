@@ -141,6 +141,7 @@ pub struct SessionSettings {
     pub cwd: PathBuf,
     pub context_window: Option<u64>,
     pub context_tokens: Option<u64>,
+    pub auto_compact: bool,
 }
 
 pub struct Session {
@@ -263,10 +264,12 @@ impl Session {
         &self,
         provider: Arc<dyn ModelProvider>,
         model: ModelRef,
+        context_window: Option<u64>,
     ) -> Result<(), RuntimeError> {
         self.ask(|tx| Command::SetModel {
             provider,
             model,
+            context_window,
             tx,
         })
         .await

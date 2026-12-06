@@ -10,8 +10,8 @@ pub mod screen;
 pub mod view;
 
 pub use app::{
-    Action, Intent, Mode, ModelRoute, TuiApp, TuiError, TuiHost, run_terminal,
-    run_terminal_with_host, run_terminal_with_mode,
+    Action, Intent, Mode, ModelMeta, ModelPricing, ModelRoute, TuiApp, TuiError, TuiHost,
+    run_terminal, run_terminal_with_host, run_terminal_with_mode,
 };
 pub use composer::Composer;
 pub use input::{Decoder, FrameScheduler, Key, Paint, TermEvent};

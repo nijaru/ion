@@ -67,18 +67,20 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
     .open_or_create(dir.path().join("history.db"))
     .await
     .unwrap();
-    let left = "project (main) · 12%/262k";
+    let ws = "project (main)";
+    let stats = "↑210k ↓0 80.2%/262k (auto)";
+    let left = format!("{ws} · {stats}");
     let right = "qwen4-35b-a3b · high";
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(80, 24);
         app.set_mode(mode);
-        app.footer = Footer::read(&session, false).await.unwrap();
-        app.usage = Some(Usage {
-            input: 32_000,
-            output: 0,
+        app.footer = Footer::read(&session, &(), false).await.unwrap();
+        app.usage.totals = Usage {
+            input: 210_000,
             ..Usage::default()
-        });
-        for (w, h, n) in [(80, 24, 1), (32, 8, 2), (32, 7, 1)] {
+        };
+        app.usage.last = Some(app.usage.totals);
+        for (w, h, n) in [(80, 24, 1), (48, 8, 2), (32, 8, 2), (32, 7, 1)] {
             app.resize(w, h);
             let layout = app.dock_layout();
             assert_eq!(layout.footer, h - n..h);
@@ -92,12 +94,21 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
                     let pad = usize::from(w) - left.chars().count() - right.chars().count();
                     assert_eq!(row, format!("{left}{:pad$}{right}", ""));
                 }
-                (_, 2) => {
-                    assert_eq!(row(&frame, h - 2).trim_end(), left);
-                    assert_eq!(row(&frame, h - 1).trim_end(), right);
+                (32, 2) => {
+                    assert_eq!(row(&frame, h - 2).trim_end(), ws);
+                    assert_eq!(row(&frame, h - 1), format!("80.2%/262k  {right}"));
                 }
-                _ => assert_eq!(row(&frame, h - 1).trim_end(), format!("{right} · 12%/262k")),
+                (_, 2) => {
+                    assert_eq!(row(&frame, h - 2).trim_end(), ws);
+                    let pad = usize::from(w) - stats.chars().count() - right.chars().count();
+                    assert_eq!(row(&frame, h - 1), format!("{stats}{:pad$}{right}", ""));
+                }
+                _ => assert_eq!(row(&frame, h - 1), format!("80.2%/262k  {right}")),
             }
+            let text = row(&frame, h - 1);
+            let (before, _) = text.split_once("80.2%").unwrap();
+            let x = before.chars().count();
+            assert_eq!(frame.cells()[usize::from((h - 1) * w) + x].style, WARN);
         }
         app.resize(32, 8);
         app.open_menu(crate::app::commands::MenuKind::Model, Vec::new(), None);

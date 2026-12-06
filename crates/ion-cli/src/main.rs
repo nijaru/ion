@@ -60,7 +60,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
     match cli.cmd.take() {
         Some(Command::Inspect { path }) => local::inspect(&path, cli.json)?,
         Some(Command::Models) => local::models(cli.json)?,
-        Some(Command::Use(args)) => local::activate(args, cli.json)?,
+        Some(Command::Use(args)) => local::activate(args, cli.tuning.context_window, cli.json)?,
         Some(Command::Doctor) => return Ok(u8::from(!local::doctor(cli.json)?)),
         Some(Command::Rpc) => {
             let setup = Setup::new(&cli).await?;
