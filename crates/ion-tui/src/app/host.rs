@@ -51,6 +51,13 @@ impl Default for UiPrefs {
     }
 }
 
+// Runtime profiles require a nonempty provider ID; this one cannot name a saved route.
+pub const UNCONFIGURED_PROVIDER: &str = "@unconfigured";
+
+pub(super) fn is_unconfigured(model: &ModelRef) -> bool {
+    model.provider.0.is_empty() || model.provider.0 == UNCONFIGURED_PROVIDER
+}
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
@@ -99,6 +106,10 @@ pub trait TuiHost {
 
     fn model_meta(&self, _model: &ModelRef) -> ModelMeta {
         ModelMeta::default()
+    }
+
+    fn default_model_for(&self, _provider: &str) -> Option<String> {
+        None
     }
 
     fn model(&self, _id: &str) -> Result<ModelRoute, String> {

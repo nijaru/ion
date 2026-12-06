@@ -1,15 +1,14 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    fs,
     io::{self, IsTerminal},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
-    config::{CODEX_MODELS, ConfigError, Route, UiSettings},
+    config::{ConfigError, PROVIDERS, Route, UiSettings, catalog_models, default_model},
     mcp::McpManager,
 };
 use ion_core::SqliteHistory;
@@ -21,7 +20,9 @@ use crate::{Result, args::Cli, auth};
 
 use super::{Setup, build_provider, discover, input, model_ref, profile::Options, saved, select};
 
+mod files;
 pub(super) mod sessions;
+use files::workspace_files;
 use sessions::{journal_path, recent};
 
 pub struct Host<'a> {
@@ -163,6 +164,7 @@ impl TuiHost for Host<'_> {
             .into_iter()
             .flat_map(|cfg| cfg.routes.iter().chain(&cfg.active))
             .chain(cached.values())
+            .filter(|r| !r.provider.is_empty())
             .map(|route| (route_key(route), route))
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| PickerRow {
@@ -172,16 +174,28 @@ impl TuiHost for Host<'_> {
             })
             .collect();
         let id = route_id(&s.model);
-        if seen.insert(id.clone()) {
+        if !s.needs_login() && !s.model.provider.0.is_empty() && seen.insert(id.clone()) {
             rows.push(PickerRow {
                 available: self.route(&id).as_ref().is_some_and(available),
                 label: id.clone(),
                 id,
             });
         }
-        if codex {
-            for (model, _) in CODEX_MODELS {
-                let id = format!("{CODEX_PROVIDER_ID}/{model}");
+        for p in &PROVIDERS {
+            let ready = if p.is_subscription() {
+                codex
+            } else {
+                s.home
+                    .provider_credential(p)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.ready())
+            };
+            if !ready {
+                continue;
+            }
+            for (model, _) in catalog_models(p.id) {
+                let id = format!("{}/{model}", p.id);
                 if seen.insert(id.clone()) {
                     rows.push(PickerRow {
                         label: id.clone(),
@@ -297,6 +311,20 @@ impl TuiHost for Host<'_> {
         }
     }
 
+    fn default_model_for(&self, provider: &str) -> Option<String> {
+        if let Some(model) = default_model(provider) {
+            return Some(format!("{provider}/{model}"));
+        }
+        self.setup
+            .home
+            .load()
+            .ok()?
+            .routes
+            .iter()
+            .find(|r| r.provider == provider)
+            .map(route_key)
+    }
+
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
         self.resolve_model(id)
     }
@@ -376,61 +404,6 @@ impl TuiHost for Host<'_> {
             .await
             .map_err(|err| err.to_string())
     }
-}
-
-fn workspace_files(cwd: &Path) -> Vec<String> {
-    const FILES: usize = 2_000;
-    const ENTRIES: usize = 16_000;
-    const DEPTH: usize = 32;
-    const SKIP: &[&str] = &[
-        ".git",
-        "target",
-        "node_modules",
-        ".venv",
-        "__pycache__",
-        "dist",
-        "build",
-    ];
-
-    let mut files = Vec::new();
-    let Ok(root) = fs::read_dir(cwd) else {
-        return files;
-    };
-    let mut dirs = vec![(String::new(), root)];
-    for _ in 0..ENTRIES {
-        let depth = dirs.len();
-        let Some((prefix, entries)) = dirs.last_mut() else {
-            break;
-        };
-        let Some(entry) = entries.next() else {
-            dirs.pop();
-            continue;
-        };
-        let Ok(entry) = entry else { continue };
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if SKIP.contains(&name.as_str()) || name.chars().any(char::is_control) {
-            continue;
-        }
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let path = format!("{prefix}{name}");
-        if kind.is_file() {
-            files.push(path);
-            if files.len() == FILES {
-                break;
-            }
-        } else if kind.is_dir()
-            && depth < DEPTH
-            && let Ok(dir) = fs::read_dir(entry.path())
-        {
-            dirs.push((format!("{path}/"), dir));
-        }
-    }
-    files.sort_unstable();
-    files
 }
 
 fn route_key(route: &Route) -> String {

@@ -91,21 +91,21 @@ impl Pty {
     }
 
     async fn until_clean(&mut self, s: &str, secret: Option<&str>) {
+        let bytes = self.take_until(s).await;
+        if let Some(secret) = secret {
+            assert!(
+                !bytes.windows(secret.len()).any(|v| v == secret.as_bytes()),
+                "credential echoed"
+            );
+        }
+    }
+
+    async fn take_until(&mut self, s: &str) -> Vec<u8> {
         let out = timeout(WAIT, async {
             let mut poll = tokio::time::interval(Duration::from_millis(5));
             loop {
                 if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
-                    if let Some(secret) = secret {
-                        assert!(
-                            !self
-                                .buf
-                                .windows(secret.len())
-                                .any(|v| v == secret.as_bytes()),
-                            "credential echoed"
-                        );
-                    }
-                    self.buf.drain(..i + s.len());
-                    return;
+                    return self.buf.drain(..i + s.len()).collect();
                 }
                 let mut buf = [0; 8192];
                 match (&self.master).read(&mut buf) {
@@ -118,16 +118,21 @@ impl Pty {
             }
         })
         .await;
-        assert!(
-            out.is_ok(),
-            "waiting for {s:?}, tail {:?}",
-            String::from_utf8_lossy(&self.buf[self.buf.len().saturating_sub(800)..])
-        );
+        out.unwrap_or_else(|_| {
+            panic!(
+                "waiting for {s:?}, tail {:?}",
+                String::from_utf8_lossy(&self.buf[self.buf.len().saturating_sub(800)..])
+            )
+        })
+    }
+
+    async fn reply_cursor(&mut self) {
+        self.until("\x1b[6n").await;
+        self.send("\x1b[1;1R").await;
     }
 
     async fn ready(&mut self) {
-        self.until("\x1b[6n").await;
-        self.send("\x1b[1;1R").await;
+        self.reply_cursor().await;
         self.until("\x1b[?25h").await;
     }
 

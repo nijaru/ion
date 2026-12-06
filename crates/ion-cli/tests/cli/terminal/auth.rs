@@ -3,6 +3,133 @@ use ion_coding::auth::AuthStore;
 use super::*;
 
 const KEY: &str = "hidden-pty-fixture-key";
+const FRAME_END: &str = "\x1b[?2026l";
+
+#[tokio::test]
+async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
+    tty.reply_cursor().await;
+    tty.until("Sign in to a provider").await;
+    tty.until(FRAME_END).await;
+    tty.send("\x1b").await;
+    tty.until("no model").await;
+    tty.send("/model\r").await;
+    tty.until("No matches").await;
+    tty.until(FRAME_END).await;
+    tty.send("\x1b").await;
+    tty.until("no model").await;
+    tty.send("hello\r").await;
+    tty.until("No model configured; run /login and /model")
+        .await;
+    assert!(!cli.home().join("config.json").exists());
+
+    tty.send("/login\r").await;
+    tty.until("Sign in to a provider").await;
+    tty.until(FRAME_END).await;
+    tty.send("anthropic").await;
+    tty.until("(1/1)").await;
+    tty.until(FRAME_END).await;
+    tty.send("\r").await;
+    tty.until("API key for anthropic (input hidden): ").await;
+    assert!(
+        !tcgetattr(&tty.slave)
+            .unwrap()
+            .local_modes
+            .contains(LocalModes::ECHO)
+    );
+    tty.send(&format!("{KEY}\r")).await;
+    tty.until_clean("\x1b[6n", Some(KEY)).await;
+    tty.send("\x1b[1;1R").await;
+    tty.until_clean(
+        "Saved API key for anthropic · selected anthropic/claude-opus-4-8",
+        Some(KEY),
+    )
+    .await;
+    tty.until("200k").await;
+    let home = IonHome::new(cli.home());
+    let cfg = home.load().unwrap();
+    let active = cfg.active.unwrap();
+    assert_eq!(active.provider, "anthropic");
+    assert_eq!(active.model, "claude-opus-4-8");
+    assert_eq!(active.effective_context_window(), Some(200_000));
+    assert!(
+        home.sessions().read_dir().unwrap().any(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "db"))
+    );
+    tty.send("\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() {
+    let cli = Cli::new();
+    let out = run(cli.cmd(["-p", "hello"]).env("ANTHROPIC_API_KEY", KEY)).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no active route"));
+    assert!(!cli.home().join("sessions").exists());
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--read-only"])
+            .env("ANTHROPIC_API_KEY", KEY),
+    );
+    tty.reply_cursor().await;
+    let initial = tty
+        .take_until("Using anthropic/claude-opus-4-8 (use /model to switch)")
+        .await;
+    assert!(!String::from_utf8_lossy(&initial).contains("Sign in to a provider"));
+    tty.until(FRAME_END).await;
+    tty.send("/model\r").await;
+    let rows = tty.take_until("anthropic/claude-haiku-4-5").await;
+    let rows = String::from_utf8_lossy(&rows);
+    for id in ["anthropic/claude-opus-4-8", "anthropic/claude-sonnet-4-6"] {
+        assert!(rows.contains(id), "{rows:?}");
+    }
+    if !rows.contains("1/3)") {
+        tty.until("1/3)").await;
+    }
+    tty.until(FRAME_END).await;
+    for provider in ["openai", "openai-codex", "google", "no model"] {
+        assert!(!rows.contains(provider), "{rows:?}");
+    }
+    tty.send("\x1b").await;
+    tty.until("200k").await;
+    tty.send("\x04").await;
+    tty.done().await;
+    assert!(!cli.home().join("config.json").exists());
+}
+
+#[tokio::test]
+async fn unavailable_active_route_uses_first_ready_saved_route_without_persisting() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        vec![
+            ion_coding::config::Provider::find("openai-codex")
+                .unwrap()
+                .route("gpt-6.2-sol"),
+            ion_coding::config::Provider::find("google")
+                .unwrap()
+                .route("gemini-2.5-pro"),
+            route("first", "127.0.0.1:1"),
+            route("second", "127.0.0.1:1"),
+        ],
+    );
+    let path = home.path().join("config.json");
+    let before = fs::read(&path).unwrap();
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--read-only"])
+            .env("ANTHROPIC_API_KEY", KEY),
+    );
+    tty.reply_cursor().await;
+    tty.until("Active route unavailable; using local/first")
+        .await;
+    tty.send("\x04").await;
+    tty.done().await;
+    assert_eq!(fs::read(path).unwrap(), before);
+}
 
 #[tokio::test]
 async fn auth_selectors_pick_providers_hide_keys_and_restore_the_terminal() {

@@ -1,5 +1,6 @@
 mod discover;
 mod profile;
+mod startup;
 mod terminal;
 pub use terminal::Host;
 
@@ -16,8 +17,9 @@ use ion_coding::{
     mcp::{McpConfig, McpManager},
 };
 use ion_proto::acp::SessionFactory;
-use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
-use ion_wire::{ModelId, ModelRef, ProviderId, http::WireFormat};
+use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session, StreamFuture};
+use ion_tui::UNCONFIGURED_PROVIDER;
+use ion_wire::{ModelId, ModelRef, ProviderId, Request, WireError, http::WireFormat};
 use uuid::Uuid;
 
 use crate::{
@@ -35,27 +37,33 @@ pub struct Setup {
     opts: Options,
     env: ChildEnv,
     mcp_cfg: McpConfig,
+    notice: Option<String>,
 }
 
 impl Setup {
-    pub async fn new(cli: &Cli) -> Result<Self> {
+    pub async fn new(cli: &Cli, interactive: bool) -> Result<Self> {
         let model = cli.model.clone();
         let opts = Options::from(cli);
-        tokio::task::spawn_blocking(move || Self::load(model.as_deref(), opts)).await?
+        tokio::task::spawn_blocking(move || Self::load(model.as_deref(), opts, interactive)).await?
     }
 
-    fn load(model: Option<&str>, mut opts: Options) -> Result<Self> {
+    fn load(model: Option<&str>, mut opts: Options, interactive: bool) -> Result<Self> {
         let home = IonHome::resolve()?;
         let cfg = home.load()?;
-        let route = select(&cfg, model)?;
-        let route_window = route.effective_context_window();
-        opts.effort = opts.effort.or(route.default_effort);
-        let client = build_provider(&home, &route)?;
+        let startup::Selection {
+            route,
+            client,
+            notice,
+        } = startup::resolve(&home, &cfg, model, interactive)?;
+        let route_window = route.as_ref().and_then(Route::effective_context_window);
+        opts.effort = opts
+            .effort
+            .or(route.as_ref().and_then(|r| r.default_effort));
         let scrub_env = cfg
             .active
             .iter()
             .chain(&cfg.routes)
-            .chain([&route])
+            .chain(&route)
             .filter_map(|r| r.api_key_env.clone())
             .collect();
         let env = ChildEnv::new(Vec::new(), scrub_env);
@@ -67,16 +75,25 @@ impl Setup {
         let mut setup = Self {
             home,
             client,
-            model: model_ref(route),
+            model: route.map_or_else(unconfigured_model, model_ref),
             cfg: Arc::new(cfg),
             opts,
             env,
             mcp_cfg,
+            notice,
         };
         setup
             .opts
             .prepare(&setup.cfg.compaction, route_window, setup.resolver())?;
         Ok(setup)
+    }
+
+    pub fn needs_login(&self) -> bool {
+        self.model.provider.0 == UNCONFIGURED_PROVIDER
+    }
+
+    pub fn startup_notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub async fn close_with(
@@ -255,6 +272,27 @@ impl Setup {
             let client = build_provider(&home, &route).map_err(|err| err.to_string())?;
             Ok((client, model_ref(route)))
         })
+    }
+}
+
+struct UnconfiguredProvider;
+
+impl ModelProvider for UnconfiguredProvider {
+    fn execution_identity(&self) -> &str {
+        "unconfigured"
+    }
+
+    fn stream(&self, _req: Request) -> StreamFuture<'_> {
+        Box::pin(std::future::ready(Err(WireError::Auth(
+            "No model configured; run /login and /model".into(),
+        ))))
+    }
+}
+
+fn unconfigured_model() -> ModelRef {
+    ModelRef {
+        provider: ProviderId(UNCONFIGURED_PROVIDER.into()),
+        model: ModelId("no model".into()),
     }
 }
 

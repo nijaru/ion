@@ -15,20 +15,55 @@ pub const CODEX_MODELS: &[(&str, u64)] = &[
     ("gpt-5.6-terra", 272_000),
 ];
 
+const ANTHROPIC_MODELS: &[(&str, u64)] = &[
+    ("claude-opus-4-8", 200_000),
+    ("claude-sonnet-4-6", 200_000),
+    ("claude-haiku-4-5", 200_000),
+];
+
+const OPENAI_MODELS: &[(&str, u64)] = &[
+    ("gpt-5.5", 400_000),
+    ("gpt-5.4", 400_000),
+    ("gpt-5-mini", 400_000),
+    ("o3", 200_000),
+    ("o4-mini", 200_000),
+];
+
+const GOOGLE_MODELS: &[(&str, u64)] = &[
+    ("gemini-3.1-pro-preview", 1_048_576),
+    ("gemini-3-flash-preview", 1_048_576),
+    ("gemini-2.5-pro", 1_048_576),
+    ("gemini-2.5-flash", 1_048_576),
+];
+
+pub fn catalog_models(provider: &str) -> &'static [(&'static str, u64)] {
+    match provider {
+        CODEX_PROVIDER_ID => CODEX_MODELS,
+        "anthropic" => ANTHROPIC_MODELS,
+        "openai" => OPENAI_MODELS,
+        "google" => GOOGLE_MODELS,
+        _ => &[],
+    }
+}
+
+pub fn default_model(provider: &str) -> Option<&'static str> {
+    catalog_models(provider).first().map(|&(id, _)| id)
+}
+
 impl Route {
     pub fn effective_context_window(&self) -> Option<u64> {
         self.context_window.or_else(|| {
             let (p, m) = self.cloud_model()?;
-            match p {
-                CODEX_PROVIDER_ID => CODEX_MODELS
-                    .iter()
-                    .find_map(|&(id, n)| (id == m).then_some(n)),
-                "anthropic" if m.starts_with("claude-") => Some(200_000),
-                "google" if m.starts_with("gemini-") => Some(1_048_576),
-                "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => Some(400_000),
-                "openai" if family(m, "o3") || family(m, "o4") => Some(200_000),
-                _ => None,
-            }
+            catalog_models(p)
+                .iter()
+                .find_map(|&(id, n)| (id == m).then_some(n))
+                .or_else(|| match p {
+                    "anthropic" if m.starts_with("claude-") => Some(200_000),
+                    "google" if m.starts_with("gemini-") => Some(1_048_576),
+                    "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => Some(400_000),
+                    "openai" if family(m, "o3") || family(m, "o4") => Some(200_000),
+                    _ => None,
+                })
         })
     }
 

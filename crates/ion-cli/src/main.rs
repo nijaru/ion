@@ -67,7 +67,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Logout(args)) => return auth::logout(args).await,
         Some(Command::Doctor) => return Ok(u8::from(!local::doctor(cli.json)?)),
         Some(Command::Rpc) => {
-            let setup = Setup::new(&cli).await?;
+            let setup = Setup::new(&cli, false).await?;
             setup
                 .close_with(async |mcp| {
                     ion_proto::rpc::serve_stdio(setup.open(&cli, mcp).await?).await?;
@@ -76,7 +76,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
                 .await?;
         }
         Some(Command::Acp) => {
-            let setup = Setup::new(&cli).await?;
+            let setup = Setup::new(&cli, false).await?;
             ion_proto::acp::serve_stdio(setup.acp(&cli).await?).await?;
         }
         None => return run_session(cli, headless).await,
@@ -125,7 +125,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     let setup = tokio::select! {
         biased;
         reason = &mut stop => return reason.exit(Ok(())),
-        res = Setup::new(&cli) => res?,
+        res = Setup::new(&cli, !headless && cli.cmd.is_none() && cli.model.is_none()) => res?,
     };
     setup
         .close_with(async |mcp| {
@@ -151,8 +151,12 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
             };
             let start = ion_tui::TerminalStart {
                 prompt: prompts.pop(),
-                notice,
+                notice: match (notice, setup.startup_notice()) {
+                    (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+                    (a, b) => a.or_else(|| b.map(str::to_owned)),
+                },
                 pick_session: cli.resume,
+                pick_login: setup.needs_login() && !cli.resume,
             };
             let terminal = ion_tui::run_terminal_with_host(&mut session, mode, &host, start);
             let out = tokio::select! {

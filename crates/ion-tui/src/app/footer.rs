@@ -4,6 +4,7 @@ use ion_runtime::{Session, SessionSettings};
 
 use super::{
     ModelMeta, StatusOptions, TuiHost,
+    host::is_unconfigured,
     usage::{self, SessionUsage, count},
 };
 use crate::{
@@ -194,7 +195,7 @@ impl Footer {
         let Some(s) = &self.settings else {
             return (String::new(), String::new());
         };
-        let model = if self.multi_provider {
+        let model = if self.multi_provider && !is_unconfigured(&s.model) {
             format!("{}/{}", s.model.provider.0, s.model.model.0)
         } else {
             s.model.model.0.clone()

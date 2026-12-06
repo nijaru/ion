@@ -23,7 +23,7 @@ use crate::{
 mod credential;
 mod metadata;
 pub use credential::Credential;
-pub use metadata::CODEX_MODELS;
+pub use metadata::{CODEX_MODELS, catalog_models, default_model};
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 

@@ -310,6 +310,7 @@ mod tests {
             opts: Options::from(&cli),
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
+            notice: None,
         };
         setup
             .opts

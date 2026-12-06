@@ -64,26 +64,7 @@ async fn change(
         action => action,
     };
     match action {
-        Action::Model(id) => {
-            let (provider, model) = host.model(&id)?;
-            let meta = host.model_meta(&model);
-            session
-                .set_model(provider, model.clone(), meta.context_window)
-                .await
-                .map_err(notice)?;
-            let saved = host.save_active_model(&id);
-            let effort = match meta.default_effort {
-                Some(level) => session.set_effort(Some(level)).await.map_err(notice),
-                None => Ok(()),
-            };
-            app.footer.settings = Some(session.settings().await.map_err(notice)?);
-            app.footer.meta = meta;
-            app.footer.multi_provider = multi_provider(host);
-            app.usage.set_price(model, meta.pricing);
-            app.usage.last = None;
-            saved.map_err(|err| format!("Could not save active model: {err}"))?;
-            effort?;
-        }
+        Action::Model(id) => select_model(session, host, app, &id).await?,
         Action::Think(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
             let settings = session.settings().await.map_err(notice)?;
@@ -114,6 +95,32 @@ async fn change(
         _ => {}
     }
     Ok(None)
+}
+
+pub(super) async fn select_model(
+    session: &Session,
+    host: &impl TuiHost,
+    app: &mut TuiApp,
+    id: &str,
+) -> Result<(), String> {
+    let (provider, model) = host.model(id)?;
+    let meta = host.model_meta(&model);
+    session
+        .set_model(provider, model.clone(), meta.context_window)
+        .await
+        .map_err(notice)?;
+    let saved = host.save_active_model(id);
+    let effort = match meta.default_effort {
+        Some(level) => session.set_effort(Some(level)).await.map_err(notice),
+        None => Ok(()),
+    };
+    app.footer.settings = Some(session.settings().await.map_err(notice)?);
+    app.footer.meta = meta;
+    app.footer.multi_provider = multi_provider(host);
+    app.usage.set_price(model, meta.pricing);
+    app.usage.last = None;
+    saved.map_err(|err| format!("Could not save active model: {err}"))?;
+    effort
 }
 
 fn notice(err: RuntimeError) -> String {

@@ -90,6 +90,7 @@ for line in sys.stdin:
         cfg: Arc::new(Config::default()),
         opts: Options::from(&cli),
         env: ChildEnv::default(),
+        notice: None,
         mcp_cfg: McpConfig::from_json(
             &serde_json::to_vec(&json!({"servers":{"demo":{
                 "command":python, "args":["-u","-c",server], "cwd":dir.path()

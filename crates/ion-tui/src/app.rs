@@ -26,7 +26,9 @@ mod terminal;
 mod tests;
 mod turns;
 mod usage;
-pub use host::{ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UiPrefs};
+pub use host::{
+    ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+};
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
 pub use terminal::{TerminalStart, run_terminal, run_terminal_with_host, run_terminal_with_mode};

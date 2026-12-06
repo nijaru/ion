@@ -27,6 +27,7 @@ pub struct TerminalStart {
     pub prompt: Option<String>,
     pub notice: Option<String>,
     pub pick_session: bool,
+    pub pick_login: bool,
 }
 
 #[cfg(any(unix, windows))]
@@ -99,11 +100,15 @@ mod local {
         out.set_inline_origin(tty.initial_cursor());
         out.probe_geometry(Terminal::probe);
         let mut events = VecDeque::new();
-        if start.pick_session {
+        if start.pick_session || start.pick_login {
             if let Some(text) = start.prompt {
                 app.composer.paste(&text);
             }
-            app.start_sessions();
+            if start.pick_session {
+                app.start_sessions();
+            } else {
+                auth::menu(&mut app, host, false);
+            }
         } else if let Some(text) = start.prompt {
             events.extend([
                 crate::TermEvent::Paste(text),
@@ -224,16 +229,13 @@ mod local {
                     Action::ShowLogin => auth::menu(app, host, false),
                     Action::ShowLogout => auth::menu(app, host, true),
                     Action::Login(id) => {
-                        if auth::login(session, app, tty, out, host.login(&id), signal.as_mut())
-                            .await?
-                        {
+                        if auth::login(session, app, tty, out, host, &id, signal.as_mut()).await? {
                             stop(session).await?;
                             return Ok(None);
                         }
                     }
                     Action::Logout(id) => {
-                        app.status = Some(host.logout(&id).await.unwrap_or_else(|err| err));
-                        app.scheduler.immediate();
+                        auth::logout(session, host, app, &id).await?;
                     }
                     action => {
                         if let Some(next) = host_action(session, host, app, action).await {

@@ -1,6 +1,67 @@
 #![allow(clippy::unwrap_used)]
 
-use ion_coding::config::{Config, ConfigError, IonHome, Pricing, Provider, Route, UiSettings};
+use ion_coding::config::{
+    Config, ConfigError, IonHome, Pricing, Provider, Route, UiSettings, catalog_models,
+    default_model,
+};
+
+#[test]
+fn curated_catalogs_define_defaults_and_context_windows() {
+    let catalogs: [(&str, &[(&str, u64)]); 4] = [
+        (
+            "openai-codex",
+            &[
+                ("gpt-6.2-sol", 500_000),
+                ("gpt-6.2-astra", 272_000),
+                ("gpt-6.1-sol", 500_000),
+                ("gpt-6.1-terra", 500_000),
+                ("gpt-6-sol", 272_000),
+                ("gpt-6-astra", 272_000),
+                ("gpt-6-luna", 272_000),
+                ("gpt-5.6-sol", 272_000),
+                ("gpt-5.6-luna", 272_000),
+                ("gpt-5.6-terra", 272_000),
+            ],
+        ),
+        (
+            "anthropic",
+            &[
+                ("claude-opus-4-8", 200_000),
+                ("claude-sonnet-4-6", 200_000),
+                ("claude-haiku-4-5", 200_000),
+            ],
+        ),
+        (
+            "openai",
+            &[
+                ("gpt-5.5", 400_000),
+                ("gpt-5.4", 400_000),
+                ("gpt-5-mini", 400_000),
+                ("o3", 200_000),
+                ("o4-mini", 200_000),
+            ],
+        ),
+        (
+            "google",
+            &[
+                ("gemini-3.1-pro-preview", 1_048_576),
+                ("gemini-3-flash-preview", 1_048_576),
+                ("gemini-2.5-pro", 1_048_576),
+                ("gemini-2.5-flash", 1_048_576),
+            ],
+        ),
+    ];
+    for (id, models) in catalogs {
+        assert_eq!(catalog_models(id), models);
+        assert_eq!(default_model(id), Some(models[0].0));
+        let p = Provider::find(id).unwrap();
+        for &(id, win) in models {
+            assert_eq!(p.route(id).effective_context_window(), Some(win));
+        }
+    }
+    assert!(catalog_models("local").is_empty());
+    assert_eq!(default_model("local"), None);
+}
 
 #[test]
 fn route_metadata_round_trips_and_overrides_cloud_defaults() {

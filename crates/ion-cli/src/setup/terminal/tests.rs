@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::fs;
+
 use clap::Parser;
 use ion_coding::{
     ChildEnv,
@@ -89,6 +91,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         opts: Options::from(&cli),
         env: ChildEnv::default(),
         mcp_cfg: McpConfig::default(),
+        notice: None,
     };
     let resolver = setup.resolver();
     setup
