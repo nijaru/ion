@@ -216,7 +216,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\r");
     pty.wait_for("workflow/switch-model");
     pty.send("\x10");
-    pty.wait_for("Fewer than two model routes available");
+    pty.wait_for("No other model route available");
     pty.send("\x0c");
     pty.wait_for("switch-model");
     pty.wait_for("\x1b[?2026l");
