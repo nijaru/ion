@@ -1,3 +1,6 @@
+#[path = "compaction_evidence/search.rs"]
+mod search;
+
 use std::{fs, sync::Arc, time::Duration};
 
 use ion_core::{OperatorCall, project_messages};
@@ -21,15 +24,6 @@ fn spec(name: &str) -> ToolSpec {
         description: String::new(),
         schema: json!({"type":"object"}),
     }
-}
-
-// Test-only lookup: a reference indexes this snapshot's eligible messages, never raw History.
-fn page(messages: &[Message], index: usize, offset: usize) -> Option<&[u8]> {
-    let [ContentPart::ToolResult { text, .. }] = messages.get(index)?.parts.as_slice() else {
-        return None;
-    };
-    let rest = text.as_bytes().get(offset..)?;
-    Some(&rest[..rest.len().min(256)])
 }
 
 fn compare(
@@ -74,20 +68,44 @@ fn compare(
             }
         }
     }
-    let [index] = refs.as_slice() else {
-        panic!("expected one masked observation")
+    // The last message is the next prompt, not part of the frozen checkpoint.
+    let corpus = &full[..full.len() - 1];
+    let scan = search::find(corpus, "diagnostic");
+    let search::Outcome::Hit {
+        message,
+        quote,
+        is_error: false,
+        ..
+    } = scan.outcome
+    else {
+        panic!("diagnostic not located: {:?}", scan.outcome)
     };
-    let retrieved = page(&full, *index, 256).unwrap();
-    let retrieved = std::str::from_utf8(retrieved).unwrap();
-    assert!(retrieved.contains(DETAIL));
-    assert!(page(&full, full.len(), 0).is_none());
+    assert!(refs.contains(&message) && quote.contains(DETAIL));
+    for query in [PRIVATE, RAW, REASON] {
+        assert!(!matches!(
+            search::find(corpus, query).outcome,
+            search::Outcome::Hit { .. }
+        ));
+    }
+    assert_eq!(
+        matches!(
+            search::find(corpus, EDIT).outcome,
+            search::Outcome::Hit { .. }
+        ),
+        second
+    );
+    if second {
+        assert!(matches!(search::find(corpus, "no reply").outcome,
+            search::Outcome::Hit {quote, is_error:true, fragment:false, ..}
+            if quote.contains("outcome unknown") && quote.contains("no reply from service")));
+    }
     let views = [&full, &summary, &masked].map(|m| serde_json::to_string(m).unwrap());
     let [all, cut, mask] = &views;
     assert!(all.contains(DETAIL) && !mask.contains(DETAIL));
     assert!(cut.len() < all.len() && mask.len() < all.len());
     for (i, view) in views.iter().enumerate() {
         for marker in [PRIVATE, RAW, REASON] {
-            assert!(!view.contains(marker) && !retrieved.contains(marker));
+            assert!(!view.contains(marker) && !quote.contains(marker));
         }
         assert!(view.contains(STEER));
         assert_eq!(view.contains(EDIT), second);
@@ -105,13 +123,14 @@ fn compare(
         }
     }
     eprintln!(
-        "cut {} · eligible {} B · summary {} B (exact diagnostic: {}) · masked {} B + {} B lookup",
+        "cut {} · eligible {} B · summary {} B (exact diagnostic: {}) · masked {} B + {} B quote ({} B searched)",
         if second { 2 } else { 1 },
         all.len(),
         cut.len(),
         cut.contains(DETAIL),
         mask.len(),
-        retrieved.len()
+        quote.len(),
+        scan.bytes
     );
 }
 
