@@ -62,7 +62,7 @@ async fn compaction_auth_is_guarded_disabled_reloaded_and_fresh_in_new_sessions(
         store.api_key("summary-local").unwrap().as_deref(),
         Some("old-key")
     );
-    tty.send("\x03").await;
+    tty.send("\x1b[27u").await;
     // ShadowDiff updates "Cancelling compaction" -> "Compaction cancelled" in place.
     tty.until("ancelled").await;
     tty.send("/logout summary-local\r").await;

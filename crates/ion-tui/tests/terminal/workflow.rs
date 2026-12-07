@@ -196,8 +196,10 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("/recover\r");
     pty.wait_for("turn to recover");
     pty.send("/help\r");
-    pty.wait_for("/compact [instructions]");
-    pty.send("/compact keep the seed\r");
+    pty.wait_for("Keyboard shortcuts");
+    pty.send("compact");
+    pty.wait_for("/compact");
+    pty.send("\x1b[27u/compact keep the seed\r");
     pty.wait_for("Compacting context");
     pty.send("after compact\x1b[13;3u");
     pty.wait_for("1 queued");

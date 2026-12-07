@@ -21,6 +21,24 @@ fn incomplete_and_oversized_csi_recover_without_inserting_parameters() {
 }
 
 #[test]
+fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
+    let mut dec = Decoder::default();
+    for chord in [
+        b"\x1b[99;7u".as_slice(),
+        b"\x1b[111;7u",
+        b"\x1b[27;7;99~",
+        b"\x1b\x03",
+    ] {
+        assert!(dec.feed(chord).is_empty());
+    }
+    assert_eq!(
+        dec.feed(b"\x1f\x1b[45;5u"),
+        [const { TermEvent::Key(Key::Ctrl('-')) }; 2]
+    );
+    assert_eq!(dec.feed(b"\x1b[111;5u"), [TermEvent::Key(Key::Ctrl('o'))]);
+}
+
+#[test]
 fn end_owns_the_current_soft_wrapped_row() {
     let mut c = Composer::default();
     c.set_wrap_width(3);

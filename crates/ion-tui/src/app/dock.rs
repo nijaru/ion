@@ -90,6 +90,7 @@ impl TuiApp {
                 }
                 MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
                 MenuKind::Sessions => clip("Tab scope · ↑↓ · Enter · Esc close", w),
+                MenuKind::Help => clip("Type to filter · ↑↓/PgUp/PgDn · Esc close", w),
                 _ => Footer::hints_line(w, menu.filterable(), filtered),
             };
             Row::plain(text, DIM)

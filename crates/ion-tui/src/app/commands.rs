@@ -4,11 +4,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{Action, TuiApp};
 use crate::{Key, Picker, PickerRow};
 
+mod hotkeys;
 mod models;
 mod settings;
 pub(super) use settings::Setting;
 
-const HELP: &str = "/model [query] (Ctrl+L) · Ctrl+P / Ctrl+Shift+P (Alt+P) cycle models\n/thinking (Shift+Tab) · /settings · /resume · /recover · /new\n/compact [instructions] · /stats · /help · /quit\n/login sign in or save an API key · /logout remove stored credentials\nCtrl+G editor · Ctrl+B/F move · Ctrl+D delete or exit when idle and empty · Ctrl+Z undo\nShift+Enter / Ctrl+J newline · Alt+Enter queue · Alt+Up recall queue · Esc stop\nCtrl+O history · Ctrl+T thinking visibility · // literal slash";
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -73,6 +73,7 @@ impl Command {
             false,
         ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
+        Self::new(Kind::Help, "/hotkeys", "Show keyboard shortcuts", false),
         Self::new(Kind::Exit, "/quit", "Exit Ion", false),
     ];
 
@@ -93,6 +94,7 @@ pub(super) enum Choice {
     Session(String),
     Login(String),
     Logout(String),
+    Shortcut(usize),
     Setting(Setting),
 }
 
@@ -104,6 +106,7 @@ pub(super) enum MenuKind {
     Login,
     Logout,
     Sessions,
+    Help,
 }
 
 pub(super) struct Menu {
@@ -128,6 +131,7 @@ impl Menu {
             MenuKind::Thinking => "Thinking",
             MenuKind::Settings => "Settings",
             MenuKind::Login => "Sign in to a provider",
+            MenuKind::Help => "Keyboard shortcuts",
             MenuKind::Logout => "Remove stored credentials",
             MenuKind::Sessions if self.all_folders => "Sessions · all",
             MenuKind::Sessions => "Sessions · folder",
@@ -273,7 +277,8 @@ impl TuiApp {
         };
         let action = match cmd.kind {
             Kind::Help => {
-                self.status = Some(HELP.into());
+                self.status = None;
+                self.open_menu(MenuKind::Help, hotkeys::rows(), None);
                 return;
             }
             Kind::Exit => {
@@ -450,6 +455,16 @@ impl TuiApp {
             menu.all_rows.clear();
             menu.filter(None);
         } else {
+            if menu.kind == MenuKind::Help {
+                match key {
+                    Key::Home => menu.picker.scroll_by(-isize::MAX),
+                    Key::End => menu.picker.scroll_by(isize::MAX),
+                    _ => {
+                        menu.key(key);
+                    }
+                }
+                return true;
+            }
             let Some(choice) = menu.key(key) else {
                 return true;
             };
@@ -459,6 +474,7 @@ impl TuiApp {
                 Choice::Session(id) => Action::Switch(id),
                 Choice::Login(id) => Action::Login(id),
                 Choice::Logout(id) => Action::Logout(id),
+                Choice::Shortcut(_) => return true,
                 Choice::Setting(setting) => {
                     self.toggle_setting(setting);
                     return true;

@@ -25,8 +25,10 @@ same session and stop at the first unsuccessful turn. Use `--` before a
 prompt that starts with a hyphen or matches a subcommand name.
 
 In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
-`/settings` changes display options. `Enter` sends a steer during a turn;
+`/settings` changes display options. `/hotkeys` (also `/help`) lists the
+shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
+`Ctrl+C` clears the draft; press it twice quickly to quit.
 `ion -c` reopens the latest session in the current folder, and `ion -r`
 opens the session picker. Reopening does not rerun any work. While a shell
 command runs, the TUI shows a short output tail. History shows the recorded

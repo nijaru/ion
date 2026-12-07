@@ -207,7 +207,7 @@ impl Composer {
             }
             Key::Ctrl('k') => self.replace(self.caret..self.line_end(), ""),
             Key::Ctrl('u') => self.replace(self.line_start()..self.caret, ""),
-            Key::Ctrl('z') => {
+            Key::Ctrl('-' | 'z') => {
                 let Some(edit) = self.undo.pop_back() else {
                     return false;
                 };

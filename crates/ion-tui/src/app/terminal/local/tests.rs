@@ -311,27 +311,25 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
 
 #[test]
 fn stopping_restores_all_followups_with_the_original_draft() {
-    for key in [crate::Key::Escape, crate::Key::Ctrl('c')] {
-        let mut app = TuiApp::new(80, 24);
-        let turn = TurnId(1);
-        app.activate(turn);
-        for text in ["first", "second"] {
-            app.composer.insert(text);
-            app.key(crate::Key::AltEnter);
-        }
-        app.composer.insert("draft");
-        app.key(key);
-        let act = app.next_action().unwrap();
-        assert_eq!(act, Action::Interrupt);
-        app.settle(turn);
-        completed(&mut app, act, Ok(None)).unwrap();
-        assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), "first\n\nsecond\n\ndraft");
-        assert_eq!(
-            app.status.as_deref(),
-            Some("Stopped — queued prompts restored")
-        );
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    for text in ["first", "second"] {
+        app.composer.insert(text);
+        app.key(crate::Key::AltEnter);
     }
+    app.composer.insert("draft");
+    app.key(crate::Key::Escape);
+    let act = app.next_action().unwrap();
+    assert_eq!(act, Action::Interrupt);
+    app.settle(turn);
+    completed(&mut app, act, Ok(None)).unwrap();
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "first\n\nsecond\n\ndraft");
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Stopped — queued prompts restored")
+    );
 }
 
 #[test]

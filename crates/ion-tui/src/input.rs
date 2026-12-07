@@ -207,6 +207,7 @@ fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
         }
         [27, b'\r' | b'\n', ..] => Some((2, Some(TermEvent::Key(Key::AltEnter)))),
         [27, 8 | 127, ..] => Some((2, Some(TermEvent::Key(Key::DeleteWordBack)))),
+        [27, 1..=26 | 31, ..] => Some((2, None)),
         [27, c, ..] if *c >= 32 => decode(&s[1..]).map(|(n, event)| {
             let event = match event {
                 Some(TermEvent::Key(Key::Char(c))) => Some(TermEvent::Key(Key::AltChar(c))),
@@ -257,7 +258,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
     let first = parts.next().unwrap_or_default();
     let mut mods = parts.next().unwrap_or("1").split(':');
     let flags = mods.next()?.parse::<u32>().ok()?.saturating_sub(1);
-    if mods.next() == Some("3") {
+    if mods.next() == Some("3") || flags & 0b11_1000 != 0 || flags & 6 == 6 {
         return None;
     }
     match end {
@@ -320,6 +321,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57357 if mods & 4 != 0 => Some(Key::CtrlEnd),
         57357 => Some(Key::End),
         1..=26 => Some(Key::Ctrl(char::from_u32(n + 96)?)),
+        31 if mods == 0 => Some(Key::Ctrl('-')),
         32.. if !(57344..=63743).contains(&n) => {
             let c = char::from_u32(n)?;
             if mods & 5 == 5 {

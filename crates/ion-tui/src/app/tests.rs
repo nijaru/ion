@@ -252,7 +252,7 @@ fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
     for (bytes, draft) in [
         (b"first\r\x1b".as_slice(), "first"),
         (
-            b"first\rsecond\rthird\x1b[13;3udraft\x03",
+            b"first\rsecond\rthird\x1b[13;3udraft\x1b",
             "first\n\nsecond\n\nthird\n\ndraft",
         ),
     ] {
@@ -267,22 +267,20 @@ fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
 
 #[test]
 fn in_flight_start_can_be_interrupted_before_its_receipt() {
-    for keypress in [Key::Escape, Key::Ctrl('c')] {
-        let mut app = TuiApp::new(80, 24);
-        burst(&mut app, b"first\rsecond\r");
-        assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
-        assert!(app.active.is_none());
-        key(&mut app, keypress);
-        assert!(app.stopping());
-        let turn = TurnId(11);
-        app.admitted(turn);
-        assert_eq!(app.next_action(), Some(Action::Interrupt));
-        app.settle(turn);
-        assert!(app.stopping());
-        assert_eq!(app.next_action(), None);
-        assert_eq!(app.restore_queue(), "Stopped — queued prompt restored");
-        assert_eq!(app.composer.text(), "second");
-    }
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"first\rsecond\r");
+    assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
+    assert!(app.active.is_none());
+    key(&mut app, Key::Escape);
+    assert!(app.stopping());
+    let turn = TurnId(11);
+    app.admitted(turn);
+    assert_eq!(app.next_action(), Some(Action::Interrupt));
+    app.settle(turn);
+    assert!(app.stopping());
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.restore_queue(), "Stopped — queued prompt restored");
+    assert_eq!(app.composer.text(), "second");
 }
 
 #[test]
@@ -495,12 +493,15 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
         app.composer.insert("/help");
         key(&mut app, Key::Enter);
         assert!(
-            app.status
+            app.menu
                 .as_ref()
                 .unwrap()
-                .contains("/compact [instructions]")
+                .title()
+                .starts_with("Keyboard shortcuts")
         );
         assert!(app.next_action().is_none());
+        key(&mut app, Key::Escape);
+        assert_eq!(app.active.is_some(), active);
         app.composer.insert("//literal");
         key(&mut app, Key::Enter);
         assert!(

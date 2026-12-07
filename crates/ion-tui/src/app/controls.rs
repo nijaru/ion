@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use ion_runtime::Notice;
 
@@ -13,6 +16,12 @@ impl TuiApp {
     pub fn step(&mut self, event: TermEvent, notice: Option<Notice>) -> Result<(), TuiError> {
         if let Some(notice) = notice {
             self.notice(notice)?;
+        }
+        if matches!(
+            event,
+            TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
+        ) {
+            self.last_clear = None;
         }
         let mode = self.mode;
         let pasted =
@@ -107,6 +116,9 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        if key != Key::Ctrl('c') {
+            self.last_clear = None;
+        }
         if key == Key::Ctrl('t') {
             self.toggle_setting(Setting::ShowThinking);
             return true;
@@ -141,15 +153,9 @@ impl TuiApp {
             Key::Escape | Key::Ctrl('c') if self.mode == Mode::Viewer => {
                 self.set_mode(self.previous);
             }
-            Key::Ctrl('c') | Key::Escape if self.busy() => {
-                self.request_stop();
-            }
-            Key::Ctrl('c') if !self.composer.text().is_empty() => {
-                self.composer.clear();
-                self.status = Some("Cleared draft (Ctrl-C again to exit)".into());
-            }
-            Key::Ctrl('c') => self.actions.push_front(Action::Exit),
-            Key::Ctrl('z') if self.mode != Mode::Viewer => {
+            Key::Escape if self.busy() => self.request_stop(),
+            Key::Ctrl('c') => self.clear_or_exit(Instant::now()),
+            Key::Ctrl('-' | 'z') if self.mode != Mode::Viewer => {
                 if !self.composer.key(key) {
                     return false;
                 }
@@ -187,6 +193,21 @@ impl TuiApp {
             _ => return false,
         }
         true
+    }
+
+    fn clear_or_exit(&mut self, now: Instant) {
+        if self
+            .last_clear
+            .replace(now)
+            .is_some_and(|then| now.duration_since(then) < Duration::from_millis(500))
+        {
+            self.actions.push_front(Action::Exit);
+        } else if self.composer.text().is_empty() {
+            self.status = Some("Press Ctrl-C twice to exit".into());
+        } else {
+            self.composer.clear();
+            self.status = Some("Cleared draft (Ctrl-C again to exit)".into());
+        }
     }
 
     pub(super) fn scroll(&mut self, by: isize) {

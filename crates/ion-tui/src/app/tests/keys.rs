@@ -28,20 +28,40 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
     app.hold_prompt("/help");
     feed(&mut app, b"x\x7f\r");
     assert!(app.next_action().is_none());
-    assert!(app.status.as_deref().unwrap().contains("/model"));
+    assert!(
+        app.menu
+            .as_ref()
+            .unwrap()
+            .title()
+            .starts_with("Keyboard shortcuts")
+    );
 }
 
 #[test]
 fn same_batch_stop_cancels_queued_compaction_without_exiting() {
-    for key in [Key::Ctrl('c'), Key::Escape] {
-        let mut app = TuiApp::new(80, 24);
-        app.composer.insert("/compact");
-        let mut events = [TermEvent::Key(Key::Enter), TermEvent::Key(key)].into();
-        app.input(&mut events).unwrap();
-        assert_eq!(app.next_action(), None);
-        assert_eq!(app.status.as_deref(), Some("Compaction cancelled"));
-        assert!(!app.busy());
-    }
+    let mut app = TuiApp::new(80, 24);
+    app.composer.insert("/compact");
+    let mut events = [TermEvent::Key(Key::Enter), TermEvent::Key(Key::Escape)].into();
+    app.input(&mut events).unwrap();
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.status.as_deref(), Some("Compaction cancelled"));
+    assert!(!app.busy());
+}
+
+#[test]
+fn ctrl_c_clears_without_interrupting_and_requires_a_quick_second_press_to_exit() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(ion_core::TurnId(1));
+    app.composer.insert("draft");
+    let now = std::time::Instant::now();
+    app.clear_or_exit(now);
+    assert!(app.composer.text().is_empty());
+    assert!(app.busy());
+    assert!(app.next_action().is_none());
+    app.clear_or_exit(now + std::time::Duration::from_secs(2));
+    assert!(app.next_action().is_none());
+    app.clear_or_exit(now + std::time::Duration::from_millis(2100));
+    assert_eq!(app.next_action(), Some(Action::Exit));
 }
 
 #[test]

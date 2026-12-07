@@ -276,7 +276,7 @@ fn one_large_row_is_written_in_byte_budgeted_chunks() {
         Some(Paint::Immediate)
     );
     let start = writer.borrow().buf.len();
-    events.push_back(TermEvent::Key(Key::Ctrl('c')));
+    events.push_back(TermEvent::Key(Key::Escape));
     assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
     assert_eq!(app.next_action(), Some(ion_tui::Action::Interrupt));
     assert_eq!(writer.borrow().buf.len() - start, 16 * 1024);

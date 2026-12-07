@@ -1,0 +1,46 @@
+use super::{Choice, Command, PickerRow};
+
+const KEYS: &[&str] = &[
+    "Ctrl+O · Open or close History",
+    "F10 · Toggle Fullscreen",
+    "Ctrl+L · Choose a model",
+    "Ctrl+P · Next model",
+    "Ctrl+Shift+P / Alt+P · Previous model",
+    "Shift+Tab · Cycle thinking effort",
+    "Ctrl+T · Show or hide thinking",
+    "Ctrl+G · Edit draft externally",
+    "Ctrl+- · Undo",
+    "Enter · Send or steer",
+    "Alt+Enter · Queue follow-up",
+    "Alt+Up · Recall queued drafts",
+    "Shift+Enter / Ctrl+J · New line",
+    "Tab · Accept completion",
+    "Esc · Close picker or stop turn",
+    "Ctrl+C · Clear draft; double press exits",
+    "Ctrl+D · Delete ahead or exit if idle and empty",
+    "Ctrl+B / Ctrl+F · Move left or right",
+    "Ctrl+A / Ctrl+E · Hard-line start or end",
+    "Home / End · Visual-line start or end",
+    "Ctrl+U / Ctrl+K · Delete to start or end of line",
+    "History: / · Search",
+    "History: n / N · Next or previous match",
+    "History: End · Follow latest output",
+    "// · Send a literal leading slash",
+];
+
+pub(super) fn rows() -> Vec<PickerRow<Choice>> {
+    KEYS.iter()
+        .map(|&s| s.into())
+        .chain(
+            Command::ALL
+                .iter()
+                .map(|cmd| format!("{} · {}", cmd.name, cmd.description)),
+        )
+        .enumerate()
+        .map(|(i, label)| PickerRow {
+            id: Choice::Shortcut(i),
+            label,
+            available: true,
+        })
+        .collect()
+}
