@@ -1,6 +1,6 @@
-use ion_core::{Event, Journal, SqliteHistory, SqliteJournal, TurnMachine, WallMs};
-use ion_runtime::{HttpProvider, Runtime};
-use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
+use ion_core::{Clock, Event, Journal, SqliteHistory, SqliteJournal, TurnMachine, WallMs};
+use ion_runtime::{HttpProvider, Runtime, ScriptedProvider, SystemClock};
+use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason};
 
 use super::*;
 
@@ -381,6 +381,93 @@ async fn compact_reports_no_op_success_local_fallback_and_busy_error() {
     tty.send("/compact\r").await;
     tty.until("A turn is active. Press Esc to stop it first.")
         .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+async fn seeded(
+    cwd: &Path,
+    dir: &Path,
+    name: &str,
+    prompt: &str,
+    reply: &str,
+    clock: impl Clock + 'static,
+) -> PathBuf {
+    let rt = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: vec![ContentPart::Text(reply.into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        ModelRef {
+            provider: ProviderId("local".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .cwd(cwd)
+    .clock(clock)
+    .build()
+    .unwrap();
+    let path = dir.join(format!("{name}.db"));
+    let session = rt.open_or_create(&path).await.unwrap();
+    session.prompt(prompt).await.unwrap();
+    session.close().await.unwrap();
+    path
+}
+
+#[tokio::test]
+async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
+    use ion_core::{FakeClock, InstantMs};
+
+    let cli = Cli::new();
+    save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = cli.home().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    // A fixed epoch wall clock keeps this session behind every newer fixture.
+    let old = seeded(
+        cli.path(),
+        &dir,
+        "older",
+        "older-fifty marker alpha",
+        "old session settled reply",
+        FakeClock::new(InstantMs(0), WallMs(1)),
+    )
+    .await;
+    for i in 0..50 {
+        seeded(
+            cli.path(),
+            &dir,
+            &format!("newer-{i:02}"),
+            &format!("newer fixture {i}"),
+            "newer settled reply",
+            SystemClock::default(),
+        )
+        .await;
+    }
+    let head = SqliteHistory::open(&old).unwrap().head().unwrap();
+    let short: String = head
+        .session
+        .0
+        .rsplit('-')
+        .next()
+        .unwrap()
+        .chars()
+        .take(8)
+        .collect();
+
+    let mut tty = Pty::open(&mut cli.cmd(["-r"]));
+    tty.ready().await;
+    tty.send("older-fifty marker").await;
+    // A lone match proves the older session was searched, not merely left off the newest page.
+    let frame =
+        String::from_utf8_lossy(&tty.take_until("older-fifty marker alpha").await).to_string();
+    assert!(frame.contains("1/1)"), "{frame}");
+    assert!(frame.contains(&short), "{frame}");
+    tty.send("\r").await;
+    let history =
+        String::from_utf8_lossy(&tty.take_until("old session settled reply").await).to_string();
+    assert!(history.contains("older-fifty marker alpha"), "{history}");
     tty.send("/quit\r").await;
     tty.done().await;
 }
