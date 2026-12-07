@@ -55,6 +55,30 @@ pub(super) struct Descriptor {
 }
 
 impl McpManager {
+    pub fn new(cfg: McpConfig) -> Self {
+        Self::with_env(cfg, ChildEnv::default())
+    }
+
+    pub fn with_env(cfg: McpConfig, env: ChildEnv) -> Self {
+        let servers = cfg
+            .servers
+            .into_iter()
+            .map(|(name, cfg)| {
+                let remote = Remote {
+                    identity: cfg.fingerprint(&env),
+                    cfg,
+                    env: env.clone(),
+                    state: Mutex::default(),
+                };
+                (name, remote)
+            })
+            .collect();
+        Self {
+            servers: Arc::new(servers),
+            closed: CancellationToken::new(),
+        }
+    }
+
     /// Stops new requests and joins the owned stdio subprocesses.
     pub async fn close(&self) -> Result<(), ToolError> {
         self.closed.cancel();
@@ -189,94 +213,6 @@ impl RestoreTools for McpManager {
     }
 }
 
-impl McpManager {
-    /// Stops new requests and joins the owned stdio subprocesses.
-    pub async fn close(&self) -> Result<(), ToolError> {
-        self.closed.cancel();
-        let mut result = Ok(());
-        for remote in self.servers.values() {
-            let mut state = remote.state.lock().await;
-            if let Some(client) = state.conn.take() {
-                result = result.and(client.close().await);
-            }
-            state.tools = None;
-        }
-        result
-    }
-
-    pub(super) async fn call(
-        &self,
-        tool: &Descriptor,
-        args: Value,
-        ctx: ToolContext,
-    ) -> Result<ToolOutput, ToolError> {
-        let remote = self
-            .servers
-            .get(&tool.server)
-            .ok_or(Fault::Message("unknown MCP server"))?;
-        let gate = Gate::new(&ctx.cancel, &self.closed);
-        let mut state = gate.wait(remote.state.lock()).await?;
-        if !state
-            .tools
-            .as_ref()
-            .and_then(|tools| tools.get(&tool.ion_name))
-            .is_some_and(|current| {
-                current.name == tool.name && current.input_schema == tool.input_schema
-            })
-        {
-            return Err(ToolError::InvalidArgs(
-                "MCP tool changed after discovery".into(),
-            ));
-        }
-        let mut client = remote.connect(&mut state, &gate).await?;
-        let params = json!({"name": tool.name, "arguments": args});
-        let reply = match client.request("tools/call", params, &gate).await {
-            Ok(reply) => reply,
-            Err(err) => return Err(request_failed(err, client.close().await)),
-        };
-        let res = match reply {
-            Reply::Result(mut val) => {
-                let is_error = val["isError"] == true;
-                client.secrets.redact_value(&mut val);
-                let val = val.to_string();
-                let cap = capture_limit().min(FRAME_LIMIT);
-                let model_view = clip(&val, ctx.byte_budget.min(CAP).min(cap)).into();
-                let mut raw = val.into_bytes();
-                let raw_truncated = raw.len() > cap;
-                raw.truncate(cap);
-                Ok(ToolOutput {
-                    model_view,
-                    raw: Some(raw),
-                    raw_truncated,
-                    is_error,
-                    ..ToolOutput::default()
-                })
-            }
-            Reply::Error(val) => Err(client.secrets.rpc_error(&val)),
-        };
-        state.conn = Some(client);
-        res
-    }
-
-    pub(super) async fn descriptor(
-        &self,
-        name: &str,
-        gate: &Gate<'_>,
-    ) -> Result<Arc<Descriptor>, ToolError> {
-        for (server, remote) in self.servers.iter() {
-            if !belongs_to(name, server) {
-                continue;
-            }
-            let state = gate.wait(remote.state.lock()).await?;
-            if let Some(tool) = state.tools.as_ref().and_then(|tools| tools.get(name)) {
-                return Ok(tool.clone());
-            }
-        }
-        Err(ToolError::InvalidArgs(
-            "unknown MCP tool; use mcp_search first".into(),
-        ))
-    }
-}
 fn belongs_to(name: &str, server: &str) -> bool {
     name.strip_prefix("mcp__")
         .and_then(|s| s.strip_prefix(server))
@@ -423,6 +359,7 @@ impl Descriptor {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
 
