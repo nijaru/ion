@@ -1,3 +1,4 @@
+use ion_core::transcript::OutputText;
 use ion_runtime::Session;
 
 use crate::{
@@ -37,15 +38,18 @@ async fn capture(session: &Session, req: &Request) -> Option<Preview> {
         .artifact_slice(a.id.clone(), 0, LIMIT - tail_len)
         .await
         .ok()?;
-    let text = String::from_utf8_lossy(&buf).into_owned();
+    let text = OutputText::clean(&buf);
     let tail = if tail_len == 0 {
         None
     } else {
+        let start = a.bytes - tail_len as u64;
+        let at = start.saturating_sub(OutputText::LOOKBEHIND as u64);
+        let prefix = (start - at) as usize;
         let buf = session
-            .artifact_slice(a.id.clone(), a.bytes - tail_len as u64, tail_len)
+            .artifact_slice(a.id.clone(), at, prefix + tail_len)
             .await
             .ok()?;
-        let tail = String::from_utf8_lossy(&buf);
+        let tail = OutputText::clean_after(&buf, prefix);
         let suffix = tail.split_once('\n').map(|(_, suffix)| suffix);
         Some(
             suffix
@@ -66,7 +70,7 @@ pub(super) async fn log_page(
     req: log::Request,
 ) -> (log::Request, Result<String, String>) {
     // A code point crossing a byte-page boundary belongs to the preceding page.
-    let read_at = req.start.saturating_sub(3);
+    let read_at = req.start.saturating_sub(OutputText::LOOKBEHIND as u64);
     let start = (req.start - read_at) as usize;
     let out = session
         .artifact_slice(
@@ -79,7 +83,7 @@ pub(super) async fn log_page(
         .map(|buf| {
             let lo = boundary(&buf, start);
             let hi = boundary(&buf, (start + log::PAGE as usize).min(buf.len()));
-            String::from_utf8_lossy(&buf[lo..hi]).into_owned()
+            OutputText::clean_after(&buf[..hi], lo)
         })
         .map_err(|err| err.to_string());
     (req, out)

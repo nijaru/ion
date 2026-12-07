@@ -3,6 +3,9 @@ use serde_json::Value;
 
 use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus};
 
+mod output;
+pub use output::OutputText;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId {
     pub seq: Seq,

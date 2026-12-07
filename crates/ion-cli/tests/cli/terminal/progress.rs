@@ -17,8 +17,9 @@ async fn history_pages_the_middle_of_a_saved_log_without_rerunning_it() {
     tty.ready().await;
     tty.send("run the long log fixture\r").await;
     let (mut conn, _) = request(&sock).await;
-    let command = "printf x >> effects; awk 'BEGIN {for(i=0;i<1024;i++) printf \"%063d\\n\", i}'; \
-        printf '%s%s\\n' MIDDLE_ DIAGNOSTIC; awk 'BEGIN {for(i=0;i<1600;i++) printf \"%063d\\n\", i}'";
+    let command = "printf x >> effects; awk 'BEGIN {for(i=0;i<1023;i++) printf \"%063d\\n\", i}'; \
+        printf '%062d\\033[31m%s%s\\033[0m\\n' 0 MIDDLE_ DIAGNOSTIC; \
+        awk 'BEGIN {for(i=0;i<1600;i++) printf \"%063d\\n\", i}'";
     respond(&mut conn, &[
         json!({"choices":[{"index":0,"delta":{"tool_calls":[
             {"index":0,"id":"paged","function":{"name":"bash","arguments":json!({"command":command}).to_string()}}
@@ -32,13 +33,29 @@ async fn history_pages_the_middle_of_a_saved_log_without_rerunning_it() {
     tty.done().await;
     let history = SqliteHistory::open(db).unwrap();
     let rev = history.head().unwrap().rev;
+    let artifact = history
+        .page(Seq(0), 16)
+        .unwrap()
+        .into_iter()
+        .find_map(|rec| match rec.entry {
+            Entry::ToolResult { artifact, .. } => artifact,
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        history
+            .artifact_slice(&artifact.id, 65534, 32)
+            .unwrap()
+            .starts_with(b"\x1b[31mMIDDLE_DIAGNOSTIC\x1b[0m")
+    );
     let mut tty = Pty::open(&mut cli.cmd(["-c"]));
     tty.ready().await;
     tty.until("FIXTURE_LOG_SAVED").await;
     tty.send("\x0fo").await;
     tty.until("1/11").await;
     tty.send("\x1b[C\x1b[C\x1b[C\x1b[C").await;
-    tty.until("MIDDLE_DIAGNOSTIC").await;
+    let page = tty.take_until("MIDDLE_DIAGNOSTIC").await;
+    assert!(!String::from_utf8_lossy(&page).contains("31mMIDDLE_DIAGNOSTIC"));
     tty.send("\x1b[27u").await;
     tty.until("History").await;
     tty.send("\x1b[27u").await;
@@ -60,16 +77,17 @@ async fn running_bash_output_previews_then_commits_once() {
         tty.ready().await;
         tty.send("run the build fixture\r").await;
         let (mut conn, _) = request(&sock).await;
-        let command = "printf x >> effects; printf '%s%s\n' ION_BUILD_ LIVE; \
+        let command = "printf x >> effects; printf '\\033[31m%s%s\\033[0m\\n' ION_BUILD_ LIVE; \
             while [ ! -f release ]; do sleep 0.02; done; \
-            printf '%s%s\n' ION_BUILD_ FAILED >&2; exit 7";
+            printf '\\033[31m%s%s\\033[0m\\n' ION_BUILD_ FAILED >&2; exit 7";
         respond(&mut conn, &[
             json!({"choices":[{"index":0,"delta":{"tool_calls":[
                 {"index":0,"id":"build","function":{"name":"bash","arguments":json!({"command":command,"timeout_secs":20}).to_string()}}
             ]}}]}),
             json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
         ]).await;
-        tty.until("ION_BUILD_LIVE").await;
+        let live = tty.take_until("ION_BUILD_LIVE").await;
+        assert!(!String::from_utf8_lossy(&live).contains("31mION_BUILD_LIVE"));
         let history = SqliteHistory::open(&db).unwrap();
         let rev = history.head().unwrap().rev;
         let records = history.page(Seq(0), 16).unwrap();
@@ -101,7 +119,9 @@ async fn running_bash_output_previews_then_commits_once() {
                 .as_str()
                 .unwrap();
             assert!(
-                result.contains("Command failed") && result.contains("ION_BUILD_FAILED"),
+                result.contains("Command failed")
+                    && result.contains("ION_BUILD_FAILED")
+                    && !result.contains("[31m"),
                 "{result}"
             );
             say(&mut conn, "FIXTURE_SETTLED").await;
@@ -128,8 +148,8 @@ async fn running_bash_output_previews_then_commits_once() {
             panic!("expected a committed failed command with an artifact: {result:?}");
         };
         let bytes = history.artifact_slice(&artifact.id, 0, 4096).unwrap();
-        assert!(bytes.starts_with(b"ION_BUILD_LIVE\n"));
-        assert_eq!(bytes.ends_with(b"ION_BUILD_FAILED\n"), !stop);
+        assert!(bytes.starts_with(b"\x1b[31mION_BUILD_LIVE\x1b[0m\n"));
+        assert_eq!(bytes.ends_with(b"\x1b[31mION_BUILD_FAILED\x1b[0m\n"), !stop);
         assert_eq!(
             entries.iter().any(|rec| matches!(
                 rec.entry,

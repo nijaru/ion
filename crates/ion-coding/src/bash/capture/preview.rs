@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use ion_core::transcript::OutputText;
+
 const LINES: usize = 2000;
 
 pub(super) struct Preview {
@@ -16,6 +18,7 @@ pub(super) struct Preview {
 #[derive(Default)]
 struct Pending {
     buf: VecDeque<u8>,
+    filter: OutputText,
     open: bool,
     clipped: bool,
 }
@@ -54,12 +57,9 @@ impl Preview {
                 &mut self.stdout
             };
             pending.open = true;
-            pending.buf.extend(
-                chunk
-                    .iter()
-                    .copied()
-                    .filter(|b| !matches!(b, 0..=8 | 11..=12 | 14..=31)),
-            );
+            pending
+                .buf
+                .extend(chunk.iter().copied().filter(|&b| pending.filter.keeps(b)));
             let n = pending.buf.len().saturating_sub(self.cap);
             pending.clipped |= n != 0;
             pending.buf.drain(..n);
@@ -300,6 +300,22 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_escapes_split_across_reads_without_consuming_the_other_stream() {
+        let mut p = Preview::new(2048);
+        p.push(b"\x1b[3", true);
+        p.push(b"other stream\n", false);
+        assert_eq!(p.tail().trim(), "other stream");
+        p.push(b"1merror\x1b]8;;https://example.com\x1b", true);
+        assert_eq!(p.tail(), "other stream\nerror");
+        p.push(b"\\detail\x1b]8;;\x07\x1b[0m\n", true);
+        p.end();
+        assert_eq!(
+            p.render(2048, "", false, None, true).0,
+            "other stream\nerrordetail\n"
+        );
+    }
 
     #[test]
     fn live_tail_bounds_lines_and_keeps_the_latest_carriage_return_update() {
