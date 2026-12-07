@@ -175,7 +175,7 @@ mod mode {
 }
 
 mod live {
-    use ion_core::LiveTail;
+    use ion_core::{ActiveTool, LiveTail};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize, Deserialize)]
@@ -189,7 +189,11 @@ mod live {
         Tail {
             text: live.text.as_str(),
             reasoning: live.reasoning.as_str(),
-            active_tools: live.active_tools.as_slice(),
+            active_tools: live
+                .active_tools
+                .iter()
+                .map(|t| t.label.as_str())
+                .collect::<Vec<_>>(),
         }
         .serialize(ser)
     }
@@ -199,11 +203,11 @@ mod live {
             text,
             reasoning,
             active_tools,
-        } = Tail::deserialize(de)?;
+        } = Tail::<String, Vec<String>>::deserialize(de)?;
         Ok(LiveTail {
             text,
             reasoning,
-            active_tools,
+            active_tools: active_tools.into_iter().map(ActiveTool::new).collect(),
         })
     }
 }

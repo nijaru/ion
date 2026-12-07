@@ -179,7 +179,7 @@ fn transcript_clears_live_tail_at_committed_boundaries() {
     let live = LiveTail {
         text: "preview".into(),
         reasoning: "draft".into(),
-        active_tools: vec!["tool".into()],
+        active_tools: vec![ion_core::ActiveTool::new("tool")],
     };
     transcript.set_live(live.clone());
     for rec in j.all_records().unwrap() {

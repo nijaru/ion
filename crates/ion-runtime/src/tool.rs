@@ -84,6 +84,7 @@ pub struct ToolContext {
     pub byte_budget: usize,
     pub(crate) scope: Option<crate::actor::Scope>,
     pub(crate) compact: Option<crate::compact_tool::CompactSlot>,
+    pub(crate) progress: Option<crate::actor::Progress>,
 }
 
 #[derive(Clone, Default)]
@@ -137,6 +138,20 @@ impl ToolContext {
             byte_budget,
             scope: None,
             compact: None,
+            progress: None,
+        }
+    }
+
+    pub fn observes_output(&self) -> bool {
+        self.progress.is_some() && !self.cancel.is_cancelled()
+    }
+
+    /// Replaces the current provisional output preview. Never changes the committed tool result.
+    pub fn report_output(&self, text: &str) {
+        if let Some(out) = &self.progress
+            && !self.cancel.is_cancelled()
+        {
+            out.report(text);
         }
     }
 

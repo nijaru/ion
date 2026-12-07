@@ -1,7 +1,7 @@
 use futures_util::future::join_all;
 use ion_core::{
-    AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail, MachineError,
-    ToolStatus, TurnId, batch_allowance,
+    ActiveTool, AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail,
+    MachineError, ToolStatus, TurnId, batch_allowance,
 };
 use ion_wire::{ContentPart, Response, StopReason, WireError};
 use std::{
@@ -15,8 +15,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{EffectTracker, RuntimeError, ToolContext, ToolOutput};
 
 use super::{
-    SessionActor,
+    Progress, SessionActor,
     compact::Mode,
+    progress,
     work::{self, CAP, Call, Model, ToolDone},
 };
 
@@ -291,27 +292,27 @@ impl SessionActor {
         let active_tools = calls
             .iter()
             .map(|call| {
-                ion_core::transcript::tool_target(&call.tool, &call.args).map_or_else(
+                let label = ion_core::transcript::tool_target(&call.tool, &call.args).map_or_else(
                     || call.tool.clone(),
                     |target| format!("{}: {target}", call.tool),
-                )
+                );
+                ActiveTool::new(label)
             })
             .collect();
-        self.store
-            .port()
-            .live(
-                turn,
-                LiveTail {
-                    active_tools,
-                    ..LiveTail::default()
-                },
-            )
-            .await?;
+        let live = LiveTail {
+            active_tools,
+            ..LiveTail::default()
+        };
+        let port = self.store.port();
+        port.live(turn, live.clone()).await?;
+        let (tx, rx) = tokio::sync::watch::channel(live);
         let jobs: Vec<_> = calls
             .into_iter()
-            .map(|call| {
+            .enumerate()
+            .map(|(i, call)| {
                 let (call, args) = describe(call);
-                let ctx = self.tool_context(&call, turn, cancel.child_token(), budget);
+                let mut ctx = self.tool_context(&call, turn, cancel.child_token(), budget);
+                ctx.progress = Progress::new(&tx, i);
                 let p = self.profile.clone();
                 let approved = self.approved;
                 async move {
@@ -321,7 +322,9 @@ impl SessionActor {
             })
             .collect();
         self.work = Some(Work {
-            join: tokio::spawn(async move { Done::Tools(join_all(jobs).await) }),
+            join: tokio::spawn(async move {
+                Done::Tools(progress::run(join_all(jobs), rx, port, turn).await)
+            }),
         });
         Ok(())
     }

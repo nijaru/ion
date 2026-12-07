@@ -110,7 +110,7 @@ async fn stream(
                 } => {
                     if tools.len() < 256 && name.len() <= 256 && id.len() <= 256 && tools.insert(id)
                     {
-                        live.active_tools.push(name);
+                        live.active_tools.push(ion_core::ActiveTool::new(name));
                     }
                 }
                 StreamEvent::ToolCallDelta { .. } => continue,

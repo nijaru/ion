@@ -1,4 +1,4 @@
-use ion_core::LiveTail;
+use ion_core::{ActiveTool, LiveTail};
 
 use super::{
     markdown,
@@ -315,7 +315,7 @@ pub(crate) struct LiveRows {
     reasoning: Rows,
     reason_end: usize,
     reason_rows: usize,
-    tools: Vec<String>,
+    tools: Vec<ActiveTool>,
     tool_rows: Vec<Row>,
     lead: Option<Row>,
 }
@@ -368,12 +368,28 @@ impl LiveRows {
             self.tool_rows.clear();
             const LIMIT: usize = 32;
             'tools: for tool in &self.tools {
-                let end = tool.floor_char_boundary(256);
-                let tail = if end == tool.len() { "" } else { "…" };
-                let text = format!("Tool · {}{tail}", &tool[..end]);
+                let end = tool.label.floor_char_boundary(256);
+                let suffix = if end == tool.label.len() { "" } else { "…" };
+                let text = format!("Tool · {}{suffix}", &tool.label[..end]);
                 let mut rows = Rows::default();
-                let empty = Row::default();
-                rows.literal(&text, DIM, &empty, &empty, w, 0);
+                if tool.output.is_empty() {
+                    let empty = Row::default();
+                    rows.literal(&text, DIM, &empty, &empty, w, 0);
+                } else {
+                    rows.rows.push(Row::plain(text, DIM).clipped(w));
+                    let mut recent: Vec<_> = tool
+                        .output
+                        .trim_end_matches('\n')
+                        .rsplit('\n')
+                        .take(3)
+                        .collect();
+                    recent.reverse();
+                    rows.rows.extend(
+                        recent
+                            .into_iter()
+                            .map(|line| Row::plain(format!("  │ {line}"), DIM).clipped(w)),
+                    );
+                }
                 for row in rows.rows {
                     if self.tool_rows.len() == LIMIT {
                         self.tool_rows.push(Row::plain("…", DIM));
@@ -419,6 +435,10 @@ impl LiveRows {
             row -= starts.len();
         }
         None
+    }
+
+    pub fn has_single_tool_output(&self) -> bool {
+        matches!(self.tools.as_slice(), [tool] if !tool.output.is_empty())
     }
 
     pub fn is_tool_row(&self, row: usize) -> bool {

@@ -318,7 +318,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         turn,
         Seq(8),
         LiveTail {
-            active_tools: vec!["bash: echo next".into()],
+            active_tools: vec![ion_core::ActiveTool::new("bash: echo next")],
             ..LiveTail::default()
         },
     );
@@ -327,6 +327,28 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     assert_eq!(rows.len(), 6);
     assert!(rows[0].text().contains("8 tool calls"));
     assert_eq!(rows[5].text(), "Tool · bash: echo next");
+
+    app.live(
+        turn,
+        Seq(8),
+        LiveTail {
+            active_tools: vec![ion_core::ActiveTool {
+                label: "bash: echo next".into(),
+                output: "oldest\nbuilding A\nbuilding B\nlatest".into(),
+            }],
+            ..LiveTail::default()
+        },
+    );
+    app.update_live(Paint::Stream);
+    let rows = app.inline_rows(6);
+    assert_eq!(rows.len(), 6);
+    assert!(rows[0].text().contains("8 tool calls"));
+    assert_eq!(rows[5].text(), "  │ latest");
+    assert!(!rows.iter().any(|row| row.text().contains("oldest")));
+    assert_eq!(
+        app.inline_rows(2).iter().map(Row::text).collect::<Vec<_>>(),
+        ["Tool · bash: echo next", "  │ latest"]
+    );
 }
 
 #[test]

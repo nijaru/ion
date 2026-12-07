@@ -105,6 +105,31 @@ impl Preview {
         self.last.push(row, self.cap);
     }
 
+    pub(super) fn tail(&self) -> String {
+        const ROWS: usize = 4;
+        const BYTES: usize = 512;
+        let mut lines = Vec::with_capacity(ROWS);
+        for pending in [&self.stderr, &self.stdout] {
+            if pending.open {
+                let n = pending.buf.len().saturating_sub(BYTES);
+                let bytes = pending.buf.iter().skip(n).copied();
+                let buf: Vec<_> = if n != 0 || pending.clipped {
+                    bytes.skip_while(|b| b & 0xc0 == 0x80).collect()
+                } else {
+                    bytes.collect()
+                };
+                lines.push(last_update(&String::from_utf8_lossy(&buf)).to_owned());
+            }
+        }
+        for row in self.last.rows.iter().rev().take(ROWS - lines.len()) {
+            let s = last_update(&row.text);
+            let at = s.ceil_char_boundary(s.len().saturating_sub(BYTES));
+            lines.push(s[at..].into());
+        }
+        lines.reverse();
+        lines.join("\n")
+    }
+
     pub(super) fn end(&mut self) {
         self.line(false);
         self.line(true);
@@ -230,6 +255,13 @@ impl Preview {
     }
 }
 
+fn last_update(s: &str) -> &str {
+    s.trim_end_matches(['\n', '\r'])
+        .rsplit('\r')
+        .next()
+        .unwrap_or_default()
+}
+
 fn diagnostic(out: &mut String, row: &Row, cap: usize, tail: bool) -> bool {
     let room = cap.saturating_sub(1);
     let s = row.text.trim_end_matches('\n');
@@ -262,5 +294,29 @@ impl Rows {
                 self.bytes -= row.text.len();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_tail_bounds_lines_and_keeps_the_latest_carriage_return_update() {
+        let mut p = Preview::new(2048);
+        p.push(b"too old\nfirst\nsecond\nthird\n0%\r50%", false);
+        assert_eq!(p.tail(), "first\nsecond\nthird\n50%");
+        p.push(b"\r100%\r\n", false);
+        p.push("界".repeat(300).as_bytes(), true);
+        let tail = p.tail();
+        let (lines, last) = tail.rsplit_once('\n').unwrap();
+        assert_eq!(lines, "second\nthird\n100%");
+        assert!(last.len() <= 512 && last.ends_with('界'));
+        p.end();
+        assert!(
+            p.render(2048, "", false, None, true)
+                .0
+                .contains("0%\r50%\r100%")
+        );
     }
 }

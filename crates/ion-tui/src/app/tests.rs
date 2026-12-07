@@ -521,7 +521,7 @@ fn working_ruler_leaves_tool_arguments_to_the_transcript() {
         TurnId(1),
         Seq(0),
         LiveTail {
-            active_tools: vec!["bash: python3 hello.py".into()],
+            active_tools: vec![ion_core::ActiveTool::new("bash: python3 hello.py")],
             ..LiveTail::default()
         },
     );
@@ -557,7 +557,7 @@ fn history_finds_a_wrapped_running_tool_and_follows_when_it_finishes() {
         turn,
         Seq(0),
         LiveTail {
-            active_tools: vec!["bash: echo 123456789".into()],
+            active_tools: vec![ion_core::ActiveTool::new("bash: echo 123456789")],
             ..LiveTail::default()
         },
     );

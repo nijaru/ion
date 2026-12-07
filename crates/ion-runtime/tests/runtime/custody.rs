@@ -189,7 +189,11 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
                 Notice::Committed(rec) if matches!(rec.entry, Entry::ToolIntent { .. }) => {
                     intent = true
                 }
-                Notice::Live { tail: live, .. } if live.active_tools == ["unit: hello.py"] => break,
+                Notice::Live { tail: live, .. }
+                    if live.active_tools == [ion_core::ActiveTool::new("unit: hello.py")] =>
+                {
+                    break;
+                }
                 _ => {}
             }
         }

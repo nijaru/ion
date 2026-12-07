@@ -32,7 +32,7 @@ impl Capture {
             limit: capture_limit(),
             seen: 0,
             cap,
-            preview: Preview::new(cap),
+            preview: Preview::new(cap.max(2048)),
         })
     }
 
@@ -44,6 +44,10 @@ impl Capture {
             self.file.write_all(&buf[..n]).await?;
         }
         Ok(())
+    }
+
+    pub(super) fn live(&self) -> String {
+        self.preview.tail()
     }
 
     pub(super) async fn finish(

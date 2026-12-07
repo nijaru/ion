@@ -1,0 +1,119 @@
+use ion_core::{Entry, Seq, SqliteHistory, ToolStatus, TurnOutcome};
+
+use super::{
+    sessions::{request, say},
+    *,
+};
+
+#[tokio::test]
+async fn running_bash_output_previews_then_commits_once() {
+    let Some(sock) = listen().await else { return };
+    for stop in [false, true] {
+        let cli = Cli::new();
+        let home = save(&cli, vec![route("build", sock.local_addr().unwrap())]);
+        let db = home.sessions().join("build.db");
+        let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+        tty.ready().await;
+        tty.send("run the build fixture\r").await;
+        let (mut conn, _) = request(&sock).await;
+        let command = "printf x >> effects; printf '%s%s\n' ION_BUILD_ LIVE; \
+            while [ ! -f release ]; do sleep 0.02; done; \
+            printf '%s%s\n' ION_BUILD_ FAILED >&2; exit 7";
+        respond(&mut conn, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":"build","function":{"name":"bash","arguments":json!({"command":command,"timeout_secs":20}).to_string()}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+        tty.until("ION_BUILD_LIVE").await;
+        let history = SqliteHistory::open(&db).unwrap();
+        let rev = history.head().unwrap().rev;
+        let records = history.page(Seq(0), 16).unwrap();
+        assert!(matches!(
+            records.last().unwrap().entry,
+            Entry::ToolIntent { .. }
+        ));
+        assert!(!cli.path().join("release").exists());
+
+        tty.send("\x0f").await;
+        tty.until("\x1b[?1049h").await;
+        tty.until("ION_BUILD_LIVE").await;
+        assert_eq!(history.head().unwrap().rev, rev);
+
+        if stop {
+            tty.send("\x0f").await;
+            tty.until("\x1b[?1049l").await;
+            tty.send("\x1b[27u").await;
+            tty.until("stopped").await;
+        } else {
+            fs::write(cli.path().join("release"), "").unwrap();
+            let (mut conn, req) = request(&sock).await;
+            let result = req["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["role"] == "tool")
+                .unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                result.contains("Command failed") && result.contains("ION_BUILD_FAILED"),
+                "{result}"
+            );
+            say(&mut conn, "FIXTURE_SETTLED").await;
+            tty.until("FIXTURE_SETTLED").await;
+            tty.send("\x0f").await;
+            tty.until("\x1b[?1049l").await;
+        }
+        tty.send("/quit\r").await;
+        tty.done().await;
+        let entries = history.page(rev, 16).unwrap();
+        let results: Vec<_> = entries
+            .iter()
+            .filter(|rec| matches!(rec.entry, Entry::ToolResult { .. }))
+            .collect();
+        let [result] = results.as_slice() else {
+            panic!("expected one tool settlement: {entries:?}")
+        };
+        let Entry::ToolResult {
+            status: ToolStatus::Error,
+            artifact: Some(artifact),
+            ..
+        } = &result.entry
+        else {
+            panic!("expected a committed failed command with an artifact: {result:?}");
+        };
+        let bytes = history.artifact_slice(&artifact.id, 0, 4096).unwrap();
+        assert!(bytes.starts_with(b"ION_BUILD_LIVE\n"));
+        assert_eq!(bytes.ends_with(b"ION_BUILD_FAILED\n"), !stop);
+        assert_eq!(
+            entries.iter().any(|rec| matches!(
+                rec.entry,
+                Entry::TurnEnded {
+                    outcome: TurnOutcome::Stopped,
+                    ..
+                }
+            )),
+            stop
+        );
+
+        let settled = history.head().unwrap().rev;
+        let mut reopened = Pty::open(&mut cli.cmd(["-c"]));
+        reopened.ready().await;
+        reopened.send("\x0f").await;
+        reopened.until("\x1b[?1049h").await;
+        reopened
+            .until(if stop {
+                "cancelled"
+            } else {
+                "ION_BUILD_FAILED"
+            })
+            .await;
+        reopened.send("\x0f").await;
+        reopened.until("\x1b[?1049l").await;
+        reopened.send("/quit\r").await;
+        reopened.done().await;
+        assert_eq!(history.head().unwrap().rev, settled);
+        assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+    }
+}

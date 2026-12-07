@@ -3,6 +3,7 @@ mod control;
 mod drive;
 mod hints;
 mod images;
+mod progress;
 mod scope;
 mod store;
 mod work;
@@ -21,6 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionStatus};
+pub(crate) use progress::Progress;
 pub(crate) use scope::{EFFECT, Scope};
 pub use scope::{EffectGuard, EffectTracker};
 use store::Store;

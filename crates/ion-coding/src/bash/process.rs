@@ -159,6 +159,8 @@ pub(super) async fn run(
                         if let Err(err) = capture.push(&buf[..n], is_stderr).await {
                             cleanup = Some(err.to_string());
                             let _ = group.kill();
+                        } else if ctx.observes_output() {
+                            ctx.report_output(&capture.live());
                         }
                     }
                     Ok(_) => {}

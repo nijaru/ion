@@ -28,7 +28,9 @@ In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
 `/settings` changes display options. `Enter` sends a steer during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
 `ion -c` reopens the latest session in the current folder, and `ion -r`
-opens the session picker. Reopening does not rerun any work.
+opens the session picker. Reopening does not rerun any work. While a shell
+command runs, the TUI shows a short output tail. History shows the recorded
+result once the command settles.
 
 Inline is the default and preserves the shell’s native scrollback. Some
 terminals can move the visible draft into scrollback during a sharp resize,

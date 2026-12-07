@@ -29,4 +29,4 @@ pub use machine::{
 };
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteHistory, SqliteJournal};
-pub use transcript::{Item, ItemId, ItemKind, LiveTail, Transcript};
+pub use transcript::{ActiveTool, Item, ItemId, ItemKind, LiveTail, Transcript};

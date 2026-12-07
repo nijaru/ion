@@ -96,7 +96,22 @@ pub struct Item {
 pub struct LiveTail {
     pub text: String,
     pub reasoning: String,
-    pub active_tools: Vec<String>,
+    pub active_tools: Vec<ActiveTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTool {
+    pub label: String,
+    pub output: String,
+}
+
+impl ActiveTool {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            output: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

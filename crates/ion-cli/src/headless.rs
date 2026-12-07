@@ -299,7 +299,7 @@ async fn notices(
                 out.event(Event::Live {
                     text: &tail.text,
                     reasoning: &tail.reasoning,
-                    active_tools: &tail.active_tools,
+                    active_tools: tail.active_tools.iter().map(|t| t.label.as_str()).collect(),
                 })
                 .await?;
             }
@@ -350,7 +350,7 @@ enum Event<'a> {
     Live {
         text: &'a str,
         reasoning: &'a str,
-        active_tools: &'a [String],
+        active_tools: Vec<&'a str>,
     },
     TurnSettled {
         #[serde(rename = "type")]

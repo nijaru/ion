@@ -194,12 +194,24 @@ impl TuiApp {
             return Vec::new();
         }
         let [live @ .., tools] = self.live_rows.slices();
-        let body = cap - usize::from(!tools.is_empty());
+        let preview = self.live_rows.has_single_tool_output();
+        let tool_cap = if preview {
+            tools.len().min(cap)
+        } else {
+            usize::from(!tools.is_empty())
+        };
+        let body = cap - tool_cap;
         let mut group = self.open_group_rows(body);
         let n = live.iter().map(|rows| rows.len()).sum::<usize>();
         let skip = n.saturating_sub(body - group.len());
         group.extend(live.into_iter().flatten().skip(skip).cloned());
-        group.extend(tools.iter().take(cap - group.len()).cloned());
+        let room = cap - group.len();
+        if preview && tools.len() > room {
+            group.push(tools[0].clone());
+            group.extend_from_slice(&tools[tools.len() + 1 - room..]);
+        } else {
+            group.extend(tools.iter().take(room).cloned());
+        }
         group
     }
 
