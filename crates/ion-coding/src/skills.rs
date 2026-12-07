@@ -171,24 +171,65 @@ fn load(path: &Path) -> io::Result<Skill> {
     let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     let buf = read_following(path, MANIFEST_LIMIT)?.ok_or_else(|| invalid("missing skill file"))?;
     let src = std::str::from_utf8(&buf).map_err(io::Error::other)?;
-    let meta = frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
-    let description = meta
+    let parsed =
+        frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
+    let description = parsed
+        .meta
         .get("description")
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| invalid("missing skill description"))?
         .clone();
-    let name = meta
-        .get("name")
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .or_else(|| path.parent()?.file_name()?.to_str().map(str::to_owned))
-        .ok_or_else(|| invalid("missing skill name"))?;
+    let name = skill_name(&parsed.meta, path)?;
     Ok(Skill {
         path: path.to_owned(),
         name,
         description,
-        disable_model_invocation: meta.disabled,
+        disable_model_invocation: parsed.meta.disabled,
     })
+}
+
+// Frontmatter name wins; otherwise the containing directory names the skill.
+// Explicit expansion reuses this so the selection can be verified against the file.
+fn skill_name(meta: &frontmatter::Meta, path: &Path) -> io::Result<String> {
+    meta.get("name")
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .or_else(|| path.parent()?.file_name()?.to_str().map(str::to_owned))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing skill name"))
+}
+
+/// Render one explicitly selected skill as a prompt block, following the pinned Pi
+/// `_expandSkillCommand` (b1f64e1284). `path` comes from discovery and the name is verified
+/// against the file, never used to construct a lookup path.
+pub fn expand(path: &Path, name: &str, args: &str) -> io::Result<String> {
+    let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
+    let buf = read_following(path, MANIFEST_LIMIT)?.ok_or_else(|| invalid("missing skill file"))?;
+    let src = std::str::from_utf8(&buf).map_err(io::Error::other)?;
+    let parsed =
+        frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
+    if skill_name(&parsed.meta, path)? != name {
+        return Err(invalid("skill name does not match selection"));
+    }
+    let body = parsed.body.trim();
+    if body.is_empty() {
+        return Err(invalid("skill body is empty"));
+    }
+    let base = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut out = format!(
+        "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{body}\n</skill>",
+        escape(name),
+        escape(&crate::search::posix(path)),
+        crate::search::posix(base),
+    );
+    let args = args.trim();
+    if !args.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(args);
+    }
+    Ok(out)
 }
 
 fn warn(out: &mut Discovery, path: &Path, err: &io::Error) {
@@ -281,6 +322,156 @@ mod tests {
             assert!(!scan.visit(root.clone(), true, &mut out));
             assert!(out.skills.is_empty());
         }
+    }
+
+    fn skill_file(dir: &std::path::Path, name: &str, body: &str) -> (PathBuf, PathBuf) {
+        let root = dir.join(name);
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(
+            &file,
+            format!("---\nname: {name}\ndescription: fixture\n---\n\n{body}\n"),
+        )
+        .unwrap();
+        (root, file)
+    }
+
+    #[test]
+    fn expand_renders_pi_style_block_and_appends_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, file) = skill_file(dir.path(), "demo", "Use with care.");
+        let out = expand(&file, "demo", "--flag").unwrap();
+        let expected = format!(
+            "<skill name=\"demo\" location=\"{}\">\nReferences are relative to {}.\n\nUse with care.\n</skill>\n\n--flag",
+            crate::search::posix(&file),
+            crate::search::posix(&root)
+        );
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn expand_allows_disabled_model_invocation_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("private");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(
+            &file,
+            "---\nname: private\ndescription: fixture\ndisable-model-invocation: true\n---\n\nHidden but invocable.\n",
+        )
+        .unwrap();
+        let out = expand(&file, "private", "").unwrap();
+        assert!(out.contains("Hidden but invocable."));
+        assert!(out.ends_with("</skill>"));
+    }
+
+    #[test]
+    fn expand_escapes_attributes_but_not_body_or_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("de&mo");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(
+            &file,
+            "---\nname: de&mo\ndescription: fixture\n---\n\na < b & c\n",
+        )
+        .unwrap();
+        let out = expand(&file, "de&mo", "x & y").unwrap();
+        let location = escape(&crate::search::posix(&file));
+        assert!(out.contains("name=\"de&amp;mo\""));
+        assert!(out.contains(&format!("location=\"{location}\"")));
+        assert!(out.contains("a < b & c"));
+        assert!(out.ends_with("x & y"));
+    }
+
+    #[test]
+    fn expand_handles_mixed_line_endings_and_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(
+            &file,
+            "---\r\nname: demo\r\ndescription: fixture\r\n---\r\nFirst.\nSecond.",
+        )
+        .unwrap();
+        let out = expand(&file, "demo", "").unwrap();
+        assert!(out.contains("First.\nSecond.\n</skill>"));
+        assert!(!out.contains('\r'));
+    }
+
+    #[test]
+    fn expand_normalizes_crlf_and_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(
+            &file,
+            "\u{feff}---\r\nname: demo\r\ndescription: fixture\r\n---\r\n\r\nBody.\r\n",
+        )
+        .unwrap();
+        let out = expand(&file, "demo", "").unwrap();
+        assert!(out.contains("Body."));
+        assert!(!out.contains('\r'));
+        assert!(!out.contains("description"));
+        assert!(out.ends_with("</skill>"));
+    }
+
+    #[test]
+    fn expand_rejects_name_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(
+            &file,
+            "---\nname: other\ndescription: fixture\n---\nBody.\n",
+        )
+        .unwrap();
+        assert!(expand(&file, "demo", "").is_err());
+        assert!(expand(&file, "third", "").is_err());
+    }
+
+    #[test]
+    fn expand_falls_back_to_directory_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(&file, "---\ndescription: fixture\n---\nBody.\n").unwrap();
+        assert!(expand(&file, "demo", "").is_ok());
+        assert!(expand(&file, "other", "").is_err());
+    }
+
+    #[test]
+    fn expand_rejects_empty_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("SKILL.md");
+        std::fs::write(&file, "---\nname: demo\ndescription: fixture\n---\n\n").unwrap();
+        let err = expand(&file, "demo", "").unwrap_err();
+        assert!(err.to_string().contains("empty"));
+    }
+
+    #[test]
+    fn expand_rejects_unusable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // Missing file and non-regular target.
+        assert!(expand(&dir.path().join("gone/SKILL.md"), "demo", "").is_err());
+        assert!(expand(dir.path(), "demo", "").is_err());
+        // Invalid UTF-8 and missing frontmatter.
+        let plain = dir.path().join("plain.md");
+        std::fs::write(&plain, "Body only.\n").unwrap();
+        assert!(expand(&plain, "plain", "").is_err());
+        let binary = dir.path().join("binary.md");
+        std::fs::write(&binary, [0xff, 0xfe, 0xfd]).unwrap();
+        assert!(expand(&binary, "binary", "").is_err());
+        // Oversized manifest.
+        let big = dir.path().join("big.md");
+        std::fs::write(&big, vec![b'a'; MANIFEST_LIMIT as usize + 1]).unwrap();
+        assert!(expand(&big, "big", "").is_err());
     }
 
     #[test]

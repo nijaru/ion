@@ -1,3 +1,8 @@
+pub(super) struct Parsed {
+    pub meta: Meta,
+    pub body: String,
+}
+
 #[derive(Default)]
 pub(super) struct Meta {
     name: Option<String>,
@@ -15,15 +20,17 @@ impl Meta {
     }
 }
 
-pub(super) fn parse(src: &str) -> Option<Meta> {
+pub(super) fn parse(src: &str) -> Option<Parsed> {
     let mut lines = src.trim_start_matches('\u{feff}').lines().peekable();
     if lines.next()?.trim_end() != "---" {
         return None;
     }
-    let mut out = Meta::default();
+    let mut meta = Meta::default();
     while let Some(line) = lines.next() {
         if matches!(line.trim_end(), "---" | "...") {
-            return Some(out);
+            // `lines` folds CRLF into LF, matching the pinned Pi stripFrontmatter normalization.
+            let body = lines.collect::<Vec<_>>().join("\n");
+            return Some(Parsed { meta, body });
         }
         if line.starts_with(char::is_whitespace) {
             continue;
@@ -33,7 +40,7 @@ pub(super) fn parse(src: &str) -> Option<Meta> {
         };
         let val = val.trim();
         match key.trim_end() {
-            "disable-model-invocation" => out.disabled = plain(val) == "true",
+            "disable-model-invocation" => meta.disabled = plain(val) == "true",
             "name" | "description" => {
                 let value = if matches!(plain(val), "|" | "|-" | "|+" | ">" | ">-" | ">+") {
                     let mut block = Vec::new();
@@ -72,9 +79,9 @@ pub(super) fn parse(src: &str) -> Option<Meta> {
                     scalar(val)
                 };
                 if key.trim_end() == "name" {
-                    out.name = value;
+                    meta.name = value;
                 } else {
-                    out.description = value;
+                    meta.description = value;
                 }
             }
             _ => {}
