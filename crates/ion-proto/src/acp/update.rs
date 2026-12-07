@@ -26,7 +26,14 @@ impl Updates {
             return Ok(());
         }
         match &rec.entry {
-            Entry::TurnStarted { input, .. } | Entry::SteerAdmitted { input, .. } if replay => {
+            Entry::TurnStarted {
+                input,
+                origin: ion_core::PromptOrigin::User,
+                ..
+            }
+            | Entry::SteerAdmitted { input, .. }
+                if replay =>
+            {
                 for part in &input.parts {
                     let content = match part {
                         ContentPart::Text(s) => {

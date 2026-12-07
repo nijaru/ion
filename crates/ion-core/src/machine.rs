@@ -53,6 +53,11 @@ pub enum Event {
         authority: Authority,
         wall_ms: WallMs,
     },
+    Continue {
+        input: Message,
+        authority: Authority,
+        wall_ms: WallMs,
+    },
     Operator {
         call: OperatorCall,
         authority: Authority,
@@ -164,38 +169,27 @@ impl TurnMachine {
                 {
                     return Ok(step);
                 }
-                if let Some(active) = &head.active {
-                    return Err(MachineError::TurnActive(active.turn));
-                }
-                if !authority.valid() || input.role != Role::User {
-                    return Err(invalid("invalid authority or input"));
-                }
-                let turn = head.next_turn;
-                if turn.0 == u64::MAX {
-                    return Err(invalid("turn ID exhausted"));
-                }
-                let mut step = PlanBuilder::new(
-                    head.rev,
-                    vec![
-                        Entry::TurnStarted {
-                            turn,
-                            key,
-                            input,
-                            wall_ms,
-                        },
-                        // Binding authority in the admission commit makes the first dispatch recoverable.
-                        Entry::TurnResumed {
-                            turn,
-                            authority,
-                            generation: 1,
-                            wall_ms,
-                        },
-                    ],
-                );
-                step.receipt = Some(turn);
-                step.model(turn, AttemptId(1));
-                Ok(step.build())
+                Self::start(
+                    head,
+                    key,
+                    input,
+                    crate::PromptOrigin::User,
+                    authority,
+                    wall_ms,
+                )
             }
+            Event::Continue {
+                input,
+                authority,
+                wall_ms,
+            } => Self::start(
+                head,
+                None,
+                input,
+                crate::PromptOrigin::Continuation,
+                authority,
+                wall_ms,
+            ),
             Event::Operator {
                 call,
                 authority,
@@ -216,7 +210,11 @@ impl TurnMachine {
                 if input.role != Role::User {
                     return Err(invalid("invalid steering input"));
                 }
-                if head.active.as_ref().is_some_and(|active| active.operator) {
+                if head
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.is_operator())
+                {
                     return Err(MachineError::TurnActive(turn));
                 }
                 if head.active.as_ref().is_some_and(|active| active.stopping) {
@@ -242,6 +240,48 @@ impl TurnMachine {
                 Self::advance(head, active, ev)
             }
         }
+    }
+
+    fn start(
+        head: &JournalHead,
+        key: Option<RequestKey>,
+        input: Message,
+        origin: crate::PromptOrigin,
+        authority: Authority,
+        wall_ms: WallMs,
+    ) -> Result<Step, MachineError> {
+        if let Some(active) = &head.active {
+            return Err(MachineError::TurnActive(active.turn));
+        }
+        if !authority.valid() || input.role != Role::User {
+            return Err(invalid("invalid authority or input"));
+        }
+        let turn = head.next_turn;
+        if turn.0 == u64::MAX {
+            return Err(invalid("turn ID exhausted"));
+        }
+        let mut step = PlanBuilder::new(
+            head.rev,
+            vec![
+                Entry::TurnStarted {
+                    origin,
+                    turn,
+                    key,
+                    input,
+                    wall_ms,
+                },
+                // Binding authority in the admission commit makes the first dispatch recoverable.
+                Entry::TurnResumed {
+                    turn,
+                    authority,
+                    generation: 1,
+                    wall_ms,
+                },
+            ],
+        );
+        step.receipt = Some(turn);
+        step.model(turn, AttemptId(1));
+        Ok(step.build())
     }
 
     fn advance(
@@ -319,7 +359,10 @@ impl TurnMachine {
                 });
                 tools::after_observation(&mut step, active, wall_ms)?;
             }
-            Event::Submit { .. } | Event::Steer { .. } | Event::Operator { .. } => {
+            Event::Submit { .. }
+            | Event::Continue { .. }
+            | Event::Steer { .. }
+            | Event::Operator { .. } => {
                 return Err(invalid("unexpected admission"));
             }
         }

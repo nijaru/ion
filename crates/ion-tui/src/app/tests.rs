@@ -35,6 +35,7 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
         app.notice(Notice::Committed(Record {
             seq: Seq(1),
             entry: Entry::TurnStarted {
+                origin: Default::default(),
                 turn,
                 key: None,
                 wall_ms: WallMs(0),
@@ -140,6 +141,7 @@ fn an_aborted_stream_keeps_a_committed_anchor() {
     app.notice(Notice::Committed(Record {
         seq: Seq(1),
         entry: Entry::TurnStarted {
+            origin: Default::default(),
             turn,
             key: None,
             wall_ms: WallMs(0),
@@ -412,6 +414,7 @@ fn sgr_mouse_wheel_scrolls_viewer() {
             &Record {
                 seq: Seq(1),
                 entry: Entry::TurnStarted {
+                    origin: Default::default(),
                     turn: TurnId(1),
                     key: None,
                     wall_ms: WallMs(0),

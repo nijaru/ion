@@ -30,7 +30,7 @@ impl Saved {
         Ok(Self {
             cwd,
             model: auth
-                .filter(|_| active.as_ref().is_some_and(|a| !a.operator))
+                .filter(|_| active.as_ref().is_some_and(|a| !a.is_operator()))
                 .map(|a| a.model().clone()),
         })
     }
@@ -56,7 +56,7 @@ impl Saved {
         };
         Ok(Some(Paused {
             cwd,
-            model: (!active.operator).then(|| auth.model().clone()),
+            model: (!active.is_operator()).then(|| auth.model().clone()),
         }))
     }
 

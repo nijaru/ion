@@ -166,6 +166,10 @@ impl Transcript {
         }
 
         let kind = match &rec.entry {
+            Entry::TurnStarted {
+                origin: crate::PromptOrigin::Continuation,
+                ..
+            } => Some(ItemKind::Notice("Automatic task continuation".into())),
             Entry::TurnStarted { input, .. } => Some(ItemKind::User(input.clone())),
             Entry::OperatorStarted { call, .. } => Some(ItemKind::User(Message {
                 role: ion_wire::Role::User,

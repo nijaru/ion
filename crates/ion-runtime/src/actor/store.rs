@@ -276,7 +276,7 @@ impl Owner {
         Ok(SessionStatus {
             rev: self.rev,
             active_turn: self.turn,
-            operator: head.active.as_ref().is_some_and(|a| a.operator),
+            operator: head.active.as_ref().is_some_and(|a| a.is_operator()),
             passive: self.turn.is_some() && !working,
             compacting,
             generation: head.active.as_ref().map(|a| a.generation),

@@ -66,7 +66,7 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     drop(j);
     let h = SqliteHistory::open(&path).unwrap();
     let rev = h.rev().unwrap();
-    assert!(h.unfinished_turn().unwrap().unwrap().operator);
+    assert!(h.unfinished_turn().unwrap().unwrap().is_operator());
 
     let offline = Runtime::builder(Offline, model()).build().unwrap();
     let s = offline.open_existing(&path).await.unwrap();

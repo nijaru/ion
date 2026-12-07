@@ -66,6 +66,7 @@ fn add(app: &mut TuiApp, s: &str) {
     app.notice(Notice::Committed(Record {
         seq: Seq(1),
         entry: Entry::TurnStarted {
+            origin: Default::default(),
             turn: TurnId(1),
             key: None,
             input: Message {

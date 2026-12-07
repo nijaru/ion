@@ -41,11 +41,21 @@ pub enum TurnOutcome {
     MaxTokens,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOrigin {
+    #[default]
+    User,
+    Continuation,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
     TurnStarted {
         turn: TurnId,
+        #[serde(default)]
+        origin: PromptOrigin,
         key: Option<RequestKey>,
         input: Message,
         wall_ms: WallMs,
@@ -164,7 +174,11 @@ impl Entry {
     pub(crate) fn admission(&self) -> Option<(&RequestKey, AdmissionKind, &Message, TurnId)> {
         match self {
             Self::TurnStarted {
-                turn, key, input, ..
+                turn,
+                key,
+                input,
+                origin: PromptOrigin::User,
+                ..
             } => key
                 .as_ref()
                 .map(|key| (key, AdmissionKind::Start, input, *turn)),
@@ -309,7 +323,7 @@ pub(crate) struct ChildIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTurnSummary {
     pub turn: TurnId,
-    pub operator: bool,
+    pub prompt: Option<PromptOrigin>,
     pub next_attempt: AttemptId,
     pub stopping: bool,
     pub generation: u64,

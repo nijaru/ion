@@ -20,8 +20,9 @@ pub use error::{HookError, RuntimeError, ToolError};
 pub use hook::{Approval, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall};
 pub use ion_core::{
     ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, InstantMs, JournalError,
-    KeyReceipt, LiveTail, MachineError, OccurrenceId, Record, RecoveryProof, ReplayPolicy,
-    RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome, WallMs,
+    KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record, RecoveryProof,
+    ReplayPolicy, RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome,
+    WallMs,
 };
 pub use ion_wire::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
 pub use ion_wire::{

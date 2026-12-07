@@ -263,7 +263,7 @@ impl SessionActor {
         let turn = a.turn;
         if a.stopping {
             self.observe(
-                describe(first, a.operator).0,
+                describe(first, a.is_operator()).0,
                 ToolDone {
                     status: ToolStatus::Skipped,
                     out: ToolOutput {
@@ -313,8 +313,8 @@ impl SessionActor {
             .into_iter()
             .enumerate()
             .map(|(i, call)| {
-                let (call, args) = describe(call, a.operator);
-                let mut ctx = self.tool_context(&call, turn, cancel.child_token(), budget);
+                let (call, args) = describe(call, a.is_operator());
+                let mut ctx = self.tool_context(&call, a, cancel.child_token(), budget);
                 ctx.progress = Progress::new(&tx, i);
                 let p = self.profile.clone();
                 let approved = self.approved;
@@ -335,16 +335,15 @@ impl SessionActor {
     fn tool_context(
         &self,
         call: &Call,
-        turn: TurnId,
+        active: &ion_core::ActiveTurnSummary,
         cancel: CancellationToken,
         budget: usize,
     ) -> ToolContext {
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
-        if !call.operator
+        if active.prompt == Some(ion_core::PromptOrigin::User)
             && self.profile.compaction.enabled
             && self.summarizer_available()
             && self.pending_compaction.is_none()
-            && !self.continuing
             && call.tool == "compact"
         {
             ctx.compact = Some(Arc::default());
@@ -360,7 +359,7 @@ impl SessionActor {
             children: self.children.clone(),
             session_depth: self.depth,
             tool_depth: 0,
-            turn,
+            turn: active.turn,
             generation: call.generation,
             occ: call.occ,
             cancel: ctx.cancel.clone(),

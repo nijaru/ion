@@ -197,7 +197,13 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
     let mut lines = Vec::new();
     for rec in records.iter().rev() {
         let line = match &rec.entry {
-            Entry::TurnStarted { input, .. } => note("User", input),
+            Entry::TurnStarted { input, origin, .. } => note(
+                match origin {
+                    crate::PromptOrigin::User => "User",
+                    crate::PromptOrigin::Continuation => "Continuation",
+                },
+                input,
+            ),
             Entry::OperatorStarted { call, .. } if call.include_in_context => {
                 format!(
                     "\nOperator {}",

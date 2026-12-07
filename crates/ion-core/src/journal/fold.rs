@@ -39,7 +39,7 @@ pub fn fold_head(session: SessionId, records: &[Record]) -> Result<JournalHead, 
 
 pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
     if let Some(active) = &head.active {
-        if active.operator
+        if active.is_operator()
             && (!active.unstarted_calls.is_empty() || active.pending_intents.len() != 1)
         {
             return Err(transition("operator admission must commit its intent"));
@@ -82,10 +82,16 @@ pub(crate) fn apply_entry(
             if head.active.is_some() || *turn != head.next_turn {
                 return Err(transition("invalid turn start"));
             }
-            let operator = match &rec.entry {
-                Entry::TurnStarted { input, .. } if input.role == Role::User => None,
+            let (prompt, operator) = match &rec.entry {
+                Entry::TurnStarted {
+                    input, origin, key, ..
+                } if input.role == Role::User
+                    && (*origin == crate::PromptOrigin::User || key.is_none()) =>
+                {
+                    (Some(*origin), None)
+                }
                 Entry::OperatorStarted { call, .. } if call.args.is_object() => {
-                    Some(call.queued(seq))
+                    (None, Some(call.queued(seq)))
                 }
                 _ => return Err(transition("invalid turn input")),
             };
@@ -97,7 +103,7 @@ pub(crate) fn apply_entry(
             head.authority_hash = None;
             head.active = Some(Arc::new(ActiveTurnSummary {
                 turn: *turn,
-                operator: operator.is_some(),
+                prompt,
                 next_attempt: AttemptId(1),
                 stopping: false,
                 generation: 0,
@@ -168,12 +174,12 @@ pub(crate) fn apply_entry(
                     if let Some(attempt) = active.in_flight_attempt.take() {
                         active.next_attempt = next_attempt(attempt)?;
                     }
-                    if !active.operator && active.batch_empty() && !active.stopping {
+                    if !active.is_operator() && active.batch_empty() && !active.stopping {
                         active.start_attempt(seq);
                     }
                 }
                 Entry::SteerAdmitted { input, .. } => {
-                    if active.operator || active.stopping || input.role != Role::User {
+                    if active.is_operator() || active.stopping || input.role != Role::User {
                         return Err(transition("invalid steering input"));
                     }
                     active.steer_pending = true;
@@ -267,7 +273,7 @@ pub(crate) fn apply_entry(
                     ..
                 } => {
                     let policy = active.policy(tool).map(|p| {
-                        if active.operator {
+                        if active.is_operator() {
                             ReplayPolicy::Unsafe
                         } else {
                             p
@@ -347,7 +353,7 @@ pub(crate) fn apply_entry(
                     if !valid {
                         return Err(transition("tool result does not match dispatched work"));
                     }
-                    if !active.operator && active.batch_empty() && !active.stopping {
+                    if !active.is_operator() && active.batch_empty() && !active.stopping {
                         active.start_attempt(seq);
                     }
                 }
@@ -362,6 +368,10 @@ pub(crate) fn apply_entry(
 }
 
 impl ActiveTurnSummary {
+    pub fn is_operator(&self) -> bool {
+        self.prompt.is_none()
+    }
+
     pub fn authority(&self) -> Option<&crate::Authority> {
         self.authority.as_ref()
     }
@@ -381,7 +391,7 @@ impl ActiveTurnSummary {
     }
 
     fn can_end(&self, outcome: &TurnOutcome) -> bool {
-        if self.operator && !self.stopping {
+        if self.is_operator() && !self.stopping {
             return *outcome == TurnOutcome::Completed;
         }
         match (outcome, &self.assistant_stop) {

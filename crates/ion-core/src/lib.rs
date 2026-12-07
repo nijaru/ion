@@ -20,8 +20,8 @@ pub use ids::{
 };
 pub use journal::{
     ActiveTurnSummary, AdmissionKind, CommitOutcome, CommitPlan, Entry, Journal, JournalError,
-    JournalHead, KeyReceipt, MemJournal, OperatorCall, PendingIntent, QueuedCall, Record,
-    ReplayPolicy, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
+    JournalHead, KeyReceipt, MemJournal, OperatorCall, PendingIntent, PromptOrigin, QueuedCall,
+    Record, ReplayPolicy, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
 };
 pub use machine::{
     Authority, DispatchedCall, Effect, Event, MachineError, RecoveryProof, RejectedCall, Step,

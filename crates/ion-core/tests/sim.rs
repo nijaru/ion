@@ -400,6 +400,7 @@ fn key_receipt(mut j: impl Journal) {
     let mut plan = CommitPlan {
         expected_rev: rev,
         entries: vec![Entry::TurnStarted {
+            origin: Default::default(),
             turn: TurnId(2),
             key: Some(receipt.key.clone()),
             input: msg("start"),

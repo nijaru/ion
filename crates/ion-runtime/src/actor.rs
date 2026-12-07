@@ -180,7 +180,6 @@ pub(crate) struct SessionActor {
     pending_compaction: Option<compact::Scheduled>,
     compacting: bool,
     manual_compact: Option<Reply<crate::CompactOutcome>>,
-    continuing: bool,
 }
 
 impl SessionActor {
@@ -243,7 +242,6 @@ impl SessionActor {
             pending_compaction: None,
             compacting: false,
             manual_compact: None,
-            continuing: false,
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
@@ -334,7 +332,7 @@ impl SessionActor {
             return Err(MachineError::TurnActive(a.turn).into());
         }
         let turn = a.turn;
-        let authority = if a.operator {
+        let authority = if a.is_operator() {
             // Recovery observes lost custody; it cannot dispatch an operator command.
             a.authority()
                 .cloned()
@@ -450,7 +448,6 @@ impl SessionActor {
                 self.cancel = None;
                 self.calls.clear();
                 self.approved = false;
-                self.continuing = false;
                 if let Some(req) = self.pending_compaction.take()
                     && outcome == TurnOutcome::Completed
                     && !self.root.is_cancelled()

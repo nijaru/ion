@@ -23,6 +23,7 @@ fn user(seq: u64, text: &str) -> Notice {
     Notice::Committed(Record {
         seq: Seq(seq),
         entry: Entry::TurnStarted {
+            origin: Default::default(),
             turn: TurnId(seq),
             key: None,
             input: Message {

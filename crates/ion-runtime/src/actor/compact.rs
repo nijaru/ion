@@ -364,16 +364,17 @@ impl SessionActor {
                     reply(tx, outcome)?;
                 }
                 if resume && !cancelled && !self.root.is_cancelled() {
-                    self.continuing = true;
                     self.activate();
                     self.admit(
-                        Event::Submit {
-                            key: None,
-                            input: message(if saved.is_some() {
-                                RESUME.into()
-                            } else {
-                                format!("Compaction produced no summary. {RESUME}")
-                            }),
+                        Event::Continue {
+                            input: message(format!(
+                                "Automatic continuation from Ion. {}{RESUME}",
+                                if saved.is_none() {
+                                    "Compaction produced no summary. "
+                                } else {
+                                    ""
+                                }
+                            )),
                             authority: self.profile.authority(),
                             wall_ms: self.profile.clock.now_wall(),
                         },

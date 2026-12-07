@@ -219,6 +219,41 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     }
 
     let records = history.page(Seq(0), 128).unwrap();
+    let mut view = ion_core::Transcript::new();
+    for record in &records {
+        assert!(view.apply(record));
+    }
+    let inputs: Vec<_> = records
+        .iter()
+        .filter_map(|rec| match &rec.entry {
+            Entry::TurnStarted { origin, input, .. } => Some((*origin, input)),
+            _ => None,
+        })
+        .collect();
+    let [
+        (ion_core::PromptOrigin::User, original),
+        (ion_core::PromptOrigin::Continuation, generated),
+    ] = inputs.as_slice()
+    else {
+        panic!("incorrect turn attribution: {inputs:?}")
+    };
+    assert_eq!(req[1].messages.last(), Some(*generated));
+    assert!(
+        view.items()
+            .iter()
+            .any(|i| matches!(&i.kind, ion_core::ItemKind::User(m) if m == *original))
+    );
+    assert!(
+        !view
+            .items()
+            .iter()
+            .any(|i| matches!(&i.kind, ion_core::ItemKind::User(m) if m == *generated))
+    );
+    assert!(
+        view.items().iter().any(
+            |i| matches!(&i.kind, ion_core::ItemKind::Notice(s) if s.contains("continuation"))
+        )
+    );
     let ended = records
         .iter()
         .find(|r| matches!(r.entry, Entry::TurnEnded { turn, .. } if turn == out.turn))
@@ -243,6 +278,58 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         statuses,
         [ToolStatus::Ok, ToolStatus::Error, ToolStatus::Error]
     );
+}
+
+#[tokio::test]
+async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
+    use ion_core::{Event, Journal, SessionId, SqliteJournal, TurnMachine};
+    let script = Arc::new(ScriptedProvider::new([
+        super::calls(vec![super::call(
+            "nested",
+            "compact",
+            serde_json::json!({"continue_after_compaction": true}),
+        )]),
+        say("done"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .compaction_hints(true)
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("continuation.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("cut".into())).unwrap();
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Continue {
+            input: input("resume"),
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
+    drop(db);
+    let s = rt.open_existing(&path).await.unwrap();
+    let a = s.history().unwrap().unfinished_turn().unwrap().unwrap();
+    assert_eq!(a.prompt, Some(PromptOrigin::Continuation));
+    assert!(script.requests().is_empty());
+    s.resume(RecoveryProof::CustodyLost {
+        session_id: s.id().clone(),
+        turn: a.turn,
+        generation: a.generation,
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.wait(a.turn).await.unwrap().text, "done");
+    let records = s.page(Seq(0), 32).await.unwrap();
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { tool, status: ToolStatus::Error, .. } if tool == "compact")));
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(r.entry, Entry::Compaction { .. }))
+    );
+    s.close().await.unwrap();
 }
 
 #[tokio::test]

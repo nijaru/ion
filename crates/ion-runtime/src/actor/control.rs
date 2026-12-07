@@ -278,7 +278,7 @@ impl SessionActor {
                 } else {
                     self.head().await.map(|head| {
                         head.active
-                            .filter(|a| !a.operator)
+                            .filter(|a| !a.is_operator())
                             .and_then(|a| a.authority().cloned())
                     })
                 };

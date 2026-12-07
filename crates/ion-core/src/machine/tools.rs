@@ -127,7 +127,7 @@ pub(super) fn resume(
     if active.stopping {
         skip(&mut step, active);
         step.end(turn, TurnOutcome::Stopped, wall_ms);
-    } else if active.operator {
+    } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else {
         calls.extend(dispatch_queued(&mut step, active, generation)?);
@@ -175,7 +175,7 @@ pub(super) fn after_observation(
     if active.stopping {
         skip(step, active);
         step.end(turn, TurnOutcome::Stopped, wall_ms);
-    } else if active.operator {
+    } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else if active.unstarted_calls.is_empty() {
         step.model(turn, active.next_attempt);

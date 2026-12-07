@@ -86,6 +86,7 @@ fn indexed_head_matches_full_fold_across_turns() {
     for i in 1..=3 {
         let turn = TurnId(i);
         let start = Entry::TurnStarted {
+            origin: Default::default(),
             turn,
             key: None,
             input: Message {
