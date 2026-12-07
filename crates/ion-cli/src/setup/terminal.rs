@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeSet,
     io::{self, IsTerminal},
     path::PathBuf,
@@ -21,7 +21,7 @@ use ion_wire::{Effort, ModelRef};
 use crate::{Result, args::Cli, auth};
 
 use super::{
-    Setup, build_provider, discover, input, model_ref,
+    Setup, ToolScope, build_provider, discover, input, model_ref,
     profile::Options,
     reopen::{Saved, route_id},
 };
@@ -33,14 +33,14 @@ use sessions::recent;
 
 pub struct Host<'a> {
     setup: &'a Setup,
-    mcp: Option<&'a Arc<McpManager>>,
+    scope: &'a RefCell<ToolScope>,
     cli: &'a Cli,
     prefs: Cell<UiPrefs>,
     discovered: Mutex<discover::Cache>,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(setup: &'a Setup, mcp: Option<&'a Arc<McpManager>>, cli: &'a Cli) -> Self {
+    pub fn new(setup: &'a Setup, scope: &'a RefCell<ToolScope>, cli: &'a Cli) -> Self {
         let cfg = &setup.cfg;
         let prefs = UiPrefs {
             group_tools: cfg.ui.group_tools,
@@ -52,7 +52,7 @@ impl<'a> Host<'a> {
         };
         Self {
             setup,
-            mcp,
+            scope,
             cli,
             prefs: Cell::new(prefs),
             discovered: Mutex::default(),
@@ -86,9 +86,43 @@ impl<'a> Host<'a> {
         Ok((client, model_ref(route.clone())))
     }
 
-    fn require_route(&self, id: &str) -> std::result::Result<Route, String> {
-        self.route(id)
-            .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))
+    async fn configured(&self, session: &Session, id: &str) -> Result<Route> {
+        let cfg = self.setup.home.load()?;
+        let route = id
+            .split_once('/')
+            .and_then(|(p, m)| self.route_in(&cfg, p, m));
+        let mut setup = self.setup.clone();
+        setup.env = super::child_env(&cfg, route.as_ref());
+        if self.scope.borrow().env != setup.env {
+            setup.cfg = Arc::new(cfg);
+            let mcp = setup.mcp();
+            let mut tools = setup.tools(mcp.as_ref())?;
+            if session
+                .catalog()
+                .specs()
+                .iter()
+                .any(|s| s.name == "compact")
+            {
+                tools.push(Arc::new(ion_runtime::CompactTool));
+            }
+            let tools = ion_runtime::ToolCatalog::new(tools)?;
+            self.replace_env(setup.env, mcp).await?;
+            session.stage_tools(tools);
+        }
+        route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")).into())
+    }
+
+    async fn replace_env(
+        &self,
+        env: ion_coding::ChildEnv,
+        mcp: Option<Arc<McpManager>>,
+    ) -> Result<()> {
+        let prev = self.scope.borrow().mcp();
+        if let Some(prev) = prev {
+            prev.close().await?;
+        }
+        self.scope.replace(ToolScope { env, mcp });
+        Ok(())
     }
 
     fn meta(&self, route: Option<&Route>) -> ModelMeta {
@@ -174,19 +208,30 @@ impl<'a> Host<'a> {
                 .effort
                 .or(route.as_ref().and_then(Route::supported_default_effort))
         };
+        setup.env = super::child_env(&cfg, route.as_ref());
         setup.cfg = Arc::new(cfg);
         setup
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.summarizer(true))?;
-        setup
+        let changed = setup.env != self.scope.borrow().env;
+        let mcp = if changed {
+            setup.mcp()
+        } else {
+            self.scope.borrow().mcp()
+        };
+        let next = setup
             .open_at(
                 Some(cwd),
                 self.cli.no_session && path.is_none(),
                 path,
                 saved.as_ref(),
-                self.mcp,
+                mcp.as_ref(),
             )
-            .await
+            .await?;
+        if changed {
+            self.replace_env(setup.env, mcp).await?;
+        }
+        Ok(next)
     }
 }
 
@@ -404,8 +449,12 @@ impl TuiHost for Host<'_> {
             .map(route_key)
     }
 
-    fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
-        self.client(&self.require_route(id)?)
+    async fn model(&self, session: &Session, id: &str) -> std::result::Result<ModelRoute, String> {
+        let route = self
+            .configured(session, id)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.client(&route)
     }
 
     fn model_credential_env(
@@ -430,7 +479,10 @@ impl TuiHost for Host<'_> {
         session: &Session,
         id: &str,
     ) -> std::result::Result<ModelSwitch, String> {
-        let route = self.require_route(id)?;
+        let route = self
+            .configured(session, id)
+            .await
+            .map_err(|e| e.to_string())?;
         let mut selected =
             ModelSwitch::apply(session, self.client(&route)?, self.meta(Some(&route))).await?;
         selected.saved = self.remember(route);

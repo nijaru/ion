@@ -109,12 +109,10 @@ impl Setup {
         }
     }
 
-    pub(super) fn runtime(
+    pub(super) fn tools(
         &self,
-        cwd: PathBuf,
         mcp: Option<&Arc<McpManager>>,
-    ) -> Result<Runtime, RuntimeError> {
-        let cwd = cwd.canonicalize()?;
+    ) -> Result<Vec<Arc<dyn ion_runtime::Tool>>, RuntimeError> {
         let opts = &self.opts;
         let t = &opts.tuning;
         let mut tools = select_tools(
@@ -135,6 +133,18 @@ impl Setup {
         if opts.code_mode {
             tools.push(Arc::new(CodeExecTool::default()));
         }
+        Ok(tools)
+    }
+
+    pub(super) fn runtime(
+        &self,
+        cwd: PathBuf,
+        mcp: Option<&Arc<McpManager>>,
+    ) -> Result<Runtime, RuntimeError> {
+        let cwd = cwd.canonicalize()?;
+        let opts = &self.opts;
+        let t = &opts.tuning;
+        let tools = self.tools(mcp)?;
         let mut builder = RuntimeProfile::builder(self.client.clone(), self.model.clone())
             .cwd(&cwd)
             .tools(tools)

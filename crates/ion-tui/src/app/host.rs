@@ -201,7 +201,7 @@ pub trait TuiHost {
         None
     }
 
-    fn model(&self, _id: &str) -> Result<ModelRoute, String> {
+    async fn model(&self, _session: &Session, _id: &str) -> Result<ModelRoute, String> {
         Err("No model routes available".into())
     }
 
@@ -210,7 +210,7 @@ pub trait TuiHost {
     }
 
     async fn switch_model(&self, session: &Session, id: &str) -> Result<ModelSwitch, String> {
-        let route = self.model(id)?;
+        let route = self.model(session, id).await?;
         let meta = self.model_meta(&route.1);
         ModelSwitch::apply(session, route, meta).await
     }

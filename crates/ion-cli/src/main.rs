@@ -72,8 +72,9 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Rpc) => {
             let setup = Setup::new(&cli, false).await?;
             setup
-                .close_with(async |mcp| {
-                    ion_proto::rpc::serve_stdio(setup.open(&cli, mcp).await?).await?;
+                .close_with(async |scope| {
+                    let mcp = scope.borrow().mcp();
+                    ion_proto::rpc::serve_stdio(setup.open(&cli, mcp.as_ref()).await?).await?;
                     Ok(0)
                 })
                 .await?;
@@ -156,8 +157,9 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
         res = Setup::new(&cli, !headless && cli.cmd.is_none()) => res?,
     };
     setup
-        .close_with(async |mcp| {
-            let (mut session, notice) = setup.start(&cli, headless, mcp).await?;
+        .close_with(async |scope| {
+            let initial = scope.borrow().mcp();
+            let (mut session, notice) = setup.start(&cli, headless, initial.as_ref()).await?;
             if headless {
                 let out = stdio::stdout()?;
                 return headless::run_to(
@@ -171,7 +173,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 )
                 .await;
             }
-            let host = setup::Host::new(&setup, mcp, &cli);
+            let host = setup::Host::new(&setup, scope, &cli);
             let mode = if cli.fullscreen {
                 ion_tui::Mode::Fullscreen
             } else {

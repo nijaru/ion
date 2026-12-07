@@ -12,7 +12,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
 
     struct Host;
     impl TuiHost for Host {
-        fn model(&self, id: &str) -> Result<ModelRoute, String> {
+        async fn model(&self, _: &Session, id: &str) -> Result<ModelRoute, String> {
             Ok((
                 Arc::new(ScriptedProvider::new([])),
                 ModelRef {
@@ -35,7 +35,10 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
             }
         }
     }
-    let (_, model) = Host.model("unknown").unwrap();
+    let model = ModelRef {
+        provider: ProviderId("test".into()),
+        model: ModelId("unknown".into()),
+    };
     let rt = Runtime::builder(ScriptedProvider::new([]), model)
         .build()
         .unwrap();

@@ -6,6 +6,7 @@ mod terminal;
 pub use terminal::Host;
 
 use std::{
+    cell::RefCell,
     env, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -28,6 +29,24 @@ use crate::{
     args::{Cli, RouteArgs},
     setup::profile::Options,
 };
+
+pub struct ToolScope {
+    env: ChildEnv,
+    mcp: Option<Arc<McpManager>>,
+}
+
+impl ToolScope {
+    fn new(setup: &Setup) -> Self {
+        Self {
+            env: setup.env.clone(),
+            mcp: setup.mcp(),
+        }
+    }
+
+    pub fn mcp(&self) -> Option<Arc<McpManager>> {
+        self.mcp.clone()
+    }
+}
 
 #[derive(Clone)]
 pub struct Setup {
@@ -101,14 +120,7 @@ impl Setup {
         opts.effort = opts
             .effort
             .or(route.and_then(Route::supported_default_effort));
-        let scrub_env = cfg
-            .active
-            .iter()
-            .chain(&cfg.routes)
-            .chain(route)
-            .filter_map(|r| r.api_key_env.clone())
-            .collect();
-        let env = ChildEnv::new(Vec::new(), scrub_env);
+        let env = child_env(&cfg, route);
         let mcp_cfg = if opts.read_only || opts.tuning.no_tools {
             McpConfig::default()
         } else {
@@ -148,11 +160,11 @@ impl Setup {
 
     pub async fn close_with(
         &self,
-        run: impl AsyncFnOnce(Option<&Arc<McpManager>>) -> Result<u8>,
+        run: impl AsyncFnOnce(&RefCell<ToolScope>) -> Result<u8>,
     ) -> Result<u8> {
-        let mcp = self.mcp();
-        let out = run(mcp.as_ref()).await;
-        if let Some(mcp) = mcp
+        let scope = RefCell::new(ToolScope::new(self));
+        let out = run(&scope).await;
+        if let Some(mcp) = scope.into_inner().mcp
             && let Err(err) = mcp.close().await
         {
             return match out {
@@ -351,6 +363,19 @@ impl Setup {
             Ok((client, model_ref(route)))
         })
     }
+}
+
+fn child_env(cfg: &Config, route: Option<&Route>) -> ChildEnv {
+    let mut deny: Vec<_> = cfg
+        .active
+        .iter()
+        .chain(&cfg.routes)
+        .chain(route)
+        .filter_map(|r| r.api_key_env.as_ref().map(|s| s.to_ascii_uppercase()))
+        .collect();
+    deny.sort_unstable();
+    deny.dedup();
+    ChildEnv::new(Vec::new(), deny)
 }
 
 fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {

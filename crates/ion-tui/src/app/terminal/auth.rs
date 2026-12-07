@@ -129,17 +129,18 @@ async fn reload(
             "Active model"
         };
         let mut env_override = None;
+        let configured = host.model(session, &id).await;
         let route = if logout {
             match host.model_credential_env(&model) {
                 Ok(Some(env)) => {
                     env_override = Some(env);
-                    host.model(&id)
+                    configured
                 }
                 Ok(None) => Err("credentials removed".into()),
                 Err(err) => Err(err),
             }
         } else {
-            host.model(&id)
+            configured
         };
         let (client, model) = match route {
             Ok(route) => {

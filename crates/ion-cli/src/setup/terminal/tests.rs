@@ -108,7 +108,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .opts
         .prepare(&setup.cfg.compaction, route.context_window, resolver)
         .unwrap();
-    let host = Host::new(&setup, None, &cli);
+    let scope = RefCell::new(ToolScope::new(&setup));
+    let host = Host::new(&setup, &scope, &cli);
     assert!(host.read_only());
     assert_eq!(
         host.ui_prefs(),
@@ -125,7 +126,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             .collect::<Vec<_>>(),
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
-    let selected = host.require_route("desktop/alt-model").unwrap();
+    let selected = host.route("desktop/alt-model").unwrap();
     let mut stale = selected.clone();
     stale.endpoint = "http://127.0.0.1:1111/v1".into();
     assert!(host.remember(stale).unwrap_err().contains("route changed"));

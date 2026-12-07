@@ -2,7 +2,7 @@ use std::{ffi::OsStr, process::Command};
 
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct ChildEnv {
     allow: Vec<String>,
     deny: Vec<String>,

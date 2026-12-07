@@ -77,6 +77,52 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
 }
 
 #[tokio::test]
+async fn route_reload_scrubs_new_credentials_from_bash() {
+    const ENV: &str = "ION_TEST_CANARY_CRED";
+    let Some(sock) = listen().await else { return };
+    let addr = sock.local_addr().unwrap();
+    for switch in [true, false] {
+        let cli = Cli::new();
+        let first = route("first", addr);
+        save(&cli, vec![first.clone()]);
+        let mut tty = Pty::open(cli.cmd(["--no-session"]).env(ENV, "fixture-only"));
+        tty.ready().await;
+        let mut selected = route(if switch { "second" } else { "first" }, addr);
+        selected.api_key_env = Some(ENV.into());
+        let model = selected.model.clone();
+        if switch {
+            let home = save(&cli, vec![first, selected]);
+            tty.send("/model local/second\r").await;
+            updated(&home, "second", None).await;
+        } else {
+            save(&cli, vec![selected]);
+            tty.send("/new\r").await;
+        }
+        tty.send("check the child environment\r").await;
+        let (mut conn, headers, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
+        assert_eq!(headers["authorization"], "Bearer fixture-only");
+        assert_eq!(decode(&req)["model"], model);
+        let args = json!({"command":format!("printf 'child:%s' \"${{{ENV}-absent}}\"")});
+        respond(&mut conn, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"probe","function":{"name":"bash","arguments":args.to_string()}}]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+        let (mut conn, _, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
+        let req = decode(&req);
+        let result = req["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["role"], "tool");
+        assert!(
+            result["content"].as_str().unwrap().contains("child:absent"),
+            "{result}"
+        );
+        say(&mut conn, "check complete").await;
+        tty.until("check complete").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     let cli = Cli::new();
     let db = cli.path().join("no-model.db");

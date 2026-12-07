@@ -40,7 +40,7 @@ impl TuiHost for Host<'_> {
         ]
     }
 
-    fn model(&self, id: &str) -> Result<ModelRoute, String> {
+    async fn model(&self, _: &Session, id: &str) -> Result<ModelRoute, String> {
         let name = id.strip_prefix("workflow/").ok_or("unexpected provider")?;
         Ok((self.provider.clone(), model(name)))
     }
