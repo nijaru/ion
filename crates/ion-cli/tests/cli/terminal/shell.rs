@@ -38,6 +38,12 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
         .await;
     tty.until("MODEL_VISIBLE").await;
     ended(&h, 1).await;
+    // The journal can settle before the TUI has consumed TurnEnded. Start the
+    // next command from a known idle surface, not from the provisional output.
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let mut tty = Pty::open(&mut cli.cmd(["-c"]));
+    tty.ready().await;
     tty.send("!!printf '%s%s\\n' PRIVATE_ FIXTURE; printf b >> effects\r")
         .await;
     tty.until("PRIVATE_FIXTURE").await;
