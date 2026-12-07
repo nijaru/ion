@@ -28,8 +28,8 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ModelMeta, ModelPricing, ModelRoute, StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, StatusOptions, TuiHost,
+    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -63,6 +63,7 @@ pub enum Action {
     Resume,
     Compact(Option<String>),
     CycleModel { backward: bool },
+    FindModel(String),
     Model(String),
     ShowLogin,
     ShowLogout,

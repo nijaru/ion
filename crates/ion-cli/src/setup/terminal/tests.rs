@@ -125,8 +125,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             .collect::<Vec<_>>(),
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
-    host.model("desktop/alt-model").unwrap();
-    host.save_active_model("desktop/alt-model").unwrap();
+    let selected = host.require_route("desktop/alt-model").unwrap();
+    let mut stale = selected.clone();
+    stale.endpoint = "http://127.0.0.1:1111/v1".into();
+    assert!(host.remember(stale).unwrap_err().contains("route changed"));
+    assert_eq!(setup.home.load().unwrap().active.as_ref(), Some(&route));
+    host.remember(selected).unwrap();
     let prefs = UiPrefs {
         inline_diffs: false,
         show_cache_hit: true,

@@ -301,10 +301,11 @@ impl TuiApp {
                 self.status = Some(self.footer.stats(&self.usage));
                 return;
             }
-            Kind::Model => {
-                self.start_models(args);
+            Kind::Model if args.is_empty() => {
+                self.start_models("");
                 return;
             }
+            Kind::Model => Action::FindModel(args.into()),
             Kind::Thinking if args.is_empty() => {
                 self.thinking_menu();
                 return;

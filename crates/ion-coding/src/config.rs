@@ -22,6 +22,7 @@ use crate::{
 
 mod credential;
 mod metadata;
+mod routes;
 pub use credential::Credential;
 pub use metadata::{CODEX_MODELS, catalog_models, default_model};
 

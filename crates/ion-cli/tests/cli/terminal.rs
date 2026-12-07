@@ -269,6 +269,44 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.done().await;
 }
 
+#[tokio::test]
+async fn ambiguous_model_needs_confirmation_but_qualified_id_routes_typeahead() {
+    let Some(a) = listen().await else { return };
+    let Some(b) = listen().await else { return };
+    let cli = Cli::new();
+    let first = route("same", a.local_addr().unwrap());
+    let mut second = route("same", b.local_addr().unwrap());
+    second.provider = "peer".into();
+    let home = save(&cli, vec![first.clone(), second]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+    tty.ready().await;
+    tty.send("/model same\r").await;
+    tty.until("peer/same").await;
+    tty.until("\x1b[?2026l").await;
+    assert_eq!(active(&home), first);
+    tty.send("\x1b[27u/model peer/same\rwhich route?\r").await;
+    // Discovery from the cancelled picker may already have contacted either fixture.
+    let req = timeout(WAIT, async {
+        loop {
+            let (mut conn, _) = b.accept().await.unwrap();
+            let mut first = [0];
+            if conn.peek(&mut first).await.unwrap() == 1 && first[0] == b'P' {
+                break read_request(&mut conn).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(req["model"], "same");
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "which route?"
+    );
+    assert_eq!(active(&home).provider, "peer");
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
 async fn models_request(sock: &TcpListener) -> tokio::net::TcpStream {
     timeout(WAIT, async {
         let (mut conn, _) = sock.accept().await.unwrap();
@@ -360,9 +398,6 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
         assert_eq!(updated(&home, model, None).await.context_window, window);
     }
     tty.send("/model qwen-base\r").await;
-    tty.until("1/1)").await;
-    tty.until("\x1b[?2026l").await;
-    tty.send("\r").await;
     assert_eq!(
         updated(&home, "qwen-base", None).await.context_window,
         Some(96_000)
@@ -421,9 +456,6 @@ async fn model_picker_limits_catalogs_to_credentialed_providers() {
     tty.until("\x1b[?2026l").await;
     crate::auth::login_device(&cli).await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
-    tty.until("openai-codex/gpt-6.2-sol").await;
-    tty.until("\x1b[?2026l").await;
-    tty.send("\r").await;
     let home = IonHome::new(cli.home());
     let route = updated(&home, "gpt-6.2-sol", None).await;
     assert_eq!(route.provider, "openai-codex");

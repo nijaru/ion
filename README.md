@@ -30,6 +30,13 @@ shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
 `Ctrl+C` clears the draft; press it twice quickly to quit.
 
+To switch models, type `/model provider/model` or a unique model ID from
+the current catalog. Partial, ambiguous, and unavailable names open the picker.
+`Ctrl+P` cycles available routes. An accepted TUI switch also sets the
+default for future launches; use `--model PROVIDER/MODEL` for a one-launch
+override. If two local endpoints advertise the same provider/model ID,
+configure the intended endpoint with `ion use` before selecting it.
+
 In an idle Unix TUI, type `!git diff` and press `Enter` to run the command
 without contacting a model. The result is available to the next prompt.
 Use `!!git diff` to keep both the command and its output out of model

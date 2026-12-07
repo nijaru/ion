@@ -1,9 +1,32 @@
 use std::{path::PathBuf, sync::Arc};
 
-use ion_runtime::{ModelProvider, Session, StreamFuture};
+use ion_runtime::{ModelProvider, RuntimeError, Session, StreamFuture};
 use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
+
+pub struct ModelSwitch {
+    pub meta: ModelMeta,
+    /// A save failure does not undo a switch already accepted by the session.
+    pub saved: Result<(), String>,
+}
+
+impl ModelSwitch {
+    pub async fn apply(
+        session: &Session,
+        (client, model): ModelRoute,
+        meta: ModelMeta,
+    ) -> Result<Self, String> {
+        session
+            .set_model(client, model, meta.context_window, meta.default_effort)
+            .await
+            .map_err(notice)?;
+        Ok(Self {
+            meta,
+            saved: Ok(()),
+        })
+    }
+}
 
 pub type ModelRoute = (Arc<dyn ModelProvider>, ModelRef);
 
@@ -160,8 +183,10 @@ pub trait TuiHost {
         Ok(None)
     }
 
-    fn save_active_model(&self, _id: &str) -> Result<(), String> {
-        Ok(())
+    async fn switch_model(&self, session: &Session, id: &str) -> Result<ModelSwitch, String> {
+        let route = self.model(id)?;
+        let meta = self.model_meta(&route.1);
+        ModelSwitch::apply(session, route, meta).await
     }
 
     fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {
@@ -184,3 +209,14 @@ pub trait TuiHost {
 }
 
 impl TuiHost for () {}
+
+pub(super) fn notice(err: RuntimeError) -> String {
+    match err {
+        RuntimeError::Compacting => "Compaction already running".into(),
+        RuntimeError::Machine(ion_core::MachineError::TurnActive(_)) => {
+            "A turn is active. Press Esc to stop it first.".into()
+        }
+        RuntimeError::PassiveTurn(_) => "A turn is paused. Type /recover to recover it.".into(),
+        _ => err.to_string(),
+    }
+}

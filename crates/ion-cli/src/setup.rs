@@ -372,7 +372,7 @@ fn model_ref(route: Route) -> ModelRef {
 
 pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -> Result<Route> {
     home.update_config(|cfg| {
-        let mut route = match saved(cfg, &args.provider, &args.model).cloned() {
+        let mut route = match cfg.route(&args.provider, &args.model).cloned() {
             Some(route) => route,
             None => match Provider::find(&args.provider) {
                 Some(p) => p.route(args.model),
@@ -417,16 +417,7 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
         if context_window.is_some() {
             route.context_window = context_window;
         }
-        if let Some(prev) = cfg
-            .routes
-            .iter_mut()
-            .find(|r| same(r, &route.provider, &route.model))
-        {
-            *prev = route.clone();
-        } else {
-            cfg.routes.push(route.clone());
-        }
-        cfg.active = Some(route.clone());
+        cfg.select_route(route.clone());
         Ok(route)
     })
 }
@@ -439,24 +430,13 @@ fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
         .split_once('/')
         .filter(|(provider, model)| !provider.is_empty() && !model.is_empty())
         .ok_or_else(|| input("--model must be PROVIDER/MODEL"))?;
-    if let Some(route) = saved(cfg, provider, model) {
+    if let Some(route) = cfg.route(provider, model) {
         return Ok(route.clone());
     }
     if let Some(p) = Provider::find(provider) {
         return Ok(p.route(model));
     }
     Err(input(format!("unknown route {spec}; configure it with ion use")).into())
-}
-
-fn saved<'a>(cfg: &'a Config, provider: &str, model: &str) -> Option<&'a Route> {
-    cfg.active
-        .iter()
-        .chain(&cfg.routes)
-        .find(|r| same(r, provider, model))
-}
-
-fn same(route: &Route, provider: &str, model: &str) -> bool {
-    route.provider == provider && route.model == model
 }
 
 pub fn input(msg: impl Into<String>) -> io::Error {

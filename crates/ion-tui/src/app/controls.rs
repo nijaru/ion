@@ -119,6 +119,8 @@ impl TuiApp {
                             | Action::Logout(_)
                             | Action::Think(_)
                             | Action::SaveUiPrefs(_)
+                            | Action::FindModel(_)
+                            | Action::Model(_)
                             | Action::CycleModel { .. }
                     )
                 )

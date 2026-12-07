@@ -27,7 +27,7 @@ pub(super) struct Snapshot {
 impl Snapshot {
     fn backed_by(&self, cfg: &Config) -> bool {
         let seed = &self.seed;
-        super::saved(cfg, &seed.provider, &seed.model).is_some_and(|r| {
+        cfg.route(&seed.provider, &seed.model).is_some_and(|r| {
             same_endpoint(r, seed)
                 && r.api_key_env == seed.api_key_env
                 && r.chat_token_field == seed.chat_token_field
@@ -42,33 +42,43 @@ pub(super) struct Cache {
     snapshots: Snapshots,
 }
 
-pub(super) fn seeds(cfg: &Config) -> impl Iterator<Item = &Route> {
-    let mut seen = HashSet::new();
-    cfg.active
-        .iter()
-        .chain(&cfg.routes)
-        .filter(move |r| seen.insert((&r.provider, &r.model)))
-}
-
 impl Cache {
     pub fn begin(&mut self, cfg: &Config) -> (u64, Vec<Route>) {
         self.snapshots.retain(|_, snapshot| snapshot.backed_by(cfg));
-        self.routes = seeds(cfg).cloned().collect();
+        self.routes = cfg.routes().cloned().collect();
         self.generation += 1;
         (self.generation, self.routes.clone())
     }
 
     pub fn replace(&mut self, generation: u64, cfg: &Config, found: Snapshots) {
-        if generation == self.generation && seeds(cfg).eq(&self.routes) {
+        if generation == self.generation && cfg.routes().eq(&self.routes) {
             self.snapshots.extend(found);
         }
     }
 
     pub fn routes<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = &'a Route> {
-        self.snapshots
+        let configured: BTreeMap<_, _> = cfg
+            .routes()
+            .map(|r| ((r.provider.as_str(), r.model.as_str()), r))
+            .collect();
+        let mut unique = BTreeMap::new();
+        for row in self
+            .snapshots
             .values()
             .filter(|s| s.backed_by(cfg))
             .flat_map(|s| &s.rows)
+        {
+            let key = (row.provider.as_str(), row.model.as_str());
+            if configured.get(&key).is_some_and(|r| !same_endpoint(r, row)) {
+                continue;
+            }
+            // A provider/model ID must not pick an endpoint by map iteration order.
+            unique
+                .entry(key)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(row));
+        }
+        unique.into_values().flatten()
     }
 }
 
@@ -139,7 +149,7 @@ fn endpoints(home: &IonHome, routes: Vec<Route>) -> BTreeMap<Key, (Route, Endpoi
     endpoints
 }
 
-pub(super) fn same_endpoint(saved: &Route, found: &Route) -> bool {
+fn same_endpoint(saved: &Route, found: &Route) -> bool {
     let url = |route: &Route| Url::parse(&route.endpoint).ok().and_then(models_url);
     saved.wire == found.wire
         && (saved.endpoint == found.endpoint
@@ -250,11 +260,36 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
         g,
         &cfg,
         [
-            found(&a, vec![route("old", 8000)]),
-            found(&b, vec![route("other", 8001)]),
+            found(
+                &a,
+                vec![
+                    route("old", 8000),
+                    route("shared", 8000),
+                    route("seed-b", 8000),
+                ],
+            ),
+            found(
+                &b,
+                vec![
+                    route("other", 8001),
+                    route("shared", 8001),
+                    route("seed-b", 8001),
+                ],
+            ),
         ]
         .into(),
     );
+    let visible = |cfg: &Config| {
+        cache
+            .routes(cfg)
+            .map(|r| (r.model.clone(), r.endpoint.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert!(!visible(&cfg).iter().any(|(model, _)| model == "shared"));
+    assert!(visible(&cfg).contains(&(b.model.clone(), b.endpoint.clone())));
+    cfg.routes.push(route("shared", 8000));
+    assert!(visible(&cfg).contains(&("shared".into(), a.endpoint.clone())));
+    cfg.routes.pop();
     let (g, _) = cache.begin(&cfg);
     cache.replace(g, &cfg, [found(&a, vec![])].into());
     assert_eq!(
@@ -262,7 +297,7 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
             .routes(&cfg)
             .map(|r| r.model.as_str())
             .collect::<Vec<_>>(),
-        ["other"]
+        ["other", "seed-b", "shared"]
     );
     let (g, _) = cache.begin(&cfg);
     cfg.routes[1] = route("seed-b", 8002);

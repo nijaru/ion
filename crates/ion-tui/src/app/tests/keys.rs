@@ -104,7 +104,7 @@ fn model_keys_keep_draft_and_distinguish_directions() {
     }
     app.composer.clear();
     feed(&mut app, b"/model qwen\r");
-    assert_eq!(app.menu.as_ref().unwrap().query, "qwen");
+    assert_eq!(app.next_action(), Some(Action::FindModel("qwen".into())));
     assert!(app.composer.text().is_empty());
 }
 

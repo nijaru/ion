@@ -1,0 +1,55 @@
+use std::collections::HashSet;
+
+use super::{Config, Route};
+
+impl Config {
+    pub fn route(&self, provider: &str, model: &str) -> Option<&Route> {
+        self.active
+            .iter()
+            .chain(&self.routes)
+            .find(|r| r.provider == provider && r.model == model)
+    }
+
+    pub fn routes(&self) -> impl Iterator<Item = &Route> {
+        let mut seen = HashSet::new();
+        self.active
+            .iter()
+            .chain(&self.routes)
+            .filter(move |r| seen.insert((&r.provider, &r.model)))
+    }
+
+    pub fn select_route(&mut self, route: Route) {
+        // Older or hand-written configs may only have an active entry. Keep that
+        // binding when switching away, even if routes holds an older copy.
+        if let Some(prev) = self.active.take()
+            && (prev.provider != route.provider || prev.model != route.model)
+        {
+            self.store_route(prev);
+        }
+        self.active = Some(route.clone());
+        self.store_route(route);
+    }
+
+    pub fn update_route(&mut self, route: Route) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|r| r.provider == route.provider && r.model == route.model)
+        {
+            self.active = Some(route.clone());
+        }
+        self.store_route(route);
+    }
+
+    fn store_route(&mut self, route: Route) {
+        if let Some(prev) = self
+            .routes
+            .iter_mut()
+            .find(|r| r.provider == route.provider && r.model == route.model)
+        {
+            *prev = route;
+        } else {
+            self.routes.push(route);
+        }
+    }
+}

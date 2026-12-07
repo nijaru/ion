@@ -32,10 +32,6 @@ struct Models<'a> {
 pub fn models(json: bool) -> Result<()> {
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
-    let routes = cfg
-        .routes
-        .iter()
-        .chain(cfg.active.iter().filter(|r| !cfg.routes.contains(r)));
     let list = Models {
         providers: PROVIDERS
             .iter()
@@ -46,7 +42,8 @@ pub fn models(json: bool) -> Result<()> {
                 })
             })
             .collect::<Result<_>>()?,
-        routes: routes
+        routes: cfg
+            .routes()
             .map(|r| {
                 Ok(Model {
                     item: r,

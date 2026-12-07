@@ -1,6 +1,6 @@
 use ion_runtime::{CompactOutcome, RuntimeError, Session};
 
-use crate::{Action, TuiApp, TuiHost, UiPrefs};
+use crate::{Action, TuiApp, TuiHost, UiPrefs, app::host::notice};
 
 pub(super) async fn save_prefs(
     session: &Session,
@@ -39,15 +39,15 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
     rows.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     rows.dedup_by(|a, b| a.id == b.id);
     let n = rows.len();
-    if n < 2 {
-        return Err("Fewer than two model routes available".into());
-    }
     let active = app
         .footer
         .settings
         .as_ref()
         .map(|s| format!("{}/{}", s.model.provider.0, s.model.model.0));
     let i = rows.iter().position(|r| Some(&r.id) == active.as_ref());
+    if n == 0 || (n == 1 && i.is_some()) {
+        return Err("No other model route available".into());
+    }
     let i = match (i, backward) {
         (Some(i), true) => (i + n - 1) % n,
         (Some(i), false) => (i + 1) % n,
@@ -55,6 +55,24 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
         (None, false) => 0,
     };
     Ok(rows.swap_remove(i).id)
+}
+
+fn exact<'a>(rows: &'a [crate::PickerRow<String>], query: &str) -> Option<&'a str> {
+    // Qualified IDs win even when another provider has a literal model ID containing '/'.
+    for qualified in [true, false] {
+        let mut matches = rows.iter().filter(|row| {
+            let id = if qualified {
+                row.id.as_str()
+            } else {
+                row.id.split_once('/').map_or("", |(_, model)| model)
+            };
+            id.eq_ignore_ascii_case(query)
+        });
+        if let Some(row) = matches.next() {
+            return (row.available && matches.next().is_none()).then_some(row.id.as_str());
+        }
+    }
+    None
 }
 
 pub(super) async fn host_action(
@@ -81,6 +99,14 @@ async fn change(
     action: Action,
 ) -> Result<Option<Session>, String> {
     let action = match action {
+        Action::FindModel(query) => {
+            if let Some(id) = exact(&host.models(), &query) {
+                Action::Model(id.to_owned())
+            } else {
+                app.start_models(&query);
+                return Ok(None);
+            }
+        }
         Action::CycleModel { backward } => Action::Model(cycle(app, host, backward)?),
         action => action,
     };
@@ -123,24 +149,17 @@ pub(super) async fn select_model(
     app: &mut TuiApp,
     id: &str,
 ) -> Result<(), String> {
-    let (provider, model) = host.model(id)?;
-    let meta = host.model_meta(&model);
-    session
-        .set_model(
-            provider,
-            model.clone(),
-            meta.context_window,
-            meta.default_effort,
-        )
-        .await
-        .map_err(notice)?;
-    let saved = host.save_active_model(id);
-    app.footer.settings = Some(session.settings().await.map_err(notice)?);
-    app.footer.meta = meta;
+    let selected = host.switch_model(session, id).await?;
+    let settings = session.settings().await.map_err(notice)?;
+    app.usage
+        .set_price(settings.model.clone(), selected.meta.pricing);
+    app.footer.settings = Some(settings);
+    app.footer.meta = selected.meta;
     app.footer.multi_provider = multi_provider(host);
-    app.usage.set_price(model, meta.pricing);
     app.usage.last = None;
-    saved.map_err(|err| format!("Could not save active model: {err}"))
+    selected
+        .saved
+        .map_err(|err| format!("Switched to {id}, but could not save the default: {err}"))
 }
 
 pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> String {
@@ -151,16 +170,5 @@ pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> Strin
         Ok(CompactOutcome::Cancelled) => "Compaction cancelled".into(),
         Err(RuntimeError::Wire(err)) => format!("Compaction failed: {err}"),
         Err(err) => notice(err),
-    }
-}
-
-fn notice(err: RuntimeError) -> String {
-    match err {
-        RuntimeError::Compacting => "Compaction already running".into(),
-        RuntimeError::Machine(ion_core::MachineError::TurnActive(_)) => {
-            "A turn is active. Press Esc to stop it first.".into()
-        }
-        RuntimeError::PassiveTurn(_) => "A turn is paused. Type /recover to recover it.".into(),
-        _ => err.to_string(),
     }
 }

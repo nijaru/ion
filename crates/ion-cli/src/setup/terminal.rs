@@ -13,8 +13,8 @@ use ion_coding::{
 };
 use ion_runtime::Session;
 use ion_tui::{
-    ModelMeta, ModelPricing, ModelRoute, PickerRow, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, TuiHost, UNCONFIGURED_PROVIDER,
+    UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -24,7 +24,6 @@ use super::{
     Setup, build_provider, discover, input, model_ref,
     profile::Options,
     reopen::{Saved, route_id},
-    saved,
 };
 
 mod files;
@@ -67,12 +66,10 @@ impl<'a> Host<'a> {
 
     fn route_in(&self, cfg: &super::Config, provider: &str, model: &str) -> Option<Route> {
         let cache = self.discovered.lock().ok()?;
-        let configured = saved(cfg, provider, model);
-        let found = cache.routes(cfg).find(|r| {
-            r.provider == provider
-                && r.model == model
-                && configured.is_none_or(|route| discover::same_endpoint(route, r))
-        });
+        let configured = cfg.route(provider, model);
+        let found = cache
+            .routes(cfg)
+            .find(|r| r.provider == provider && r.model == model);
         if let Some(mut route) = configured.cloned() {
             route.context_window = route
                 .context_window
@@ -84,12 +81,46 @@ impl<'a> Host<'a> {
             .or_else(|| Provider::find(provider).map(|p| p.route(model)))
     }
 
-    fn resolve_model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
-        let route = self
-            .route(id)
-            .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))?;
-        let client = build_provider(&self.setup.home, &route).map_err(|err| err.to_string())?;
-        Ok((client, model_ref(route)))
+    fn client(&self, route: &Route) -> std::result::Result<ModelRoute, String> {
+        let client = build_provider(&self.setup.home, route).map_err(|err| err.to_string())?;
+        Ok((client, model_ref(route.clone())))
+    }
+
+    fn require_route(&self, id: &str) -> std::result::Result<Route, String> {
+        self.route(id)
+            .ok_or_else(|| format!("unknown route {id}; configure it with ion use"))
+    }
+
+    fn meta(&self, route: Option<&Route>) -> ModelMeta {
+        let window = route.and_then(Route::effective_context_window);
+        let s = self.setup;
+        ModelMeta {
+            context_window: s.opts.context_window(&s.cfg.compaction, window),
+            default_effort: route.and_then(Route::supported_default_effort),
+            efforts: route.map(Route::supported_efforts),
+            pricing: route
+                .and_then(|r| r.effective_pricing())
+                .map(|p| ModelPricing {
+                    input: p.input,
+                    output: p.output,
+                    cache_read: p.cache_read,
+                    cache_write: p.cache_write,
+                }),
+        }
+    }
+
+    fn remember(&self, selected: Route) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config(|cfg| -> Result<()> {
+                let current = self.route_in(cfg, &selected.provider, &selected.model);
+                if current.as_ref() != Some(&selected) {
+                    return Err(input("route changed during selection").into());
+                }
+                cfg.select_route(selected);
+                Ok(())
+            })
+            .map_err(|err| err.to_string())
     }
 
     async fn open_at(&self, current: &Session, id: Option<&str>) -> Result<Session> {
@@ -176,7 +207,8 @@ impl TuiHost for Host<'_> {
         let available = |route: &Route| {
             (route.provider != CODEX_PROVIDER_ID || codex) && s.home.resolve_endpoint(route).is_ok()
         };
-        let mut rows: Vec<_> = discover::seeds(&cfg)
+        let mut rows: Vec<_> = cfg
+            .routes()
             .chain(&cached)
             .filter(|r| !r.provider.is_empty())
             .map(|route| (route_key(route), route))
@@ -316,21 +348,7 @@ impl TuiHost for Host<'_> {
 
     fn model_meta(&self, model: &ModelRef) -> ModelMeta {
         let route = self.route(&route_id(model));
-        let window = route.as_ref().and_then(Route::effective_context_window);
-        let s = self.setup;
-        ModelMeta {
-            context_window: s.opts.context_window(&s.cfg.compaction, window),
-            default_effort: route.as_ref().and_then(Route::supported_default_effort),
-            efforts: route.as_ref().map(Route::supported_efforts),
-            pricing: route
-                .and_then(|r| r.effective_pricing())
-                .map(|p| ModelPricing {
-                    input: p.input,
-                    output: p.output,
-                    cache_read: p.cache_read,
-                    cache_write: p.cache_write,
-                }),
-        }
+        self.meta(route.as_ref())
     }
 
     fn default_model_for(&self, provider: &str) -> Option<String> {
@@ -346,7 +364,7 @@ impl TuiHost for Host<'_> {
     }
 
     fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
-        self.resolve_model(id)
+        self.client(&self.require_route(id)?)
     }
 
     fn model_credential_env(
@@ -366,21 +384,16 @@ impl TuiHost for Host<'_> {
             .map(|c| c.env))
     }
 
-    fn save_active_model(&self, id: &str) -> std::result::Result<(), String> {
-        let (provider, model) = id
-            .split_once('/')
-            .ok_or_else(|| format!("unknown route {id}"))?;
-        self.setup
-            .home
-            .update_config(|cfg| -> Result<()> {
-                let route = self
-                    .route_in(cfg, provider, model)
-                    .ok_or_else(|| super::input(format!("unknown route {id}")))?;
-                store_route(cfg, &route);
-                cfg.active = Some(route);
-                Ok(())
-            })
-            .map_err(|err| err.to_string())
+    async fn switch_model(
+        &self,
+        session: &Session,
+        id: &str,
+    ) -> std::result::Result<ModelSwitch, String> {
+        let route = self.require_route(id)?;
+        let mut selected =
+            ModelSwitch::apply(session, self.client(&route)?, self.meta(Some(&route))).await?;
+        selected.saved = self.remember(route);
+        Ok(selected)
     }
 
     fn save_model_effort(
@@ -404,14 +417,7 @@ impl TuiHost for Host<'_> {
                     .into());
                 }
                 route.default_effort = effort;
-                if cfg
-                    .active
-                    .as_ref()
-                    .is_some_and(|r| r.provider == route.provider && r.model == route.model)
-                {
-                    cfg.active = Some(route.clone());
-                }
-                store_route(cfg, &route);
+                cfg.update_route(route);
                 Ok(())
             })
             .map_err(|err| err.to_string())
@@ -450,18 +456,6 @@ impl TuiHost for Host<'_> {
 
 fn route_key(route: &Route) -> String {
     format!("{}/{}", route.provider, route.model)
-}
-
-fn store_route(cfg: &mut super::Config, route: &Route) {
-    if let Some(prev) = cfg
-        .routes
-        .iter_mut()
-        .find(|r| r.provider == route.provider && r.model == route.model)
-    {
-        *prev = route.clone();
-    } else {
-        cfg.routes.push(route.clone());
-    }
 }
 
 #[cfg(test)]

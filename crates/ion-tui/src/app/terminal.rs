@@ -236,13 +236,6 @@ mod local {
                 clear_dock(app, out, false).await?;
                 return Ok(None);
             }
-            let request = app.models_request();
-            if models_load.as_ref().map(|(id, _)| *id) != request {
-                models_load = request.map(|id| {
-                    app.model_rows(id, host.models(), false);
-                    (id, Box::pin(host.discover_models()))
-                });
-            }
             if command.is_none()
                 && let Some(action) = app.next_action()
             {
@@ -284,6 +277,13 @@ mod local {
                         }
                     }
                 }
+            }
+            let request = app.models_request();
+            if models_load.as_ref().map(|(id, _)| *id) != request {
+                models_load = request.map(|id| {
+                    app.model_rows(id, host.models(), false);
+                    (id, Box::pin(host.discover_models()))
+                });
             }
             let scan = app.file_scan();
             if files.as_ref().map(|(id, _)| *id) != scan.map(|(id, _)| id) {

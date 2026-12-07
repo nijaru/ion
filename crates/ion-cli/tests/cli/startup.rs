@@ -53,6 +53,29 @@ async fn startup_failures_leave_session_storage_untouched() {
 }
 
 #[tokio::test]
+async fn switching_defaults_keeps_active_only_and_hand_edited_routes_resolvable() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    for routes in [
+        json!([]),
+        decode(&fs::read_to_string(&path).unwrap())["routes"].clone(),
+    ] {
+        let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+        cfg["routes"] = routes;
+        cfg["active"]["endpoint"] = json!("http://127.0.0.1:2/v1");
+        fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let models = decode(&success(cli.run(&["models", "--json"]).await));
+        let rows = models["routes"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        success(cli.run(&["use", "openai", "other"]).await);
+        success(cli.run(&["use", "local", "test"]).await);
+        let saved = decode(&fs::read_to_string(&path).unwrap());
+        assert_eq!(saved["active"]["endpoint"], "http://127.0.0.1:2/v1");
+    }
+}
+
+#[tokio::test]
 async fn timeout_covers_waiting_for_stdin_before_session_creation() {
     let cli = Cli::new();
     let mut app = cli
