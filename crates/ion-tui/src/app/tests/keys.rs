@@ -109,6 +109,32 @@ fn model_keys_keep_draft_and_distinguish_directions() {
 }
 
 #[test]
+fn ctrl_t_belongs_to_the_open_picker_and_returns_to_the_global_toggle() {
+    let mut app = TuiApp::new(80, 24);
+    assert!(!app.thinking);
+    feed(&mut app, b"\x0c");
+    assert!(app.menu.is_some());
+    feed(&mut app, b"\x14");
+    assert!(app.menu.is_some(), "the picker keeps ownership");
+    assert!(!app.thinking, "Ctrl+T must not leak through the picker");
+    assert!(app.actions.is_empty());
+    assert_eq!(app.composer.text(), "");
+    // A lone ESC reaches dispatch through the terminal loop's escape deadline.
+    let mut decoder = Decoder::default();
+    for event in decoder
+        .feed(b"\x1b")
+        .into_iter()
+        .chain(decoder.expire_escape())
+    {
+        app.step(event, None).unwrap();
+    }
+    assert!(app.menu.is_none());
+    feed(&mut app, b"\x14");
+    assert!(app.thinking);
+    assert!(matches!(app.next_action(), Some(Action::SaveUiPrefs(_))));
+}
+
+#[test]
 fn ctrl_b_f_d_move_and_delete_graphemes_without_exiting_busy() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, "a👩‍💻z\x02\x02\x06\x02\x04".as_bytes());

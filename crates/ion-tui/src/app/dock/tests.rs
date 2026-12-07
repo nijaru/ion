@@ -81,11 +81,13 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
             .contains("↑12 ↓5 · 50% cached")
     );
     key(&mut app, Key::Ctrl('t'));
-    assert!(app.thinking);
+    assert!(!app.thinking, "the open picker owns Ctrl+T");
     key(&mut app, Key::Escape);
     assert!(app.menu.as_ref().unwrap().query.is_empty());
     key(&mut app, Key::Escape);
     assert!(app.menu.is_none());
+    key(&mut app, Key::Ctrl('t'));
+    assert!(app.thinking);
     assert_eq!(
         app.next_action(),
         Some(crate::Action::SaveUiPrefs(app.ui_prefs()))

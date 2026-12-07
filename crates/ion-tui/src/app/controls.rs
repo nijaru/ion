@@ -136,11 +136,13 @@ impl TuiApp {
         if self.log_key(key) {
             return true;
         }
-        if key == Key::Ctrl('t') {
-            self.toggle_setting(Setting::ShowThinking);
+        // An open picker owns every key: Pi unfocuses the editor while a selector
+        // is shown, so app bindings like Ctrl+T no-op inside it.
+        if self.menu_key(key) {
             return true;
         }
-        if self.menu_key(key) {
+        if key == Key::Ctrl('t') {
+            self.toggle_setting(Setting::ShowThinking);
             return true;
         }
         if self.mode == Mode::Viewer {
