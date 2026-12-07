@@ -1156,6 +1156,7 @@ dependencies = [
 name = "ion-tui"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "crossterm",
  "crossterm_winapi",
  "futures-util",

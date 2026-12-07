@@ -196,6 +196,7 @@ mod local {
         let mut compact: Option<ion_runtime::Compaction> = None;
         let mut artifact = None;
         let mut log_page = None;
+        let mut log_find = None;
         let mut files = None;
         let mut sessions_load = None;
         let mut models_load = None;
@@ -324,6 +325,16 @@ mod local {
                     .cloned()
                     .map(|req| Box::pin(artifacts::log_page(session, req)));
             }
+            let find = app.log.as_ref().and_then(Log::find_request);
+            if log_find.as_ref().map(|(req, _)| req) != find.as_ref() {
+                log_find = find.map(|req| {
+                    let query = req.clone();
+                    (
+                        req,
+                        Box::pin(async move { artifacts::find(session, &query).await }),
+                    )
+                });
+            }
             tokio::select! {
                 res = signal.recv(false) => return Err(TuiError::Signal(res?)),
                 page = async {
@@ -418,6 +429,17 @@ mod local {
                     log_page = None;
                     if let Some(log) = &mut app.log {
                         log.loaded(&req, page);
+                        app.scheduler.immediate();
+                    }
+                }
+                found = async {
+                    match &mut log_find {
+                        Some((_, job)) => job.await,
+                        None => pending().await,
+                    }
+                } => {
+                    if let Some((req, _)) = log_find.take() && let Some(log) = &mut app.log {
+                        log.found(&req, found);
                         app.scheduler.immediate();
                     }
                 }

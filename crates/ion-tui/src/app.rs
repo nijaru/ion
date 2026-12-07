@@ -357,6 +357,12 @@ impl TuiApp {
             return Ok(None);
         }
         self.finish_row(out);
+        if let Some(text) = self.log.as_mut().and_then(history::log::Log::take_copy)
+            && out.request_clipboard(&text)? == WriteStatus::Accepted
+        {
+            self.scheduler.immediate();
+            return Ok(None);
+        }
         if let Some(menu) = &mut self.menu {
             menu.picker.acknowledge(out);
         }

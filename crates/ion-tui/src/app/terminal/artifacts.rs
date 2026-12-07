@@ -69,24 +69,58 @@ pub(super) async fn log_page(
     session: &Session,
     req: log::Request,
 ) -> (log::Request, Result<String, String>) {
-    // A code point crossing a byte-page boundary belongs to the preceding page.
-    let read_at = req.start.saturating_sub(OutputText::LOOKBEHIND as u64);
-    let start = (req.start - read_at) as usize;
-    let out = session
-        .artifact_slice(
-            req.artifact.id.clone(),
-            read_at,
-            start + log::PAGE as usize + 3,
-        )
-        .await;
-    let out = out
-        .map(|buf| {
-            let lo = boundary(&buf, start);
-            let hi = boundary(&buf, (start + log::PAGE as usize).min(buf.len()));
-            OutputText::clean_after(&buf[..hi], lo)
-        })
-        .map_err(|err| err.to_string());
+    let out = window(session, &req.artifact, req.start, log::PAGE)
+        .await
+        .map(|(base, buf)| page_text(base, &buf, req.start));
     (req, out)
+}
+
+pub(super) async fn find(
+    session: &Session,
+    req: &log::FindRequest,
+) -> Result<log::Matches, String> {
+    const WINDOW: u64 = 8 * log::PAGE;
+    let mut scan = log::Scan::new(&req.query);
+    let mut at = 0;
+    while at < req.artifact.bytes {
+        let (base, buf) = window(session, &req.artifact, at, WINDOW).await?;
+        let end = at.saturating_add(WINDOW).min(req.artifact.bytes);
+        while at < end {
+            if !scan.push(at, &page_text(base, &buf, at)) {
+                return Ok(scan.finish());
+            }
+            at = at.saturating_add(log::PAGE);
+        }
+    }
+    Ok(scan.finish())
+}
+
+async fn window(
+    session: &Session,
+    a: &ion_core::ArtifactRef,
+    start: u64,
+    bytes: u64,
+) -> Result<(u64, Vec<u8>), String> {
+    let at = start.saturating_sub(OutputText::LOOKBEHIND as u64);
+    let len = (start - at + bytes + 3) as usize;
+    let buf = session
+        .artifact_slice(a.id.clone(), at, len)
+        .await
+        .map_err(|err| err.to_string())?;
+    if buf.len() as u64 != (a.bytes - at).min(len as u64) {
+        return Err("Captured output ended before its recorded size".into());
+    }
+    Ok((at, buf))
+}
+
+fn page_text(base: u64, buf: &[u8], page: u64) -> String {
+    // Search and rendering must use identical text and offsets, including split escape sequences.
+    let at = page.saturating_sub(OutputText::LOOKBEHIND as u64);
+    let start = (page - at) as usize;
+    let buf = &buf[(at - base) as usize..];
+    let lo = boundary(buf, start);
+    let hi = boundary(buf, (start + log::PAGE as usize).min(buf.len()));
+    OutputText::clean_after(&buf[..hi], lo)
 }
 
 fn boundary(buf: &[u8], at: usize) -> usize {

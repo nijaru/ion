@@ -4,6 +4,7 @@ use super::{Frame, Modes, Style, geometry};
 
 mod alternate;
 mod ansi;
+mod clipboard;
 mod inline;
 use ansi::{attributes, position};
 
@@ -98,15 +99,17 @@ struct Pending {
     row: Option<RowWrite>,
     park: Option<(usize, usize)>,
     advanced: bool,
+    clipboard: bool,
 }
 
 type Probe<W> = fn(&W) -> Option<(u16, u16)>;
 
 impl Pending {
     fn check_geometry<W>(&mut self, out: &W, probe: Option<Probe<W>>) {
-        if let Some(size) = probe
-            .and_then(|probe| probe(out))
-            .filter(|&size| size != self.geometry)
+        if !self.clipboard
+            && let Some(size) = probe
+                .and_then(|probe| probe(out))
+                .filter(|&size| size != self.geometry)
         {
             note_resize(&mut self.min_height, size.1);
         }
@@ -197,7 +200,7 @@ impl<W: Write> ShadowDiff<W> {
     pub(crate) fn invalidate_geometry(&mut self, h: u16) {
         self.shadow = None;
         note_resize(&mut self.min_height, h);
-        if let Some(p) = &mut self.pending {
+        if let Some(p) = self.pending.as_mut().filter(|p| !p.clipboard) {
             note_resize(&mut p.min_height, h);
         }
     }
@@ -311,6 +314,10 @@ impl<W: Write> ShadowDiff<W> {
             }
         }
         if let Some(mut p) = self.pending.take() {
+            // A clipboard write has no screen geometry to commit.
+            if p.clipboard {
+                return Ok(WriteStatus::Drained);
+            }
             self.publishing = p.row.is_some();
             p.check_geometry(&self.out, self.probe);
             let retired = if p.min_height.is_some() {
@@ -533,6 +540,7 @@ impl<W: Write> ShadowDiff<W> {
             row,
             park: None,
             advanced: false,
+            clipboard: false,
         });
     }
 }

@@ -28,7 +28,7 @@ impl TuiApp {
             self.menu.is_none() && mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
-            TermEvent::Paste(_) if self.log.is_some() => false,
+            TermEvent::Paste(text) if self.log.is_some() => self.paste_log(&text),
             TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
                 log.scroll(
                     isize::from(n) * 3,

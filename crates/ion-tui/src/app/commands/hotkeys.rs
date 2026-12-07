@@ -26,6 +26,8 @@ const KEYS: &[&str] = &[
     "Ctrl+U / Ctrl+K · Delete to start or end of line",
     "History: / · Search",
     "History: o · Page captured output",
+    "Captured output: / and n / N · Find and jump to matches",
+    "Captured output: y · Copy the current page (terminal clipboard)",
     "History: n / N · Next or previous match",
     "History: End · Follow latest output",
     "// · Send a literal leading slash",
