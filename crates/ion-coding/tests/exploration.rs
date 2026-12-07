@@ -222,7 +222,8 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         .unwrap();
     let found = skills::discover(SkillOptions {
         cwd,
-        home: Some(&home),
+        ion_home: Some(&home),
+        user_home: None,
         explicit: &[
             PathBuf::from("extra.md"),
             PathBuf::from(".ion/skills/local"),
@@ -322,7 +323,8 @@ fn ancestor_skills_stop_at_repo_root_and_prefer_the_nearest_name() {
     }
     let found = skills::discover(SkillOptions {
         cwd: &cwd,
-        home: Some(&home),
+        ion_home: Some(&home),
+        user_home: None,
         explicit: &[],
     });
     assert!(found.warnings.is_empty());
@@ -332,6 +334,43 @@ fn ancestor_skills_stop_at_repo_root_and_prefer_the_nearest_name() {
         .map(|s| (s.name.as_str(), s.description.as_str()))
         .collect();
     assert_eq!(skills, [("check", "nearest copy"), ("build", "inherited")]);
+}
+
+#[test]
+fn shared_skills_keep_user_priority_when_home_is_a_workspace_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user");
+    let ion = dir.path().join("ion");
+    let cwd = user.join("work");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(dir.path().join(".git"), "gitdir: elsewhere").unwrap();
+    for (path, desc) in [
+        (ion.join("skills/check"), "Ion copy"),
+        (user.join(".agents/skills/check"), "shared copy"),
+        (user.join(".agents/skills/build"), "shared only"),
+    ] {
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("SKILL.md"),
+            format!("---\ndescription: {desc}\n---\n"),
+        )
+        .unwrap();
+    }
+    let found = skills::discover(SkillOptions {
+        cwd: &cwd,
+        ion_home: Some(&ion),
+        user_home: Some(&user),
+        explicit: &[],
+    });
+    assert!(found.warnings.is_empty());
+    assert_eq!(
+        found
+            .skills
+            .iter()
+            .map(|s| s.description.as_str())
+            .collect::<Vec<_>>(),
+        ["Ion copy", "shared only"]
+    );
 }
 
 #[test]

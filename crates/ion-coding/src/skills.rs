@@ -25,7 +25,8 @@ pub struct Skill {
 #[derive(Debug, Clone, Copy)]
 pub struct SkillOptions<'a> {
     pub cwd: &'a Path,
-    pub home: Option<&'a Path>,
+    pub ion_home: Option<&'a Path>,
+    pub user_home: Option<&'a Path>,
     pub explicit: &'a [PathBuf],
 }
 
@@ -43,13 +44,18 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
         .canonicalize()
         .unwrap_or_else(|_| opts.cwd.to_owned());
     let root = crate::instructions::git_root(&cwd);
+    // A shared user root is not a project override, even for workspaces under ~.
+    let user_home = opts
+        .user_home
+        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_owned()));
     let dirs = std::iter::once(cwd.join(".ion/skills"))
         .chain(
             cwd.ancestors()
                 .take_while(|dir| root.is_none_or(|root| dir.starts_with(root)))
+                .filter(|dir| Some(*dir) != user_home.as_deref())
                 .map(|dir| dir.join(".agents/skills")),
         )
-        .chain(opts.home.map(|home| home.join("skills")));
+        .chain(opts.ion_home.map(|home| home.join("skills")));
     let roots = dirs
         .map(|path| (path, false))
         .chain(opts.explicit.iter().map(|raw| {
@@ -57,7 +63,12 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
                 paths::resolve_read(Path::new(""), opts.cwd, &raw.to_string_lossy()),
                 true,
             )
-        }));
+        }))
+        .chain(
+            user_home
+                .as_ref()
+                .map(|home| (home.join(".agents/skills"), false)),
+        );
     for (path, explicit) in roots {
         if !scan.visit(path, explicit, &mut discovery) {
             discovery
@@ -246,7 +257,8 @@ mod tests {
         }
         let out = discover(SkillOptions {
             cwd: dir.path(),
-            home: None,
+            ion_home: None,
+            user_home: None,
             explicit: std::slice::from_ref(&root),
         });
         assert_eq!(out.skills.len(), SKILL_LIMIT);

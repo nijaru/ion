@@ -77,7 +77,9 @@ the alternate screen instead.
 
 Ion builds a coding-agent system prompt with the active tools, workspace
 and agent-home instructions, and discovered skill descriptions. Skills
-are discovered in `$ION_HOME/skills`, `.ion/skills`, and `.agents/skills`.
+come from workspace `.ion/skills` and ancestor `.agents/skills` directories
+(up to the Git root), `$ION_HOME/skills`, and the shared `~/.agents/skills`
+directory. Changing `ION_HOME` does not move the shared directory.
 Add paths with repeatable `--skill` or skip discovery with `--no-skills`.
 Use `--no-instructions` to skip instruction files. `--system-prompt` and
 `--append-system-prompt` accept literal text or a regular file path.

@@ -50,11 +50,17 @@ impl Cli {
         self.path().join("ion-home")
     }
 
+    fn user_home(&self) -> PathBuf {
+        self.path().join("user-home")
+    }
+
     fn cmd(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ion"));
         cmd.args(args)
             .current_dir(self.path())
             .env("ION_HOME", self.home())
+            .env("HOME", self.user_home())
+            .env("USERPROFILE", self.user_home())
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("GEMINI_API_KEY")

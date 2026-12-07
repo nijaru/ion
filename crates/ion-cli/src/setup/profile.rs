@@ -135,7 +135,8 @@ impl Setup {
             builder = builder.max_output(n);
         }
         let prompt = WorkspacePrompt {
-            home: Some(self.home.path().to_owned()),
+            ion_home: Some(self.home.path().to_owned()),
+            user_home: std::env::home_dir().filter(|p| p.is_absolute()),
             no_instructions: opts.no_instructions,
             no_skills: t.no_skills,
             explicit_skills: t.skill.clone(),

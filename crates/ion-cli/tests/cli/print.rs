@@ -335,6 +335,10 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
             cli.path().join(".agents/skills/workspace-task/SKILL.md"),
             "workspace-task",
         ),
+        (
+            cli.user_home().join(".agents/skills/shared-task/SKILL.md"),
+            "shared-task",
+        ),
         (cli.path().join("extra.md"), "extra-task"),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -369,6 +373,7 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
         "keep project names",
         "home-task",
         "workspace-task",
+        "<name>shared-task</name>",
         "extra-task",
     ] {
         assert!(system.contains(fragment), "{system}");
@@ -394,7 +399,7 @@ async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
     let system = msgs(&req)[0]["content"].as_str().unwrap();
     assert!(system.starts_with("literal base"));
     assert!(system.contains("custom agent"));
-    for skipped in ["keep project names", "home-task", "workspace-task"] {
+    for skipped in ["keep project names", "<available_skills>"] {
         assert!(!system.contains(skipped));
     }
 }

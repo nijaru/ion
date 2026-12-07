@@ -14,7 +14,8 @@ use crate::{
 
 #[derive(Default)]
 pub struct WorkspacePrompt {
-    pub home: Option<PathBuf>,
+    pub ion_home: Option<PathBuf>,
+    pub user_home: Option<PathBuf>,
     pub no_instructions: bool,
     pub no_skills: bool,
     pub explicit_skills: Vec<PathBuf>,
@@ -24,7 +25,7 @@ pub struct WorkspacePrompt {
 
 impl WorkspacePrompt {
     pub fn render(&self, cwd: &Path, tools: &ToolCatalog) -> io::Result<(String, Vec<String>)> {
-        let home = self.home.as_deref();
+        let home = self.ion_home.as_deref();
         let docs = if self.no_instructions {
             instructions::Discovery::default()
         } else {
@@ -35,7 +36,8 @@ impl WorkspacePrompt {
         } else {
             skills::discover(SkillOptions {
                 cwd,
-                home,
+                ion_home: home,
+                user_home: self.user_home.as_deref(),
                 explicit: &self.explicit_skills,
             })
         };
