@@ -120,7 +120,7 @@ pub fn plan_compaction(
     let cost = size(&lists).saturating_sub(2);
     let summary = if cost <= budget / 2 {
         let mut summary = summarize(prefix, prior, budget - cost)?;
-        summary.push_str(&lists);
+        files::append(&mut summary, &read, &modified);
         summary
     } else {
         summarize(prefix, prior, budget)?
@@ -184,16 +184,15 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
     const HEADER: &str = "Earlier turns:";
     room = room.checked_sub(HEADER.len())?;
     let mut summary = String::from(HEADER);
-    if let Some(prior) = prior {
-        let prior = prior.strip_prefix(HEADER).unwrap_or(prior).trim();
-        let limit = (room / 4).min(EXCERPT_BYTES);
-        if !prior.is_empty() && limit >= 16 {
-            let line = format!("\n{}", excerpt(prior));
-            let (line, cost) = fit(&line, limit);
-            summary.push_str(line);
-            room -= cost;
-        }
-    }
+    let prior = prior
+        .map(|s| s.strip_prefix(HEADER).unwrap_or(s).trim())
+        .filter(|s| !s.is_empty())
+        .map_or_else(String::new, |s| {
+            format!("\n{}", &s[..s.floor_char_boundary(room)])
+        });
+    // Give new observations room, but don't discard earlier context just because it was already summarized.
+    let (_, reserved) = fit(&prior, room / 4);
+    room -= reserved;
     let mut lines = Vec::new();
     for rec in records.iter().rev() {
         let line = match &rec.entry {
@@ -241,6 +240,7 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
             break;
         }
     }
+    summary.push_str(fit(&prior, room + reserved).0);
     for line in lines.into_iter().rev() {
         summary.push_str(&line);
     }
