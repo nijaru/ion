@@ -203,10 +203,7 @@ impl Stdio {
     pub async fn close(mut self) -> Result<(), Fault> {
         self.stdin.take();
         #[cfg(unix)]
-        let kill = {
-            let exited = self.exited();
-            self.group.kill(exited)
-        };
+        let kill = self.group.kill();
         #[cfg(not(unix))]
         let kill = self
             .child
@@ -216,9 +213,17 @@ impl Stdio {
             let _ = self.child.start_kill();
         }
         let waited = timeout(Duration::from_secs(5), self.child.wait()).await;
+        let reaped = matches!(waited, Ok(Ok(_)));
+        #[cfg(unix)]
+        let kill = if reaped {
+            self.group.reaped(kill)
+        } else {
+            kill
+        }
+        .map_err(|err| Fault::Transport(format!("could not kill MCP process group: {err}")));
         self.drain.abort();
         let _ = (&mut self.drain).await;
-        if !matches!(waited, Ok(Ok(_))) {
+        if !reaped {
             return Err(Fault::Message("could not reap MCP subprocess"));
         }
         kill
@@ -228,10 +233,7 @@ impl Stdio {
 impl Drop for Stdio {
     fn drop(&mut self) {
         #[cfg(unix)]
-        {
-            let exited = self.exited();
-            let _ = self.group.kill(exited);
-        }
+        let _ = self.group.kill();
         self.drain.abort();
     }
 }
@@ -254,7 +256,7 @@ struct Group(Option<nix::unistd::Pid>);
 
 #[cfg(unix)]
 impl Group {
-    fn kill(&mut self, exited: bool) -> Result<(), Fault> {
+    fn kill(&mut self) -> Result<(), nix::errno::Errno> {
         use nix::{
             errno::Errno,
             sys::signal::{Signal, killpg},
@@ -262,19 +264,91 @@ impl Group {
         if let Some(pid) = self.0 {
             match killpg(pid, Signal::SIGKILL) {
                 Ok(()) | Err(Errno::ESRCH) => {}
-                // Darwin reports EPERM when a process group has only a zombie leader.
-                Err(Errno::EPERM) if cfg!(target_vendor = "apple") && exited => {}
-                Err(_) => return Err(Fault::Message("could not kill MCP process group")),
+                Err(err) => return Err(err),
             }
             self.0 = None;
         }
         Ok(())
+    }
+
+    fn reaped(&mut self, kill: Result<(), nix::errno::Errno>) -> Result<(), nix::errno::Errno> {
+        // Never signal this numeric group again once the leader's PID can be reused.
+        let pid = self.0.take();
+        // Darwin can deny SIGKILL to a group containing only a zombie. After
+        // wait, a signal-zero probe can confirm that no members remain.
+        if cfg!(target_vendor = "apple")
+            && kill == Err(nix::errno::Errno::EPERM)
+            && let Some(pid) = pid
+            && nix::sys::signal::killpg(pid, None) == Err(nix::errno::Errno::ESRCH)
+        {
+            return Ok(());
+        }
+        kill
     }
 }
 
 #[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
-        let _ = self.kill(false);
+        let _ = self.kill();
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        target_vendor = "apple",
+        all(target_os = "linux", not(target_env = "uclibc"))
+    )
+))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_terminates_a_helper_holding_stdout_after_the_server_exits() {
+        use std::os::fd::AsFd;
+        let cfg = serde_json::from_value(serde_json::json!({
+            "command":"/bin/sh", "args":["-c", "(printf r; exec /bin/sleep 30) &"]
+        }))
+        .unwrap();
+        let mut server = Stdio::new(&cfg, &[]).unwrap();
+        let fd = server
+            .stdout
+            .get_ref()
+            .as_fd()
+            .try_clone_to_owned()
+            .unwrap();
+        let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(fd).unwrap();
+        timeout(Duration::from_secs(5), async {
+            assert_eq!(pipe.read_u8().await.unwrap(), b'r');
+            while !server.exited() {
+                tokio::task::yield_now().await;
+            }
+            server.close().await.unwrap();
+            assert_eq!(pipe.read(&mut [0]).await.unwrap(), 0);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn denied_group_signal_requires_proof_the_group_is_gone() -> std::io::Result<()> {
+        use nix::{errno::Errno, unistd::Pid};
+        let mut child = std::process::Command::new("/bin/cat")
+            .process_group(0)
+            .stdin(Pipe::piped())
+            .spawn()?;
+        let pid = Some(Pid::from_raw(child.id() as i32));
+        let denied = Err(Errno::EPERM);
+        let mut group = Group(pid);
+        assert_eq!(group.reaped(denied), denied);
+        assert!(group.0.is_none());
+        child.stdin.take();
+        child.wait()?;
+        // Exercise the same probe after the last member exits. Neither probe
+        // delivers a signal, including if the numeric ID has already been reused.
+        assert_eq!(Group(pid).reaped(denied), Ok(()));
+        Ok(())
     }
 }

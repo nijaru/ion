@@ -150,17 +150,50 @@ async fn unobserved_mcp_call_propagates_through_code_exec() {
     let s = rt.open_memory().await.unwrap();
     s.prompt("crash").await.unwrap();
     let page = s.page(Seq(0), 128).await.unwrap();
-    assert!(page.iter().any(|r| matches!(
-        &r.entry,
-        Entry::ChildToolObserved {
-            status: ToolStatus::Unknown,
-            ..
-        }
-    )));
-    assert!(page.iter().any(|r| matches!(&r.entry, Entry::ToolResult {
-        tool, status: ToolStatus::Unknown, model_view, ..
-    } if tool == "code_exec" && model_view.contains("outcome was not observed"))));
-    s.close().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("calls")).unwrap(),
+        "crash\n"
+    );
+    let child = page
+        .iter()
+        .find_map(|r| match &r.entry {
+            Entry::ChildToolObserved {
+                status, model_view, ..
+            } => Some((status, model_view)),
+            _ => None,
+        })
+        .unwrap();
+    let parent = page
+        .iter()
+        .find_map(|r| match &r.entry {
+            Entry::ToolResult {
+                tool,
+                status,
+                model_view,
+                ..
+            } if tool == "code_exec" => Some((status, model_view)),
+            _ => None,
+        })
+        .unwrap();
+    for (status, text) in [child, parent] {
+        assert_eq!(
+            *status,
+            ToolStatus::Unknown,
+            "child: {child:?}, parent: {parent:?}"
+        );
+        assert!(
+            text.contains("outcome was not observed"),
+            "child: {child:?}, parent: {parent:?}"
+        );
+    }
+    let [pid] = pids(dir.path()).try_into().unwrap();
+    reaped(pid);
+    let report = s.close().await.unwrap();
+    assert!(
+        report.cleanup_errors.is_empty(),
+        "{:?}",
+        report.cleanup_errors
+    );
     mcp.close().await.unwrap();
 }
 

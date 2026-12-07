@@ -158,7 +158,11 @@ impl McpManager {
         let reply = match client.request("tools/call", params, &gate).await {
             Ok(reply) => reply,
             Err(err) => {
-                client.close().await?;
+                if let Err(cleanup) = client.close().await {
+                    return Err(ToolError::Cleanup(format!(
+                        "{err}; closing MCP connection: {cleanup}"
+                    )));
+                }
                 return Err(err);
             }
         };
