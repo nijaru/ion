@@ -47,7 +47,7 @@ async fn tui_login_rotates_the_key_on_the_next_turn() {
     tty.until_clean("Saved API key for local", Some(KEY)).await;
     assert_eq!(store.api_key("local").unwrap().as_deref(), Some(KEY));
     prompt_with_key(&mut tty, &sock, KEY).await;
-    tty.send("\x04").await;
+    tty.send("/quit\r").await;
     tty.done().await;
     assert_eq!(fs::read(cli.home().join("config.json")).unwrap(), config);
 }
@@ -112,7 +112,7 @@ async fn tui_auth_reports_env_precedence_and_logout_keeps_the_env_key() {
     tty.until(&format!("Still using {KEY_ENV}")).await;
     assert!(store.api_key("local").unwrap().is_none());
     prompt_with_key(&mut tty, &sock, ENV_KEY).await;
-    tty.send("\x04").await;
+    tty.send("/quit\r").await;
     tty.done().await;
 }
 
@@ -393,7 +393,7 @@ async fn tui_login_does_not_suspend_during_a_turn() {
     assert!(!home.path().join("auth.json").exists());
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
-    tty.send("\x04").await;
+    tty.send("/quit\r").await;
     tty.done().await;
 }
 
