@@ -66,10 +66,7 @@ pub fn prepare_compaction_prefix(
             (!msg.parts.is_empty()).then(|| msg.into_owned())
         })
         .collect();
-    let (read_files, modified_files) = files::collect(
-        messages_to_summarize.iter().flat_map(|msg| &msg.parts),
-        prior_summary.as_deref(),
-    );
+    let (read_files, modified_files) = files::collect(&records[a..b], prior_summary.as_deref());
     Some(CompactionPlan {
         covered_through,
         prior_summary,
@@ -117,16 +114,7 @@ pub fn plan_compaction(
         .min(SUMMARY_BYTES);
     let prefix = &records[..split];
     let prior = prev.map(|(_, summary, _)| summary);
-    let (read, modified) = files::collect(
-        prefix
-            .iter()
-            .filter_map(|rec| match &rec.entry {
-                Entry::AssistantCommitted { msg, .. } => Some(msg.parts.iter()),
-                _ => None,
-            })
-            .flatten(),
-        prior,
-    );
+    let (read, modified) = files::collect(prefix, prior);
     let mut lists = String::new();
     files::append(&mut lists, &read, &modified);
     let cost = size(&lists).saturating_sub(2);

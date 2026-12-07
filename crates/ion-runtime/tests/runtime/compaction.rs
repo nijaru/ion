@@ -80,7 +80,10 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
     assert_eq!(*covered_through, cut);
     assert!(text.contains("Original intent."));
     assert!(text.contains("First conclusion."));
-    assert_eq!(summary.parts, [ContentPart::Text(text.clone())]);
+    assert_eq!(
+        summary,
+        &input(&format!("Summary of earlier conversation:\n{text}"))
+    );
     s.close().await.unwrap();
 }
 
@@ -240,6 +243,80 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         statuses,
         [ToolStatus::Ok, ToolStatus::Error, ToolStatus::Error]
     );
+}
+
+#[tokio::test]
+async fn accepted_steering_supersedes_the_compact_tools_finish_decision() {
+    use super::{call, calls};
+    use serde_json::{Value, json};
+    use tokio::sync::Notify;
+
+    for compact_first in [false, true] {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let gate = fn_tool(
+            ToolSpec {
+                name: "gate".into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            },
+            {
+                let (started, release) = (started.clone(), release.clone());
+                move |_: Value, _| {
+                    let (started, release) = (started.clone(), release.clone());
+                    async move {
+                        started.notify_one();
+                        release.notified().await;
+                        Ok(ToolOutput::default())
+                    }
+                }
+            },
+        );
+        let mut batch = vec![
+            call("g", "gate", json!({})),
+            call(
+                "c",
+                "compact",
+                json!({"continue_after_compaction":compact_first}),
+            ),
+        ];
+        if compact_first {
+            batch.reverse();
+        }
+        let task = Arc::new(ScriptedProvider::new([
+            calls(batch),
+            say("handled steering"),
+        ]));
+        let summaries = Arc::new(ScriptedProvider::new([say("checkpoint")]));
+        let rt = Runtime::builder(task.clone(), model())
+            .tools(vec![Arc::new(gate)])
+            .compaction(CompactionPolicy {
+                hints: true,
+                summarizer: Some((summaries.clone(), model())),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        let turn = s.submit(input("start")).await.unwrap().turn();
+        tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        let steer = input("Check the result before finishing.");
+        assert_eq!(
+            s.steer(turn, Some(RequestKey("steer".into())), steer.clone())
+                .await
+                .unwrap(),
+            Admission::Started(turn)
+        );
+        release.notify_one();
+        assert_eq!(s.wait(turn).await.unwrap().text, "handled steering");
+        s.close().await.unwrap();
+        let req = task.requests();
+        assert_eq!(req.len(), 2);
+        assert_eq!(req[1].messages.iter().filter(|m| **m == steer).count(), 1);
+        assert_eq!(summaries.requests().len(), 1);
+    }
 }
 
 #[tokio::test]

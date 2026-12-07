@@ -199,6 +199,51 @@ async fn retry_limits_and_permanent_errors_are_respected() {
 }
 
 #[tokio::test]
+async fn overflow_does_not_install_an_oversized_summary_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut.db");
+    let task = Arc::new(ScriptedProvider::from_streams([
+        done("initial"),
+        Err(overflow()),
+        done("retried"),
+        done("after reopen"),
+    ]));
+    let too_big = "inflated summary".repeat(200);
+    let rt = Runtime::builder(task.clone(), model())
+        .compaction(CompactionPolicy {
+            summarizer: Some((Arc::new(ScriptedProvider::new([say(&too_big)])), model())),
+            ..Default::default()
+        })
+        .context(ContextConfig {
+            max_input_bytes: 1200,
+            reply_reserve_bytes: 100,
+            keep_recent_turns: 1,
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_or_create(&path).await.unwrap();
+    s.prompt(format!("Original goal. {}", "x".repeat(650)))
+        .await
+        .unwrap();
+    assert_eq!(s.prompt("current request").await.unwrap().text, "retried");
+    let records = s.page(Seq(0), 40).await.unwrap();
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::Compaction { summary, .. } if summary.starts_with("Earlier turns:") && summary.contains("Original goal."))));
+    let reqs = task.requests();
+    assert!(
+        serde_json::to_vec(&reqs[2]).unwrap().len() < serde_json::to_vec(&reqs[1]).unwrap().len()
+    );
+    let summary = &reqs[2].messages[0];
+    assert_eq!(summary.role, Role::User);
+    assert!(!reqs[2].system.iter().any(|s| s.contains("Original goal.")));
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    assert_eq!(task.requests().len(), 3);
+    s.prompt("next").await.unwrap();
+    assert_eq!(&task.requests()[3].messages[0], summary);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn overflow_retries_once_and_resets_for_the_next_turn() {
     let script = Arc::new(ScriptedProvider::from_streams([
         done("first"),

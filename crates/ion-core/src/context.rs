@@ -207,11 +207,17 @@ fn project<'a>(
         boundary = *seq;
         out.pinned = pinned;
         out.messages.push(MessageView {
-            role: Role::System,
-            parts: std::iter::once(summary)
-                .chain(pinned)
-                .map(|text| Part::View(View::Text(text.into())))
-                .collect(),
+            // Summaries can quote tool output; they are conversation history, not host instructions.
+            role: Role::User,
+            parts: std::iter::once(Part::View(View::Text(
+                format!("Summary of earlier conversation:\n{summary}").into(),
+            )))
+            .chain(
+                pinned
+                    .iter()
+                    .map(|text| Part::View(View::Text(text.into()))),
+            )
+            .collect(),
         });
     }
 

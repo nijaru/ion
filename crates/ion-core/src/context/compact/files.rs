@@ -1,28 +1,40 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use ion_wire::ContentPart;
+use crate::{Entry, Record, ToolStatus, journal::tool_calls};
 
 const READ: &str = "Read Files";
 const MODIFIED: &str = "Modified Files";
 
-pub(super) fn collect<'a>(
-    parts: impl Iterator<Item = &'a ContentPart>,
-    prior: Option<&str>,
-) -> (Vec<String>, Vec<String>) {
+pub(super) fn collect(records: &[Record], prior: Option<&str>) -> (Vec<String>, Vec<String>) {
     let (mut read, mut modified) = lists(prior.unwrap_or_default());
-    for part in parts {
-        let ContentPart::ToolCall { name, args, .. } = part else {
-            continue;
-        };
-        let paths = match name.as_str() {
-            "read" | "grep" | "find" | "ls" => &mut read,
-            "edit" | "write" => &mut modified,
-            _ => continue,
-        };
-        if let Some(path) = args.get("path").and_then(serde_json::Value::as_str)
-            && !path.is_empty()
-        {
-            paths.insert(path.to_owned());
+    let mut pending = BTreeMap::new();
+    for rec in records {
+        match &rec.entry {
+            Entry::AssistantCommitted { msg, .. } => {
+                for (occ, _, name, args) in tool_calls(rec.seq, msg) {
+                    let write = match name {
+                        "read" | "grep" | "find" | "ls" => false,
+                        "edit" | "write" => true,
+                        _ => continue,
+                    };
+                    if let Some(path) = args
+                        .get("path")
+                        .and_then(|p| p.as_str())
+                        .filter(|p| !p.is_empty())
+                    {
+                        pending.insert(occ, (write, path));
+                    }
+                }
+            }
+            Entry::ToolResult { occ, status, .. } => {
+                if let Some((write, path)) = pending.remove(occ)
+                    && *status == ToolStatus::Ok
+                {
+                    let paths = if write { &mut modified } else { &mut read };
+                    paths.insert(path.to_owned());
+                }
+            }
+            _ => {}
         }
     }
     (read.into_iter().collect(), modified.into_iter().collect())

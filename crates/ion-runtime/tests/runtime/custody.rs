@@ -411,6 +411,9 @@ async fn compacted_context_retains_uncovered_turns_before_the_summary_record() {
     assert!(msgs.contains(&input("keep")));
     assert!(msgs.contains(&input("now")));
     assert!(!msgs.contains(&input("old")));
-    assert_eq!(msgs[0].parts, [ContentPart::Text("current summary".into())]);
+    assert_eq!(
+        msgs[0],
+        input("Summary of earlier conversation:\ncurrent summary")
+    );
     s.close().await.unwrap();
 }

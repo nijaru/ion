@@ -123,9 +123,9 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
     assert_eq!(
         out.messages[0],
         Message {
-            role: Role::System,
+            role: Role::User,
             parts: vec![
-                ContentPart::Text("prior work".into()),
+                ContentPart::Text("Summary of earlier conversation:\nprior work".into()),
                 ContentPart::Text("keep me".into())
             ],
         }

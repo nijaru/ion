@@ -66,8 +66,7 @@ impl SessionActor {
                         })
                         .await?;
                 }
-                // Match pi-compactor's terminate=true: once `compact` runs, settle immediately so compaction executes before any further work.
-                if self.pending_compaction.is_some() {
+                if self.pending_compaction.as_ref().is_some_and(|s| s.finish) {
                     self.work = Some(Work {
                         join: tokio::spawn(async move {
                             Done::Model(
@@ -393,8 +392,21 @@ impl SessionActor {
         } else {
             None
         };
-        if done.compact.is_some() {
-            self.pending_compaction = done.compact;
+        if let Some(request) = done.compact {
+            let mut scheduled = super::compact::Scheduled {
+                request,
+                finish: true,
+            };
+            if self
+                .head()
+                .await?
+                .active
+                .ok_or(MachineError::NoActiveTurn)?
+                .steer_pending
+            {
+                scheduled.defer();
+            }
+            self.pending_compaction = Some(scheduled);
         }
         self.advance(Event::ToolObserved {
             generation: call.generation,

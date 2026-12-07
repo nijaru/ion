@@ -1,3 +1,6 @@
+mod budget;
+
+use budget::{fits, recent_turns};
 use std::borrow::Cow;
 
 use ion_core::{
@@ -17,6 +20,19 @@ use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile, compact_tool::
 
 const RESUME: &str = "Resume the active user request at its next concrete unfinished step. Use the summary as working context. Carry out remaining authorized work and checks, or give the user the still-needed final response.";
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
+
+pub(super) struct Scheduled {
+    pub request: CompactRequest,
+    pub finish: bool,
+}
+
+impl Scheduled {
+    pub fn defer(&mut self) {
+        // New operator input supersedes the model's decision to end or resume this task.
+        self.finish = false;
+        self.request.continue_after_compaction = false;
+    }
+}
 
 pub(super) enum Mode {
     Automatic(TurnId, AttemptId),
@@ -300,15 +316,15 @@ impl SessionActor {
             Ok(entry) => (Some(entry), None),
             Err(err) => (None, Some(err)),
         };
+        let overflow = match out.mode {
+            Mode::Overflow(_, attempt, _) => Some(attempt),
+            _ => None,
+        };
         let saved = if cancelled {
             None
         } else {
-            self.commit_compaction(
-                summary,
-                out.fallback,
-                matches!(&out.mode, Mode::Automatic(..)),
-            )
-            .await?
+            self.commit_compaction(summary, out.fallback, overflow)
+                .await?
         };
         self.compacting = false;
         self.publish(Notice::Compacting(false));
@@ -340,7 +356,10 @@ impl SessionActor {
                         (Some(out), _, _) => Ok(out),
                         (_, true, _) => Ok(CompactOutcome::Cancelled),
                         (_, _, Some(err)) => Err(err.into()),
-                        _ => Ok(CompactOutcome::NothingToCompact),
+                        _ => Err(WireError::ContextOverflow(
+                            "Compacted context does not fit the input budget".into(),
+                        )
+                        .into()),
                     };
                     reply(tx, outcome)?;
                 }
@@ -371,18 +390,42 @@ impl SessionActor {
         &mut self,
         summary: Option<Entry>,
         fallback: Option<Entry>,
-        check_budget: bool,
+        overflow: Option<AttemptId>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let p = self.profile.clone();
         let envelope = p.envelope(&self.id);
         let saved = self
             .store
             .call(move |s| {
-                let rev = s.journal().head()?.rev;
+                let head = s.journal().head()?;
+                let rev = head.rev;
+                let records = match overflow {
+                    Some(_) => attempt_context(
+                        s.context(),
+                        head.active
+                            .ok_or(MachineError::NoActiveTurn)?
+                            .last_attempt_input_rev,
+                    ),
+                    None => Cow::Borrowed(s.context()),
+                };
+                let mut limit = p
+                    .context
+                    .max_input_bytes
+                    .saturating_sub(p.context.reply_reserve_bytes);
+                if overflow.is_some() {
+                    let rejected = ion_core::context::estimate_with_recent(
+                        &records,
+                        &p.model.provider,
+                        p.context.keep_recent_turns,
+                        envelope,
+                    );
+                    limit = limit.min(rejected.saturating_sub(1));
+                }
                 let item = summary
-                    .filter(|entry| !check_budget || fits(s.context(), &p, envelope, rev, entry))
-                    .map(|entry| (entry, CompactOutcome::Compacted))
-                    .or_else(|| fallback.map(|entry| (entry, CompactOutcome::LocalFallback)));
+                    .map(|e| (e, CompactOutcome::Compacted))
+                    .into_iter()
+                    .chain(fallback.map(|e| (e, CompactOutcome::LocalFallback)))
+                    .find(|(entry, _)| fits(&records, &p, envelope, rev, entry, limit, overflow));
                 let Some((entry, outcome)) = item else {
                     return Ok(None);
                 };
@@ -425,65 +468,6 @@ fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
                 .collect(),
         )
     }
-}
-
-fn fits(records: &[Record], p: &RuntimeProfile, envelope: usize, rev: Seq, entry: &Entry) -> bool {
-    let Some(seq) = rev.0.checked_add(1) else {
-        return false;
-    };
-    let mut records = records.to_vec();
-    records.push(Record {
-        seq: Seq(seq),
-        entry: entry.clone(),
-    });
-    !project_with_envelope(&records, &p.model.provider, &p.context, envelope).needs_compaction
-}
-
-fn recent_turns(records: &[Record], limit: u64) -> usize {
-    if limit == 0 {
-        return 0;
-    }
-    let settled = records
-        .iter()
-        .filter(|rec| matches!(rec.entry, Entry::TurnEnded { .. }))
-        .count();
-    let Some(end) = records
-        .iter()
-        .rposition(|rec| matches!(rec.entry, Entry::TurnEnded { .. }))
-    else {
-        return 0;
-    };
-    let mut n = 0;
-    let mut bytes = 0u128;
-    for rec in records[..=end].iter().rev() {
-        match &rec.entry {
-            Entry::TurnEnded { .. } => n += 1,
-            Entry::TurnStarted { input, .. } => {
-                bytes += message_bytes(input);
-                if (bytes * 2).div_ceil(7) >= u128::from(limit) {
-                    break;
-                }
-            }
-            Entry::SteerAdmitted { input, .. } | Entry::AssistantCommitted { msg: input, .. } => {
-                bytes += message_bytes(input)
-            }
-            Entry::ToolResult {
-                model_view, images, ..
-            } => {
-                bytes += model_view.len() as u128;
-                bytes += images
-                    .iter()
-                    .map(|img| img.data_b64.len() as u128)
-                    .sum::<u128>();
-            }
-            _ => {}
-        }
-    }
-    n.min(settled.saturating_sub(1))
-}
-
-fn message_bytes(msg: &Message) -> u128 {
-    serde_json::to_vec(msg).map_or(0, |buf| buf.len() as u128)
 }
 
 async fn summarize(

@@ -239,7 +239,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         .map(|(i, name)| ContentPart::ToolCall {
             id: i.to_string(),
             name: name.into(),
-            args: json!({"path": if i < 4 { "shared" } else { "written" }}),
+            args: json!({"path": match i { 0 => "unread", 1..=3 => "shared", 4 => "unchanged", _ => "created" }}),
             replay: None,
         })
         .collect();
@@ -255,7 +255,16 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     .unwrap();
     let mut next = step.clone();
     for call in calls(&step) {
-        next = run(&mut j, observe(call, "ok", None));
+        let mut result = observe(call, "ok", None);
+        if matches!(call.tool.as_str(), "read" | "edit")
+            && let Event::ToolObserved {
+                status, model_view, ..
+            } = &mut result
+        {
+            *status = ToolStatus::Error;
+            *model_view = "path does not exist".into();
+        }
+        next = run(&mut j, result);
     }
     run(
         &mut j,
@@ -284,7 +293,15 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert_eq!(plan.pinned, ["Exact pin"]);
     assert_eq!(plan.custom_instructions.as_deref(), Some("Keep paths"));
     assert_eq!(plan.read_files, ["prior", "shared"]);
-    assert_eq!(plan.modified_files, ["written"]);
+    assert_eq!(plan.modified_files, ["created", "written"]);
+    let Some(Entry::Compaction {
+        summary: fallback, ..
+    }) = plan_compaction(&records, &ProviderId("provider".into()), &cfg, 0)
+    else {
+        panic!("expected local fallback")
+    };
+    assert!(fallback.contains("\"created\"") && fallback.contains("\"shared\""));
+    assert!(!fallback.contains("\"unchanged\"") && !fallback.contains("\"unread\""));
     assert_eq!(plan.messages_to_summarize.first(), Some(&msg("new turn")));
     assert!(!plan.messages_to_summarize.contains(&msg("active")));
     let mut summary = "## Read Files\n- prior\n\n## Modified Files\n- `written`".to_owned();

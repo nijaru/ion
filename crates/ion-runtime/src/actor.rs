@@ -177,7 +177,7 @@ pub(crate) struct SessionActor {
     images_unsupported: Option<ModelRef>,
     sent_images: bool,
     hint: hints::Hint,
-    pending_compaction: Option<crate::compact_tool::CompactRequest>,
+    pending_compaction: Option<compact::Scheduled>,
     compacting: bool,
     manual_compact: Option<Reply<crate::CompactOutcome>>,
     continuing: bool,
@@ -441,6 +441,11 @@ impl SessionActor {
                 self.cleanup_start = self.report.cleanup_errors.len();
                 self.overflow_retried = false;
             }
+            if matches!(rec.entry, Entry::SteerAdmitted { .. })
+                && let Some(scheduled) = &mut self.pending_compaction
+            {
+                scheduled.defer();
+            }
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;
                 self.calls.clear();
@@ -450,7 +455,7 @@ impl SessionActor {
                     && outcome == TurnOutcome::Completed
                     && !self.root.is_cancelled()
                 {
-                    self.manual_compaction(req).await?;
+                    self.manual_compaction(req.request).await?;
                 }
                 let out = self
                     .store
