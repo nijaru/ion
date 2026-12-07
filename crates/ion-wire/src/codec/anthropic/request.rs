@@ -17,6 +17,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         .collect();
     let ids = Ids::new(&req.messages, IdFormat::Messages);
     let mut msgs: Vec<(&str, Vec<Value>)> = Vec::new();
+    let mut media = Vec::new();
     for msg in &req.messages {
         if msg.role == Role::System {
             sys.extend(
@@ -28,10 +29,15 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             );
             continue;
         }
+        if msg.role != Role::Tool
+            && let Some((_, prev)) = msgs.last_mut()
+        {
+            prev.append(&mut media);
+        }
         let parts: Vec<_> = msg
             .parts
             .iter()
-            .filter_map(|part| encode_part(part, &req.model.provider, &ids))
+            .filter_map(|part| encode_part(part, &req.model.provider, &ids, &mut media))
             .collect();
         if parts.is_empty() {
             continue;
@@ -43,6 +49,9 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         } else {
             msgs.push(("user", parts));
         }
+    }
+    if let Some((_, parts)) = msgs.last_mut() {
+        parts.append(&mut media);
     }
     for (_, parts) in msgs
         .iter_mut()
@@ -114,7 +123,12 @@ fn image(img: &ImageData) -> Value {
     json!({"type":"image","source":{"type":"base64","media_type":img.media_type,"data":img.data_b64}})
 }
 
-fn encode_part(part: &ContentPart, provider: &ProviderId, ids: &Ids<'_>) -> Option<Value> {
+fn encode_part(
+    part: &ContentPart,
+    provider: &ProviderId,
+    ids: &Ids<'_>,
+    media: &mut Vec<Value>,
+) -> Option<Value> {
     Some(match part {
         ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } if !s.is_empty() => {
             text(s)
@@ -150,7 +164,17 @@ fn encode_part(part: &ContentPart, provider: &ProviderId, ids: &Ids<'_>) -> Opti
             } else if images.is_empty() {
                 content.push(text("(no output)"));
             }
-            content.extend(images.iter().map(image));
+            if *is_error && !images.is_empty() {
+                // Anthropic rejects images inside error results and requires the results of a batch first.
+                content.push(text("(image attached after the tool results)"));
+                media.push(text(&format!(
+                    "Images from failed tool call {}:",
+                    ids.get(call_id)
+                )));
+                media.extend(images.iter().map(image));
+            } else {
+                content.extend(images.iter().map(image));
+            }
             json!({"type":"tool_result","tool_use_id":ids.get(call_id),"content":content,"is_error":is_error})
         }
     })

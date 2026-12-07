@@ -41,4 +41,4 @@ webpki-roots = { version = "1.0.12", optional = true }
 
 [dev-dependencies]
 http = "1"
-tokio = { workspace = true, features = ["rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

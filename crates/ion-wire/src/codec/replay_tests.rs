@@ -160,6 +160,48 @@ fn anthropic_caches_recent_user_blocks_and_merges_steering() {
 }
 
 #[test]
+fn anthropic_moves_error_images_after_the_batch_but_before_steering() {
+    let mut req = request("anthropic");
+    let mut failed = result("a", "failed", vec![png()]);
+    if let ContentPart::ToolResult { is_error, .. } = &mut failed {
+        *is_error = true;
+    }
+    req.messages.extend([
+        msg(Role::Assistant, vec![call("a"), call("b")]),
+        msg(Role::Tool, vec![failed]),
+        msg(Role::Tool, vec![result("b", "ok", vec![png()])]),
+    ]);
+    for steer in [false, true] {
+        if steer {
+            req.messages
+                .push(msg(Role::User, vec![ContentPart::Text("next".into())]));
+        }
+        let out = anthropic::encode_request(&req).unwrap();
+        let content = out["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_array()
+            .unwrap();
+        assert_eq!(content.len(), if steer { 5 } else { 4 });
+        assert_eq!(content[0]["tool_use_id"], "a");
+        assert_eq!(content[0]["is_error"], true);
+        assert_eq!(content[0]["content"][0]["text"], "failed");
+        assert!(
+            content[0]["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["type"] == "text")
+        );
+        assert_eq!(content[1]["tool_use_id"], "b");
+        assert_eq!(content[1]["content"][1]["type"], "image");
+        assert_eq!(content[2]["text"], "Images from failed tool call a:");
+        assert_eq!(content[3]["source"]["data"], png().data_b64);
+        if steer {
+            assert_eq!(content[4]["text"], "next");
+        }
+    }
+}
+
+#[test]
 fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
     let mut req = request("openai");
     req.effort = None;
