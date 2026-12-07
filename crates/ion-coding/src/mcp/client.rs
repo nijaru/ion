@@ -181,10 +181,8 @@ impl Client {
             next: 1,
             secrets,
         };
-        let init = client.initialize(gate).await;
-        if let Err(err) = init {
-            client.close().await?;
-            return Err(err);
+        if let Err(err) = client.initialize(gate).await {
+            return Err(request_failed(err, client.close().await));
         }
         Ok(client)
     }
@@ -311,6 +309,15 @@ impl Client {
 
 fn unobserved(err: &ToolError) -> ToolError {
     ToolError::Unknown(format!("MCP tool outcome was not observed ({err})"))
+}
+
+/// A failed initialize, list, or request reads as a retryable effect until the
+/// connection also fails to close; then both errors must surface together.
+pub(super) fn request_failed(err: ToolError, close: Result<(), ToolError>) -> ToolError {
+    match close {
+        Err(cleanup) => ToolError::Cleanup(format!("{err}; closing MCP connection: {cleanup}")),
+        Ok(()) => err,
+    }
 }
 
 #[derive(Default)]

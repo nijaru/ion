@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::{
-    client::{Client, FRAME_LIMIT, Fault, Gate, Reply, Secrets},
+    client::{Client, FRAME_LIMIT, Fault, Gate, Reply, Secrets, request_failed},
     clip,
     config::{McpConfig, Server},
 };
@@ -167,15 +167,6 @@ impl McpManager {
     }
 }
 
-/// A request error reads as a retryable effect until the connection also fails to
-/// close; then both errors must surface together.
-fn request_failed(err: ToolError, close: Result<(), ToolError>) -> ToolError {
-    match close {
-        Err(cleanup) => ToolError::Cleanup(format!("{err}; closing MCP connection: {cleanup}")),
-        Ok(()) => err,
-    }
-}
-
 impl RestoreTools for McpManager {
     fn restore(&self, names: Vec<String>) -> RestoredTools<'_> {
         Box::pin(async move {
@@ -254,10 +245,7 @@ impl Remote {
                 state.conn = Some(client);
                 Ok(tools)
             }
-            Err(err) => {
-                client.close().await?;
-                Err(err)
-            }
+            Err(err) => Err(request_failed(err, client.close().await)),
         }
     }
 }
@@ -381,5 +369,24 @@ mod tests {
     fn a_clean_close_keeps_the_request_error_alone() {
         let err = request_failed(ToolError::Failed("transport lost".into()), Ok(()));
         assert!(matches!(err, ToolError::Failed(msg) if msg == "transport lost"));
+    }
+
+    #[test]
+    fn an_init_or_list_error_and_a_close_failure_surface_both() {
+        let fold = |err: ToolError| match request_failed(
+            err,
+            Err(ToolError::Cleanup("could not reap MCP subprocess".into())),
+        ) {
+            ToolError::Cleanup(msg) => msg,
+            err => panic!("expected a cleanup failure: {err}"),
+        };
+        let msg = fold(ToolError::Failed("MCP initialization was rejected".into()));
+        assert!(msg.contains("MCP initialization was rejected"), "{msg}");
+        assert!(msg.contains("closing MCP connection"), "{msg}");
+        assert!(msg.contains("could not reap MCP subprocess"), "{msg}");
+        let msg = fold(ToolError::Failed("invalid MCP tools/list result".into()));
+        assert!(msg.contains("invalid MCP tools/list result"), "{msg}");
+        assert!(msg.contains("closing MCP connection"), "{msg}");
+        assert!(msg.contains("could not reap MCP subprocess"), "{msg}");
     }
 }
