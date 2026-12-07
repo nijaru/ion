@@ -73,9 +73,9 @@ impl TuiApp {
     }
 
     fn viewer_header(&self) -> &str {
-        self.workspace_notice.as_deref().unwrap_or(
-            "History · / search · o output · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll · End follows",
-        )
+        self.workspace_notice
+            .as_deref()
+            .unwrap_or("History · Ctrl+Shift+F find · o output · Esc back · Ctrl+End follows")
     }
 
     pub(super) fn viewer_header_rows(&self) -> u16 {

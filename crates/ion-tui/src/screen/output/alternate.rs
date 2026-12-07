@@ -30,7 +30,7 @@ impl<W: Write> ShadowDiff<W> {
             Modes::MOUSE_FORMAT_ON,
             flags | Modes::ALT | Modes::ALT_KITTY | Modes::MOUSE,
         );
-        buf.extend_from_slice(b"\x1b[?1000h\x1b[2J");
+        buf.extend_from_slice(b"\x1b[?1002h\x1b[2J");
         let surface = Surface::Alt {
             inline: matches!(self.surface, Surface::Inline(_)),
         };

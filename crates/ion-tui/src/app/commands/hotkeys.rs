@@ -24,12 +24,12 @@ const KEYS: &[&str] = &[
     "Ctrl+A / Ctrl+E · Hard-line start or end",
     "Home / End · Visual-line start or end",
     "Ctrl+U / Ctrl+K · Delete to start or end of line",
-    "History: / · Search",
-    "History: o · Page captured output",
-    "Captured output: / and n / N · Find and jump to matches",
-    "Captured output: y · Copy the current page (terminal clipboard)",
-    "History: n / N · Next or previous match",
-    "History: End · Follow latest output",
+    "History / Fullscreen: Ctrl+Shift+F · Find",
+    "Find: Enter / Ctrl+G · Next match",
+    "Find: Shift+Enter / Ctrl+Shift+G · Previous match",
+    "History: o · Open captured output",
+    "Captured output: Drag over text · Copy selection (terminal clipboard)",
+    "History: Ctrl+Home / Ctrl+End · Top / follow latest output",
     "// · Send a literal leading slash",
 ];
 

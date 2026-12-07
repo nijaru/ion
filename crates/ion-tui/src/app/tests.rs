@@ -17,7 +17,7 @@ fn key(app: &mut TuiApp, key: Key) {
 }
 
 #[test]
-fn live_scroll_anchor_survives_commit_and_end_resumes_following() {
+fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
     use ion_core::{AttemptId, Entry, Record, WallMs};
     use ion_runtime::Notice;
     use ion_wire::{ContentPart, Message, Role, StopReason};
@@ -25,7 +25,7 @@ fn live_scroll_anchor_survives_commit_and_end_resumes_following() {
     use crate::{Decoder, Mode, Paint, view::Anchor};
 
     for (mode, end) in [
-        (Mode::Viewer, b"\x1b[F".as_slice()),
+        (Mode::Viewer, b"\x1b[1;5F".as_slice()),
         (Mode::Viewer, b"\x1b[4;5~"),
         (Mode::Fullscreen, b"\x1b[57357;5u"),
     ] {
@@ -563,7 +563,7 @@ fn history_finds_a_wrapped_running_tool_and_follows_when_it_finishes() {
         },
     );
     app.update_live(Paint::Stream);
-    key(&mut app, Key::Char('/'));
+    key(&mut app, Key::CtrlShift('f'));
     for c in "123456789".chars() {
         key(&mut app, Key::Char(c));
     }

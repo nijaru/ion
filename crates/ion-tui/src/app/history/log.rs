@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use ion_core::{ArtifactRef, Item, ItemKind};
 
 use crate::{
@@ -9,9 +11,10 @@ use crate::{
     },
 };
 
-use super::TuiApp;
+use super::{FIND_KEY, TuiApp, direction};
 
 mod find;
+mod selection;
 use find::{Find, Hit};
 pub(crate) use find::{Matches, Scan};
 
@@ -36,6 +39,7 @@ pub(crate) struct Log {
     top: usize,
     jump: Option<usize>,
     find: Option<Find>,
+    selection: Option<selection::Selection>,
     copy: Option<String>,
     feedback: Option<&'static str>,
 }
@@ -79,6 +83,7 @@ impl Log {
             top: 0,
             jump: None,
             find: None,
+            selection: None,
             copy: None,
             feedback: None,
         })
@@ -103,12 +108,10 @@ impl Log {
     }
 
     pub fn find_request(&self) -> Option<FindRequest> {
-        let Some(Find::Scan(query)) = &self.find else {
-            return None;
-        };
+        let query = self.find.as_ref()?.pending(Instant::now())?;
         Some(FindRequest {
             artifact: self.req.artifact.clone(),
-            query: query.clone(),
+            query: query.into(),
         })
     }
 
@@ -116,29 +119,21 @@ impl Log {
         if self.find_request().as_ref() != Some(req) {
             return;
         }
-        let query = req.query.clone();
-        self.find = Some(match out {
-            Ok(found) => {
-                let at = match &self.page {
-                    Page::Text { rows, .. } => rows.starts.get(self.top).copied().unwrap_or(0),
-                    _ => 0,
-                };
-                let mut i = found
-                    .hits
-                    .partition_point(|hit| (hit.page, hit.at) < (self.req.start, at));
-                if i == found.hits.len() {
-                    i = 0
-                }
-                if let Some(&hit) = found.hits.get(i) {
-                    self.go_to(hit)
-                }
-                Find::Done { query, found, i }
-            }
-            Err(message) => Find::Error { query, message },
-        });
+        let at = match &self.page {
+            Page::Text { rows, .. } => rows.starts.get(self.top).copied().unwrap_or(0),
+            _ => 0,
+        };
+        if let Some(hit) = self
+            .find
+            .as_mut()
+            .and_then(|s| s.found(out, (self.req.start, at)))
+        {
+            self.go_to(hit);
+        }
     }
 
     fn go_to(&mut self, hit: Hit) {
+        self.selection = None;
         self.go_to_page(hit.page);
         self.jump = Some(hit.at);
     }
@@ -147,6 +142,7 @@ impl Log {
         if self.req.start != start {
             self.req.start = start;
             self.top = 0;
+            self.selection = None;
             self.page = Page::Loading;
         }
     }
@@ -163,54 +159,23 @@ impl Log {
 
     fn key(&mut self, key: Key, h: usize) {
         self.feedback = None;
-        if self.find.as_mut().is_some_and(|s| s.key(key)) {
-            return;
-        }
-        match key {
-            Key::Char('/') => {
-                let query = self
-                    .find
-                    .take()
-                    .map_or_else(String::new, |s| s.query().to_owned());
-                self.find = Some(Find::Edit(query));
-                return;
-            }
-            Key::Char('n' | 'N') => {
-                if let Some(hit) = self
-                    .find
-                    .as_mut()
-                    .and_then(|s| s.step(key == Key::Char('N')))
-                {
+        if let Some(find) = &mut self.find {
+            if let Some(by) = direction(key) {
+                if let Some(hit) = find.step(by) {
                     self.go_to(hit);
                 }
                 return;
             }
-            Key::Char('y') => {
-                if let Page::Text { text, .. } = &self.page
-                    && !text.is_empty()
-                {
-                    self.copy = Some(
-                        text.replace("\r\n", "\n")
-                            .replace('\r', "\n")
-                            .chars()
-                            .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
-                            .collect(),
-                    );
-                }
-                if self.copy.as_ref().is_none_or(String::is_empty) {
-                    self.copy = None;
-                    self.feedback = Some("No page text to copy");
-                }
+            if find.input(key) {
                 return;
             }
-            _ => {}
         }
         let last = (self.req.artifact.bytes - 1) / PAGE * PAGE;
         let start = match key {
             Key::Left => self.req.start.saturating_sub(PAGE),
             Key::Right => self.req.start.saturating_add(PAGE).min(last),
-            Key::Home => 0,
-            Key::End => last,
+            Key::CtrlHome => 0,
+            Key::CtrlEnd => last,
             Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
                 let by = match key {
                     Key::Up => -1,
@@ -227,12 +192,28 @@ impl Log {
         self.go_to_page(start);
     }
 
+    pub fn cancel_drag(&mut self) {
+        self.selection = None;
+    }
+
     pub fn scroll(&mut self, by: isize, h: usize) {
+        self.selection = None;
         if let Page::Text { rows, .. } = &self.page {
-            self.top = self
+            let top = self
                 .top
                 .saturating_add_signed(by)
                 .min(rows.rows.len().saturating_sub(h));
+            if top == self.top {
+                if by < 0 && self.req.start > 0 {
+                    self.go_to_page(self.req.start.saturating_sub(PAGE));
+                    self.jump = Some(usize::MAX);
+                } else if by > 0 && self.req.start.saturating_add(PAGE) < self.req.artifact.bytes {
+                    self.go_to_page(self.req.start + PAGE);
+                    self.jump = None;
+                }
+            } else {
+                self.top = top;
+            }
         }
     }
 
@@ -256,7 +237,7 @@ impl Log {
             } else if let Some(find) = &self.find {
                 find.footer(w)
             } else {
-                clip("←/→ page · / find · y copy · Esc back", w)
+                clip("Ctrl+Shift+F find · Drag to copy · Esc back", w)
             };
             frame.put_str(0, h - 1, &footer, DIM);
         }
@@ -301,8 +282,18 @@ impl Log {
                     .and_then(Find::hit)
                     .filter(|hit| hit.page == self.req.start)
                     .map(|hit| row_at(hit.at));
+                let selection = self
+                    .selection
+                    .as_ref()
+                    .and_then(selection::Selection::range);
                 for (i, (y, row)) in (1..h - 1).zip(rows.rows.iter().skip(self.top)).enumerate() {
-                    if selected == Some(self.top + i) {
+                    let i = self.top + i;
+                    if let Some(spans) = selection
+                        .as_ref()
+                        .and_then(|r| selection::highlight(text, rows, i, r))
+                    {
+                        frame.put_spans(0, y, &spans, w);
+                    } else if selected == Some(i) {
                         frame.put_str(
                             0,
                             y,
@@ -339,7 +330,11 @@ impl TuiApp {
             return false;
         };
         match key {
-            Key::Escape | Key::Ctrl('c') if log.find.is_some() => {
+            FIND_KEY if log.find.is_none() => {
+                log.find = Some(Find::default());
+                log.feedback = None;
+            }
+            FIND_KEY | Key::Escape | Key::Ctrl('c') if log.find.is_some() => {
                 log.find = None;
                 log.jump = None;
                 log.feedback = None;

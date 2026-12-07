@@ -13,7 +13,7 @@ impl Modes {
     pub(crate) const PASTE: u8 = 8;
     pub(crate) const MOUSE: u8 = 16;
     pub(crate) const MOUSE_FORMAT_ON: &[u8] = b"\x1b[?1006h";
-    pub(crate) const MOUSE_OFF: &[u8] = b"\x1b[?1000l\x1b[?1006l";
+    pub(crate) const MOUSE_OFF: &[u8] = b"\x1b[?1002l\x1b[?1006l";
 
     pub(crate) fn get(&self) -> u8 {
         self.0.load(Ordering::Relaxed)

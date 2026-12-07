@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crate::{
     Key,
     display::{clip, clip_left},
@@ -18,97 +20,113 @@ pub(crate) struct Matches {
     pub capped: bool,
 }
 
-pub(super) enum Find {
-    Edit(String),
-    Scan(String),
+#[derive(Default)]
+pub(super) struct Find {
+    query: String,
+    state: State,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Empty,
+    Scan(Instant),
     Done {
-        query: String,
         found: Matches,
         i: usize,
     },
-    Error {
-        query: String,
-        message: String,
-    },
+    Error(String),
 }
 
 impl Find {
-    pub fn query(&self) -> &str {
-        match self {
-            Self::Edit(s)
-            | Self::Scan(s)
-            | Self::Done { query: s, .. }
-            | Self::Error { query: s, .. } => s,
-        }
+    pub fn pending(&self, now: Instant) -> Option<&str> {
+        matches!(self.state, State::Scan(at) if at <= now).then_some(&self.query)
     }
 
-    pub fn key(&mut self, key: Key) -> bool {
-        let Self::Edit(query) = self else {
-            return false;
-        };
+    pub fn input(&mut self, key: Key) -> bool {
         match key {
-            Key::Char(c) if !c.is_control() => insert(query, c.encode_utf8(&mut [0; 4])),
+            Key::Char(c) if !c.is_control() => return self.paste(c.encode_utf8(&mut [0; 4])),
             Key::Backspace => {
-                query.pop();
+                self.query.pop();
             }
-            Key::Ctrl('u') => query.clear(),
-            Key::Enter if !query.is_empty() => *self = Self::Scan(std::mem::take(query)),
-            _ => {}
+            Key::Ctrl('u') => self.query.clear(),
+            _ => return false,
         }
+        self.edited();
         true
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
-        let Self::Edit(query) = self else {
-            return false;
-        };
-        insert(query, text);
+        let n = self.query.len();
+        insert(&mut self.query, text);
+        if n != self.query.len() {
+            self.edited();
+        }
         true
     }
 
+    fn edited(&mut self) {
+        self.state = if self.query.is_empty() {
+            State::Empty
+        } else {
+            // Don't restart disk scans for each key in a burst.
+            State::Scan(Instant::now() + Duration::from_millis(80))
+        };
+    }
+
+    pub fn found(&mut self, out: Result<Matches, String>, origin: (u64, usize)) -> Option<Hit> {
+        self.state = match out {
+            Ok(found) => {
+                let i = found
+                    .hits
+                    .partition_point(|hit| (hit.page, hit.at) < origin);
+                let i = if i == found.hits.len() { 0 } else { i };
+                State::Done { found, i }
+            }
+            Err(message) => State::Error(message),
+        };
+        self.hit()
+    }
+
     pub fn hit(&self) -> Option<Hit> {
-        match self {
-            Self::Done { found, i, .. } => found.hits.get(*i).copied(),
+        match &self.state {
+            State::Done { found, i } => found.hits.get(*i).copied(),
             _ => None,
         }
     }
 
-    pub fn step(&mut self, back: bool) -> Option<Hit> {
-        if let Self::Done { found, i, .. } = self {
+    pub fn step(&mut self, by: isize) -> Option<Hit> {
+        if let State::Done { found, i } = &mut self.state {
             let n = found.hits.len();
             if n != 0 {
-                *i = (*i + if back { n - 1 } else { 1 }) % n;
+                *i = (*i + if by < 0 { n - 1 } else { 1 }) % n;
             }
         }
         self.hit()
     }
 
     pub fn footer(&self, w: u16) -> String {
-        match self {
-            Self::Edit(query) => {
-                let keys = if w >= 32 {
-                    " · Enter find · Esc clear"
-                } else {
-                    ""
-                };
-                let room = w.saturating_sub(keys.len() as u16 + 2);
-                clip(&format!("/{}_{}", clip_left(query, room), keys), w)
-            }
-            Self::Scan(s) => clip(&format!("Searching for {s}… · Esc cancels"), w),
-            Self::Error { message, .. } => clip(&format!("Search failed: {message} · / retry"), w),
-            Self::Done { found, i, .. } if !found.hits.is_empty() => {
+        let status = match &self.state {
+            State::Empty => "Find".into(),
+            State::Scan(_) => "Searching…".into(),
+            State::Error(e) => format!("Search failed: {e}"),
+            State::Done { found, i } if !found.hits.is_empty() => {
                 let flag = if found.capped { "+" } else { "" };
-                clip(
-                    &format!(
-                        "{}/{}{flag} · n/N match · y copy · / find",
-                        i + 1,
-                        found.hits.len()
-                    ),
-                    w,
-                )
+                format!("{}/{}{flag}", i + 1, found.hits.len())
             }
-            Self::Done { .. } => clip("No matches · / find · Esc clear", w),
-        }
+            State::Done { .. } => "No matches".into(),
+        };
+        let keys = if w >= 64 {
+            " · Enter/Shift+Enter · Esc close"
+        } else {
+            ""
+        };
+        let room =
+            w.saturating_sub(crate::display::width(&status, w) as u16 + keys.len() as u16 + 4);
+        clip(
+            &format!("{status} · {}_{keys}", clip_left(&self.query, room)),
+            w,
+        )
     }
 }
 

@@ -29,6 +29,9 @@ impl TuiApp {
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
             TermEvent::Paste(text) if self.log.is_some() => self.paste_log(&text),
+            TermEvent::Pointer { kind, x, y } if let Some(log) = &mut self.log => {
+                log.pointer(kind, x, y, self.size)
+            }
             TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
                 log.scroll(
                     isize::from(n) * 3,
@@ -65,6 +68,9 @@ impl TuiApp {
                 true
             }
             TermEvent::Resize(w, h) => {
+                if let Some(log) = &mut self.log {
+                    log.cancel_drag();
+                }
                 self.complete.invalidate_paint();
                 self.resize(w, h);
                 true
@@ -177,6 +183,9 @@ impl TuiApp {
                     self.actions.push_front(Action::Exit);
                 }
             }
+            super::history::FIND_KEY if self.mode == Mode::Fullscreen => {
+                self.search_from_fullscreen()
+            }
             Key::Ctrl('o') if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('o') => self.set_mode(Mode::Viewer),
             Key::ToggleFullscreen => {
@@ -199,7 +208,7 @@ impl TuiApp {
             Key::Up | Key::Down if self.mode == Mode::Viewer => {
                 self.scroll(if key == Key::Up { -1 } else { 1 });
             }
-            Key::End if self.mode == Mode::Viewer => self.viewport.follow(),
+            Key::CtrlHome if self.mode != Mode::Inline => self.scroll(isize::MIN),
             Key::CtrlEnd if self.mode != Mode::Inline => self.viewport.follow(),
             _ if self.mode != Mode::Viewer => return self.composer.key(key),
             _ => return false,

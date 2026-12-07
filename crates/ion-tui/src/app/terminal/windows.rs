@@ -5,7 +5,7 @@ use std::{
 };
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
     terminal,
 };
 
@@ -220,11 +220,20 @@ fn translate(ev: Event) -> Option<TermEvent> {
         Event::Paste(s) if s.contains('\x03') => return Some(TermEvent::PasteAborted),
         Event::Paste(s) if s.len() > PASTE_LIMIT => return Some(TermEvent::PasteTooLarge),
         Event::Mouse(mouse) => {
-            return match mouse.kind {
-                MouseEventKind::ScrollUp => Some(TermEvent::MouseWheel(-1)),
-                MouseEventKind::ScrollDown => Some(TermEvent::MouseWheel(1)),
-                _ => None,
+            use crate::Pointer;
+            let kind = match mouse.kind {
+                MouseEventKind::ScrollUp => return Some(TermEvent::MouseWheel(-1)),
+                MouseEventKind::ScrollDown => return Some(TermEvent::MouseWheel(1)),
+                MouseEventKind::Down(MouseButton::Left) => Pointer::Down,
+                MouseEventKind::Drag(MouseButton::Left) => Pointer::Drag,
+                MouseEventKind::Up(MouseButton::Left) => Pointer::Up,
+                _ => return None,
             };
+            return Some(TermEvent::Pointer {
+                kind,
+                x: mouse.column,
+                y: mouse.row,
+            });
         }
         Event::Paste(s) => return Some(TermEvent::Paste(s)),
         Event::Key(key) if key.kind != KeyEventKind::Release => key,
@@ -258,6 +267,7 @@ fn translate(ev: Event) -> Option<TermEvent> {
         KeyCode::Up if mods.contains(KeyModifiers::ALT) => Key::AltUp,
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
+        KeyCode::Home if mods.contains(KeyModifiers::CONTROL) => Key::CtrlHome,
         KeyCode::Home => Key::Home,
         KeyCode::End if mods.contains(KeyModifiers::CONTROL) => Key::CtrlEnd,
         KeyCode::End => Key::End,

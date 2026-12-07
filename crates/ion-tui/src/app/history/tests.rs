@@ -60,33 +60,47 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
     );
     assert_eq!(app.active, Some(TurnId(1)));
 
-    keys(&mut app, b"\x0f/needle");
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
     assert_eq!(app.mode(), Mode::Viewer);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let header: String = frame.cells()[..80].iter().map(|c| c.ch).collect();
-    assert!(header.starts_with("Search: needle_ · 1/2 · Enter jump · Esc clear"));
-
+    assert!(header.starts_with("Search: needle_ · 1/2 · Enter/Shift+Enter · Esc close"));
+    assert!(highlighted(&mut app).contains("+NeEdLe in diff"));
     keys(&mut app, b"\r");
-    assert!(highlighted(&mut app).contains("+NeEdLe in diff"));
-    keys(&mut app, b"n");
     assert!(highlighted(&mut app).contains("NEEDLE in output"));
-    keys(&mut app, b"n");
+    keys(&mut app, b"\x07");
     assert!(highlighted(&mut app).contains("+NeEdLe in diff"));
-    keys(&mut app, b"N");
+    keys(&mut app, b"\x1b[13;2u");
     assert!(highlighted(&mut app).contains("NEEDLE in output"));
+    keys(&mut app, b"\x1b[103;6u");
+    assert!(highlighted(&mut app).contains("+NeEdLe in diff"));
 
     keys(&mut app, b"\x1b");
     assert_eq!(app.mode(), Mode::Viewer);
     assert!(highlighted(&mut app).is_empty());
 
-    keys(&mut app, b"/cancel\x1b");
+    keys(&mut app, b"\x1b[102;6ucancel\x1b");
     assert!(app.search.is_none());
     assert_eq!(app.mode(), Mode::Viewer);
     keys(&mut app, b"\x1b");
     assert_eq!(app.mode(), Mode::Inline);
     assert_eq!(app.next_action(), None);
     assert_eq!(app.active, Some(TurnId(1)));
+}
+
+#[test]
+fn fullscreen_find_uses_the_pi_chord_and_returns_to_the_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.set_mode(Mode::Fullscreen);
+    keys(&mut app, b"/draft");
+    assert!(app.search.is_none());
+    keys(&mut app, b"\x1b[102;6u/ny");
+    assert_eq!(app.search.as_ref().unwrap().query, "/ny");
+    keys(&mut app, b"\x1b");
+    assert_eq!(app.mode(), Mode::Fullscreen);
+    assert_eq!(app.composer().text(), "/draft");
+    assert!(app.next_action().is_none());
 }
 
 #[test]
@@ -98,7 +112,8 @@ fn wrapped_phrase_jumps_to_its_starting_row() {
         "bash",
         "before\n0123456789 Alpha BETA gamma\nafter".into(),
     );
-    keys(&mut app, b"\x0f/alpha beta\r");
+    keys(&mut app, b"\x0f\x1b[102;6ualpha beta");
+    app.update_search();
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     let layout = app.dock_layout();
@@ -114,22 +129,17 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
     let mut app = TuiApp::new(24, 8);
     tool(&mut app, 1, "bash", query.into());
     tool(&mut app, 2, "bash", query.into());
-    keys(&mut app, b"\x0f/a very long search phrase");
-    for confirm in [false, true] {
-        if confirm {
-            keys(&mut app, b"\r");
-        }
-        for (w, tail, escape) in [(10, "…rase", false), (16, "…phrase", true)] {
-            app.resize(w, 8);
-            let layout = app.dock_layout();
-            let frame = app.frame(&layout);
-            let header: String = frame.cells()[..usize::from(w)]
-                .iter()
-                .map(|c| c.ch)
-                .collect();
-            assert!(header.starts_with(&format!("/{tail} 1/2")), "{header:?}");
-            assert_eq!(header.trim_end().ends_with("Esc"), escape, "{header:?}");
-        }
+    keys(&mut app, b"\x0f\x1b[102;6ua very long search phrase");
+    for (w, tail, escape) in [(10, "…rase", false), (16, "…phrase", true)] {
+        app.resize(w, 8);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let header: String = frame.cells()[..usize::from(w)]
+            .iter()
+            .map(|c| c.ch)
+            .collect();
+        assert!(header.starts_with(&format!("?{tail} 1/2")), "{header:?}");
+        assert_eq!(header.trim_end().ends_with("Esc"), escape, "{header:?}");
     }
 }
 
@@ -140,7 +150,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     for seq in 2..=520 {
         tool(&mut app, seq, "bash", "ordinary output".into());
     }
-    keys(&mut app, b"\x0f/needle\r");
+    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
     let committed = app.search.as_ref().unwrap().committed.as_ptr();
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
     for (text, n) in [("partial nee", 0), ("partial needle", 1), ("replaced", 0)] {
@@ -159,7 +169,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
         assert_eq!(search.committed.as_ptr(), committed);
         assert_eq!(search.live.len(), n);
         if n != 0 {
-            keys(&mut app, b"n");
+            keys(&mut app, b"\r");
             assert_eq!(highlighted(&mut app), "partial needle");
         } else {
             assert!(highlighted(&mut app).contains("needle in history"));
@@ -198,7 +208,7 @@ fn history_search_refreshes_when_an_artifact_arrives() {
         },
     }))
     .unwrap();
-    keys(&mut app, b"\x0f/needle\r");
+    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
     assert_eq!(app.search.as_ref().unwrap().len(), 0);
 
     app.viewport.artifact_loaded(
@@ -212,7 +222,7 @@ fn history_search_refreshes_when_an_artifact_arrives() {
     );
     app.update_search();
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
-    keys(&mut app, b"n");
+    keys(&mut app, b"\r");
     assert!(highlighted(&mut app).contains("needle in capture"));
 }
 
@@ -251,13 +261,13 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
     })
     .unwrap();
     app.update_live(crate::Paint::Stream);
-    keys(&mut app, b"\x0f");
+    keys(&mut app, b"\x0f\x1b[102;6u");
     for (keys_with_query, hits) in [
-        (b"/alpha beta\r".as_slice(), 0),
-        (b"/beta gamma\r", 0),
-        (b"/delta epsilon\r", 0),
-        (b"/delta\r", 1),
-        (b"/epsilon\r", 1),
+        (b"\x15alpha beta\r".as_slice(), 0),
+        (b"\x15beta gamma\r", 0),
+        (b"\x15delta epsilon\r", 0),
+        (b"\x15delta\r", 1),
+        (b"\x15epsilon\r", 1),
     ] {
         keys(&mut app, keys_with_query);
         assert_eq!(

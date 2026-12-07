@@ -25,10 +25,18 @@ pub enum Key {
     Down,
     Home,
     End,
+    CtrlHome,
     CtrlEnd,
     PageUp,
     PageDown,
     ToggleFullscreen,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Pointer {
+    Down,
+    Drag,
+    Up,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,6 +46,7 @@ pub enum TermEvent {
     PasteTooLarge,
     PasteAborted,
     MouseWheel(i16),
+    Pointer { kind: Pointer, x: u16, y: u16 },
     Resize(u16, u16),
 }
 
@@ -242,13 +251,20 @@ fn sequence(params: &[u8], end: u8) -> Option<TermEvent> {
     if let Some(mouse) = params.strip_prefix('<') {
         let mut parts = mouse.split(';');
         let button = parts.next()?.parse::<u8>().ok()?;
-        let _: u16 = parts.next()?.parse().ok()?;
-        let _: u16 = parts.next()?.parse().ok()?;
-        return match (end, button & !(4 | 8 | 16), parts.next()) {
-            (b'M', 64, None) => Some(TermEvent::MouseWheel(-1)),
-            (b'M', 65, None) => Some(TermEvent::MouseWheel(1)),
-            _ => None,
+        let x = parts.next()?.parse::<u16>().ok()?.checked_sub(1)?;
+        let y = parts.next()?.parse::<u16>().ok()?.checked_sub(1)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let kind = match (end, button & !(4 | 8 | 16)) {
+            (b'M', 64) => return Some(TermEvent::MouseWheel(-1)),
+            (b'M', 65) => return Some(TermEvent::MouseWheel(1)),
+            (b'M', 0) => Pointer::Down,
+            (b'M', 32) => Pointer::Drag,
+            (b'm', 0) => Pointer::Up,
+            _ => return None,
         };
+        return Some(TermEvent::Pointer { kind, x, y });
     }
     key_sequence(params, end).map(TermEvent::Key)
 }
@@ -266,7 +282,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         b'B' => Some(Key::Down),
         b'C' => code(57351, flags),
         b'D' => code(57350, flags),
-        b'H' => Some(Key::Home),
+        b'H' => code(57356, flags),
         b'F' => code(57357, flags),
         b'Z' => Some(Key::ShiftTab),
         b'u' => {
@@ -281,7 +297,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
             code(n, flags)
         }
         b'~' => match first {
-            "1" | "7" => Some(Key::Home),
+            "1" | "7" => code(57356, flags),
             "3" => code(57349, flags),
             "4" | "8" => code(57357, flags),
             "5" => Some(Key::PageUp),
@@ -317,6 +333,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57353 => Some(Key::Down),
         57354 => Some(Key::PageUp),
         57355 => Some(Key::PageDown),
+        57356 if mods & 4 != 0 => Some(Key::CtrlHome),
         57356 => Some(Key::Home),
         57357 if mods & 4 != 0 => Some(Key::CtrlEnd),
         57357 => Some(Key::End),

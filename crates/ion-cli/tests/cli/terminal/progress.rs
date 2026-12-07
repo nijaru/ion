@@ -20,7 +20,7 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
     let command = "printf x >> effects; awk 'BEGIN {for(i=0;i<1023;i++) printf \"%063d\\n\", i}'; \
         printf '%062d\\033[31m%s%s\\033[0m\\n' 0 MIDDLE_ DIAGNOSTIC; \
         awk 'BEGIN {for(i=0;i<900;i++) printf \"%063d\\n\", i}'; \
-        printf '\\033[31m%s%s\\033[0m\\n' middle_ diagnostic; \
+        printf '\\033[31m%s%s %s\\033[0m\\n' middle_ diagnostic SECOND; \
         awk 'BEGIN {for(i=0;i<700;i++) printf \"%063d\\n\", i}'";
     respond(&mut conn, &[
         json!({"choices":[{"index":0,"delta":{"tool_calls":[
@@ -58,11 +58,12 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
     tty.send("\x1b[C\x1b[C\x1b[C\x1b[C").await;
     let page = tty.take_until("MIDDLE_DIAGNOSTIC").await;
     assert!(!String::from_utf8_lossy(&page).contains("31mMIDDLE_DIAGNOSTIC"));
-    tty.send("/\x1b[200~middle_diagnostic\x1b[201~\r").await;
+    tty.send("\x1b[102;6u\x1b[200~middle_diagnostic\x1b[201~")
+        .await;
     tty.until("1/2").await;
-    tty.send("n").await;
-    tty.until("middle_diagnostic").await;
-    tty.send("y").await;
+    tty.send("\x07").await;
+    tty.until("middle_diagnostic SECOND").await;
+    tty.send("\x1b[<0;1;2M\x1b[<32;17;2M\x1b[<0;17;2m").await;
     let response = tty.take_until("\x07").await;
     let prefix = b"\x1b]52;c;";
     let at = response
@@ -70,14 +71,9 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
         .position(|w| w == prefix)
         .unwrap();
     let encoded = &response[at + prefix.len()..response.len() - 1];
-    assert!(encoded.len() > 100 && encoded.len() <= 4 * 16384_usize.div_ceil(3));
-    assert!(
-        encoded
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(b))
-    );
+    assert_eq!(encoded, b"bWlkZGxlX2RpYWdub3N0aWM=");
     tty.until("copy requested").await;
-    tty.send("N").await;
+    tty.send("\x1b[103;6u").await;
     tty.until("MIDDLE_DIAGNOSTIC").await;
     tty.send("\x1b[27u\x1b[27u").await;
     tty.until("History").await;

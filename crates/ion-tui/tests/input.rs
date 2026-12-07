@@ -135,15 +135,19 @@ fn ctrl_c_aborts_paste_without_submitting_or_interrupting() {
 }
 
 #[test]
-fn sgr_mouse_ignores_clicks_releases_motion_and_horizontal_wheel() {
+fn sgr_mouse_routes_selection_and_vertical_wheel_only() {
+    use ion_tui::Pointer;
     let mut dec = Decoder::default();
     assert!(dec.feed(b"\x1b[<64;1;").is_empty());
     assert_eq!(dec.expire_escape(), None);
     assert_eq!(
-        dec.feed(b"2M\x1b[<65;1;2M\x1b[<0;1;2M\x1b[<64;1;2m\x1b[<96;1;2M\x1b[<66;1;2Mx"),
+        dec.feed(b"2M\x1b[<65;1;2M\x1b[<0;1;2M\x1b[<32;8;2M\x1b[<0;8;2m\x1b[<64;1;2m\x1b[<96;1;2M\x1b[<66;1;2Mx"),
         [
             TermEvent::MouseWheel(-1),
             TermEvent::MouseWheel(1),
+            TermEvent::Pointer { kind: Pointer::Down, x: 0, y: 1 },
+            TermEvent::Pointer { kind: Pointer::Drag, x: 7, y: 1 },
+            TermEvent::Pointer { kind: Pointer::Up, x: 7, y: 1 },
             TermEvent::Key(Key::Char('x')),
         ]
     );

@@ -23,8 +23,8 @@ use rustix::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-const MODE_ON: &str = "\x1b[?1049h\x1b[>5u\x1b[?1006h\x1b[?1000h";
-const MODE_OFF: &str = "\x1b[?1000l\x1b[?1006l\x1b[<u\x1b[?1049l\x1b[<u\x1b[?2004l";
+const MODE_ON: &str = "\x1b[?1049h\x1b[>5u\x1b[?1006h\x1b[?1002h";
+const MODE_OFF: &str = "\x1b[?1002l\x1b[?1006l\x1b[<u\x1b[?1049l\x1b[<u\x1b[?2004l";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[test]

@@ -41,12 +41,13 @@ opens the session picker. Reopening does not rerun any work. While a shell
 command runs, the TUI shows a short output tail. Once it settles, open
 History (`Ctrl+O`) and press `o` to page the captured output. This opens
 the tool at the top of the History view, or the latest captured output if
-no tool is there. Use `←`/`→` to change pages. Press `/`, type a search,
-and press `Enter` to find text anywhere in that capture, including beyond
-the History preview. `n`/`N` jump between matches. Search ignores ASCII
-case; if the count shows `4096+`, narrow the query. `y` requests a plain-text
-clipboard copy of the current page (requires terminal OSC 52 support).
-`Esc` clears the search, then returns to History.
+no tool is there. In History, Fullscreen, or the output viewer,
+`Ctrl+Shift+F` opens Find. `Enter`/`Ctrl+G` moves to the next match;
+`Shift+Enter`/`Ctrl+Shift+G` moves to the previous one. `Esc` closes Find.
+In the output viewer, Find searches beyond the History preview and ignores
+ASCII case. If the count shows `4096+`, narrow the query. Drag over text to
+copy that selection (requires terminal OSC 52 support). Use `←`/`→` to
+change output pages and `Esc` to return to History.
 
 Inline is the default and preserves the shell’s native scrollback. Some
 terminals can move the visible draft into scrollback during a sharp resize,

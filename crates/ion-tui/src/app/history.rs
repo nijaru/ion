@@ -11,6 +11,16 @@ use super::TuiApp;
 
 pub(crate) mod log;
 
+pub(super) const FIND_KEY: Key = Key::CtrlShift('f');
+
+fn direction(key: Key) -> Option<isize> {
+    match key {
+        Key::Enter | Key::Ctrl('g') => Some(1),
+        Key::ShiftEnter | Key::CtrlShift('g') => Some(-1),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Committed {
     len: usize,
@@ -23,7 +33,8 @@ struct Committed {
 #[derive(Default)]
 pub(super) struct Search {
     query: String,
-    confirmed: bool,
+    jump: bool,
+    from_fullscreen: bool,
     committed: Vec<Hit>,
     live: Vec<Hit>,
     selected: usize,
@@ -48,11 +59,9 @@ impl Search {
     pub fn header(&self, w: u16) -> String {
         let at = self.hit().map_or(0, |_| self.selected + 1);
         let n = self.len();
-        let (caret, full, short) = if self.confirmed {
-            ("", " · n/N next/prev · Esc clear", " · Esc")
-        } else {
-            ("_", " · Enter jump · Esc clear", " · Enter · Esc")
-        };
+        let caret = "_";
+        let full = " · Enter/Shift+Enter · Esc close";
+        let short = " · Esc";
         let count = format!(" · {at}/{n}");
         let query = &self.query;
         let cols = width(query, w);
@@ -78,13 +87,13 @@ impl Search {
         for keys in [escape.as_str(), &count] {
             let used = 1 + width(keys, w);
             if used + min_query <= usize::from(w) {
-                return format!("/{}{keys}", clip_left(query, w - used as u16));
+                return format!("?{}{keys}", clip_left(query, w - used as u16));
             }
         }
         if w == 0 {
             return String::new();
         }
-        format!("/{}", clip_left(query, w - 1))
+        format!("?{}", clip_left(query, w - 1))
     }
 
     fn insert(&mut self, text: &str) {
@@ -100,6 +109,7 @@ impl Search {
 
     fn query_changed(&mut self) {
         self.scanned = None;
+        self.jump = true;
         self.live_changed();
     }
 
@@ -116,7 +126,7 @@ impl TuiApp {
     }
 
     pub(super) fn paste_search(&mut self, text: &str) -> bool {
-        if let Some(search) = self.search.as_mut().filter(|s| !s.confirmed) {
+        if let Some(search) = self.search.as_mut() {
             search.insert(text);
             return true;
         }
@@ -144,6 +154,7 @@ impl TuiApp {
         if !scan && !scan_live {
             return;
         }
+        let jump = std::mem::take(&mut search.jump);
         let old = search.hit();
         let query = normalize(&search.query);
         if scan {
@@ -157,7 +168,9 @@ impl TuiApp {
             search.live_dirty = false;
             search.live_lead = lead;
         }
-        if search.hit() != old {
+        if jump {
+            search.selected = 0;
+        } else if search.hit() != old {
             search.selected = old
                 .and_then(|hit| {
                     if scan && let Some(i) = search.committed.iter().position(|&h| h == hit) {
@@ -171,7 +184,7 @@ impl TuiApp {
                 })
                 .unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
         }
-        if search.confirmed && self.viewport.is_at_hit() {
+        if jump || self.viewport.is_at_hit() {
             if let Some(hit) = search.hit() {
                 self.viewport.jump(hit);
             } else {
@@ -180,47 +193,64 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn search_from_fullscreen(&mut self) {
+        self.set_mode(super::Mode::Viewer);
+        self.search = Some(Search {
+            from_fullscreen: true,
+            ..Search::default()
+        });
+    }
+
+    fn close_search(&mut self) {
+        if let Some(search) = self.search.take() {
+            self.viewport.leave_hit();
+            if search.from_fullscreen {
+                self.set_mode(super::Mode::Fullscreen);
+            }
+        }
+    }
+
     pub(super) fn search_key(&mut self, key: Key) -> bool {
-        if let Some(search) = &mut self.search {
-            match key {
-                Key::Escape => {
-                    self.search = None;
-                    self.viewport.leave_hit();
+        if key == FIND_KEY {
+            if self.search.is_some() {
+                self.close_search();
+            } else {
+                self.search = Some(Search::default());
+            }
+            return true;
+        }
+        let Some(search) = &mut self.search else {
+            return false;
+        };
+        match key {
+            Key::Escape => self.close_search(),
+            Key::Backspace => {
+                if let Some((i, _)) = search.query.grapheme_indices(true).next_back() {
+                    search.query.truncate(i);
+                    search.query_changed();
                 }
-                Key::Enter if !search.confirmed => {
-                    search.confirmed = true;
-                    self.update_search();
-                    if let Some(hit) = self.search.as_ref().and_then(Search::hit) {
+            }
+            Key::Ctrl('u') => {
+                search.query.clear();
+                search.query_changed();
+            }
+            Key::Char(c) => search.insert(c.encode_utf8(&mut [0; 4])),
+            key if let Some(by) = direction(key) => {
+                let pending = search.jump;
+                self.update_search();
+                if let Some(search) = &mut self.search
+                    && search.len() != 0
+                {
+                    let n = search.len();
+                    if !pending {
+                        search.selected = (search.selected + if by < 0 { n - 1 } else { 1 }) % n;
+                    }
+                    if let Some(hit) = search.hit() {
                         self.viewport.jump(hit);
                     }
                 }
-                Key::Backspace if !search.confirmed => {
-                    if let Some((i, _)) = search.query.grapheme_indices(true).next_back() {
-                        search.query.truncate(i);
-                        search.query_changed();
-                    }
-                }
-                Key::Char(c) if !search.confirmed => search.insert(c.encode_utf8(&mut [0; 4])),
-                Key::Char('n' | 'N') => {
-                    self.update_search();
-                    if let Some(search) = &mut self.search
-                        && search.len() != 0
-                    {
-                        let n = search.len();
-                        let by = if key == Key::Char('n') { 1 } else { n - 1 };
-                        search.selected = (search.selected + by) % n;
-                        if let Some(hit) = search.hit() {
-                            self.viewport.jump(hit);
-                        }
-                    }
-                }
-                Key::Char('/') => self.search = Some(Search::default()),
-                _ => return false,
             }
-        } else if key == Key::Char('/') {
-            self.search = Some(Search::default());
-        } else {
-            return false;
+            _ => return false,
         }
         true
     }
