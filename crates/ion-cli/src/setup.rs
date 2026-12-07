@@ -40,7 +40,7 @@ pub struct Setup {
     mcp_cfg: McpConfig,
     notice: Option<String>,
     continuation: Option<reopen::Continuation>,
-    paused: Option<reopen::Paused>,
+    paused_cwd: Option<PathBuf>,
 }
 
 impl Setup {
@@ -57,18 +57,18 @@ impl Setup {
             let continuation = continuing
                 .then(|| reopen::Continuation::find(&home, cwd))
                 .transpose()?;
-            let paused = session
+            let saved = session
                 .as_deref()
-                .map(reopen::Saved::paused)
-                .transpose()?
-                .flatten();
+                .filter(|path| path.exists())
+                .map(reopen::Saved::read)
+                .transpose()?;
             Self::load(
                 home,
                 model.as_deref(),
                 opts,
                 interactive,
                 continuation,
-                paused,
+                saved,
             )
         })
         .await?
@@ -80,18 +80,18 @@ impl Setup {
         mut opts: Options,
         interactive: bool,
         continuation: Option<reopen::Continuation>,
-        paused_session: Option<reopen::Paused>,
+        saved: Option<reopen::Saved>,
     ) -> Result<Self> {
         let cfg = home.load()?;
-        let paused = continuation
+        let binding = continuation
             .as_ref()
             .and_then(|c| c.model.as_ref())
-            .or(paused_session.as_ref().and_then(|p| p.model.as_ref()));
+            .or(saved.as_ref().and_then(|s| s.model.as_ref()));
         let startup::Selection {
             selected,
             notice,
             unavailable,
-        } = startup::resolve(&home, &cfg, model, paused, interactive)?;
+        } = startup::resolve(&home, &cfg, model, binding, interactive)?;
         let missing = unavailable
             .as_ref()
             .and_then(|m| select(&cfg, Some(&reopen::route_id(m))).ok());
@@ -127,7 +127,7 @@ impl Setup {
             mcp_cfg,
             notice,
             continuation,
-            paused: paused_session,
+            paused_cwd: saved.map(|s| s.paused_cwd()).transpose()?.flatten(),
         };
         setup.opts.prepare(
             &setup.cfg.compaction,
@@ -167,10 +167,7 @@ impl Setup {
     }
 
     pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
-        let cwd = cli
-            .cwd
-            .clone()
-            .or_else(|| self.paused.as_ref().and_then(|p| p.cwd.clone()));
+        let cwd = cli.cwd.clone().or_else(|| self.paused_cwd.clone());
         self.open_at(
             cwd,
             cli.no_session,

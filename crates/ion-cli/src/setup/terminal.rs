@@ -130,7 +130,7 @@ impl<'a> Host<'a> {
             .transpose()?;
         let mut setup = self.setup.clone();
         let cwd = settings.cwd;
-        let (cwd, paused) = if let Some(path) = &path {
+        let (cwd, binding) = if let Some(path) = &path {
             let path = path.clone();
             tokio::task::spawn_blocking(move || -> Result<_> {
                 let saved = Saved::read(&path)?;
@@ -141,8 +141,11 @@ impl<'a> Host<'a> {
             (cwd, None)
         };
         let cfg = setup.home.load()?;
-        let model = if let Some(model) = paused {
-            Some(model)
+        let explicit = id.and(self.cli.model.as_deref());
+        let model = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
+            Some(binding.model().clone())
+        } else if let Some(spec) = explicit {
+            Some(model_ref(super::select(&cfg, Some(spec))?))
         } else if id.is_none()
             && !settings.model_available
             && current.passive_authority().await?.is_some()

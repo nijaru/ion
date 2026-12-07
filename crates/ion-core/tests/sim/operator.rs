@@ -66,6 +66,29 @@ fn operator_admission_requires_a_committed_unsafe_intent() {
     )));
 }
 
+#[cfg(feature = "sqlite")]
+#[test]
+fn operator_turn_does_not_replace_the_model_binding_on_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.db");
+    let mut journal = SqliteJournal::open_new(&path, sid()).unwrap();
+    let history = SqliteHistory::open(&path).unwrap();
+    assert_eq!(history.last_model().unwrap(), None);
+    let turn = run(&mut journal, submit("hello"));
+    finish(&mut journal, model(&turn));
+    let mut shell = operator(false);
+    if let Event::Operator { authority, .. } = &mut shell {
+        *authority = auth("not-used-for-inference");
+    }
+    let step = run(&mut journal, shell);
+    run(&mut journal, observe(&calls(&step)[0], "", None));
+    drop(journal);
+    assert_eq!(
+        history.last_model().unwrap().as_ref(),
+        Some(auth("model").model())
+    );
+}
+
 #[test]
 fn operator_output_is_user_context_only_when_included() {
     let mut j = MemJournal::new(sid());

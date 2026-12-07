@@ -93,7 +93,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         mcp_cfg: McpConfig::default(),
         notice: None,
         continuation: None,
-        paused: None,
+        paused_cwd: None,
     };
     setup
         .home
@@ -213,10 +213,20 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .open_at(Some(other.clone()), true, None, false, None)
         .await
         .unwrap();
+    current
+        .set_model(
+            Arc::new(ScriptedProvider::new([])),
+            model_ref(alt.clone()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
     let reopened = host.open(&current, Some(&row.id)).await.unwrap();
     assert_eq!(reopened.id(), &id);
     let cwd = other.canonicalize().unwrap();
     let settings = reopened.settings().await.unwrap();
+    assert_eq!(settings.model, model_ref(route.clone()));
     assert_eq!(settings.cwd, old);
     assert_eq!(settings.context_window, Some(262_144));
     assert!(!settings.auto_compact);

@@ -56,14 +56,27 @@ impl SqliteHistory {
     }
 
     pub fn last_workspace(&self) -> Result<Option<String>, JournalError> {
-        let body: Option<Vec<u8>> = self
-            .db
-            .query_row(
+        Ok(self
+            .authority(
                 "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')
              ORDER BY seq DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
+            )?
+            .and_then(|a| a.cwd().map(str::to_owned)))
+    }
+
+    /// Last admitted model turn. A standalone operator command does not select a model.
+    pub fn last_model(&self) -> Result<Option<ion_wire::ModelRef>, JournalError> {
+        Ok(self.authority(
+            "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')
+             AND turn = (SELECT turn FROM entries WHERE kind = 'turn_started' ORDER BY seq DESC LIMIT 1)
+             ORDER BY seq DESC LIMIT 1",
+        )?.map(|a| a.model().clone()))
+    }
+
+    fn authority(&self, query: &str) -> Result<Option<crate::Authority>, JournalError> {
+        let body: Option<Vec<u8>> = self
+            .db
+            .query_row(query, [], |row| row.get(0))
             .optional()
             .map_err(sqlite)?;
         match body
@@ -74,7 +87,7 @@ impl SqliteHistory {
         {
             Some(
                 Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
-            ) => Ok(authority.cwd().map(str::to_owned)),
+            ) => Ok(Some(authority)),
             _ => Ok(None),
         }
     }

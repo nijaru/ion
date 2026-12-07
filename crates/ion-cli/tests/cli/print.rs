@@ -112,6 +112,53 @@ async fn reopening_on_another_route_does_not_export_the_previous_models_reasonin
     assert!(history.contains("private-replay-sentinel"));
 }
 
+#[tokio::test]
+async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_override() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    cli.use_local(&url).await;
+    let (_, req) = capture(&cli, &sock, &["-p", "first"], "").await;
+    assert_eq!(req["model"], "test");
+    let path = fs::read_dir(cli.home().join("sessions"))
+        .unwrap()
+        .map(|r| r.unwrap().path())
+        .find(|p| p.extension().is_some_and(|s| s == "db"))
+        .unwrap();
+    let db = path.to_str().unwrap();
+    success(
+        cli.run(&["use", "peer", "other", "--wire", "chat", "--endpoint", &url])
+            .await,
+    );
+    for (args, expected) in [
+        (vec!["-c", "-p", "continue"], "test"),
+        (vec!["--session", db, "-p", "resume"], "test"),
+        (
+            vec!["--session", db, "--model", "peer/other", "-p", "override"],
+            "other",
+        ),
+        (vec!["-c", "-p", "again"], "other"),
+    ] {
+        let (_, req) = capture(&cli, &sock, &args, "").await;
+        assert_eq!(req["model"], expected, "{args:?}");
+    }
+    success(cli.run(&["use", "local", "test"]).await);
+    let cfg_path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&cfg_path).unwrap());
+    cfg["routes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|r| r["provider"] != "peer");
+    fs::write(cfg_path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let out = cli.run(&["-c", "-p", "do not silently reroute"]).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown route peer/other"));
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
 fn msgs(req: &Value) -> &[Value] {
     req["messages"].as_array().unwrap()
 }

@@ -37,6 +37,11 @@ default for future launches; use `--model PROVIDER/MODEL` for a one-launch
 override. If two local endpoints advertise the same provider/model ID,
 configure the intended endpoint with `ion use` before selecting it.
 
+Reopening a settled session uses the provider and model of its last model
+turn, resolved against today’s route configuration. `--model` overrides
+that choice, not the authority of an interrupted turn. A shell command
+doesn’t change the session’s recorded model.
+
 In an idle Unix TUI, type `!git diff` and press `Enter` to run the command
 without contacting a model. The result is available to the next prompt.
 Use `!!git diff` to keep both the command and its output out of model

@@ -7,7 +7,11 @@ use ion_coding::{
 use ion_runtime::ModelProvider;
 use ion_wire::{ModelRef, WireError};
 
-use super::{build_provider, model_ref, reopen::route_id, select};
+use super::{
+    build_provider, model_ref,
+    reopen::{Binding, route_id},
+    select,
+};
 use crate::Result;
 
 pub(super) struct Selection {
@@ -20,11 +24,12 @@ pub(super) fn resolve(
     home: &IonHome,
     cfg: &Config,
     model: Option<&str>,
-    paused: Option<&ModelRef>,
+    binding: Option<&Binding>,
     interactive: bool,
 ) -> Result<Selection> {
-    let paused_id = paused.map(route_id);
-    let err = match select(cfg, paused_id.as_deref().or(model)).and_then(|route| {
+    let binding = binding.filter(|b| b.wins(model));
+    let saved_id = binding.map(|b| route_id(b.model()));
+    let err = match select(cfg, saved_id.as_deref().or(model)).and_then(|route| {
         let client = build_provider(home, &route)?;
         Ok(Selection {
             selected: Some((route, client)),
@@ -35,17 +40,24 @@ pub(super) fn resolve(
         Ok(selected) => return Ok(selected),
         Err(err) => err,
     };
-    if !interactive || (model.is_some() && paused.is_none()) {
+    if !interactive || (model.is_some() && binding.is_none()) {
         return Err(err);
     }
     if let status @ AuthStatus::UnsafeStorage(_) = AuthStore::new(home.clone()).status() {
         return Err(WireError::Auth(status.label()).into());
     }
-    if let Some(paused) = paused {
+    if let Some(binding) = binding {
+        let model = binding.model();
         return Ok(Selection {
             selected: None,
-            notice: Some(paused_notice(paused)),
-            unavailable: Some(paused.clone()),
+            notice: Some(match binding {
+                Binding::Required(_) => paused_notice(model),
+                Binding::Previous(_) => format!(
+                    "Saved model {} unavailable; run /login or /model",
+                    route_id(model)
+                ),
+            }),
+            unavailable: Some(model.clone()),
         });
     }
     if let Some(route) = &cfg.active {

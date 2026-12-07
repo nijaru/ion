@@ -7,15 +7,28 @@ use ion_wire::ModelRef;
 use super::{input, terminal::sessions::recent, workspace};
 use crate::Result;
 
-pub(super) struct Saved {
-    cwd: Option<String>,
-    pub model: Option<ModelRef>,
+#[derive(Clone)]
+pub(super) enum Binding {
+    Required(ModelRef),
+    Previous(ModelRef),
 }
 
-#[derive(Clone)]
-pub(super) struct Paused {
-    pub cwd: Option<PathBuf>,
-    pub model: Option<ModelRef>,
+impl Binding {
+    pub fn model(&self) -> &ModelRef {
+        match self {
+            Self::Required(m) | Self::Previous(m) => m,
+        }
+    }
+
+    pub fn wins(&self, explicit: Option<&str>) -> bool {
+        matches!(self, Self::Required(_)) || explicit.is_none()
+    }
+}
+
+pub(super) struct Saved {
+    cwd: Option<String>,
+    paused: bool,
+    pub model: Option<Binding>,
 }
 
 impl Saved {
@@ -27,50 +40,40 @@ impl Saved {
             Some(cwd) => Some(cwd.to_owned()),
             None => history.last_workspace()?,
         };
+        let model = match active.as_deref() {
+            Some(a) if a.is_operator() => None,
+            Some(_) => auth.map(|a| Binding::Required(a.model().clone())),
+            None => history.last_model()?.map(Binding::Previous),
+        };
         Ok(Self {
             cwd,
-            model: auth
-                .filter(|_| active.as_ref().is_some_and(|a| !a.is_operator()))
-                .map(|a| a.model().clone()),
+            paused: active.is_some(),
+            model,
         })
     }
 
-    pub fn paused(path: &Path) -> Result<Option<Paused>> {
-        if !path.exists() {
-            return Ok(None);
-        }
-        let history = SqliteHistory::open(path)?;
-        let Some(active) = history.unfinished_turn()? else {
-            return Ok(None);
-        };
-        let Some(auth) = active.authority() else {
-            return Ok(None);
-        };
-        let cwd = match auth.cwd() {
-            Some(saved) => Some(workspace(Some(PathBuf::from(saved))).map_err(|_| {
-                input(format!(
-                    "Saved workspace {saved} unavailable; session was not opened"
-                ))
-            })?),
-            None => None,
-        };
-        Ok(Some(Paused {
-            cwd,
-            model: (!active.is_operator()).then(|| auth.model().clone()),
-        }))
+    pub fn paused_cwd(&self) -> Result<Option<PathBuf>> {
+        self.cwd
+            .as_ref()
+            .filter(|_| self.paused)
+            .map(|cwd| Self::checked_workspace(cwd))
+            .transpose()
+    }
+
+    fn checked_workspace(saved: &str) -> Result<PathBuf> {
+        workspace(Some(PathBuf::from(saved))).map_err(|_| {
+            input(format!(
+                "Saved workspace {saved} unavailable; session was not opened"
+            ))
+            .into()
+        })
     }
 
     pub fn workspace(&self, current: PathBuf) -> Result<PathBuf> {
         let Some(saved) = &self.cwd else {
             return Ok(current);
         };
-        match workspace(Some(PathBuf::from(saved))) {
-            Ok(cwd) => Ok(cwd),
-            _ => Err(input(format!(
-                "Saved workspace {saved} unavailable; session was not opened"
-            ))
-            .into()),
-        }
+        Self::checked_workspace(saved)
     }
 }
 
@@ -78,7 +81,7 @@ impl Saved {
 pub(super) struct Continuation {
     pub cwd: PathBuf,
     pub path: Option<PathBuf>,
-    pub model: Option<ModelRef>,
+    pub model: Option<Binding>,
 }
 
 impl Continuation {
