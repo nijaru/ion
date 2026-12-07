@@ -29,6 +29,10 @@ impl TuiApp {
 
     pub(super) fn frame_into(&mut self, layout: &DockLayout, mut frame: Frame) -> Frame {
         let w = self.size.0;
+        if let Some(log) = &mut self.log {
+            log.paint(&mut frame);
+            return frame;
+        }
         if self.mode == Mode::Viewer {
             self.update_search();
             self.paint_viewer_header(&mut frame, layout.live.start);
@@ -70,7 +74,7 @@ impl TuiApp {
 
     fn viewer_header(&self) -> &str {
         self.workspace_notice.as_deref().unwrap_or(
-            "History · / search · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll · End follows",
+            "History · / search · o output · Ctrl+O / Esc close · ↑↓/PgUp/PgDn scroll · End follows",
         )
     }
 

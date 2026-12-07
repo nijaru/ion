@@ -31,8 +31,10 @@ shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Ctrl+C` clears the draft; press it twice quickly to quit.
 `ion -c` reopens the latest session in the current folder, and `ion -r`
 opens the session picker. Reopening does not rerun any work. While a shell
-command runs, the TUI shows a short output tail. History shows the recorded
-result once the command settles.
+command runs, the TUI shows a short output tail. Once it settles, open
+History (`Ctrl+O`) and press `o` to page the captured output. This opens
+the tool at the top of the History view, or the latest captured output if
+no tool is there. Use `←`/`→` to change pages and `Esc` to return to History.
 
 Inline is the default and preserves the shell’s native scrollback. Some
 terminals can move the visible draft into scrollback during a sharp resize,

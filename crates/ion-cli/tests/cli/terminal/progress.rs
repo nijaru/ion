@@ -6,6 +6,50 @@ use super::{
 };
 
 #[tokio::test]
+async fn history_pages_the_middle_of_a_saved_log_without_rerunning_it() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("build", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("paged.db");
+    let mut cmd = cli.cmd(["--session", db.to_str().unwrap()]);
+    cmd.env("TMPDIR", cli.path());
+    let mut tty = Pty::open(&mut cmd);
+    tty.ready().await;
+    tty.send("run the long log fixture\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let command = "printf x >> effects; awk 'BEGIN {for(i=0;i<1024;i++) printf \"%063d\\n\", i}'; \
+        printf '%s%s\\n' MIDDLE_ DIAGNOSTIC; awk 'BEGIN {for(i=0;i<1600;i++) printf \"%063d\\n\", i}'";
+    respond(&mut conn, &[
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":0,"id":"paged","function":{"name":"bash","arguments":json!({"command":command}).to_string()}}
+        ]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]).await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "FIXTURE_LOG_SAVED").await;
+    tty.until("FIXTURE_LOG_SAVED").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let history = SqliteHistory::open(db).unwrap();
+    let rev = history.head().unwrap().rev;
+    let mut tty = Pty::open(&mut cli.cmd(["-c"]));
+    tty.ready().await;
+    tty.until("FIXTURE_LOG_SAVED").await;
+    tty.send("\x0fo").await;
+    tty.until("1/11").await;
+    tty.send("\x1b[C\x1b[C\x1b[C\x1b[C").await;
+    tty.until("MIDDLE_DIAGNOSTIC").await;
+    tty.send("\x1b[27u").await;
+    tty.until("History").await;
+    tty.send("\x1b[27u").await;
+    tty.until("\x1b[?1049l").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(history.head().unwrap().rev, rev);
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+}
+
+#[tokio::test]
 async fn running_bash_output_previews_then_commits_once() {
     let Some(sock) = listen().await else { return };
     for stop in [false, true] {

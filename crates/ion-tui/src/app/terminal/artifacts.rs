@@ -2,6 +2,7 @@ use ion_runtime::Session;
 
 use crate::{
     TuiApp,
+    app::history::log,
     view::artifact::{LIMIT, Preview, Request},
 };
 
@@ -60,8 +61,61 @@ async fn capture(session: &Session, req: &Request) -> Option<Preview> {
     })
 }
 
+pub(super) async fn log_page(
+    session: &Session,
+    req: log::Request,
+) -> (log::Request, Result<String, String>) {
+    // A code point crossing a byte-page boundary belongs to the preceding page.
+    let read_at = req.start.saturating_sub(3);
+    let start = (req.start - read_at) as usize;
+    let out = session
+        .artifact_slice(
+            req.artifact.id.clone(),
+            read_at,
+            start + log::PAGE as usize + 3,
+        )
+        .await;
+    let out = out
+        .map(|buf| {
+            let lo = boundary(&buf, start);
+            let hi = boundary(&buf, (start + log::PAGE as usize).min(buf.len()));
+            String::from_utf8_lossy(&buf[lo..hi]).into_owned()
+        })
+        .map_err(|err| err.to_string());
+    (req, out)
+}
+
+fn boundary(buf: &[u8], at: usize) -> usize {
+    if at >= buf.len() || buf[at] & 0xc0 != 0x80 {
+        return at.min(buf.len());
+    }
+    let head = (at.saturating_sub(3)..at)
+        .rev()
+        .find(|&i| buf[i] & 0xc0 != 0x80);
+    let Some(i) = head else {
+        return at;
+    };
+    for end in at + 1..=(i + 4).min(buf.len()) {
+        if let Ok(s) = std::str::from_utf8(&buf[i..end])
+            && s.chars().count() == 1
+        {
+            return end;
+        }
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paging_keeps_a_split_utf8_character_on_the_preceding_page() {
+        let text = "a🦀z".as_bytes();
+        for (at, want) in [0, 1, 5, 5, 5, 5, 6].into_iter().enumerate() {
+            assert_eq!(super::boundary(text, at), want);
+        }
+        assert_eq!(super::boundary(b"a\x80z", 1), 1);
+    }
+
     use std::{sync::Arc, time::Instant};
 
     use ion_runtime::{

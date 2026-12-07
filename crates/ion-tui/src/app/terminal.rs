@@ -52,7 +52,7 @@ mod local {
         actions::{compact_status, host_action, multi_provider, save_prefs},
         artifacts, auth, editor, replay,
     };
-    use crate::app::{footer::Footer, turns::Admission};
+    use crate::app::{footer::Footer, history::log::Log, turns::Admission};
     use crate::{Action, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
 
     #[path = "commands.rs"]
@@ -195,6 +195,7 @@ mod local {
         let mut command = None;
         let mut compact: Option<ion_runtime::Compaction> = None;
         let mut artifact = None;
+        let mut log_page = None;
         let mut files = None;
         let mut sessions_load = None;
         let mut models_load = None;
@@ -312,6 +313,14 @@ mod local {
                 artifact = artifacts::next(app, &mut scanned)
                     .map(|req| Box::pin(artifacts::read(session, req)));
             }
+            if log_page.is_none() {
+                log_page = app
+                    .log
+                    .as_ref()
+                    .and_then(Log::request)
+                    .cloned()
+                    .map(|req| Box::pin(artifacts::log_page(session, req)));
+            }
             tokio::select! {
                 res = signal.recv(false) => return Err(TuiError::Signal(res?)),
                 page = async {
@@ -396,6 +405,18 @@ mod local {
                 } => {
                     models_load = None;
                     app.model_rows(id, host.models(), true);
+                }
+                (req, page) = async {
+                    match &mut log_page {
+                        Some(read) => read.await,
+                        None => pending().await,
+                    }
+                } => {
+                    log_page = None;
+                    if let Some(log) = &mut app.log {
+                        log.loaded(&req, page);
+                        app.scheduler.immediate();
+                    }
                 }
                 (req, preview) = async {
                     match &mut artifact {

@@ -9,6 +9,8 @@ use crate::{
 
 use super::TuiApp;
 
+pub(crate) mod log;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Committed {
     len: usize,

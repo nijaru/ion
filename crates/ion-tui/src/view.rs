@@ -25,7 +25,7 @@ pub(crate) use {
 use artifact::Artifacts;
 use project::Layout;
 pub(crate) use {
-    row::Row,
+    row::{Row, Rows},
     search::{Hit, live_hits, normalize},
 };
 

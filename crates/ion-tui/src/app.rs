@@ -136,6 +136,7 @@ pub struct TuiApp {
     menu_token: u64,
     complete: complete::Complete,
     search: Option<history::Search>,
+    log: Option<history::log::Log>,
     live_dirty: bool,
     actions: VecDeque<Action>,
 }
@@ -191,6 +192,7 @@ impl TuiApp {
             menu_token: 0,
             complete: complete::Complete::default(),
             search: None,
+            log: None,
             live_dirty: false,
             actions: VecDeque::new(),
         };
@@ -248,6 +250,7 @@ impl TuiApp {
     pub fn set_mode(&mut self, mode: Mode) {
         if mode != self.mode {
             self.search = None;
+            self.log = None;
             self.viewport.leave_hit();
             self.previous = self.mode;
             self.mode = mode;

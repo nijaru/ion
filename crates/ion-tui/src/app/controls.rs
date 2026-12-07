@@ -28,6 +28,14 @@ impl TuiApp {
             self.menu.is_none() && mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
+            TermEvent::Paste(_) if self.log.is_some() => false,
+            TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
+                log.scroll(
+                    isize::from(n) * 3,
+                    usize::from(self.size.1.saturating_sub(2)),
+                );
+                true
+            }
             TermEvent::Paste(text) if let Some(menu) = &mut self.menu => {
                 menu.paste(&text);
                 true
@@ -119,6 +127,9 @@ impl TuiApp {
         if key != Key::Ctrl('c') {
             self.last_clear = None;
         }
+        if self.log_key(key) {
+            return true;
+        }
         if key == Key::Ctrl('t') {
             self.toggle_setting(Setting::ShowThinking);
             return true;
@@ -184,6 +195,7 @@ impl TuiApp {
                 let n = isize::try_from(h.max(1)).unwrap_or(isize::MAX);
                 self.scroll(if key == Key::PageUp { -n } else { n });
             }
+            Key::Char('o') if self.mode == Mode::Viewer => self.open_log(),
             Key::Up | Key::Down if self.mode == Mode::Viewer => {
                 self.scroll(if key == Key::Up { -1 } else { 1 });
             }

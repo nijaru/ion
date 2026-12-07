@@ -23,6 +23,7 @@ const KEYS: &[&str] = &[
     "Home / End · Visual-line start or end",
     "Ctrl+U / Ctrl+K · Delete to start or end of line",
     "History: / · Search",
+    "History: o · Page captured output",
     "History: n / N · Next or previous match",
     "History: End · Follow latest output",
     "// · Send a literal leading slash",
