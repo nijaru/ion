@@ -167,10 +167,18 @@ impl Scan {
     }
 }
 
+fn manifest(path: &Path) -> io::Result<String> {
+    let buf = read_following(path, MANIFEST_LIMIT)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing skill file"))?;
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 fn load(path: &Path) -> io::Result<Skill> {
+    parse(path, &manifest(path)?).map(|(skill, _)| skill)
+}
+
+fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
     let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
-    let buf = read_following(path, MANIFEST_LIMIT)?.ok_or_else(|| invalid("missing skill file"))?;
-    let src = std::str::from_utf8(&buf).map_err(io::Error::other)?;
     let parsed =
         frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
     let description = parsed
@@ -179,23 +187,22 @@ fn load(path: &Path) -> io::Result<Skill> {
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| invalid("missing skill description"))?
         .clone();
-    let name = skill_name(&parsed.meta, path)?;
-    Ok(Skill {
-        path: path.to_owned(),
-        name,
-        description,
-        disable_model_invocation: parsed.meta.disabled,
-    })
-}
-
-// Frontmatter name wins; otherwise the containing directory names the skill.
-// Explicit expansion reuses this so the selection can be verified against the file.
-fn skill_name(meta: &frontmatter::Meta, path: &Path) -> io::Result<String> {
-    meta.get("name")
+    let name = parsed
+        .meta
+        .get("name")
         .filter(|name| !name.is_empty())
         .cloned()
         .or_else(|| path.parent()?.file_name()?.to_str().map(str::to_owned))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing skill name"))
+        .ok_or_else(|| invalid("missing skill name"))?;
+    Ok((
+        Skill {
+            path: path.to_owned(),
+            name,
+            description,
+            disable_model_invocation: parsed.meta.disabled,
+        },
+        parsed.body,
+    ))
 }
 
 /// Render one explicitly selected skill as a prompt block, following the pinned Pi
@@ -203,14 +210,12 @@ fn skill_name(meta: &frontmatter::Meta, path: &Path) -> io::Result<String> {
 /// against the file, never used to construct a lookup path.
 pub fn expand(path: &Path, name: &str, args: &str) -> io::Result<String> {
     let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
-    let buf = read_following(path, MANIFEST_LIMIT)?.ok_or_else(|| invalid("missing skill file"))?;
-    let src = std::str::from_utf8(&buf).map_err(io::Error::other)?;
-    let parsed =
-        frontmatter::parse(src).ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
-    if skill_name(&parsed.meta, path)? != name {
+    let src = manifest(path)?;
+    let (skill, body) = parse(path, &src)?;
+    if skill.name != name {
         return Err(invalid("skill name does not match selection"));
     }
-    let body = parsed.body.trim();
+    let body = body.trim().replace("\r\n", "\n");
     if body.is_empty() {
         return Err(invalid("skill body is empty"));
     }

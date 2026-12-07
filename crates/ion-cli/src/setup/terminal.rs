@@ -13,8 +13,8 @@ use ion_coding::{
 };
 use ion_runtime::Session;
 use ion_tui::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionTarget, TuiHost,
-    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionTarget, SkillCommand,
+    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -191,6 +191,43 @@ impl<'a> Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
+    async fn discover_skills(
+        &self,
+        cwd: PathBuf,
+    ) -> std::result::Result<Vec<SkillCommand>, String> {
+        let prompt = self.setup.workspace_prompt();
+        tokio::task::spawn_blocking(move || {
+            prompt
+                .skills(&cwd)
+                .skills
+                .into_iter()
+                .filter(|s| {
+                    s.name.len() <= 128
+                        && !s.name.chars().any(|c| c.is_whitespace() || c.is_control())
+                })
+                .map(|s| SkillCommand {
+                    name: s.name,
+                    path: s.path,
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    async fn expand_skill(
+        &self,
+        skill: SkillCommand,
+        args: String,
+    ) -> std::result::Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            ion_coding::skills::expand(&skill.path, &skill.name, &args)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+    }
+
     async fn discover_files(&self, cwd: PathBuf) -> Vec<String> {
         tokio::task::spawn_blocking(move || workspace_files(&cwd))
             .await

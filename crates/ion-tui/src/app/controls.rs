@@ -5,7 +5,10 @@ use std::{
 
 use ion_runtime::Notice;
 
-use super::{Action, Mode, TuiApp, TuiError, commands::Setting};
+use super::{
+    Action, Mode, TuiApp, TuiError,
+    commands::{SKILL, Setting},
+};
 use crate::{FrameScheduler, Key, TermEvent};
 
 #[cfg(test)]
@@ -104,7 +107,8 @@ impl TuiApp {
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || self.mode != Mode::Inline && matches!(event, TermEvent::MouseWheel(_)));
             self.step(event, None)?;
-            if moved
+            if self.skill_submit.is_some()
+                || moved
                 || (!menu && self.menu.is_some())
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
                 || matches!(
@@ -275,7 +279,8 @@ impl TuiApp {
         let literal = self.literal_draft.as_deref() == Some(text) || self.composer.literal_bang();
         let start = text.len() - text.trim_start().len();
         let escaped = !literal && text[start..].starts_with("//");
-        if !literal && !escaped && text[start..].starts_with('/') {
+        let skill = !literal && text[start..].starts_with(SKILL);
+        if !literal && !escaped && !skill && text[start..].starts_with('/') {
             let text = self.composer.take();
             self.status = None;
             self.run_command(&text[start..]);
@@ -300,6 +305,10 @@ impl TuiApp {
         }
         if self.passive && self.starting == super::turns::Admission::Idle {
             self.status = Some("Turn paused; run /recover or /new".into());
+            return;
+        }
+        if skill {
+            self.skill_submit = Some(key == Key::AltEnter);
             return;
         }
         let mut text = self.composer.take();

@@ -28,8 +28,8 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionTarget, StatusOptions, TuiHost,
-    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionTarget, SkillCommand, StatusOptions,
+    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -139,6 +139,7 @@ pub struct TuiApp {
     menu: Option<commands::Menu>,
     menu_token: u64,
     complete: complete::Complete,
+    skill_submit: Option<bool>,
     search: Option<history::Search>,
     log: Option<history::log::Log>,
     live_dirty: bool,
@@ -196,6 +197,7 @@ impl TuiApp {
             menu: None,
             menu_token: 0,
             complete: complete::Complete::default(),
+            skill_submit: None,
             search: None,
             log: None,
             live_dirty: false,

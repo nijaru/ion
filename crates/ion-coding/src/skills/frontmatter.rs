@@ -1,6 +1,6 @@
-pub(super) struct Parsed {
+pub(super) struct Parsed<'a> {
     pub meta: Meta,
-    pub body: String,
+    pub body: &'a str,
 }
 
 #[derive(Default)]
@@ -20,17 +20,26 @@ impl Meta {
     }
 }
 
-pub(super) fn parse(src: &str) -> Option<Parsed> {
-    let mut lines = src.trim_start_matches('\u{feff}').lines().peekable();
-    if lines.next()?.trim_end() != "---" {
+pub(super) fn parse(src: &str) -> Option<Parsed<'_>> {
+    let src = src.trim_start_matches('\u{feff}');
+    let mut lines = src
+        .split_inclusive('\n')
+        .scan(0, |end, raw| {
+            *end += raw.len();
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            Some((*end, line.strip_suffix('\r').unwrap_or(line)))
+        })
+        .peekable();
+    if lines.next()?.1.trim_end() != "---" {
         return None;
     }
     let mut meta = Meta::default();
-    while let Some(line) = lines.next() {
+    while let Some((end, line)) = lines.next() {
         if matches!(line.trim_end(), "---" | "...") {
-            // `lines` folds CRLF into LF, matching the pinned Pi stripFrontmatter normalization.
-            let body = lines.collect::<Vec<_>>().join("\n");
-            return Some(Parsed { meta, body });
+            return Some(Parsed {
+                meta,
+                body: &src[end..],
+            });
         }
         if line.starts_with(char::is_whitespace) {
             continue;
@@ -44,7 +53,9 @@ pub(super) fn parse(src: &str) -> Option<Parsed> {
             "name" | "description" => {
                 let value = if matches!(plain(val), "|" | "|-" | "|+" | ">" | ">-" | ">+") {
                     let mut block = Vec::new();
-                    while let Some(line) = lines.next_if(|s| s.is_empty() || s.starts_with(' ')) {
+                    while let Some((_, line)) =
+                        lines.next_if(|(_, s)| s.is_empty() || s.starts_with(' '))
+                    {
                         block.push(line);
                     }
                     let indent = block

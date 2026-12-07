@@ -9,6 +9,8 @@ mod models;
 mod settings;
 pub(super) use settings::Setting;
 
+pub(super) const SKILL: &str = "/skill:";
+
 const LEVELS: [Option<Effort>; 6] = [
     None,
     Some(Effort::Minimal),
@@ -33,6 +35,7 @@ enum Kind {
     Recover,
     New,
     Compact,
+    Skills,
     Stats,
     Help,
     Exit,
@@ -70,6 +73,12 @@ impl Command {
             Kind::Stats,
             "/stats",
             "Show session token, cache, context, and cost stats",
+            false,
+        ),
+        Self::new(
+            Kind::Skills,
+            SKILL,
+            "Choose a skill (Tab to complete)",
             false,
         ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
@@ -298,6 +307,10 @@ impl TuiApp {
             Kind::Help => {
                 self.status = None;
                 self.open_menu(MenuKind::Help, hotkeys::rows(), None);
+                return;
+            }
+            Kind::Skills => {
+                self.composer.insert(SKILL);
                 return;
             }
             Kind::Exit => {

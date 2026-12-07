@@ -198,6 +198,7 @@ mod local {
         let mut log_page = None;
         let mut log_find = None;
         let mut files = None;
+        let mut skills_load = None;
         let mut sessions_load = None;
         let mut models_load = None;
         let mut scanned = 0;
@@ -206,6 +207,19 @@ mod local {
             let now = Instant::now();
             let open = tty.read(now, events)?;
             app.input(events)?;
+            if skills_load.is_none()
+                && app.complete.needs_skills(app.skill_submit.is_some())
+                && let Some(settings) = &app.footer.settings
+            {
+                skills_load = Some(Box::pin(host.discover_skills(settings.cwd.clone())));
+            }
+            if let Some(follow_up) = app.skill_submit.take() {
+                if let Some(load) = skills_load.take() {
+                    app.skills_loaded(load.await);
+                }
+                app.invoke_skill(host, follow_up).await;
+                app.scheduler.immediate();
+            }
             if std::mem::take(&mut app.cancel_compact)
                 && let Some(job) = &compact
             {
@@ -392,6 +406,15 @@ mod local {
                         },
                     );
                     app.scheduler.immediate();
+                }
+                rows = async {
+                    match &mut skills_load {
+                        Some(load) => load.await,
+                        None => pending().await,
+                    }
+                } => {
+                    skills_load = None;
+                    app.skills_loaded(rows);
                 }
                 (id, paths) = async {
                     match &mut files {

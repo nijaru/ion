@@ -81,6 +81,9 @@ come from workspace `.ion/skills` and ancestor `.agents/skills` directories
 (up to the Git root), `$ION_HOME/skills`, and the shared `~/.agents/skills`
 directory. Changing `ION_HOME` does not move the shared directory.
 Add paths with repeatable `--skill` or skip discovery with `--no-skills`.
+In the interactive composer, type `/skill:` to list skills. Tab completes a name;
+`/skill:design review the retry logic` sends the selected skill body and your task.
+An unknown name stays in the draft. Use `//skill:design` to send the literal text.
 Use `--no-instructions` to skip instruction files. `--system-prompt` and
 `--append-system-prompt` accept literal text or a regular file path.
 

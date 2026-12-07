@@ -119,12 +119,26 @@ pub(super) fn is_unconfigured(model: &ModelRef) -> bool {
     model.provider.0.is_empty() || model.provider.0 == UNCONFIGURED_PROVIDER
 }
 
+#[derive(Clone, Debug)]
+pub struct SkillCommand {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
     /// the terminal polls this future alongside input and drops it on session switch.
     async fn discover_files(&self, _cwd: PathBuf) -> Vec<String> {
         Vec::new()
+    }
+
+    async fn discover_skills(&self, _cwd: PathBuf) -> Result<Vec<SkillCommand>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn expand_skill(&self, _skill: SkillCommand, _args: String) -> Result<String, String> {
+        Err("Skill commands are unavailable".into())
     }
 
     fn models(&self) -> Vec<PickerRow<String>> {

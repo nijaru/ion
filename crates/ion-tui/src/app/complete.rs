@@ -11,7 +11,10 @@ use crate::{
     list::{ListRow, Window, paint_list},
 };
 
-use super::{Mode, TuiApp, commands::Command};
+use super::{
+    Mode, TuiApp,
+    commands::{Command, SKILL},
+};
 
 const ROWS: usize = 6;
 // Completion and modal pickers share the frame's acknowledgment slot.
@@ -28,13 +31,17 @@ fn terminates(c: char) -> bool {
 #[derive(Clone, Eq, PartialEq)]
 enum Token {
     Slash(String),
+    Skill(String),
     File { range: Range<usize>, query: String },
 }
 
 impl Token {
     fn at(text: &str, caret: usize) -> Option<Self> {
         if text.starts_with('/') && !text.starts_with("//") && !text.contains(char::is_whitespace) {
-            return Some(Self::Slash(text.into()));
+            return Some(match text.strip_prefix(SKILL) {
+                Some(name) => Self::Skill(name.into()),
+                None => Self::Slash(text.into()),
+            });
         }
         let line = text[..caret].rfind('\n').map_or(0, |i| i + 1);
         let mut chars = text[line..]
@@ -89,6 +96,7 @@ impl Token {
 enum Choice {
     Command(&'static Command),
     File(usize),
+    Skill(usize),
 }
 
 struct Painted {
@@ -99,6 +107,7 @@ struct Painted {
 #[derive(Default)]
 pub(super) struct Complete {
     token: Option<Token>,
+    skills: Option<Result<Vec<super::SkillCommand>, String>>,
     cwd: Option<PathBuf>,
     files: Option<Vec<String>>,
     scan: Option<u64>,
@@ -119,6 +128,17 @@ impl Complete {
             .max(usize::from(self.empty_text().is_some()))
     }
 
+    pub(super) fn needs_skills(&self, submit: bool) -> bool {
+        self.skills.is_none() && (submit || matches!(self.token, Some(Token::Skill(_))))
+    }
+
+    fn skills(&self) -> &[super::SkillCommand] {
+        self.skills
+            .as_ref()
+            .and_then(|res| res.as_deref().ok())
+            .unwrap_or_default()
+    }
+
     fn is_loading(&self) -> bool {
         self.scan.is_some() && self.files.is_none()
     }
@@ -126,6 +146,15 @@ impl Complete {
     fn empty_text(&self) -> Option<&'static str> {
         if self.is_loading() {
             Some("Searching files…")
+        } else if !self.dismissed
+            && self.choices.is_empty()
+            && matches!(self.token, Some(Token::Skill(_)))
+        {
+            Some(match &self.skills {
+                None => "Loading skills…",
+                Some(Ok(_)) => "No matching skills",
+                Some(Err(_)) => "Skill list unavailable",
+            })
         } else if !self.dismissed
             && self.choices.is_empty()
             && self.files.is_some()
@@ -145,6 +174,10 @@ impl Complete {
             .iter()
             .map(|choice| match choice {
                 Choice::Command(cmd) => (Cow::Borrowed(cmd.name), Some(cmd.description), false),
+                Choice::Skill(i) => {
+                    let skill = &self.skills()[*i];
+                    (Cow::Owned(format!("{SKILL}{}", skill.name)), None, false)
+                }
                 Choice::File(i) => {
                     let path = &self.files.as_deref().unwrap_or_default()[*i];
                     (Cow::Owned(format!("@{path}")), None, true)
@@ -201,7 +234,7 @@ impl Complete {
     fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
             Choice::File(i) => self.files.as_ref()?.get(*i).map(String::as_str),
-            Choice::Command(_) => None,
+            Choice::Command(_) | Choice::Skill(_) => None,
         }
     }
 
@@ -209,6 +242,13 @@ impl Complete {
         self.invalidate_paint();
         self.selected = 0;
         self.choices = match &self.token {
+            Some(Token::Skill(name)) => self
+                .skills()
+                .iter()
+                .enumerate()
+                .filter(|(_, skill)| skill.name.starts_with(name))
+                .map(|(i, _)| Choice::Skill(i))
+                .collect(),
             Some(Token::Slash(prefix)) => Command::ALL
                 .iter()
                 .filter(|cmd| cmd.name.starts_with(prefix))
@@ -283,6 +323,45 @@ impl TuiApp {
         c.rebuild(None);
     }
 
+    pub(super) fn skills_loaded(&mut self, rows: Result<Vec<super::SkillCommand>, String>) {
+        self.complete.skills = Some(rows.map(|mut rows| {
+            rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            rows
+        }));
+        if !self.complete.dismissed && matches!(self.complete.token, Some(Token::Skill(_))) {
+            self.complete.rebuild(None);
+        }
+        self.scheduler.immediate();
+    }
+
+    pub(super) async fn invoke_skill(&mut self, host: &impl super::TuiHost, follow_up: bool) {
+        let Some(cmd) = self.composer.text().trim_start().strip_prefix(SKILL) else {
+            return;
+        };
+        let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
+        if let Some(Err(err)) = &self.complete.skills {
+            self.status = Some(format!("Could not list skills: {err}"));
+            return;
+        }
+        let Some(skill) = self.complete.skills().iter().find(|s| s.name == name) else {
+            self.status = Some(if name.is_empty() {
+                "Choose a skill with Tab".into()
+            } else {
+                format!("Unknown skill {name:?}")
+            });
+            return;
+        };
+        match host.expand_skill(skill.clone(), args.trim().into()).await {
+            Ok(text) => {
+                self.composer.take();
+                self.status = None;
+                self.queue_prompt(text, follow_up);
+                self.update_complete();
+            }
+            Err(err) => self.status = Some(format!("Could not load skill {name}: {err}")),
+        }
+    }
+
     pub(super) fn file_scan(&self) -> Option<(u64, &Path)> {
         let cwd = self.footer.settings.as_ref()?.cwd.as_path();
         (self.complete.cwd.as_deref() == Some(cwd)).then_some((self.complete.scan?, cwd))
@@ -344,6 +423,18 @@ impl TuiApp {
                             cmd.name.into()
                         };
                         self.composer.replace(0..self.composer.text().len(), &text);
+                    }
+                }
+                Choice::Skill(i) => {
+                    if key == Key::Enter {
+                        // Only the typed name may submit. Tab accepts a suggestion.
+                        return false;
+                    }
+                    if let Some(skill) = c.skills().get(i) {
+                        self.composer.replace(
+                            0..self.composer.text().len(),
+                            &format!("{SKILL}{} ", skill.name),
+                        );
                     }
                 }
                 Choice::File(i) => {

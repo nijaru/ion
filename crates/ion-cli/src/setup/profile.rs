@@ -95,6 +95,20 @@ impl Options {
 }
 
 impl Setup {
+    pub(super) fn workspace_prompt(&self) -> WorkspacePrompt {
+        let opts = &self.opts;
+        let t = &opts.tuning;
+        WorkspacePrompt {
+            ion_home: Some(self.home.path().to_owned()),
+            user_home: std::env::home_dir().filter(|p| p.is_absolute()),
+            no_instructions: opts.no_instructions,
+            no_skills: t.no_skills,
+            explicit_skills: t.skill.clone(),
+            custom_prompt: t.system_prompt.clone(),
+            append_prompt: t.append_system_prompt.clone(),
+        }
+    }
+
     pub(super) fn runtime(
         &self,
         cwd: PathBuf,
@@ -134,15 +148,7 @@ impl Setup {
         if let Some(n) = t.max_output {
             builder = builder.max_output(n);
         }
-        let prompt = WorkspacePrompt {
-            ion_home: Some(self.home.path().to_owned()),
-            user_home: std::env::home_dir().filter(|p| p.is_absolute()),
-            no_instructions: opts.no_instructions,
-            no_skills: t.no_skills,
-            explicit_skills: t.skill.clone(),
-            custom_prompt: t.system_prompt.clone(),
-            append_prompt: t.append_system_prompt.clone(),
-        };
+        let prompt = self.workspace_prompt();
         let json = opts.json;
         let profile = builder.build()?.with_workspace_prompt(move |cwd, tools| {
             let (text, warnings) = prompt.render(cwd, tools)?;

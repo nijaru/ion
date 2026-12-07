@@ -24,23 +24,26 @@ pub struct WorkspacePrompt {
 }
 
 impl WorkspacePrompt {
-    pub fn render(&self, cwd: &Path, tools: &ToolCatalog) -> io::Result<(String, Vec<String>)> {
-        let home = self.ion_home.as_deref();
-        let docs = if self.no_instructions {
-            instructions::Discovery::default()
-        } else {
-            instructions::discover_with_warnings(cwd, None, home)?
-        };
-        let skills = if self.no_skills {
+    pub fn skills(&self, cwd: &Path) -> skills::Discovery {
+        if self.no_skills {
             skills::Discovery::default()
         } else {
             skills::discover(SkillOptions {
                 cwd,
-                ion_home: home,
+                ion_home: self.ion_home.as_deref(),
                 user_home: self.user_home.as_deref(),
                 explicit: &self.explicit_skills,
             })
+        }
+    }
+
+    pub fn render(&self, cwd: &Path, tools: &ToolCatalog) -> io::Result<(String, Vec<String>)> {
+        let docs = if self.no_instructions {
+            instructions::Discovery::default()
+        } else {
+            instructions::discover_with_warnings(cwd, None, self.ion_home.as_deref())?
         };
+        let skills = self.skills(cwd);
         let names: Vec<_> = tools.specs().map(|tool| tool.name.as_str()).collect();
         let text = build_system_prompt(SystemPromptOptions {
             cwd,
