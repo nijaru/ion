@@ -7,7 +7,7 @@ use ion_wire::ModelRef;
 use super::{input, terminal::sessions::recent, workspace};
 use crate::Result;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Binding {
     Required(ModelRef),
     Previous(ModelRef),
@@ -32,7 +32,7 @@ pub(super) enum Cut {
     Model,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Saved {
     pub at: (SessionId, Seq),
     pub cwd: Option<String>,
@@ -40,13 +40,14 @@ pub(super) struct Saved {
     pub model: Option<Binding>,
 }
 
-impl Saved {
-    pub fn read(path: &Path) -> Result<Self> {
-        let ReopenState {
+impl From<ReopenState> for Saved {
+    fn from(
+        ReopenState {
             head,
             workspace,
             model,
-        } = SqliteHistory::open(path)?.reopen_state()?;
+        }: ReopenState,
+    ) -> Self {
         let cut = match head.active.as_deref() {
             None => Cut::Idle,
             Some(a) if a.is_operator() => Cut::Operator,
@@ -56,28 +57,30 @@ impl Saved {
             Cut::Model => Binding::Required,
             Cut::Operator | Cut::Idle => Binding::Previous,
         });
-        Ok(Self {
+        Self {
             at: (head.session, head.rev),
             cwd: workspace,
             cut,
             model,
-        })
+        }
+    }
+}
+
+impl Saved {
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(SqliteHistory::open(path)?.reopen_state()?.into())
     }
 
     pub fn selected(target: &ion_tui::SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
         let saved = Self::read(&target.path)?;
         let changed = || input("Session changed since listing; list sessions again");
-        if (&saved.at.0, saved.at.1) != (&target.id, target.rev) {
+        if (&saved.at.0, saved.at.1) != (&target.id, target.rev) || saved.cwd != target.workspace {
             return Err(changed().into());
         }
         let cwd = match &saved.cwd {
             Some(cwd) => Self::checked_workspace(cwd)?,
-            None if target.folder.is_some() => return Err(changed().into()),
             None => current,
         };
-        if target.folder.as_ref().is_some_and(|folder| folder != &cwd) {
-            return Err(changed().into());
-        }
         Ok((cwd, saved))
     }
 

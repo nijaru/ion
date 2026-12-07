@@ -262,27 +262,18 @@ impl Setup {
             Some(path) => rt.open_or_create(path).await?,
             None => rt.open_memory().await?,
         };
-        // A same-ID copy can diverge at the same revision, so also check the saved workspace.
-        if let Some(path) = session.history_path().map(Path::to_path_buf) {
-            let check: Result<bool> = async {
-                let expected = if let Some(saved) = saved {
-                    if session.id() != &saved.at.0 {
-                        return Ok(false);
-                    }
-                    let hdr = tokio::task::spawn_blocking(move || {
-                        ion_core::SqliteHistory::open(path)?.header()
-                    })
-                    .await??;
-                    if (hdr.session, hdr.rev) != saved.at || hdr.workspace != saved.cwd {
-                        return Ok(false);
-                    }
-                    saved.at.1
-                } else {
-                    ion_core::Seq(0)
-                };
-                Ok(session.status().await?.0 == expected)
-            }
-            .await;
+        if session.history_path().is_some() {
+            // The path may now name a divergent copy; compare the leased journal itself.
+            let check = match saved {
+                Some(saved) => session
+                    .reopen_state()
+                    .await
+                    .map(|s| &reopen::Saved::from(s) == saved),
+                None => session
+                    .status()
+                    .await
+                    .map(|(rev, _)| rev == ion_core::Seq(0)),
+            };
             if !matches!(check, Ok(true)) {
                 session.close().await?;
                 check?;

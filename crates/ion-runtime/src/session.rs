@@ -413,6 +413,11 @@ impl Session {
         self.path.as_deref()
     }
 
+    /// Reads the startup binding from the journal held by this session's writer lease.
+    pub async fn reopen_state(&self) -> Result<ion_core::sqlite::ReopenState, RuntimeError> {
+        self.ask(|tx| Command::ReopenState { tx }).await
+    }
+
     pub fn history(&self) -> Result<SqliteHistory, RuntimeError> {
         let path = self.path.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("history requires a file-backed session".into())

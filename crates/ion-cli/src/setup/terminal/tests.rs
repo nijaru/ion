@@ -95,6 +95,13 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
         .unwrap()
         .next()
         .unwrap();
+    let all = host
+        .sessions(None)
+        .await
+        .unwrap()
+        .find(|r| r.id.path == path.canonicalize().unwrap())
+        .unwrap();
+    assert!(all.label.contains(a.to_str().unwrap()));
     let listed = Saved::read(&path).unwrap();
     assert_eq!(listed.at, Saved::read(&copy).unwrap().at);
     fs::copy(copy, &path).unwrap();
@@ -102,8 +109,10 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
         .open_at(Some(a.clone()), true, None, None, None)
         .await
         .unwrap();
-    let err = host.open(&current, Some(&row.id)).await.err().unwrap();
-    assert!(err.contains("changed since listing"), "{err}");
+    for row in [row, all] {
+        let err = host.open(&current, Some(&row.id)).await.err().unwrap();
+        assert!(err.contains("changed since listing"), "{err}");
+    }
 
     let err = setup
         .open_at(Some(a), false, Some(path.clone()), Some(&listed), None)
@@ -113,6 +122,59 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     assert!(err.to_string().contains("changed while opening"), "{err}");
     assert!(SqliteJournal::open_existing(&path).is_ok());
     current.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn open_rejects_a_same_revision_copy_with_a_different_model() {
+    use ion_core::{SessionId, SqliteJournal};
+    use ion_runtime::Runtime;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let cli =
+        Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
+    let setup = Setup::load(
+        IonHome::new(cwd.join("ion")),
+        None,
+        Options::from(&cli),
+        super::super::startup::Mode::Terminal,
+        None,
+        None,
+    )
+    .unwrap();
+    let [path, copy] = ["a.db", "b.db"].map(|name| cwd.join(name));
+    for (path, name) in [(&path, "a"), (&copy, "b")] {
+        drop(SqliteJournal::open_new(path, SessionId("same".into())).unwrap());
+        let mut model = setup.model.clone();
+        model.model.0 = name.into();
+        let rt = Runtime::builder(
+            ScriptedProvider::new([Response {
+                parts: vec![ContentPart::Text("done".into())],
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            }]),
+            model,
+        )
+        .cwd(&cwd)
+        .build()
+        .unwrap();
+        let s = rt.open_existing(path).await.unwrap();
+        s.prompt("start").await.unwrap();
+        s.close().await.unwrap();
+    }
+    let saved = Saved::read(&path).unwrap();
+    let other = Saved::read(&copy).unwrap();
+    assert_eq!((saved.at.clone(), &saved.cwd), (other.at, &other.cwd));
+    assert!(saved.model != other.model);
+    fs::rename(copy, &path).unwrap();
+    let err = setup
+        .open_at(Some(cwd), false, Some(path.clone()), Some(&saved), None)
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("changed while opening"), "{err}");
+    assert!(SqliteJournal::open_existing(path).is_ok());
 }
 
 #[tokio::test]

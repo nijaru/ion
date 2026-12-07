@@ -10,7 +10,7 @@ use ion_tui::{PickerRow, SessionTarget};
 pub(in crate::setup) struct Listed {
     pub target: SessionTarget,
     modified: SystemTime,
-    workspace: Option<String>,
+    all: bool,
 }
 
 pub(in crate::setup) fn recent(
@@ -55,10 +55,10 @@ pub(in crate::setup) fn recent(
                     path,
                     id: hdr.session,
                     rev: hdr.rev,
-                    folder: cwd.clone(),
+                    workspace: hdr.workspace,
                 },
                 modified,
-                workspace: hdr.workspace,
+                all: cwd.is_none(),
             })
         })
         .collect();
@@ -87,11 +87,11 @@ impl Listed {
             label.push_str(" · ");
             label.push_str(&preview);
         }
-        if self.target.folder.is_none()
-            && let Some(workspace) = self.workspace
+        if self.all
+            && let Some(workspace) = &self.target.workspace
         {
             label.push_str(" · ");
-            label.push_str(&workspace);
+            label.push_str(workspace);
         }
         PickerRow {
             id: self.target,

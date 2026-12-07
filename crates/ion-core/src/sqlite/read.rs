@@ -83,17 +83,7 @@ impl SqliteHistory {
     /// Opening must resolve workspace and model at the same cut as the active turn.
     pub fn reopen_state(&self) -> Result<ReopenState, JournalError> {
         let tx = self.db.unchecked_transaction().map_err(sqlite)?;
-        let head = head(&tx)?;
-        let model = match head.active.as_deref() {
-            Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
-            _ => last_model(&tx)?,
-        };
-        let workspace = last_workspace(&tx, super::int(head.next_turn.0 - 1)?)?;
-        Ok(ReopenState {
-            head,
-            workspace,
-            model,
-        })
+        reopen_state(&tx, head(&tx)?)
     }
 
     pub fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
@@ -152,6 +142,22 @@ impl SqliteHistory {
     pub fn unfinished_turn(&self) -> Result<Option<Arc<ActiveTurnSummary>>, JournalError> {
         Ok(self.head()?.active)
     }
+}
+
+pub(super) fn reopen_state(
+    db: &Connection,
+    head: JournalHead,
+) -> Result<ReopenState, JournalError> {
+    let model = match head.active.as_deref() {
+        Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
+        _ => last_model(db)?,
+    };
+    let workspace = last_workspace(db, super::int(head.next_turn.0 - 1)?)?;
+    Ok(ReopenState {
+        head,
+        workspace,
+        model,
+    })
 }
 
 fn last_workspace(db: &Connection, turn: i64) -> Result<Option<String>, JournalError> {

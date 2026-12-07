@@ -206,6 +206,15 @@ impl Owner {
         self.db.journal()
     }
 
+    pub(super) fn reopen_state(&self) -> Result<ion_core::sqlite::ReopenState, RuntimeError> {
+        match &self.db {
+            JournalStore::Sqlite(db) => Ok(db.reopen_state()?),
+            JournalStore::Mem(_) => Err(RuntimeError::InvalidConfig(
+                "reopen state requires a file-backed session".into(),
+            )),
+        }
+    }
+
     pub(super) fn apply_plan(
         &mut self,
         plan: Option<CommitPlan>,

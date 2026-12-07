@@ -102,6 +102,9 @@ pub(crate) enum Command {
         proof: Option<RecoveryProof>,
         tx: Reply<Option<Authority>>,
     },
+    ReopenState {
+        tx: Reply<ion_core::sqlite::ReopenState>,
+    },
     Status {
         tx: Reply<SessionStatus>,
     },

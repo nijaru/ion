@@ -11,8 +11,8 @@ pub struct SessionTarget {
     pub path: PathBuf,
     pub id: ion_core::SessionId,
     pub rev: ion_core::Seq,
-    /// Canonical folder used to scope the listing; `None` for all folders.
-    pub folder: Option<PathBuf>,
+    /// Workspace recorded at the listed revision, even in an all-folders listing.
+    pub workspace: Option<String>,
 }
 
 pub struct ModelSwitch {

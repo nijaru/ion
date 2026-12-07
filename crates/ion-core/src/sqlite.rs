@@ -199,6 +199,11 @@ impl SqliteJournal {
         tx.commit().map_err(sqlite)
     }
 
+    pub fn reopen_state(&self) -> Result<ReopenState, JournalError> {
+        self.writable()?;
+        read::reopen_state(&self.db, self.head.clone())
+    }
+
     pub fn write_artifact(
         &mut self,
         id: ArtifactId,

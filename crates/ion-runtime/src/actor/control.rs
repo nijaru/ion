@@ -298,6 +298,9 @@ impl SessionActor {
             Command::PassiveAuthority { proof, tx } => {
                 reply(tx, self.passive_authority(proof).await)?;
             }
+            Command::ReopenState { tx } => {
+                reply(tx, self.store.call(|s| s.reopen_state()).await)?;
+            }
             Command::Status { tx } => {
                 let (working, compacting) = (self.has_active_worker(), self.compacting);
                 let out = self
