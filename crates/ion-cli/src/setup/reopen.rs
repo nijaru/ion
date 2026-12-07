@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ion_coding::config::IonHome;
-use ion_core::SqliteHistory;
+use ion_core::{Seq, SessionId, SqliteHistory};
 use ion_wire::ModelRef;
 
 use super::{input, terminal::sessions::recent, workspace};
@@ -25,7 +25,9 @@ impl Binding {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Saved {
+    pub at: (SessionId, Seq),
     cwd: Option<String>,
     paused: bool,
     pub model: Option<Binding>,
@@ -34,7 +36,8 @@ pub(super) struct Saved {
 impl Saved {
     pub fn read(path: &Path) -> Result<Self> {
         let history = SqliteHistory::open(path)?;
-        let active = history.unfinished_turn()?;
+        let head = history.head()?;
+        let active = head.active;
         let auth = active.as_ref().and_then(|a| a.authority());
         let cwd = match auth.and_then(|a| a.cwd()) {
             Some(cwd) => Some(cwd.to_owned()),
@@ -46,6 +49,7 @@ impl Saved {
             None => history.last_model()?.map(Binding::Previous),
         };
         Ok(Self {
+            at: (head.session, head.rev),
             cwd,
             paused: active.is_some(),
             model,
@@ -81,7 +85,7 @@ impl Saved {
 pub(super) struct Continuation {
     pub cwd: PathBuf,
     pub path: Option<PathBuf>,
-    pub model: Option<Binding>,
+    pub saved: Option<Saved>,
 }
 
 impl Continuation {
@@ -91,13 +95,13 @@ impl Continuation {
         let path = recent(&dir, Some(&cwd), 1)?
             .pop()
             .map(|row| dir.join(row.id));
-        let (cwd, model) = if let Some(path) = &path {
+        let (cwd, saved) = if let Some(path) = &path {
             let saved = Saved::read(path)?;
-            (saved.workspace(cwd)?, saved.model)
+            (saved.workspace(cwd)?, Some(saved))
         } else {
             (cwd, None)
         };
-        Ok(Self { cwd, path, model })
+        Ok(Self { cwd, path, saved })
     }
 }
 

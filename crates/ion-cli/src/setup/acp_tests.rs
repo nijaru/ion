@@ -93,7 +93,7 @@ for line in sys.stdin:
         env: ChildEnv::default(),
         notice: None,
         continuation: None,
-        paused_cwd: None,
+        saved: None,
         mcp_cfg: McpConfig::from_json(
             &serde_json::to_vec(&json!({"servers":{"demo":{
                 "command":python, "args":["-u","-c",server], "cwd":dir.path()

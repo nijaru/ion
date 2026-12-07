@@ -40,7 +40,7 @@ pub struct Setup {
     mcp_cfg: McpConfig,
     notice: Option<String>,
     continuation: Option<reopen::Continuation>,
-    paused_cwd: Option<PathBuf>,
+    saved: Option<reopen::Saved>,
 }
 
 impl Setup {
@@ -49,6 +49,7 @@ impl Setup {
         let opts = Options::from(cli);
         let cwd = cli.cwd.clone();
         let continuing = cli.continue_session;
+        let recovering = cli.recover_turn;
         let session = (!continuing && !cli.no_session)
             .then(|| cli.session.clone())
             .flatten();
@@ -58,7 +59,7 @@ impl Setup {
                 .then(|| reopen::Continuation::find(&home, cwd))
                 .transpose()?;
             let saved = match session.as_deref() {
-                Some(path) if path.try_exists()? => Some(reopen::Saved::read(path)?),
+                Some(path) if recovering || path.try_exists()? => Some(reopen::Saved::read(path)?),
                 _ => None,
             };
             Self::load(
@@ -84,8 +85,9 @@ impl Setup {
         let cfg = home.load()?;
         let binding = continuation
             .as_ref()
-            .and_then(|c| c.model.as_ref())
-            .or(saved.as_ref().and_then(|s| s.model.as_ref()));
+            .and_then(|c| c.saved.as_ref())
+            .or(saved.as_ref())
+            .and_then(|s| s.model.as_ref());
         let startup::Selection {
             selected,
             notice,
@@ -126,7 +128,7 @@ impl Setup {
             mcp_cfg,
             notice,
             continuation,
-            paused_cwd: saved.map(|s| s.paused_cwd()).transpose()?.flatten(),
+            saved,
         };
         setup.opts.prepare(
             &setup.cfg.compaction,
@@ -166,12 +168,20 @@ impl Setup {
     }
 
     pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
-        let cwd = cli.cwd.clone().or_else(|| self.paused_cwd.clone());
+        let cwd = match &cli.cwd {
+            Some(cwd) => Some(cwd.clone()),
+            None => self
+                .saved
+                .as_ref()
+                .map(|s| s.paused_cwd())
+                .transpose()?
+                .flatten(),
+        };
         self.open_at(
             cwd,
             cli.no_session,
             cli.session.clone(),
-            cli.recover_turn,
+            self.saved.as_ref(),
             mcp,
         )
         .await
@@ -183,7 +193,7 @@ impl Setup {
         headless: bool,
         mcp: Option<&Arc<McpManager>>,
     ) -> Result<(Session, Option<String>)> {
-        let Some(reopen::Continuation { cwd, path, .. }) = &self.continuation else {
+        let Some(reopen::Continuation { cwd, path, saved }) = &self.continuation else {
             return Ok((self.open(cli, mcp).await?, None));
         };
         let notice = if path.is_none() {
@@ -198,9 +208,8 @@ impl Setup {
         } else {
             None
         };
-        let existing = path.is_some();
         let session = self
-            .open_at(Some(cwd.clone()), false, path.clone(), existing, mcp)
+            .open_at(Some(cwd.clone()), false, path.clone(), saved.as_ref(), mcp)
             .await?;
         Ok((session, notice))
     }
@@ -210,7 +219,7 @@ impl Setup {
         cwd: Option<PathBuf>,
         no_session: bool,
         path: Option<PathBuf>,
-        existing: bool,
+        saved: Option<&reopen::Saved>,
         mcp: Option<&Arc<McpManager>>,
     ) -> Result<Session> {
         let setup = self.clone();
@@ -231,10 +240,24 @@ impl Setup {
         })
         .await??;
         let session = match path {
-            Some(path) if existing => rt.open_existing(path).await?,
+            Some(path) if saved.is_some() => rt.open_existing(path).await?,
             Some(path) => rt.open_or_create(path).await?,
             None => rt.open_memory().await?,
         };
+        // Route and workspace were resolved without writer custody. Never use either
+        // against a journal that advanced or was replaced before we acquired it.
+        if session.history_path().is_some() {
+            let rev = session.status().await?.0;
+            if !saved.map_or(rev == ion_core::Seq(0), |s| {
+                (&s.at.0, s.at.1) == (session.id(), rev)
+            }) {
+                session.close().await?;
+                return Err(input(
+                    "Session changed while opening; reopen to use the current session",
+                )
+                .into());
+            }
+        }
         if let Some(mcp) = mcp
             && let Some(auth) = session.passive_authority().await?
         {

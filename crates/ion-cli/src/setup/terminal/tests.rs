@@ -93,7 +93,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         mcp_cfg: McpConfig::default(),
         notice: None,
         continuation: None,
-        paused_cwd: None,
+        saved: None,
     };
     setup
         .home
@@ -183,7 +183,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::write(old.join("old.txt"), "").unwrap();
     let old = old.canonicalize().unwrap();
     let source = setup
-        .open_at(Some(old.clone()), false, None, false, None)
+        .open_at(Some(old.clone()), false, None, None, None)
         .await
         .unwrap();
     let settings = source.settings().await.unwrap();
@@ -210,7 +210,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::create_dir(&other).unwrap();
     fs::write(other.join("other.txt"), "").unwrap();
     let current = setup
-        .open_at(Some(other.clone()), true, None, false, None)
+        .open_at(Some(other.clone()), true, None, None, None)
         .await
         .unwrap();
     current
@@ -237,6 +237,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
 
     // An idle selection is durable even when a different global default wins the next launch.
+    let path = reopened.history_path().unwrap().to_owned();
+    let stale = Saved::read(&path).unwrap();
     let rev = reopened.status().await.unwrap().0;
     host.switch_model(&reopened, "desktop/alt-model")
         .await
@@ -262,6 +264,16 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .unwrap();
     assert_eq!(reopened.status().await.unwrap().0, rev);
     reopened.close().await.unwrap();
+    let stale_open = setup
+        .open_at(Some(old.clone()), false, Some(path), Some(&stale), None)
+        .await;
+    assert!(
+        stale_open
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Session changed while opening")
+    );
     let again = host.open(&current, Some(&row.id)).await.unwrap();
     assert_eq!(
         again.settings().await.unwrap().model,
