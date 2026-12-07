@@ -1,6 +1,7 @@
 pub(crate) mod artifact;
 mod live;
 mod markdown;
+mod navigation;
 mod project;
 mod row;
 mod search;
@@ -353,14 +354,7 @@ impl Viewport {
         } else {
             return;
         };
-        self.leave_hit();
-        self.anchor = if at >= tail {
-            None
-        } else if let Some(item) = items.get(at.0) {
-            self.layout(items, at.0).anchor(item.id, at.1)
-        } else {
-            Some(Anchor::LiveTail { row: at.1 })
-        };
+        self.position(items, at, tail);
     }
 
     fn start(&mut self, items: &[Item], live: usize) -> Option<(usize, usize)> {

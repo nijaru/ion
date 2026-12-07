@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{
     Key,
     display::{clip, clip_left},
@@ -30,7 +32,10 @@ pub(super) struct Find {
 enum State {
     #[default]
     Empty,
-    Scan(Instant),
+    Scan {
+        ready: Instant,
+        steps: isize,
+    },
     Done {
         found: Matches,
         i: usize,
@@ -40,14 +45,16 @@ enum State {
 
 impl Find {
     pub fn pending(&self, now: Instant) -> Option<&str> {
-        matches!(self.state, State::Scan(at) if at <= now).then_some(&self.query)
+        matches!(self.state, State::Scan { ready, .. } if ready <= now).then_some(&self.query)
     }
 
     pub fn input(&mut self, key: Key) -> bool {
         match key {
             Key::Char(c) if !c.is_control() => return self.paste(c.encode_utf8(&mut [0; 4])),
             Key::Backspace => {
-                self.query.pop();
+                if let Some((start, _)) = self.query.grapheme_indices(true).next_back() {
+                    self.query.truncate(start);
+                }
             }
             Key::Ctrl('u') => self.query.clear(),
             _ => return false,
@@ -70,7 +77,10 @@ impl Find {
             State::Empty
         } else {
             // Don't restart disk scans for each key in a burst.
-            State::Scan(Instant::now() + Duration::from_millis(80))
+            State::Scan {
+                ready: Instant::now() + Duration::from_millis(80),
+                steps: 0,
+            }
         };
     }
 
@@ -81,6 +91,12 @@ impl Find {
                     .hits
                     .partition_point(|hit| (hit.page, hit.at) < origin);
                 let i = if i == found.hits.len() { 0 } else { i };
+                let i = match self.state {
+                    State::Scan { steps, .. } if !found.hits.is_empty() => {
+                        advance(i, steps, found.hits.len())
+                    }
+                    _ => i,
+                };
                 State::Done { found, i }
             }
             Err(message) => State::Error(message),
@@ -96,11 +112,12 @@ impl Find {
     }
 
     pub fn step(&mut self, by: isize) -> Option<Hit> {
-        if let State::Done { found, i } = &mut self.state {
-            let n = found.hits.len();
-            if n != 0 {
-                *i = (*i + if by < 0 { n - 1 } else { 1 }) % n;
+        match &mut self.state {
+            State::Scan { steps, .. } => *steps = steps.saturating_add(by),
+            State::Done { found, i } if !found.hits.is_empty() => {
+                *i = advance(*i, by, found.hits.len())
             }
+            _ => {}
         }
         self.hit()
     }
@@ -108,7 +125,7 @@ impl Find {
     pub fn footer(&self, w: u16) -> String {
         let status = match &self.state {
             State::Empty => "Find".into(),
-            State::Scan(_) => "Searching…".into(),
+            State::Scan { .. } => "Searching…".into(),
             State::Error(e) => format!("Search failed: {e}"),
             State::Done { found, i } if !found.hits.is_empty() => {
                 let flag = if found.capped { "+" } else { "" };
@@ -128,6 +145,10 @@ impl Find {
             w,
         )
     }
+}
+
+fn advance(i: usize, by: isize, n: usize) -> usize {
+    (i + by.rem_euclid(n as isize) as usize) % n
 }
 
 fn insert(s: &mut String, text: &str) {

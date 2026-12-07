@@ -60,6 +60,23 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
         })
         .unwrap();
         app.update_live(Paint::Stream);
+        for (bytes, prompt) in [
+            (b"\x1b[1;5A".as_slice(), false),
+            (b"\x1b[57352;6u", true),
+            (b"\x1b[1;6B", false),
+        ] {
+            for event in Decoder::default().feed(bytes) {
+                app.step(event, None).unwrap();
+            }
+            if prompt {
+                assert!(
+                    matches!(app.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(1))
+                );
+            } else {
+                assert_eq!(app.viewport.anchor(), Some(Anchor::LiveTail { row: 0 }));
+            }
+        }
+        key(&mut app, Key::CtrlEnd);
         key(&mut app, Key::PageUp);
         assert!(matches!(
             app.viewport.anchor(),

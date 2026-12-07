@@ -21,7 +21,7 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
         printf '%062d\\033[31m%s%s\\033[0m\\n' 0 MIDDLE_ DIAGNOSTIC; \
         awk 'BEGIN {for(i=0;i<900;i++) printf \"%063d\\n\", i}'; \
         printf '\\033[31m%s%s %s\\033[0m\\n' middle_ diagnostic SECOND; \
-        awk 'BEGIN {for(i=0;i<700;i++) printf \"%063d\\n\", i}'";
+        awk 'BEGIN {for(i=0;i<700;i++) printf \"%063d\\n\", i}'; printf '%s%s\\n' PAGER_ END";
     respond(&mut conn, &[
         json!({"choices":[{"index":0,"delta":{"tool_calls":[
             {"index":0,"id":"paged","function":{"name":"bash","arguments":json!({"command":command}).to_string()}}
@@ -58,10 +58,12 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
     tty.send("\x1b[C\x1b[C\x1b[C\x1b[C").await;
     let page = tty.take_until("MIDDLE_DIAGNOSTIC").await;
     assert!(!String::from_utf8_lossy(&page).contains("31mMIDDLE_DIAGNOSTIC"));
-    tty.send("\x1b[102;6u\x1b[200~middle_diagnostic\x1b[201~")
+    tty.send("\x1b[1;5F").await;
+    tty.until("PAGER_END").await;
+    tty.send("\x1b[1;5H").await;
+    tty.until(&format!("{:063}", 0)).await;
+    tty.send("\x1b[102;6u\x1b[200~middle_diagnostic\x1b[201~\x07")
         .await;
-    tty.until("1/2").await;
-    tty.send("\x07").await;
     tty.until("middle_diagnostic SECOND").await;
     tty.send("\x1b[<0;1;2M\x1b[<32;17;2M\x1b[<0;17;2m").await;
     let response = tty.take_until("\x07").await;
@@ -76,6 +78,10 @@ async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it
     tty.send("\x1b[103;6u").await;
     tty.until("MIDDLE_DIAGNOSTIC").await;
     tty.send("\x1b[27u\x1b[27u").await;
+    tty.until("History").await;
+    tty.send("\x1b[102;6u").await;
+    tty.until("Search:").await;
+    tty.send("\x04\x1b[27u").await;
     tty.until("History").await;
     tty.send("\x1b[27u").await;
     tty.until("\x1b[?1049l").await;

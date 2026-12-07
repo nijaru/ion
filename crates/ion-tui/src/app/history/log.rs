@@ -188,8 +188,13 @@ impl Log {
             }
             _ => return,
         };
-        self.jump = None;
         self.go_to_page(start);
+        self.jump = match key {
+            Key::CtrlHome => Some(0),
+            Key::CtrlEnd => Some(usize::MAX),
+            _ => None,
+        };
+        self.selection = None;
     }
 
     pub fn cancel_drag(&mut self) {

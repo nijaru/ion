@@ -106,6 +106,32 @@ impl Viewport {
         hits
     }
 
+    pub(crate) fn nearest_hit(
+        &mut self,
+        items: &[Item],
+        live_rows: usize,
+        h: usize,
+        committed: &[Hit],
+        live: &[Hit],
+    ) -> usize {
+        let Some((i, row)) = self
+            .start(items, live_rows)
+            .or_else(|| self.tail(items, live_rows, h))
+        else {
+            return 0;
+        };
+        let at = if let Some(item) = items.get(i) {
+            committed.partition_point(|hit| matches!(hit.anchor, Anchor::Item { id, .. } if (id, hit.row) < (item.id, row)))
+        } else {
+            committed.len() + live.partition_point(|hit| hit.row < row)
+        };
+        if at == committed.len() + live.len() {
+            0
+        } else {
+            at
+        }
+    }
+
     pub(crate) fn jump(&mut self, hit: Hit) {
         self.anchor = Some(hit.anchor);
         self.at_hit = true;

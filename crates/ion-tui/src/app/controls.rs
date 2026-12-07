@@ -144,35 +144,27 @@ impl TuiApp {
             return true;
         }
         if self.mode == Mode::Viewer {
-            if self.search_key(key) {
-                return true;
-            }
-        } else if self.complete_key(key) {
+            return self.viewer_key(key);
+        }
+        if self.complete_key(key) {
             return true;
         }
         if key == Key::Escape && self.file_scan().is_some() {
             self.dismiss_complete();
         }
         match key {
-            Key::Ctrl('l') if self.mode != Mode::Viewer => self.start_models(""),
-            Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p')
-                if self.mode != Mode::Viewer =>
-            {
+            Key::Ctrl('l') => self.start_models(""),
+            Key::Ctrl('p') | Key::CtrlShift('p') | Key::AltChar('p') => {
                 self.actions.push_back(Action::CycleModel {
                     backward: key != Key::Ctrl('p'),
                 });
             }
-            Key::AltUp if self.mode != Mode::Viewer => self.dequeue(),
-            Key::Ctrl('g') if self.mode != Mode::Viewer => {
-                self.actions.push_back(Action::EditDraft)
-            }
-            Key::ShiftTab if self.mode != Mode::Viewer => self.cycle_thinking(),
-            Key::Escape | Key::Ctrl('c') if self.mode == Mode::Viewer => {
-                self.set_mode(self.previous);
-            }
+            Key::AltUp => self.dequeue(),
+            Key::Ctrl('g') => self.actions.push_back(Action::EditDraft),
+            Key::ShiftTab => self.cycle_thinking(),
             Key::Escape if self.busy() => self.request_stop(),
             Key::Ctrl('c') => self.clear_or_exit(Instant::now()),
-            Key::Ctrl('-' | 'z') if self.mode != Mode::Viewer => {
+            Key::Ctrl('-' | 'z') => {
                 if !self.composer.key(key) {
                     return false;
                 }
@@ -186,7 +178,6 @@ impl TuiApp {
             super::history::FIND_KEY if self.mode == Mode::Fullscreen => {
                 self.search_from_fullscreen()
             }
-            Key::Ctrl('o') if self.mode == Mode::Viewer => self.set_mode(self.previous),
             Key::Ctrl('o') => self.set_mode(Mode::Viewer),
             Key::ToggleFullscreen => {
                 let mode = if self.mode == Mode::Fullscreen {
@@ -196,21 +187,47 @@ impl TuiApp {
                 };
                 self.set_mode(mode);
             }
-            Key::Enter | Key::AltEnter if self.mode != Mode::Viewer => {
-                self.submit(key);
-            }
-            Key::PageUp | Key::PageDown if self.mode != Mode::Inline => {
+            Key::Enter | Key::AltEnter => self.submit(key),
+            key if self.mode == Mode::Fullscreen && self.viewport_key(key) => {}
+            _ => return self.composer.key(key),
+        }
+        true
+    }
+
+    fn viewer_key(&mut self, key: Key) -> bool {
+        if self.search_key(key) || self.viewport_key(key) {
+            return true;
+        }
+        match key {
+            Key::Escape | Key::Ctrl('c' | 'o') => self.set_mode(self.previous),
+            Key::ToggleFullscreen => self.set_mode(Mode::Fullscreen),
+            Key::Char('o') => self.open_log(),
+            Key::Up | Key::Down => self.scroll(if key == Key::Up { -1 } else { 1 }),
+            _ => return false,
+        }
+        true
+    }
+
+    fn viewport_key(&mut self, key: Key) -> bool {
+        match key {
+            Key::PageUp | Key::PageDown => {
                 let h = self.history_height();
                 let n = isize::try_from(h.max(1)).unwrap_or(isize::MAX);
                 self.scroll(if key == Key::PageUp { -n } else { n });
             }
-            Key::Char('o') if self.mode == Mode::Viewer => self.open_log(),
-            Key::Up | Key::Down if self.mode == Mode::Viewer => {
-                self.scroll(if key == Key::Up { -1 } else { 1 });
+            Key::CtrlHome | Key::CtrlUp | Key::CtrlDown => {
+                self.set_view_geometry();
+                let h = self.history_height();
+                let items = self.transcript.items();
+                if key == Key::CtrlHome {
+                    let n = self.live_rows.slices().iter().map(|r| r.len()).sum();
+                    self.viewport.top(items, n, h);
+                } else {
+                    self.viewport
+                        .prompt(items, &self.live_rows, h, key == Key::CtrlUp);
+                }
             }
-            Key::CtrlHome if self.mode != Mode::Inline => self.scroll(isize::MIN),
-            Key::CtrlEnd if self.mode != Mode::Inline => self.viewport.follow(),
-            _ if self.mode != Mode::Viewer => return self.composer.key(key),
+            Key::CtrlEnd => self.viewport.follow(),
             _ => return false,
         }
         true

@@ -25,6 +25,8 @@ pub enum Key {
     Down,
     Home,
     End,
+    CtrlUp,
+    CtrlDown,
     CtrlHome,
     CtrlEnd,
     PageUp,
@@ -279,7 +281,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
     }
     match end {
         b'A' => code(57352, flags),
-        b'B' => Some(Key::Down),
+        b'B' => code(57353, flags),
         b'C' => code(57351, flags),
         b'D' => code(57350, flags),
         b'H' => code(57356, flags),
@@ -329,7 +331,9 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57351 if mods & 6 != 0 => Some(Key::WordRight),
         57351 => Some(Key::Right),
         57352 if mods & 2 != 0 => Some(Key::AltUp),
+        57352 if mods & 4 != 0 => Some(Key::CtrlUp),
         57352 => Some(Key::Up),
+        57353 if mods & 4 != 0 => Some(Key::CtrlDown),
         57353 => Some(Key::Down),
         57354 => Some(Key::PageUp),
         57355 => Some(Key::PageDown),

@@ -90,6 +90,25 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
 }
 
 #[test]
+fn history_find_starts_at_viewport_and_preserves_batched_navigation() {
+    let mut app = TuiApp::new(64, 5);
+    for seq in 1..=3 {
+        tool(
+            &mut app,
+            seq,
+            "bash",
+            format!("needle {seq}\n{}", "tail\n".repeat(8)),
+        );
+    }
+    keys(&mut app, b"\x0f\x1b[1;5H\x1b[102;6uneedle\r");
+    assert!(highlighted(&mut app).contains("needle 2"));
+    keys(&mut app, b"\x1b[27u\x1b[102;6uneedle\x04");
+    assert!(highlighted(&mut app).contains("needle 2"));
+    assert_eq!(app.mode(), Mode::Viewer);
+    assert!(app.next_action().is_none());
+}
+
+#[test]
 fn fullscreen_find_uses_the_pi_chord_and_returns_to_the_draft() {
     let mut app = TuiApp::new(80, 24);
     app.set_mode(Mode::Fullscreen);
@@ -129,7 +148,11 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
     let mut app = TuiApp::new(24, 8);
     tool(&mut app, 1, "bash", query.into());
     tool(&mut app, 2, "bash", query.into());
-    keys(&mut app, b"\x0f\x1b[102;6ua very long search phrase");
+    keys(
+        &mut app,
+        b"\x0f\x1b[1;5H\x1b[102;6ua very long search phrase",
+    );
+    app.update_search();
     for (w, tail, escape) in [(10, "…rase", false), (16, "…phrase", true)] {
         app.resize(w, 8);
         let layout = app.dock_layout();

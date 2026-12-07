@@ -47,7 +47,9 @@ no tool is there. In History, Fullscreen, or the output viewer,
 In the output viewer, Find searches beyond the History preview and ignores
 ASCII case. If the count shows `4096+`, narrow the query. Drag over text to
 copy that selection (requires terminal OSC 52 support). Use `←`/`→` to
-change output pages and `Esc` to return to History.
+change output pages and `Esc` to return to History. In History or Fullscreen,
+`Ctrl+Up` / `Ctrl+Down` jumps between conversation messages without recalling
+or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
 
 Inline is the default and preserves the shell’s native scrollback. Some
 terminals can move the visible draft into scrollback during a sharp resize,

@@ -29,7 +29,8 @@ const KEYS: &[&str] = &[
     "Find: Shift+Enter / Ctrl+Shift+G · Previous match",
     "History: o · Open captured output",
     "Captured output: Drag over text · Copy selection (terminal clipboard)",
-    "History: Ctrl+Home / Ctrl+End · Top / follow latest output",
+    "History / Fullscreen: Ctrl+Up / Ctrl+Down · Previous / next message (also with Shift)",
+    "History / Fullscreen: Ctrl+Home / Ctrl+End · Top / follow latest output",
     "// · Send a literal leading slash",
 ];
 

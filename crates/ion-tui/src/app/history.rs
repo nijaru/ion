@@ -134,6 +134,7 @@ impl TuiApp {
     }
 
     pub(super) fn update_search(&mut self) {
+        let h = usize::from(self.size.1.saturating_sub(self.viewer_header_rows()));
         let Some(search) = &mut self.search else {
             return;
         };
@@ -169,7 +170,13 @@ impl TuiApp {
             search.live_lead = lead;
         }
         if jump {
-            search.selected = 0;
+            search.selected = self.viewport.nearest_hit(
+                items,
+                live.iter().map(|rows| rows.len()).sum(),
+                h,
+                &search.committed,
+                &search.live,
+            );
         } else if search.hit() != old {
             search.selected = old
                 .and_then(|hit| {
@@ -236,15 +243,12 @@ impl TuiApp {
             }
             Key::Char(c) => search.insert(c.encode_utf8(&mut [0; 4])),
             key if let Some(by) = direction(key) => {
-                let pending = search.jump;
                 self.update_search();
                 if let Some(search) = &mut self.search
                     && search.len() != 0
                 {
                     let n = search.len();
-                    if !pending {
-                        search.selected = (search.selected + if by < 0 { n - 1 } else { 1 }) % n;
-                    }
+                    search.selected = (search.selected + if by < 0 { n - 1 } else { 1 }) % n;
                     if let Some(hit) = search.hit() {
                         self.viewport.jump(hit);
                     }
