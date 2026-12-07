@@ -23,6 +23,11 @@ pub trait ModelProvider: Send + Sync {
         None
     }
 
+    /// Omit this when the upstream replay partition is unknown; public history still works.
+    fn replay_scope(&self) -> Option<ion_wire::ReplayScope> {
+        None
+    }
+
     fn execution_identity(&self) -> &str {
         std::any::type_name::<Self>()
     }
@@ -35,6 +40,10 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
 
     fn wire_format(&self) -> Option<WireFormat> {
         (**self).wire_format()
+    }
+
+    fn replay_scope(&self) -> Option<ion_wire::ReplayScope> {
+        (**self).replay_scope()
     }
 
     fn execution_identity(&self) -> &str {
@@ -95,6 +104,10 @@ impl HttpProvider {
 impl ModelProvider for HttpProvider {
     fn wire_format(&self) -> Option<WireFormat> {
         Some(self.client.route().1)
+    }
+
+    fn replay_scope(&self) -> Option<ion_wire::ReplayScope> {
+        self.client.replay_scope(None)
     }
 
     fn execution_identity(&self) -> &str {

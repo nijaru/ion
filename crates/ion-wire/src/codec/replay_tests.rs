@@ -246,6 +246,7 @@ fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
                         payload: json!({"type":"reasoning","encrypted_content":"opaque"}),
                     }),
                     source: Some(ReplaySource {
+                        scope: None,
                         model: req.model.clone(),
                         api: Some(WireFormat::Responses),
                     }),
@@ -316,6 +317,7 @@ fn responses_replays_full_input_if_retained_ids_would_change() {
     req.messages
         .push(msg(Role::Assistant, vec![call("call_bad id")]));
     req.continuation = Some(Continuation {
+        scope: None,
         response_id: "retained".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
@@ -339,6 +341,7 @@ fn chat_drops_unknown_foreign_and_standalone_reasoning() {
             payload: Value::Null,
         }),
         source: Some(ReplaySource {
+            scope: None,
             model: req.model.clone(),
             api: Some(WireFormat::ChatCompletions),
         }),
@@ -389,6 +392,7 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
                     text: "plain".into(),
                     sig: None,
                     source: Some(ReplaySource {
+                        scope: None,
                         model: req.model.clone(),
                         api: Some(WireFormat::Gemini),
                     }),

@@ -68,6 +68,7 @@ impl AnthropicDecoder {
     pub fn for_model(provider: ProviderId, model: &str) -> Self {
         Self {
             source: Some(ReplaySource {
+                scope: None,
                 model: ModelRef {
                     provider: provider.clone(),
                     model: ModelId(model.into()),

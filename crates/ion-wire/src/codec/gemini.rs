@@ -67,6 +67,7 @@ impl GeminiDecoder {
         Self {
             require_signature: !gemini_25(model),
             source: Some(ReplaySource {
+                scope: None,
                 model: ModelRef {
                     provider: provider.clone(),
                     model: ModelId(model.into()),

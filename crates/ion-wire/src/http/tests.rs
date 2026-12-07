@@ -13,6 +13,7 @@ use reqwest::header::RETRY_AFTER;
 
 mod codex;
 mod hardening;
+mod replay;
 mod retry;
 mod review;
 

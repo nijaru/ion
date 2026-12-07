@@ -108,6 +108,38 @@ async fn reopening_on_another_route_does_not_export_the_previous_models_reasonin
             );
         }
     }
+    let Some(peer) = listen().await else { return };
+    let replacement = format!("http://{}/v1", peer.local_addr().unwrap());
+    success(
+        cli.run(&[
+            "use",
+            "local",
+            "a",
+            "--wire",
+            "chat",
+            "--endpoint",
+            &replacement,
+        ])
+        .await,
+    );
+    let (_, req) = capture(
+        &cli,
+        &peer,
+        &["--session", "replay.db", "-p", "new endpoint"],
+        "",
+    )
+    .await;
+    assert_eq!(req["model"], "a");
+    let body = req.to_string();
+    assert!(!body.contains("private-replay-sentinel"));
+    for public in [
+        "Reading both files.",
+        "contents of left",
+        "contents of right",
+    ] {
+        assert!(body.contains(public), "{public}");
+    }
+
     let history = success(cli.run(&["inspect", "replay.db", "--json"]).await);
     assert!(history.contains("private-replay-sentinel"));
 }

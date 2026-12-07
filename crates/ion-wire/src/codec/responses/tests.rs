@@ -12,6 +12,7 @@ fn encodes_controls_and_exact_suffix() {
     });
     let hash = prefix_hash(&req);
     req.continuation = Some(Continuation {
+        scope: None,
         response_id: "resp_0".into(),
         prefix_hash: hash,
         prefix_len: req.messages.len(),
@@ -63,6 +64,7 @@ fn codex_replays_full_input_without_server_state() {
                 payload: json!({"type":"reasoning","encrypted_content":"opaque"}),
             }),
             source: Some(crate::ReplaySource {
+                scope: None,
                 model: req.model.clone(),
                 api: Some(WireFormat::CodexResponses),
             }),
@@ -70,6 +72,7 @@ fn codex_replays_full_input_without_server_state() {
     });
     let full = encode_request(&req).unwrap();
     req.continuation = Some(Continuation {
+        scope: None,
         response_id: "prior".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
@@ -498,6 +501,7 @@ fn stateless_and_out_of_range_continuations_keep_full_input() {
     use crate::prefix_hash_of;
     let mut req = fixture::request("openai");
     req.continuation = Some(Continuation {
+        scope: None,
         response_id: "prior".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),

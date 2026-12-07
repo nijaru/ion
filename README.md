@@ -40,7 +40,10 @@ configure the intended endpoint with `ion use` before selecting it.
 Reopening a settled session uses its last explicit model selection or model
 turn, whichever came later, resolved against today’s route configuration. `--model` overrides
 that choice, not the authority of an interrupted turn. A shell command
-doesn’t change the session’s recorded model.
+doesn’t change the session’s recorded model. If a route points to a new
+endpoint, Ion keeps the public conversation and tool results but leaves
+out the previous endpoint’s private reasoning and native response metadata.
+Older records without endpoint information remain readable in History.
 
 In an idle Unix TUI, type `!git diff` and press `Enter` to run the command
 without contacting a model. The result is available to the next prompt.

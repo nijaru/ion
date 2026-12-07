@@ -31,6 +31,8 @@ pub enum WireFormat {
 /// The requested route that produced model-private replay material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaySource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::ReplayScope>,
     pub model: ModelRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<WireFormat>,
@@ -96,6 +98,8 @@ pub enum ResponsesStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponsesMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::ReplayScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<WireFormat>,
@@ -107,6 +111,8 @@ pub struct ResponsesMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponsesCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::ReplayScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,8 +155,8 @@ pub enum ContentPart {
 }
 
 impl ContentPart {
-    /// Whether native replay data can be used as-is. If false, keep only public content.
-    pub fn replay_matches(&self, model: &ModelRef, api: Option<WireFormat>) -> bool {
+    // Codecs know the logical API; transports additionally verify ReplaySource::accepts.
+    pub(crate) fn replay_matches(&self, model: &ModelRef, api: Option<WireFormat>) -> bool {
         match self {
             Self::Reasoning { source, sig, .. } => {
                 source.as_ref().is_some_and(|src| src.matches(model, api))
@@ -209,6 +215,8 @@ pub struct Usage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Continuation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::ReplayScope>,
     pub response_id: String,
     pub prefix_hash: [u8; 32],
     pub prefix_len: usize,
@@ -439,6 +447,7 @@ mod tests {
         tool.schema = json!({"type":"object","properties":{"b":{},"a":{}}});
         req.tools[0] = tool;
         req.continuation = Some(Continuation {
+            scope: None,
             response_id: "r".into(),
             prefix_hash: hash,
             prefix_len: req.messages.len(),

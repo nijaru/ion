@@ -27,6 +27,7 @@ impl ResponsesDecoder {
         let id = get("id").or_else(|| added?.0.as_deref())?;
         let phase = get("phase").or_else(|| added?.1.as_deref());
         Some(ResponsesMessage {
+            scope: None,
             model: model.clone(),
             api: Some(self.api),
             id: id.into(),
@@ -94,6 +95,7 @@ impl ResponsesDecoder {
                 model,
             });
         let source = model.clone().map(|model| ReplaySource {
+            scope: None,
             model,
             api: Some(self.api),
         });
@@ -141,6 +143,7 @@ impl ResponsesDecoder {
                         let raw = field(item, "arguments")?;
                         budget.metadata(id.len() + raw.len() + model_bytes)?;
                         *replay = Some(ResponsesCall {
+                            scope: None,
                             model: model.clone(),
                             api: Some(self.api),
                             id: id.into(),

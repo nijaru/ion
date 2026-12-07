@@ -175,6 +175,7 @@ fn replays_assistant_reasoning_and_ignores_empty_deltas() {
                     payload: Value::Null
                 }),
                 source: Some(ReplaySource {
+                    scope: None,
                     model: req.model.clone(),
                     api: Some(WireFormat::ChatCompletions)
                 }),

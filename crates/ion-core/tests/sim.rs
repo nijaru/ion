@@ -136,6 +136,7 @@ fn call() -> ContentPart {
 
 fn route(provider: &str) -> ReplaySource {
     ReplaySource {
+        scope: Some(ion_wire::ReplayScope::new("fixture", None)),
         model: ModelRef {
             provider: ProviderId(provider.into()),
             model: ModelId("model".into()),

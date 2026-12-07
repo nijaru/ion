@@ -13,9 +13,10 @@ fn reply(status: &str, body: &str) -> String {
     )
 }
 
-fn stateful_request() -> Request {
+fn stateful_request(scope: Option<crate::ReplayScope>) -> Request {
     let mut req = request("openai");
     req.continuation = Some(Continuation {
+        scope,
         response_id: "previous".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
@@ -95,7 +96,10 @@ fn stale_continuations_retry_with_full_input_for_http_and_early_sse_errors() {
         let client = HttpClient::new(endpoint(&url, WireFormat::Responses)).unwrap();
         runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(4), async {
-                let rx = client.stream(&stateful_request()).await.unwrap();
+                let rx = client
+                    .stream(&stateful_request(client.replay_scope(None)))
+                    .await
+                    .unwrap();
                 pin_mut!(rx);
                 assert!(matches!(rx.next().await, Some(Ok(StreamEvent::Done(_)))));
                 assert!(rx.next().await.is_none());
@@ -124,7 +128,10 @@ fn stale_continuation_fails_without_a_retry_after_a_delta() {
     let client = HttpClient::new(endpoint(url.as_str(), WireFormat::Responses)).unwrap();
     runtime().block_on(async {
         tokio::time::timeout(Duration::from_secs(4), async {
-            let rx = client.stream(&stateful_request()).await.unwrap();
+            let rx = client
+                .stream(&stateful_request(client.replay_scope(None)))
+                .await
+                .unwrap();
             pin_mut!(rx);
             assert_eq!(
                 rx.next().await,
@@ -226,7 +233,7 @@ fn synthetic_responses_cover_retry_boundaries_without_sockets() {
         ),
         ((200, DONE.trim_end().into()), None, vec!["truncated"]),
     ] {
-        let req = stateful_request();
+        let req = stateful_request(None);
         let first_body = responses::encode_request(&req).unwrap();
         let url = Url::parse("https://example.com/v1/responses").unwrap();
         let mut replies =
@@ -371,7 +378,7 @@ fn http_200_stream_errors_redact_the_key() {
         ] {
             let error =
                 json!({"type":"error","error":{"type":"invalid_request_error","message":msg}});
-            let req = stateful_request();
+            let req = stateful_request(None);
             let body = responses::encode_request(&req).unwrap();
             let url = Url::parse("https://example.com/v1/responses").unwrap();
             let rx = exchange::stream(&req, url, body, HttpRetryConfig::default(), |_, _| {

@@ -72,6 +72,10 @@ impl ModelProvider for CodexProvider {
         Some(WireFormat::CodexResponses)
     }
 
+    fn replay_scope(&self) -> Option<ion_wire::ReplayScope> {
+        self.client.replay_scope(Some(&self.account_id))
+    }
+
     fn execution_identity(&self) -> &str {
         &self.identity
     }

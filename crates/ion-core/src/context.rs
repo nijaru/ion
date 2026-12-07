@@ -280,7 +280,7 @@ fn project<'a>(
         match &rec.entry {
             Entry::AssistantCommitted { msg, .. }
                 if msg.parts.iter().any(|part| matches!(part,
-                    ContentPart::Reasoning { sig: Some(_), .. } if target.is_some_and(|t| part.replay_matches(&t.model, t.api))
+                    ContentPart::Reasoning { sig: Some(_), .. } if target.is_some_and(|t| t.accepts(part))
                 )) => Some(rec.seq),
             _ => None,
         }
@@ -472,8 +472,7 @@ enum View<'a> {
 impl<'a> MessageView<'a> {
     fn for_target(msg: &'a Message, target: Option<&ReplaySource>) -> Self {
         let parts = msg.parts.iter().filter_map(|part| {
-            let replay = msg.role == Role::Assistant
-                && target.is_some_and(|t| part.replay_matches(&t.model, t.api));
+            let replay = msg.role == Role::Assistant && target.is_some_and(|t| t.accepts(part));
             Some(match part {
                 ContentPart::Reasoning { .. } if !replay => return None,
                 ContentPart::ResponsesText { text, .. } if !replay => {

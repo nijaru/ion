@@ -1,8 +1,10 @@
 pub mod codec;
 #[cfg(feature = "http")]
 pub mod http;
+mod replay;
 mod sse;
 mod types;
+pub use replay::ReplayScope;
 
 pub use sse::{SseDecoder, SseEvent};
 pub use types::{

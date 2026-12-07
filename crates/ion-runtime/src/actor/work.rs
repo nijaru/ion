@@ -87,6 +87,7 @@ async fn stream(
         let source = ReplaySource {
             model: req.model.clone(),
             api: provider.wire_format(),
+            scope: provider.replay_scope(),
         };
         let mut events = provider.stream(req).await?;
         let mut live = LiveTail::default();
@@ -120,14 +121,7 @@ async fn stream(
                 }
                 StreamEvent::ToolCallDelta { .. } => continue,
                 StreamEvent::Done(mut resp) => {
-                    for part in &mut resp.parts {
-                        if let ContentPart::Reasoning {
-                            source: provenance, ..
-                        } = part
-                        {
-                            provenance.get_or_insert_with(|| source.clone());
-                        }
-                    }
+                    resp.bind_replay(&source);
                     return Ok(resp);
                 }
             }

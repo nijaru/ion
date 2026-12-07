@@ -166,6 +166,7 @@ impl RuntimeProfile {
         ReplaySource {
             model: self.model.clone(),
             api: self.provider.wire_format(),
+            scope: self.provider.replay_scope(),
         }
     }
 

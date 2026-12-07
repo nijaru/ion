@@ -77,6 +77,7 @@ pub struct HttpClient {
     client: Client,
     wire: WireFormat,
     base_url: Url,
+    resource: Url,
     secrets: Secrets,
     timeouts: HttpTimeouts,
     retry: HttpRetryConfig,
@@ -123,6 +124,7 @@ impl HttpClient {
         Ok(Self {
             client,
             wire,
+            resource: resource_url(&base_url, wire)?,
             base_url,
             secrets,
             timeouts,
@@ -130,6 +132,20 @@ impl HttpClient {
             headers,
             chat_token_field,
         })
+    }
+
+    /// Bind native history to the resolved HTTP resource, and to the Codex account
+    /// when present. A query may contain both secrets and routing selectors: don't
+    /// persist it or guess which values can be ignored.
+    pub fn replay_scope(&self, account: Option<&str>) -> Option<crate::ReplayScope> {
+        if self.base_url.query().is_some() {
+            return None;
+        }
+        let account = match (account, self.headers.get("chatgpt-account-id")) {
+            (None, Some(value)) => Some(value.to_str().ok()?),
+            (account, _) => account,
+        };
+        Some(crate::ReplayScope::new(self.resource.as_str(), account))
     }
 
     pub fn with_retry(mut self, retry: HttpRetryConfig) -> Self {
@@ -157,6 +173,16 @@ impl HttpClient {
             headers.insert("session-id", id.clone());
             headers.insert("x-client-request-id", id);
         }
+        let source = crate::ReplaySource {
+            model: req.model.clone(),
+            api: Some(self.wire),
+            scope: match headers.get("chatgpt-account-id") {
+                Some(h) => h.to_str().ok().and_then(|id| self.replay_scope(Some(id))),
+                None => self.replay_scope(None),
+            },
+        };
+        let projected = req.for_transport(&source);
+        let req = projected.as_ref();
         let url = self.url(&req.model.model.0)?;
         let body = match self.wire {
             WireFormat::Responses => responses::encode_request(req)?,
@@ -180,7 +206,16 @@ impl HttpClient {
             async move { client.send(url, body, &model, headers, secrets).await }
         })
         .await
-        .map(StreamExt::boxed)
+        .map(|stream| {
+            stream
+                .map(move |mut event| {
+                    if let Ok(StreamEvent::Done(response)) = &mut event {
+                        response.bind_replay(&source);
+                    }
+                    event
+                })
+                .boxed()
+        })
     }
 
     fn request_headers(&self, auth: &RequestAuth) -> Result<(HeaderMap, Secrets), WireError> {
@@ -235,31 +270,11 @@ impl HttpClient {
 
     fn url(&self, model: &str) -> Result<Url, WireError> {
         let model = validate_model(self.wire, model)?;
-        let mut url = self.base_url.clone();
-        let resource = match self.wire {
-            WireFormat::Responses | WireFormat::CodexResponses => "responses",
-            WireFormat::Anthropic => "messages",
-            WireFormat::Gemini => "models",
-            WireFormat::ChatCompletions => "chat/completions",
-        };
-        let root = url.path() == "/";
-        let mut path = url
-            .path_segments_mut()
-            .map_err(|_| invalid("provider URL is not a base URL"))?;
-        path.pop_if_empty();
-        if root && self.wire != WireFormat::CodexResponses {
-            path.push(if self.wire == WireFormat::Gemini {
-                "v1beta"
-            } else {
-                "v1"
-            });
-        }
-        path.extend(resource.split('/'));
+        let mut url = self.resource.clone();
         if self.wire == WireFormat::Gemini {
-            path.push(&format!("{model}:streamGenerateContent"));
-        }
-        drop(path);
-        if self.wire == WireFormat::Gemini {
+            url.path_segments_mut()
+                .map_err(|_| invalid("provider URL is not a base URL"))?
+                .push(&format!("{model}:streamGenerateContent"));
             let query: Vec<_> = url
                 .query_pairs()
                 .filter(|(k, _)| k != "alt")
@@ -270,9 +285,34 @@ impl HttpClient {
                 .extend_pairs(query)
                 .append_pair("alt", "sse");
         }
-        url.set_fragment(None);
         Ok(url)
     }
+}
+
+fn resource_url(base: &Url, wire: WireFormat) -> Result<Url, WireError> {
+    let mut url = base.clone();
+    url.set_fragment(None);
+    let resource = match wire {
+        WireFormat::Responses | WireFormat::CodexResponses => "responses",
+        WireFormat::Anthropic => "messages",
+        WireFormat::Gemini => "models",
+        WireFormat::ChatCompletions => "chat/completions",
+    };
+    let root = url.path() == "/";
+    let mut path = url
+        .path_segments_mut()
+        .map_err(|_| invalid("provider URL is not a base URL"))?;
+    path.pop_if_empty();
+    if root && wire != WireFormat::CodexResponses {
+        path.push(if wire == WireFormat::Gemini {
+            "v1beta"
+        } else {
+            "v1"
+        });
+    }
+    path.extend(resource.split('/'));
+    drop(path);
+    Ok(url)
 }
 
 fn validate_url(url: &Url, authenticated: bool) -> Result<(), WireError> {
