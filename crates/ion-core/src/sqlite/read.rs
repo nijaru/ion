@@ -88,7 +88,8 @@ impl SqliteHistory {
             Some(
                 Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
             ) => Ok(Some(authority)),
-            _ => Ok(None),
+            Some(_) => Err(storage("authority record has the wrong kind")),
+            None => Ok(None),
         }
     }
 

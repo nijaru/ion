@@ -146,10 +146,7 @@ impl<'a> Host<'a> {
             Some(binding.model().clone())
         } else if let Some(spec) = explicit {
             Some(model_ref(super::select(&cfg, Some(spec))?))
-        } else if id.is_none()
-            && !settings.model_available
-            && current.passive_authority().await?.is_some()
-        {
+        } else if id.is_none() && !settings.model_available {
             cfg.active.clone().map(model_ref)
         } else {
             (settings.model.provider.0 != UNCONFIGURED_PROVIDER).then_some(settings.model.clone())

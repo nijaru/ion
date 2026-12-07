@@ -57,11 +57,10 @@ impl Setup {
             let continuation = continuing
                 .then(|| reopen::Continuation::find(&home, cwd))
                 .transpose()?;
-            let saved = session
-                .as_deref()
-                .filter(|path| path.exists())
-                .map(reopen::Saved::read)
-                .transpose()?;
+            let saved = match session.as_deref() {
+                Some(path) if path.try_exists()? => Some(reopen::Saved::read(path)?),
+                _ => None,
+            };
             Self::load(
                 home,
                 model.as_deref(),

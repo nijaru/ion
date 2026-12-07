@@ -237,6 +237,16 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
     reopened.close().await.unwrap();
     fresh.close().await.unwrap();
+
+    let (unavailable, missing) = unavailable_route(Some(model_ref(route.clone())));
+    current
+        .set_model(unavailable, missing, None, None)
+        .await
+        .unwrap();
+    let fresh = host.open(&current, None).await.unwrap();
+    assert_eq!(fresh.settings().await.unwrap().model, model_ref(alt));
+    assert!(fresh.settings().await.unwrap().model_available);
+    fresh.close().await.unwrap();
     fs::remove_dir_all(&old).unwrap();
     let err = host.open(&current, Some(&row.id)).await.err().unwrap();
     assert!(err.contains("unavailable; session was not opened"));
