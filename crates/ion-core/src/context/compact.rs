@@ -209,9 +209,15 @@ fn select(records: &[Record], mut room: usize) -> (Vec<String>, usize) {
         if let Some((line, cost)) = whole(label, input, room) {
             room -= cost;
             chosen.push((rec.seq, line));
-        } else {
-            omitted.get_or_insert(rec.seq);
+            continue;
         }
+        // An attached block can outgrow the room on its own. The words the user typed
+        // still outrank every observation, so keep them whole and name the loss.
+        if let Some((line, cost)) = tail(label, input, room) {
+            room -= cost;
+            chosen.push((rec.seq, line));
+        }
+        omitted.get_or_insert(rec.seq);
     }
     const OMITTED: &str = "\n[instruction omitted]";
     if let Some(seq) = omitted {
@@ -251,10 +257,16 @@ fn select(records: &[Record], mut room: usize) -> (Vec<String>, usize) {
                 {
                     continue;
                 }
+                // Reserve the status ahead of the name and text: a cut that clips an
+                // `Unknown` status reads as a settled effect and invites a retry.
+                let head = format!("\nTool ({status:?})");
+                if size(&head).saturating_sub(2) > room {
+                    continue;
+                }
                 let tool = excerpt(tool);
                 let text = excerpt(model_view);
                 let span = artifact.as_ref().map(stub).unwrap_or_default();
-                format!("\nTool {tool} ({status:?}) {span} {text}")
+                format!("{head} {tool} {span} {text}")
             }
             _ => continue,
         };
@@ -285,22 +297,30 @@ fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
 }
 
 fn whole(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
-    let mut parts = msg.parts.iter();
-    let first = parts.next()?.text()?;
-    if label.len() + 3 + first.len() > room {
-        return None;
-    }
-    let mut line = format!("\n{label}: {first}");
-    for part in parts {
-        let part = part.text()?;
-        if line.len() + 1 + part.len() > room {
-            return None;
-        }
-        line.push(' ');
-        line.push_str(part);
-    }
+    let line = format!("\n{label}: {}", joined(msg)?);
     let cost = size(&line) - 2;
     (cost <= room).then_some((line, cost))
+}
+
+/// An attached block ends at the last blank line, so the paragraph after it is the
+/// user's own request and can stay whole when the block cannot.
+fn tail(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
+    let text = joined(msg)?;
+    let task = text.rsplit_once("\n\n").map(|(_, task)| task.trim())?;
+    let line = format!("\n{label}: {task}");
+    let cost = size(&line) - 2;
+    (!task.is_empty() && cost <= room).then_some((line, cost))
+}
+
+fn joined(msg: &Message) -> Option<String> {
+    let mut out = String::new();
+    for part in &msg.parts {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part.text()?);
+    }
+    Some(out)
 }
 
 fn carried(prior: &str, room: usize) -> String {

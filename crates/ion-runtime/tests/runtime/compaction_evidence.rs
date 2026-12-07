@@ -319,3 +319,128 @@ async fn evidence_at_two_cuts_is_historical_scoped_and_read_only() {
     assert_eq!(h.rev().unwrap(), after);
     s.close().await.unwrap();
 }
+
+const REMOTE: &str = "mcp__remote__send_receipt_with_a_long_descriptive_name";
+const DUMP: &str = "operator-only ledger dump";
+const TASK: &str = "Summarize the sample without changing the ledger.";
+const ROW: &str = "Verify every figure against the ledger.";
+
+/// A tight budget cannot buy room with the user's own words or with an unobserved
+/// effect: the trailing task and the whole status survive both cuts, the private
+/// operator command stays out of the model's view, and the effect runs once.
+#[tokio::test]
+async fn a_tight_budget_keeps_the_explicit_task_and_an_unobserved_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let receipts = dir.path().join("receipts");
+    let send = fn_tool(spec(REMOTE), {
+        let receipts = receipts.clone();
+        move |_: Value, _: ToolContext| {
+            let receipts = receipts.clone();
+            async move {
+                use std::io::Write;
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(receipts)?
+                    .write_all(b"x")?;
+                Err(ToolError::Unknown("no reply from service".into()))
+            }
+        }
+    });
+    let dump = fn_tool(spec("bash"), |_: Value, _| async {
+        Ok(ToolOutput {
+            model_view: DUMP.into(),
+            ..Default::default()
+        })
+    });
+    let skill = format!(
+        "<skill name=\"report\" location=\"/srv/report/SKILL.md\">\nReferences are relative to /srv/report.\n\n{ROW}\n{}\n</skill>\n\n{TASK}",
+        "ledger row ".repeat(400)
+    );
+    assert!(skill.len() > 4096);
+    let task = Arc::new(ScriptedProvider::new([
+        calls(vec![call("send-1", REMOTE, json!({}))]),
+        say("The receipt is unconfirmed."),
+        say("Reviewed the ledger."),
+    ]));
+    let cfg = ContextConfig {
+        max_input_bytes: 2600,
+        reply_reserve_bytes: 64,
+        keep_recent_turns: 0,
+    };
+    let rt = Runtime::builder(task.clone(), model())
+        .cwd(dir.path())
+        .context(cfg.clone())
+        .tools(vec![Arc::new(send), Arc::new(dump)])
+        .compaction(CompactionPolicy {
+            summarizer: Some((Arc::new(ScriptedProvider::new([])), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt
+        .open_or_create(dir.path().join("journal.db"))
+        .await
+        .unwrap();
+    let h = s.history().unwrap();
+    let t = s
+        .run_tool(OperatorCall {
+            tool: "bash".into(),
+            args: json!({"command": DUMP}),
+            include_in_context: false,
+        })
+        .await
+        .unwrap()
+        .turn();
+    s.wait(t).await.unwrap();
+    let t = s.submit(input(&skill)).await.unwrap().turn();
+    s.wait(t).await.unwrap();
+    let sent = task.requests().len();
+    assert_eq!(
+        s.compact(None).await.unwrap(),
+        CompactOutcome::LocalFallback
+    );
+    let t = s.prompt("Report the ledger status.").await.unwrap().turn;
+    s.wait(t).await.unwrap();
+    assert_eq!(
+        s.compact(None).await.unwrap(),
+        CompactOutcome::LocalFallback
+    );
+
+    let page = h.page(Seq(0), 256).unwrap();
+    let summaries: Vec<&str> = page
+        .iter()
+        .filter_map(|rec| match &rec.entry {
+            Entry::Compaction { summary, .. } => Some(summary.as_str()),
+            _ => None,
+        })
+        .collect();
+    let [first, second] = <[&str; 2]>::try_from(summaries.as_slice()).expect("two durable cuts");
+    for summary in [first, second] {
+        assert!(summary.contains(&format!("User: {TASK}")), "{summary}");
+        assert!(!summary.contains(ROW), "{summary}");
+        for line in summary.lines().filter(|line| line.starts_with("Tool ")) {
+            let status = line
+                .strip_prefix("Tool (")
+                .and_then(|rest| rest.split_once(')').map(|(head, _)| head));
+            assert!(
+                matches!(status, Some("Ok") | Some("Error") | Some("Unknown")),
+                "clipped status: {line}"
+            );
+        }
+    }
+    assert!(first.contains("(Unknown)"), "{first}");
+    let limit = cfg.max_input_bytes - cfg.reply_reserve_bytes;
+    for req in &task.requests()[sent..] {
+        let bytes = serde_json::to_vec(req).unwrap().len();
+        assert!(bytes <= limit, "{bytes} > {limit}");
+    }
+    let mut views = vec![serde_json::to_string(&task.requests()).unwrap()];
+    views.extend(summaries.iter().map(|s| s.to_string()));
+    for view in views {
+        assert!(!view.contains(DUMP), "{view}");
+        assert!(!view.contains("!!"), "private command leaked: {view}");
+    }
+    assert_eq!(fs::read(receipts).unwrap(), b"x");
+    s.close().await.unwrap();
+}

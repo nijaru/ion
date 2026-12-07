@@ -359,7 +359,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
 }
 
 /// One settled turn: an input, a tool result, and a final reply.
-fn worked(j: &mut MemJournal, turn: TurnId, input: &str, tool: &str, reply: &str) {
+pub(super) fn worked(j: &mut MemJournal, turn: TurnId, input: &str, tool: &str, reply: &str) {
     let a = model(&run(j, submit(input)));
     let step = run(j, done_for(turn, a, StopReason::ToolUse, vec![call()]));
     let next = run(j, observe(&calls(&step)[0], tool, None));
@@ -375,7 +375,7 @@ fn worked(j: &mut MemJournal, turn: TurnId, input: &str, tool: &str, reply: &str
 }
 
 /// Plans a fallback cut over `records` and commits it, returning the summary.
-fn cut(j: &mut MemJournal, cfg: &ContextConfig) -> String {
+pub(super) fn cut(j: &mut MemJournal, cfg: &ContextConfig) -> String {
     let records = j.all_records().unwrap();
     let entry = plan_compaction(&records, &route("provider"), cfg, 0).unwrap();
     let Entry::Compaction { summary, .. } = &entry else {
@@ -392,7 +392,7 @@ fn cut(j: &mut MemJournal, cfg: &ContextConfig) -> String {
     summary
 }
 
-fn tight(max_input_bytes: usize) -> ContextConfig {
+pub(super) fn tight(max_input_bytes: usize) -> ContextConfig {
     ContextConfig {
         keep_recent_turns: 0,
         ..projection::config(max_input_bytes)

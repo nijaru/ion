@@ -15,6 +15,8 @@ mod review;
 #[cfg(feature = "sqlite")]
 #[path = "sim/sqlite.rs"]
 mod sqlite;
+#[path = "sim/tight_cut.rs"]
+mod tight_cut;
 
 use ion_core::*;
 use ion_wire::{
