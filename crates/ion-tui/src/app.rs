@@ -28,8 +28,8 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionTarget, SkillCommand, StatusOptions,
-    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionRows, SessionTarget, SkillCommand,
+    StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};

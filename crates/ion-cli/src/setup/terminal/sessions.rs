@@ -10,15 +10,18 @@ use ion_tui::{PickerRow, SessionTarget};
 pub(in crate::setup) fn recent(
     dir: &Path,
     cwd: Option<&Path>,
-    limit: usize,
-) -> io::Result<Vec<PickerRow<SessionTarget>>> {
+    cancel: &ion_runtime::CancellationToken,
+) -> io::Result<ion_tui::SessionRows> {
     let cwd = cwd.map(Path::canonicalize).transpose()?;
     let files = match dir.canonicalize().and_then(fs::read_dir) {
         Ok(files) => files,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(Box::new(std::iter::empty()));
+        }
         Err(err) => return Err(err),
     };
     let mut files: Vec<_> = files
+        .take_while(|_| !cancel.is_cancelled())
         .filter_map(|file| {
             let file = file.ok()?;
             let path = file.path();
@@ -47,12 +50,14 @@ pub(in crate::setup) fn recent(
             Some((modified, path, head.session.0, workspace))
         })
         .collect();
+    if cancel.is_cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     files.sort_unstable_by(|a, b| b.cmp(a));
     let now = SystemTime::now();
     let rows = files
         .into_iter()
-        .take(limit)
-        .map(|(modified, path, session, workspace)| {
+        .map(move |(modified, path, session, workspace)| {
             let short: String = session
                 .rsplit('-')
                 .next()
@@ -85,9 +90,8 @@ pub(in crate::setup) fn recent(
                 label,
                 available: true,
             }
-        })
-        .collect();
-    Ok(rows)
+        });
+    Ok(Box::new(rows))
 }
 
 fn age(now: SystemTime, modified: SystemTime) -> String {

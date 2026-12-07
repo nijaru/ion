@@ -199,9 +199,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         )
         .await
         .unwrap();
-    assert!(host.sessions(None).await.unwrap().is_empty());
+    assert!(host.sessions(None).await.unwrap().len() == 0);
     source.prompt("Remember the working context").await.unwrap();
-    let rows = host.sessions(Some(old.clone())).await.unwrap();
+    let rows: Vec<_> = host.sessions(Some(old.clone())).await.unwrap().collect();
     let [row] = rows.as_slice() else {
         panic!("expected one recent session")
     };
@@ -252,7 +252,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(settings.cwd, old);
     assert_eq!(settings.context_window, Some(262_144));
     assert!(!settings.auto_compact);
-    assert!(host.sessions(Some(cwd.clone())).await.unwrap().is_empty());
+    assert!(host.sessions(Some(cwd.clone())).await.unwrap().len() == 0);
     assert_eq!(host.sessions(None).await.unwrap().len(), 1);
     assert_eq!(host.discover_files(settings.cwd).await, ["old.txt"]);
     assert_eq!(host.workspace_notice(&reopened).await.unwrap(), None);

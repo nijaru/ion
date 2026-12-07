@@ -1,0 +1,116 @@
+use super::*;
+
+#[test]
+fn resume_picks_sessions_even_if_recovery_is_available() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"/recover\r");
+    assert_eq!(app.status.as_deref(), Some("No paused turn to recover"));
+    assert_eq!(app.next_action(), None);
+    app.passive = true;
+    burst(&mut app, b"/resume\r");
+    let (folder, all) = app.sessions_request().unwrap();
+    assert!(!all);
+    key(&mut app, Key::Tab);
+    let (all_folders, all) = app.sessions_request().unwrap();
+    assert!(all && folder != all_folders);
+    app.sessions_loaded(folder, Err("stale".into()), false);
+    assert_eq!(app.sessions_request(), Some((all_folders, true)));
+    app.sessions_loaded(
+        all_folders,
+        Ok(vec![crate::PickerRow {
+            id: crate::SessionTarget {
+                path: "/sessions/saved.db".into(),
+                id: ion_core::SessionId("saved".into()),
+            },
+            label: "Other folder".into(),
+            available: true,
+        }]),
+        false,
+    );
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Sessions · all (1/1)");
+    assert_eq!(app.next_action(), None);
+    key(&mut app, Key::Escape);
+    burst(&mut app, b"/recover\r");
+    assert_eq!(app.next_action(), Some(Action::Resume));
+}
+
+#[test]
+fn session_filter_selects_the_top_match_and_requires_its_paint() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let rows: Vec<_> = ["first", "second"]
+        .map(|name| crate::PickerRow {
+            id: crate::SessionTarget {
+                path: format!("/logs/{name}.db").into(),
+                id: ion_core::SessionId(format!("shared-{name}")),
+            },
+            label: "Same title".into(),
+            available: true,
+        })
+        .into();
+    let expected = rows[0].id.clone();
+    app.sessions_loaded(token, Ok(rows), false);
+    key(&mut app, Key::Down);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    burst(&mut app, b"shared-");
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Up);
+    app.menu.as_mut().unwrap().paste("\x07");
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), Some(Action::Switch(expected)));
+}
+
+#[test]
+fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
+    let row = |i| crate::PickerRow {
+        id: crate::SessionTarget {
+            path: format!("/logs/{i}.db").into(),
+            id: ion_core::SessionId(format!("id-{i}")),
+        },
+        label: format!("title {i}"),
+        available: true,
+    };
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    app.sessions_loaded(token, Ok((0..50).map(row).collect()), true);
+    assert_eq!(app.sessions_request(), None);
+    for _ in 0..50 {
+        key(&mut app, Key::Down);
+    }
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+        "Load more sessions…"
+    );
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.sessions_request(), Some((token, false)));
+    app.sessions_loaded(token, Ok((50..100).map(row).collect()), true);
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        crate::app::commands::Choice::Session(row(50).id)
+    );
+    assert_eq!(app.sessions_request(), None);
+    burst(&mut app, b"ID-100");
+    assert_eq!(app.sessions_request(), Some((token, false)));
+    // The last page was requested for a different query; use the current text.
+    key(&mut app, Key::Backspace);
+    app.sessions_loaded(token, Ok(vec![row(100)]), false);
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
+    key(&mut app, Key::Ctrl('u'));
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((11, 51)));
+    burst(&mut app, b"/logs/100.db");
+    assert_eq!(app.sessions_request(), None);
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), Some(Action::Switch(row(100).id)));
+}

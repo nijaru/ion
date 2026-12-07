@@ -125,6 +125,9 @@ pub struct SkillCommand {
     pub path: PathBuf,
 }
 
+/// Newest first. Iterating may read previews; the terminal pulls pages off the input thread.
+pub type SessionRows = Box<dyn ExactSizeIterator<Item = PickerRow<SessionTarget>> + Send>;
+
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
     /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
@@ -216,11 +219,8 @@ pub trait TuiHost {
 
     /// Offload blocking I/O. The terminal polls this alongside input and drops
     /// the future when the picker closes. `None` searches all folders.
-    async fn sessions(
-        &self,
-        _cwd: Option<PathBuf>,
-    ) -> Result<Vec<PickerRow<SessionTarget>>, String> {
-        Ok(Vec::new())
+    async fn sessions(&self, _cwd: Option<PathBuf>) -> Result<SessionRows, String> {
+        Ok(Box::new(std::iter::empty()))
     }
 
     async fn workspace_notice(&self, _session: &Session) -> Result<Option<String>, String> {

@@ -13,8 +13,8 @@ use ion_coding::{
 };
 use ion_runtime::Session;
 use ion_tui::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionTarget, SkillCommand,
-    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows, SessionTarget,
+    SkillCommand, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -464,12 +464,11 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
-    async fn sessions(
-        &self,
-        cwd: Option<PathBuf>,
-    ) -> std::result::Result<Vec<PickerRow<SessionTarget>>, String> {
+    async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {
         let dir = self.setup.home.sessions();
-        tokio::task::spawn_blocking(move || recent(&dir, cwd.as_deref(), 50))
+        let cancel = ion_runtime::CancellationToken::new();
+        let _guard = cancel.clone().drop_guard();
+        tokio::task::spawn_blocking(move || recent(&dir, cwd.as_deref(), &cancel))
             .await
             .map_err(|err| err.to_string())?
             .map_err(|err| err.to_string())

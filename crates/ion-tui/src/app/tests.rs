@@ -316,69 +316,8 @@ fn failed_resume_restores_steers_without_guessing_a_turn() {
     assert_eq!(app.next_action(), None);
 }
 
-#[test]
-fn resume_picks_sessions_even_if_recovery_is_available() {
-    let mut app = TuiApp::new(80, 24);
-    burst(&mut app, b"/recover\r");
-    assert_eq!(app.status.as_deref(), Some("No paused turn to recover"));
-    assert_eq!(app.next_action(), None);
-    app.passive = true;
-    burst(&mut app, b"/resume\r");
-    let (folder, all) = app.sessions_request().unwrap();
-    assert!(!all);
-    key(&mut app, Key::Tab);
-    let (all_folders, all) = app.sessions_request().unwrap();
-    assert!(all && folder != all_folders);
-    app.sessions_loaded(folder, Err("stale".into()));
-    assert_eq!(app.sessions_request(), Some((all_folders, true)));
-    app.sessions_loaded(
-        all_folders,
-        Ok(vec![crate::PickerRow {
-            id: crate::SessionTarget {
-                path: "/sessions/saved.db".into(),
-                id: ion_core::SessionId("saved".into()),
-            },
-            label: "Other folder".into(),
-            available: true,
-        }]),
-    );
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Sessions · all (1/1)");
-    assert_eq!(app.next_action(), None);
-    key(&mut app, Key::Escape);
-    burst(&mut app, b"/recover\r");
-    assert_eq!(app.next_action(), Some(Action::Resume));
-}
-
-#[test]
-fn session_filter_selects_the_top_match_and_requires_its_paint() {
-    let mut app = TuiApp::new(80, 24);
-    app.start_sessions();
-    let (token, _) = app.sessions_request().unwrap();
-    let rows: Vec<_> = ["first", "second"]
-        .map(|name| crate::PickerRow {
-            id: crate::SessionTarget {
-                path: format!("/logs/{name}.db").into(),
-                id: ion_core::SessionId(format!("shared-{name}")),
-            },
-            label: "Same title".into(),
-            available: true,
-        })
-        .into();
-    let expected = rows[0].id.clone();
-    app.sessions_loaded(token, Ok(rows));
-    key(&mut app, Key::Down);
-    let mut out = crate::ShadowDiff::new(Vec::new());
-    app.render(std::time::Instant::now(), &mut out).unwrap();
-    burst(&mut app, b"shared-");
-    key(&mut app, Key::Enter);
-    assert_eq!(app.next_action(), None);
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
-    app.render(std::time::Instant::now(), &mut out).unwrap();
-    key(&mut app, Key::Up);
-    app.menu.as_mut().unwrap().paste("\x07");
-    key(&mut app, Key::Enter);
-    assert_eq!(app.next_action(), Some(Action::Switch(expected)));
-}
+#[path = "tests/sessions.rs"]
+mod sessions;
 
 #[test]
 fn local_slash_quit_does_not_submit() {

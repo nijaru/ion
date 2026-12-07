@@ -14,6 +14,9 @@ mod replay;
 mod actions;
 
 #[cfg(any(unix, windows))]
+mod sessions;
+
+#[cfg(any(unix, windows))]
 mod artifacts;
 
 #[cfg(any(unix, windows))]
@@ -200,6 +203,7 @@ mod local {
         let mut files = None;
         let mut skills_load = None;
         let mut sessions_load = None;
+        let mut sessions_rest = None;
         let mut models_load = None;
         let mut scanned = 0;
         app.viewport.artifacts.enable();
@@ -304,6 +308,12 @@ mod local {
                 files =
                     scan.map(|(id, cwd)| (id, Box::pin(host.discover_files(cwd.to_path_buf()))));
             }
+            if sessions_rest
+                .as_ref()
+                .is_some_and(|(token, _)| Some(*token) != app.sessions_scope())
+            {
+                sessions_rest = None;
+            }
             let request = app.sessions_request();
             if sessions_load.as_ref().map(|(id, _)| *id) != request.map(|(id, _)| id) {
                 sessions_load = request.map(|(id, all)| {
@@ -313,7 +323,8 @@ mod local {
                         .as_ref()
                         .filter(|_| !all)
                         .map(|s| s.cwd.clone());
-                    (id, Box::pin(host.sessions(cwd)))
+                    let rest = sessions_rest.take().map(|(_, rows)| rows);
+                    (id, Box::pin(super::sessions::page(host, cwd, rest)))
                 });
             }
             if open {
@@ -432,7 +443,11 @@ mod local {
                     }
                 } => {
                     sessions_load = None;
-                    app.sessions_loaded(id, rows);
+                    let page = rows.map(|(page, rest)| {
+                        sessions_rest = rest.map(|rows| (id, rows));
+                        page
+                    });
+                    app.sessions_loaded(id, page, sessions_rest.is_some());
                 }
                 id = async {
                     match &mut models_load {

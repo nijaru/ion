@@ -6,6 +6,8 @@ use crate::{Key, Picker, PickerRow};
 
 mod hotkeys;
 mod models;
+mod sessions;
+pub(in crate::app) use sessions::PAGE as SESSION_PAGE;
 mod settings;
 pub(super) use settings::Setting;
 
@@ -101,6 +103,7 @@ pub(super) enum Choice {
     Model(String),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
+    MoreSessions,
     Login(String),
     Logout(String),
     Shortcut(usize),
@@ -127,6 +130,7 @@ pub(super) struct Menu {
     loading: bool,
     token: u64,
     all_folders: bool,
+    sessions: sessions::Window,
     pub show_path: bool,
 }
 
@@ -149,7 +153,16 @@ impl Menu {
         if self.loading {
             format!("{title} (loading)")
         } else if let Some((i, n)) = self.picker.position() {
-            format!("{title} ({i}/{n})")
+            if self.kind == MenuKind::Sessions && self.sessions.has_more_row() {
+                let shown = n - 1;
+                if i > shown {
+                    format!("{title} ({shown} shown)")
+                } else {
+                    format!("{title} ({i}/{shown} shown)")
+                }
+            } else {
+                format!("{title} ({i}/{n})")
+            }
         } else {
             title.into()
         }
@@ -170,6 +183,8 @@ impl Menu {
         if self.loading {
             if self.kind == MenuKind::Model {
                 "Discovering models…"
+            } else if !self.all_rows.is_empty() && !self.query.trim().is_empty() {
+                "Searching older sessions…"
             } else {
                 "Loading sessions…"
             }
@@ -181,19 +196,18 @@ impl Menu {
     }
 
     fn filter(&mut self, preferred: Option<Choice>) {
+        if self.kind == MenuKind::Sessions {
+            self.sessions.reset_query();
+            self.update_sessions(0, preferred);
+            return;
+        }
         let query = self.query.to_lowercase();
         let rows: Vec<_> = if self.kind == MenuKind::Model && !query.is_empty() {
             models::rank(&self.all_rows, &query)
         } else {
             self.all_rows
                 .iter()
-                .filter(|row| {
-                    query.is_empty()
-                        || row.label.to_lowercase().contains(&query)
-                        || matches!(&row.id, Choice::Session(target)
-                        if target.id.0.to_lowercase().contains(&query)
-                        || target.path.to_string_lossy().to_lowercase().contains(&query))
-                })
+                .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
                 .cloned()
                 .collect()
         };
@@ -428,47 +442,9 @@ impl TuiApp {
             loading: matches!(kind, MenuKind::Sessions | MenuKind::Model),
             token: self.menu_token,
             all_folders: false,
+            sessions: sessions::Window::default(),
             show_path: false,
         });
-        self.scheduler.immediate();
-    }
-
-    pub(super) fn start_sessions(&mut self) {
-        self.status = None;
-        self.open_menu(MenuKind::Sessions, Vec::new(), None);
-    }
-
-    pub(super) fn sessions_request(&self) -> Option<(u64, bool)> {
-        self.menu
-            .as_ref()
-            .filter(|menu| menu.kind == MenuKind::Sessions && menu.loading)
-            .map(|menu| (menu.token, menu.all_folders))
-    }
-
-    pub(super) fn sessions_loaded(
-        &mut self,
-        token: u64,
-        result: Result<Vec<PickerRow<crate::SessionTarget>>, String>,
-    ) {
-        let Some(menu) = self
-            .menu
-            .as_mut()
-            .filter(|menu| menu.kind == MenuKind::Sessions && menu.loading && menu.token == token)
-        else {
-            return;
-        };
-        match result {
-            Ok(rows) => {
-                menu.loading = false;
-                menu.all_rows = Choice::rows(rows, Choice::Session);
-                menu.filter(None);
-            }
-            Err(err) => {
-                self.menu = None;
-                self.status = Some(format!("Could not load sessions: {err}"));
-                self.update_complete();
-            }
-        }
         self.scheduler.immediate();
     }
 
@@ -487,6 +463,7 @@ impl TuiApp {
             self.menu_token += 1;
             menu.token = self.menu_token;
             menu.all_folders = !menu.all_folders;
+            menu.sessions = sessions::Window::default();
             menu.loading = true;
             menu.all_rows.clear();
             menu.filter(None);
@@ -508,6 +485,10 @@ impl TuiApp {
                 Choice::Model(id) => Action::Model(id),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
+                Choice::MoreSessions => {
+                    menu.more_sessions();
+                    return true;
+                }
                 Choice::Login(id) => Action::Login(id),
                 Choice::Logout(id) => Action::Logout(id),
                 Choice::Shortcut(_) => return true,

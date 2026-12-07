@@ -100,7 +100,9 @@ impl Continuation {
     pub fn find(home: &IonHome, cwd: Option<PathBuf>) -> Result<Self> {
         let cwd = workspace(cwd)?;
         let dir = home.sessions();
-        let (cwd, path, saved) = if let Some(row) = recent(&dir, Some(&cwd), 1)?.pop() {
+        let (cwd, path, saved) = if let Some(row) =
+            recent(&dir, Some(&cwd), &ion_runtime::CancellationToken::new())?.next()
+        {
             let saved = Saved::selected(&row.id)?;
             (saved.workspace(cwd)?, Some(row.id.path), Some(saved))
         } else {

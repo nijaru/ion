@@ -57,10 +57,7 @@ impl TuiHost for Host<'_> {
         Ok(())
     }
 
-    async fn sessions(
-        &self,
-        cwd: Option<PathBuf>,
-    ) -> Result<Vec<PickerRow<SessionTarget>>, String> {
+    async fn sessions(&self, cwd: Option<PathBuf>) -> Result<ion_tui::SessionRows, String> {
         let all = cwd.is_none();
         self.scopes.borrow_mut().push(cwd);
         let option = |path: PathBuf, label: &str| PickerRow {
@@ -78,7 +75,7 @@ impl TuiHost for Host<'_> {
                 "other-folder",
             ));
         }
-        Ok(rows)
+        Ok(Box::new(rows.into_iter()))
     }
 
     async fn open(&self, _: &Session, id: Option<&SessionTarget>) -> Result<Session, String> {
