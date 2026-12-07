@@ -227,7 +227,7 @@ async fn overflow_does_not_install_an_oversized_summary_on_disk() {
         .unwrap();
     assert_eq!(s.prompt("current request").await.unwrap().text, "retried");
     let records = s.page(Seq(0), 40).await.unwrap();
-    assert!(records.iter().any(|r| matches!(&r.entry, Entry::Compaction { summary, .. } if summary.starts_with("Earlier turns:") && summary.contains("Original goal."))));
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::Compaction { summary, .. } if summary.starts_with("Earlier turns:") && summary.contains("[instruction omitted]") && !summary.contains("Original goal."))));
     let reqs = task.requests();
     assert!(
         serde_json::to_vec(&reqs[2]).unwrap().len() < serde_json::to_vec(&reqs[1]).unwrap().len()

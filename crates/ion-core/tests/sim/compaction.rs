@@ -110,13 +110,14 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     assert_eq!(*pinned, [pin]);
     for phrase in [
         "Earlier decision",
-        "Find files.",
         "Artifact files",
         "Found files.",
         "Use src/lib.rs.",
     ] {
         assert!(summary.contains(phrase), "{summary}");
     }
+    // The 6 kB prompt cannot stay whole in this window, so it is named as left out.
+    assert!(summary.contains("[instruction omitted"), "{summary}");
     j.commit(CommitPlan {
         expected_rev: j.head().unwrap().rev,
         entries: vec![entry],
@@ -354,5 +355,179 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     assert_eq!(
         out.estimated_bytes,
         project_with_envelope(&records, &provider, &cfg, 500).estimated_bytes
+    );
+}
+
+/// One settled turn: an input, a tool result, and a final reply.
+fn worked(j: &mut MemJournal, turn: TurnId, input: &str, tool: &str, reply: &str) {
+    let a = model(&run(j, submit(input)));
+    let step = run(j, done_for(turn, a, StopReason::ToolUse, vec![call()]));
+    let next = run(j, observe(&calls(&step)[0], tool, None));
+    run(
+        j,
+        done_for(
+            turn,
+            model(&next),
+            StopReason::EndTurn,
+            vec![ContentPart::Text(reply.into())],
+        ),
+    );
+}
+
+/// Plans a fallback cut over `records` and commits it, returning the summary.
+fn cut(j: &mut MemJournal, cfg: &ContextConfig) -> String {
+    let records = j.all_records().unwrap();
+    let entry = plan_compaction(&records, &route("provider"), cfg, 0).unwrap();
+    let Entry::Compaction { summary, .. } = &entry else {
+        panic!("expected a local fallback summary");
+    };
+    let summary = summary.clone();
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![entry],
+    })
+    .unwrap();
+    let after = project_with_envelope(&j.all_records().unwrap(), &route("provider"), cfg, 0);
+    assert!(!after.needs_compaction, "{}", after.estimated_bytes);
+    summary
+}
+
+fn tight(max_input_bytes: usize) -> ContextConfig {
+    ContextConfig {
+        keep_recent_turns: 0,
+        ..projection::config(max_input_bytes)
+    }
+}
+
+/// A tight budget has to evict verbose observations rather than the user's
+/// instruction: later summaries cannot reconstruct what the user asked for.
+#[test]
+fn tight_fallback_budget_keeps_a_short_instruction_over_verbose_excerpts() {
+    let verbose = "diagnostic trace ".repeat(40);
+    let mut j = MemJournal::new(sid());
+    worked(
+        &mut j,
+        TurnId(1),
+        "Repair parsing without changing the public API.",
+        &verbose,
+        &"No fix applied.".repeat(8),
+    );
+    let cfg = tight(400);
+    let summary = cut(&mut j, &cfg);
+    assert!(
+        summary.contains("User: Repair parsing without changing the public API."),
+        "{summary}"
+    );
+    assert!(summary.contains("Assistant:"), "{summary}");
+    assert!(!summary.contains(&verbose), "{summary}");
+}
+
+/// An instruction that cannot stay whole is left out instead of shortened: a
+/// clipped conditional reads as an unconditional order. A newer short
+/// constraint still claims its room.
+#[test]
+fn oversized_instruction_is_omitted_while_a_newer_constraint_is_kept() {
+    let long = "Running the migration is permitted only after a verified backup exists and the maintainer confirms the window. "
+        .repeat(4);
+    let steer = "Keep the legacy delimiter.";
+    let mut j = MemJournal::new(sid());
+    worked(&mut j, TurnId(1), &long, "ok", "done");
+    worked(&mut j, TurnId(2), steer, "ok", "done");
+    let cfg = tight(400);
+    let summary = cut(&mut j, &cfg);
+    assert!(summary.contains(&format!("User: {steer}")), "{summary}");
+    assert!(!summary.contains(&long[..60]), "{summary}");
+    assert!(!summary.contains("permitted only after"), "{summary}");
+    assert!(summary.contains("[instruction omitted"), "{summary}");
+}
+
+/// Constraints compete newest first when the room cannot hold both.
+#[test]
+fn the_newest_of_two_competing_constraints_survives_a_small_budget() {
+    let older = "Never rewrite the compatibility fixture or the migration notes.";
+    let newer = "Do not touch the WAL mode or the journal schema.";
+    let mut j = MemJournal::new(sid());
+    worked(&mut j, TurnId(1), older, "ok", "done");
+    worked(&mut j, TurnId(2), newer, "ok", "done");
+    let cfg = tight(220);
+    let summary = cut(&mut j, &cfg);
+    assert!(summary.contains(&format!("User: {newer}")), "{summary}");
+    assert!(!summary.contains("Never rewrite"), "{summary}");
+    assert!(summary.contains("[instruction omitted"), "{summary}");
+}
+
+/// An automatic continuation is generated text, not a user constraint, so it
+/// yields its room to the instruction that started the work.
+#[test]
+fn generated_continuation_yields_to_a_user_instruction_under_a_small_budget() {
+    let generated = "Automatic continuation from Ion. Resume the settled work. ".repeat(12);
+    let mut j = MemJournal::new(sid());
+    worked(
+        &mut j,
+        TurnId(1),
+        "Keep the legacy delimiter.",
+        "ok",
+        "done",
+    );
+    let a = model(&run(
+        &mut j,
+        Event::Continue {
+            input: msg(&generated),
+            authority: auth("model"),
+            wall_ms: WallMs(120),
+        },
+    ));
+    run(
+        &mut j,
+        done_for(
+            TurnId(2),
+            a,
+            StopReason::EndTurn,
+            vec![ContentPart::Text("continued".into())],
+        ),
+    );
+    let cfg = tight(320);
+    let summary = cut(&mut j, &cfg);
+    assert!(
+        summary.contains("User: Keep the legacy delimiter."),
+        "{summary}"
+    );
+    assert!(!summary.contains(&generated), "{summary}");
+}
+
+/// A carried-over summary is cut at a line boundary, so half of an earlier
+/// instruction never reads as a whole one.
+#[test]
+fn a_carried_summary_keeps_whole_lines_only() {
+    let prior =
+        "Earlier turns:\nUser: Never rewrite the compatibility fixture.\nAssistant: rewritten";
+    let mut j = MemJournal::new(sid());
+    worked(&mut j, TurnId(1), "first", "ok", "done");
+    let end = j.head().unwrap().rev;
+    j.commit(CommitPlan {
+        expected_rev: end,
+        entries: vec![Entry::Compaction {
+            covered_through: end,
+            summary: prior.into(),
+            pinned: Vec::new(),
+        }],
+    })
+    .unwrap();
+    worked(
+        &mut j,
+        TurnId(2),
+        "Keep the legacy delimiter.",
+        "ok",
+        "done",
+    );
+    let cfg = tight(180);
+    let summary = cut(&mut j, &cfg);
+    assert!(
+        summary.contains("User: Keep the legacy delimiter."),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("Assistant: rewri") && !summary.contains("compatibility fixtu"),
+        "{summary}"
     );
 }

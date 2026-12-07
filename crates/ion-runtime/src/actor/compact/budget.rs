@@ -3,6 +3,30 @@ use ion_wire::Message;
 
 use crate::RuntimeProfile;
 
+// A provider overflow can occur below our estimate of its window. Retrying must
+// shrink the rejected request, not just fit the configured limit.
+pub(super) fn limit(
+    records: &[Record],
+    p: &RuntimeProfile,
+    envelope: usize,
+    overflow: bool,
+) -> usize {
+    let limit = p
+        .context
+        .max_input_bytes
+        .saturating_sub(p.context.reply_reserve_bytes);
+    if !overflow {
+        return limit;
+    }
+    let rejected = ion_core::context::estimate_with_recent(
+        records,
+        &p.replay_source(),
+        p.context.keep_recent_turns,
+        envelope,
+    );
+    limit.min(rejected.saturating_sub(1))
+}
+
 pub(super) fn fits(
     records: &[Record],
     p: &RuntimeProfile,

@@ -78,8 +78,11 @@ async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
         unreachable!();
     };
     assert_eq!(*covered_through, cut);
-    assert!(text.contains("Original intent."));
-    assert!(text.contains("First conclusion."));
+    // The first prompt is longer than the room this summary has, so it is named
+    // as omitted rather than shortened into a different order.
+    assert!(text.contains("[instruction omitted"), "{text}");
+    assert!(!text.contains(&"x".repeat(20)), "{text}");
+    assert!(text.contains("First conclusion."), "{text}");
     assert_eq!(
         summary,
         &input(&format!("Summary of earlier conversation:\n{text}"))

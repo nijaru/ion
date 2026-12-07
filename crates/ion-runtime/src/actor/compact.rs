@@ -251,6 +251,7 @@ impl SessionActor {
         let cfg = p.clone();
         let envelope = cfg.envelope(&self.id);
         let forced = !matches!(mode, Mode::Automatic(..));
+        let overflow = matches!(mode, Mode::Overflow(..));
         if !self.summarizer_available() {
             return if matches!(mode, Mode::Manual { resume: false }) {
                 Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
@@ -262,8 +263,22 @@ impl SessionActor {
         let plan = self
             .store
             .call(move |s| {
-                let records = s.context();
+                let snapshot = if overflow {
+                    let active = s
+                        .journal()
+                        .head()?
+                        .active
+                        .ok_or(MachineError::NoActiveTurn)?;
+                    attempt_context(s.context(), active.last_attempt_input_rev)
+                } else {
+                    Cow::Borrowed(s.context())
+                };
+                let records = snapshot.as_ref();
                 let mut context = cfg.context.clone();
+                if overflow {
+                    context.max_input_bytes = budget::limit(records, &cfg, envelope, true)
+                        .saturating_add(context.reply_reserve_bytes);
+                }
                 if forced {
                     context.keep_recent_turns = 0;
                 } else if let Some(window) = cfg.compaction.context_window {
@@ -402,19 +417,7 @@ impl SessionActor {
                     ),
                     None => Cow::Borrowed(s.context()),
                 };
-                let mut limit = p
-                    .context
-                    .max_input_bytes
-                    .saturating_sub(p.context.reply_reserve_bytes);
-                if overflow.is_some() {
-                    let rejected = ion_core::context::estimate_with_recent(
-                        &records,
-                        &p.replay_source(),
-                        p.context.keep_recent_turns,
-                        envelope,
-                    );
-                    limit = limit.min(rejected.saturating_sub(1));
-                }
+                let limit = budget::limit(&records, &p, envelope, overflow.is_some());
                 let item = summary
                     .map(|e| (e, CompactOutcome::Compacted))
                     .into_iter()

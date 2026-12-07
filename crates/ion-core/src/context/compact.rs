@@ -10,6 +10,7 @@ use super::{ContextConfig, Part, View, latest_compaction, project, size, stub, t
 
 const SUMMARY_BYTES: usize = 4096;
 const EXCERPT_BYTES: usize = 160;
+const MIN_LINE: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionPlan {
@@ -181,33 +182,61 @@ fn select_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
 fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option<String> {
     const HEADER: &str = "Earlier turns:";
     room = room.checked_sub(HEADER.len())?;
-    let mut summary = String::from(HEADER);
     let prior = prior
         .map(|s| s.strip_prefix(HEADER).unwrap_or(s).trim())
         .filter(|s| !s.is_empty())
-        .map_or_else(String::new, |s| {
-            format!("\n{}", &s[..s.floor_char_boundary(room)])
-        });
+        .unwrap_or_default();
     // Give new observations room, but don't discard earlier context just because it was already summarized.
-    let (_, reserved) = fit(&prior, room / 4);
+    let (_, reserved) = fit(prior, room / 4);
     room -= reserved;
-    let mut lines = Vec::new();
+    let (lines, left) = select(records, room);
+    let mut summary = String::from(HEADER);
+    summary.push_str(&carried(prior, left + reserved));
+    for line in lines {
+        summary.push_str(&line);
+    }
+    Some(summary)
+}
+
+// Reserve complete user instructions before observations; emit the selected lines in journal order.
+fn select(records: &[Record], mut room: usize) -> (Vec<String>, usize) {
+    let mut chosen = Vec::new();
+    let mut omitted = None;
     for rec in records.iter().rev() {
+        let Some((label, input)) = instruction(&rec.entry) else {
+            continue;
+        };
+        if let Some((line, cost)) = whole(label, input, room) {
+            room -= cost;
+            chosen.push((rec.seq, line));
+        } else {
+            omitted.get_or_insert(rec.seq);
+        }
+    }
+    const OMITTED: &str = "\n[instruction omitted]";
+    if let Some(seq) = omitted {
+        let cost = size(OMITTED) - 2;
+        if cost <= room {
+            chosen.push((seq, OMITTED.into()));
+            room -= cost;
+        }
+    }
+    for rec in records.iter().rev() {
+        if room < MIN_LINE {
+            break;
+        }
         let line = match &rec.entry {
-            Entry::TurnStarted { input, origin, .. } => note(
-                match origin {
-                    crate::PromptOrigin::User => "User",
-                    crate::PromptOrigin::Continuation => "Continuation",
-                },
+            Entry::TurnStarted {
                 input,
-            ),
+                origin: crate::PromptOrigin::Continuation,
+                ..
+            } => note("Continuation", input),
             Entry::OperatorStarted { call, .. } if call.include_in_context => {
                 format!(
                     "\nOperator {}",
                     excerpt(&crate::transcript::operator_label(call))
                 )
             }
-            Entry::SteerAdmitted { input, .. } => note("Steering", input),
             Entry::AssistantCommitted { msg, .. } => note("Assistant", msg),
             Entry::ToolResult {
                 tool,
@@ -229,20 +258,67 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
             }
             _ => continue,
         };
+        if line.is_empty() {
+            continue;
+        }
         let (text, cost) = fit(&line, room);
-        if !text.is_empty() {
-            room -= cost;
-            lines.push(text.to_owned());
+        if text.is_empty() {
+            continue;
         }
-        if room < 16 {
-            break;
+        room -= cost;
+        chosen.push((rec.seq, text.to_owned()));
+    }
+    chosen.sort_by_key(|(seq, _)| *seq);
+    (chosen.into_iter().map(|(_, line)| line).collect(), room)
+}
+
+fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
+    match entry {
+        Entry::TurnStarted {
+            input,
+            origin: crate::PromptOrigin::User,
+            ..
+        } => Some(("User", input)),
+        Entry::SteerAdmitted { input, .. } => Some(("Steering", input)),
+        _ => None,
+    }
+}
+
+fn whole(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
+    let mut parts = msg.parts.iter();
+    let first = parts.next()?.text()?;
+    if label.len() + 3 + first.len() > room {
+        return None;
+    }
+    let mut line = format!("\n{label}: {first}");
+    for part in parts {
+        let part = part.text()?;
+        if line.len() + 1 + part.len() > room {
+            return None;
         }
+        line.push(' ');
+        line.push_str(part);
     }
-    summary.push_str(fit(&prior, room + reserved).0);
-    for line in lines.into_iter().rev() {
-        summary.push_str(&line);
+    let cost = size(&line) - 2;
+    (cost <= room).then_some((line, cost))
+}
+
+fn carried(prior: &str, room: usize) -> String {
+    if prior.is_empty() || room < 2 {
+        return String::new();
     }
-    Some(summary)
+    let (text, _) = fit(prior, room - 2);
+    if text.len() == prior.len() {
+        return format!("\n{prior}");
+    }
+    // Older summaries are free-form, so even a line break can split a condition.
+    const CUT: &str = "\n[prior summary truncated]";
+    let Some(left) = (room - 2).checked_sub(size(CUT) - 2) else {
+        return String::new();
+    };
+    let (text, _) = fit(prior, left);
+    text.rsplit_once('\n')
+        .map_or_else(String::new, |(head, _)| format!("\n{head}{CUT}"))
 }
 
 fn fit(text: &str, room: usize) -> (&str, usize) {
