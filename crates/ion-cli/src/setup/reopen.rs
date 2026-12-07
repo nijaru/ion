@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ion_coding::config::IonHome;
-use ion_core::{Seq, SessionId, SqliteHistory};
+use ion_core::{Seq, SessionId, SqliteHistory, sqlite::ReopenState};
 use ion_wire::ModelRef;
 
 use super::{input, terminal::sessions::recent, workspace};
@@ -35,44 +35,50 @@ pub(super) enum Cut {
 #[derive(Clone)]
 pub(super) struct Saved {
     pub at: (SessionId, Seq),
-    cwd: Option<String>,
+    pub cwd: Option<String>,
     pub cut: Cut,
     pub model: Option<Binding>,
 }
 
 impl Saved {
     pub fn read(path: &Path) -> Result<Self> {
-        let history = SqliteHistory::open(path)?;
-        let head = history.head()?;
-        let active = head.active;
-        let auth = active.as_ref().and_then(|a| a.authority());
-        let cwd = match auth.and_then(|a| a.cwd()) {
-            Some(cwd) => Some(cwd.to_owned()),
-            None => history.last_workspace()?,
-        };
-        let cut = match active.as_deref() {
+        let ReopenState {
+            head,
+            workspace,
+            model,
+        } = SqliteHistory::open(path)?.reopen_state()?;
+        let cut = match head.active.as_deref() {
             None => Cut::Idle,
             Some(a) if a.is_operator() => Cut::Operator,
             Some(_) => Cut::Model,
         };
-        let model = match cut {
-            Cut::Model => auth.map(|a| Binding::Required(a.model().clone())),
-            Cut::Operator | Cut::Idle => history.last_model()?.map(Binding::Previous),
-        };
+        let model = model.map(match cut {
+            Cut::Model => Binding::Required,
+            Cut::Operator | Cut::Idle => Binding::Previous,
+        });
         Ok(Self {
             at: (head.session, head.rev),
-            cwd,
+            cwd: workspace,
             cut,
             model,
         })
     }
 
-    pub fn selected(target: &ion_tui::SessionTarget) -> Result<Self> {
+    pub fn selected(target: &ion_tui::SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
         let saved = Self::read(&target.path)?;
-        if saved.at.0 != target.id {
-            return Err(input("Session changed since listing; select it again").into());
+        let changed = || input("Session changed since listing; list sessions again");
+        if (&saved.at.0, saved.at.1) != (&target.id, target.rev) {
+            return Err(changed().into());
         }
-        Ok(saved)
+        let cwd = match &saved.cwd {
+            Some(cwd) => Self::checked_workspace(cwd)?,
+            None if target.folder.is_some() => return Err(changed().into()),
+            None => current,
+        };
+        if target.folder.as_ref().is_some_and(|folder| folder != &cwd) {
+            return Err(changed().into());
+        }
+        Ok((cwd, saved))
     }
 
     pub fn paused_cwd(&self) -> Result<Option<PathBuf>> {
@@ -91,13 +97,6 @@ impl Saved {
             .into()
         })
     }
-
-    pub fn workspace(&self, current: PathBuf) -> Result<PathBuf> {
-        let Some(saved) = &self.cwd else {
-            return Ok(current);
-        };
-        Self::checked_workspace(saved)
-    }
 }
 
 #[derive(Clone)]
@@ -114,8 +113,8 @@ impl Continuation {
         let (cwd, path, saved) = if let Some(row) =
             recent(&dir, Some(&cwd), &ion_runtime::CancellationToken::new())?.next()
         {
-            let saved = Saved::selected(&row.id)?;
-            (saved.workspace(cwd)?, Some(row.id.path), Some(saved))
+            let (cwd, saved) = Saved::selected(&row.target, cwd)?;
+            (cwd, Some(row.target.path), Some(saved))
         } else {
             (cwd, None, None)
         };

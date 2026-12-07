@@ -182,8 +182,9 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
         assert_eq!(
             SqliteHistory::open(&path)
                 .unwrap()
-                .last_workspace()
+                .header()
                 .unwrap()
+                .workspace
                 .as_deref(),
             alias.to_str()
         );
@@ -417,6 +418,113 @@ async fn seeded(
 }
 
 #[tokio::test]
+async fn folder_resume_rejects_a_session_advanced_from_another_workspace() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let path = seeded(
+        cli.path(),
+        &dir,
+        "saved",
+        "listed in A",
+        "reply in A",
+        SystemClock::default(),
+    )
+    .await;
+    let before = SqliteHistory::open(&path).unwrap().header().unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["-r"]));
+    tty.ready().await;
+    tty.until("listed in A").await;
+    tty.until("\x1b[?2026l").await;
+
+    let other = cli.path().join("other");
+    fs::create_dir(&other).unwrap();
+    seeded(
+        &other,
+        &dir,
+        "saved",
+        "advanced in B",
+        "reply in B",
+        SystemClock::default(),
+    )
+    .await;
+    let after = SqliteHistory::open(&path).unwrap().header().unwrap();
+    assert_eq!(after.session, before.session);
+    assert!(after.rev > before.rev);
+    assert_eq!(
+        after.workspace.as_deref().map(Path::new),
+        Some(other.canonicalize().unwrap().as_path())
+    );
+    tty.send("\r").await;
+    tty.until("list sessions again").await;
+    assert!(SqliteJournal::open_existing(&path).is_ok());
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let path = seeded(
+        cli.path(),
+        &dir,
+        "original",
+        "first prompt",
+        "first reply",
+        SystemClock::default(),
+    )
+    .await;
+    let backup = dir.join("backup.db");
+    fs::copy(&path, &backup).unwrap();
+    seeded(
+        cli.path(),
+        &dir,
+        "backup",
+        "backup prompt",
+        "backup-only reply",
+        SystemClock::default(),
+    )
+    .await;
+    assert_eq!(
+        SqliteHistory::open(&path)
+            .unwrap()
+            .header()
+            .unwrap()
+            .session,
+        SqliteHistory::open(&backup)
+            .unwrap()
+            .header()
+            .unwrap()
+            .session
+    );
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", path.to_str().unwrap()]));
+    tty.ready().await;
+    tty.until("first reply").await;
+    tty.send("/resume\r").await;
+    tty.until("Sessions · folder (1/2)").await;
+    tty.send("original.db").await;
+    tty.until("Sessions · folder (1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    let frame = tty.take_until("\x1b[?2026l").await;
+    assert!(!String::from_utf8_lossy(&frame).contains("writer lease"));
+    tty.send("/resume\r").await;
+    tty.until("Sessions · folder (1/2)").await;
+    tty.send("backup.db").await;
+    tty.until("Sessions · folder (1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    tty.until("backup-only reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
     use ion_core::{FakeClock, InstantMs};
 
@@ -445,8 +553,8 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
         )
         .await;
     }
-    let head = SqliteHistory::open(&old).unwrap().head().unwrap();
-    let short: String = head
+    let hdr = SqliteHistory::open(&old).unwrap().header().unwrap();
+    let short: String = hdr
         .session
         .0
         .rsplit('-')

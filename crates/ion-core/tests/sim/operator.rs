@@ -73,7 +73,7 @@ fn operator_turn_does_not_replace_the_model_binding_on_reopen() {
     let path = dir.path().join("saved.db");
     let mut journal = SqliteJournal::open_new(&path, sid()).unwrap();
     let history = SqliteHistory::open(&path).unwrap();
-    assert_eq!(history.last_model().unwrap(), None);
+    assert_eq!(history.reopen_state().unwrap().model, None);
     let turn = run(&mut journal, submit("hello"));
     finish(&mut journal, model(&turn));
     let mut shell = operator(false);
@@ -84,7 +84,7 @@ fn operator_turn_does_not_replace_the_model_binding_on_reopen() {
     run(&mut journal, observe(&calls(&step)[0], "", None));
     drop(journal);
     assert_eq!(
-        history.last_model().unwrap().as_ref(),
+        history.reopen_state().unwrap().model.as_ref(),
         Some(auth("model").model())
     );
 }

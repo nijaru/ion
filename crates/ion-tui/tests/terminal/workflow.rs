@@ -14,6 +14,7 @@ struct Host<'a> {
     provider: Arc<Provider>,
     saved: &'a Path,
     saved_id: ion_core::SessionId,
+    saved_rev: ion_core::Seq,
     opens: RefCell<Vec<Option<String>>>,
     scans: RefCell<Vec<PathBuf>>,
     saves: RefCell<Vec<UiPrefs>>,
@@ -59,11 +60,13 @@ impl TuiHost for Host<'_> {
 
     async fn sessions(&self, cwd: Option<PathBuf>) -> Result<ion_tui::SessionRows, String> {
         let all = cwd.is_none();
-        self.scopes.borrow_mut().push(cwd);
+        self.scopes.borrow_mut().push(cwd.clone());
         let option = |path: PathBuf, label: &str| PickerRow {
             id: SessionTarget {
                 path,
                 id: self.saved_id.clone(),
+                rev: self.saved_rev,
+                folder: cwd.clone(),
             },
             label: label.into(),
             available: true,
@@ -135,12 +138,14 @@ pub(super) async fn fixture(dir: &Path) {
     let s = rt.open_or_create(&saved).await.unwrap();
     s.prompt("SEED_SAVED").await.unwrap();
     let saved_id = s.id().clone();
+    let saved_rev = s.status().await.unwrap().0;
     s.close().await.unwrap();
 
     let host = Host {
         provider: provider.clone(),
         saved: &saved,
         saved_id: saved_id.clone(),
+        saved_rev,
         opens: RefCell::default(),
         scans: RefCell::default(),
         saves: RefCell::default(),

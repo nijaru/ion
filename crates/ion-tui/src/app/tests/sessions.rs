@@ -1,5 +1,18 @@
 use super::*;
 
+fn row(i: usize, label: String) -> crate::PickerRow<crate::SessionTarget> {
+    crate::PickerRow {
+        id: crate::SessionTarget {
+            path: format!("/logs/{i}.db").into(),
+            id: ion_core::SessionId(format!("id-{i}")),
+            rev: ion_core::Seq(4),
+            folder: Some("/work".into()),
+        },
+        label,
+        available: true,
+    }
+}
+
 #[test]
 fn resume_picks_sessions_even_if_recovery_is_available() {
     let mut app = TuiApp::new(80, 24);
@@ -21,6 +34,8 @@ fn resume_picks_sessions_even_if_recovery_is_available() {
             id: crate::SessionTarget {
                 path: "/sessions/saved.db".into(),
                 id: ion_core::SessionId("saved".into()),
+                rev: ion_core::Seq(4),
+                folder: None,
             },
             label: "Other folder".into(),
             available: true,
@@ -44,6 +59,8 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
             id: crate::SessionTarget {
                 path: format!("/logs/{name}.db").into(),
                 id: ion_core::SessionId(format!("shared-{name}")),
+                rev: ion_core::Seq(4),
+                folder: Some("/work".into()),
             },
             label: "Same title".into(),
             available: true,
@@ -67,14 +84,7 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
 
 #[test]
 fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
-    let row = |i| crate::PickerRow {
-        id: crate::SessionTarget {
-            path: format!("/logs/{i}.db").into(),
-            id: ion_core::SessionId(format!("id-{i}")),
-        },
-        label: format!("title {i}"),
-        available: true,
-    };
+    let row = |i| row(i, format!("title {i}"));
     let mut app = TuiApp::new(80, 24);
     app.start_sessions();
     let (token, _) = app.sessions_request().unwrap();
@@ -113,4 +123,66 @@ fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
     app.render(std::time::Instant::now(), &mut out).unwrap();
     key(&mut app, Key::Enter);
     assert_eq!(app.next_action(), Some(Action::Switch(row(100).id)));
+}
+
+#[test]
+fn load_more_focuses_the_first_new_filtered_match() {
+    use crate::app::{commands::Choice, commands::SESSION_PAGE as N};
+
+    let matching = |i| row(i, "match".into());
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    burst(&mut app, b"match");
+    app.sessions_loaded(
+        token,
+        Ok((0..N)
+            .map(|i| {
+                if i == 0 {
+                    row(i, "skip".into())
+                } else {
+                    matching(i)
+                }
+            })
+            .collect()),
+        true,
+    );
+    assert_eq!(app.sessions_request(), Some((token, false)));
+    app.sessions_loaded(
+        token,
+        Ok((N..2 * N)
+            .map(|i| {
+                if i == N {
+                    matching(i)
+                } else {
+                    row(i, "skip".into())
+                }
+            })
+            .collect()),
+        true,
+    );
+    for _ in 0..N {
+        key(&mut app, Key::Down);
+    }
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        Choice::MoreSessions
+    );
+    key(&mut app, Key::Enter);
+    let i = 2 * N;
+    app.sessions_loaded(
+        token,
+        Ok(vec![
+            row(i, "skip".into()),
+            matching(i + 1),
+            matching(i + 2),
+        ]),
+        false,
+    );
+    assert_eq!(
+        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        Choice::Session(matching(i + 1).id),
+    );
 }

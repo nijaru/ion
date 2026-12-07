@@ -78,7 +78,7 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
         }
         let h = SqliteHistory::open(&path).unwrap();
         assert!(h.unfinished_turn().unwrap().is_none());
-        assert_eq!(h.last_model().unwrap(), Some(model));
+        assert_eq!(h.reopen_state().unwrap().model, Some(model));
         assert_eq!(
             h.page(Seq(0), 64)
                 .unwrap()

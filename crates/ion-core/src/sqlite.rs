@@ -19,7 +19,7 @@ use crate::{
     KeyReceipt, Record, RequestKey, Seq, SessionId,
 };
 
-pub use read::SqliteHistory;
+pub use read::{ReopenState, SessionHeader, SqliteHistory};
 
 const FORMAT: i64 = 2;
 const SCHEMA: &str = "

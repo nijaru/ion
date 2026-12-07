@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Rows, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transaction, params};
 
 use super::{FORMAT, artifact, permissions::verify_regular, sqlite, uint};
 use crate::journal::{apply_entry, input_hash, storage, validate_cut};
@@ -10,6 +10,21 @@ use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
     RequestKey, Seq, SessionId, TurnId, WallMs,
 };
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionHeader {
+    pub session: SessionId,
+    pub rev: Seq,
+    pub has_turns: bool,
+    pub workspace: Option<String>,
+    pub last_activity_ms: Option<WallMs>,
+}
+
+pub struct ReopenState {
+    pub head: JournalHead,
+    pub workspace: Option<String>,
+    pub model: Option<ion_wire::ModelRef>,
+}
 
 pub struct SqliteHistory {
     db: Connection,
@@ -48,16 +63,55 @@ impl SqliteHistory {
     }
 
     pub fn head(&self) -> Result<JournalHead, JournalError> {
-        head(&self.db)
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        head(&tx)
+    }
+
+    /// One detached cut without folding any turns.
+    pub fn header(&self) -> Result<SessionHeader, JournalError> {
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        let meta = meta(&tx)?;
+        Ok(SessionHeader {
+            session: meta.session,
+            rev: rev(&tx)?,
+            has_turns: uint(meta.last_turn)? != 0,
+            workspace: last_workspace(&tx, meta.last_turn)?,
+            last_activity_ms: meta.last_activity_ms,
+        })
+    }
+
+    /// Opening must resolve workspace and model at the same cut as the active turn.
+    pub fn reopen_state(&self) -> Result<ReopenState, JournalError> {
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        let head = head(&tx)?;
+        let model = match head.active.as_deref() {
+            Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
+            _ => last_model(&tx)?,
+        };
+        let workspace = last_workspace(&tx, super::int(head.next_turn.0 - 1)?)?;
+        Ok(ReopenState {
+            head,
+            workspace,
+            model,
+        })
     }
 
     pub fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
         page(&self.db, after, limit)
     }
 
-    /// First nonempty line of human input, not an operator command or generated continuation.
-    pub fn prompt_preview(&self, chars: usize) -> Result<Option<String>, JournalError> {
-        let mut stmt = self.db.prepare(
+    /// First nonempty line of human input, only if still at the listed cut.
+    pub fn prompt_preview(
+        &self,
+        id: &SessionId,
+        at: Seq,
+        chars: usize,
+    ) -> Result<Option<String>, JournalError> {
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        if session(&tx)? != *id || rev(&tx)? != at {
+            return Ok(None);
+        }
+        let mut stmt = tx.prepare(
             "SELECT body FROM entries WHERE kind IN ('turn_started', 'steer_admitted') ORDER BY seq",
         ).map_err(sqlite)?;
         let mut rows = stmt.query([]).map_err(sqlite)?;
@@ -85,46 +139,6 @@ impl SqliteHistory {
         Ok(None)
     }
 
-    pub fn last_workspace(&self) -> Result<Option<String>, JournalError> {
-        match self.latest(
-            "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')
-             ORDER BY seq DESC LIMIT 1",
-        )? {
-            Some(
-                Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
-            ) => Ok(authority.cwd().map(str::to_owned)),
-            None => Ok(None),
-            Some(_) => Err(storage("authority record has the wrong kind")),
-        }
-    }
-
-    /// Latest idle selection or model turn; standalone shell turns do not select a model.
-    pub fn last_model(&self) -> Result<Option<ion_wire::ModelRef>, JournalError> {
-        match self.latest(
-            "SELECT body FROM entries WHERE kind = 'model_selected' OR
-             (kind IN ('authority_updated', 'turn_resumed') AND turn =
-               (SELECT turn FROM entries WHERE kind = 'turn_started' ORDER BY seq DESC LIMIT 1))
-             ORDER BY seq DESC LIMIT 1",
-        )? {
-            Some(Entry::ModelSelected { model }) => Ok(Some(model)),
-            Some(
-                Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
-            ) => Ok(Some(authority.model().clone())),
-            None => Ok(None),
-            Some(_) => Err(storage("model record has the wrong kind")),
-        }
-    }
-
-    fn latest(&self, query: &str) -> Result<Option<Entry>, JournalError> {
-        self.db
-            .query_row(query, [], |row| row.get::<_, Vec<u8>>(0))
-            .optional()
-            .map_err(sqlite)?
-            .map(|body| serde_json::from_slice(&body))
-            .transpose()
-            .map_err(storage)
-    }
-
     pub fn artifact_slice(
         &self,
         id: &ArtifactId,
@@ -138,6 +152,49 @@ impl SqliteHistory {
     pub fn unfinished_turn(&self) -> Result<Option<Arc<ActiveTurnSummary>>, JournalError> {
         Ok(self.head()?.active)
     }
+}
+
+fn last_workspace(db: &Connection, turn: i64) -> Result<Option<String>, JournalError> {
+    match latest(
+        db,
+        "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('authority_updated', 'turn_resumed')
+         ORDER BY seq DESC LIMIT 1",
+        [turn],
+    )? {
+        Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
+            Ok(authority.cwd().map(str::to_owned))
+        }
+        None => Ok(None),
+        Some(_) => Err(storage("authority record has the wrong kind")),
+    }
+}
+
+// Standalone shell turns do not select a model.
+fn last_model(db: &Connection) -> Result<Option<ion_wire::ModelRef>, JournalError> {
+    match latest(
+        db,
+        "SELECT body FROM entries WHERE kind = 'model_selected' OR
+         (kind IN ('authority_updated', 'turn_resumed') AND turn =
+           (SELECT turn FROM entries WHERE kind = 'turn_started' ORDER BY seq DESC LIMIT 1))
+         ORDER BY seq DESC LIMIT 1",
+        [],
+    )? {
+        Some(Entry::ModelSelected { model }) => Ok(Some(model)),
+        Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
+            Ok(Some(authority.model().clone()))
+        }
+        None => Ok(None),
+        Some(_) => Err(storage("model record has the wrong kind")),
+    }
+}
+
+fn latest(db: &Connection, query: &str, args: impl Params) -> Result<Option<Entry>, JournalError> {
+    db.query_row(query, args, |row| row.get::<_, Vec<u8>>(0))
+        .optional()
+        .map_err(sqlite)?
+        .map(|body| serde_json::from_slice(&body))
+        .transpose()
+        .map_err(storage)
 }
 
 struct Meta {
@@ -184,14 +241,13 @@ pub(super) fn rev(db: &Connection) -> Result<Seq, JournalError> {
     .map(Seq)
 }
 
-pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
-    let tx = db.unchecked_transaction().map_err(sqlite)?;
+pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
     let Meta {
         session,
         last_turn,
         last_activity_ms,
-    } = meta(&tx)?;
-    let rev = rev(&tx)?;
+    } = meta(tx)?;
+    let rev = rev(tx)?;
     let mut head = JournalHead::empty(session);
     head.rev = rev;
     head.next_turn = TurnId(
@@ -232,7 +288,7 @@ pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
             .map_err(sqlite)?;
         let mut rows = stmt.query([start]).map_err(sqlite)?;
         while let Some(row) = rows.next().map_err(sqlite)? {
-            apply_entry(&mut head, &record(row)?, |seq| boundary(&tx, seq))?;
+            apply_entry(&mut head, &record(row)?, |seq| boundary(tx, seq))?;
         }
     }
     validate_cut(&head)?;

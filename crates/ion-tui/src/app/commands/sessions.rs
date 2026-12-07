@@ -29,10 +29,14 @@ impl Window {
         self.next = None;
     }
 
+    fn expand(&mut self) {
+        self.next = Some(self.matches.len().min(self.limit));
+        self.limit = self.limit.saturating_add(PAGE);
+    }
+
     pub(super) fn has_more_row(&self) -> bool {
-        self.next.is_some()
-            || self.matches.len() > self.limit
-            || self.remaining && self.matches.len() >= self.limit
+        self.matches.len() > self.limit
+            || self.remaining && (self.matches.len() == self.limit || self.next.is_some())
     }
 }
 
@@ -91,9 +95,7 @@ impl Menu {
     }
 
     pub(super) fn more_sessions(&mut self) {
-        let n = self.sessions.limit;
-        self.sessions.next = Some(n);
-        self.sessions.limit = n.saturating_add(PAGE);
+        self.sessions.expand();
         self.update_sessions(self.all_rows.len(), Some(Choice::MoreSessions));
     }
 }
@@ -147,5 +149,20 @@ impl TuiApp {
             }
         }
         self.scheduler.immediate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanding_a_sparse_window_anchors_at_its_visible_match_count() {
+        let mut w = Window {
+            matches: vec![10, 24],
+            ..Window::default()
+        };
+        w.expand();
+        assert_eq!(w.next, Some(2));
     }
 }

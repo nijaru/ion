@@ -10,6 +10,9 @@ pub struct SessionTarget {
     /// Use the same canonical parent as `Session::history_path` for an open journal.
     pub path: PathBuf,
     pub id: ion_core::SessionId,
+    pub rev: ion_core::Seq,
+    /// Canonical folder used to scope the listing; `None` for all folders.
+    pub folder: Option<PathBuf>,
 }
 
 pub struct ModelSwitch {

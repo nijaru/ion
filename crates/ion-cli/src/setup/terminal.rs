@@ -4,6 +4,7 @@ use std::{
     io::{self, IsTerminal},
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use ion_coding::{
@@ -173,8 +174,8 @@ impl<'a> Host<'a> {
                 {
                     return Err(input("Invalid saved session").into());
                 }
-                let saved = Saved::selected(&target)?;
-                Ok((saved.workspace(cwd)?, Some(saved)))
+                let (cwd, saved) = Saved::selected(&target, cwd)?;
+                Ok((cwd, Some(saved)))
             })
             .await??
         } else {
@@ -523,10 +524,14 @@ impl TuiHost for Host<'_> {
         let dir = self.setup.home.sessions();
         let cancel = ion_runtime::CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
-        tokio::task::spawn_blocking(move || recent(&dir, cwd.as_deref(), &cancel))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())
+        tokio::task::spawn_blocking(move || -> io::Result<SessionRows> {
+            let rows = recent(&dir, cwd.as_deref(), &cancel)?;
+            let now = SystemTime::now();
+            Ok(Box::new(rows.map(move |row| row.row(now))))
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
     }
 
     async fn workspace_notice(

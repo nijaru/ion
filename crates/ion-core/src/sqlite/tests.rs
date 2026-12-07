@@ -80,7 +80,10 @@ fn indexed_head_matches_full_fold_across_turns() {
     let check = |j: &SqliteJournal| {
         let full = crate::fold_head(session.clone(), &j.all_records().unwrap()).unwrap();
         assert_eq!(j.head().unwrap(), full);
-        assert_eq!(read::head(&j.db).unwrap(), full);
+        assert_eq!(
+            read::head(&j.db.unchecked_transaction().unwrap()).unwrap(),
+            full
+        );
     };
     check(&j);
     for i in 1..=3 {
@@ -140,6 +143,39 @@ fn indexed_head_matches_full_fold_across_turns() {
             check(&j);
         }
     }
+}
+
+#[test]
+fn detached_header_skips_active_payloads_and_does_not_hold_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let id = SessionId("detached".into());
+    let mut db = SqliteJournal::open_new(&path, id.clone()).unwrap();
+    let mut plan = keyed_plan(&db);
+    let Entry::TurnResumed { authority, .. } = &mut plan.entries[1] else {
+        panic!("expected authority at admission");
+    };
+    *authority = authority.clone().with_cwd("/work");
+    db.commit(plan).unwrap();
+    let history = SqliteHistory::open(&path).unwrap();
+    let hdr = read::SessionHeader {
+        session: id,
+        rev: db.head().unwrap().rev,
+        has_turns: true,
+        workspace: Some("/work".into()),
+        last_activity_ms: Some(WallMs(1)),
+    };
+    assert_eq!(history.header().unwrap(), hdr);
+    drop(db);
+    let db = SqliteJournal::open_existing(&path).unwrap();
+    db.db
+        .execute(
+            "UPDATE entries SET body = zeroblob(4096) WHERE kind = 'turn_started'",
+            [],
+        )
+        .unwrap();
+    assert!(history.head().is_err());
+    assert_eq!(history.header().unwrap(), hdr);
 }
 
 #[test]

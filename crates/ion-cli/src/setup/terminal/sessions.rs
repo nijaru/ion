@@ -4,19 +4,25 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ion_core::{SqliteHistory, TurnId};
+use ion_core::SqliteHistory;
 use ion_tui::{PickerRow, SessionTarget};
+
+pub(in crate::setup) struct Listed {
+    pub target: SessionTarget,
+    modified: SystemTime,
+    workspace: Option<String>,
+}
 
 pub(in crate::setup) fn recent(
     dir: &Path,
     cwd: Option<&Path>,
     cancel: &ion_runtime::CancellationToken,
-) -> io::Result<ion_tui::SessionRows> {
+) -> io::Result<std::vec::IntoIter<Listed>> {
     let cwd = cwd.map(Path::canonicalize).transpose()?;
     let files = match dir.canonicalize().and_then(fs::read_dir) {
         Ok(files) => files,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(Box::new(std::iter::empty()));
+            return Ok(Vec::new().into_iter());
         }
         Err(err) => return Err(err),
     };
@@ -28,70 +34,71 @@ pub(in crate::setup) fn recent(
             if path.extension()? != "db" || !file.file_type().ok()?.is_file() {
                 return None;
             }
-            let history = SqliteHistory::open(&path).ok()?;
-            let head = history.head().ok()?;
-            if head.next_turn == TurnId(1) {
+            let hdr = SqliteHistory::open(&path).ok()?.header().ok()?;
+            if !hdr.has_turns
+                || cwd.as_ref().is_some_and(|cwd| {
+                    hdr.workspace
+                        .as_deref()
+                        .and_then(|p| Path::new(p).canonicalize().ok())
+                        .as_ref()
+                        != Some(cwd)
+                })
+            {
                 return None;
             }
-            let workspace = history.last_workspace().ok()?;
-            if cwd.as_ref().is_some_and(|cwd| {
-                workspace
-                    .as_deref()
-                    .and_then(|p| Path::new(p).canonicalize().ok())
-                    .as_ref()
-                    != Some(cwd)
-            }) {
-                return None;
-            }
-            let modified = head
+            let modified = hdr
                 .last_activity_ms
                 .and_then(|t| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(t.0)))
                 .or_else(|| file.metadata().ok()?.modified().ok())?;
-            Some((modified, path, head.session.0, workspace))
+            Some(Listed {
+                target: SessionTarget {
+                    path,
+                    id: hdr.session,
+                    rev: hdr.rev,
+                    folder: cwd.clone(),
+                },
+                modified,
+                workspace: hdr.workspace,
+            })
         })
         .collect();
     if cancel.is_cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    files.sort_unstable_by(|a, b| b.cmp(a));
-    let now = SystemTime::now();
-    let rows = files
-        .into_iter()
-        .map(move |(modified, path, session, workspace)| {
-            let short: String = session
-                .rsplit('-')
-                .next()
-                .unwrap_or(&session)
-                .chars()
-                .take(8)
-                .collect();
-            let age = age(now, modified);
-            let mut label = format!("{short} · {age}");
-            if let Ok(Some(preview)) = SqliteHistory::open(&path).and_then(|h| {
-                if h.head()?.session.0 != session {
-                    return Ok(None);
-                }
-                h.prompt_preview(100)
-            }) {
-                label.push_str(" · ");
-                label.push_str(&preview);
-            }
-            if cwd.is_none()
-                && let Some(workspace) = workspace
-            {
-                label.push_str(" · ");
-                label.push_str(&workspace);
-            }
-            PickerRow {
-                id: SessionTarget {
-                    path,
-                    id: ion_core::SessionId(session),
-                },
-                label,
-                available: true,
-            }
-        });
-    Ok(Box::new(rows))
+    files.sort_unstable_by(|a, b| (b.modified, &b.target.path).cmp(&(a.modified, &a.target.path)));
+    Ok(files.into_iter())
+}
+
+impl Listed {
+    pub(super) fn row(self, now: SystemTime) -> PickerRow<SessionTarget> {
+        let session = &self.target.id.0;
+        let short: String = session
+            .rsplit('-')
+            .next()
+            .unwrap_or(session)
+            .chars()
+            .take(8)
+            .collect();
+        let age = age(now, self.modified);
+        let mut label = format!("{short} · {age}");
+        if let Ok(Some(preview)) = SqliteHistory::open(&self.target.path)
+            .and_then(|h| h.prompt_preview(&self.target.id, self.target.rev, 100))
+        {
+            label.push_str(" · ");
+            label.push_str(&preview);
+        }
+        if self.target.folder.is_none()
+            && let Some(workspace) = self.workspace
+        {
+            label.push_str(" · ");
+            label.push_str(&workspace);
+        }
+        PickerRow {
+            id: self.target,
+            label,
+            available: true,
+        }
+    }
 }
 
 fn age(now: SystemTime, modified: SystemTime) -> String {

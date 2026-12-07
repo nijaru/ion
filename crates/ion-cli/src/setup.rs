@@ -262,14 +262,30 @@ impl Setup {
             Some(path) => rt.open_or_create(path).await?,
             None => rt.open_memory().await?,
         };
-        // Route and workspace were resolved without writer custody. Never use either
-        // against a journal that advanced or was replaced before we acquired it.
-        if session.history_path().is_some() {
-            let rev = session.status().await?.0;
-            if !saved.map_or(rev == ion_core::Seq(0), |s| {
-                (&s.at.0, s.at.1) == (session.id(), rev)
-            }) {
+        // A same-ID copy can diverge at the same revision, so also check the saved workspace.
+        if let Some(path) = session.history_path().map(Path::to_path_buf) {
+            let check: Result<bool> = async {
+                let expected = if let Some(saved) = saved {
+                    if session.id() != &saved.at.0 {
+                        return Ok(false);
+                    }
+                    let hdr = tokio::task::spawn_blocking(move || {
+                        ion_core::SqliteHistory::open(path)?.header()
+                    })
+                    .await??;
+                    if (hdr.session, hdr.rev) != saved.at || hdr.workspace != saved.cwd {
+                        return Ok(false);
+                    }
+                    saved.at.1
+                } else {
+                    ion_core::Seq(0)
+                };
+                Ok(session.status().await?.0 == expected)
+            }
+            .await;
+            if !matches!(check, Ok(true)) {
                 session.close().await?;
+                check?;
                 return Err(input(
                     "Session changed while opening; reopen to use the current session",
                 )
@@ -288,13 +304,13 @@ impl Setup {
         };
         let cwd = session.settings().await?.cwd;
         tokio::task::spawn_blocking(move || {
-            let history = ion_core::SqliteHistory::open(path)?;
-            let notice = match history.last_workspace()? {
+            let hdr = ion_core::SqliteHistory::open(path)?.header()?;
+            let notice = match hdr.workspace {
                 Some(old) if Path::new(&old) != cwd => Some(format!(
                     "Session last used {old}; active workspace is {}",
                     cwd.display()
                 )),
-                None if history.rev()? > ion_core::Seq(0) => Some(format!(
+                None if hdr.rev > ion_core::Seq(0) => Some(format!(
                     "Session workspace was not recorded; active workspace is {}",
                     cwd.display()
                 )),
