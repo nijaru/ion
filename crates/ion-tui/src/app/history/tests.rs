@@ -60,7 +60,9 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
     );
     assert_eq!(app.active, Some(TurnId(1)));
 
-    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    keys(&mut app, b"\x0f\x1b[102;6uneedle\x14");
+    assert!(!app.thinking);
+    assert!(app.actions.is_empty());
     assert_eq!(app.mode(), Mode::Viewer);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);

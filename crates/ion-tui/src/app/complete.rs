@@ -302,7 +302,7 @@ impl TuiApp {
     pub(super) fn complete_key(&mut self, key: Key) -> bool {
         if !matches!(
             key,
-            Key::Escape | Key::Up | Key::Down | Key::Tab | Key::Enter
+            Key::Escape | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Tab | Key::Enter
         ) || self.complete.choices.is_empty()
         {
             return false;
@@ -314,12 +314,16 @@ impl TuiApp {
         let c = &mut self.complete;
         match key {
             Key::Escape => self.dismiss_complete(),
-            Key::Up | Key::Down => {
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
                 c.window.reveal(c.selected, c.choices.len(), visible);
-                let i = if key == Key::Up {
-                    c.selected.saturating_sub(1)
-                } else {
-                    (c.selected + 1).min(c.choices.len() - 1)
+                let last = c.choices.len() - 1;
+                let i = match key {
+                    Key::PageUp => c.selected.saturating_sub(visible),
+                    Key::PageDown => (c.selected + visible).min(last),
+                    Key::Up if c.selected == 0 => last,
+                    Key::Up => c.selected - 1,
+                    _ if c.selected == last => 0,
+                    _ => c.selected + 1,
                 };
                 if i != c.selected {
                     c.invalidate_paint();

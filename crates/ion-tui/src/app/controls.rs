@@ -141,7 +141,7 @@ impl TuiApp {
         if self.menu_key(key) {
             return true;
         }
-        if key == Key::Ctrl('t') {
+        if key == Key::Ctrl('t') && self.search.is_none() {
             self.toggle_setting(Setting::ShowThinking);
             return true;
         }

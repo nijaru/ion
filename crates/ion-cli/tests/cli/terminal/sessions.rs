@@ -22,6 +22,74 @@ pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn tty_continuity_and_settings_use_the_saved_config() {
+    use ion_runtime::ScriptedProvider;
+    use ion_wire::{Response, StopReason};
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let mut tty = Pty::open(&mut cli.cmd(["-c"]));
+    tty.reply_cursor().await;
+    tty.until("No previous session in this folder; started a new session")
+        .await;
+    tty.send("/settings\r").await;
+    tty.until("Settings (1/6)").await;
+    tty.send(" \x1b[B\x1b[Dcache hit").await;
+    tty.until("Show latest prompt cache hit rate").await;
+    tty.send("\r\x14\x03/quit\r").await;
+    tty.done().await;
+    let cfg = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    assert_eq!(cfg["ui"]["show_thinking"], false);
+    assert_eq!(cfg["ui"]["show_cache_hit"], true);
+    assert_eq!(cfg["ui"]["group_tools"], false);
+    assert_eq!(cfg["ui"]["inline_diffs"], false);
+
+    let other = cli.path().join("other");
+    fs::create_dir(&other).unwrap();
+    for (cwd, sample) in [
+        (cli.path(), "saved here"),
+        (other.as_path(), "saved elsewhere"),
+    ] {
+        let rt = Runtime::builder(
+            ScriptedProvider::new([Response {
+                parts: Vec::new(),
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            }]),
+            ModelRef {
+                provider: ProviderId("local".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .cwd(cwd)
+        .build()
+        .unwrap();
+        let s = rt
+            .open_or_create(cli.home().join("sessions").join(format!("{sample}.db")))
+            .await
+            .unwrap();
+        s.prompt(sample).await.unwrap();
+        s.close().await.unwrap();
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--continue"]));
+    tty.reply_cursor().await;
+    tty.until("saved here").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    for flag in ["-r", "--resume"] {
+        let mut tty = Pty::open(&mut cli.cmd([flag]));
+        tty.reply_cursor().await;
+        tty.until("saved here").await;
+        tty.send("\t").await;
+        tty.until("saved elsewhere").await;
+        tty.send("\x03/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn initial_cli_and_stdin_prompts_are_literal() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

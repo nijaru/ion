@@ -174,6 +174,28 @@ fn file_app() -> TuiApp {
 }
 
 #[test]
+fn completion_owns_page_keys_and_wraps_single_steps() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = file_app();
+        app.set_mode(mode);
+        feed(&mut app, b"/");
+        let n = app.complete.choices.len();
+        let page = app.dock_layout().popup_len();
+        assert!(page > 0 && page < n);
+        feed(&mut app, b"\x1b[6~");
+        assert_eq!(app.complete.selected, page);
+        feed(&mut app, b"\x1b[5~\x1b[A");
+        assert_eq!(app.complete.selected, n - 1);
+        feed(&mut app, b"\x1b[6~");
+        assert_eq!(app.complete.selected, n - 1);
+        feed(&mut app, b"\x1b[B");
+        assert_eq!(app.complete.selected, 0);
+        assert_eq!(app.composer.text(), "/");
+        assert!(app.next_action().is_none());
+    }
+}
+
+#[test]
 fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
     let mut app = file_app();
     feed(&mut app, b"@z");
