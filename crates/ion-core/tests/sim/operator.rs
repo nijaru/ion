@@ -103,7 +103,7 @@ fn operator_output_is_user_context_only_when_included() {
         reply_reserve_bytes: 1024,
         keep_recent_turns: 0,
     };
-    let p = ProviderId("provider".into());
+    let p = route("provider");
     let out = project_messages(&records, &p, &cfg);
     assert_eq!(out.messages.len(), 1);
     assert_eq!(out.messages[0].role, Role::User);
@@ -114,8 +114,8 @@ fn operator_output_is_user_context_only_when_included() {
     );
     assert!(!text.contains("local"), "{text}");
     let hidden = &records[..5];
-    assert!(prepare_compaction_prefix(hidden, &p, &cfg, None).is_none());
-    let planned = prepare_compaction_prefix(&records, &p, &cfg, None).unwrap();
+    assert!(prepare_compaction_prefix(hidden, &cfg, None).is_none());
+    let planned = prepare_compaction_prefix(&records, &cfg, None).unwrap();
     assert_eq!(planned.messages_to_summarize, out.messages);
     let Entry::Compaction { summary, .. } = plan_compaction(&records, &p, &cfg, 0).unwrap() else {
         panic!("not a compaction")

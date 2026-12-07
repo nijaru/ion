@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use ion_wire::{ContentPart, ImageData, Message, OpaqueSig, ProviderId, Role};
+use ion_wire::{ContentPart, ImageData, Message, ReplaySource, Role};
 use serde::Serialize;
 
 use crate::journal::tool_calls;
@@ -47,21 +47,21 @@ pub fn batch_allowance(remaining_bytes: usize, slots: usize, per_item_cap: usize
 
 pub fn project_messages(
     records: &[Record],
-    target_provider: &ProviderId,
+    target: &ReplaySource,
     cfg: &ContextConfig,
 ) -> ProjectedContext {
-    project_with_envelope(records, target_provider, cfg, 0)
+    project_with_envelope(records, target, cfg, 0)
 }
 
 pub fn project_with_envelope(
     records: &[Record],
-    target_provider: &ProviderId,
+    target: &ReplaySource,
     cfg: &ContextConfig,
     envelope: usize,
 ) -> ProjectedContext {
     let req = project(
         records,
-        target_provider,
+        Some(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         None,
@@ -73,7 +73,7 @@ pub fn project_with_envelope(
 pub fn project_pruned(
     records: &[Record],
     attempt: AttemptId,
-    target_provider: &ProviderId,
+    target: &ReplaySource,
     cfg: &ContextConfig,
     envelope: usize,
 ) -> Option<(Entry, ProjectedContext)> {
@@ -95,7 +95,7 @@ pub fn project_pruned(
     let keep_from = latest.seq;
     let req = project(
         records,
-        target_provider,
+        Some(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         Some((active, keep_from)),
@@ -133,25 +133,21 @@ fn finish_projection(
 }
 
 /// Estimates request bytes when no recent settled turns are reserved from microcompaction.
-pub fn estimate_request_bytes(
-    records: &[Record],
-    target_provider: &ProviderId,
-    envelope: usize,
-) -> usize {
-    estimate_with_recent(records, target_provider, 0, envelope)
+pub fn estimate_request_bytes(records: &[Record], target: &ReplaySource, envelope: usize) -> usize {
+    estimate_with_recent(records, target, 0, envelope)
 }
 
 /// Estimates the same context bytes as projection with the given recent-turn retention.
 pub fn estimate_with_recent(
     records: &[Record],
-    target_provider: &ProviderId,
+    target: &ReplaySource,
     keep_recent_turns: usize,
     envelope: usize,
 ) -> usize {
     size(
         &project(
             records,
-            target_provider,
+            Some(target),
             keep_recent_turns,
             latest_compaction(records),
             None,
@@ -185,7 +181,7 @@ fn has_calls(msg: &Message) -> bool {
 
 fn project<'a>(
     records: &'a [Record],
-    target_provider: &ProviderId,
+    target: Option<&ReplaySource>,
     keep_recent_turns: usize,
     compaction: Option<&'a Record>,
     pending: Option<(TurnId, Seq)>,
@@ -284,23 +280,23 @@ fn project<'a>(
         match &rec.entry {
             Entry::AssistantCommitted { msg, .. }
                 if msg.parts.iter().any(|part| matches!(part,
-                    ContentPart::Reasoning { sig: Some(sig), .. } if sig.provider == *target_provider
+                    ContentPart::Reasoning { sig: Some(_), .. } if target.is_some_and(|t| part.replay_matches(&t.model, t.api))
                 )) => Some(rec.seq),
             _ => None,
         }
     });
-    let mut provider = None;
+    let mut model = None;
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
             Entry::TurnStarted { input, .. } => {
-                provider = None;
+                model = None;
                 out.messages.extend(
                     steers
                         .drain(..)
-                        .map(|(_, input)| MessageView::borrow(input)),
+                        .map(|(_, input)| MessageView::for_target(input, target)),
                 );
-                out.messages.push(MessageView::borrow(input));
+                out.messages.push(MessageView::for_target(input, target));
             }
             Entry::OperatorStarted { call, .. } if call.include_in_context => {
                 let occ = crate::OccurrenceId {
@@ -314,7 +310,7 @@ fn project<'a>(
                     out.messages.extend(
                         steers
                             .drain(..)
-                            .map(|(_, input)| MessageView::borrow(input)),
+                            .map(|(_, input)| MessageView::for_target(input, target)),
                     );
                     out.messages.push(MessageView {
                         role: Role::User,
@@ -329,7 +325,7 @@ fn project<'a>(
                 }
             }
             Entry::TurnResumed { authority, .. } | Entry::AuthorityUpdated { authority, .. } => {
-                provider = Some(&authority.model().provider);
+                model = Some(authority.model());
             }
             Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
             Entry::ContextPruned { .. } => out.usage = None,
@@ -345,14 +341,14 @@ fn project<'a>(
                 out.messages.extend(
                     steers
                         .drain(..n)
-                        .map(|(_, input)| MessageView::borrow(input)),
+                        .map(|(_, input)| MessageView::for_target(input, target)),
                 );
-                let view = MessageView::rebase(msg, target_provider);
+                let view = MessageView::for_target(msg, target);
                 if !view.parts.is_empty() || msg.parts.is_empty() {
                     out.messages.push(view);
                 }
                 if rec.seq > boundary
-                    && provider.is_none_or(|p| p == target_provider)
+                    && target.is_some_and(|t| model.is_none_or(|m| m == &t.model))
                     && let Some(tokens) = usage::reported(stop, *usage)
                 {
                     out.usage = Some((out.messages.len(), tokens));
@@ -383,7 +379,7 @@ fn project<'a>(
                 out.messages.extend(
                     steers
                         .drain(..)
-                        .map(|(_, input)| MessageView::borrow(input)),
+                        .map(|(_, input)| MessageView::for_target(input, target)),
                 );
             }
             _ => {}
@@ -392,7 +388,7 @@ fn project<'a>(
     out.messages.extend(
         steers
             .into_iter()
-            .map(|(_, input)| MessageView::borrow(input)),
+            .map(|(_, input)| MessageView::for_target(input, target)),
     );
     out
 }
@@ -459,9 +455,10 @@ enum Part<'a> {
 #[derive(Serialize)]
 enum View<'a> {
     Text(Cow<'a, str>),
-    Reasoning {
-        text: &'a str,
-        sig: Option<&'a OpaqueSig>,
+    ToolCall {
+        id: &'a str,
+        name: &'a str,
+        args: &'a serde_json::Value,
     },
     ToolResult {
         call_id: &'a str,
@@ -473,22 +470,23 @@ enum View<'a> {
 }
 
 impl<'a> MessageView<'a> {
-    fn borrow(msg: &'a Message) -> Self {
-        Self {
-            role: msg.role,
-            parts: msg.parts.iter().map(Part::Borrowed).collect(),
-        }
-    }
-
-    fn rebase(msg: &'a Message, provider: &ProviderId) -> Self {
-        let parts = msg.parts.iter().filter_map(|part| match part {
-            ContentPart::Reasoning {
-                text,
-                sig: Some(sig),
-            } if sig.provider != *provider => {
-                (!text.is_empty()).then_some(Part::View(View::Reasoning { text, sig: None }))
-            }
-            _ => Some(Part::Borrowed(part)),
+    fn for_target(msg: &'a Message, target: Option<&ReplaySource>) -> Self {
+        let parts = msg.parts.iter().filter_map(|part| {
+            let replay = msg.role == Role::Assistant
+                && target.is_some_and(|t| part.replay_matches(&t.model, t.api));
+            Some(match part {
+                ContentPart::Reasoning { .. } if !replay => return None,
+                ContentPart::ResponsesText { text, .. } if !replay => {
+                    Part::View(View::Text(text.into()))
+                }
+                ContentPart::ToolCall {
+                    id,
+                    name,
+                    args,
+                    replay: Some(_),
+                } if !replay => Part::View(View::ToolCall { id, name, args }),
+                _ => Part::Borrowed(part),
+            })
         });
         Self {
             role: msg.role,
@@ -505,9 +503,11 @@ impl<'a> MessageView<'a> {
                 .map(|part| match part {
                     Part::Borrowed(part) => part.clone(),
                     Part::View(View::Text(text)) => ContentPart::Text(text.into_owned()),
-                    Part::View(View::Reasoning { text, sig }) => ContentPart::Reasoning {
-                        text: text.into(),
-                        sig: sig.cloned(),
+                    Part::View(View::ToolCall { id, name, args }) => ContentPart::ToolCall {
+                        id: id.into(),
+                        name: name.into(),
+                        args: args.clone(),
+                        replay: None,
                     },
                     Part::View(View::ToolResult {
                         call_id,

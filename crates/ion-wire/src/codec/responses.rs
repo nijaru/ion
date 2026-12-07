@@ -41,7 +41,7 @@ pub fn encode_codex_request(req: &Request) -> Value {
         out["reasoning"] = reasoning(e);
     }
     let ids = Ids::new(&req.messages, IdFormat::Responses);
-    out["input"] = json!(input(req, 0, &ids));
+    out["input"] = json!(input(req, WireFormat::CodexResponses, 0, &ids));
     out
 }
 
@@ -65,12 +65,14 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
             && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash)
             // The preceding response can contain provider-generated IDs the server retained verbatim.
             && ids.preserves(&req.messages[..c.prefix_len])
+            && req.messages[..c.prefix_len].iter().flat_map(|msg| &msg.parts)
+                .all(|part| part.replay_matches(&req.model, Some(WireFormat::Responses)))
         {
             out["previous_response_id"] = json!(c.response_id);
             start = c.prefix_len;
         }
     }
-    out["input"] = json!(input(req, start, &ids));
+    out["input"] = json!(input(req, WireFormat::Responses, start, &ids));
     Ok(out)
 }
 
@@ -112,17 +114,35 @@ fn reasoning_model(model: &str) -> bool {
 }
 
 fn reasoning_history(req: &Request) -> bool {
-    req.messages.iter().flat_map(|msg| &msg.parts).any(|part| {
-        matches!(part, ContentPart::Reasoning { sig: Some(sig), .. }
-            if sig.provider == req.model.provider && sig.payload["type"] == "reasoning")
+    req.messages.iter().any(|msg| {
+        msg.parts
+            .iter()
+            .any(|part| reasoning_item(part, msg.role, req, WireFormat::Responses).is_some())
     })
+}
+
+fn reasoning_item<'a>(
+    part: &'a ContentPart,
+    role: Role,
+    req: &Request,
+    api: WireFormat,
+) -> Option<&'a Value> {
+    let ContentPart::Reasoning { sig: Some(sig), .. } = part else {
+        return None;
+    };
+    (replay(part, role, &req.model, api)
+        && sig.payload["type"] == "reasoning"
+        && sig.payload["encrypted_content"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()))
+    .then_some(&sig.payload)
 }
 
 fn image(img: &ImageData) -> Value {
     json!({"type":"input_image","image_url":data_url(img),"detail":"auto"})
 }
 
-fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
+fn input(req: &Request, api: WireFormat, start: usize, ids: &Ids<'_>) -> Vec<Value> {
     let mut out = Vec::new();
     for msg in &req.messages[start..] {
         let mut parts = Vec::new();
@@ -146,7 +166,7 @@ fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
             let item = match part {
                 ContentPart::ResponsesText {
                     replay: Some(meta), ..
-                } if msg.role == Role::Assistant && meta.model.as_ref() == Some(&req.model) => {
+                } if replay(part, msg.role, &req.model, api) => {
                     let mut content = vec![output_text(part)];
                     while matches!(parts_in.peek(), Some(ContentPart::ResponsesText { replay: Some(next), .. }) if next == meta)
                     {
@@ -170,12 +190,12 @@ fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
                     id,
                     name,
                     args,
-                    replay,
+                    replay: meta,
                 } => {
                     let call_id = ids.get(id);
-                    if let Some(meta) = replay
+                    if let Some(meta) = meta
                         .as_ref()
-                        .filter(|meta| meta.model.as_ref() == Some(&req.model) && call_id == id)
+                        .filter(|_| replay(part, msg.role, &req.model, api) && call_id == id)
                     {
                         json!({"type":"function_call", "id":meta.id, "call_id":call_id, "name":name, "arguments":meta.arguments, "status":meta.status})
                     } else {
@@ -200,19 +220,12 @@ fn input(req: &Request, start: usize, ids: &Ids<'_>) -> Vec<Value> {
                     };
                     json!({"type":"function_call_output","call_id":ids.get(call_id),"output":output})
                 }
-                ContentPart::Reasoning { text, sig } => match sig {
-                    Some(sig)
-                        if sig.provider == req.model.provider
-                            && sig.payload["type"] == "reasoning" =>
-                    {
-                        sig.payload.clone()
-                    }
-                    _ if !text.is_empty() => {
-                        parts.push(json!({"type":kind,"text":text}));
+                ContentPart::Reasoning { .. } => {
+                    let Some(item) = reasoning_item(part, msg.role, req, api) else {
                         continue;
-                    }
-                    _ => continue,
-                },
+                    };
+                    item.clone()
+                }
             };
             flush(&mut out, &mut parts);
             out.push(item);
@@ -240,6 +253,7 @@ fn output_text(part: &ContentPart) -> Value {
 pub struct ResponsesDecoder {
     provider: ProviderId,
     model: Option<ModelId>,
+    api: WireFormat,
     calls: BTreeMap<u64, Call>,
     ids: HashMap<String, u64>,
     items: BTreeMap<u64, Value>,
@@ -282,6 +296,7 @@ impl ResponsesDecoder {
         Self {
             provider,
             model: None,
+            api: WireFormat::Responses,
             calls: BTreeMap::new(),
             ids: HashMap::new(),
             items: BTreeMap::new(),
@@ -298,6 +313,13 @@ impl ResponsesDecoder {
         Self {
             model: Some(ModelId(model.into())),
             ..Self::new(provider)
+        }
+    }
+
+    pub fn for_codex_model(provider: ProviderId, model: &str) -> Self {
+        Self {
+            api: WireFormat::CodexResponses,
+            ..Self::for_model(provider, model)
         }
     }
 

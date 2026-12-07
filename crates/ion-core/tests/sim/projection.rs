@@ -59,7 +59,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
     );
 
     let assert_size = |records: &[Record]| {
-        for provider in [ProviderId("foreign".into()), ProviderId("provider".into())] {
+        for provider in [route("foreign"), route("provider")] {
             let out = project_with_envelope(records, &provider, &config(1_000), 17);
             let want = 17 + serde_json::to_vec(&out.messages).unwrap().len();
             assert_eq!(out.estimated_bytes, want);
@@ -74,7 +74,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
         select_compaction_cut(&records, cfg.keep_recent_turns),
         Some(cut)
     );
-    let out = project_messages(&records, &ProviderId("foreign".into()), &cfg);
+    let out = project_messages(&records, &route("foreign"), &cfg);
     assert!(out.needs_compaction);
     assert_eq!(out.microcompacted, 0);
     assert_eq!(
@@ -95,11 +95,9 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
         out.messages
             .iter()
             .flat_map(|msg| &msg.parts)
-            .any(|part| matches!(
-                part, ContentPart::Reasoning { text, sig: None } if text == "private analysis"
-            ))
+            .all(|part| !matches!(part, ContentPart::Reasoning { .. }))
     );
-    let own = project_messages(&records, &ProviderId("provider".into()), &cfg);
+    let own = project_messages(&records, &route("provider"), &cfg);
     assert!(
         own.messages
             .iter()
@@ -119,7 +117,7 @@ fn context(j: &mut impl Journal, span: ArtifactRef) {
     .unwrap();
     let records = j.all_records().unwrap();
     assert_size(&records);
-    let out = project_messages(&records, &ProviderId("provider".into()), &config(5_000));
+    let out = project_messages(&records, &route("provider"), &config(5_000));
     assert_eq!(
         out.messages[0],
         Message {
@@ -168,6 +166,41 @@ fn sqlite_context() {
         .write_artifact(ArtifactId("retained".into()), &[b'A'; 10_000], true)
         .unwrap();
     context(&mut j, artifact);
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn legacy_reasoning_survives_reopen_but_does_not_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    let mut j = SqliteJournal::open_new(&path, sid()).unwrap();
+    let attempt = model(&run(&mut j, submit("start")));
+    let legacy: ContentPart = serde_json::from_value(json!({"Reasoning": {
+        "text":"private", "sig":{"provider":"provider","payload":"legacy signature"}
+    }}))
+    .unwrap();
+    let next = run(
+        &mut j,
+        done(attempt, StopReason::ToolUse, vec![legacy, call()]),
+    );
+    let end = run(&mut j, observe(&calls(&next)[0], "tool result", None));
+    finish(&mut j, model(&end));
+    let before = j.all_records().unwrap();
+    drop(j);
+    let j = SqliteJournal::open_existing(&path).unwrap();
+    assert_eq!(j.all_records().unwrap(), before);
+    assert!(
+        serde_json::to_string(&before)
+            .unwrap()
+            .contains("legacy signature")
+    );
+
+    let out = project_messages(&before, &route("provider"), &config(4000));
+    assert_eq!(out.messages[1].parts, [call()]);
+    assert!(
+        matches!(&out.messages[2].parts[..], [ContentPart::ToolResult { text, .. }] if text == "tool result")
+    );
+    assert_eq!(j.all_records().unwrap(), before);
 }
 
 #[test]
@@ -252,7 +285,7 @@ fn active_older_tool_result_is_protected_from_microcompaction() {
     let next = run(&mut j, observe(&calls(&a)[0], &"A".repeat(5_000), None));
     run(&mut j, batch(model(&next), 1));
     let records = j.all_records().unwrap();
-    let out = project_messages(&records, &ProviderId("provider".into()), &config(1_000));
+    let out = project_messages(&records, &route("provider"), &config(1_000));
     assert!(out.needs_compaction);
     assert_eq!(out.microcompacted, 0);
     assert_eq!(select_compaction_cut(&records, 0), None);
@@ -290,7 +323,7 @@ fn overflow_projection_prunes_only_older_active_results() {
     let attempt = model(&run(&mut j, observe(&calls(&b)[0], "latest output", None)));
 
     let records = j.all_records().unwrap();
-    let provider = ProviderId("provider".into());
+    let provider = route("provider");
     let cfg = config(2_000);
     assert_eq!(select_compaction_cut(&records, 0), None);
     let orig = project_messages(&records, &provider, &cfg);
@@ -371,7 +404,7 @@ fn overflow_pruning_does_not_change_a_signed_prefix() {
         project_pruned(
             &j.all_records().unwrap(),
             attempt,
-            &ProviderId("provider".into()),
+            &route("provider"),
             &config(2_000),
             0
         )
@@ -400,7 +433,7 @@ fn mid_batch_steer_projects_after_all_tool_results() {
 
     let out = project_messages(
         &j.all_records().unwrap(),
-        &ProviderId("provider".into()),
+        &route("provider"),
         &config(5_000),
     );
     let [input, assistant, first, second, projected] = out.messages.as_slice() else {
@@ -439,7 +472,7 @@ fn steer_admitted_during_generation_preserves_signed_assistant_and_tool_prefix()
     assert!(records.iter().any(|rec| matches!(rec.entry,
         Entry::AssistantCommitted { input_rev: rev, .. } if rev == input_rev
     )));
-    let provider = ProviderId("provider".into());
+    let provider = route("provider");
     let out = project_messages(&records, &provider, &config(50_000));
     let [input, assistant, result, projected] = out.messages.as_slice() else {
         panic!("expected input, signed assistant, result, and steering");

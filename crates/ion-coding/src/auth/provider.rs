@@ -68,6 +68,10 @@ impl CodexProvider {
 }
 
 impl ModelProvider for CodexProvider {
+    fn wire_format(&self) -> Option<WireFormat> {
+        Some(WireFormat::CodexResponses)
+    }
+
     fn execution_identity(&self) -> &str {
         &self.identity
     }

@@ -352,6 +352,7 @@ mod tests {
                     ContentPart::Reasoning {
                         text: "reasoning".into(),
                         sig: None,
+                        source: None,
                     },
                 ],
             }),

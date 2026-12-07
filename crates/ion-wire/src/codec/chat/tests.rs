@@ -149,8 +149,8 @@ fn refuses_malformed_duplicate_and_truncated_calls() {
 
 #[test]
 fn replays_assistant_reasoning_and_ignores_empty_deltas() {
-    let provider = ProviderId("llama.cpp".into());
-    let mut dec = ChatDecoder::with_provider(provider.clone());
+    let mut req = fixture::request("llama.cpp");
+    let mut dec = ChatDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
     let empty =
         fixture::event(json!({"choices":[{"delta":{"content":"","reasoning_content":""}}]}));
     for _ in 0..5000 {
@@ -171,14 +171,17 @@ fn replays_assistant_reasoning_and_ignores_empty_deltas() {
             ContentPart::Reasoning {
                 text: "plan".into(),
                 sig: Some(OpaqueSig {
-                    provider,
+                    provider: req.model.provider.clone(),
                     payload: Value::Null
-                })
+                }),
+                source: Some(ReplaySource {
+                    model: req.model.clone(),
+                    api: Some(WireFormat::ChatCompletions)
+                }),
             },
             ContentPart::Text("answer".into()),
         ]
     );
-    let mut req = fixture::request("llama.cpp");
     req.messages.push(crate::Message {
         role: Role::Assistant,
         parts: resp.parts,

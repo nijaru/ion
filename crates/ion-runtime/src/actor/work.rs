@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::{FutureExt, StreamExt};
 use ion_core::{LiveTail, RejectedCall, ToolStatus, TurnId};
-use ion_wire::{ContentPart, Request, Response, StopReason, StreamEvent, WireError};
+use ion_wire::{ContentPart, ReplaySource, Request, Response, StopReason, StreamEvent, WireError};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
@@ -84,6 +84,10 @@ async fn stream(
     cancel: &CancellationToken,
 ) -> Result<Response, WireError> {
     let run = async {
+        let source = ReplaySource {
+            model: req.model.clone(),
+            api: provider.wire_format(),
+        };
         let mut events = provider.stream(req).await?;
         let mut live = LiveTail::default();
         let mut tools = HashSet::new();
@@ -115,7 +119,17 @@ async fn stream(
                     }
                 }
                 StreamEvent::ToolCallDelta { .. } => continue,
-                StreamEvent::Done(resp) => return Ok(resp),
+                StreamEvent::Done(mut resp) => {
+                    for part in &mut resp.parts {
+                        if let ContentPart::Reasoning {
+                            source: provenance, ..
+                        } = part
+                        {
+                            provenance.get_or_insert_with(|| source.clone());
+                        }
+                    }
+                    return Ok(resp);
+                }
             }
             dirty = sink.is_some();
         }

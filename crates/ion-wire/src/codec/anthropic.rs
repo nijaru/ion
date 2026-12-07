@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{OpaqueSig, ProviderId, StopReason, Usage};
+use crate::{ModelId, OpaqueSig, ProviderId, ReplaySource, StopReason, Usage};
 
 #[derive(Debug)]
 pub struct AnthropicDecoder {
     provider: ProviderId,
+    source: Option<ReplaySource>,
     blocks: BTreeMap<u64, Block>,
     ids: HashSet<String>,
     usage: Option<Usage>,
@@ -51,6 +52,7 @@ impl AnthropicDecoder {
     pub fn new(provider: ProviderId) -> Self {
         Self {
             provider,
+            source: None,
             blocks: BTreeMap::new(),
             ids: HashSet::new(),
             usage: None,
@@ -60,6 +62,19 @@ impl AnthropicDecoder {
             stop: None,
             terminal: Terminal::default(),
             budget: Budget::default(),
+        }
+    }
+
+    pub fn for_model(provider: ProviderId, model: &str) -> Self {
+        Self {
+            source: Some(ReplaySource {
+                model: ModelRef {
+                    provider: provider.clone(),
+                    model: ModelId(model.into()),
+                },
+                api: Some(WireFormat::Anthropic),
+            }),
+            ..Self::new(provider)
         }
     }
 
@@ -295,6 +310,7 @@ impl AnthropicDecoder {
                     provider: self.provider.clone(),
                     payload: json!(sig),
                 }),
+                source: self.source.clone(),
             }),
             Block::Redacted(payload) => Some(ContentPart::Reasoning {
                 text: String::new(),
@@ -302,6 +318,7 @@ impl AnthropicDecoder {
                     provider: self.provider.clone(),
                     payload,
                 }),
+                source: self.source.clone(),
             }),
             Block::Tool {
                 id,

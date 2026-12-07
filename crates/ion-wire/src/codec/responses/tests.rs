@@ -62,6 +62,10 @@ fn codex_replays_full_input_without_server_state() {
                 provider: req.model.provider.clone(),
                 payload: json!({"type":"reasoning","encrypted_content":"opaque"}),
             }),
+            source: Some(crate::ReplaySource {
+                model: req.model.clone(),
+                api: Some(WireFormat::CodexResponses),
+            }),
         }],
     });
     let full = encode_request(&req).unwrap();
@@ -71,9 +75,11 @@ fn codex_replays_full_input_without_server_state() {
         prefix_len: req.messages.len(),
         stateful: true,
     });
-    assert_eq!(
-        encode_request(&req).unwrap()["previous_response_id"],
-        "prior"
+    assert!(
+        encode_request(&req)
+            .unwrap()
+            .get("previous_response_id")
+            .is_none()
     );
     let out = encode_codex_request(&req);
     assert_eq!(out["model"], "gpt-5-codex");
@@ -87,7 +93,8 @@ fn codex_replays_full_input_without_server_state() {
     assert_eq!(out["prompt_cache_key"], full["prompt_cache_key"]);
     assert_eq!(out["tools"], full["tools"]);
     assert_eq!(out["instructions"], "first\n\nsecond");
-    assert_eq!(out["input"], full["input"]);
+    assert_eq!(out["input"][1]["encrypted_content"], "opaque");
+    assert_eq!(array(&full["input"]).len(), 1);
     for key in ["previous_response_id", "max_output_tokens"] {
         assert!(out.get(key).is_none(), "{key}");
     }
@@ -104,7 +111,7 @@ fn codex_replays_full_input_without_server_state() {
 }
 
 #[test]
-fn completed_items_round_trip_for_responses_and_codex_replay() {
+fn completed_items_round_trip_only_for_their_source_route() {
     let mut req = fixture::request("openai-codex");
     req.model.model.0 = "gpt-6.2".into();
     let mut dec = ResponsesDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
@@ -149,7 +156,8 @@ fn completed_items_round_trip_for_responses_and_codex_replay() {
         "completed"
     );
     req.messages.push(serde_json::from_value(saved).unwrap());
-    for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+    {
+        let out = encode_request(&req).unwrap();
         let items = array(&out["input"]);
         assert_eq!(items.len(), 5);
         assert_eq!(
@@ -167,21 +175,23 @@ fn completed_items_round_trip_for_responses_and_codex_replay() {
     }
     let mut foreign = req.clone();
     foreign.model.provider.0 = "other".into();
-    let out = encode_request(&foreign).unwrap();
-    for item in array(&out["input"]) {
-        assert_ne!(item["type"], "reasoning");
-        for key in ["id", "phase", "status"] {
-            assert!(item.get(key).is_none(), "{item}");
+    let mut renamed = req.clone();
+    renamed.model.model.0 = "other-model".into();
+    for out in [
+        encode_request(&foreign).unwrap(),
+        encode_request(&renamed).unwrap(),
+        encode_codex_request(&req),
+    ] {
+        let items = array(&out["input"]);
+        for item in items {
+            assert_ne!(item["type"], "reasoning");
+            for key in ["id", "phase", "status"] {
+                assert!(item.get(key).is_none(), "{item}");
+            }
         }
-    }
-    req.model.model.0 = "other-model".into();
-    let out = encode_codex_request(&req);
-    for item in array(&out["input"])
-        .iter()
-        .filter(|item| item["type"] != "reasoning")
-    {
-        assert!(item.get("id").is_none());
-        assert!(item.get("phase").is_none());
+        assert_eq!(items[1]["content"][0]["text"], "first");
+        assert_eq!(items[2]["call_id"], "call_a");
+        assert_eq!(items[3]["content"][0]["text"], "done");
     }
     let old: ContentPart =
         serde_json::from_value(json!({"ToolCall":{"id":"a","name":"read","args":{}}})).unwrap();
@@ -372,7 +382,8 @@ fn response_done_rejects_failed_cancelled_and_nonterminal_statuses() {
 
 #[test]
 fn decodes_text_parallel_calls_usage_and_signed_replay() {
-    let mut dec = ResponsesDecoder::default();
+    let mut req = fixture::request("openai");
+    let mut dec = ResponsesDecoder::for_codex_model(req.model.provider.clone(), &req.model.model.0);
     let reasoning = json!({"type":"reasoning","id":"rs_1","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"thinking"}]});
     let call =
         |id, name, args| json!({"type":"function_call","call_id":id,"name":name,"arguments":args});
@@ -421,17 +432,17 @@ fn decodes_text_parallel_calls_usage_and_signed_replay() {
         matches!(&resp.parts[2], ContentPart::ToolCall { id, args, .. } if id == "a" && args == &json!({"x":1}))
     );
     assert!(matches!(&resp.parts[3], ContentPart::ToolCall { id, .. } if id == "b"));
-    let mut req = fixture::request("openai");
     req.messages.push(Message {
         role: Role::Assistant,
         parts: resp.parts,
     });
-    let val = encode_request(&req).unwrap();
+    let val = encode_codex_request(&req);
     assert_eq!(val["input"][1], reasoning);
-    req.model.provider.0 = "foreign".into();
-    let val = encode_request(&req).unwrap();
+    req.model.model.0 = "other-model".into();
+    let val = encode_codex_request(&req);
     assert!(val["input"][1]["encrypted_content"].is_null());
-    assert_eq!(val["input"][1]["content"][0]["text"], "thinking");
+    assert_eq!(val["input"][1]["content"][0]["text"], "hi");
+    assert_eq!(val["input"][2]["call_id"], "a");
 }
 
 #[test]

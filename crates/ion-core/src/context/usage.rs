@@ -1,4 +1,4 @@
-use ion_wire::{ProviderId, StopReason, Usage};
+use ion_wire::{ReplaySource, StopReason, Usage};
 
 use crate::Record;
 
@@ -14,13 +14,13 @@ pub struct ContextUsage {
 /// Uses reported usage for an unchanged prefix, then estimates the trailing messages.
 pub fn estimate_context_tokens(
     records: &[Record],
-    target_provider: &ProviderId,
+    target: &ReplaySource,
     cfg: &ContextConfig,
     envelope_bytes: usize,
 ) -> ContextUsage {
     let out = project(
         records,
-        target_provider,
+        Some(target),
         cfg.keep_recent_turns,
         latest_compaction(records),
         None,

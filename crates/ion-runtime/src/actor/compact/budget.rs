@@ -27,16 +27,15 @@ pub(super) fn fits(
         seq: Seq(seq),
         entry: entry.clone(),
     });
+    let target = p.replay_source();
     ion_core::context::estimate_with_recent(
         &records,
-        &p.model.provider,
+        &target,
         p.context.keep_recent_turns,
         envelope,
     ) <= limit
         || overflow
-            .and_then(|attempt| {
-                project_pruned(&records, attempt, &p.model.provider, &p.context, envelope)
-            })
+            .and_then(|attempt| project_pruned(&records, attempt, &target, &p.context, envelope))
             .is_some_and(|(_, out)| out.estimated_bytes <= limit)
 }
 

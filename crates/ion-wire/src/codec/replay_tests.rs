@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 
 use super::{anthropic, chat, gemini, responses, tests::request};
 use crate::{
-    ContentPart, Continuation, Effort, ImageData, Message, OpaqueSig, Request, Role, prefix_hash,
+    ContentPart, Continuation, Effort, ImageData, Message, OpaqueSig, ReplaySource, Request, Role,
+    WireFormat, prefix_hash,
 };
 
 fn msg(role: Role, parts: Vec<ContentPart>) -> Message {
@@ -125,6 +126,7 @@ fn anthropic_caches_recent_user_blocks_and_merges_steering() {
                 ContentPart::Reasoning {
                     text: "plan".into(),
                     sig: None,
+                    source: None,
                 },
                 call("a"),
                 call("b"),
@@ -148,7 +150,8 @@ fn anthropic_caches_recent_user_blocks_and_merges_steering() {
     assert_eq!(out["system"][1]["cache_control"]["type"], "ephemeral");
     assert!(msgs[0]["content"][0].get("cache_control").is_none());
     assert_eq!(msgs[2]["content"][0]["cache_control"]["type"], "ephemeral");
-    assert_eq!(msgs[3]["content"][0], json!({"type":"text","text":"plan"}));
+    assert_eq!(msgs[3]["content"][0]["type"], "tool_use");
+    assert!(!out.to_string().contains("plan"));
     assert_eq!(msgs[4]["role"], "user");
     assert_eq!(msgs[4]["content"].as_array().unwrap().len(), 3);
     assert_eq!(msgs[4]["content"][0]["content"][0]["type"], "image");
@@ -234,12 +237,17 @@ fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
                 ContentPart::Reasoning {
                     text: "plain".into(),
                     sig: None,
+                    source: None,
                 },
                 ContentPart::Reasoning {
                     text: "signed".into(),
                     sig: Some(OpaqueSig {
                         provider: req.model.provider.clone(),
                         payload: json!({"type":"reasoning","encrypted_content":"opaque"}),
+                    }),
+                    source: Some(ReplaySource {
+                        model: req.model.clone(),
+                        api: Some(WireFormat::Responses),
                     }),
                 },
                 call("call_a"),
@@ -256,14 +264,10 @@ fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
     ];
     let out = responses::encode_request(&req).unwrap();
     assert_eq!(out["include"], json!(["reasoning.encrypted_content"]));
-    assert_eq!(
-        out["input"][0]["content"][0],
-        json!({"type":"output_text","text":"plain"})
-    );
-    assert_eq!(out["input"][1]["encrypted_content"], "opaque");
-    assert_eq!(out["input"][4]["output"], "ok");
-    assert_eq!(out["input"][5]["output"][0]["text"], "see");
-    assert_eq!(out["input"][5]["output"][1]["type"], "input_image");
+    assert_eq!(out["input"][0]["encrypted_content"], "opaque");
+    assert_eq!(out["input"][3]["output"], "ok");
+    assert_eq!(out["input"][4]["output"][0]["text"], "see");
+    assert_eq!(out["input"][4]["output"][1]["type"], "input_image");
     req.model.provider.0 = "foreign".into();
     assert!(
         responses::encode_request(&req)
@@ -277,7 +281,34 @@ fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
     assert_eq!(out["reasoning"], json!({"effort":"high","summary":"auto"}));
 }
 
-#[test]
+fn legacy_reasoning_is_never_promoted_to_visible_text_by_a_codec() {
+    let mut req = request("gateway");
+    let old: ContentPart = serde_json::from_value(json!({"Reasoning": {
+        "text":"private legacy thought", "sig":{"provider":"gateway","payload":"legacy sig"}
+    }}))
+    .unwrap();
+    req.messages.extend([
+        msg(
+            Role::Assistant,
+            vec![
+                old,
+                ContentPart::Text("public answer".into()),
+                call("short"),
+            ],
+        ),
+        msg(Role::Tool, vec![result("short", "tool reply", vec![])]),
+    ]);
+    for val in encode(&req) {
+        let body = val.to_string();
+        assert!(
+            !body.contains("private legacy thought") && !body.contains("legacy sig"),
+            "{body}"
+        );
+        for public in ["public answer", "tool reply", "short"] {
+            assert!(body.contains(public), "{body}");
+        }
+    }
+}
 fn responses_replays_full_input_if_retained_ids_would_change() {
     let mut req = request("openai");
     req.messages
@@ -296,14 +327,17 @@ fn responses_replays_full_input_if_retained_ids_would_change() {
     assert_eq!(out["input"][1]["call_id"], out["input"][2]["call_id"]);
 }
 
-#[test]
-fn chat_downgrades_unsigned_foreign_and_standalone_reasoning() {
+fn chat_drops_unknown_foreign_and_standalone_reasoning() {
     let mut req = request("llama.cpp");
     let signed = ContentPart::Reasoning {
         text: "plan".into(),
         sig: Some(OpaqueSig {
             provider: req.model.provider.clone(),
             payload: Value::Null,
+        }),
+        source: Some(ReplaySource {
+            model: req.model.clone(),
+            api: Some(WireFormat::ChatCompletions),
         }),
     };
     req.messages = vec![
@@ -317,7 +351,9 @@ fn chat_downgrades_unsigned_foreign_and_standalone_reasoning() {
                 ContentPart::Reasoning {
                     text: "unsigned".into(),
                     sig: None,
+                    source: None,
                 },
+                ContentPart::Text("answer".into()),
                 signed,
                 call("short"),
             ],
@@ -325,20 +361,19 @@ fn chat_downgrades_unsigned_foreign_and_standalone_reasoning() {
         msg(Role::Tool, vec![result("short", "", vec![])]),
     ];
     let out = chat::encode_request(&req, "max_tokens").unwrap();
-    assert_eq!(
-        out["messages"][1],
-        json!({"role":"assistant","content":"plan"})
-    );
-    assert_eq!(out["messages"][2]["content"], "unsigned");
-    assert_eq!(out["messages"][2]["reasoning_content"], "plan");
-    assert_eq!(out["messages"][3]["content"], "(no output)");
-    req.model.provider.0 = "foreign".into();
-    let out = chat::encode_request(&req, "max_tokens").unwrap();
-    assert_eq!(out["messages"][2]["content"], "unsigned\nplan");
-    assert!(out["messages"][2].get("reasoning_content").is_none());
+    assert_eq!(out["messages"][1]["content"], "answer");
+    assert_eq!(out["messages"][1]["reasoning_content"], "plan");
+    assert_eq!(out["messages"][2]["content"], "(no output)");
+    for (provider, model) in [("llama.cpp", "other-model"), ("foreign", "model")] {
+        req.model.provider.0 = provider.into();
+        req.model.model.0 = model.into();
+        let out = chat::encode_request(&req, "max_tokens").unwrap();
+        assert_eq!(out["messages"][1]["content"], "answer");
+        assert_eq!(out["messages"][1]["tool_calls"][0]["id"], "short");
+        assert_eq!(out["messages"][2]["tool_call_id"], "short");
+        assert!(!out.to_string().contains("plan"));
+    }
 }
-
-#[test]
 fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
     let mut req = request("gemini");
     req.model.model.0 = "models/gemini-2.5-pro".into();
@@ -349,6 +384,10 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
                 ContentPart::Reasoning {
                     text: "plain".into(),
                     sig: None,
+                    source: Some(ReplaySource {
+                        model: req.model.clone(),
+                        api: Some(WireFormat::Gemini),
+                    }),
                 },
                 call("a"),
                 call("b"),
@@ -369,7 +408,10 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
             out["generationConfig"]["thinkingConfig"],
             json!({"thinkingBudget":budget,"includeThoughts":true})
         );
-        assert_eq!(out["contents"][0]["parts"][0], json!({"text":"plain"}));
+        assert_eq!(
+            out["contents"][0]["parts"][0],
+            json!({"thought":true,"text":"plain"})
+        );
         assert_eq!(
             out["contents"][1]["parts"][1]["functionResponse"]["id"],
             "b"

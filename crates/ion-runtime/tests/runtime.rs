@@ -26,11 +26,67 @@ mod scheduling;
 #[path = "runtime/terminal.rs"]
 mod terminal;
 
-use ion_runtime::{
-    ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,
-};
-use serde_json::Value;
+async fn reasoning_is_bound_to_the_model_that_completed_each_turn() {
+    use ion_runtime::{Runtime, ScriptedProvider};
+    use std::sync::Arc;
 
+    let reply = |text: &str, reasoning: &str| Response {
+        parts: vec![
+            ContentPart::Reasoning {
+                text: reasoning.into(),
+                sig: None,
+                source: None,
+            },
+            ContentPart::Text(text.into()),
+        ],
+        ..say(text)
+    };
+    let script = Arc::new(ScriptedProvider::new([
+        reply("first answer", "first private"),
+        reply("second answer", "second private"),
+        say("third answer"),
+    ]));
+    let session = Runtime::builder(script.clone(), model())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    session.prompt("first question").await.unwrap();
+    let mut other = model();
+    other.model.0 = "other-model".into();
+    session
+        .set_model(script.clone(), other, None, None)
+        .await
+        .unwrap();
+    session.prompt("second question").await.unwrap();
+    session
+        .set_model(script.clone(), model(), None, None)
+        .await
+        .unwrap();
+    session.prompt("third question").await.unwrap();
+    let reqs = script.requests();
+    let reasons = |i: usize| {
+        reqs[i]
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| match p {
+                ContentPart::Reasoning { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(reasons(1).is_empty());
+    assert_eq!(reasons(2), ["first private"]);
+    for req in &reqs[1..] {
+        assert_eq!(
+            req.messages[1].parts.last().unwrap().text(),
+            Some("first answer")
+        );
+    }
+    session.close().await.unwrap();
+}
 fn model() -> ModelRef {
     ModelRef {
         provider: ProviderId("script".into()),

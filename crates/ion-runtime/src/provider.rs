@@ -3,7 +3,7 @@ use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex};
 use futures_core::Stream;
 use futures_util::stream;
 use ion_wire::{
-    Request, Response, StreamEvent, WireError,
+    Request, Response, StreamEvent, WireError, WireFormat,
     http::{Endpoint, HttpClient, HttpRetryConfig},
 };
 
@@ -18,6 +18,11 @@ pub trait ModelProvider: Send + Sync {
         true
     }
 
+    /// The API used for requests and native replay. Declare it when wrapping a wire codec.
+    fn wire_format(&self) -> Option<WireFormat> {
+        None
+    }
+
     fn execution_identity(&self) -> &str {
         std::any::type_name::<Self>()
     }
@@ -26,6 +31,10 @@ pub trait ModelProvider: Send + Sync {
 impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
     fn stream(&self, req: Request) -> StreamFuture<'_> {
         (**self).stream(req)
+    }
+
+    fn wire_format(&self) -> Option<WireFormat> {
+        (**self).wire_format()
     }
 
     fn execution_identity(&self) -> &str {
@@ -84,6 +93,10 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
+    fn wire_format(&self) -> Option<WireFormat> {
+        Some(self.client.route().1)
+    }
+
     fn execution_identity(&self) -> &str {
         &self.route
     }

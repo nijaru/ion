@@ -18,7 +18,8 @@ mod sqlite;
 
 use ion_core::*;
 use ion_wire::{
-    ContentPart, Message, ModelId, ModelRef, OpaqueSig, ProviderId, Response, Role, StopReason,
+    ContentPart, Message, ModelId, ModelRef, OpaqueSig, ProviderId, ReplaySource, Response, Role,
+    StopReason,
 };
 use serde_json::json;
 
@@ -133,6 +134,15 @@ fn call() -> ContentPart {
     }
 }
 
+fn route(provider: &str) -> ReplaySource {
+    ReplaySource {
+        model: ModelRef {
+            provider: ProviderId(provider.into()),
+            model: ModelId("model".into()),
+        },
+        api: None,
+    }
+}
 fn reasoning() -> ContentPart {
     ContentPart::Reasoning {
         text: "private analysis".into(),
@@ -140,6 +150,7 @@ fn reasoning() -> ContentPart {
             provider: ProviderId("provider".into()),
             payload: json!("signature"),
         }),
+        source: Some(route("provider")),
     }
 }
 
@@ -327,11 +338,7 @@ fn steering(mut j: impl Journal) {
     assert!(plan(&j, steer(TurnId(1))).unwrap().plan.is_none());
     let next = run(&mut j, observe(&calls(&step)[0], "done", None));
     let records = j.all_records().unwrap();
-    let out = project_messages(
-        &records,
-        &ProviderId("provider".into()),
-        &projection::config(50_000),
-    );
+    let out = project_messages(&records, &route("provider"), &projection::config(50_000));
     assert_eq!(out.messages[2].role, Role::Tool);
     assert_eq!(out.messages.last(), Some(&msg("   steer verbatim\n  ")));
     finish(&mut j, model(&next));

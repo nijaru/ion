@@ -20,7 +20,14 @@ use serde_json::Value;
 use budget::{Budget, serialized_len};
 use failure::provider_error;
 
-use crate::{ContentPart, Effort, ImageData, Response, Role, SseEvent, StreamEvent, WireError};
+use crate::{
+    ContentPart, Effort, ImageData, ModelRef, Response, Role, SseEvent, StreamEvent, WireError,
+    WireFormat,
+};
+
+fn replay(part: &ContentPart, role: Role, model: &ModelRef, api: WireFormat) -> bool {
+    role == Role::Assistant && part.replay_matches(model, Some(api))
+}
 
 fn role(role: Role) -> &'static str {
     match role {

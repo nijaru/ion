@@ -299,7 +299,7 @@ impl Owner {
     ) -> usize {
         ion_core::context::estimate_with_recent(
             &self.index.context,
-            &p.model.provider,
+            &p.replay_source(),
             p.context.keep_recent_turns,
             envelope,
         )

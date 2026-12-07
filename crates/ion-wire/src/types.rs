@@ -17,6 +17,35 @@ pub struct ModelRef {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireFormat {
+    Responses,
+    #[serde(rename = "codex")]
+    CodexResponses,
+    Anthropic,
+    Gemini,
+    #[serde(rename = "chat")]
+    ChatCompletions,
+}
+
+/// The requested route that produced model-private replay material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaySource {
+    pub model: ModelRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<WireFormat>,
+}
+
+impl ReplaySource {
+    fn matches(&self, model: &ModelRef, api: Option<WireFormat>) -> bool {
+        self.model == *model
+            && self.api == api
+            && !model.provider.0.is_empty()
+            && !model.model.0.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     System,
     User,
@@ -67,6 +96,8 @@ pub enum ResponsesStatus {
 pub struct ResponsesMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<WireFormat>,
     pub id: String,
     pub status: ResponsesStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +108,8 @@ pub struct ResponsesMessage {
 pub struct ResponsesCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<WireFormat>,
     pub id: String,
     pub status: ResponsesStatus,
     pub arguments: String,
@@ -95,6 +128,8 @@ pub enum ContentPart {
     Reasoning {
         text: String,
         sig: Option<OpaqueSig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ReplaySource>,
     },
     ToolCall {
         id: String,
@@ -113,6 +148,25 @@ pub enum ContentPart {
 }
 
 impl ContentPart {
+    /// Whether native replay data can be used as-is. If false, keep only public content.
+    pub fn replay_matches(&self, model: &ModelRef, api: Option<WireFormat>) -> bool {
+        match self {
+            Self::Reasoning { source, sig, .. } => {
+                source.as_ref().is_some_and(|src| src.matches(model, api))
+                    && sig
+                        .as_ref()
+                        .is_none_or(|sig| sig.provider == model.provider)
+            }
+            Self::ResponsesText {
+                replay: Some(meta), ..
+            } => meta.model.as_ref() == Some(model) && meta.api.is_some() && meta.api == api,
+            Self::ToolCall {
+                replay: Some(meta), ..
+            } => meta.model.as_ref() == Some(model) && meta.api.is_some() && meta.api == api,
+            _ => true,
+        }
+    }
+
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::Text(s) | Self::ResponsesText { text: s, .. } => Some(s),

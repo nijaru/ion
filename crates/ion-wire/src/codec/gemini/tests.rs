@@ -7,8 +7,9 @@ fn frame(parts: Value) -> Value {
 }
 
 #[test]
-fn signs_the_original_parts_and_rebases_foreign_signatures() {
-    let mut dec = GeminiDecoder::default();
+fn signs_the_original_parts_and_drops_foreign_signatures() {
+    let mut req = fixture::request("gemini");
+    let mut dec = GeminiDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
     let vals = [
         json!({"thought":true,"text":"plan","thoughtSignature":"think"}),
         json!({"text":"hi","thoughtSignature":"text-sig"}),
@@ -35,7 +36,6 @@ fn signs_the_original_parts_and_rebases_foreign_signatures() {
         }
     );
     assert!(resp.parts.contains(&ContentPart::Text("hi".into())));
-    let mut req = fixture::request("gemini");
     req.effort = Some(Effort::XHigh);
     req.messages.push(Message {
         role: Role::Assistant,
@@ -82,11 +82,20 @@ fn signs_the_original_parts_and_rebases_foreign_signatures() {
         "HIGH"
     );
     assert_eq!(val["tools"][0]["functionDeclarations"][0]["name"], "one");
-    req.model.provider.0 = "foreign".into();
+    req.model.model.0 = "other-model".into();
     let val = encode_request(&req).unwrap();
-    assert_eq!(val["contents"][1]["parts"][0], json!({"text":"plan"}));
-    assert_eq!(val["contents"][1]["parts"][1], json!({"text":"hi"}));
-    assert!(val["contents"][1]["parts"][2]["thoughtSignature"].is_null());
+    assert_eq!(
+        val["contents"][1]["parts"],
+        json!([
+            {"text":"hi"},
+            {"functionCall":{"name":"one","id":"a","args":{"x":1}}},
+            {"functionCall":{"name":"two","id":"b","args":{}}}
+        ])
+    );
+    assert_eq!(
+        val["contents"][2]["parts"][0]["functionResponse"]["id"],
+        "a"
+    );
 }
 
 #[test]
@@ -157,7 +166,8 @@ fn thought_images_round_trip_as_opaque_parts() {
         {"thought":true,"inlineData":{"mimeType":"image/png","data":"AA=="},"thoughtSignature":"signed"},
         {"thought":true,"inlineData":{"mimeType":"image/png","data":"AQ=="}}
     ]);
-    let mut dec = GeminiDecoder::default();
+    let mut req = fixture::request("gemini");
+    let mut dec = GeminiDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
     assert!(
         dec.feed(&fixture::event(frame(images.clone())))
             .unwrap()
@@ -170,10 +180,9 @@ fn thought_images_round_trip_as_opaque_parts() {
     let resp = dec.finish().unwrap();
     for (part, want) in resp.parts.iter().zip(images.as_array().unwrap()) {
         assert!(
-            matches!(part, ContentPart::Reasoning { text, sig: Some(sig) } if text.is_empty() && sig.payload == *want)
+            matches!(part, ContentPart::Reasoning { text, sig: Some(sig), .. } if text.is_empty() && sig.payload == *want)
         );
     }
-    let mut req = fixture::request("gemini");
     req.messages.push(Message {
         role: Role::Assistant,
         parts: resp.parts,
@@ -186,7 +195,8 @@ fn thought_images_round_trip_as_opaque_parts() {
 
 #[test]
 fn coalesces_unsigned_text_without_changing_signed_boundaries() {
-    let mut dec = GeminiDecoder::default();
+    let mut req = fixture::request("gemini");
+    let mut dec = GeminiDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
     let ev = fixture::event(frame(json!([{"text":"x"}])));
     for _ in 0..5000 {
         assert_eq!(dec.feed(&ev).unwrap(), [StreamEvent::TextDelta("x".into())]);
@@ -204,7 +214,6 @@ fn coalesces_unsigned_text_without_changing_signed_boundaries() {
         .is_empty()
     );
     let resp = dec.finish().unwrap();
-    let mut req = fixture::request("gemini");
     req.messages.push(Message {
         role: Role::Assistant,
         parts: resp.parts,

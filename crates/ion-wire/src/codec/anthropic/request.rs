@@ -1,10 +1,11 @@
 use serde_json::{Value, json};
 
 use crate::{
-    ContentPart, Effort, ImageData, ProviderId, Request, Role, WireError,
+    ContentPart, Effort, ImageData, Request, Role, WireError, WireFormat,
     codec::{
         effort,
         ids::{IdFormat, Ids},
+        replay,
     },
 };
 
@@ -37,7 +38,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         let parts: Vec<_> = msg
             .parts
             .iter()
-            .filter_map(|part| encode_part(part, &req.model.provider, &ids, &mut media))
+            .filter_map(|part| encode_part(part, msg.role, req, &ids, &mut media))
             .collect();
         if parts.is_empty() {
             continue;
@@ -125,7 +126,8 @@ fn image(img: &ImageData) -> Value {
 
 fn encode_part(
     part: &ContentPart,
-    provider: &ProviderId,
+    role: Role,
+    req: &Request,
     ids: &Ids<'_>,
     media: &mut Vec<Value>,
 ) -> Option<Value> {
@@ -135,8 +137,8 @@ fn encode_part(
         }
         ContentPart::Text(_) | ContentPart::ResponsesText { .. } => return None,
         ContentPart::Image(img) => image(img),
-        ContentPart::Reasoning { text: s, sig } => match sig {
-            Some(sig) if &sig.provider == provider => {
+        ContentPart::Reasoning { text: s, sig, .. } => match sig {
+            Some(sig) if replay(part, role, &req.model, WireFormat::Anthropic) => {
                 if let Some(sig) = sig.payload.as_str().filter(|s| !s.is_empty()) {
                     json!({"type":"thinking","thinking":s,"signature":sig})
                 } else if sig.payload["type"] == "redacted_thinking" {
@@ -145,7 +147,6 @@ fn encode_part(
                     return None;
                 }
             }
-            _ if !s.is_empty() => text(s),
             _ => return None,
         },
         ContentPart::ToolCall { id, name, args, .. } => {

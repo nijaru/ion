@@ -143,7 +143,7 @@ fn transcript_preserves_missing_revision_and_clears_live_on_resume() {
 #[test]
 fn context_envelope_counts_against_available_bytes() {
     let cfg = projection::config(256);
-    let provider = ProviderId("test".into());
+    let provider = route("test");
     assert!(!project_messages(&[], &provider, &cfg).needs_compaction);
     let out = project_with_envelope(&[], &provider, &cfg, 239);
     assert_eq!(out.estimated_bytes, 241);
@@ -193,14 +193,14 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
         keep_recent_turns: 0,
         ..projection::config(1000)
     };
-    let own = project_messages(&records, &ProviderId("provider".into()), &cfg);
+    let own = project_messages(&records, &route("provider"), &cfg);
     assert_eq!(own.microcompacted, 0);
     assert!(own.needs_compaction);
-    let foreign = project_messages(&records, &ProviderId("other".into()), &cfg);
+    let foreign = project_messages(&records, &route("other"), &cfg);
     assert_eq!(foreign.microcompacted, 1);
     assert!(!foreign.needs_compaction);
     assert_eq!(
-        estimate_request_bytes(&records, &ProviderId("other".into()), 0),
+        estimate_request_bytes(&records, &route("other"), 0),
         serde_json::to_vec(&foreign.messages).unwrap().len()
     );
 }

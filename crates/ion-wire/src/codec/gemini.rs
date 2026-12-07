@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{OpaqueSig, ProviderId, StopReason, Usage};
+use crate::{ModelId, OpaqueSig, ProviderId, ReplaySource, StopReason, Usage};
 
 const LOCAL_ID: &str = "ion-gemini-local-";
 
@@ -20,6 +20,7 @@ fn gemini_25(model: &str) -> bool {
 #[derive(Debug)]
 pub struct GeminiDecoder {
     provider: ProviderId,
+    source: Option<ReplaySource>,
     parts: Vec<ContentPart>,
     ids: HashSet<String>,
     require_signature: bool,
@@ -45,6 +46,7 @@ impl GeminiDecoder {
     pub fn new(provider: ProviderId) -> Self {
         Self {
             provider,
+            source: None,
             parts: Vec::new(),
             ids: HashSet::new(),
             require_signature: true,
@@ -64,6 +66,13 @@ impl GeminiDecoder {
     pub fn for_model(provider: ProviderId, model: &str) -> Self {
         Self {
             require_signature: !gemini_25(model),
+            source: Some(ReplaySource {
+                model: ModelRef {
+                    provider: provider.clone(),
+                    model: ModelId(model.into()),
+                },
+                api: Some(WireFormat::Gemini),
+            }),
             ..Self::new(provider)
         }
     }
@@ -179,6 +188,7 @@ impl GeminiDecoder {
             self.parts.push(ContentPart::Reasoning {
                 text: String::new(),
                 sig: self.sig(Some(part.clone())),
+                source: self.source.clone(),
             });
             return self.check_signature();
         }
@@ -217,6 +227,7 @@ impl GeminiDecoder {
             self.parts.push(ContentPart::Reasoning {
                 text: s.into(),
                 sig: self.sig(sig.map(|s| json!(s))),
+                source: self.source.clone(),
             });
         } else if let Some(s) = part["text"].as_str() {
             self.unsigned_text = sig.is_none();
@@ -265,6 +276,7 @@ impl GeminiDecoder {
             self.parts.push(ContentPart::Reasoning {
                 text: String::new(),
                 sig: self.sig(Some(json!({"target":target,"thoughtSignature":s}))),
+                source: self.source.clone(),
             });
         }
         Ok(())

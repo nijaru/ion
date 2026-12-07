@@ -102,6 +102,7 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
                         ContentPart::Reasoning {
                             text: reasoning.into(),
                             sig: None,
+                            source: None,
                         },
                         ContentPart::Text(text),
                     ],

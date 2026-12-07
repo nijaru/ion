@@ -89,7 +89,7 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     );
 
     let cfg = projection::config(1400);
-    let provider = ProviderId("provider".into());
+    let provider = route("provider");
     let records = j.all_records().unwrap();
     let before = project_with_envelope(&records, &provider, &cfg, 37);
     assert!(before.needs_compaction);
@@ -158,7 +158,7 @@ fn settled_signed_turn_can_be_covered_and_active_signed_turn_cannot() {
         ..projection::config(1000)
     };
     let records = j.all_records().unwrap();
-    let provider = ProviderId("provider".into());
+    let provider = route("provider");
     for (keep_recent_turns, cut) in [(1, first), (0, second)] {
         let cfg = ContextConfig {
             keep_recent_turns,
@@ -179,14 +179,10 @@ fn settled_signed_turn_can_be_covered_and_active_signed_turn_cannot() {
     let own = project_messages(&records, &provider, &cfg);
     assert_eq!(own.messages[1], msg("now"));
     assert_eq!(own.messages[2].parts, [sig, call()]);
-    let foreign = project_messages(&records, &ProviderId("other".into()), &cfg);
-    assert_eq!(
-        foreign.messages[2].parts[0],
-        ContentPart::Reasoning {
-            text: "private analysis".into(),
-            sig: None,
-        }
-    );
+    let mut other = provider.clone();
+    other.model.model.0 = "other-model".into();
+    let foreign = project_messages(&records, &other, &cfg);
+    assert_eq!(foreign.messages[2].parts, [call()]);
     assert!(plan_compaction(&records, &provider, &cfg, 0).is_none());
 }
 
@@ -282,13 +278,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         ..projection::config(4000)
     };
     let records = j.all_records().unwrap();
-    let plan = prepare_compaction_prefix(
-        &records,
-        &ProviderId("provider".into()),
-        &cfg,
-        Some("Keep paths"),
-    )
-    .unwrap();
+    let plan = prepare_compaction_prefix(&records, &cfg, Some("Keep paths")).unwrap();
     assert_eq!(plan.covered_through, cut);
     assert_eq!(plan.pinned, ["Exact pin"]);
     assert_eq!(plan.custom_instructions.as_deref(), Some("Keep paths"));
@@ -296,7 +286,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert_eq!(plan.modified_files, ["created", "written"]);
     let Some(Entry::Compaction {
         summary: fallback, ..
-    }) = plan_compaction(&records, &ProviderId("provider".into()), &cfg, 0)
+    }) = plan_compaction(&records, &route("provider"), &cfg, 0)
     else {
         panic!("expected local fallback")
     };
@@ -314,7 +304,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
 
 #[test]
 fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
-    let provider = ProviderId("provider".into());
+    let provider = route("provider");
     let cfg = projection::config(4000);
     let mut j = MemJournal::new(sid());
     let a = model(&run(&mut j, submit("first")));
@@ -348,9 +338,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     let bytes = serde_json::to_vec(&[msg("trailing")]).unwrap().len();
     assert_eq!(out.estimated_bytes, bytes);
     assert_eq!(out.tokens, 120 + (bytes as u64 * 2).div_ceil(7));
-    assert!(
-        !estimate_context_tokens(&records, &ProviderId("foreign".into()), &cfg, 500).from_usage
-    );
+    assert!(!estimate_context_tokens(&records, &route("foreign"), &cfg, 500).from_usage);
     j.commit(CommitPlan {
         expected_rev: j.head().unwrap().rev,
         entries: vec![Entry::Compaction {

@@ -2,8 +2,11 @@ use serde_json::{Value, json};
 
 use super::{LOCAL_ID, gemini_25};
 use crate::{
-    ContentPart, Effort, ImageData, ProviderId, Request, Role, WireError,
-    codec::ids::{IdFormat, Ids},
+    ContentPart, Effort, ImageData, Message, Request, Role, WireError, WireFormat,
+    codec::{
+        ids::{IdFormat, Ids},
+        replay,
+    },
 };
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
@@ -24,12 +27,12 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         }
         let mut images = Vec::new();
         let media = legacy.then_some(&mut images);
-        let mut parts = encode_parts(&msg.parts, &req.model.provider, &ids, media);
+        let mut parts = encode_parts(msg, req, &ids, media);
         if msg.role == Role::Tool {
             // Gemini validates parallel function responses as a single user turn.
             while let Some(msg) = msgs.next_if(|msg| msg.role == Role::Tool) {
                 let media = legacy.then_some(&mut images);
-                parts.extend(encode_parts(&msg.parts, &req.model.provider, &ids, media));
+                parts.extend(encode_parts(msg, req, &ids, media));
             }
         }
         if !parts.is_empty() {
@@ -95,46 +98,52 @@ fn call_id(val: &mut Value, id: &str, ids: &Ids<'_>) {
 }
 
 fn encode_parts(
-    parts: &[ContentPart],
-    provider: &ProviderId,
+    msg: &Message,
+    req: &Request,
     ids: &Ids<'_>,
     mut media: Option<&mut Vec<Value>>,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     let mut attached = None;
-    for part in parts {
+    for part in &msg.parts {
         let sig = attached.take();
         let mut val = match part {
             ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
                 let mut val = json!({"text":s});
                 if let Some(("text", s)) = sig {
                     val["thoughtSignature"] = json!(s);
+                } else if s.is_empty() {
+                    continue;
                 }
                 val
             }
             ContentPart::Image(img) => inline(img),
-            ContentPart::Reasoning { text, sig } => match sig {
-                Some(sig) if &sig.provider == provider => {
-                    if let (Some(target), Some(s)) = (
-                        sig.payload["target"].as_str(),
-                        sig.payload["thoughtSignature"].as_str(),
-                    ) {
-                        attached = Some((target, s));
-                        continue;
+            ContentPart::Reasoning { text, sig, .. }
+                if replay(part, msg.role, &req.model, WireFormat::Gemini) =>
+            {
+                match sig {
+                    Some(sig) => {
+                        if let (Some(target), Some(s)) = (
+                            sig.payload["target"].as_str(),
+                            sig.payload["thoughtSignature"].as_str(),
+                        ) {
+                            attached = Some((target, s));
+                            continue;
+                        }
+                        if sig.payload["thought"] == true && sig.payload["inlineData"].is_object() {
+                            out.push(sig.payload.clone());
+                            continue;
+                        }
+                        let Some(s) = sig.payload.as_str().filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        json!({"thought":true,"text":text,"thoughtSignature":s})
                     }
-                    if sig.payload["thought"] == true && sig.payload["inlineData"].is_object() {
-                        out.push(sig.payload.clone());
-                        continue;
-                    }
-                    let mut val = json!({"thought":true,"text":text});
-                    if let Some(s) = sig.payload.as_str() {
-                        val["thoughtSignature"] = json!(s);
-                    }
-                    val
+                    None if !text.trim().is_empty() => json!({"thought":true,"text":text}),
+                    None => continue,
                 }
-                _ if !text.is_empty() => json!({"text":text}),
-                _ => continue,
-            },
+            }
+            ContentPart::Reasoning { .. } => continue,
             ContentPart::ToolCall { id, name, args, .. } => {
                 let mut call = json!({"name":name,"args":args});
                 call_id(&mut call, id, ids);

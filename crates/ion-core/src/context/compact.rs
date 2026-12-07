@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ion_wire::{ContentPart, Message, ProviderId};
+use ion_wire::{ContentPart, Message, ReplaySource};
 
 use crate::{Entry, Record, Seq};
 
@@ -31,7 +31,6 @@ impl CompactionPlan {
 /// Prepares a whole settled prefix. Set `keep_recent_turns` to zero for a forced cut.
 pub fn prepare_compaction_prefix(
     records: &[Record],
-    provider: &ProviderId,
     cfg: &ContextConfig,
     custom_instructions: Option<&str>,
 ) -> Option<CompactionPlan> {
@@ -41,13 +40,12 @@ pub fn prepare_compaction_prefix(
     let a = records.partition_point(|rec| rec.seq <= covered);
     let b = records.partition_point(|rec| rec.seq <= covered_through);
     let prior_summary = prev.map(|(_, summary, _)| summary.to_owned());
-    let messages_to_summarize: Vec<_> = project(&records[a..b], provider, 0, None, None)
+    let messages_to_summarize: Vec<_> = project(&records[a..b], None, 0, None, None)
         .messages
         .into_iter()
         .filter_map(|mut msg| {
             msg.parts.retain_mut(|part| match part {
-                Part::Borrowed(ContentPart::Reasoning { .. } | ContentPart::Image(_))
-                | Part::View(View::Reasoning { .. }) => false,
+                Part::Borrowed(ContentPart::Image(_)) => false,
                 Part::View(View::ToolResult { text, images, .. }) => {
                     *images = &[];
                     let n = text.floor_char_boundary(2000);
@@ -81,7 +79,7 @@ pub fn prepare_compaction_prefix(
 /// Plans a settled-prefix compaction if the retained context and summary fit the input budget.
 pub fn plan_compaction(
     records: &[Record],
-    provider: &ProviderId,
+    target: &ReplaySource,
     cfg: &ContextConfig,
     envelope_bytes: usize,
 ) -> Option<Entry> {
@@ -101,7 +99,7 @@ pub fn plan_compaction(
     };
     let req = project(
         &records[split..],
-        provider,
+        Some(target),
         cfg.keep_recent_turns,
         Some(&rec),
         None,

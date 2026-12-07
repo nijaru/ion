@@ -27,7 +27,8 @@ pub use ion_core::{
 pub use ion_wire::http::{Endpoint, HttpClient, HttpTimeouts, WireFormat};
 pub use ion_wire::{
     ContentPart, Continuation, Effort, ImageData, Message, ModelId, ModelRef, OpaqueSig,
-    ProviderId, Request, Response, Role, StopReason, StreamEvent, ToolSpec, Usage, WireError,
+    ProviderId, ReplaySource, Request, Response, Role, StopReason, StreamEvent, ToolSpec, Usage,
+    WireError,
 };
 pub use observer::{Notice, Observer};
 pub use profile::{CompactionPolicy, RetryPolicy, RuntimeProfile, RuntimeProfileBuilder};

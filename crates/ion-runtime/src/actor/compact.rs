@@ -59,7 +59,7 @@ impl SessionActor {
                     return Ok(None);
                 }
                 Ok(Some(
-                    estimate_context_tokens(s.context(), &p.model.provider, &p.context, envelope)
+                    estimate_context_tokens(s.context(), &p.replay_source(), &p.context, envelope)
                         .tokens,
                 ))
             })
@@ -81,17 +81,11 @@ impl SessionActor {
                 let head = s.journal().head()?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let out =
-                    project_with_envelope(&records, &cfg.model.provider, &cfg.context, envelope);
+                let target = cfg.replay_source();
+                let out = project_with_envelope(&records, &target, &cfg.context, envelope);
                 let tokens = (cfg.compaction.context_window.is_some() || cfg.compaction.hints)
                     .then(|| {
-                        estimate_context_tokens(
-                            &records,
-                            &cfg.model.provider,
-                            &cfg.context,
-                            envelope,
-                        )
-                        .tokens
+                        estimate_context_tokens(&records, &target, &cfg.context, envelope).tokens
                     });
                 Ok((out, tokens, a.context_pruned))
             })
@@ -130,7 +124,7 @@ impl SessionActor {
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
                 let Some((entry, out)) =
-                    project_pruned(&records, attempt, &p.model.provider, &p.context, envelope)
+                    project_pruned(&records, attempt, &p.replay_source(), &p.context, envelope)
                 else {
                     return Ok(None);
                 };
@@ -281,13 +275,12 @@ impl SessionActor {
                     context.keep_recent_turns =
                         context.keep_recent_turns.max(recent_turns(records, keep));
                 }
-                let provider = &cfg.model.provider;
                 let Some(plan) =
-                    prepare_compaction_prefix(records, provider, &context, instructions.as_deref())
+                    prepare_compaction_prefix(records, &context, instructions.as_deref())
                 else {
                     return Ok(None);
                 };
-                let fallback = plan_compaction(records, provider, &context, envelope);
+                let fallback = plan_compaction(records, &cfg.replay_source(), &context, envelope);
                 Ok(Some((plan, fallback)))
             })
             .await?;
@@ -416,7 +409,7 @@ impl SessionActor {
                 if overflow.is_some() {
                     let rejected = ion_core::context::estimate_with_recent(
                         &records,
-                        &p.model.provider,
+                        &p.replay_source(),
                         p.context.keep_recent_turns,
                         envelope,
                     );
@@ -473,7 +466,7 @@ fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
 
 async fn summarize(
     p: &RuntimeProfile,
-    mut plan: CompactionPlan,
+    plan: CompactionPlan,
     id: String,
     cancel: &CancellationToken,
 ) -> Result<Entry, WireError> {
@@ -484,13 +477,6 @@ async fn summarize(
         .map_or((&p.provider, &p.model), |(provider, model)| {
             (provider, model)
         });
-    for msg in &mut plan.messages_to_summarize {
-        for part in &mut msg.parts {
-            if let ContentPart::ToolCall { replay, .. } = part {
-                *replay = None;
-            }
-        }
-    }
     let prompt = serde_json::json!({
         "custom_instructions": plan.custom_instructions,
         "prior_summary": plan.prior_summary,

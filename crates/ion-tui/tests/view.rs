@@ -57,6 +57,7 @@ fn viewport_discards_layout_and_visibility_across_journals() {
             parts: vec![ContentPart::Reasoning {
                 text: "hidden".into(),
                 sig: None,
+                source: None,
             }],
         }),
     };
@@ -217,6 +218,7 @@ fn disclosure_preserves_source_position_after_reasoning_is_hidden() {
                 ContentPart::Reasoning {
                     text: "hidden\n".repeat(15),
                     sig: None,
+                    source: None,
                 },
                 ContentPart::Text("keep this line\nand this one\nfollowing line".into()),
             ],

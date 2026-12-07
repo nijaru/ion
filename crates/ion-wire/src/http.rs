@@ -21,7 +21,6 @@ use reqwest::{
     header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
     redirect::Policy,
 };
-use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::{
@@ -31,17 +30,7 @@ use crate::{
 
 const SSE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WireFormat {
-    Responses,
-    #[serde(rename = "codex")]
-    CodexResponses,
-    Anthropic,
-    Gemini,
-    #[serde(rename = "chat")]
-    ChatCompletions,
-}
+pub use crate::WireFormat;
 
 #[derive(Clone)]
 pub struct Endpoint {

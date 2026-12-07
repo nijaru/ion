@@ -5,7 +5,7 @@ use std::{
 };
 
 use ion_core::{Authority, Clock, ContextConfig, SessionId};
-use ion_wire::{Effort, Message, ModelRef, Request};
+use ion_wire::{Effort, Message, ModelRef, ReplaySource, Request};
 
 use crate::{HookPipeline, ModelProvider, RuntimeError, SystemClock, Tool, ToolCatalog};
 
@@ -160,6 +160,13 @@ impl RuntimeProfile {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn replay_source(&self) -> ReplaySource {
+        ReplaySource {
+            model: self.model.clone(),
+            api: self.provider.wire_format(),
+        }
     }
 
     pub(crate) fn request(&self, id: &SessionId, messages: Vec<Message>) -> Request {

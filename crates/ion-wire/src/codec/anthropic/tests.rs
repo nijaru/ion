@@ -16,7 +16,8 @@ fn close(i: u64) -> Value {
 
 #[test]
 fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
-    let mut dec = AnthropicDecoder::default();
+    let mut req = fixture::request("anthropic");
+    let mut dec = AnthropicDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
     let mut out = Vec::new();
     for val in [
         json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":3,"output_tokens":1,"cache_creation_input_tokens":9,"cache_read_input_tokens":7}}}),
@@ -70,7 +71,6 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     );
     assert!(matches!(&resp.parts[3], ContentPart::ToolCall { id, .. } if id == "b"));
 
-    let mut req = fixture::request("anthropic");
     req.system.push("more".into());
     req.messages.push(Message {
         role: Role::Assistant,
@@ -119,12 +119,15 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
         "image/png"
     );
     assert_eq!(val["tools"][0]["input_schema"]["type"], "object");
-    req.model.provider.0 = "foreign".into();
+    req.model.model.0 = "other-model".into();
     let val = encode_request(&req).unwrap();
     assert_eq!(
         val["messages"][1]["content"][0],
-        json!({"type":"text","text":"plan"})
+        json!({"type":"text","text":"hi"})
     );
+    assert_eq!(val["messages"][1]["content"][1]["id"], "a");
+    assert_eq!(val["messages"][2]["content"][0]["tool_use_id"], "a");
+    assert!(!val.to_string().contains("plan"));
 }
 
 #[test]

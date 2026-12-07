@@ -6,7 +6,7 @@ use super::{
     ids::{IdFormat, Ids},
     *,
 };
-use crate::{OpaqueSig, ProviderId, Request, StopReason, Usage};
+use crate::{ModelId, OpaqueSig, ProviderId, ReplaySource, Request, StopReason, Usage};
 
 const MAX_CALL_ID: usize = 256;
 
@@ -35,16 +35,16 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         let mut content = Vec::new();
         let mut calls = Vec::new();
         let mut reasoning = Vec::new();
+        let api = WireFormat::ChatCompletions;
         for part in &msg.parts {
             match part {
                 ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } if !s.is_empty() => content.push(text(s)),
                 ContentPart::Image(img) => content.push(image(img)),
-                ContentPart::Reasoning { text: s, sig: Some(sig) }
-                    if msg.role == Role::Assistant && sig.provider == req.model.provider && !s.is_empty() =>
+                ContentPart::Reasoning { text: s, sig, .. }
+                    if replay(part, msg.role, &req.model, api) && sig.as_ref().is_none_or(|sig| sig.payload.is_null()) && !s.trim().is_empty() =>
                 {
                     reasoning.push(s.as_str());
                 }
-                ContentPart::Reasoning { text: s, .. } if !s.is_empty() => content.push(text(s)),
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } | ContentPart::Reasoning { .. } => {}
                 ContentPart::ToolCall { id, name, args, .. } => calls.push(json!({
                     "type":"function","id":ids.get(id),"function":{"name":name,"arguments":args.to_string()}
@@ -61,14 +61,10 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
                 }
             }
         }
-        if content.is_empty() && calls.is_empty() && !reasoning.is_empty() {
-            content.push(text(&reasoning.join("\n")));
-            reasoning.clear();
-        }
         if msg.role == Role::Tool {
             // Image follow-ups must come after the entire parallel batch of tool responses.
             tool_media.extend(content);
-        } else if !content.is_empty() || !calls.is_empty() || !reasoning.is_empty() {
+        } else if !content.is_empty() || !calls.is_empty() {
             let mut val = json!({"role":role(msg.role)});
             if content.iter().all(|v| v["type"] == "text") && !content.is_empty() {
                 val["content"] = json!(
@@ -119,6 +115,7 @@ fn image(img: &ImageData) -> Value {
 #[derive(Debug, Default)]
 pub struct ChatDecoder {
     provider: Option<ProviderId>,
+    source: Option<ReplaySource>,
     parts: Vec<ContentPart>,
     calls: BTreeMap<u64, Call>,
     usage: Option<Usage>,
@@ -144,6 +141,19 @@ impl ChatDecoder {
         Self {
             provider: Some(provider),
             ..Self::default()
+        }
+    }
+
+    pub fn for_model(provider: ProviderId, model: &str) -> Self {
+        Self {
+            source: Some(ReplaySource {
+                model: ModelRef {
+                    provider: provider.clone(),
+                    model: ModelId(model.into()),
+                },
+                api: Some(WireFormat::ChatCompletions),
+            }),
+            ..Self::with_provider(provider)
         }
     }
 
@@ -210,6 +220,7 @@ impl ChatDecoder {
                             provider,
                             payload: Value::Null,
                         }),
+                        source: self.source.clone(),
                     }),
                 }
                 out.push(s.len(), || StreamEvent::ReasoningDelta(s.into()))?;

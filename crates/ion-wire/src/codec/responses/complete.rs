@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::*;
-use crate::{OpaqueSig, ResponsesCall, ResponsesStatus, StopReason, Usage};
+use crate::{OpaqueSig, ReplaySource, ResponsesCall, ResponsesStatus, StopReason, Usage};
 
 impl ResponsesDecoder {
     fn call_part(&self, i: u64, item: &Value) -> Result<ContentPart, WireError> {
@@ -28,6 +28,7 @@ impl ResponsesDecoder {
         let phase = get("phase").or_else(|| added?.1.as_deref());
         Some(ResponsesMessage {
             model: model.clone(),
+            api: Some(self.api),
             id: id.into(),
             status: ResponsesStatus::Completed,
             phase: phase.map(str::to_owned),
@@ -92,6 +93,10 @@ impl ResponsesDecoder {
                 provider: self.provider.clone(),
                 model,
             });
+        let source = model.clone().map(|model| ReplaySource {
+            model,
+            api: Some(self.api),
+        });
         let model_bytes = model
             .as_ref()
             .map_or(0, |m| m.model.0.len() + m.provider.0.len());
@@ -137,6 +142,7 @@ impl ResponsesDecoder {
                         budget.metadata(id.len() + raw.len() + model_bytes)?;
                         *replay = Some(ResponsesCall {
                             model: model.clone(),
+                            api: Some(self.api),
                             id: id.into(),
                             status: ResponsesStatus::Completed,
                             arguments: raw.into(),
@@ -175,6 +181,7 @@ impl ResponsesDecoder {
                         parts.push(ContentPart::Reasoning {
                             text: text.clone(),
                             sig: None,
+                            source: source.clone(),
                         });
                     }
                     for part in content {
@@ -207,7 +214,12 @@ impl ResponsesDecoder {
                     if let Some(sig) = &sig {
                         budget.metadata(serialized_len(&sig.payload)?)?;
                     }
-                    parts.push(ContentPart::Reasoning { text, sig });
+                    budget.metadata(model_bytes)?;
+                    parts.push(ContentPart::Reasoning {
+                        text,
+                        sig,
+                        source: source.clone(),
+                    });
                 }
                 _ => {}
             }
