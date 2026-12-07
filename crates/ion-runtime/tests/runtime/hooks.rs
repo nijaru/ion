@@ -210,11 +210,14 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
         .unwrap();
     let s = rt.open_existing(&path).await.unwrap();
     assert_eq!(
-        s.resume(RecoveryProof::CustodyLost {
-            session_id: s.id().clone(),
-            turn,
-            generation: cut.generation,
-        })
+        s.resume(
+            RecoveryProof::CustodyLost {
+                session_id: s.id().clone(),
+                turn,
+                generation: cut.generation,
+            },
+            Default::default()
+        )
         .await
         .unwrap(),
         Some(turn)

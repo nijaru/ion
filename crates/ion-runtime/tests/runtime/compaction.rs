@@ -317,11 +317,14 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
     let a = s.history().unwrap().unfinished_turn().unwrap().unwrap();
     assert_eq!(a.prompt, Some(PromptOrigin::Continuation));
     assert!(script.requests().is_empty());
-    s.resume(RecoveryProof::CustodyLost {
-        session_id: s.id().clone(),
-        turn: a.turn,
-        generation: a.generation,
-    })
+    s.resume(
+        RecoveryProof::CustodyLost {
+            session_id: s.id().clone(),
+            turn: a.turn,
+            generation: a.generation,
+        },
+        Default::default(),
+    )
     .await
     .unwrap();
     assert_eq!(s.wait(a.turn).await.unwrap().text, "done");
@@ -548,14 +551,14 @@ async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replace
     let mut job = s.start_compact(None).await.unwrap();
     old.0.notified().await;
     assert!(matches!(
-        s.set_compaction_provider(None).await,
+        s.set_compaction_provider(None, None).await,
         Err(RuntimeError::Compacting)
     ));
     job.cancel();
     assert_eq!(job.wait().await.unwrap(), CompactOutcome::Cancelled);
     assert_eq!(s.status().await.unwrap().0, rev);
     let new = Arc::new(ScriptedProvider::new([say("replacement summary")]));
-    s.set_compaction_provider(Some((new.clone(), model())))
+    s.set_compaction_provider(Some((new.clone(), model())), None)
         .await
         .unwrap();
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);

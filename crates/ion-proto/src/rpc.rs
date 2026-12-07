@@ -261,11 +261,14 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             let turn = match active {
                 Some(turn) => {
                     session
-                        .resume(RecoveryProof::CustodyLost {
-                            session_id: session.id().clone(),
-                            turn,
-                            generation,
-                        })
+                        .resume(
+                            RecoveryProof::CustodyLost {
+                                session_id: session.id().clone(),
+                                turn,
+                                generation,
+                            },
+                            Default::default(),
+                        )
                         .await?
                 }
                 None => None,

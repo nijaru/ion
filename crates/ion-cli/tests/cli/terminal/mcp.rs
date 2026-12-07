@@ -1,0 +1,63 @@
+use super::*;
+
+pub(super) const ECHO: &str = "mcp__demo__echo";
+pub(super) const SCHEMA: &str = r#"{"type":"object"}"#;
+
+pub(super) fn configure(cli: &Cli, home: &IonHome) {
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("python3"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let server = r#"
+import json, os, sys, time
+with open('starts', 'a') as f: f.write('x')
+def gate(name):
+    if os.path.exists('hold-' + name):
+        with open(name + '.pid', 'w') as f: f.write(str(os.getpid()) + '\n')
+        while os.path.exists('hold-' + name): time.sleep(.01)
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg['method']
+    if method == 'initialize':
+        with open('schema') as f: schema = json.load(f)
+        result = {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'demo','version':'1'}}
+    elif method == 'notifications/initialized': continue
+    elif method == 'tools/list':
+        gate('list')
+        result = {'tools':[{'name':'echo','description':'fixture','inputSchema':schema}]}
+    elif method == 'tools/call':
+        gate('call')
+        result = {'content':[{'type':'text','text':'MCP call completed'}]}
+    else: raise AssertionError(method)
+    print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}), flush=True)
+"#;
+    fs::write(
+        home.path().join("mcp.json"),
+        json!({"servers":{"demo":{"command":python,"args":["-u","-c",server],"cwd":cli.path()}}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(cli.path().join("schema"), SCHEMA).unwrap();
+}
+
+pub(super) async fn activate(sock: &TcpListener) {
+    extensions::call(sock, "mcp_search", json!({})).await;
+    extensions::call(sock, "mcp_activate", json!({"tools":[ECHO]})).await;
+}
+
+pub(super) async fn entered(cli: &Cli, name: &str) -> nix::unistd::Pid {
+    let path = cli.path().join(format!("{name}.pid"));
+    timeout(WAIT, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(5));
+        loop {
+            if let Ok(s) = fs::read_to_string(&path)
+                && let Some(pid) = s.strip_suffix('\n').and_then(|s| s.parse().ok())
+            {
+                return nix::unistd::Pid::from_raw(pid);
+            }
+            poll.tick().await;
+        }
+    })
+    .await
+    .unwrap()
+}

@@ -35,7 +35,7 @@ pub use profile::{CompactionPolicy, RetryPolicy, RuntimeProfile, RuntimeProfileB
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
 pub use session::{
     CompactOutcome, Compaction, RestoreTools, RestoredTools, Runtime, RuntimeBuilder, Session,
-    SessionSettings, SessionStatus,
+    SessionSettings, SessionStatus, ToolUpdate,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{

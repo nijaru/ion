@@ -4,7 +4,7 @@ use ion_core::{Event, MachineError};
 use tokio::sync::mpsc;
 
 use super::{CloseMode, Command, Control, InterruptReport, SessionActor, join_error, reply};
-use crate::RuntimeError;
+use crate::{RuntimeError, ToolUpdate};
 
 impl SessionActor {
     pub(super) async fn drive(
@@ -15,7 +15,7 @@ impl SessionActor {
         let mut closing = false;
         let mut stopping = false;
         loop {
-            if self.cancel.is_none() && self.stop_hook.is_none() {
+            if self.cancel.is_none() && self.recovery.is_none() && self.stop_hook.is_none() {
                 if !self.interrupts.is_empty() {
                     let report = InterruptReport {
                         cleanup_errors: self.report.cleanup_errors[self.cleanup_start..].to_vec(),
@@ -37,7 +37,7 @@ impl SessionActor {
                             closing = true;
                             stopping = true;
                             rx.close();
-                            if self.cancel.is_some() {
+                            if self.cancel.is_some() || self.recovery.is_some() {
                                 self.stop().await?;
                             }
                         }
@@ -52,8 +52,18 @@ impl SessionActor {
                     closing = true;
                     stopping = true;
                     rx.close();
-                    if self.cancel.is_some() {
+                    if self.cancel.is_some() || self.recovery.is_some() {
                         self.stop().await?;
+                    }
+                }
+                out = async {
+                    match &mut self.recovery {
+                        Some(job) => (&mut job.work).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(job) = self.recovery.take() {
+                        self.finish_recovery(job, out.map_err(join_error)?).await?;
                     }
                 }
                 out = async {
@@ -87,6 +97,9 @@ impl SessionActor {
     }
 
     async fn idle(&self) -> Result<(), RuntimeError> {
+        if self.recovery.is_some() {
+            return Err(RuntimeError::RecoveryInProgress);
+        }
         if self.compacting {
             return Err(RuntimeError::Compacting);
         }
@@ -97,6 +110,22 @@ impl SessionActor {
             return Err(MachineError::TurnActive(a.turn).into());
         }
         Ok(())
+    }
+
+    fn update_tools(&mut self, tools: Option<ToolUpdate>) {
+        let Some(tools) = tools else { return };
+        let catalog = match tools {
+            ToolUpdate::Replace(catalog, restorer) => {
+                Arc::make_mut(&mut self.profile).restorer = restorer;
+                catalog
+            }
+            ToolUpdate::Overlay(tools) => {
+                self.activate();
+                self.profile.tools.overlay(tools)
+            }
+        };
+        self.catalog.stage(catalog);
+        self.activate();
     }
 
     async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
@@ -134,6 +163,7 @@ impl SessionActor {
                 model,
                 context_window,
                 effort,
+                tools,
                 tx,
             } => {
                 let out = async {
@@ -164,6 +194,7 @@ impl SessionActor {
                     p.model = model;
                     p.compaction.context_window = context_window;
                     p.effort = effort;
+                    self.update_tools(tools);
                     self.images_unsupported = None;
                     self.hint = Default::default();
                     Ok(())
@@ -174,6 +205,7 @@ impl SessionActor {
             Command::ReloadProvider {
                 expected,
                 provider,
+                tools,
                 tx,
             } => {
                 let out = async {
@@ -187,6 +219,7 @@ impl SessionActor {
                         Err(err) => return Err(err),
                     }
                     Arc::make_mut(&mut self.profile).provider = provider;
+                    self.update_tools(tools);
                     self.images_unsupported = None;
                     self.hint = Default::default();
                     Ok(())
@@ -194,13 +227,20 @@ impl SessionActor {
                 .await;
                 reply(tx, out)?;
             }
-            Command::SetCompactionProvider { summarizer, tx } => {
-                let out = if self.compacting {
+            Command::SetCompactionProvider {
+                summarizer,
+                tools,
+                tx,
+            } => {
+                let out = if self.recovery.is_some() {
+                    Err(RuntimeError::RecoveryInProgress)
+                } else if self.compacting {
                     Err(RuntimeError::Compacting)
                 } else if self.has_active_worker() {
                     self.idle().await
                 } else {
                     Arc::make_mut(&mut self.profile).compaction.summarizer = summarizer;
+                    self.update_tools(tools);
                     Ok(())
                 };
                 reply(tx, out)?;
@@ -288,15 +328,12 @@ impl SessionActor {
                 };
                 reply(tx, self.admit(ev, key).await)?;
             }
-            Command::Resume { proof, tools, tx } => {
-                let out = self.resume(proof, tools).await;
-                reply(tx, out)?;
-            }
+            Command::Resume { proof, cancel, tx } => self.start_recovery(proof, cancel, tx).await?,
             Command::Wait { turn, tx } => {
                 reply(tx, self.wait(turn).await)?;
             }
-            Command::PassiveAuthority { proof, tx } => {
-                reply(tx, self.passive_authority(proof).await)?;
+            Command::PassiveAuthority { tx } => {
+                reply(tx, self.passive_authority(None).await)?;
             }
             Command::ReopenState { tx } => {
                 reply(tx, self.store.call(|s| s.reopen_state()).await)?;

@@ -13,6 +13,13 @@ impl ChildEnv {
         Self { allow, deny }
     }
 
+    pub fn deny(&mut self, names: impl IntoIterator<Item = String>) {
+        self.deny
+            .extend(names.into_iter().map(|name| name.to_ascii_uppercase()));
+        self.deny.sort_unstable();
+        self.deny.dedup();
+    }
+
     pub(crate) fn with_allow(mut self, allow: &[String]) -> Self {
         self.allow.extend_from_slice(allow);
         self

@@ -62,7 +62,10 @@ async fn passive_steer_and_wait_return_passive_turn() {
         turn,
         generation: status.generation.unwrap(),
     };
-    assert_eq!(s.resume(proof).await.unwrap(), Some(turn));
+    assert_eq!(
+        s.resume(proof, Default::default()).await.unwrap(),
+        Some(turn)
+    );
     let status = s.status_detail().await.unwrap();
     assert!(!status.passive);
     assert_eq!(status.active_turn, Some(turn));

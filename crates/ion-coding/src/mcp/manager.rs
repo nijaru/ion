@@ -168,9 +168,9 @@ impl McpManager {
 }
 
 impl RestoreTools for McpManager {
-    fn restore(&self, names: Vec<String>) -> RestoredTools<'_> {
+    fn restore(&self, names: Vec<String>, cancel: CancellationToken) -> RestoredTools<'_> {
         Box::pin(async move {
-            let gate = Gate::new(&self.closed, &self.closed);
+            let gate = Gate::new(&cancel, &self.closed);
             gate.check()?;
             let mut tools = Vec::new();
             let names: BTreeSet<_> = names

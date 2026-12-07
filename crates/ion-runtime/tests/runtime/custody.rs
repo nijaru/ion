@@ -289,7 +289,10 @@ async fn passive_reopen_requires_explicit_recovery_and_never_replays_unsafe_inte
         turn: t.turn,
         generation: t.generation,
     };
-    assert_eq!(s.resume(proof).await.unwrap(), Some(t.turn));
+    assert_eq!(
+        s.resume(proof, Default::default()).await.unwrap(),
+        Some(t.turn)
+    );
     let summary = s.wait(t.turn).await.unwrap();
     assert_eq!(summary.outcome, TurnOutcome::Completed);
     assert_eq!(summary.text, "Recovered.");

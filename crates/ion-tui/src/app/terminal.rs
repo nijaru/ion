@@ -44,7 +44,7 @@ mod local {
     };
 
     use ion_core::MachineError;
-    use ion_runtime::{CloseMode, Notice, RuntimeError, Session};
+    use ion_runtime::{CancellationToken, CloseMode, Notice, RuntimeError, Session};
     use tokio::time::MissedTickBehavior;
 
     use super::{
@@ -197,6 +197,7 @@ mod local {
         let mut poll = tokio::time::interval(Duration::from_millis(8));
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut command = None;
+        let mut recovery: Option<CancellationToken> = None;
         let mut compact: Option<ion_runtime::Compaction> = None;
         let mut artifact = None;
         let mut log_page = None;
@@ -212,6 +213,11 @@ mod local {
             let now = Instant::now();
             let open = tty.read(now, events)?;
             app.input(events)?;
+            if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit))
+                && let Some(cancel) = &recovery
+            {
+                cancel.cancel();
+            }
             if std::mem::take(&mut app.cancel_compact)
                 && let Some(job) = &compact
             {
@@ -258,7 +264,9 @@ mod local {
                     | Action::Interrupt
                     | Action::Resume => {
                         app.scheduler.immediate();
-                        command = Some(Box::pin(execute(session, host, action)));
+                        let cancel = CancellationToken::new();
+                        recovery = (action == Action::Resume).then(|| cancel.clone());
+                        command = Some(Box::pin(execute(session, host, action, cancel)));
                     }
                     Action::Compact(instructions) => {
                         app.scheduler.immediate();
@@ -396,6 +404,7 @@ mod local {
                     }
                 } => {
                     command = None;
+                    recovery = None;
                     if matches!((&action, &res), (Action::Submit { .. }, Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting))) {
                         // Compaction can acquire the runtime between settlement and admission.
                         open_status(session, app).await?;

@@ -6,7 +6,9 @@ use std::{
 
 use ion_core::{Entry, Record, RecoveryProof, Seq, TurnId, TurnOutcome};
 use ion_proto::stdio;
-use ion_runtime::{CloseMode, Notice, Observer, Session, TurnSummary};
+use ion_runtime::{
+    CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, TurnSummary,
+};
 use ion_wire::{ContentPart, Usage};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -189,10 +191,22 @@ async fn drive(
             return Ok(None);
         }
         let mut turn = if let Some(proof) = recovery.take() {
-            session
-                .resume(proof)
-                .await?
-                .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?
+            let cancel = CancellationToken::new();
+            let _guard = cancel.clone().drop_guard();
+            let mut job = std::pin::pin!(session.resume(proof, cancel.clone()));
+            tokio::select! {
+                biased;
+                reason = stop.as_mut() => {
+                    *interrupted = Some(reason);
+                    cancel.cancel();
+                    match job.await {
+                        Ok(_) | Err(RuntimeError::RecoveryCancelled) => return Ok(None),
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                res = &mut job => res?,
+            }
+            .ok_or_else(|| io::Error::other("interrupted turn disappeared during recovery"))?
         } else if let Some(prompt) = prompts.next() {
             session.submit(crate::message(prompt)).await?.turn()
         } else {

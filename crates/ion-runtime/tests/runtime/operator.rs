@@ -73,11 +73,14 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     assert!(s.status_detail().await.unwrap().passive);
     assert_eq!(h.rev().unwrap(), rev);
     let turn = s
-        .resume(RecoveryProof::CustodyLost {
-            session_id,
-            turn: TurnId(1),
-            generation: 1,
-        })
+        .resume(
+            RecoveryProof::CustodyLost {
+                session_id,
+                turn: TurnId(1),
+                generation: 1,
+            },
+            Default::default(),
+        )
         .await
         .unwrap()
         .unwrap();

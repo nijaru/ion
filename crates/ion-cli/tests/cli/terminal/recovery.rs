@@ -112,55 +112,34 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
     }
 }
 
+async fn pause(cli: &Cli, sock: &TcpListener) -> PathBuf {
+    let home = save(cli, vec![route("a", sock.local_addr().unwrap())]);
+    mcp::configure(cli, &home);
+    let path = home.sessions().join("paused.db");
+    let mut child = cli
+        .cmd([
+            "--session",
+            path.to_str().unwrap(),
+            "-p",
+            "discover fixture",
+        ])
+        .spawn()
+        .unwrap();
+    timeout(WAIT, mcp::activate(sock)).await.unwrap();
+    let (pending, req) = request(sock).await;
+    assert!(req["tools"].to_string().contains(mcp::ECHO));
+    child.kill().await.unwrap();
+    drop(pending);
+    path
+}
+
 #[tokio::test]
 async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
-    let home = save(&cli, vec![route("a", sock.local_addr().unwrap())]);
-    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|p| p.join("python3"))
-        .find(|p| p.is_file())
-        .unwrap();
-    let server = r#"
-import json, sys
-with open('starts', 'a') as f: f.write('x')
-for line in sys.stdin:
-    msg = json.loads(line)
-    if msg['method'] == 'initialize':
-        with open('schema') as f: schema = json.load(f)
-        result = {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'demo','version':'1'}}
-    elif msg['method'] == 'notifications/initialized': continue
-    elif msg['method'] == 'tools/list':
-        result = {'tools':[{'name':'echo','description':'fixture','inputSchema':schema}]}
-    else: raise AssertionError(msg['method'])
-    print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}), flush=True)
-"#;
-    fs::write(
-        home.path().join("mcp.json"),
-        json!({"servers":{"demo":{"command":python,"args":["-u","-c",server],"cwd":cli.path()}}})
-            .to_string(),
-    )
-    .unwrap();
-    let schema = cli.path().join("schema");
-    let good = r#"{"type":"object"}"#;
-    fs::write(&schema, good).unwrap();
-    let path = home.sessions().join("paused.db");
+    let path = pause(&cli, &sock).await;
     let file = path.to_str().unwrap();
-    let mut child = cli
-        .cmd(["--session", file, "-p", "discover fixture"])
-        .spawn()
-        .unwrap();
-    const ECHO: &str = "mcp__demo__echo";
-    timeout(WAIT, async {
-        extensions::call(&sock, "mcp_search", json!({})).await;
-        extensions::call(&sock, "mcp_activate", json!({"tools":[ECHO]})).await;
-    })
-    .await
-    .unwrap();
-    let (pending, req) = request(&sock).await;
-    assert!(req["tools"].to_string().contains(ECHO));
-    child.kill().await.unwrap();
-    drop(pending);
+    let schema = cli.path().join("schema");
     fs::remove_file(&schema).unwrap();
     let h = SqliteHistory::open(&path).unwrap();
     let rev = h.rev().unwrap();
@@ -185,14 +164,79 @@ for line in sys.stdin:
     assert_eq!(h.rev().unwrap(), rev);
     tty.send("/quit\r").await;
     tty.done().await;
-    fs::write(&schema, good).unwrap();
+    fs::write(&schema, mcp::SCHEMA).unwrap();
     let args = ["--session", file, "--recover-turn", "-p"];
     let (out, ()) = tokio::join!(cli.run(&args), async {
         let (mut conn, req) = request(&sock).await;
-        assert!(req["tools"].to_string().contains(ECHO));
+        assert!(req["tools"].to_string().contains(mcp::ECHO));
         say(&mut conn, "recovered").await;
     });
     assert_eq!(success(out), "recovered\n");
     assert_eq!(starts(), "xxxx");
     assert!(h.unfinished_turn().unwrap().is_none());
+}
+
+async fn stop_during_discovery(terminal: bool) {
+    use nix::{
+        errno::Errno,
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let path = pause(&cli, &sock).await;
+    let file = path.to_str().unwrap();
+    let h = SqliteHistory::open(&path).unwrap();
+    let rev = h.rev().unwrap();
+    fs::write(cli.path().join("hold-list"), "").unwrap();
+    let pid = if terminal {
+        let mut tty = Pty::open(&mut cli.cmd(["--session", file]));
+        tty.reply_cursor().await;
+        tty.until("/recover").await;
+        tty.send("/recover\r").await;
+        let pid = mcp::entered(&cli, "list").await;
+        tty.send("\x1b[27u").await;
+        tty.until("Recovery cancelled; turn remains paused").await;
+        assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+        tty.send("/quit\r").await;
+        tty.done().await;
+        pid
+    } else {
+        let child = cli
+            .cmd(["--session", file, "--recover-turn", "-p"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = mcp::entered(&cli, "list").await;
+        kill(
+            Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()),
+            Signal::SIGTERM,
+        )
+        .unwrap();
+        let out = timeout(Duration::from_secs(5), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(143));
+        pid
+    };
+    assert_eq!(kill(pid, None), Err(Errno::ESRCH));
+    assert_eq!(h.rev().unwrap(), rev);
+    assert!(h.unfinished_turn().unwrap().is_some());
+    assert!(
+        timeout(Duration::from_millis(50), sock.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn headless_stop_joins_slow_mcp_recovery_without_resuming() {
+    stop_during_discovery(false).await;
+}
+
+#[tokio::test]
+async fn terminal_escape_joins_slow_mcp_recovery_without_resuming() {
+    stop_during_discovery(true).await;
 }

@@ -12,7 +12,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
 
     struct Host;
     impl TuiHost for Host {
-        async fn model(&self, _: &Session, id: &str) -> Result<ModelRoute, String> {
+        async fn model(&self, id: &str) -> Result<ModelRoute, String> {
             Ok((
                 Arc::new(ScriptedProvider::new([])),
                 ModelRef {
@@ -253,7 +253,7 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     app.key(crate::Key::Enter);
     let act = app.next_action().unwrap();
     assert_eq!(act, Action::Resume);
-    let (act, res) = execute(&session, &(), act).await;
+    let (act, res) = execute(&session, &(), act, Default::default()).await;
     assert!(matches!(res, Ok(Some(id)) if id == turn));
     completed(&mut app, act, res).unwrap();
     assert!(!app.passive);

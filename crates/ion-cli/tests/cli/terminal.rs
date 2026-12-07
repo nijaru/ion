@@ -19,10 +19,14 @@ use super::*;
 mod auth;
 #[path = "terminal/compaction.rs"]
 mod compaction;
+#[path = "terminal/mcp.rs"]
+mod mcp;
 #[path = "terminal/progress.rs"]
 mod progress;
 #[path = "terminal/recovery.rs"]
 mod recovery;
+#[path = "terminal/routes.rs"]
+mod routes;
 #[path = "terminal/sessions.rs"]
 mod sessions;
 #[path = "terminal/shell.rs"]

@@ -163,9 +163,24 @@ pub(super) async fn select_model(
     app.footer.meta = selected.meta;
     app.footer.multi_provider = multi_provider(host);
     app.usage.last = None;
-    selected
-        .saved
-        .map_err(|err| format!("Switched to {id}, but could not save the default: {err}"))
+    let errors = [
+        selected
+            .saved
+            .err()
+            .map(|err| format!("could not save the default: {err}")),
+        selected
+            .retired
+            .err()
+            .map(|err| format!("could not retire old tools: {err}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Switched to {id}, but {}", errors.join("; ")))
+    }
 }
 
 pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> String {

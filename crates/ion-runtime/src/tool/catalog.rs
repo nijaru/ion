@@ -270,6 +270,19 @@ impl ToolCatalog {
         )
     }
 
+    pub(crate) fn overlay(&self, tools: Self) -> Self {
+        let mut next = self.clone();
+        if !tools.0.is_empty() {
+            Arc::make_mut(&mut next.0).extend(
+                tools
+                    .0
+                    .iter()
+                    .map(|(name, tool)| (name.clone(), tool.clone())),
+            );
+        }
+        next
+    }
+
     pub(crate) fn with_tool(&self, tool: Arc<dyn Tool>) -> Result<Self, RuntimeError> {
         let mut next = self.0.as_ref().clone();
         for (name, tool) in Self::new([tool])?.0.iter() {

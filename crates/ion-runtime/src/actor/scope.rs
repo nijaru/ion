@@ -338,6 +338,7 @@ impl Scope {
             return Err(ToolError::Cancelled.into());
         }
         let mut profile = (*self.profile).clone();
+        profile.restorer = None;
         let narrowed = if let Some(tools) = spec.tools {
             let subset = profile.tools.subset(tools)?;
             let narrowed = subset.specs().len() != profile.tools.specs().len();
@@ -420,7 +421,7 @@ impl Scope {
                                 session_id: child.id().clone(),
                                 turn,
                                 generation,
-                            }).await?;
+                            }, signal.clone()).await?;
                             child.wait(turn).await?;
                         }
                     }

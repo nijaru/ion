@@ -128,7 +128,7 @@ async fn restores_recorded_names_and_checks_remote_configuration_identity() {
     );
     assert_eq!(
         catalog
-            .extend(a.restore(names.to_vec()).await.unwrap())
+            .extend(a.restore(names.to_vec(), Default::default()).await.unwrap())
             .unwrap(),
         [ECHO]
     );
@@ -143,13 +143,13 @@ async fn restores_recorded_names_and_checks_remote_configuration_identity() {
     let b = stdio(dir.path(), &[]);
     assert_eq!(
         catalog
-            .extend(b.restore(names.to_vec()).await.unwrap())
+            .extend(b.restore(names.to_vec(), Default::default()).await.unwrap())
             .unwrap(),
         [ECHO]
     );
     let c = stdio(dir.path(), &["MCP_FIXTURE_TOKEN"]);
     let err = catalog
-        .extend(c.restore(names.to_vec()).await.unwrap())
+        .extend(c.restore(names.to_vec(), Default::default()).await.unwrap())
         .unwrap_err();
     assert!(err.to_string().contains("conflicting tool"));
     a.close().await.unwrap();

@@ -17,6 +17,10 @@ pub enum RuntimeError {
     Hook(#[from] HookError),
     #[error("turn {0:?} is paused after an interruption")]
     PassiveTurn(ion_core::TurnId),
+    #[error("recovery cancelled; turn remains paused")]
+    RecoveryCancelled,
+    #[error("recovery already in progress")]
+    RecoveryInProgress,
     #[error("session is compacting")]
     Compacting,
     #[error("session is closed")]

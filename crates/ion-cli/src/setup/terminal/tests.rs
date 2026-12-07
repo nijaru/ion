@@ -331,6 +331,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             settings.model,
             settings.context_window,
             Some(Effort::High),
+            None,
         )
         .await
         .unwrap();
@@ -364,6 +365,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .set_model(
             Arc::new(ScriptedProvider::new([])),
             model_ref(alt.clone()),
+            None,
             None,
             None,
         )
@@ -411,12 +413,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let client = Arc::new(ScriptedProvider::new([]));
     assert!(
         reopened
-            .reload_provider(model_ref(route.clone()), client.clone())
+            .reload_provider(model_ref(route.clone()), client.clone(), None)
             .await
             .is_err()
     );
     reopened
-        .reload_provider(model_ref(alt.clone()), client)
+        .reload_provider(model_ref(alt.clone()), client, None)
         .await
         .unwrap();
     assert_eq!(reopened.status().await.unwrap().0, rev);
@@ -449,7 +451,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
 
     let (unavailable, missing) = unavailable_route(Some(model_ref(route.clone())));
     current
-        .set_model(unavailable, missing, None, None)
+        .set_model(unavailable, missing, None, None, None)
         .await
         .unwrap();
     let fresh = host.open(&current, None).await.unwrap();

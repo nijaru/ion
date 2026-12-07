@@ -1,0 +1,94 @@
+use super::{
+    sessions::{request, say},
+    *,
+};
+
+#[tokio::test]
+async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let addr = sock.local_addr().unwrap();
+    let a = route("a", addr);
+    let home = save(&cli, vec![a.clone()]);
+    mcp::configure(&cli, &home);
+    let hold = cli.path().join("hold-call");
+    fs::write(&hold, "").unwrap();
+    let mut tty = Pty::open(cli.cmd(["--no-session"]).env("NEW_CRED", "synthetic"));
+    tty.ready().await;
+    tty.send("run fixture\r").await;
+    mcp::activate(&sock).await;
+    let req = extensions::call(&sock, mcp::ECHO, json!({})).await;
+    assert_eq!(req["model"], "a");
+    let pid = mcp::entered(&cli, "call").await;
+    let mut b = route("b", addr);
+    b.api_key_env = Some("NEW_CRED".into());
+    save(&cli, vec![a, b]);
+    tty.send("/model local/b\r").await;
+    tty.until("A turn is active. Press Esc to stop it first.")
+        .await;
+    nix::sys::signal::kill(pid, None).unwrap();
+    fs::remove_file(hold).unwrap();
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["model"], "a");
+    assert!(req["messages"].to_string().contains("MCP call completed"));
+    say(&mut conn, "finished without cancellation").await;
+    tty.until("finished without cancellation").await;
+    assert_eq!(fs::read_to_string(cli.path().join("starts")).unwrap(), "x");
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn rotating_credentials_keeps_old_and_new_names_out_of_bash() {
+    let cli = Cli::new();
+    let mut a = route("a", "127.0.0.1:1");
+    a.api_key_env = Some("OLD_CRED".into());
+    save(&cli, vec![a.clone()]);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session"])
+            .envs([("OLD_CRED", "synthetic-old"), ("NEW_CRED", "synthetic-new")]),
+    );
+    tty.ready().await;
+    a.api_key_env = Some("NEW_CRED".into());
+    save(&cli, vec![a]);
+    tty.send("/model local/a\r").await;
+    tty.send("! printf 'credential-check:%s/%s\\n' \"${OLD_CRED-unset}\" \"${NEW_CRED-unset}\"\r")
+        .await;
+    tty.until("credential-check:unset/unset").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
+    let Some(old) = listen().await else { return };
+    let Some(new) = listen().await else { return };
+    let cli = Cli::new();
+    let save_routes = |addr| save(&cli, vec![route("parent", addr), route("child", addr)]);
+    save_routes(old.local_addr().unwrap());
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    save_routes(new.local_addr().unwrap());
+    tty.send("/model local/parent\r").await;
+    tty.send("delegate fixture\r").await;
+    let req = extensions::call(
+        &new,
+        "subagent",
+        json!({"prompt":"fixture", "model":"local/child"}),
+    )
+    .await;
+    assert_eq!(req["model"], "parent");
+    let (mut conn, req) = request(&new).await;
+    assert_eq!(req["model"], "child");
+    say(&mut conn, "child used new endpoint").await;
+    let (mut conn, req) = request(&new).await;
+    assert!(
+        req["messages"]
+            .to_string()
+            .contains("child used new endpoint")
+    );
+    say(&mut conn, "new route confirmed").await;
+    tty.until("new route confirmed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}

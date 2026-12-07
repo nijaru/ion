@@ -1,5 +1,5 @@
 use ion_core::{JournalError, MachineError, RecoveryProof, TurnId};
-use ion_runtime::{RuntimeError, Session, ToolError};
+use ion_runtime::{CancellationToken, RuntimeError, Session, ToolError};
 use ion_wire::{ContentPart, Message, Role};
 
 use crate::{Action, Intent, TuiApp, TuiError, TuiHost, app::turns::Stop};
@@ -19,16 +19,22 @@ pub(super) async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(
     Ok(())
 }
 
-async fn resume(session: &Session) -> Result<Option<TurnId>, RuntimeError> {
+async fn resume(
+    session: &Session,
+    cancel: CancellationToken,
+) -> Result<Option<TurnId>, RuntimeError> {
     let st = session.status_detail().await?;
     match (st.passive, st.active_turn, st.generation) {
         (true, Some(turn), Some(generation)) => {
             session
-                .resume(RecoveryProof::CustodyLost {
-                    session_id: session.id().clone(),
-                    turn,
-                    generation,
-                })
+                .resume(
+                    RecoveryProof::CustodyLost {
+                        session_id: session.id().clone(),
+                        turn,
+                        generation,
+                    },
+                    cancel,
+                )
                 .await
         }
         _ => Ok(None),
@@ -39,7 +45,9 @@ pub(super) async fn execute(
     session: &Session,
     host: &impl TuiHost,
     action: Action,
+    cancel: CancellationToken,
 ) -> (Action, Result<Option<TurnId>, RuntimeError>) {
+    let _guard = cancel.clone().drop_guard();
     let res = match &action {
         Action::Submit { intent, text } => {
             let msg = Message {
@@ -75,7 +83,7 @@ pub(super) async fn execute(
                 )))
             }
         }),
-        Action::Resume => resume(session).await,
+        Action::Resume => resume(session, cancel).await,
         _ => Err(RuntimeError::InvalidConfig("invalid session action".into())),
     };
     (action, res)
@@ -91,6 +99,9 @@ pub(super) fn completed(
         app.admission_failed();
     }
     match (action, res) {
+        (Action::Resume, Err(RuntimeError::RecoveryCancelled)) => {
+            app.status = Some("Recovery cancelled; turn remains paused".into());
+        }
         (Action::Resume, Ok(turn)) => {
             if let Some(turn) = turn {
                 app.passive = false;
@@ -109,6 +120,7 @@ pub(super) fn completed(
             Err(
                 err @ (RuntimeError::Machine(_)
                 | RuntimeError::PassiveTurn(_)
+                | RuntimeError::RecoveryInProgress
                 | RuntimeError::InvalidConfig(_)
                 | RuntimeError::Wire(ion_wire::WireError::Auth(_))
                 | RuntimeError::Tool(ToolError::Failed(_) | ToolError::InvalidArgs(_))

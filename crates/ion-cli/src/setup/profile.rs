@@ -109,6 +109,11 @@ impl Setup {
         }
     }
 
+    pub(super) fn subagent(&self) -> Option<Arc<dyn ion_runtime::Tool>> {
+        (!self.opts.read_only && !self.opts.tuning.no_tools)
+            .then(|| Arc::new(SubagentTool::with_resolver(self.resolver())) as _)
+    }
+
     pub(super) fn tools(
         &self,
         mcp: Option<&Arc<McpManager>>,
@@ -124,9 +129,7 @@ impl Setup {
                 read_only: opts.read_only,
             },
         )?;
-        if !opts.read_only && !t.no_tools {
-            tools.push(Arc::new(SubagentTool::with_resolver(self.resolver())));
-        }
+        tools.extend(self.subagent());
         if let Some(mcp) = mcp {
             tools = mcp.tools_with_discovery(tools);
         }
@@ -172,7 +175,11 @@ impl Setup {
             }
             Ok(text)
         })?;
-        Ok(Runtime::new(profile))
+        let rt = Runtime::new(profile);
+        Ok(match mcp {
+            Some(mcp) => rt.with_tool_restorer(mcp.clone()),
+            None => rt,
+        })
     }
 }
 

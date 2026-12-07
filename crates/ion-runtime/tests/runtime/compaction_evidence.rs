@@ -251,7 +251,7 @@ async fn evidence_at_two_cuts_is_historical_scoped_and_read_only() {
     assert_eq!(fs::read(&src).unwrap(), b"one");
     let mut other = model();
     other.model.0 = "other".into();
-    s.set_model(task.clone(), other.clone(), None, None)
+    s.set_model(task.clone(), other.clone(), None, None, None)
         .await
         .unwrap();
     let edit_prompt = "Change source and send the receipt once.";

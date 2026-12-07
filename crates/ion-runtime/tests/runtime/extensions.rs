@@ -328,7 +328,7 @@ async fn changing_cwd_or_http_route_refuses_pending_recovery() {
             generation: 1,
         };
         assert!(matches!(
-            s.resume(proof).await,
+            s.resume(proof, Default::default()).await,
             Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
         ));
         assert_eq!(s.status().await.unwrap().0, rev);
@@ -394,11 +394,14 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
         generation: status.generation.unwrap(),
     };
     assert!(matches!(
-        s.resume(proof()).await,
+        s.resume(proof(), Default::default()).await,
         Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
     ));
     s.stage_tools(ToolCatalog::new([discover, deferred]).unwrap());
-    assert_eq!(s.resume(proof()).await.unwrap(), Some(turn));
+    assert_eq!(
+        s.resume(proof(), Default::default()).await.unwrap(),
+        Some(turn)
+    );
     assert_eq!(s.wait(turn).await.unwrap().text, "recovered");
     assert!(s.passive_authority().await.unwrap().is_none());
     assert!(

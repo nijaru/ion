@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use ion_runtime::{ModelProvider, RuntimeError, Session, StreamFuture};
+use ion_runtime::{ModelProvider, RuntimeError, Session, StreamFuture, ToolUpdate};
 use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
@@ -19,6 +19,7 @@ pub struct ModelSwitch {
     pub meta: ModelMeta,
     /// A save failure does not undo a switch already accepted by the session.
     pub saved: Result<(), String>,
+    pub retired: Result<(), String>,
 }
 
 impl ModelSwitch {
@@ -26,14 +27,22 @@ impl ModelSwitch {
         session: &Session,
         (client, model): ModelRoute,
         meta: ModelMeta,
+        tools: Option<ToolUpdate>,
     ) -> Result<Self, String> {
         session
-            .set_model(client, model, meta.context_window, meta.default_effort)
+            .set_model(
+                client,
+                model,
+                meta.context_window,
+                meta.default_effort,
+                tools,
+            )
             .await
             .map_err(notice)?;
         Ok(Self {
             meta,
             saved: Ok(()),
+            retired: Ok(()),
         })
     }
 }
@@ -204,7 +213,7 @@ pub trait TuiHost {
         None
     }
 
-    async fn model(&self, _session: &Session, _id: &str) -> Result<ModelRoute, String> {
+    async fn model(&self, _id: &str) -> Result<ModelRoute, String> {
         Err("No model routes available".into())
     }
 
@@ -213,9 +222,24 @@ pub trait TuiHost {
     }
 
     async fn switch_model(&self, session: &Session, id: &str) -> Result<ModelSwitch, String> {
-        let route = self.model(session, id).await?;
+        let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
-        ModelSwitch::apply(session, route, meta).await
+        ModelSwitch::apply(session, route, meta, None).await
+    }
+
+    async fn reload_model(
+        &self,
+        session: &Session,
+        (client, model): ModelRoute,
+        summary: bool,
+    ) -> Result<(), RuntimeError> {
+        if summary {
+            session
+                .set_compaction_provider(Some((client, model)), None)
+                .await
+        } else {
+            session.reload_provider(model, client, None).await
+        }
     }
 
     fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {

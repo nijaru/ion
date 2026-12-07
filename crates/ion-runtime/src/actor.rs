@@ -4,6 +4,7 @@ mod drive;
 mod hints;
 mod images;
 mod progress;
+mod recovery;
 mod scope;
 mod store;
 mod work;
@@ -91,7 +92,7 @@ pub(crate) enum Command {
     },
     Resume {
         proof: RecoveryProof,
-        tools: Vec<Arc<dyn crate::Tool>>,
+        cancel: CancellationToken,
         tx: Reply<Option<TurnId>>,
     },
     Wait {
@@ -99,7 +100,6 @@ pub(crate) enum Command {
         tx: Reply<Settlement>,
     },
     PassiveAuthority {
-        proof: Option<RecoveryProof>,
         tx: Reply<Option<Authority>>,
     },
     ReopenState {
@@ -117,6 +117,7 @@ pub(crate) enum Command {
     ReloadProvider {
         provider: Arc<dyn crate::ModelProvider>,
         expected: ModelRef,
+        tools: Option<crate::ToolUpdate>,
         tx: Reply<()>,
     },
     SetModel {
@@ -124,10 +125,12 @@ pub(crate) enum Command {
         model: ModelRef,
         context_window: Option<u64>,
         effort: Option<ion_wire::Effort>,
+        tools: Option<crate::ToolUpdate>,
         tx: Reply<()>,
     },
     SetCompactionProvider {
         summarizer: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
+        tools: Option<crate::ToolUpdate>,
         tx: Reply<()>,
     },
     SetAutoCompact {
@@ -174,6 +177,7 @@ pub(crate) struct SessionActor {
     notices: broadcast::Sender<Notice>,
     settled: watch::Sender<Option<Result<TurnSummary, RuntimeError>>>,
     cancel: Option<CancellationToken>,
+    recovery: Option<recovery::Recovery>,
     work: Option<drive::Work>,
     calls: VecDeque<DispatchedCall>,
     approved: bool,
@@ -236,6 +240,7 @@ impl SessionActor {
             notices,
             settled,
             cancel: None,
+            recovery: None,
             work: None,
             calls: VecDeque::new(),
             approved: false,
@@ -255,7 +260,6 @@ impl SessionActor {
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
-            restorer: Default::default(),
             tx,
             control,
             error,
@@ -279,6 +283,10 @@ impl SessionActor {
             drop(urgent);
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
+            }
+            if let Some(job) = self.recovery.take() {
+                job.cancel.cancel();
+                let _ = job.work.await;
             }
             if let Some(work) = self.work.take() {
                 let _ = work.join.await;
@@ -342,69 +350,6 @@ impl SessionActor {
         }
     }
 
-    async fn passive_authority(
-        &self,
-        proof: Option<RecoveryProof>,
-    ) -> Result<Option<Authority>, RuntimeError> {
-        if self.has_active_worker() {
-            return Ok(None);
-        }
-        let head = self.head().await?;
-        let Some(a) = head.active.as_ref().filter(|a| !a.is_operator()) else {
-            return Ok(None);
-        };
-        if let Some(proof) = proof {
-            proof.check(&head)?;
-            self.require_model()?;
-        }
-        Ok(a.authority().cloned())
-    }
-
-    async fn resume(
-        &mut self,
-        proof: RecoveryProof,
-        tools: Vec<Arc<dyn crate::Tool>>,
-    ) -> Result<Option<TurnId>, RuntimeError> {
-        let head = self.head().await?;
-        let Some(a) = &head.active else {
-            return Ok(None);
-        };
-        if self.cancel.is_some() {
-            return Err(MachineError::TurnActive(a.turn).into());
-        }
-        let turn = a.turn;
-        let (authority, next) = if a.is_operator() {
-            // Recovery observes lost custody; it cannot dispatch an operator command.
-            (
-                a.authority()
-                    .cloned()
-                    .ok_or(MachineError::AuthorityMismatch)?,
-                None,
-            )
-        } else {
-            self.require_model()?;
-            self.activate();
-            let mut profile = self.profile.clone();
-            for tool in tools {
-                let p = Arc::make_mut(&mut profile);
-                p.tools = p.tools.with_tool(tool)?;
-            }
-            (profile.authority(), Some(profile))
-        };
-        let ev = Event::Resume {
-            proof,
-            authority,
-            wall_ms: self.profile.clock.now_wall(),
-        };
-        let step = TurnMachine::step(&head, None, ev)?;
-        if let Some(profile) = next {
-            self.catalog.set_active(profile.tools.clone());
-            self.profile = profile;
-        }
-        self.apply(step).await?;
-        Ok(Some(turn))
-    }
-
     async fn wait(&self, turn: TurnId) -> Result<Settlement, RuntimeError> {
         if let Some(out) = self.store.call(move |s| Ok(s.summary(turn))).await? {
             return Ok(watch::channel(Some(Ok(out))).1);
@@ -423,6 +368,10 @@ impl SessionActor {
     }
 
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
+        if let Some(job) = &self.recovery {
+            job.cancel.cancel();
+            return Ok(true);
+        }
         let head = self.head().await?;
         let Some(active) = head.active else {
             if let Some(cancel) = &self.cancel {

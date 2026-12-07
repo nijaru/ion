@@ -32,6 +32,7 @@ use crate::{
 
 pub struct ToolScope {
     env: ChildEnv,
+    seen: ChildEnv,
     mcp: Option<Arc<McpManager>>,
 }
 
@@ -39,6 +40,7 @@ impl ToolScope {
     fn new(setup: &Setup) -> Self {
         Self {
             env: setup.env.clone(),
+            seen: setup.env.clone(),
             mcp: setup.mcp(),
         }
     }
@@ -126,7 +128,8 @@ impl Setup {
         opts.effort = opts
             .effort
             .or(route.and_then(Route::supported_default_effort));
-        let env = child_env(&cfg, route);
+        let mut env = ChildEnv::default();
+        env.deny(credential_names(&cfg, route));
         let mcp_cfg = if opts.read_only || opts.tuning.no_tools {
             McpConfig::default()
         } else {
@@ -283,9 +286,6 @@ impl Setup {
                 .into());
             }
         }
-        if let Some(mcp) = mcp {
-            session.set_tool_restorer(mcp.clone());
-        }
         Ok(session)
     }
 
@@ -363,17 +363,15 @@ impl Setup {
     }
 }
 
-fn child_env(cfg: &Config, route: Option<&Route>) -> ChildEnv {
-    let mut deny: Vec<_> = cfg
-        .active
+fn credential_names<'a>(
+    cfg: &'a Config,
+    route: Option<&'a Route>,
+) -> impl Iterator<Item = String> + 'a {
+    cfg.active
         .iter()
         .chain(&cfg.routes)
         .chain(route)
-        .filter_map(|r| r.api_key_env.as_ref().map(|s| s.to_ascii_uppercase()))
-        .collect();
-    deny.sort_unstable();
-    deny.dedup();
-    ChildEnv::new(Vec::new(), deny)
+        .filter_map(|r| r.api_key_env.clone())
 }
 
 fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {

@@ -12,6 +12,7 @@ use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     Admission, CloseMode, CloseReport, HookPipeline, InterruptReport, ModelProvider, Notice,
@@ -33,6 +34,11 @@ impl Runtime {
         Self {
             profile: Arc::new(profile),
         }
+    }
+
+    pub fn with_tool_restorer(mut self, restorer: Arc<dyn RestoreTools>) -> Self {
+        Arc::make_mut(&mut self.profile).restorer = Some(restorer);
+        self
     }
 
     pub fn profile(&self) -> &Arc<RuntimeProfile> {
@@ -176,11 +182,16 @@ pub type RestoredTools<'a> = std::pin::Pin<
 >;
 
 pub trait RestoreTools: Send + Sync {
-    fn restore(&self, names: Vec<String>) -> RestoredTools<'_>;
+    /// On cancellation, stop discovery and join any owned work before returning.
+    fn restore(&self, names: Vec<String>, cancel: CancellationToken) -> RestoredTools<'_>;
+}
+
+pub enum ToolUpdate {
+    Replace(ToolCatalog, Option<Arc<dyn RestoreTools>>),
+    Overlay(ToolCatalog),
 }
 
 pub struct Session {
-    pub(crate) restorer: std::sync::Mutex<Option<Arc<dyn RestoreTools>>>,
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
     pub(crate) error: watch::Receiver<Option<RuntimeError>>,
@@ -257,33 +268,26 @@ impl Session {
         rx.await.map_err(|_| self.closed())?
     }
 
-    pub async fn resume(&self, proof: RecoveryProof) -> Result<Option<TurnId>, RuntimeError> {
-        let restorer = self
-            .restorer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let tools = if let Some(restorer) = restorer
-            && let Some(auth) = self
-                .ask(|tx| Command::PassiveAuthority {
-                    proof: Some(proof.clone()),
-                    tx,
-                })
-                .await?
-        {
-            restorer
-                .restore(auth.tools().iter().map(|t| t.name.clone()).collect())
-                .await?
-        } else {
-            Vec::new()
-        };
-        self.ask(|tx| Command::Resume { proof, tools, tx }).await
+    /// Cancel prevents recovery admission; after admission, use `interrupt` to stop the turn.
+    pub async fn resume(
+        &self,
+        proof: RecoveryProof,
+        cancel: CancellationToken,
+    ) -> Result<Option<TurnId>, RuntimeError> {
+        if cancel.is_cancelled() {
+            return Err(RuntimeError::RecoveryCancelled);
+        }
+        self.ask(|tx| Command::Resume {
+            proof,
+            cancel: cancel.child_token(),
+            tx,
+        })
+        .await
     }
 
     /// Returns the authority that must be restored to resume unfinished model work.
     pub async fn passive_authority(&self) -> Result<Option<Authority>, RuntimeError> {
-        self.ask(|tx| Command::PassiveAuthority { proof: None, tx })
-            .await
+        self.ask(|tx| Command::PassiveAuthority { tx }).await
     }
 
     pub fn observe(&self) -> Observer {
@@ -295,12 +299,6 @@ impl Session {
 
     pub fn id(&self) -> &SessionId {
         &self.id
-    }
-
-    /// Looks up dynamic registrations only on explicit model recovery. The actor
-    /// rechecks the proof and verifies the resulting authority before dispatch.
-    pub fn set_tool_restorer(&self, restorer: Arc<dyn RestoreTools>) {
-        *self.restorer.lock().unwrap_or_else(|e| e.into_inner()) = Some(restorer);
     }
 
     pub fn stage_tools(&self, tools: ToolCatalog) {
@@ -335,12 +333,14 @@ impl Session {
         model: ModelRef,
         context_window: Option<u64>,
         effort: Option<Effort>,
+        tools: Option<ToolUpdate>,
     ) -> Result<(), RuntimeError> {
         self.ask(|tx| Command::SetModel {
             provider,
             model,
             context_window,
             effort,
+            tools,
             tx,
         })
         .await
@@ -351,10 +351,12 @@ impl Session {
         &self,
         expected: ModelRef,
         provider: Arc<dyn ModelProvider>,
+        tools: Option<ToolUpdate>,
     ) -> Result<(), RuntimeError> {
         self.ask(|tx| Command::ReloadProvider {
             expected,
             provider,
+            tools,
             tx,
         })
         .await
@@ -363,9 +365,14 @@ impl Session {
     pub async fn set_compaction_provider(
         &self,
         summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+        tools: Option<ToolUpdate>,
     ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::SetCompactionProvider { summarizer, tx })
-            .await
+        self.ask(|tx| Command::SetCompactionProvider {
+            summarizer,
+            tools,
+            tx,
+        })
+        .await
     }
 
     pub async fn set_auto_compact(&self, enabled: bool) -> Result<(), RuntimeError> {

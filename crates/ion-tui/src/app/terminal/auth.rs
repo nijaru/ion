@@ -129,7 +129,7 @@ async fn reload(
             "Active model"
         };
         let mut env_override = None;
-        let configured = host.model(session, &id).await;
+        let configured = host.model(&id).await;
         let route = if logout {
             match host.model_credential_env(&model) {
                 Ok(Some(env)) => {
@@ -176,13 +176,10 @@ async fn reload(
                 unavailable_route(Some(model))
             }
         };
-        if summary {
-            session
-                .set_compaction_provider(Some((client, model)))
-                .await?;
-        } else {
+        host.reload_model(session, (client, model.clone()), summary)
+            .await?;
+        if !summary {
             let meta = host.model_meta(&model);
-            session.reload_provider(model.clone(), client).await?;
             app.usage.set_price(model, meta.pricing);
             app.usage.last = None;
         }

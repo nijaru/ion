@@ -21,6 +21,8 @@ mod hooks;
 mod images;
 #[path = "runtime/operator.rs"]
 mod operator;
+#[path = "runtime/recovery.rs"]
+mod recovery;
 #[path = "runtime/retry.rs"]
 mod retry;
 #[path = "runtime/scheduling.rs"]
@@ -64,12 +66,12 @@ async fn providers_without_a_declared_api_receive_only_public_history() {
     let mut other = model();
     other.model.0 = "other-model".into();
     session
-        .set_model(script.clone(), other, None, None)
+        .set_model(script.clone(), other, None, None, None)
         .await
         .unwrap();
     session.prompt("second question").await.unwrap();
     session
-        .set_model(script.clone(), model(), None, None)
+        .set_model(script.clone(), model(), None, None, None)
         .await
         .unwrap();
     session.prompt("third question").await.unwrap();
