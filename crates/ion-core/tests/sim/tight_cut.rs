@@ -25,6 +25,49 @@ fn an_oversized_attached_block_still_keeps_the_trailing_request() {
     assert!(summary.contains("[instruction omitted"), "{summary}");
 }
 
+/// The skill envelope ends at `</skill>`, so every trailing paragraph of the user's
+/// request survives whole, not just the last one.
+#[test]
+fn a_skill_envelope_keeps_every_trailing_paragraph() {
+    let block = format!(
+        "<skill name=\"report\" location=\"/tmp/report/SKILL.md\">\nReferences are relative to /tmp/report.\n\n{}\n</skill>",
+        "Verify every figure against the ledger. ".repeat(200)
+    );
+    let mut j = MemJournal::new(sid());
+    worked(
+        &mut j,
+        TurnId(1),
+        &format!("{block}\n\nDo not modify files.\n\nSummarize the result."),
+        "ok",
+        "done",
+    );
+    let cfg = tight(400);
+    let summary = cut(&mut j, &cfg);
+    assert!(
+        summary.contains("User: Do not modify files.\n\nSummarize the result."),
+        "{summary}"
+    );
+    assert!(!summary.contains("Verify every figure"), "{summary}");
+}
+
+/// With no trailing arguments nothing follows the skill envelope, so the block is
+/// named as omitted instead of lifting a paragraph out of its body.
+#[test]
+fn a_skill_without_arguments_never_labels_its_body_as_the_user() {
+    let block = format!(
+        "<skill name=\"report\" location=\"/tmp/report/SKILL.md\">\nReferences are relative to /tmp/report.\n\n{}\n\nAlways cite the ledger.\n</skill>",
+        "Verify every figure against the ledger. ".repeat(200)
+    );
+    let mut j = MemJournal::new(sid());
+    worked(&mut j, TurnId(1), &block, "ok", "done");
+    let cfg = tight(400);
+    let summary = cut(&mut j, &cfg);
+    assert!(!summary.contains("Always cite the ledger"), "{summary}");
+    assert!(!summary.contains("</skill>"), "{summary}");
+    assert!(!summary.contains("Verify every figure"), "{summary}");
+    assert!(summary.contains("[instruction omitted"), "{summary}");
+}
+
 /// A tight cut reserves the observation status ahead of a long tool name: a clipped
 /// `Unknown` reads as a settled effect.
 #[test]

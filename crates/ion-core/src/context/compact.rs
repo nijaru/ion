@@ -302,11 +302,16 @@ fn whole(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
     (cost <= room).then_some((line, cost))
 }
 
-/// An attached block ends at the last blank line, so the paragraph after it is the
-/// user's own request and can stay whole when the block cannot.
+/// An attached skill block ends at `</skill>`; everything after it is the user's own
+/// request and stays whole when the block cannot. Splitting on the last blank line
+/// instead would drop earlier paragraphs of a multi-paragraph request, or lift text
+/// out of the block itself and mislabel it as the user's.
 fn tail(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
     let text = joined(msg)?;
-    let task = text.rsplit_once("\n\n").map(|(_, task)| task.trim())?;
+    let task = match text.strip_prefix("<skill") {
+        Some(rest) => rest.split_once("</skill>")?.1.trim(),
+        None => text.rsplit_once("\n\n").map(|(_, task)| task.trim())?,
+    };
     let line = format!("\n{label}: {task}");
     let cost = size(&line) - 2;
     (!task.is_empty() && cost <= room).then_some((line, cost))
