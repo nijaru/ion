@@ -235,7 +235,40 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(host.discover_files(settings.cwd).await, ["old.txt"]);
     assert_eq!(host.workspace_notice(&reopened).await.unwrap(), None);
     assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
+
+    // An idle selection is durable even when a different global default wins the next launch.
+    let rev = reopened.status().await.unwrap().0;
+    host.switch_model(&reopened, "desktop/alt-model")
+        .await
+        .unwrap()
+        .saved
+        .unwrap();
+    host.remember(route.clone()).unwrap();
+    let next = reopened.page(rev, 10).await.unwrap();
+    assert!(
+        matches!(next.as_slice(), [ion_core::Record { entry: ion_core::Entry::ModelSelected { model }, .. }] if model == &model_ref(alt.clone()))
+    );
+    let rev = next[0].seq;
+    let client = Arc::new(ScriptedProvider::new([]));
+    assert!(
+        reopened
+            .reload_provider(model_ref(route.clone()), client.clone())
+            .await
+            .is_err()
+    );
+    reopened
+        .reload_provider(model_ref(alt.clone()), client)
+        .await
+        .unwrap();
+    assert_eq!(reopened.status().await.unwrap().0, rev);
     reopened.close().await.unwrap();
+    let again = host.open(&current, Some(&row.id)).await.unwrap();
+    assert_eq!(
+        again.settings().await.unwrap().model,
+        model_ref(alt.clone())
+    );
+    assert_eq!(again.status().await.unwrap().0, rev);
+    again.close().await.unwrap();
     fresh.close().await.unwrap();
 
     let (unavailable, missing) = unavailable_route(Some(model_ref(route.clone())));
@@ -244,7 +277,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .await
         .unwrap();
     let fresh = host.open(&current, None).await.unwrap();
-    assert_eq!(fresh.settings().await.unwrap().model, model_ref(alt));
+    assert_eq!(fresh.settings().await.unwrap().model, model_ref(route));
     assert!(fresh.settings().await.unwrap().model_available);
     fresh.close().await.unwrap();
     fs::remove_dir_all(&old).unwrap();

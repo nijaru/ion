@@ -156,22 +156,7 @@ fn suffix(after: Seq, truncated: bool) -> String {
 }
 
 fn oversized(rec: &Record) -> Result<OversizedEntry, ProtoError> {
-    let turn = match &rec.entry {
-        Entry::TurnStarted { turn, .. }
-        | Entry::OperatorStarted { turn, .. }
-        | Entry::SteerAdmitted { turn, .. }
-        | Entry::AssistantCommitted { turn, .. }
-        | Entry::ModelAborted { turn, .. }
-        | Entry::ToolIntent { turn, .. }
-        | Entry::ToolResult { turn, .. }
-        | Entry::ChildToolIntent { turn, .. }
-        | Entry::ChildToolObserved { turn, .. }
-        | Entry::AuthorityUpdated { turn, .. }
-        | Entry::TurnResumed { turn, .. }
-        | Entry::TurnStopRequested { turn, .. }
-        | Entry::TurnEnded { turn, .. } => Some(*turn),
-        Entry::Compaction { .. } | Entry::ContextPruned { .. } => None,
-    };
+    let turn = rec.entry.turn();
     let artifact_id = match &rec.entry {
         Entry::ToolResult { artifact, .. } | Entry::ChildToolObserved { artifact, .. } => {
             artifact.as_ref().map(|a| a.id.clone())

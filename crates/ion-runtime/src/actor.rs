@@ -109,6 +109,11 @@ pub(crate) enum Command {
     Settings {
         tx: Reply<crate::SessionSettings>,
     },
+    ReloadProvider {
+        provider: Arc<dyn crate::ModelProvider>,
+        expected: ModelRef,
+        tx: Reply<()>,
+    },
     SetModel {
         provider: Arc<dyn crate::ModelProvider>,
         model: ModelRef,

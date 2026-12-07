@@ -242,6 +242,7 @@ impl Transcript {
             | Entry::ChildToolObserved { .. }
             | Entry::AuthorityUpdated { .. }
             | Entry::ContextPruned { .. }
+            | Entry::ModelSelected { .. }
             | Entry::ModelAborted { .. } => None,
         };
         if let Some(kind) = kind {

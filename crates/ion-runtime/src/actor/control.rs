@@ -136,22 +136,8 @@ impl SessionActor {
                 effort,
                 tx,
             } => {
-                let out = match self.idle().await {
-                    Err(RuntimeError::PassiveTurn(turn)) => self.head().await.and_then(|head| {
-                        if head
-                            .active
-                            .as_ref()
-                            .and_then(|a| a.authority())
-                            .is_some_and(|a| a.model() == &model)
-                        {
-                            Ok(())
-                        } else {
-                            Err(RuntimeError::PassiveTurn(turn))
-                        }
-                    }),
-                    out => out,
-                }
-                .and_then(|()| {
+                let out = async {
+                    self.idle().await?;
                     if model.provider.0.is_empty() || model.model.0.is_empty() {
                         return Err(RuntimeError::InvalidConfig("invalid model route".into()));
                     }
@@ -160,6 +146,19 @@ impl SessionActor {
                             "context window must be positive".into(),
                         ));
                     }
+                    let entry = ion_core::Entry::ModelSelected {
+                        model: model.clone(),
+                    };
+                    self.store
+                        .call(move |s| {
+                            let expected_rev = s.journal().head()?.rev;
+                            s.commit(ion_core::CommitPlan {
+                                expected_rev,
+                                entries: vec![entry],
+                            })?;
+                            Ok(())
+                        })
+                        .await?;
                     let p = Arc::make_mut(&mut self.profile);
                     p.provider = provider;
                     p.model = model;
@@ -168,7 +167,31 @@ impl SessionActor {
                     self.images_unsupported = None;
                     self.hint = Default::default();
                     Ok(())
-                });
+                }
+                .await;
+                reply(tx, out)?;
+            }
+            Command::ReloadProvider {
+                expected,
+                provider,
+                tx,
+            } => {
+                let out = async {
+                    if self.profile.model != expected {
+                        return Err(RuntimeError::InvalidConfig(
+                            "model changed before provider reload".into(),
+                        ));
+                    }
+                    match self.idle().await {
+                        Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
+                        Err(err) => return Err(err),
+                    }
+                    Arc::make_mut(&mut self.profile).provider = provider;
+                    self.images_unsupported = None;
+                    self.hint = Default::default();
+                    Ok(())
+                }
+                .await;
                 reply(tx, out)?;
             }
             Command::SetCompactionProvider { summarizer, tx } => {

@@ -7,24 +7,9 @@ impl Cursor {
         if rec.seq <= self.rev {
             return;
         }
-        use Entry::*;
-        self.turn = match rec.entry {
-            TurnStarted { turn, .. }
-            | OperatorStarted { turn, .. }
-            | TurnResumed { turn, .. }
-            | SteerAdmitted { turn, .. }
-            | AssistantCommitted { turn, .. }
-            | ModelAborted { turn, .. }
-            | ChildToolIntent { turn, .. }
-            | ChildToolObserved { turn, .. }
-            | AuthorityUpdated { turn, .. }
-            | ContextPruned { turn, .. }
-            | ToolIntent { turn, .. }
-            | ToolResult { turn, .. }
-            | TurnStopRequested { turn, .. } => Some(turn),
-            TurnEnded { .. } => None,
-            Compaction { .. } => self.turn,
-        };
+        if let Some(turn) = rec.entry.turn() {
+            self.turn = (!matches!(rec.entry, Entry::TurnEnded { .. })).then_some(turn);
+        }
         self.rev = rec.seq;
     }
 }

@@ -56,41 +56,43 @@ impl SqliteHistory {
     }
 
     pub fn last_workspace(&self) -> Result<Option<String>, JournalError> {
-        Ok(self
-            .authority(
-                "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')
-             ORDER BY seq DESC LIMIT 1",
-            )?
-            .and_then(|a| a.cwd().map(str::to_owned)))
-    }
-
-    /// Last admitted model turn. A standalone operator command does not select a model.
-    pub fn last_model(&self) -> Result<Option<ion_wire::ModelRef>, JournalError> {
-        Ok(self.authority(
+        match self.latest(
             "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')
-             AND turn = (SELECT turn FROM entries WHERE kind = 'turn_started' ORDER BY seq DESC LIMIT 1)
              ORDER BY seq DESC LIMIT 1",
-        )?.map(|a| a.model().clone()))
-    }
-
-    fn authority(&self, query: &str) -> Result<Option<crate::Authority>, JournalError> {
-        let body: Option<Vec<u8>> = self
-            .db
-            .query_row(query, [], |row| row.get(0))
-            .optional()
-            .map_err(sqlite)?;
-        match body
-            .as_deref()
-            .map(serde_json::from_slice)
-            .transpose()
-            .map_err(storage)?
-        {
+        )? {
             Some(
                 Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
-            ) => Ok(Some(authority)),
-            Some(_) => Err(storage("authority record has the wrong kind")),
+            ) => Ok(authority.cwd().map(str::to_owned)),
             None => Ok(None),
+            Some(_) => Err(storage("authority record has the wrong kind")),
         }
+    }
+
+    /// Latest idle selection or model turn; standalone shell turns do not select a model.
+    pub fn last_model(&self) -> Result<Option<ion_wire::ModelRef>, JournalError> {
+        match self.latest(
+            "SELECT body FROM entries WHERE kind = 'model_selected' OR
+             (kind IN ('authority_updated', 'turn_resumed') AND turn =
+               (SELECT turn FROM entries WHERE kind = 'turn_started' ORDER BY seq DESC LIMIT 1))
+             ORDER BY seq DESC LIMIT 1",
+        )? {
+            Some(Entry::ModelSelected { model }) => Ok(Some(model)),
+            Some(
+                Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. },
+            ) => Ok(Some(authority.model().clone())),
+            None => Ok(None),
+            Some(_) => Err(storage("model record has the wrong kind")),
+        }
+    }
+
+    fn latest(&self, query: &str) -> Result<Option<Entry>, JournalError> {
+        self.db
+            .query_row(query, [], |row| row.get::<_, Vec<u8>>(0))
+            .optional()
+            .map_err(sqlite)?
+            .map(|body| serde_json::from_slice(&body))
+            .transpose()
+            .map_err(storage)
     }
 
     pub fn artifact_slice(

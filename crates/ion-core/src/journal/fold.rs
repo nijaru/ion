@@ -121,6 +121,11 @@ pub(crate) fn apply_entry(
                 in_flight_attempt: None,
             }));
         }
+        Entry::ModelSelected { model } => {
+            if head.active.is_some() || model.provider.0.is_empty() || model.model.0.is_empty() {
+                return Err(transition("invalid model selection"));
+            }
+        }
         Entry::Compaction {
             covered_through, ..
         } => {

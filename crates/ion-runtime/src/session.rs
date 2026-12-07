@@ -293,6 +293,7 @@ impl Session {
         self.ask(|tx| Command::Settings { tx }).await
     }
 
+    /// Records an explicit idle selection before using the new model.
     pub async fn set_model(
         &self,
         provider: Arc<dyn ModelProvider>,
@@ -305,6 +306,20 @@ impl Session {
             model,
             context_window,
             effort,
+            tx,
+        })
+        .await
+    }
+
+    /// Replaces credentials/transport without recording a model selection or changing effort.
+    pub async fn reload_provider(
+        &self,
+        expected: ModelRef,
+        provider: Arc<dyn ModelProvider>,
+    ) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::ReloadProvider {
+            expected,
+            provider,
             tx,
         })
         .await

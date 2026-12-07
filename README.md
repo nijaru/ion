@@ -37,8 +37,8 @@ default for future launches; use `--model PROVIDER/MODEL` for a one-launch
 override. If two local endpoints advertise the same provider/model ID,
 configure the intended endpoint with `ion use` before selecting it.
 
-Reopening a settled session uses the provider and model of its last model
-turn, resolved against today’s route configuration. `--model` overrides
+Reopening a settled session uses its last explicit model selection or model
+turn, whichever came later, resolved against today’s route configuration. `--model` overrides
 that choice, not the authority of an interrupted turn. A shell command
 doesn’t change the session’s recorded model.
 

@@ -181,9 +181,7 @@ async fn reload(
                 .await?;
         } else {
             let meta = host.model_meta(&model);
-            session
-                .set_model(client, model.clone(), meta.context_window, s.effort)
-                .await?;
+            session.reload_provider(model.clone(), client).await?;
             app.usage.set_price(model, meta.pricing);
             app.usage.last = None;
         }

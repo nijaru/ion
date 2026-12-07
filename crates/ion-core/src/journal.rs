@@ -52,6 +52,9 @@ pub enum PromptOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
+    ModelSelected {
+        model: ion_wire::ModelRef,
+    },
     TurnStarted {
         turn: TurnId,
         #[serde(default)]
@@ -164,6 +167,7 @@ impl Entry {
             Self::ChildToolObserved { .. } => "child_tool_observed",
             Self::AuthorityUpdated { .. } => "authority_updated",
             Self::ContextPruned { .. } => "context_pruned",
+            Self::ModelSelected { .. } => "model_selected",
             Self::Compaction { .. } => "compaction",
             Self::TurnResumed { .. } => "turn_resumed",
             Self::TurnStopRequested { .. } => "turn_stop_requested",
@@ -203,7 +207,7 @@ impl Entry {
         }
     }
 
-    pub(crate) fn turn(&self) -> Option<TurnId> {
+    pub fn turn(&self) -> Option<TurnId> {
         match self {
             Self::TurnStarted { turn, .. }
             | Self::OperatorStarted { turn, .. }
@@ -219,7 +223,7 @@ impl Entry {
             | Self::TurnResumed { turn, .. }
             | Self::TurnStopRequested { turn, .. }
             | Self::TurnEnded { turn, .. } => Some(*turn),
-            Self::Compaction { .. } => None,
+            Self::Compaction { .. } | Self::ModelSelected { .. } => None,
         }
     }
 }

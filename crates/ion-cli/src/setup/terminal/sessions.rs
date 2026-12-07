@@ -4,7 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ion_core::{Entry, Seq, SqliteHistory};
+use ion_core::{Entry, Seq, SqliteHistory, TurnId};
 use ion_tui::PickerRow;
 use ion_wire::ContentPart;
 
@@ -42,7 +42,7 @@ pub(in crate::setup) fn recent(
             }
             let history = SqliteHistory::open(&path).ok()?;
             let head = history.head().ok()?;
-            if head.rev == Seq(0) {
+            if head.next_turn == TurnId(1) {
                 return None;
             }
             let workspace = history.last_workspace().ok()?;
