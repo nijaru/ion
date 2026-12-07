@@ -224,7 +224,14 @@ impl Stdio {
         self.drain.abort();
         let _ = (&mut self.drain).await;
         if !reaped {
-            return Err(Fault::Message("could not reap MCP subprocess"));
+            // Fold in the kill outcome: whether the group can still be signalled
+            // changes what an operator may safely retry.
+            return Err(match kill {
+                Err(kill) => {
+                    Fault::Transport(format!("could not reap MCP subprocess; {}", kill.message()))
+                }
+                Ok(()) => Fault::Message("could not reap MCP subprocess"),
+            });
         }
         kill
     }

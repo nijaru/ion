@@ -18,7 +18,7 @@ pub(super) enum Fault {
 }
 
 impl Fault {
-    fn message(self) -> String {
+    pub(super) fn message(self) -> String {
         match self {
             Self::Message(msg) => msg.into(),
             Self::Transport(msg) => msg,
