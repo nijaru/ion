@@ -25,6 +25,8 @@ mod progress;
 mod sessions;
 #[path = "terminal/shell.rs"]
 mod shell;
+#[path = "terminal/skills.rs"]
+mod skills;
 
 struct Pty {
     child: Child,
