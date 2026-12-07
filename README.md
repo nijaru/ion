@@ -52,8 +52,12 @@ context. Both forms are saved in History. `Esc` stops a running command.
 Shell commands are unavailable when `bash` is disabled or in read-only mode.
 
 `ion -c` reopens the latest session in the current folder, and `ion -r`
-opens the session picker. Reopening does not rerun any work. While a shell
-command runs, the TUI shows a short output tail. Once it settles, open
+opens the same picker as `/resume`. Type to filter the 50 most recent sessions
+in scope by preview, ID, or journal path. `Tab` switches between this folder
+and all folders; `Ctrl+P` shows the selected journal path. Reopening does not
+rerun any work.
+
+While a shell command runs, the TUI shows a short output tail. Once it settles, open
 History (`Ctrl+O`) and press `o` to page the captured output. This opens
 the tool at the top of the History view, or the latest captured output if
 no tool is there. In History, Fullscreen, or the output viewer,

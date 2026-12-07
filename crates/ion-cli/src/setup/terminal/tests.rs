@@ -215,6 +215,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(!fresh.settings().await.unwrap().auto_compact);
     let id = source.id().clone();
     source.close().await.unwrap();
+    let replacement = fresh.history_path().unwrap().to_owned();
+    fresh.close().await.unwrap();
 
     let other = dir.path().join("other");
     fs::create_dir(&other).unwrap();
@@ -232,6 +234,16 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         )
         .await
         .unwrap();
+    assert_eq!(row.id.id, id);
+    // Replace the listed file with another valid journal before confirmation.
+    let listed = &row.id.path;
+    let displaced = listed.with_extension("original");
+    fs::rename(listed, &displaced).unwrap();
+    fs::copy(&replacement, listed).unwrap();
+    let err = host.open(&current, Some(&row.id)).await.err().unwrap();
+    fs::remove_file(listed).unwrap();
+    fs::rename(&displaced, listed).unwrap();
+    assert!(err.contains("changed since listing"), "{err}");
     let reopened = host.open(&current, Some(&row.id)).await.unwrap();
     assert_eq!(reopened.id(), &id);
     let cwd = other.canonicalize().unwrap();
@@ -291,7 +303,6 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     );
     assert_eq!(again.status().await.unwrap().0, rev);
     again.close().await.unwrap();
-    fresh.close().await.unwrap();
 
     let (unavailable, missing) = unavailable_route(Some(model_ref(route.clone())));
     current

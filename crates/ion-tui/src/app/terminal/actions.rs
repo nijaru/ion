@@ -131,7 +131,13 @@ async fn change(
         }
         Action::New | Action::Switch(_) => {
             let id = match &action {
-                Action::Switch(id) => Some(id.as_str()),
+                Action::Switch(target)
+                    if session.id() == &target.id
+                        && session.history_path() == Some(target.path.as_path()) =>
+                {
+                    return Ok(None);
+                }
+                Action::Switch(target) => Some(target),
                 _ => None,
             };
             let next = host.open(session, id).await?;

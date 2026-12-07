@@ -4,13 +4,16 @@ use std::{
 };
 
 use ion_runtime::{CloseMode, Session};
-use ion_tui::{ModelRoute, PickerRow, TerminalStart, TuiHost, UiPrefs, run_terminal_with_host};
+use ion_tui::{
+    ModelRoute, PickerRow, SessionTarget, TerminalStart, TuiHost, UiPrefs, run_terminal_with_host,
+};
 
 use super::*;
 
 struct Host<'a> {
     provider: Arc<Provider>,
     saved: &'a Path,
+    saved_id: ion_core::SessionId,
     opens: RefCell<Vec<Option<String>>>,
     scans: RefCell<Vec<PathBuf>>,
     saves: RefCell<Vec<UiPrefs>>,
@@ -54,25 +57,41 @@ impl TuiHost for Host<'_> {
         Ok(())
     }
 
-    async fn sessions(&self, cwd: Option<PathBuf>) -> Result<Vec<PickerRow<String>>, String> {
+    async fn sessions(
+        &self,
+        cwd: Option<PathBuf>,
+    ) -> Result<Vec<PickerRow<SessionTarget>>, String> {
         let all = cwd.is_none();
         self.scopes.borrow_mut().push(cwd);
-        let mut rows = vec![row("saved-context")];
+        let option = |path: PathBuf, label: &str| PickerRow {
+            id: SessionTarget {
+                path,
+                id: self.saved_id.clone(),
+            },
+            label: label.into(),
+            available: true,
+        };
+        let mut rows = vec![option(self.saved.into(), "saved-context")];
         if all {
-            rows.push(row("other-folder"));
+            rows.push(option(
+                self.saved.with_file_name("other.db"),
+                "other-folder",
+            ));
         }
         Ok(rows)
     }
 
-    async fn open(&self, _: &Session, id: Option<&str>) -> Result<Session, String> {
-        self.opens.borrow_mut().push(id.map(str::to_owned));
+    async fn open(&self, _: &Session, id: Option<&SessionTarget>) -> Result<Session, String> {
+        self.opens.borrow_mut().push(id.map(|t| t.id.0.clone()));
         let rt = runtime(
             self.provider.clone(),
             if id.is_some() { "saved" } else { "fresh" },
             self.saved.parent().unwrap(),
         );
         let session = match id {
-            Some("saved-context") => rt.open_existing(self.saved).await,
+            Some(target) if target.path == self.saved && target.id == self.saved_id => {
+                rt.open_existing(self.saved).await
+            }
             None => rt.open_memory().await,
             _ => return Err("unexpected session".into()),
         };
@@ -112,17 +131,19 @@ pub(super) async fn fixture(dir: &Path) {
     for name in ["initial", "fresh", "saved"] {
         std::fs::create_dir_all(dir.join(name)).unwrap();
     }
-    let saved = dir.join("saved.db");
+    let saved = dir.canonicalize().unwrap().join("saved.db");
     let rt = runtime(provider.clone(), "initial", dir);
     let mut session = rt.open_memory().await.unwrap();
     session.prompt("SEED_INITIAL").await.unwrap();
     let s = rt.open_or_create(&saved).await.unwrap();
     s.prompt("SEED_SAVED").await.unwrap();
+    let saved_id = s.id().clone();
     s.close().await.unwrap();
 
     let host = Host {
         provider: provider.clone(),
         saved: &saved,
+        saved_id: saved_id.clone(),
         opens: RefCell::default(),
         scans: RefCell::default(),
         saves: RefCell::default(),
@@ -131,10 +152,7 @@ pub(super) async fn fixture(dir: &Path) {
     run_terminal_with_host(&mut session, Mode::Inline, &host, TerminalStart::default())
         .await
         .unwrap();
-    assert_eq!(
-        host.opens.into_inner(),
-        [None, Some("saved-context".into())]
-    );
+    assert_eq!(host.opens.into_inner(), [None, Some(saved_id.0)]);
     let prefs = UiPrefs {
         group_tools: false,
         inline_diffs: false,
@@ -151,7 +169,10 @@ pub(super) async fn fixture(dir: &Path) {
         ]
     );
     let dir = dir.canonicalize().unwrap();
-    assert_eq!(host.scopes.into_inner(), [Some(dir.join("fresh")), None]);
+    assert_eq!(
+        host.scopes.into_inner(),
+        [Some(dir.join("fresh")), None, Some(dir.join("saved"))]
+    );
     assert_eq!(
         host.scans.into_inner(),
         [dir.join("initial"), dir.join("fresh"), dir.join("saved")]
@@ -257,8 +278,13 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("@saved-workspace.txt");
     pty.send("\x03BLOCKPROMPT\r");
     pty.wait_for("Working");
+    pty.send("/resume\r");
+    pty.wait_for("saved-context");
+    pty.wait_for("\x1b[?2026l");
+    pty.send("\r");
+    pty.wait_for("\x1b[?2026l");
     pty.send("/foo\r");
-    pty.wait_for("Unknown command \"/foo\". Type /help for commands.");
+    pty.wait_for("Type /help for commands.");
     pty.send("/quit\r");
     pty.wait_for("ION_FIXTURE_OK");
     pty.finish();

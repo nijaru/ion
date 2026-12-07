@@ -91,7 +91,7 @@ impl Command {
 pub(super) enum Choice {
     Model(String),
     Thinking(Option<Effort>),
-    Session(String),
+    Session(crate::SessionTarget),
     Login(String),
     Logout(String),
     Shortcut(usize),
@@ -118,6 +118,7 @@ pub(super) struct Menu {
     loading: bool,
     token: u64,
     all_folders: bool,
+    pub show_path: bool,
 }
 
 impl Menu {
@@ -177,7 +178,13 @@ impl Menu {
         } else {
             self.all_rows
                 .iter()
-                .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
+                .filter(|row| {
+                    query.is_empty()
+                        || row.label.to_lowercase().contains(&query)
+                        || matches!(&row.id, Choice::Session(target)
+                        if target.id.0.to_lowercase().contains(&query)
+                        || target.path.to_string_lossy().to_lowercase().contains(&query))
+                })
                 .cloned()
                 .collect()
         };
@@ -190,6 +197,11 @@ impl Menu {
         let preferred = match self.kind {
             MenuKind::Model if self.query.is_empty() => self.active.clone(),
             MenuKind::Model => None,
+            MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
+                if !self.query.trim().is_empty() =>
+            {
+                None
+            }
             _ => self.picker.selected().map(|row| row.id.clone()),
         };
         self.filter(preferred);
@@ -200,6 +212,7 @@ impl Menu {
             return;
         }
         const MAX: usize = 4096;
+        let before = self.query.len();
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '\r' {
@@ -214,7 +227,9 @@ impl Menu {
             }
             self.query.push(c);
         }
-        self.query_changed();
+        if self.query.len() != before {
+            self.query_changed();
+        }
     }
 
     fn key(&mut self, key: Key) -> Option<Choice> {
@@ -226,6 +241,7 @@ impl Menu {
             return self.picker.selected().map(|row| row.id.clone());
         }
         if self.filterable() {
+            let before = self.query.len();
             match key {
                 Key::Char(c) if !c.is_control() => {
                     self.paste(c.encode_utf8(&mut [0; 4]));
@@ -246,7 +262,9 @@ impl Menu {
                 }
                 _ => return self.picker.key(key),
             }
-            self.query_changed();
+            if self.query.len() != before {
+                self.query_changed();
+            }
             None
         } else {
             self.picker.key(key)
@@ -255,10 +273,7 @@ impl Menu {
 }
 
 impl Choice {
-    pub(super) fn rows(
-        rows: Vec<PickerRow<String>>,
-        id: fn(String) -> Self,
-    ) -> Vec<PickerRow<Self>> {
+    pub(super) fn rows<T>(rows: Vec<PickerRow<T>>, id: fn(T) -> Self) -> Vec<PickerRow<Self>> {
         rows.into_iter()
             .map(|row| PickerRow {
                 id: id(row.id),
@@ -400,6 +415,7 @@ impl TuiApp {
             loading: matches!(kind, MenuKind::Sessions | MenuKind::Model),
             token: self.menu_token,
             all_folders: false,
+            show_path: false,
         });
         self.scheduler.immediate();
     }
@@ -419,7 +435,7 @@ impl TuiApp {
     pub(super) fn sessions_loaded(
         &mut self,
         token: u64,
-        result: Result<Vec<PickerRow<String>>, String>,
+        result: Result<Vec<PickerRow<crate::SessionTarget>>, String>,
     ) {
         let Some(menu) = self
             .menu
@@ -452,6 +468,8 @@ impl TuiApp {
             menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
+        } else if key == Key::Ctrl('p') && menu.kind == MenuKind::Sessions {
+            menu.show_path = !menu.show_path;
         } else if key == Key::Tab && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;
             menu.token = self.menu_token;

@@ -90,7 +90,7 @@ impl TuiApp {
                 }
                 MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
                 MenuKind::Model if let Some(hint) = menu.description() => clip(hint, w),
-                MenuKind::Sessions => clip("Tab scope · ↑↓ · Enter · Esc close", w),
+                MenuKind::Sessions => clip("Tab scope · Ctrl+P path · ↑↓ · Enter · Esc close", w),
                 MenuKind::Help => clip("Type to filter · ↑↓/PgUp/PgDn · Esc close", w),
                 _ => Footer::hints_line(w, menu.filterable(), filtered),
             };
@@ -126,7 +126,7 @@ impl TuiApp {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
             let room = room.saturating_sub(u16::from(filter));
-            let describe = menu.kind == MenuKind::Settings && room > 0;
+            let describe = (menu.kind == MenuKind::Settings || menu.show_path) && room > 0;
             let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
             let description = describe.then(|| take(&mut y, 1).start);
             let cap = y - u16::from(framed) - u16::from(filter);
@@ -275,7 +275,16 @@ impl TuiApp {
                         || (menu.description().unwrap_or_default(), DIM),
                         |err| (err, WARN),
                     );
-                    frame.put_str(2, *y, &clip(text, w.saturating_sub(2)), style);
+                    let room = w.saturating_sub(2);
+                    let text = if text.is_empty()
+                        && menu.show_path
+                        && let Some(Choice::Session(target)) = menu.picker.selected().map(|r| &r.id)
+                    {
+                        clip_left(&target.path.to_string_lossy(), room)
+                    } else {
+                        clip(text, room)
+                    };
+                    frame.put_str(2, *y, &text, style);
                 }
                 if let Some(y) = dock.bottom {
                     paint_rule(frame, y, None, None);

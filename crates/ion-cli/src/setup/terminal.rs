@@ -13,8 +13,8 @@ use ion_coding::{
 };
 use ion_runtime::Session;
 use ion_tui::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, TuiHost, UNCONFIGURED_PROVIDER,
-    UiPrefs, unavailable_route,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionTarget, TuiHost,
+    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -29,7 +29,7 @@ use super::{
 mod files;
 pub(super) mod sessions;
 use files::workspace_files;
-use sessions::{journal_path, recent};
+use sessions::recent;
 
 pub struct Host<'a> {
     setup: &'a Setup,
@@ -123,17 +123,20 @@ impl<'a> Host<'a> {
             .map_err(|err| err.to_string())
     }
 
-    async fn open_at(&self, current: &Session, id: Option<&str>) -> Result<Session> {
+    async fn open_at(&self, current: &Session, id: Option<&SessionTarget>) -> Result<Session> {
         let settings = current.settings().await?;
-        let path = id
-            .map(|id| journal_path(&self.setup.home.sessions(), id))
-            .transpose()?;
+        let path = id.map(|t| t.path.clone());
         let mut setup = self.setup.clone();
         let cwd = settings.cwd;
-        let (cwd, saved) = if let Some(path) = &path {
-            let path = path.clone();
+        let (cwd, saved) = if let Some(target) = id.cloned() {
+            let dir = setup.home.sessions();
             tokio::task::spawn_blocking(move || -> Result<_> {
-                let saved = Saved::read(&path)?;
+                if target.path.parent() != Some(dir.canonicalize()?.as_path())
+                    || target.path.extension().is_none_or(|e| e != "db")
+                {
+                    return Err(input("Invalid saved session").into());
+                }
+                let saved = Saved::selected(&target)?;
                 Ok((saved.workspace(cwd)?, Some(saved)))
             })
             .await??
@@ -427,7 +430,7 @@ impl TuiHost for Host<'_> {
     async fn sessions(
         &self,
         cwd: Option<PathBuf>,
-    ) -> std::result::Result<Vec<PickerRow<String>>, String> {
+    ) -> std::result::Result<Vec<PickerRow<SessionTarget>>, String> {
         let dir = self.setup.home.sessions();
         tokio::task::spawn_blocking(move || recent(&dir, cwd.as_deref(), 50))
             .await
@@ -447,7 +450,7 @@ impl TuiHost for Host<'_> {
     async fn open(
         &self,
         current: &Session,
-        id: Option<&str>,
+        id: Option<&SessionTarget>,
     ) -> std::result::Result<Session, String> {
         self.open_at(current, id)
             .await

@@ -334,7 +334,10 @@ fn resume_picks_sessions_even_if_recovery_is_available() {
     app.sessions_loaded(
         all_folders,
         Ok(vec![crate::PickerRow {
-            id: "saved".into(),
+            id: crate::SessionTarget {
+                path: "/sessions/saved.db".into(),
+                id: ion_core::SessionId("saved".into()),
+            },
             label: "Other folder".into(),
             available: true,
         }]),
@@ -344,6 +347,37 @@ fn resume_picks_sessions_even_if_recovery_is_available() {
     key(&mut app, Key::Escape);
     burst(&mut app, b"/recover\r");
     assert_eq!(app.next_action(), Some(Action::Resume));
+}
+
+#[test]
+fn session_filter_selects_the_top_match_and_requires_its_paint() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let rows: Vec<_> = ["first", "second"]
+        .map(|name| crate::PickerRow {
+            id: crate::SessionTarget {
+                path: format!("/logs/{name}.db").into(),
+                id: ion_core::SessionId(format!("shared-{name}")),
+            },
+            label: "Same title".into(),
+            available: true,
+        })
+        .into();
+    let expected = rows[0].id.clone();
+    app.sessions_loaded(token, Ok(rows));
+    key(&mut app, Key::Down);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    burst(&mut app, b"shared-");
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Up);
+    app.menu.as_mut().unwrap().paste("\x07");
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), Some(Action::Switch(expected)));
 }
 
 #[test]

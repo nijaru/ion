@@ -10,9 +10,9 @@ pub mod screen;
 pub mod view;
 
 pub use app::{
-    Action, Intent, Mode, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, StatusOptions,
-    TerminalStart, TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, run_terminal,
-    run_terminal_with_host, run_terminal_with_mode, unavailable_route,
+    Action, Intent, Mode, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionTarget,
+    StatusOptions, TerminalStart, TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    run_terminal, run_terminal_with_host, run_terminal_with_mode, unavailable_route,
 };
 #[cfg(windows)]
 pub use app::{ConsoleInput, ConsoleOutput};

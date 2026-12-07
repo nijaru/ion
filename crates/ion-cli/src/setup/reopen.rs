@@ -56,6 +56,14 @@ impl Saved {
         })
     }
 
+    pub fn selected(target: &ion_tui::SessionTarget) -> Result<Self> {
+        let saved = Self::read(&target.path)?;
+        if saved.at.0 != target.id {
+            return Err(input("Session changed since listing; select it again").into());
+        }
+        Ok(saved)
+    }
+
     pub fn paused_cwd(&self) -> Result<Option<PathBuf>> {
         self.cwd
             .as_ref()
@@ -92,14 +100,11 @@ impl Continuation {
     pub fn find(home: &IonHome, cwd: Option<PathBuf>) -> Result<Self> {
         let cwd = workspace(cwd)?;
         let dir = home.sessions();
-        let path = recent(&dir, Some(&cwd), 1)?
-            .pop()
-            .map(|row| dir.join(row.id));
-        let (cwd, saved) = if let Some(path) = &path {
-            let saved = Saved::read(path)?;
-            (saved.workspace(cwd)?, Some(saved))
+        let (cwd, path, saved) = if let Some(row) = recent(&dir, Some(&cwd), 1)?.pop() {
+            let saved = Saved::selected(&row.id)?;
+            (saved.workspace(cwd)?, Some(row.id.path), Some(saved))
         } else {
-            (cwd, None)
+            (cwd, None, None)
         };
         Ok(Self { cwd, path, saved })
     }

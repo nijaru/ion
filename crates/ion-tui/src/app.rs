@@ -28,7 +28,7 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, StatusOptions, TuiHost,
+    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionTarget, StatusOptions, TuiHost,
     UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
@@ -73,7 +73,7 @@ pub enum Action {
     Think(Option<Effort>),
     SaveUiPrefs(UiPrefs),
     New,
-    Switch(String),
+    Switch(SessionTarget),
     Exit,
 }
 

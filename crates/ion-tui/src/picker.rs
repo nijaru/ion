@@ -85,7 +85,11 @@ impl<Id: Eq + Clone> Picker<Id> {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        self.index = self.index.saturating_add_signed(delta).min(last);
+        let i = self.index.saturating_add_signed(delta).min(last);
+        if i == self.index && self.selected().is_some() {
+            return;
+        }
+        self.index = i;
         self.anchor = Some(self.rows[self.index].id.clone());
         self.invalidate_paint();
         self.window.reveal(self.index, self.rows.len(), self.limit);

@@ -213,6 +213,9 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
             tty.send("\t").await;
             tty.until("unfinished fixture").await;
             tty.until("\x1b[?2026l").await;
+            tty.send("\x10").await;
+            tty.until(path.file_name().unwrap().to_str().unwrap()).await;
+            tty.until("\x1b[?2026l").await;
             tty.send("\r").await;
         }
         tty.until("/recover").await;

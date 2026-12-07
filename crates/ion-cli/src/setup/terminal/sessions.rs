@@ -1,32 +1,19 @@
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use ion_core::{SqliteHistory, TurnId};
-use ion_tui::PickerRow;
-
-use super::input;
-use crate::Result;
-
-pub(super) fn journal_path(dir: &Path, id: &str) -> Result<PathBuf> {
-    let path = Path::new(id);
-    if path.file_name().is_none_or(|name| name != id)
-        || path.extension().is_none_or(|ext| ext != "db")
-    {
-        return Err(input("Invalid saved session").into());
-    }
-    Ok(dir.join(path))
-}
+use ion_tui::{PickerRow, SessionTarget};
 
 pub(in crate::setup) fn recent(
     dir: &Path,
     cwd: Option<&Path>,
     limit: usize,
-) -> io::Result<Vec<PickerRow<String>>> {
+) -> io::Result<Vec<PickerRow<SessionTarget>>> {
     let cwd = cwd.map(Path::canonicalize).transpose()?;
-    let files = match fs::read_dir(dir) {
+    let files = match dir.canonicalize().and_then(fs::read_dir) {
         Ok(files) => files,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err),
@@ -35,7 +22,6 @@ pub(in crate::setup) fn recent(
         .filter_map(|file| {
             let file = file.ok()?;
             let path = file.path();
-            let id = file.file_name().into_string().ok()?;
             if path.extension()? != "db" || !file.file_type().ok()?.is_file() {
                 return None;
             }
@@ -58,7 +44,7 @@ pub(in crate::setup) fn recent(
                 .last_activity_ms
                 .and_then(|t| UNIX_EPOCH.checked_add(std::time::Duration::from_millis(t.0)))
                 .or_else(|| file.metadata().ok()?.modified().ok())?;
-            Some((modified, id, path, head.session.0, workspace))
+            Some((modified, path, head.session.0, workspace))
         })
         .collect();
     files.sort_unstable_by(|a, b| b.cmp(a));
@@ -66,7 +52,7 @@ pub(in crate::setup) fn recent(
     let rows = files
         .into_iter()
         .take(limit)
-        .map(|(modified, id, path, session, workspace)| {
+        .map(|(modified, path, session, workspace)| {
             let short: String = session
                 .rsplit('-')
                 .next()
@@ -76,8 +62,12 @@ pub(in crate::setup) fn recent(
                 .collect();
             let age = age(now, modified);
             let mut label = format!("{short} · {age}");
-            if let Ok(Some(preview)) = SqliteHistory::open(path).and_then(|h| h.prompt_preview(100))
-            {
+            if let Ok(Some(preview)) = SqliteHistory::open(&path).and_then(|h| {
+                if h.head()?.session.0 != session {
+                    return Ok(None);
+                }
+                h.prompt_preview(100)
+            }) {
                 label.push_str(" · ");
                 label.push_str(&preview);
             }
@@ -88,7 +78,10 @@ pub(in crate::setup) fn recent(
                 label.push_str(&workspace);
             }
             PickerRow {
-                id,
+                id: SessionTarget {
+                    path,
+                    id: ion_core::SessionId(session),
+                },
                 label,
                 available: true,
             }

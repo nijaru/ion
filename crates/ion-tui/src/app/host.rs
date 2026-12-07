@@ -5,6 +5,13 @@ use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionTarget {
+    /// Use the same canonical parent as `Session::history_path` for an open journal.
+    pub path: PathBuf,
+    pub id: ion_core::SessionId,
+}
+
 pub struct ModelSwitch {
     pub meta: ModelMeta,
     /// A save failure does not undo a switch already accepted by the session.
@@ -195,7 +202,10 @@ pub trait TuiHost {
 
     /// Offload blocking I/O. The terminal polls this alongside input and drops
     /// the future when the picker closes. `None` searches all folders.
-    async fn sessions(&self, _cwd: Option<PathBuf>) -> Result<Vec<PickerRow<String>>, String> {
+    async fn sessions(
+        &self,
+        _cwd: Option<PathBuf>,
+    ) -> Result<Vec<PickerRow<SessionTarget>>, String> {
         Ok(Vec::new())
     }
 
@@ -203,7 +213,11 @@ pub trait TuiHost {
         Ok(None)
     }
 
-    async fn open(&self, _current: &Session, _id: Option<&str>) -> Result<Session, String> {
+    async fn open(
+        &self,
+        _current: &Session,
+        _target: Option<&SessionTarget>,
+    ) -> Result<Session, String> {
         Err("Session switching is unavailable".into())
     }
 }
