@@ -52,6 +52,13 @@ impl Updates {
                     }
                 }
             }
+            Entry::OperatorStarted { call, .. } => {
+                let occ = OccurrenceId {
+                    seq: rec.seq,
+                    idx: 0,
+                };
+                pending(tx, id, occ, &format!("Operator: {}", call.tool), &call.args).await?;
+            }
             Entry::AssistantCommitted { msg, .. } => {
                 let mut n = 0u16;
                 for part in &msg.parts {
@@ -67,14 +74,7 @@ impl Updates {
                                 seq: rec.seq,
                                 idx: n,
                             };
-                            let mut body = json!({
-                                "sessionUpdate": "tool_call", "toolCallId": call_id(occ),
-                                "title": name, "status": "pending", "rawInput": args
-                            });
-                            if !fits(id, &body) {
-                                body["rawInput"] = json!({"_omitted": "exceeds ACP frame limit"});
-                            }
-                            update(tx, id, body).await?;
+                            pending(tx, id, occ, name, args).await?;
                             n = n.saturating_add(1);
                         }
                         ContentPart::Image(img) => {
@@ -128,6 +128,23 @@ impl Updates {
         self.seq = rec.seq;
         Ok(())
     }
+}
+
+async fn pending(
+    tx: &Sender,
+    id: &str,
+    occ: OccurrenceId,
+    name: &str,
+    args: &Value,
+) -> Result<(), ProtoError> {
+    let mut body = json!({
+        "sessionUpdate": "tool_call", "toolCallId": call_id(occ),
+        "title": name, "status": "pending", "rawInput": args
+    });
+    if !fits(id, &body) {
+        body["rawInput"] = json!({"_omitted": "exceeds ACP frame limit"});
+    }
+    update(tx, id, body).await
 }
 
 fn bounded_tool_result(

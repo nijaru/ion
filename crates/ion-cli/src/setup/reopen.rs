@@ -15,7 +15,7 @@ pub(super) struct Saved {
 #[derive(Clone)]
 pub(super) struct Paused {
     pub cwd: Option<PathBuf>,
-    pub model: ModelRef,
+    pub model: Option<ModelRef>,
 }
 
 impl Saved {
@@ -29,7 +29,9 @@ impl Saved {
         };
         Ok(Self {
             cwd,
-            model: auth.map(|a| a.model().clone()),
+            model: auth
+                .filter(|_| active.as_ref().is_some_and(|a| !a.operator))
+                .map(|a| a.model().clone()),
         })
     }
 
@@ -54,7 +56,7 @@ impl Saved {
         };
         Ok(Some(Paused {
             cwd,
-            model: auth.model().clone(),
+            model: (!active.operator).then(|| auth.model().clone()),
         }))
     }
 

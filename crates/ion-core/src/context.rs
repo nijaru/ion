@@ -78,7 +78,7 @@ pub fn project_pruned(
     envelope: usize,
 ) -> Option<(Entry, ProjectedContext)> {
     let active = records.iter().rev().find_map(|rec| match rec.entry {
-        Entry::TurnStarted { turn, .. } => Some(Some(turn)),
+        Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => Some(Some(turn)),
         Entry::TurnEnded { .. } => Some(None),
         _ => None,
     })??;
@@ -210,7 +210,7 @@ fn project<'a>(
             role: Role::System,
             parts: std::iter::once(summary)
                 .chain(pinned)
-                .map(|text| Part::View(View::Text(text)))
+                .map(|text| Part::View(View::Text(text.into())))
                 .collect(),
         });
     }
@@ -219,13 +219,18 @@ fn project<'a>(
     let mut settled = BTreeSet::new();
     let mut cuts = BTreeMap::new();
     let mut signed_through = covered;
+    let mut local_operator = false;
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
-            Entry::ToolResult { occ, .. } => {
+            Entry::OperatorStarted { call, .. } => local_operator = !call.include_in_context,
+            Entry::ToolResult { occ, .. } if !local_operator => {
                 results.insert(*occ, &rec.entry);
             }
-            Entry::TurnEnded { turn, .. } if rec.seq < boundary => {
-                settled.insert(*turn);
+            Entry::TurnEnded { turn, .. } => {
+                if !local_operator && rec.seq < boundary {
+                    settled.insert(*turn);
+                }
+                local_operator = false;
             }
             Entry::AssistantCommitted { msg, .. }
                 if msg
@@ -290,6 +295,32 @@ fn project<'a>(
                         .map(|(_, input)| MessageView::borrow(input)),
                 );
                 out.messages.push(MessageView::borrow(input));
+            }
+            Entry::OperatorStarted { call, .. } if call.include_in_context => {
+                let occ = crate::OccurrenceId {
+                    seq: rec.seq,
+                    idx: 0,
+                };
+                if let Some(Entry::ToolResult {
+                    model_view, status, ..
+                }) = results.get(&occ)
+                {
+                    out.messages.extend(
+                        steers
+                            .drain(..)
+                            .map(|(_, input)| MessageView::borrow(input)),
+                    );
+                    out.messages.push(MessageView {
+                        role: Role::User,
+                        parts: vec![Part::View(View::Text(
+                            format!(
+                                "Operator command: {}\nResult ({status:?}):\n{model_view}",
+                                crate::transcript::operator_label(call),
+                            )
+                            .into(),
+                        ))],
+                    });
+                }
             }
             Entry::TurnResumed { authority, .. } | Entry::AuthorityUpdated { authority, .. } => {
                 provider = Some(&authority.model().provider);
@@ -421,7 +452,7 @@ enum Part<'a> {
 
 #[derive(Serialize)]
 enum View<'a> {
-    Text(&'a str),
+    Text(Cow<'a, str>),
     Reasoning {
         text: &'a str,
         sig: Option<&'a OpaqueSig>,
@@ -467,7 +498,7 @@ impl<'a> MessageView<'a> {
                 .into_iter()
                 .map(|part| match part {
                     Part::Borrowed(part) => part.clone(),
-                    Part::View(View::Text(text)) => ContentPart::Text(text.into()),
+                    Part::View(View::Text(text)) => ContentPart::Text(text.into_owned()),
                     Part::View(View::Reasoning { text, sig }) => ContentPart::Reasoning {
                         text: text.into(),
                         sig: sig.cloned(),

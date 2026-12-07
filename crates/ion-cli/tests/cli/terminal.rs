@@ -23,6 +23,8 @@ mod compaction;
 mod progress;
 #[path = "terminal/sessions.rs"]
 mod sessions;
+#[path = "terminal/shell.rs"]
+mod shell;
 
 struct Pty {
     child: Child,

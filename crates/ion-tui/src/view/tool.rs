@@ -35,11 +35,18 @@ pub(crate) enum Detail {
 
 impl Detail {
     pub(crate) fn request(self, item: &Item) -> Option<Request> {
-        let ItemKind::Tool { tool, status, .. } = &item.kind else {
+        let ItemKind::Tool {
+            tool,
+            status,
+            operator,
+            ..
+        } = &item.kind
+        else {
             return None;
         };
         let needed = match (self, status) {
             (Self::Expanded, _) | (_, ToolStatus::Error | ToolStatus::Unknown) => true,
+            (Self::Inline(_), ToolStatus::Ok) if *operator => true,
             (Self::Inline(true), ToolStatus::Ok) => {
                 matches!(tool.as_str(), "edit" | "write" | "bash")
             }
@@ -66,6 +73,7 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
         tool,
         status,
         preview,
+        operator,
         artifact,
         target,
         images,
@@ -217,7 +225,7 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
         } else if partial || clipped {
             line_row(&mut out, "… more lines clipped (Ctrl+O)", DIM, &rail, w);
         }
-    } else if detail == Detail::Inline(true)
+    } else if (detail == Detail::Inline(true) || (matches!(detail, Detail::Inline(_)) && *operator))
         && tool == "bash"
         && *status == ToolStatus::Ok
         && (captured.is_some() || preview != "[output omitted]")

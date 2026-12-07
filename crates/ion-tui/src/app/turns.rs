@@ -23,6 +23,7 @@ impl Action {
         matches!(
             self,
             Self::Resume
+                | Self::Shell(_)
                 | Self::Submit {
                     intent: Intent::Start | Intent::FollowUp,
                     ..
@@ -98,7 +99,8 @@ impl TuiApp {
     }
 
     pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
-        if self.stopping()
+        if self.operator
+            || self.stopping()
             || self.compacting
             || self.manual_compact != Admission::Idle
             || (follow_up && (self.starting != Admission::Idle || self.active.is_some()))
@@ -130,14 +132,27 @@ impl TuiApp {
             self.cancel_compact = true;
             self.status = Some("Cancelling compaction".into());
         } else if self.starting == Admission::Queued || self.ready_follow_up() {
-            if let Some(i) = self.actions.iter().position(Action::admits)
-                && let Some(Action::Submit { text, .. }) = self.actions.remove(i)
-            {
-                self.pending_steers.push_front(text);
-            }
+            let action = self
+                .actions
+                .iter()
+                .position(Action::admits)
+                .and_then(|i| self.actions.remove(i));
+            let shell = match action {
+                Some(Action::Shell(text)) => Some(text),
+                Some(Action::Submit { text, .. }) => {
+                    self.pending_steers.push_front(text);
+                    None
+                }
+                _ => None,
+            };
             self.starting = Admission::Idle;
+            self.operator = false;
             let status = self.restore_queue();
-            self.status = Some(status.into());
+            if let Some(text) = shell {
+                self.restore_shell(text, "Shell command not run");
+            } else {
+                self.status = Some(status.into());
+            }
         } else if !self.stopping() {
             self.stop = Stop::Requested;
             if let Some(turn) = self.active {
@@ -150,6 +165,7 @@ impl TuiApp {
     pub(super) fn admission_failed(&mut self) {
         if self.starting == Admission::InFlight {
             self.starting = Admission::Idle;
+            self.operator = false;
             if !self.pending_steers.is_empty() {
                 let text = self
                     .pending_steers
@@ -157,17 +173,21 @@ impl TuiApp {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 self.composer.prepend(text);
+                self.composer.protect_bang();
                 self.dismiss_complete();
             }
         }
     }
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
+        let bang = text.trim_start().starts_with('!');
         let detail = if self.composer.text().is_empty() {
             self.composer.prepend(text);
+            self.composer.protect_bang();
             "Prompt restored"
-        } else if let Err(text) = self.composer.remember(text) {
+        } else if let Err(text) = self.composer.remember_as(text, bang) {
             self.composer.prepend(text);
+            self.composer.protect_bang();
             "Prompt restored above draft"
         } else {
             "Prompt saved in history (↑ to recall)"
@@ -207,16 +227,22 @@ impl TuiApp {
     }
 
     pub(super) fn save_switch_draft(&mut self) {
-        self.actions.retain_mut(|action| {
-            if let Action::Submit { text, .. } = action {
+        let mut shell = None;
+        self.actions.retain_mut(|action| match action {
+            Action::Shell(text) => {
+                shell = Some(std::mem::take(text));
+                false
+            }
+            Action::Submit { text, .. } => {
                 self.pending_steers.push_back(std::mem::take(text));
                 false
-            } else {
-                true
             }
+            _ => true,
         });
         let n = self.recall_queue();
-        if n > 0 {
+        if let Some(text) = shell {
+            self.restore_shell(text, "Shell command not run");
+        } else if n > 0 {
             let noun = if n == 1 { "prompt" } else { "prompts" };
             self.status = Some(format!("Moved {n} queued {noun} to draft"));
         }
@@ -229,6 +255,7 @@ impl TuiApp {
             let text = self.follow_ups.drain(..).collect::<Vec<_>>().join("\n\n");
             let was_empty = self.composer.text().is_empty();
             self.composer.prepend(text);
+            self.composer.protect_bang();
             if was_empty && self.composer.text().trim_start().starts_with('/') {
                 self.literal_draft = Some(self.composer.text().into());
             }
@@ -256,6 +283,7 @@ impl TuiApp {
         if self.active == Some(turn) {
             self.defer_unsent(turn);
             self.active = None;
+            self.operator = false;
             self.passive = false;
             if self.stop == Stop::Observed {
                 self.stop = Stop::Idle;

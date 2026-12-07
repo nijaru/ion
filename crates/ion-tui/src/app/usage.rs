@@ -64,7 +64,9 @@ impl SessionUsage {
                 self.last = None;
                 self.compacted = true;
             }
-            Entry::TurnStarted { .. } | Entry::TurnEnded { .. } => self.model = None,
+            Entry::TurnStarted { .. } | Entry::OperatorStarted { .. } | Entry::TurnEnded { .. } => {
+                self.model = None
+            }
             _ => {}
         }
     }

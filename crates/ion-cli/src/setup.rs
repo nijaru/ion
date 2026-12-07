@@ -86,7 +86,7 @@ impl Setup {
         let paused = continuation
             .as_ref()
             .and_then(|c| c.model.as_ref())
-            .or(paused_session.as_ref().map(|p| &p.model));
+            .or(paused_session.as_ref().and_then(|p| p.model.as_ref()));
         let startup::Selection {
             selected,
             notice,

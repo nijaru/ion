@@ -157,6 +157,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
             kind: ItemKind::Tool {
                 call_id: "one".into(),
                 tool: "bash".into(),
+                operator: false,
                 target: None,
                 status,
                 preview: preview.into(),

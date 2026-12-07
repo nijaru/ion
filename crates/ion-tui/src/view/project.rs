@@ -213,7 +213,10 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
             return None;
         }
         ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Assistant(_) => ItemGroup::Message,
-        ItemKind::Tool { .. } => ItemGroup::Tool,
+        ItemKind::Tool {
+            operator: false, ..
+        } => ItemGroup::Tool,
+        ItemKind::Tool { operator: true, .. } => ItemGroup::Other,
         ItemKind::Compaction { .. } | ItemKind::Notice(_) => ItemGroup::Other,
     })
 }
@@ -333,6 +336,7 @@ mod tests {
         let tool = |name: &str| ItemKind::Tool {
             call_id: name.into(),
             tool: name.into(),
+            operator: false,
             target: None,
             status: ToolStatus::Ok,
             preview: String::new(),

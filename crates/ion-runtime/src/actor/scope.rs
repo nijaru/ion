@@ -211,7 +211,13 @@ impl Scope {
             tool: tool.clone(),
             args,
         };
-        let args = work::authorize(&self.profile, call, &ctx.cancel, false).await?;
+        let args = work::authorize(
+            &self.profile,
+            call,
+            &ctx.cancel,
+            crate::hook::ToolArgs::Fresh,
+        )
+        .await?;
         let replay = self
             .profile
             .tools
@@ -259,6 +265,7 @@ impl Scope {
             occ,
             call_id,
             tool,
+            operator: false,
         };
         let mut done = work::run_scoped(self.profile.clone(), &call, args, turn, ctx, true).await;
         {

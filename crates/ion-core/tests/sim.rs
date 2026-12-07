@@ -6,6 +6,8 @@ mod compaction;
 mod hardening;
 #[path = "sim/mem.rs"]
 mod mem;
+#[path = "sim/operator.rs"]
+mod operator;
 #[path = "sim/projection.rs"]
 mod projection;
 #[path = "sim/review.rs"]

@@ -15,6 +15,8 @@ mod hardening;
 mod hooks;
 #[path = "runtime/images.rs"]
 mod images;
+#[path = "runtime/operator.rs"]
+mod operator;
 #[path = "runtime/retry.rs"]
 mod retry;
 #[path = "runtime/scheduling.rs"]

@@ -21,6 +21,7 @@ mod frame;
 mod history;
 mod host;
 mod inline;
+mod shell;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ pub enum Mode {
 #[derive(Debug, Eq, PartialEq)]
 pub enum Action {
     Submit { intent: Intent, text: String },
+    Shell(String),
     Interrupt,
     Resume,
     Compact(Option<String>),
@@ -113,6 +115,7 @@ pub struct TuiApp {
     live_append: bool,
     live_geometry: Option<(u16, bool)>,
     active: Option<TurnId>,
+    operator: bool,
     settled: Option<TurnId>,
     starting: turns::Admission,
     stop: turns::Stop,
@@ -169,6 +172,7 @@ impl TuiApp {
             live_append: false,
             live_geometry: None,
             active: None,
+            operator: false,
             settled: None,
             starting: turns::Admission::Idle,
             stop: turns::Stop::Idle,
@@ -405,6 +409,7 @@ impl TuiApp {
             Entry::AssistantCommitted { .. }
                 | Entry::TurnEnded { .. }
                 | Entry::TurnStarted { .. }
+                | Entry::OperatorStarted { .. }
                 | Entry::TurnResumed { .. }
         ) {
             self.viewport.commit_live(
@@ -418,6 +423,7 @@ impl TuiApp {
         }
         self.usage.record(&rec.entry, host);
         match &rec.entry {
+            Entry::OperatorStarted { .. } if !replaying => self.operator = true,
             Entry::Compaction { .. } if !replaying => {
                 if let Some(s) = &mut self.footer.settings {
                     s.context_tokens = None;
@@ -447,7 +453,9 @@ impl TuiApp {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let _ = self.composer.remember(text);
+            let literal = !matches!(rec.entry, Entry::OperatorStarted { .. })
+                && text.trim_start().starts_with('!');
+            let _ = self.composer.remember_as(text, literal);
         }
         self.scheduler.immediate();
     }

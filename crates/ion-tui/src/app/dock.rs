@@ -294,11 +294,16 @@ impl TuiApp {
         let w = frame.size().0;
         let margin = if w > 2 { 2 } else { 0 };
         let n = input.len();
+        if margin != 0 {
+            let style = match self.shell_draft() {
+                Some((_, true)) => WARN,
+                Some((_, false)) => DIM,
+                None => BRAND,
+            };
+            frame.put_str(0, input.start, "›", style);
+        }
         let rows = self.composer.layout();
         let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
-        if margin != 0 {
-            frame.put_str(0, input.start, "›", BRAND);
-        }
         for (y, row) in input.clone().zip(&rows.ranges[start..start + n]) {
             frame.put_str_width(
                 margin,

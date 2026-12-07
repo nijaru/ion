@@ -246,9 +246,12 @@ mod local {
                 && let Some(action) = app.next_action()
             {
                 match action {
-                    Action::Submit { .. } | Action::Interrupt | Action::Resume => {
+                    Action::Submit { .. }
+                    | Action::Shell(_)
+                    | Action::Interrupt
+                    | Action::Resume => {
                         app.scheduler.immediate();
-                        command = Some(Box::pin(execute(session, action)));
+                        command = Some(Box::pin(execute(session, host, action)));
                     }
                     Action::Compact(instructions) => {
                         app.scheduler.immediate();

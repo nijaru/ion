@@ -167,6 +167,9 @@ fn select_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
     for rec in records {
         match &rec.entry {
             Entry::TurnStarted { turn, .. } => active = Some(*turn),
+            Entry::OperatorStarted { turn, call, .. } if call.include_in_context => {
+                active = Some(*turn)
+            }
             Entry::AssistantCommitted { msg, .. } => {
                 pending.extend(tool_calls(rec.seq, msg).map(|(occ, ..)| occ));
             }
@@ -176,9 +179,10 @@ fn select_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
             Entry::ToolResult { occ, .. } => {
                 pending.remove(occ);
             }
-            Entry::TurnEnded { turn, .. } if active == Some(*turn) => {
-                let safe = pending.is_empty();
-                ends.push(safe.then_some(rec.seq));
+            Entry::TurnEnded { turn, .. } => {
+                if active == Some(*turn) {
+                    ends.push(pending.is_empty().then_some(rec.seq));
+                }
                 active = None;
             }
             _ => {}
@@ -206,6 +210,12 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
     for rec in records.iter().rev() {
         let line = match &rec.entry {
             Entry::TurnStarted { input, .. } => note("User", input),
+            Entry::OperatorStarted { call, .. } if call.include_in_context => {
+                format!(
+                    "\nOperator {}",
+                    excerpt(&crate::transcript::operator_label(call))
+                )
+            }
             Entry::SteerAdmitted { input, .. } => note("Steering", input),
             Entry::AssistantCommitted { msg, .. } => note("Assistant", msg),
             Entry::ToolResult {
@@ -213,8 +223,14 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
                 status,
                 model_view,
                 artifact,
+                occ,
                 ..
             } => {
+                if let Ok(i) = records.binary_search_by_key(&occ.seq, |rec| rec.seq)
+                    && matches!(&records[i].entry, Entry::OperatorStarted { call, .. } if !call.include_in_context)
+                {
+                    continue;
+                }
                 let tool = excerpt(tool);
                 let text = excerpt(model_view);
                 let span = artifact.as_ref().map(stub).unwrap_or_default();

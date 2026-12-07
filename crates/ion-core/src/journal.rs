@@ -50,6 +50,11 @@ pub enum Entry {
         input: Message,
         wall_ms: WallMs,
     },
+    OperatorStarted {
+        turn: TurnId,
+        call: OperatorCall,
+        wall_ms: WallMs,
+    },
     SteerAdmitted {
         turn: TurnId,
         key: Option<RequestKey>,
@@ -139,6 +144,7 @@ impl Entry {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::TurnStarted { .. } => "turn_started",
+            Self::OperatorStarted { .. } => "operator_started",
             Self::SteerAdmitted { .. } => "steer_admitted",
             Self::AssistantCommitted { .. } => "assistant_committed",
             Self::ModelAborted { .. } => "model_aborted",
@@ -174,6 +180,7 @@ impl Entry {
     pub(crate) fn activity(&self) -> Option<WallMs> {
         match self {
             Self::TurnStarted { wall_ms, .. }
+            | Self::OperatorStarted { wall_ms, .. }
             | Self::SteerAdmitted { wall_ms, .. }
             | Self::TurnResumed { wall_ms, .. }
             | Self::TurnStopRequested { wall_ms, .. }
@@ -185,6 +192,7 @@ impl Entry {
     pub(crate) fn turn(&self) -> Option<TurnId> {
         match self {
             Self::TurnStarted { turn, .. }
+            | Self::OperatorStarted { turn, .. }
             | Self::SteerAdmitted { turn, .. }
             | Self::AssistantCommitted { turn, .. }
             | Self::ModelAborted { turn, .. }
@@ -255,6 +263,24 @@ pub enum JournalError {
     Storage(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorCall {
+    pub tool: String,
+    pub args: Value,
+    pub include_in_context: bool,
+}
+
+impl OperatorCall {
+    pub(crate) fn queued(&self, seq: Seq) -> QueuedCall {
+        QueuedCall {
+            occ: OccurrenceId { seq, idx: 0 },
+            call_id: format!("operator-{}", seq.0),
+            tool: self.tool.clone(),
+            args: self.args.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedCall {
     pub occ: OccurrenceId,
@@ -283,6 +309,7 @@ pub(crate) struct ChildIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTurnSummary {
     pub turn: TurnId,
+    pub operator: bool,
     pub next_attempt: AttemptId,
     pub stopping: bool,
     pub generation: u64,

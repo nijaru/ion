@@ -10,6 +10,7 @@ impl Cursor {
         use Entry::*;
         self.turn = match rec.entry {
             TurnStarted { turn, .. }
+            | OperatorStarted { turn, .. }
             | TurnResumed { turn, .. }
             | SteerAdmitted { turn, .. }
             | AssistantCommitted { turn, .. }
@@ -81,6 +82,7 @@ impl super::TuiApp {
         } else if let Some(turn) = self.active {
             self.settle(turn);
         }
+        self.operator = st.operator;
         self.passive = st.passive;
     }
 }

@@ -158,6 +158,7 @@ fn suffix(after: Seq, truncated: bool) -> String {
 fn oversized(rec: &Record) -> Result<OversizedEntry, ProtoError> {
     let turn = match &rec.entry {
         Entry::TurnStarted { turn, .. }
+        | Entry::OperatorStarted { turn, .. }
         | Entry::SteerAdmitted { turn, .. }
         | Entry::AssistantCommitted { turn, .. }
         | Entry::ModelAborted { turn, .. }

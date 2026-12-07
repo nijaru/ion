@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelProvider, PostToolCall, PreToolCall, RuntimeProfile, TOOL_IMAGE_BYTES, ToolContext,
-    ToolError, ToolOutput,
+    ToolError, ToolOutput, hook::ToolArgs,
 };
 
 use super::store::Port;
@@ -32,6 +32,7 @@ pub(super) struct Call {
     pub occ: ion_core::OccurrenceId,
     pub call_id: String,
     pub tool: String,
+    pub operator: bool,
 }
 
 pub(super) struct ToolDone {
@@ -163,7 +164,7 @@ pub(super) async fn prepare(
                 tool: name.clone(),
                 args: args.clone(),
             };
-            match authorize(p, call, cancel, false).await {
+            match authorize(p, call, cancel, ToolArgs::Fresh).await {
                 Err(ToolError::Cancelled) => {
                     return Err(WireError::Transport("model work cancelled".into()));
                 }
@@ -206,12 +207,12 @@ pub(super) async fn authorize(
     p: &RuntimeProfile,
     call: PreToolCall,
     cancel: &CancellationToken,
-    recovered: bool,
+    mode: ToolArgs,
 ) -> Result<serde_json::Value, ToolError> {
     cancelled(
         cancel,
         p.hooks
-            .check_tool(call, &p.tools, p.approval.as_deref(), recovered),
+            .check_tool(call, &p.tools, p.approval.as_deref(), mode),
     )
     .await
     .map_err(|_| ToolError::Cancelled)?
@@ -303,7 +304,12 @@ async fn tool(
                 tool: call.tool.clone(),
                 args,
             };
-            authorize(p, check, &ctx.cancel, true).await?
+            let mode = if call.operator {
+                ToolArgs::Operator
+            } else {
+                ToolArgs::Replay
+            };
+            authorize(p, check, &ctx.cancel, mode).await?
         };
         if ctx.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);

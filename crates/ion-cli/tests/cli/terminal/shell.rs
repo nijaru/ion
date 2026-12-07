@@ -1,0 +1,119 @@
+use ion_core::{Entry, Seq, SqliteHistory, TurnOutcome};
+
+use super::{
+    sessions::{request, say},
+    *,
+};
+
+async fn ended(h: &SqliteHistory, count: usize) {
+    timeout(WAIT, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            if h.page(Seq(0), 64)
+                .unwrap()
+                .iter()
+                .filter(|r| matches!(r.entry, Entry::TurnEnded { .. }))
+                .count()
+                == count
+            {
+                return;
+            }
+            poll.tick().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("shell.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    let h = SqliteHistory::open(&db).unwrap();
+    tty.send("!printf '%s%s\\n' MODEL_ VISIBLE; printf a >> effects\r")
+        .await;
+    tty.until("MODEL_VISIBLE").await;
+    ended(&h, 1).await;
+    tty.send("!!printf '%s%s\\n' PRIVATE_ FIXTURE; printf b >> effects\r")
+        .await;
+    tty.until("PRIVATE_FIXTURE").await;
+    ended(&h, 2).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let rev = h.rev().unwrap();
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"ab");
+    let mut tty = Pty::open(&mut cli.cmd(["-c"]));
+    tty.ready().await;
+    tty.until("PRIVATE_FIXTURE").await;
+    tty.send("\x0fo").await;
+    tty.until("Output 1/1").await;
+    tty.until("PRIVATE_FIXTURE").await;
+    tty.send("\x1b[27u\x1b[27u").await;
+    tty.until("\x1b[?1049l").await;
+    assert_eq!(h.rev().unwrap(), rev);
+    tty.send("Review the completed check\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msgs = req["messages"].to_string();
+    assert!(
+        msgs.contains("Review the completed check") && msgs.contains("MODEL_VISIBLE"),
+        "{msgs}"
+    );
+    assert!(!msgs.contains("PRIVATE_"), "{msgs}");
+    say(&mut conn, "reviewed").await;
+    tty.until("reviewed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"ab");
+}
+
+#[tokio::test]
+async fn shell_works_without_a_model_and_stop_joins_before_settling() {
+    let cli = Cli::new();
+    let db = cli.path().join("no-model.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.reply_cursor().await;
+    tty.until("Sign in to a provider").await;
+    tty.send("\x1b[27u!!echo $$ > owner; printf '%s%s\\n' SHELL_ RUNNING; exec sleep 30\r")
+        .await;
+    tty.until("SHELL_RUNNING").await;
+    let pid = fs::read_to_string(cli.path().join("owner")).unwrap();
+    let pid = pid.trim().parse::<u32>().unwrap();
+    assert_ne!(pid, 0);
+    let running = || {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(running());
+    tty.send("!touch refused\r").await;
+    tty.until("Wait for the current work").await;
+    tty.send("\x1b[27u").await;
+    tty.until("Turn stopped").await;
+    assert!(!running());
+    assert!(!cli.path().join("refused").exists());
+    let h = SqliteHistory::open(&db).unwrap();
+    let records = h.page(Seq(0), 16).unwrap();
+    assert!(matches!(
+        records.last().unwrap().entry,
+        Entry::TurnEnded {
+            outcome: TurnOutcome::Stopped,
+            ..
+        }
+    ));
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::OperatorStarted { .. }))
+            .count(),
+        1
+    );
+    tty.send("\x03/quit\r").await;
+    tty.done().await;
+}

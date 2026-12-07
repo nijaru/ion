@@ -3,9 +3,53 @@ use super::{
     next, require_turn,
 };
 use crate::{
-    ActiveTurnSummary, Entry, JournalHead, OccurrenceId, QueuedCall, ReplayPolicy, Seq, ToolStatus,
-    TurnId, TurnOutcome, WallMs,
+    ActiveTurnSummary, Entry, JournalHead, OccurrenceId, OperatorCall, QueuedCall, ReplayPolicy,
+    Seq, ToolStatus, TurnId, TurnOutcome, WallMs,
 };
+
+pub(super) fn operator(
+    head: &JournalHead,
+    call: OperatorCall,
+    authority: Authority,
+    wall_ms: WallMs,
+) -> Result<Step, MachineError> {
+    if let Some(active) = &head.active {
+        return Err(MachineError::TurnActive(active.turn));
+    }
+    if !authority.valid() || authority.policy(&call.tool).is_none() || !call.args.is_object() {
+        return Err(invalid("operator call is outside the tool authority"));
+    }
+    let turn = head.next_turn;
+    if turn.0 == u64::MAX {
+        return Err(invalid("turn ID exhausted"));
+    }
+    let seq = crate::journal::next_seq(head.rev).map_err(|_| invalid("revision exhausted"))?;
+    let queued = call.queued(seq);
+    let mut step = PlanBuilder::new(
+        head.rev,
+        vec![
+            Entry::OperatorStarted {
+                turn,
+                call,
+                wall_ms,
+            },
+            Entry::TurnResumed {
+                turn,
+                authority,
+                generation: 1,
+                wall_ms,
+            },
+        ],
+    );
+    let call = dispatch(&mut step, turn, 1, queued, ReplayPolicy::Unsafe);
+    step.receipt = Some(turn);
+    step.effects.push(Effect::RunTools {
+        turn,
+        calls: vec![call],
+        operator: true,
+    });
+    Ok(step.build())
+}
 
 pub(super) fn resume(
     head: &JournalHead,
@@ -83,6 +127,8 @@ pub(super) fn resume(
     if active.stopping {
         skip(&mut step, active);
         step.end(turn, TurnOutcome::Stopped, wall_ms);
+    } else if active.operator {
+        step.end(turn, TurnOutcome::Completed, wall_ms);
     } else {
         calls.extend(dispatch_queued(&mut step, active, generation)?);
         if calls.is_empty() {
@@ -93,7 +139,11 @@ pub(super) fn resume(
             step.model(turn, attempt);
         } else {
             calls.sort_unstable_by_key(|call| call.occ);
-            step.effects.push(Effect::RunTools { turn, calls });
+            step.effects.push(Effect::RunTools {
+                turn,
+                calls,
+                operator: false,
+            });
         }
     }
     Ok(step.build())
@@ -125,11 +175,17 @@ pub(super) fn after_observation(
     if active.stopping {
         skip(step, active);
         step.end(turn, TurnOutcome::Stopped, wall_ms);
+    } else if active.operator {
+        step.end(turn, TurnOutcome::Completed, wall_ms);
     } else if active.unstarted_calls.is_empty() {
         step.model(turn, active.next_attempt);
     } else {
         let calls = dispatch_queued(step, active, active.generation)?;
-        step.effects.push(Effect::RunTools { turn, calls });
+        step.effects.push(Effect::RunTools {
+            turn,
+            calls,
+            operator: false,
+        });
     }
     Ok(())
 }

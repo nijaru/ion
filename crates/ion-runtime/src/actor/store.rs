@@ -233,7 +233,9 @@ impl Owner {
                 self.index.apply(&rec);
                 self.rev = rec.seq;
                 match &rec.entry {
-                    Entry::TurnStarted { turn, .. } => self.turn = Some(*turn),
+                    Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => {
+                        self.turn = Some(*turn)
+                    }
                     Entry::TurnEnded { .. } => {
                         self.turn = None;
                         self.live = LiveTail::default();
@@ -274,6 +276,7 @@ impl Owner {
         Ok(SessionStatus {
             rev: self.rev,
             active_turn: self.turn,
+            operator: head.active.as_ref().is_some_and(|a| a.operator),
             passive: self.turn.is_some() && !working,
             compacting,
             generation: head.active.as_ref().map(|a| a.generation),
@@ -372,6 +375,7 @@ fn id() -> SessionId {
 struct Index {
     context: Vec<Record>,
     compacted_at: Option<Seq>,
+    local_operator: bool,
     ended: HashMap<TurnId, TurnSummary>,
     text: String,
     usage: Usage,
@@ -380,6 +384,7 @@ struct Index {
 impl Index {
     fn apply(&mut self, rec: &Record) {
         match &rec.entry {
+            Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
             Entry::AssistantCommitted { msg, usage, .. } => {
                 for part in &msg.parts {
                     if let Some(text) = part.text() {
@@ -422,19 +427,25 @@ impl Index {
             }
             _ => {}
         }
-        if matches!(
-            rec.entry,
-            Entry::TurnStarted { .. }
-                | Entry::SteerAdmitted { .. }
-                | Entry::TurnResumed { .. }
-                | Entry::AuthorityUpdated { .. }
-                | Entry::AssistantCommitted { .. }
-                | Entry::ToolResult { .. }
-                | Entry::ContextPruned { .. }
-                | Entry::Compaction { .. }
-                | Entry::TurnEnded { .. }
-        ) {
+        if !self.local_operator
+            && matches!(
+                rec.entry,
+                Entry::TurnStarted { .. }
+                    | Entry::OperatorStarted { .. }
+                    | Entry::SteerAdmitted { .. }
+                    | Entry::TurnResumed { .. }
+                    | Entry::AuthorityUpdated { .. }
+                    | Entry::AssistantCommitted { .. }
+                    | Entry::ToolResult { .. }
+                    | Entry::ContextPruned { .. }
+                    | Entry::Compaction { .. }
+                    | Entry::TurnEnded { .. }
+            )
+        {
             self.context.push(rec.clone());
+        }
+        if matches!(rec.entry, Entry::TurnEnded { .. }) {
+            self.local_operator = false;
         }
     }
 }

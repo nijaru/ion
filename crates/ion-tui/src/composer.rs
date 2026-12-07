@@ -23,6 +23,7 @@ struct Undo {
     text: Box<str>,
     caret: usize,
     affinity: RowAffinity,
+    literal_bang: bool,
 }
 
 impl Undo {
@@ -39,13 +40,20 @@ pub struct Composer {
     rows: Vec<Range<usize>>,
     affinity: RowAffinity,
     col: Option<usize>,
-    history: VecDeque<String>,
+    history: VecDeque<HistoryEntry>,
     history_bytes: usize,
     recall: Option<usize>,
-    saved: Option<(String, usize, RowAffinity)>,
+    saved: Option<(String, usize, RowAffinity, bool)>,
+    literal_bang: bool,
     before_history: Option<(usize, RowAffinity)>,
     undo: VecDeque<Undo>,
     undo_bytes: usize,
+}
+
+#[derive(PartialEq, Eq)]
+struct HistoryEntry {
+    text: String,
+    literal: bool,
 }
 
 pub(crate) struct EditorRows<'a> {
@@ -77,16 +85,29 @@ impl Composer {
     }
 
     pub fn remember(&mut self, text: String) -> Result<(), String> {
+        self.remember_as(text, false)
+    }
+
+    pub(crate) fn literal_bang(&self) -> bool {
+        self.literal_bang
+    }
+
+    pub(crate) fn protect_bang(&mut self) {
+        self.literal_bang = self.text.trim_start().starts_with('!');
+    }
+
+    pub(crate) fn remember_as(&mut self, text: String, literal: bool) -> Result<(), String> {
         const ENTRIES: usize = 200;
         if text.len() > PASTE_LIMIT || text.trim().is_empty() {
             return Err(text);
         }
-        if self.history.back() == Some(&text) {
+        let entry = HistoryEntry { text, literal };
+        if self.history.back() == Some(&entry) {
             return Ok(());
         }
-        while self.history.len() == ENTRIES || self.history_bytes + text.len() > PASTE_LIMIT {
+        while self.history.len() == ENTRIES || self.history_bytes + entry.text.len() > PASTE_LIMIT {
             if let Some(old) = self.history.pop_front() {
-                self.history_bytes -= old.len();
+                self.history_bytes -= old.text.len();
             }
             if let Some(i) = self.recall {
                 if let Some(i) = i.checked_sub(1) {
@@ -96,14 +117,15 @@ impl Composer {
                 }
             }
         }
-        self.history_bytes += text.len();
-        self.history.push_back(text);
+        self.history_bytes += entry.text.len();
+        self.history.push_back(entry);
         Ok(())
     }
 
     pub fn take(&mut self) -> String {
         self.clear_undo();
         self.caret = 0;
+        self.literal_bang = false;
         self.detach();
         std::mem::take(&mut self.text)
     }
@@ -139,11 +161,14 @@ impl Composer {
                 text: self.text[range.clone()].into(),
                 caret: self.caret,
                 affinity: self.affinity,
+                literal_bang: self.literal_bang,
             });
             self.undo_bytes += bytes;
         }
         self.detach();
         self.text.replace_range(range, text);
+        // Editing a recalled or launched prompt must not silently turn it into code.
+        self.literal_bang &= self.text.trim_start().starts_with('!');
         self.caret = self.boundary(at);
     }
 
@@ -161,6 +186,7 @@ impl Composer {
         let caret = self.caret + text.len();
         text.push_str(&self.text);
         self.text = text;
+        self.literal_bang &= self.text.trim_start().starts_with('!');
         self.detach();
         self.caret = self.boundary(caret);
     }
@@ -216,6 +242,7 @@ impl Composer {
                 self.text.replace_range(edit.range, &edit.text);
                 self.caret = edit.caret;
                 self.affinity = edit.affinity;
+                self.literal_bang = edit.literal_bang;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
             Key::Delete | Key::Ctrl('d') if self.caret < self.text.len() => {
@@ -386,7 +413,12 @@ impl Composer {
                         .before_history
                         .take()
                         .unwrap_or((self.caret, self.affinity));
-                    self.saved = Some((std::mem::take(&mut self.text), caret, affinity));
+                    self.saved = Some((
+                        std::mem::take(&mut self.text),
+                        caret,
+                        affinity,
+                        self.literal_bang,
+                    ));
                 }
                 self.recall(n, false);
             }
@@ -416,14 +448,16 @@ impl Composer {
         self.rows.clear();
         self.affinity = RowAffinity::Leading;
         self.col = None;
-        if let Some(s) = self.history.get(n) {
-            self.text.clone_from(s);
+        if let Some(entry) = self.history.get(n) {
+            self.text.clone_from(&entry.text);
             self.recall = Some(n);
             self.caret = if down { self.text.len() } else { 0 };
-        } else if let Some((s, caret, affinity)) = self.saved.take() {
+            self.literal_bang = entry.literal;
+        } else if let Some((s, caret, affinity, literal_bang)) = self.saved.take() {
             self.text = s;
             self.caret = caret;
             self.affinity = affinity;
+            self.literal_bang = literal_bang;
             self.recall = None;
         }
     }

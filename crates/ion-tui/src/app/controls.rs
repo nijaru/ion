@@ -242,13 +242,21 @@ impl TuiApp {
             return;
         }
         let text = self.composer.text();
-        let literal = self.literal_draft.as_deref() == Some(text);
+        let literal = self.literal_draft.as_deref() == Some(text) || self.composer.literal_bang();
         let start = text.len() - text.trim_start().len();
         let escaped = !literal && text[start..].starts_with("//");
         if !literal && !escaped && text[start..].starts_with('/') {
             let text = self.composer.take();
             self.status = None;
             self.run_command(&text[start..]);
+            return;
+        }
+        if self.shell_draft().is_some() {
+            self.submit_shell(key == Key::Enter);
+            return;
+        }
+        if self.operator && !self.passive && key == Key::Enter {
+            self.status = Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
             return;
         }
         if self
@@ -275,6 +283,7 @@ impl TuiApp {
 
     pub(super) fn hold_prompt(&mut self, text: &str) {
         self.composer.paste(text);
+        self.composer.protect_bang();
         self.literal_draft = Some(self.composer.text().into());
     }
 

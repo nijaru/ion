@@ -149,6 +149,7 @@ fn kind(name: &str, status: ToolStatus, text: &str) -> ItemKind {
     ItemKind::Tool {
         call_id: "call".into(),
         tool: name.into(),
+        operator: false,
         target: Some("src/**main**.rs".into()),
         status,
         preview: text.into(),

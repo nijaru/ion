@@ -10,7 +10,8 @@ pub use authority::{Authority, ToolFingerprint};
 use crate::journal::{AdmissionKind, input_hash};
 use crate::{
     ActiveTurnSummary, ArtifactRef, AttemptId, CommitPlan, Entry, JournalHead, KeyReceipt,
-    OccurrenceId, ReplayPolicy, RequestKey, Seq, ToolStatus, TurnId, TurnOutcome, WallMs,
+    OccurrenceId, OperatorCall, ReplayPolicy, RequestKey, Seq, ToolStatus, TurnId, TurnOutcome,
+    WallMs,
 };
 
 /// The driver attests that the named generation no longer owns live execution.
@@ -49,6 +50,11 @@ pub enum Event {
     Submit {
         key: Option<RequestKey>,
         input: Message,
+        authority: Authority,
+        wall_ms: WallMs,
+    },
+    Operator {
+        call: OperatorCall,
         authority: Authority,
         wall_ms: WallMs,
     },
@@ -101,6 +107,7 @@ pub enum Effect {
     RunTools {
         turn: TurnId,
         calls: Vec<DispatchedCall>,
+        operator: bool,
     },
     CancelActive {
         turn: TurnId,
@@ -189,6 +196,11 @@ impl TurnMachine {
                 step.model(turn, AttemptId(1));
                 Ok(step.build())
             }
+            Event::Operator {
+                call,
+                authority,
+                wall_ms,
+            } => tools::operator(head, call, authority, wall_ms),
             Event::Steer {
                 turn,
                 key,
@@ -203,6 +215,9 @@ impl TurnMachine {
                 require_turn(head, turn)?;
                 if input.role != Role::User {
                     return Err(invalid("invalid steering input"));
+                }
+                if head.active.as_ref().is_some_and(|active| active.operator) {
+                    return Err(MachineError::TurnActive(turn));
                 }
                 if head.active.as_ref().is_some_and(|active| active.stopping) {
                     return Err(invalid("turn is stopping"));
@@ -304,7 +319,7 @@ impl TurnMachine {
                 });
                 tools::after_observation(&mut step, active, wall_ms)?;
             }
-            Event::Submit { .. } | Event::Steer { .. } => {
+            Event::Submit { .. } | Event::Steer { .. } | Event::Operator { .. } => {
                 return Err(invalid("unexpected admission"));
             }
         }

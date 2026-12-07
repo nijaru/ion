@@ -1,7 +1,7 @@
 use ion_wire::{ImageData, Message};
 use serde_json::Value;
 
-use crate::{ArtifactRef, Entry, Record, Seq, ToolStatus};
+use crate::{ArtifactRef, Entry, OperatorCall, Record, Seq, ToolStatus};
 
 mod output;
 pub use output::OutputText;
@@ -20,6 +20,7 @@ pub enum ItemKind {
     Tool {
         call_id: String,
         tool: String,
+        operator: bool,
         target: Option<String>,
         status: ToolStatus,
         preview: String,
@@ -47,6 +48,17 @@ impl From<&ImageData> for ImageInfo {
             media_type: img.media_type.clone(),
             bytes,
         }
+    }
+}
+
+pub(crate) fn operator_label(call: &OperatorCall) -> String {
+    let prefix = if call.include_in_context { "!" } else { "!!" };
+    if call.tool == "bash"
+        && let Some(command) = call.args.get("command").and_then(Value::as_str)
+    {
+        format!("{prefix}{command}")
+    } else {
+        format!("{prefix}{} {}", call.tool, call.args)
     }
 }
 
@@ -155,6 +167,10 @@ impl Transcript {
 
         let kind = match &rec.entry {
             Entry::TurnStarted { input, .. } => Some(ItemKind::User(input.clone())),
+            Entry::OperatorStarted { call, .. } => Some(ItemKind::User(Message {
+                role: ion_wire::Role::User,
+                parts: vec![ion_wire::ContentPart::Text(operator_label(call))],
+            })),
             Entry::SteerAdmitted { input, .. } => Some(ItemKind::Steer(input.clone())),
             Entry::AssistantCommitted { msg, .. } => {
                 self.live = LiveTail::default();
@@ -169,24 +185,29 @@ impl Transcript {
                 images,
                 occ,
                 ..
-            } => Some(ItemKind::Tool {
-                call_id: call_id.clone(),
-                tool: tool.clone(),
-                target: self
+            } => {
+                let source = self
                     .items
                     .binary_search_by_key(&occ.seq, |item| item.id.seq)
                     .ok()
-                    .and_then(|i| match &self.items[i].kind {
-                        ItemKind::Assistant(msg) => crate::journal::tool_calls(occ.seq, msg)
-                            .nth(usize::from(occ.idx))
-                            .and_then(|(_, _, _, args)| tool_target(tool, args)),
-                        _ => None,
-                    }),
-                status: *status,
-                preview: tool_preview(tool, model_view),
-                artifact: artifact.clone(),
-                images: images.iter().map(ImageInfo::from).collect(),
-            }),
+                    .map(|i| &self.items[i].kind);
+                let target = match source {
+                    Some(ItemKind::Assistant(msg)) => crate::journal::tool_calls(occ.seq, msg)
+                        .nth(usize::from(occ.idx))
+                        .and_then(|(_, _, _, args)| tool_target(tool, args)),
+                    _ => None,
+                };
+                Some(ItemKind::Tool {
+                    call_id: call_id.clone(),
+                    tool: tool.clone(),
+                    operator: matches!(source, Some(ItemKind::User(_))),
+                    target,
+                    status: *status,
+                    preview: tool_preview(tool, model_view),
+                    artifact: artifact.clone(),
+                    images: images.iter().map(ImageInfo::from).collect(),
+                })
+            }
             Entry::Compaction {
                 covered_through,
                 summary,

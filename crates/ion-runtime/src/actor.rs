@@ -12,7 +12,8 @@ use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use ion_core::{
     Authority, CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError,
-    Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
+    OperatorCall, Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine,
+    TurnOutcome,
 };
 use ion_wire::{Message, ModelRef, Usage};
 use tokio::{
@@ -76,6 +77,10 @@ pub(crate) enum Command {
     Submit {
         key: Option<RequestKey>,
         input: Message,
+        tx: Reply<Admission>,
+    },
+    Operator {
+        call: OperatorCall,
         tx: Reply<Admission>,
     },
     Steer {
@@ -328,14 +333,22 @@ impl SessionActor {
         if self.cancel.is_some() {
             return Err(MachineError::TurnActive(a.turn).into());
         }
-        if !self.profile.provider.available() {
-            return Err(ion_wire::WireError::Auth("Paused model unavailable".into()).into());
-        }
         let turn = a.turn;
-        self.activate();
+        let authority = if a.operator {
+            // Recovery observes lost custody; it cannot dispatch an operator command.
+            a.authority()
+                .cloned()
+                .ok_or(MachineError::AuthorityMismatch)?
+        } else {
+            if !self.profile.provider.available() {
+                return Err(ion_wire::WireError::Auth("Paused model unavailable".into()).into());
+            }
+            self.activate();
+            self.profile.authority()
+        };
         let ev = Event::Resume {
             proof,
-            authority: self.profile.authority(),
+            authority,
             wall_ms: self.profile.clock.now_wall(),
         };
         self.advance(ev).await?;
@@ -420,7 +433,10 @@ impl SessionActor {
             return Ok(Some(rec));
         }
         for rec in records {
-            if matches!(rec.entry, Entry::TurnStarted { .. }) {
+            if matches!(
+                rec.entry,
+                Entry::TurnStarted { .. } | Entry::OperatorStarted { .. }
+            ) {
                 self.settled = watch::channel(None).0;
                 self.cleanup_start = self.report.cleanup_errors.len();
                 self.overflow_retried = false;

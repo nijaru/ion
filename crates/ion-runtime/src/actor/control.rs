@@ -228,6 +228,24 @@ impl SessionActor {
                 };
                 reply(tx, self.admit(ev, key).await)?;
             }
+            Command::Operator { call, tx } => {
+                let out = async {
+                    self.idle().await?;
+                    self.activate();
+                    self.profile.tools.validate(&call.tool, &call.args)?;
+                    self.admit(
+                        Event::Operator {
+                            call,
+                            authority: self.profile.authority(),
+                            wall_ms,
+                        },
+                        None,
+                    )
+                    .await
+                }
+                .await;
+                reply(tx, out)?;
+            }
             Command::Steer {
                 turn,
                 key,
@@ -258,9 +276,11 @@ impl SessionActor {
                 let out = if self.has_active_worker() {
                     Ok(None)
                 } else {
-                    self.head()
-                        .await
-                        .map(|head| head.active.and_then(|a| a.authority().cloned()))
+                    self.head().await.map(|head| {
+                        head.active
+                            .filter(|a| !a.operator)
+                            .and_then(|a| a.authority().cloned())
+                    })
                 };
                 reply(tx, out)?;
             }

@@ -103,7 +103,11 @@ pub(super) fn done(
         if calls.is_empty() {
             step.model(turn, next(attempt)?);
         } else {
-            step.effects.push(Effect::RunTools { turn, calls });
+            step.effects.push(Effect::RunTools {
+                turn,
+                calls,
+                operator: false,
+            });
         }
         return Ok(step.build());
     }

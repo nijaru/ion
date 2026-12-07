@@ -29,6 +29,13 @@ In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
 shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
 `Ctrl+C` clears the draft; press it twice quickly to quit.
+
+In an idle Unix TUI, type `!git diff` and press `Enter` to run the command
+without contacting a model. The result is available to the next prompt.
+Use `!!git diff` to keep both the command and its output out of model
+context. Both forms are saved in History. `Esc` stops a running command.
+Shell commands are unavailable when `bash` is disabled or in read-only mode.
+
 `ion -c` reopens the latest session in the current folder, and `ion -r`
 opens the session picker. Reopening does not rerun any work. While a shell
 command runs, the TUI shows a short output tail. Once it settles, open

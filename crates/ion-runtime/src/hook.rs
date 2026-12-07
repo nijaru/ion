@@ -72,6 +72,13 @@ pub trait Hook: Send + Sync {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolArgs {
+    Fresh,
+    Replay,
+    Operator,
+}
+
 #[derive(Clone, Default)]
 pub struct HookPipeline(Arc<[Arc<dyn Hook>]>);
 
@@ -99,12 +106,18 @@ impl HookPipeline {
         mut call: PreToolCall,
         tools: &ToolCatalog,
         approval: Option<&dyn Approval>,
-        recovered: bool,
+        mode: ToolArgs,
     ) -> Result<Value, RuntimeError> {
         tools.validate(&call.tool, &call.args)?;
-        if !recovered {
+        if mode != ToolArgs::Replay {
             for hook in self.0.iter() {
                 if let Some(args) = hook.normalize_tool(&call).await? {
+                    if mode == ToolArgs::Operator && args != call.args {
+                        return Err(ToolError::Denied(
+                            "Hook would change the recorded operator arguments".into(),
+                        )
+                        .into());
+                    }
                     tools.validate(&call.tool, &args)?;
                     call.args = args;
                 }

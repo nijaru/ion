@@ -114,7 +114,13 @@ impl TuiApp {
             ("Compacting context", "Esc to cancel", false)
         } else if self.active.is_some() && !self.passive {
             (
-                if thinking { "Thinking" } else { "Working" },
+                if self.operator {
+                    "Running shell"
+                } else if thinking {
+                    "Thinking"
+                } else {
+                    "Working"
+                },
                 "Esc to stop",
                 thinking,
             )

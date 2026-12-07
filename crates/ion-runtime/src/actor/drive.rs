@@ -86,10 +86,14 @@ impl SessionActor {
                 }
                 self.request_model(turn, attempt, true).await?;
             }
-            Effect::RunTools { calls, .. } => {
+            Effect::RunTools {
+                calls, operator, ..
+            } => {
                 self.cancel.get_or_insert_with(|| self.root.child_token());
                 self.calls = calls.into();
-                if !self.approved {
+                if operator {
+                    self.budget = CAP;
+                } else if !self.approved {
                     let cfg = &self.profile.context;
                     let p = self.profile.clone();
                     let envelope = p.envelope(&self.id);
@@ -260,7 +264,7 @@ impl SessionActor {
         let turn = a.turn;
         if a.stopping {
             self.observe(
-                describe(first).0,
+                describe(first, a.operator).0,
                 ToolDone {
                     status: ToolStatus::Skipped,
                     out: ToolOutput {
@@ -310,7 +314,7 @@ impl SessionActor {
             .into_iter()
             .enumerate()
             .map(|(i, call)| {
-                let (call, args) = describe(call);
+                let (call, args) = describe(call, a.operator);
                 let mut ctx = self.tool_context(&call, turn, cancel.child_token(), budget);
                 ctx.progress = Progress::new(&tx, i);
                 let p = self.profile.clone();
@@ -337,7 +341,8 @@ impl SessionActor {
         budget: usize,
     ) -> ToolContext {
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
-        if self.profile.compaction.enabled
+        if !call.operator
+            && self.profile.compaction.enabled
             && self.summarizer_available()
             && self.pending_compaction.is_none()
             && !self.continuing
@@ -416,13 +421,14 @@ impl SessionActor {
     }
 }
 
-fn describe(call: DispatchedCall) -> (Call, serde_json::Value) {
+fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
     (
         Call {
             generation: call.generation,
             occ: call.occ,
             call_id: call.call_id,
             tool: call.tool,
+            operator,
         },
         call.args,
     )

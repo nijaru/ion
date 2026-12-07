@@ -128,6 +128,7 @@ impl RuntimeBuilder {
 pub struct SessionStatus {
     pub rev: Seq,
     pub active_turn: Option<TurnId>,
+    pub operator: bool,
     pub passive: bool,
     pub compacting: bool,
     pub generation: Option<u64>,
@@ -213,6 +214,12 @@ impl Session {
         .await
     }
 
+    /// Runs an explicitly selected tool in an idle session without starting a model turn.
+    /// The supplied arguments are exact: a hook can deny the call but cannot rewrite the recorded intent.
+    pub async fn run_tool(&self, call: ion_core::OperatorCall) -> Result<Admission, RuntimeError> {
+        self.ask(|tx| Command::Operator { call, tx }).await
+    }
+
     pub async fn steer(
         &self,
         turn: TurnId,
@@ -245,7 +252,7 @@ impl Session {
         self.ask(|tx| Command::Resume { proof, tx }).await
     }
 
-    /// Returns the recorded authority when an unfinished turn is awaiting recovery.
+    /// Returns the authority that must be restored to resume unfinished model work.
     pub async fn passive_authority(&self) -> Result<Option<Authority>, RuntimeError> {
         self.ask(|tx| Command::PassiveAuthority { tx }).await
     }

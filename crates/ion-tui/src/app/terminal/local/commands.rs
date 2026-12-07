@@ -2,7 +2,7 @@ use ion_core::{JournalError, MachineError, RecoveryProof, TurnId};
 use ion_runtime::{RuntimeError, Session, ToolError};
 use ion_wire::{ContentPart, Message, Role};
 
-use crate::{Action, Intent, TuiApp, TuiError, app::turns::Stop};
+use crate::{Action, Intent, TuiApp, TuiError, TuiHost, app::turns::Stop};
 
 pub(super) async fn stop(session: &Session) -> Result<(), RuntimeError> {
     match session.interrupt().await {
@@ -37,6 +37,7 @@ async fn resume(session: &Session) -> Result<Option<TurnId>, RuntimeError> {
 
 pub(super) async fn execute(
     session: &Session,
+    host: &impl TuiHost,
     action: Action,
 ) -> (Action, Result<Option<TurnId>, RuntimeError>) {
     let res = match &action {
@@ -50,6 +51,20 @@ pub(super) async fn execute(
                 Intent::Start | Intent::FollowUp => session.submit(msg).await,
             };
             res.map(|adm| Some(adm.turn()))
+        }
+        Action::Shell(text) => {
+            let call = crate::app::shell::parse(text)
+                .filter(|(command, _)| !command.is_empty())
+                .and_then(|(command, include)| host.shell_call(command, include));
+            match call {
+                Some(call) => session
+                    .run_tool(call)
+                    .await
+                    .map(|admission| Some(admission.turn())),
+                None => Err(RuntimeError::InvalidConfig(
+                    "Shell commands are unavailable".into(),
+                )),
+            }
         }
         Action::Interrupt => session.interrupt().await.and_then(|report| {
             if report.cleanup_errors.is_empty() {
@@ -114,6 +129,18 @@ pub(super) fn completed(
         (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
             app.stop = Stop::Idle;
             app.passive = true;
+        }
+        (
+            Action::Shell(text),
+            Err(
+                err @ (RuntimeError::Tool(_)
+                | RuntimeError::Machine(_)
+                | RuntimeError::Compacting
+                | RuntimeError::PassiveTurn(_)
+                | RuntimeError::InvalidConfig(_)),
+            ),
+        ) => {
+            app.restore_shell(text, &err.to_string());
         }
         (Action::Submit { text, .. }, Err(RuntimeError::Wire(ion_wire::WireError::Auth(msg)))) => {
             app.restore(text, &msg);

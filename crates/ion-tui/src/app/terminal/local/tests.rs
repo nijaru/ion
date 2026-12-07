@@ -250,7 +250,7 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     app.key(crate::Key::Enter);
     let act = app.next_action().unwrap();
     assert_eq!(act, Action::Resume);
-    let (act, res) = execute(&session, act).await;
+    let (act, res) = execute(&session, &(), act).await;
     assert!(matches!(res, Ok(Some(id)) if id == turn));
     completed(&mut app, act, res).unwrap();
     assert!(!app.passive);

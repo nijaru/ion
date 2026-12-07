@@ -266,9 +266,7 @@ impl Viewport {
         let diffs = self.tool_display.inline_diffs;
         if expanded {
             Detail::Expanded
-        } else if self.tool_display.grouped
-            && matches!(items[i].kind, ion_core::ItemKind::Tool { .. })
-        {
+        } else if self.tool_display.grouped && self.group(&items[i]) == Some(ItemGroup::Tool) {
             let next = items[i + 1..].iter().find_map(|item| self.group(item));
             Detail::Branch {
                 last: next != Some(ItemGroup::Tool),

@@ -298,6 +298,18 @@ impl TuiHost for Host<'_> {
         Ok(())
     }
 
+    fn shell_call(
+        &self,
+        command: &str,
+        include_in_context: bool,
+    ) -> Option<ion_core::OperatorCall> {
+        (cfg!(unix) && !self.setup.opts.read_only).then(|| ion_core::OperatorCall {
+            tool: "bash".into(),
+            args: serde_json::json!({"command": command}),
+            include_in_context,
+        })
+    }
+
     fn read_only(&self) -> bool {
         self.setup.opts.read_only
     }

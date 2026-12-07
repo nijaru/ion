@@ -39,6 +39,11 @@ pub fn fold_head(session: SessionId, records: &[Record]) -> Result<JournalHead, 
 
 pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
     if let Some(active) = &head.active {
+        if active.operator
+            && (!active.unstarted_calls.is_empty() || active.pending_intents.len() != 1)
+        {
+            return Err(transition("operator admission must commit its intent"));
+        }
         if active.generation == 0 {
             return Err(transition("start must bind authority in the same commit"));
         }
@@ -73,10 +78,17 @@ pub(crate) fn apply_entry(
         return Err(transition("nonconsecutive journal revision"));
     }
     match &rec.entry {
-        Entry::TurnStarted { turn, input, .. } => {
-            if head.active.is_some() || *turn != head.next_turn || input.role != Role::User {
+        Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => {
+            if head.active.is_some() || *turn != head.next_turn {
                 return Err(transition("invalid turn start"));
             }
+            let operator = match &rec.entry {
+                Entry::TurnStarted { input, .. } if input.role == Role::User => None,
+                Entry::OperatorStarted { call, .. } if call.args.is_object() => {
+                    Some(call.queued(seq))
+                }
+                _ => return Err(transition("invalid turn input")),
+            };
             head.next_turn = TurnId(
                 turn.0
                     .checked_add(1)
@@ -85,13 +97,14 @@ pub(crate) fn apply_entry(
             head.authority_hash = None;
             head.active = Some(Arc::new(ActiveTurnSummary {
                 turn: *turn,
+                operator: operator.is_some(),
                 next_attempt: AttemptId(1),
                 stopping: false,
                 generation: 0,
                 pending_intents: Default::default(),
                 children: Default::default(),
                 nested_roots: Default::default(),
-                unstarted_calls: Default::default(),
+                unstarted_calls: operator.into_iter().map(|call| (call.occ, call)).collect(),
                 steer_pending: false,
                 last_attempt_input_rev: Seq(0),
                 context_pruned: false,
@@ -155,12 +168,12 @@ pub(crate) fn apply_entry(
                     if let Some(attempt) = active.in_flight_attempt.take() {
                         active.next_attempt = next_attempt(attempt)?;
                     }
-                    if active.batch_empty() && !active.stopping {
+                    if !active.operator && active.batch_empty() && !active.stopping {
                         active.start_attempt(seq);
                     }
                 }
                 Entry::SteerAdmitted { input, .. } => {
-                    if active.stopping || input.role != Role::User {
+                    if active.operator || active.stopping || input.role != Role::User {
                         return Err(transition("invalid steering input"));
                     }
                     active.steer_pending = true;
@@ -253,9 +266,16 @@ pub(crate) fn apply_entry(
                     generation,
                     ..
                 } => {
+                    let policy = active.policy(tool).map(|p| {
+                        if active.operator {
+                            ReplayPolicy::Unsafe
+                        } else {
+                            p
+                        }
+                    });
                     if active.stopping
                         || *generation != active.generation
-                        || active.policy(tool) != Some(*replay)
+                        || policy != Some(*replay)
                     {
                         return Err(transition("invalid tool dispatch custody"));
                     }
@@ -327,7 +347,7 @@ pub(crate) fn apply_entry(
                     if !valid {
                         return Err(transition("tool result does not match dispatched work"));
                     }
-                    if active.batch_empty() && !active.stopping {
+                    if !active.operator && active.batch_empty() && !active.stopping {
                         active.start_attempt(seq);
                     }
                 }
@@ -361,6 +381,9 @@ impl ActiveTurnSummary {
     }
 
     fn can_end(&self, outcome: &TurnOutcome) -> bool {
+        if self.operator && !self.stopping {
+            return *outcome == TurnOutcome::Completed;
+        }
         match (outcome, &self.assistant_stop) {
             (TurnOutcome::Stopped, _) => self.stopping,
             _ if self.stopping => false,

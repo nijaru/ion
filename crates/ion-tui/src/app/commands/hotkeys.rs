@@ -12,6 +12,8 @@ const KEYS: &[&str] = &[
     "Ctrl+- · Undo",
     "Enter · Send or steer",
     "Alt+Enter · Queue follow-up",
+    "!command · Run a shell command without a model request",
+    "!!command · Run without adding to model context",
     "Alt+Up · Recall queued drafts",
     "Shift+Enter / Ctrl+J · New line",
     "Tab · Accept completion",

@@ -156,7 +156,7 @@ pub(super) fn head(db: &Connection) -> Result<JournalHead, JournalError> {
     head.last_activity_ms = last_activity_ms;
     let start = tx
         .query_row(
-            "SELECT seq FROM entries WHERE turn = ?1 AND kind = 'turn_started'
+            "SELECT seq FROM entries WHERE turn = ?1 AND kind IN ('turn_started', 'operator_started')
          AND NOT EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')",
             [last_turn],
             |row| row.get::<_, i64>(0),

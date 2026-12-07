@@ -132,6 +132,14 @@ pub trait TuiHost {
         Ok(())
     }
 
+    fn shell_call(
+        &self,
+        _command: &str,
+        _include_in_context: bool,
+    ) -> Option<ion_core::OperatorCall> {
+        None
+    }
+
     fn read_only(&self) -> bool {
         false
     }
