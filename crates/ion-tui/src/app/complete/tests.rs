@@ -73,56 +73,6 @@ fn slash_filters_paints_completes_and_executes() {
     );
 }
 
-#[tokio::test]
-async fn skill_enter_uses_the_typed_name_not_the_highlight_and_keeps_failed_drafts() {
-    use crate::{SkillCommand, TuiHost};
-
-    struct Host;
-    impl TuiHost for Host {
-        async fn expand_skill(&self, skill: SkillCommand, args: String) -> Result<String, String> {
-            match skill.name.as_str() {
-                "review" => Ok(format!("review body: {args}")),
-                _ => Err("manifest removed".into()),
-            }
-        }
-    }
-
-    let mut app = TuiApp::new(80, 24);
-    app.skills_loaded(Ok(["review", "review-more"]
-        .map(|name| SkillCommand {
-            name: name.into(),
-            path: name.into(),
-        })
-        .into()));
-    feed(&mut app, b"/skill:rev\r");
-    assert_eq!(app.skill_submit.take(), Some(false));
-    app.invoke_skill(&Host, false).await;
-    assert_eq!(app.composer.text(), "/skill:rev");
-    assert!(app.status.as_deref().unwrap().contains("Unknown skill"));
-    assert_eq!(app.next_action(), None);
-
-    feed(&mut app, b"iew\x1b[B\t");
-    assert_eq!(app.composer.text(), "/skill:review-more ");
-    feed(&mut app, b"task\r");
-    assert_eq!(app.skill_submit.take(), Some(false));
-    app.invoke_skill(&Host, false).await;
-    assert_eq!(app.composer.text(), "/skill:review-more task");
-    assert!(app.status.as_deref().unwrap().contains("manifest removed"));
-    assert_eq!(app.next_action(), None);
-
-    app.composer.clear();
-    feed(&mut app, b"/skill:review\x1b[B\r");
-    assert_eq!(app.skill_submit.take(), Some(false));
-    app.invoke_skill(&Host, false).await;
-    assert_eq!(
-        app.next_action(),
-        Some(Action::Submit {
-            intent: Intent::Start,
-            text: "review body: ".into()
-        })
-    );
-}
-
 #[test]
 fn hidden_popup_keys_fall_through_even_before_resize_paints() {
     for mode in [Mode::Inline, Mode::Fullscreen] {

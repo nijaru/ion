@@ -23,7 +23,7 @@ struct Undo {
     text: Box<str>,
     caret: usize,
     affinity: RowAffinity,
-    literal_bang: bool,
+    literal: bool,
 }
 
 impl Undo {
@@ -44,7 +44,8 @@ pub struct Composer {
     history_bytes: usize,
     recall: Option<usize>,
     saved: Option<(String, usize, RowAffinity, bool)>,
-    literal_bang: bool,
+    literal: bool,
+    rev: u64,
     before_history: Option<(usize, RowAffinity)>,
     undo: VecDeque<Undo>,
     undo_bytes: usize,
@@ -88,15 +89,24 @@ impl Composer {
         self.remember_as(text, false)
     }
 
-    pub(crate) fn literal_bang(&self) -> bool {
-        self.literal_bang
+    pub(crate) fn literal(&self) -> bool {
+        self.literal
     }
 
-    pub(crate) fn protect_bang(&mut self) {
-        self.literal_bang = self.text.trim_start().starts_with('!');
+    pub(crate) fn rev(&self) -> u64 {
+        self.rev
     }
 
-    pub(crate) fn remember_as(&mut self, text: String, literal: bool) -> Result<(), String> {
+    pub(crate) fn protect_prompt(&mut self) {
+        self.literal = command_prefix(&self.text).is_some();
+    }
+
+    pub(crate) fn remember_prompt(&mut self, text: String) -> Result<(), String> {
+        let literal = command_prefix(&text).is_some();
+        self.remember_as(text, literal)
+    }
+
+    fn remember_as(&mut self, text: String, literal: bool) -> Result<(), String> {
         const ENTRIES: usize = 200;
         if text.len() > PASTE_LIMIT || text.trim().is_empty() {
             return Err(text);
@@ -125,7 +135,8 @@ impl Composer {
     pub fn take(&mut self) -> String {
         self.clear_undo();
         self.caret = 0;
-        self.literal_bang = false;
+        self.literal = false;
+        self.rev += 1;
         self.detach();
         std::mem::take(&mut self.text)
     }
@@ -161,14 +172,16 @@ impl Composer {
                 text: self.text[range.clone()].into(),
                 caret: self.caret,
                 affinity: self.affinity,
-                literal_bang: self.literal_bang,
+                literal: self.literal,
             });
             self.undo_bytes += bytes;
         }
+        let prefix = self.literal.then(|| command_prefix(&self.text)).flatten();
+        self.rev += 1;
         self.detach();
         self.text.replace_range(range, text);
-        // Editing a recalled or launched prompt must not silently turn it into code.
-        self.literal_bang &= self.text.trim_start().starts_with('!');
+        // Editing a recalled prompt must not silently turn it into a command.
+        self.literal = prefix.is_some() && prefix == command_prefix(&self.text);
         self.caret = self.boundary(at);
     }
 
@@ -186,7 +199,8 @@ impl Composer {
         let caret = self.caret + text.len();
         text.push_str(&self.text);
         self.text = text;
-        self.literal_bang &= self.text.trim_start().starts_with('!');
+        self.literal = false;
+        self.rev += 1;
         self.detach();
         self.caret = self.boundary(caret);
     }
@@ -242,7 +256,8 @@ impl Composer {
                 self.text.replace_range(edit.range, &edit.text);
                 self.caret = edit.caret;
                 self.affinity = edit.affinity;
-                self.literal_bang = edit.literal_bang;
+                self.literal = edit.literal;
+                self.rev += 1;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
             Key::Delete | Key::Ctrl('d') if self.caret < self.text.len() => {
@@ -417,7 +432,7 @@ impl Composer {
                         std::mem::take(&mut self.text),
                         caret,
                         affinity,
-                        self.literal_bang,
+                        self.literal,
                     ));
                 }
                 self.recall(n, false);
@@ -452,15 +467,24 @@ impl Composer {
             self.text.clone_from(&entry.text);
             self.recall = Some(n);
             self.caret = if down { self.text.len() } else { 0 };
-            self.literal_bang = entry.literal;
-        } else if let Some((s, caret, affinity, literal_bang)) = self.saved.take() {
+            self.literal = entry.literal;
+            self.rev += 1;
+        } else if let Some((s, caret, affinity, literal)) = self.saved.take() {
             self.text = s;
             self.caret = caret;
             self.affinity = affinity;
-            self.literal_bang = literal_bang;
+            self.literal = literal;
             self.recall = None;
+            self.rev += 1;
         }
     }
+}
+
+fn command_prefix(text: &str) -> Option<u8> {
+    text.trim_start()
+        .bytes()
+        .next()
+        .filter(|b| matches!(b, b'/' | b'!'))
 }
 
 fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {

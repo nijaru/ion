@@ -109,6 +109,7 @@ pub(super) struct Complete {
     token: Option<Token>,
     skills: Option<Result<Vec<super::SkillCommand>, String>>,
     cwd: Option<PathBuf>,
+    cwd_gen: u64,
     files: Option<Vec<String>>,
     scan: Option<u64>,
     scan_id: u64,
@@ -128,8 +129,17 @@ impl Complete {
             .max(usize::from(self.empty_text().is_some()))
     }
 
-    pub(super) fn needs_skills(&self, submit: bool) -> bool {
-        self.skills.is_none() && (submit || matches!(self.token, Some(Token::Skill(_))))
+    pub(super) fn skill_scan(&self, submit: bool) -> Option<(u64, &Path)> {
+        (self.skills.is_none()
+            && (submit || !self.dismissed && matches!(self.token, Some(Token::Skill(_)))))
+        .then_some((self.cwd_gen, self.cwd.as_deref()?))
+    }
+
+    pub(super) fn skill(&self, name: &str) -> Option<Result<Option<super::SkillCommand>, &str>> {
+        Some(match self.skills.as_ref()? {
+            Ok(rows) => Ok(rows.iter().find(|s| s.name == name).cloned()),
+            Err(err) => Err(err),
+        })
     }
 
     fn skills(&self) -> &[super::SkillCommand] {
@@ -289,23 +299,32 @@ impl TuiApp {
     }
 
     pub(super) fn update_complete(&mut self) {
-        if self.mode == Mode::Viewer || self.menu.is_some() {
-            return;
-        }
-        let token = Token::at(self.composer.text(), self.composer.caret());
         let cwd = self.footer.settings.as_ref().map(|s| s.cwd.as_path());
         let c = &mut self.complete;
         let moved = c.cwd.as_deref() != cwd;
         if moved {
-            c.invalidate_paint();
             c.cwd = cwd.map(Path::to_path_buf);
+            c.cwd_gen += 1;
             c.files = None;
             c.scan = None;
-        }
-        if c.token == token && (!moved || c.dismissed) {
-            if moved {
-                c.choices.clear();
+            c.skills = None;
+            c.choices.clear();
+            c.invalidate_paint();
+            if !c.dismissed {
+                c.token = None;
             }
+            self.skill_submit.clear();
+        }
+        if self.mode == Mode::Viewer || self.menu.is_some() {
+            return;
+        }
+        if self.draft_is_literal() {
+            self.dismiss_complete();
+            return;
+        }
+        let token = Token::at(self.composer.text(), self.composer.caret());
+        let c = &mut self.complete;
+        if c.token == token {
             return;
         }
         match &token {
@@ -323,7 +342,14 @@ impl TuiApp {
         c.rebuild(None);
     }
 
-    pub(super) fn skills_loaded(&mut self, rows: Result<Vec<super::SkillCommand>, String>) {
+    pub(super) fn skills_loaded(
+        &mut self,
+        id: u64,
+        rows: Result<Vec<super::SkillCommand>, String>,
+    ) {
+        if self.complete.cwd_gen != id {
+            return;
+        }
         self.complete.skills = Some(rows.map(|mut rows| {
             rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             rows
@@ -332,34 +358,6 @@ impl TuiApp {
             self.complete.rebuild(None);
         }
         self.scheduler.immediate();
-    }
-
-    pub(super) async fn invoke_skill(&mut self, host: &impl super::TuiHost, follow_up: bool) {
-        let Some(cmd) = self.composer.text().trim_start().strip_prefix(SKILL) else {
-            return;
-        };
-        let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
-        if let Some(Err(err)) = &self.complete.skills {
-            self.status = Some(format!("Could not list skills: {err}"));
-            return;
-        }
-        let Some(skill) = self.complete.skills().iter().find(|s| s.name == name) else {
-            self.status = Some(if name.is_empty() {
-                "Choose a skill with Tab".into()
-            } else {
-                format!("Unknown skill {name:?}")
-            });
-            return;
-        };
-        match host.expand_skill(skill.clone(), args.trim().into()).await {
-            Ok(text) => {
-                self.composer.take();
-                self.status = None;
-                self.queue_prompt(text, follow_up);
-                self.update_complete();
-            }
-            Err(err) => self.status = Some(format!("Could not load skill {name}: {err}")),
-        }
     }
 
     pub(super) fn file_scan(&self) -> Option<(u64, &Path)> {

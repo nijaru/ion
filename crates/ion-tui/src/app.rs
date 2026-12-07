@@ -22,6 +22,7 @@ mod history;
 mod host;
 mod inline;
 mod shell;
+mod skill;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -139,7 +140,7 @@ pub struct TuiApp {
     menu: Option<commands::Menu>,
     menu_token: u64,
     complete: complete::Complete,
-    skill_submit: Option<bool>,
+    skill_submit: skill::Submit,
     search: Option<history::Search>,
     log: Option<history::log::Log>,
     live_dirty: bool,
@@ -197,7 +198,7 @@ impl TuiApp {
             menu: None,
             menu_token: 0,
             complete: complete::Complete::default(),
-            skill_submit: None,
+            skill_submit: skill::Submit::default(),
             search: None,
             log: None,
             live_dirty: false,
@@ -462,9 +463,11 @@ impl TuiApp {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let literal = !matches!(rec.entry, Entry::OperatorStarted { .. })
-                && text.trim_start().starts_with('!');
-            let _ = self.composer.remember_as(text, literal);
+            let _ = if matches!(rec.entry, Entry::OperatorStarted { .. }) {
+                self.composer.remember(text)
+            } else {
+                self.composer.remember_prompt(text)
+            };
         }
         self.scheduler.immediate();
     }

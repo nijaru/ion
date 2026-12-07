@@ -24,6 +24,8 @@ use rustix::{
     termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
 };
 
+#[path = "terminal/skills.rs"]
+mod skills;
 #[path = "terminal/workflow.rs"]
 mod workflow;
 
@@ -48,9 +50,10 @@ async fn fixture() {
         return;
     };
     let dir = std::env::temp_dir().join(format!("ion-tui-mismatch-{}", std::process::id()));
-    if scenario == "workflow" {
-        workflow::fixture(&dir).await;
-        return;
+    match scenario.as_str() {
+        "workflow" => return workflow::fixture(&dir).await,
+        "skills" => return skills::fixture().await,
+        _ => {}
     }
     let resp = if scenario == "compact" {
         Response {

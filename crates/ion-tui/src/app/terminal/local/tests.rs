@@ -310,6 +310,30 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
 }
 
 #[test]
+fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
+    let mut app = TuiApp::new(80, 24);
+    let text = "  /skill:review exact task";
+    app.composer.insert("  //skill:review exact task");
+    app.key(crate::Key::Enter);
+    let action = app.next_action().unwrap();
+    completed(
+        &mut app,
+        action,
+        Err(ion_wire::WireError::Auth("No model available".into()).into()),
+    )
+    .unwrap();
+    assert_eq!(app.composer.text(), text);
+    app.key(crate::Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: text.into(),
+        })
+    );
+}
+
+#[test]
 fn stopping_restores_all_followups_with_the_original_draft() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);

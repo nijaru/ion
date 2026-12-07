@@ -55,7 +55,7 @@ mod local {
         actions::{compact_status, host_action, multi_provider, save_prefs},
         artifacts, auth, editor, replay,
     };
-    use crate::app::{footer::Footer, history::log::Log, turns::Admission};
+    use crate::app::{footer::Footer, history::log::Log, skill, turns::Admission};
     use crate::{Action, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
 
     #[path = "commands.rs"]
@@ -163,6 +163,7 @@ mod local {
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
         let (mut observer, status) = session.observe_with_status().await?;
         app.footer = Footer::read(session, host, multi_provider(host)).await?;
+        app.update_complete();
         app.auto_compact_locked = host.auto_compact_locked();
         if let Some(s) = &app.footer.settings {
             app.auto_compact = s.auto_compact;
@@ -201,7 +202,7 @@ mod local {
         let mut log_page = None;
         let mut log_find = None;
         let mut files = None;
-        let mut skills_load = None;
+        let mut skills = skill::Jobs::new();
         let mut sessions_load = None;
         let mut sessions_rest = None;
         let mut models_load = None;
@@ -211,19 +212,6 @@ mod local {
             let now = Instant::now();
             let open = tty.read(now, events)?;
             app.input(events)?;
-            if skills_load.is_none()
-                && app.complete.needs_skills(app.skill_submit.is_some())
-                && let Some(settings) = &app.footer.settings
-            {
-                skills_load = Some(Box::pin(host.discover_skills(settings.cwd.clone())));
-            }
-            if let Some(follow_up) = app.skill_submit.take() {
-                if let Some(load) = skills_load.take() {
-                    app.skills_loaded(load.await);
-                }
-                app.invoke_skill(host, follow_up).await;
-                app.scheduler.immediate();
-            }
             if std::mem::take(&mut app.cancel_compact)
                 && let Some(job) = &compact
             {
@@ -254,9 +242,16 @@ mod local {
                 clear_dock(app, out, false).await?;
                 return Ok(None);
             }
+            let mut drained = open && events.is_empty();
+            #[cfg(unix)]
+            {
+                drained &= !tty.input_pending();
+            }
             if command.is_none()
                 && let Some(action) = app.next_action()
             {
+                // Host actions may await while newer keystrokes accumulate.
+                drained = false;
                 match action {
                     Action::Submit { .. }
                     | Action::Shell(_)
@@ -295,7 +290,14 @@ mod local {
                         }
                     }
                 }
+                app.update_complete();
             }
+            skills.sync(
+                app,
+                drained,
+                |cwd| host.discover_skills(cwd),
+                |skill, args| skill::expand(host, skill, args),
+            );
             let request = app.models_request();
             if models_load.as_ref().map(|(id, _)| *id) != request {
                 models_load = request.map(|id| {
@@ -418,14 +420,10 @@ mod local {
                     );
                     app.scheduler.immediate();
                 }
-                rows = async {
-                    match &mut skills_load {
-                        Some(load) => load.await,
-                        None => pending().await,
+                loaded = skills.wait() => {
+                    if let Some((id, rows)) = loaded {
+                        app.skills_loaded(id, rows);
                     }
-                } => {
-                    skills_load = None;
-                    app.skills_loaded(rows);
                 }
                 (id, paths) = async {
                     match &mut files {

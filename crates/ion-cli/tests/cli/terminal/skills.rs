@@ -2,11 +2,23 @@ use super::{
     sessions::{request, say},
     *,
 };
+use ion_core::SqliteHistory;
+
+const SKILL: &str = "/skill:private-report";
+const BODY: &str = "Use the private report procedure.";
+
+fn skill(cli: &Cli, name: &str, hidden: bool, body: &str) {
+    let dir = cli.user_home().join(".agents/skills").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: Fixture description for {name}\ndisable-model-invocation: {hidden}\n---\n{body}\n"),
+    )
+    .unwrap();
+}
 
 #[tokio::test]
 async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
-    const SKILL: &str = "/skill:private-report";
-    const BODY: &str = "Use the private report procedure.";
     const OTHER: &str = "Use the unrelated report procedure.";
     const TASK: &str = "Summarize the sample.";
 
@@ -15,19 +27,8 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let cwd = cli.path().join("workspace");
     fs::create_dir(&cwd).unwrap();
-    let skills = cli.user_home().join(".agents/skills");
-    for (name, hidden, body) in [
-        ("private-report", true, BODY),
-        ("other-report", false, OTHER),
-    ] {
-        let dir = skills.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: Fixture description for {name}\ndisable-model-invocation: {hidden}\n---\n{body}\n"),
-        )
-        .unwrap();
-    }
+    skill(&cli, "private-report", true, BODY);
+    skill(&cli, "other-report", false, OTHER);
 
     let mut tty = Pty::open(cli.cmd(["--no-session", "--read-only"]).current_dir(&cwd));
     tty.ready().await;
@@ -89,4 +90,121 @@ async fn interactive_skill_completion_expands_only_the_exact_unescaped_name() {
         tty.send("/quit\r").await;
         tty.done().await;
     }
+}
+
+async fn literal(tty: &mut Pty, sock: &TcpListener, keys: &str, reply: &str) {
+    tty.send(keys).await;
+    let (mut conn, req) = request(sock).await;
+    assert_literal(&req);
+    say(&mut conn, reply).await;
+    tty.until(reply).await;
+}
+
+fn assert_literal(req: &Value) {
+    let msg = req["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(msg["role"], "user");
+    assert_eq!(msg["content"], SKILL);
+    assert!(!req.to_string().contains(BODY), "{req}");
+}
+
+async fn settled(history: &SqliteHistory) {
+    timeout(WAIT, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(5));
+        while history.unfinished_turn().unwrap().is_some() {
+            poll.tick().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn escaped_skills_stay_literal_in_history_and_after_reopen() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    skill(&cli, "private-report", true, BODY);
+    let path = cli.path().join("saved.db");
+    let start = || Pty::open(cli.cmd(["--read-only", "--session"]).arg(&path));
+    let mut tty = start();
+    tty.ready().await;
+    literal(
+        &mut tty,
+        &sock,
+        &format!("/{SKILL}\r"),
+        "first literal accepted",
+    )
+    .await;
+    let history = SqliteHistory::open(&path).unwrap();
+    settled(&history).await;
+    literal(
+        &mut tty,
+        &sock,
+        "\x1b[A\x1b[B\x1b[A\r",
+        "recalled literal accepted",
+    )
+    .await;
+    settled(&history).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = start();
+    tty.reply_cursor().await;
+    tty.until("recalled literal accepted").await;
+    literal(&mut tty, &sock, "\x1b[A\r", "reopened literal accepted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn rejected_skill_prompt_stays_literal_when_recalled_and_retried() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let store = ion_coding::auth::AuthStore::new(home);
+    store
+        .save_api_key("local", "old-fixture-key".into())
+        .await
+        .unwrap();
+    skill(&cli, "private-report", true, BODY);
+    let path = cli.path().join("saved.db");
+    let mut tty = Pty::open(
+        cli.cmd(["--read-only", "--session"])
+            .arg(&path)
+            .env("VISUAL", "sh -c 'echo EDITOR_WAITING; read -r line'"),
+    );
+    tty.ready().await;
+    tty.send("hold this turn\r").await;
+    let (mut conn, headers, _) = crate::auth::request(&sock, "/v1/chat/completions").await;
+    assert_eq!(headers["authorization"], "Bearer old-fixture-key");
+    // Hold the terminal loop in the editor while the actor settles. Logout then
+    // reaches the idle actor before the terminal can dispatch the queued prompt.
+    tty.send(&format!("/{SKILL}\x1b[13;3u\x07")).await;
+    tty.until("EDITOR_WAITING").await;
+    say(&mut conn, "held turn settled").await;
+    let history = SqliteHistory::open(&path).unwrap();
+    settled(&history).await;
+    let rev = history.rev().unwrap();
+    tty.send("\n").await;
+    tty.until("\x1b[2G\x1b[6n\x1b8").await;
+    tty.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R/logout local\rnewer draft")
+        .await;
+    tty.until("No model available").await;
+    assert_eq!(history.rev().unwrap(), rev);
+    assert!(store.api_key("local").unwrap().is_none());
+
+    tty.send("\x15").await;
+    super::auth::login_key(&mut tty, "local").await;
+    tty.until("Saved API key for local").await;
+    tty.send("\x1b[A\r").await;
+    let (mut conn, headers, req) = crate::auth::request(&sock, "/v1/chat/completions").await;
+    assert_eq!(
+        headers["authorization"],
+        format!("Bearer {}", super::auth::KEY)
+    );
+    assert_literal(&decode(&req));
+    say(&mut conn, "retried literal accepted").await;
+    tty.until("retried literal accepted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
 }

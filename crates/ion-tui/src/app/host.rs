@@ -136,10 +136,12 @@ pub trait TuiHost {
         Vec::new()
     }
 
+    /// Like file discovery, this is polled alongside input and may be dropped.
     async fn discover_skills(&self, _cwd: PathBuf) -> Result<Vec<SkillCommand>, String> {
         Ok(Vec::new())
     }
 
+    /// Offload blocking reads. The terminal drops this future when the draft changes.
     async fn expand_skill(&self, _skill: SkillCommand, _args: String) -> Result<String, String> {
         Err("Skill commands are unavailable".into())
     }

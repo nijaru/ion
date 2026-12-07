@@ -85,7 +85,7 @@ impl TuiApp {
             if self.menu.is_some() || self.mode != mode {
                 self.complete.invalidate_paint();
             }
-            if pasted || self.literal_draft.as_deref() == Some(self.composer.text()) {
+            if pasted {
                 self.dismiss_complete();
             } else {
                 self.update_complete();
@@ -107,8 +107,7 @@ impl TuiApp {
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || self.mode != Mode::Inline && matches!(event, TermEvent::MouseWheel(_)));
             self.step(event, None)?;
-            if self.skill_submit.is_some()
-                || moved
+            if moved
                 || (!menu && self.menu.is_some())
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
                 || matches!(
@@ -153,6 +152,9 @@ impl TuiApp {
         }
         if self.mode == Mode::Viewer {
             return self.viewer_key(key);
+        }
+        if key == Key::Escape && self.cancel_skill() {
+            return true;
         }
         if self.complete_key(key) {
             return true;
@@ -276,7 +278,7 @@ impl TuiApp {
             return;
         }
         let text = self.composer.text();
-        let literal = self.literal_draft.as_deref() == Some(text) || self.composer.literal_bang();
+        let literal = self.draft_is_literal();
         let start = text.len() - text.trim_start().len();
         let escaped = !literal && text[start..].starts_with("//");
         let skill = !literal && text[start..].starts_with(SKILL);
@@ -290,25 +292,12 @@ impl TuiApp {
             self.submit_shell(key == Key::Enter);
             return;
         }
-        if self.operator && !self.passive && key == Key::Enter {
-            self.status = Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
-            return;
-        }
-        if self
-            .footer
-            .settings
-            .as_ref()
-            .is_some_and(|s| !s.model_available)
-        {
-            self.status = Some("No model configured; run /login and /model".into());
-            return;
-        }
-        if self.passive && self.starting == super::turns::Admission::Idle {
-            self.status = Some("Turn paused; run /recover or /new".into());
+        let follow_up = key == Key::AltEnter;
+        if !self.can_submit_prompt(follow_up) {
             return;
         }
         if skill {
-            self.skill_submit = Some(key == Key::AltEnter);
+            self.skill_submit.start(self.composer.rev(), follow_up);
             return;
         }
         let mut text = self.composer.take();
@@ -317,13 +306,38 @@ impl TuiApp {
         if escaped {
             text.remove(start);
         }
-        self.queue_prompt(text, key == Key::AltEnter);
+        self.queue_prompt(text, follow_up);
+    }
+
+    pub(super) fn can_submit_prompt(&mut self, follow_up: bool) -> bool {
+        if self.operator && !self.passive && !follow_up {
+            self.status = Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
+        } else if self
+            .footer
+            .settings
+            .as_ref()
+            .is_some_and(|s| !s.model_available)
+        {
+            self.status = Some("No model configured; run /login and /model".into());
+        } else if self.passive && self.starting == super::turns::Admission::Idle {
+            self.status = Some("Turn paused; run /recover or /new".into());
+        } else {
+            return true;
+        }
+        false
     }
 
     pub(super) fn hold_prompt(&mut self, text: &str) {
         self.composer.paste(text);
-        self.composer.protect_bang();
-        self.literal_draft = Some(self.composer.text().into());
+        if text.trim_start().starts_with('!') {
+            self.composer.protect_prompt();
+        } else {
+            self.literal_draft = Some(self.composer.text().into());
+        }
+    }
+
+    pub(super) fn draft_is_literal(&self) -> bool {
+        self.composer.literal() || self.literal_draft.as_deref() == Some(self.composer.text())
     }
 
     pub(super) fn check_literal_draft(&mut self) {

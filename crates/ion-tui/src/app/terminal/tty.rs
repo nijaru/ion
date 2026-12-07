@@ -229,6 +229,10 @@ impl Terminal {
         Ok(true)
     }
 
+    pub fn input_pending(&self) -> bool {
+        !self.early.is_empty() || self.deadline.is_some() || self.paste.active
+    }
+
     fn finish(&mut self, events: &mut VecDeque<TermEvent>) -> bool {
         self.eof = true;
         events.extend(self.decoder.finish());

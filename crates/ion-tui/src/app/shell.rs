@@ -9,9 +9,7 @@ pub(super) fn parse(text: &str) -> Option<(&str, bool)> {
 impl TuiApp {
     pub(super) fn shell_draft(&self) -> Option<(&str, bool)> {
         let text = self.composer.text();
-        (self.literal_draft.as_deref() != Some(text) && !self.composer.literal_bang())
-            .then(|| parse(text))
-            .flatten()
+        (!self.draft_is_literal()).then(|| parse(text)).flatten()
     }
 
     pub(super) fn restore_shell(&mut self, text: String, reason: &str) {
@@ -57,7 +55,7 @@ mod tests {
     fn recalled_literal_bang_prompt_is_not_a_shell_command() {
         let mut app = TuiApp::new(80, 24);
         app.composer
-            .remember_as("!literal operator question".into(), true)
+            .remember_prompt("!literal operator question".into())
             .unwrap();
         app.key(Key::Up);
         app.key(Key::End);
