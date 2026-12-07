@@ -146,7 +146,11 @@ impl Menu {
     }
 
     pub fn description(&self) -> Option<&'static str> {
-        match self.picker.selected()?.id {
+        let row = self.picker.selected()?;
+        match row.id {
+            Choice::Model(_) if !row.available => {
+                Some("Unavailable: check /login or run ion doctor")
+            }
             Choice::Setting(setting) => Some(setting.description()),
             _ => None,
         }
