@@ -39,6 +39,7 @@ pub struct ReplaySource {
 impl ReplaySource {
     fn matches(&self, model: &ModelRef, api: Option<WireFormat>) -> bool {
         self.model == *model
+            && self.api.is_some()
             && self.api == api
             && !model.provider.0.is_empty()
             && !model.model.0.is_empty()

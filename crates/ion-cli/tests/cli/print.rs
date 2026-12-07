@@ -31,6 +31,87 @@ fn answer(text: &str, reason: &str) -> [Value; 2] {
     ]
 }
 
+#[tokio::test]
+async fn reopening_on_another_route_does_not_export_the_previous_models_reasoning() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    for (provider, model) in [("local", "a"), ("local", "b"), ("peer", "a")] {
+        success(
+            cli.run(&["use", provider, model, "--wire", "chat", "--endpoint", &url])
+                .await,
+        );
+    }
+    for name in ["left", "right"] {
+        fs::write(cli.path().join(name), format!("contents of {name}")).unwrap();
+    }
+    let run = cli.run(&[
+        "--session",
+        "replay.db",
+        "--model",
+        "local/a",
+        "-p",
+        "read both",
+    ]);
+    let serve = async {
+        let calls: Vec<_> = ["left", "right"].iter().enumerate().map(|(i, name)| json!({
+            "index":i,"id":format!("call_{name}"),"function":{"name":"read","arguments":json!({"path":name}).to_string()}
+        })).collect();
+        request(&sock, &[
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":"private-replay-sentinel","content":"Reading both files.","tool_calls":calls}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]})
+        ]).await;
+        request(&sock, &answer("Read both.", "stop")).await
+    };
+    let (out, same) = timeout(WAIT, async { tokio::join!(run, serve) })
+        .await
+        .unwrap();
+    success(out);
+    let mut same = Some(same);
+    for route in ["local/a", "local/b", "peer/a", "local/a"] {
+        let req = match same.take() {
+            Some(req) => req,
+            None => {
+                capture(
+                    &cli,
+                    &sock,
+                    &["--session", "replay.db", "--model", route, "-p", "continue"],
+                    "",
+                )
+                .await
+                .1
+            }
+        };
+        let messages = msgs(&req);
+        let at = messages
+            .iter()
+            .position(|m| m["content"] == "Reading both files.")
+            .unwrap();
+        let msg = &messages[at];
+        if route == "local/a" {
+            assert_eq!(msg["reasoning_content"], "private-replay-sentinel");
+        } else {
+            assert!(
+                !req.to_string().contains("private-replay-sentinel"),
+                "{route} received earlier reasoning"
+            );
+        }
+        for (i, name) in ["left", "right"].iter().enumerate() {
+            let result = &messages[at + i + 1];
+            assert_eq!(result["role"], "tool");
+            assert_eq!(msg["tool_calls"][i]["id"], result["tool_call_id"]);
+            assert!(
+                result["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("contents of {name}"))
+            );
+        }
+    }
+    let history = success(cli.run(&["inspect", "replay.db", "--json"]).await);
+    assert!(history.contains("private-replay-sentinel"));
+}
+
 fn msgs(req: &Value) -> &[Value] {
     req["messages"].as_array().unwrap()
 }

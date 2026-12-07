@@ -115,7 +115,7 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     assert_eq!(val["messages"][2]["content"][1]["tool_use_id"], "b");
     assert_eq!(val["messages"][2]["content"][0]["tool_use_id"], "a");
     assert_eq!(
-        val["messages"][2]["content"][0]["content"][1]["source"]["media_type"],
+        val["messages"][2]["content"][3]["source"]["media_type"],
         "image/png"
     );
     assert_eq!(val["tools"][0]["input_schema"]["type"], "object");

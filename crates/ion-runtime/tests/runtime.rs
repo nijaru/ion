@@ -26,7 +26,13 @@ mod scheduling;
 #[path = "runtime/terminal.rs"]
 mod terminal;
 
-async fn reasoning_is_bound_to_the_model_that_completed_each_turn() {
+use ion_runtime::{
+    ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,
+};
+use serde_json::Value;
+
+#[tokio::test]
+async fn providers_without_a_declared_api_receive_only_public_history() {
     use ion_runtime::{Runtime, ScriptedProvider};
     use std::sync::Arc;
 
@@ -78,7 +84,7 @@ async fn reasoning_is_bound_to_the_model_that_completed_each_turn() {
             .collect::<Vec<_>>()
     };
     assert!(reasons(1).is_empty());
-    assert_eq!(reasons(2), ["first private"]);
+    assert!(reasons(2).is_empty());
     for req in &reqs[1..] {
         assert_eq!(
             req.messages[1].parts.last().unwrap().text(),
@@ -87,6 +93,7 @@ async fn reasoning_is_bound_to_the_model_that_completed_each_turn() {
     }
     session.close().await.unwrap();
 }
+
 fn model() -> ModelRef {
     ModelRef {
         provider: ProviderId("script".into()),

@@ -140,7 +140,7 @@ fn route(provider: &str) -> ReplaySource {
             provider: ProviderId(provider.into()),
             model: ModelId("model".into()),
         },
-        api: None,
+        api: Some(ion_wire::WireFormat::ChatCompletions),
     }
 }
 fn reasoning() -> ContentPart {

@@ -281,6 +281,7 @@ fn responses_requests_reasoning_conditionally_and_shapes_tool_output() {
     assert_eq!(out["reasoning"], json!({"effort":"high","summary":"auto"}));
 }
 
+#[test]
 fn legacy_reasoning_is_never_promoted_to_visible_text_by_a_codec() {
     let mut req = request("gateway");
     let old: ContentPart = serde_json::from_value(json!({"Reasoning": {
@@ -309,6 +310,7 @@ fn legacy_reasoning_is_never_promoted_to_visible_text_by_a_codec() {
         }
     }
 }
+#[test]
 fn responses_replays_full_input_if_retained_ids_would_change() {
     let mut req = request("openai");
     req.messages
@@ -327,6 +329,7 @@ fn responses_replays_full_input_if_retained_ids_would_change() {
     assert_eq!(out["input"][1]["call_id"], out["input"][2]["call_id"]);
 }
 
+#[test]
 fn chat_drops_unknown_foreign_and_standalone_reasoning() {
     let mut req = request("llama.cpp");
     let signed = ContentPart::Reasoning {
@@ -374,6 +377,7 @@ fn chat_drops_unknown_foreign_and_standalone_reasoning() {
         assert!(!out.to_string().contains("plan"));
     }
 }
+#[test]
 fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
     let mut req = request("gemini");
     req.model.model.0 = "models/gemini-2.5-pro".into();
