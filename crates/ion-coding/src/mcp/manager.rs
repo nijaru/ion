@@ -4,14 +4,14 @@ use std::{
 };
 
 use ion_runtime::{
-    CancellationToken, CatalogHandle, ToolContext, ToolError, ToolOutput, capture_limit,
+    CancellationToken, RestoreTools, RestoredTools, ToolContext, ToolError, ToolOutput,
+    capture_limit,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::{
-    McpError,
     client::{Client, FRAME_LIMIT, Fault, Gate, Reply, Secrets},
     clip,
     config::{McpConfig, Server},
@@ -78,43 +78,46 @@ impl McpManager {
             closed: CancellationToken::new(),
         }
     }
+}
 
-    /// Rediscovers and stages the requested MCP tools for a session.
-    pub async fn restore_tools(
-        &self,
-        catalog: &CatalogHandle,
-        names: &[String],
-    ) -> Result<Vec<String>, McpError> {
-        let gate = Gate::new(&self.closed, &self.closed);
-        gate.check()?;
-        let mut tools = Vec::new();
-        let names: BTreeSet<_> = names.iter().map(String::as_str).collect();
-        for (server, remote) in self.servers.iter() {
-            let mut wanted = names
+impl RestoreTools for McpManager {
+    fn restore(&self, names: Vec<String>) -> RestoredTools<'_> {
+        Box::pin(async move {
+            let gate = Gate::new(&self.closed, &self.closed);
+            gate.check()?;
+            let mut tools = Vec::new();
+            let names: BTreeSet<_> = names
                 .iter()
-                .copied()
-                .filter(|name| belongs_to(name, server))
-                .peekable();
-            if wanted.peek().is_none() {
-                continue;
+                .map(String::as_str)
+                .filter(|n| n.starts_with("mcp__"))
+                .collect();
+            if names.len() > super::discovery::MAX_ACTIVE {
+                return Err(ToolError::InvalidArgs("too many recorded MCP tools".into()));
             }
-            let listed = remote.list(server, false, &gate).await?;
-            tools.extend(
-                wanted
-                    .filter_map(|name| listed.get(name))
-                    .map(|tool| self.registration(tool.clone())),
-            );
-        }
-        gate.check()?;
-        catalog
-            .extend_bounded(
-                tools,
-                super::discovery::REMOTE_PREFIX,
-                super::discovery::MAX_ACTIVE,
-            )
-            .map_err(|err| ToolError::InvalidArgs(err.to_string()))
+            for (server, remote) in self.servers.iter() {
+                let wanted: Vec<_> = names
+                    .iter()
+                    .copied()
+                    .filter(|name| belongs_to(name, server))
+                    .collect();
+                if wanted.is_empty() {
+                    continue;
+                }
+                let listed = remote.list(server, true, &gate).await?;
+                tools.extend(
+                    wanted
+                        .into_iter()
+                        .filter_map(|name| listed.get(name))
+                        .map(|tool| self.registration(tool.clone())),
+                );
+            }
+            gate.check()?;
+            Ok(tools)
+        })
     }
+}
 
+impl McpManager {
     /// Stops new requests and joins the owned stdio subprocesses.
     pub async fn close(&self) -> Result<(), ToolError> {
         self.closed.cancel();

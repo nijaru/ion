@@ -106,7 +106,10 @@ impl<'a> Host<'a> {
                 tools.push(Arc::new(ion_runtime::CompactTool));
             }
             let tools = ion_runtime::ToolCatalog::new(tools)?;
-            self.replace_env(setup.env, mcp).await?;
+            self.replace_env(setup.env, mcp.clone()).await?;
+            if let Some(mcp) = mcp {
+                session.set_tool_restorer(mcp);
+            }
             session.stage_tools(tools);
         }
         route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")).into())

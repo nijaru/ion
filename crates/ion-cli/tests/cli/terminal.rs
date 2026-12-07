@@ -21,6 +21,8 @@ mod auth;
 mod compaction;
 #[path = "terminal/progress.rs"]
 mod progress;
+#[path = "terminal/recovery.rs"]
+mod recovery;
 #[path = "terminal/sessions.rs"]
 mod sessions;
 #[path = "terminal/shell.rs"]

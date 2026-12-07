@@ -81,14 +81,20 @@ impl Setup {
                 Some(path) if recovering || path.try_exists()? => Some(reopen::Saved::read(path)?),
                 _ => None,
             };
-            Self::load(
-                home,
-                model.as_deref(),
-                opts,
-                interactive,
-                continuation,
-                saved,
-            )
+            let mode = if interactive {
+                startup::Mode::Terminal
+            } else if recovering
+                && continuation
+                    .as_ref()
+                    .and_then(|c| c.saved.as_ref())
+                    .or(saved.as_ref())
+                    .is_some_and(|s| s.cut == reopen::Cut::Operator)
+            {
+                startup::Mode::SettleOperator
+            } else {
+                startup::Mode::Headless
+            };
+            Self::load(home, model.as_deref(), opts, mode, continuation, saved)
         })
         .await?
     }
@@ -97,7 +103,7 @@ impl Setup {
         home: IonHome,
         model: Option<&str>,
         mut opts: Options,
-        interactive: bool,
+        mode: startup::Mode,
         continuation: Option<reopen::Continuation>,
         saved: Option<reopen::Saved>,
     ) -> Result<Self> {
@@ -111,7 +117,7 @@ impl Setup {
             selected,
             notice,
             unavailable,
-        } = startup::resolve(&home, &cfg, model, binding, interactive)?;
+        } = startup::resolve(&home, &cfg, model, binding, mode)?;
         let missing = unavailable
             .as_ref()
             .and_then(|m| select(&cfg, Some(&reopen::route_id(m))).ok());
@@ -145,7 +151,7 @@ impl Setup {
         setup.opts.prepare(
             &setup.cfg.compaction,
             route_window,
-            setup.summarizer(interactive),
+            setup.summarizer(mode != startup::Mode::Headless),
         )?;
         Ok(setup)
     }
@@ -270,23 +276,8 @@ impl Setup {
                 .into());
             }
         }
-        if let Some(mcp) = mcp
-            && let Some(auth) = session.passive_authority().await?
-        {
-            let names: Vec<_> = auth
-                .tools()
-                .iter()
-                .filter(|tool| tool.name.starts_with("mcp__"))
-                .map(|tool| tool.name.clone())
-                .collect();
-            if !names.is_empty()
-                && let Err(err) = mcp.restore_tools(session.catalog(), &names).await
-            {
-                let _ = session
-                    .close_with(ion_runtime::CloseMode::StopAndJoin)
-                    .await;
-                return Err(err.into());
-            }
+        if let Some(mcp) = mcp {
+            session.set_tool_restorer(mcp.clone());
         }
         Ok(session)
     }

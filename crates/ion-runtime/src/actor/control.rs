@@ -288,24 +288,15 @@ impl SessionActor {
                 };
                 reply(tx, self.admit(ev, key).await)?;
             }
-            Command::Resume { proof, tx } => {
-                let out = self.resume(proof).await;
+            Command::Resume { proof, tools, tx } => {
+                let out = self.resume(proof, tools).await;
                 reply(tx, out)?;
             }
             Command::Wait { turn, tx } => {
                 reply(tx, self.wait(turn).await)?;
             }
-            Command::PassiveAuthority { tx } => {
-                let out = if self.has_active_worker() {
-                    Ok(None)
-                } else {
-                    self.head().await.map(|head| {
-                        head.active
-                            .filter(|a| !a.is_operator())
-                            .and_then(|a| a.authority().cloned())
-                    })
-                };
-                reply(tx, out)?;
+            Command::PassiveAuthority { proof, tx } => {
+                reply(tx, self.passive_authority(proof).await)?;
             }
             Command::Status { tx } => {
                 let (working, compacting) = (self.has_active_worker(), self.compacting);

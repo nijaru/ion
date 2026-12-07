@@ -111,6 +111,7 @@ pub(super) fn completed(
                 | RuntimeError::PassiveTurn(_)
                 | RuntimeError::InvalidConfig(_)
                 | RuntimeError::Wire(ion_wire::WireError::Auth(_))
+                | RuntimeError::Tool(ToolError::Failed(_) | ToolError::InvalidArgs(_))
                 | RuntimeError::Journal(JournalError::Busy(_) | JournalError::LeaseHeld)),
             ),
         ) => {

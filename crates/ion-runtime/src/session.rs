@@ -171,7 +171,16 @@ impl Compaction {
     }
 }
 
+pub type RestoredTools<'a> = std::pin::Pin<
+    Box<dyn Future<Output = Result<Vec<Arc<dyn Tool>>, crate::ToolError>> + Send + 'a>,
+>;
+
+pub trait RestoreTools: Send + Sync {
+    fn restore(&self, names: Vec<String>) -> RestoredTools<'_>;
+}
+
 pub struct Session {
+    pub(crate) restorer: std::sync::Mutex<Option<Arc<dyn RestoreTools>>>,
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
     pub(crate) error: watch::Receiver<Option<RuntimeError>>,
@@ -249,12 +258,32 @@ impl Session {
     }
 
     pub async fn resume(&self, proof: RecoveryProof) -> Result<Option<TurnId>, RuntimeError> {
-        self.ask(|tx| Command::Resume { proof, tx }).await
+        let restorer = self
+            .restorer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let tools = if let Some(restorer) = restorer
+            && let Some(auth) = self
+                .ask(|tx| Command::PassiveAuthority {
+                    proof: Some(proof.clone()),
+                    tx,
+                })
+                .await?
+        {
+            restorer
+                .restore(auth.tools().iter().map(|t| t.name.clone()).collect())
+                .await?
+        } else {
+            Vec::new()
+        };
+        self.ask(|tx| Command::Resume { proof, tools, tx }).await
     }
 
     /// Returns the authority that must be restored to resume unfinished model work.
     pub async fn passive_authority(&self) -> Result<Option<Authority>, RuntimeError> {
-        self.ask(|tx| Command::PassiveAuthority { tx }).await
+        self.ask(|tx| Command::PassiveAuthority { proof: None, tx })
+            .await
     }
 
     pub fn observe(&self) -> Observer {
@@ -266,6 +295,12 @@ impl Session {
 
     pub fn id(&self) -> &SessionId {
         &self.id
+    }
+
+    /// Looks up dynamic registrations only on explicit model recovery. The actor
+    /// rechecks the proof and verifies the resulting authority before dispatch.
+    pub fn set_tool_restorer(&self, restorer: Arc<dyn RestoreTools>) {
+        *self.restorer.lock().unwrap_or_else(|e| e.into_inner()) = Some(restorer);
     }
 
     pub fn stage_tools(&self, tools: ToolCatalog) {

@@ -29,6 +29,33 @@ pub enum RecoveryProof {
     },
 }
 
+impl RecoveryProof {
+    pub fn check(&self, head: &JournalHead) -> Result<(), MachineError> {
+        let (Self::CustodyLost {
+            session_id,
+            turn,
+            generation,
+        }
+        | Self::Joined {
+            session_id,
+            turn,
+            generation,
+        }) = self;
+        if session_id != &head.session {
+            return Err(invalid("recovery proof is for another session"));
+        }
+        require_turn(head, *turn)?;
+        if !head
+            .active
+            .as_ref()
+            .is_some_and(|a| a.generation == *generation)
+        {
+            return Err(MachineError::StaleGeneration);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchedCall {
     pub generation: u64,

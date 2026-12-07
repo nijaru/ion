@@ -25,11 +25,18 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+    Idle,
+    Operator,
+    Model,
+}
+
 #[derive(Clone)]
 pub(super) struct Saved {
     pub at: (SessionId, Seq),
     cwd: Option<String>,
-    paused: bool,
+    pub cut: Cut,
     pub model: Option<Binding>,
 }
 
@@ -43,15 +50,19 @@ impl Saved {
             Some(cwd) => Some(cwd.to_owned()),
             None => history.last_workspace()?,
         };
-        let model = match active.as_deref() {
-            Some(a) if a.is_operator() => None,
-            Some(_) => auth.map(|a| Binding::Required(a.model().clone())),
-            None => history.last_model()?.map(Binding::Previous),
+        let cut = match active.as_deref() {
+            None => Cut::Idle,
+            Some(a) if a.is_operator() => Cut::Operator,
+            Some(_) => Cut::Model,
+        };
+        let model = match cut {
+            Cut::Model => auth.map(|a| Binding::Required(a.model().clone())),
+            Cut::Operator | Cut::Idle => history.last_model()?.map(Binding::Previous),
         };
         Ok(Self {
             at: (head.session, head.rev),
             cwd,
-            paused: active.is_some(),
+            cut,
             model,
         })
     }
@@ -67,7 +78,7 @@ impl Saved {
     pub fn paused_cwd(&self) -> Result<Option<PathBuf>> {
         self.cwd
             .as_ref()
-            .filter(|_| self.paused)
+            .filter(|_| self.cut != Cut::Idle)
             .map(|cwd| Self::checked_workspace(cwd))
             .transpose()
     }

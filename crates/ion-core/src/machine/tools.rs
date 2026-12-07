@@ -1,6 +1,6 @@
 use super::{
     Authority, DispatchedCall, Effect, MachineError, PlanBuilder, RecoveryProof, Step, invalid,
-    next, require_turn,
+    next,
 };
 use crate::{
     ActiveTurnSummary, Entry, JournalHead, OccurrenceId, OperatorCall, QueuedCall, ReplayPolicy,
@@ -58,26 +58,10 @@ pub(super) fn resume(
     auth: Authority,
     wall_ms: WallMs,
 ) -> Result<Step, MachineError> {
-    let (session, turn, generation) = match proof {
-        RecoveryProof::CustodyLost {
-            session_id,
-            turn,
-            generation,
-        }
-        | RecoveryProof::Joined {
-            session_id,
-            turn,
-            generation,
-        } => (session_id, turn, generation),
-    };
-    if session != head.session {
-        return Err(invalid("recovery proof is for another session"));
-    }
-    require_turn(head, turn)?;
-    if generation != active.generation {
-        return Err(MachineError::StaleGeneration);
-    }
-    let generation = generation
+    proof.check(head)?;
+    let turn = active.turn;
+    let generation = active
+        .generation
         .checked_add(1)
         .ok_or_else(|| invalid("generation exhausted"))?;
     if head.authority_hash != Some(auth.hash()) {

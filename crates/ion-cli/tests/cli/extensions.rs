@@ -9,7 +9,7 @@ fn names(req: &Value) -> Vec<&str> {
         .collect()
 }
 
-async fn call(sock: &TcpListener, name: &str, args: Value) -> Value {
+pub(super) async fn call(sock: &TcpListener, name: &str, args: Value) -> Value {
     request(
         sock,
         &[

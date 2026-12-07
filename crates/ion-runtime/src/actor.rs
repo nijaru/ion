@@ -91,6 +91,7 @@ pub(crate) enum Command {
     },
     Resume {
         proof: RecoveryProof,
+        tools: Vec<Arc<dyn crate::Tool>>,
         tx: Reply<Option<TurnId>>,
     },
     Wait {
@@ -98,6 +99,7 @@ pub(crate) enum Command {
         tx: Reply<Settlement>,
     },
     PassiveAuthority {
+        proof: Option<RecoveryProof>,
         tx: Reply<Option<Authority>>,
     },
     Status {
@@ -250,6 +252,7 @@ impl SessionActor {
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
+            restorer: Default::default(),
             tx,
             control,
             error,
@@ -328,33 +331,74 @@ impl SessionActor {
             .map_or(Admission::Started(turn), Admission::Existing))
     }
 
-    async fn resume(&mut self, proof: RecoveryProof) -> Result<Option<TurnId>, RuntimeError> {
+    fn require_model(&self) -> Result<(), RuntimeError> {
+        if self.profile.provider.available() {
+            Ok(())
+        } else {
+            Err(ion_wire::WireError::Auth("Paused model unavailable".into()).into())
+        }
+    }
+
+    async fn passive_authority(
+        &self,
+        proof: Option<RecoveryProof>,
+    ) -> Result<Option<Authority>, RuntimeError> {
+        if self.has_active_worker() {
+            return Ok(None);
+        }
         let head = self.head().await?;
-        let Some(a) = head.active else {
+        let Some(a) = head.active.as_ref().filter(|a| !a.is_operator()) else {
+            return Ok(None);
+        };
+        if let Some(proof) = proof {
+            proof.check(&head)?;
+            self.require_model()?;
+        }
+        Ok(a.authority().cloned())
+    }
+
+    async fn resume(
+        &mut self,
+        proof: RecoveryProof,
+        tools: Vec<Arc<dyn crate::Tool>>,
+    ) -> Result<Option<TurnId>, RuntimeError> {
+        let head = self.head().await?;
+        let Some(a) = &head.active else {
             return Ok(None);
         };
         if self.cancel.is_some() {
             return Err(MachineError::TurnActive(a.turn).into());
         }
         let turn = a.turn;
-        let authority = if a.is_operator() {
+        let (authority, next) = if a.is_operator() {
             // Recovery observes lost custody; it cannot dispatch an operator command.
-            a.authority()
-                .cloned()
-                .ok_or(MachineError::AuthorityMismatch)?
+            (
+                a.authority()
+                    .cloned()
+                    .ok_or(MachineError::AuthorityMismatch)?,
+                None,
+            )
         } else {
-            if !self.profile.provider.available() {
-                return Err(ion_wire::WireError::Auth("Paused model unavailable".into()).into());
-            }
+            self.require_model()?;
             self.activate();
-            self.profile.authority()
+            let mut profile = self.profile.clone();
+            for tool in tools {
+                let p = Arc::make_mut(&mut profile);
+                p.tools = p.tools.with_tool(tool)?;
+            }
+            (profile.authority(), Some(profile))
         };
         let ev = Event::Resume {
             proof,
             authority,
             wall_ms: self.profile.clock.now_wall(),
         };
-        self.advance(ev).await?;
+        let step = TurnMachine::step(&head, None, ev)?;
+        if let Some(profile) = next {
+            self.catalog.set_active(profile.tools.clone());
+            self.profile = profile;
+        }
+        self.apply(step).await?;
         Ok(Some(turn))
     }
 

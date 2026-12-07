@@ -14,6 +14,13 @@ use super::{
 };
 use crate::Result;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Headless,
+    Terminal,
+    SettleOperator,
+}
+
 pub(super) struct Selection {
     pub selected: Option<(Route, Arc<dyn ModelProvider>)>,
     pub notice: Option<String>,
@@ -25,11 +32,15 @@ pub(super) fn resolve(
     cfg: &Config,
     model: Option<&str>,
     binding: Option<&Binding>,
-    interactive: bool,
+    mode: Mode,
 ) -> Result<Selection> {
     let binding = binding.filter(|b| b.wins(model));
     let saved_id = binding.map(|b| route_id(b.model()));
-    let err = match select(cfg, saved_id.as_deref().or(model)).and_then(|route| {
+    let route = select(cfg, saved_id.as_deref().or(model));
+    let unavailable = binding
+        .map(|b| b.model().clone())
+        .or_else(|| route.as_ref().ok().cloned().map(model_ref));
+    let err = match route.and_then(|route| {
         let client = build_provider(home, &route)?;
         Ok(Selection {
             selected: Some((route, client)),
@@ -40,7 +51,14 @@ pub(super) fn resolve(
         Ok(selected) => return Ok(selected),
         Err(err) => err,
     };
-    if !interactive || (model.is_some() && binding.is_none()) {
+    if mode == Mode::SettleOperator && (unavailable.is_some() || model.is_none()) {
+        return Ok(Selection {
+            selected: None,
+            notice: None,
+            unavailable,
+        });
+    }
+    if mode == Mode::Headless || (model.is_some() && binding.is_none()) {
         return Err(err);
     }
     if let status @ AuthStatus::UnsafeStorage(_) = AuthStore::new(home.clone()).status() {
