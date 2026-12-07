@@ -405,10 +405,16 @@ impl<'a> Projection<'a> {
             ..
         } = entry
         {
-            let result = |text, images| View::ToolResult {
+            let result = |text: Cow<'a, str>, images| View::ToolResult {
                 call_id,
                 name: tool,
-                text,
+                // Wire tool results only have an error bit. Never imply that an
+                // unobserved effect failed, even when its output is pruned.
+                text: if *status == ToolStatus::Unknown {
+                    format!("Tool outcome unknown; verify before retrying.\n{text}").into()
+                } else {
+                    text
+                },
                 images,
                 is_error: *status != ToolStatus::Ok,
             };

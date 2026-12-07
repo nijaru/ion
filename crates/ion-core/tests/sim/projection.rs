@@ -390,6 +390,30 @@ fn overflow_projection_prunes_only_older_active_results() {
 }
 
 #[test]
+fn overflow_pruning_preserves_an_unknown_outcome_even_if_the_detail_is_omitted() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("start")));
+    let a = run(&mut j, batch(first, 1));
+    let mut observed = observe(&calls(&a)[0], &"no response ".repeat(500), None);
+    let Event::ToolObserved { status, .. } = &mut observed else {
+        unreachable!()
+    };
+    *status = ToolStatus::Unknown;
+    let next = run(&mut j, observed);
+    let b = run(&mut j, batch(model(&next), 1));
+    let attempt = model(&run(
+        &mut j,
+        observe(&calls(&b)[0], "later observation", None),
+    ));
+    let records = j.all_records().unwrap();
+    let (_, view) =
+        project_pruned(&records, attempt, &route("provider"), &config(2000), 0).unwrap();
+    assert!(matches!(view.messages[2].parts.as_slice(),
+        [ContentPart::ToolResult {text, is_error: true, ..}]
+        if text.contains("outcome unknown") && text.contains("[Tool output omitted]")));
+}
+
+#[test]
 fn overflow_pruning_does_not_change_a_signed_prefix() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));

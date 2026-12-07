@@ -5,6 +5,8 @@
 mod child;
 #[path = "runtime/compaction.rs"]
 mod compaction;
+#[path = "runtime/compaction_evidence.rs"]
+mod compaction_evidence;
 #[path = "runtime/compaction_lifecycle.rs"]
 mod compaction_lifecycle;
 #[path = "runtime/custody.rs"]
