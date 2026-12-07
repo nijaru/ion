@@ -4,9 +4,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ion_core::{Entry, Seq, SqliteHistory, TurnId};
+use ion_core::{SqliteHistory, TurnId};
 use ion_tui::PickerRow;
-use ion_wire::ContentPart;
 
 use super::input;
 use crate::Result;
@@ -77,18 +76,10 @@ pub(in crate::setup) fn recent(
                 .collect();
             let age = age(now, modified);
             let mut label = format!("{short} · {age}");
-            if let Some(Entry::TurnStarted { input, .. }) = SqliteHistory::open(path)
-                .and_then(|history| history.page(Seq(0), 1))
-                .ok()
-                .and_then(|rows| rows.into_iter().next())
-                .map(|rec| rec.entry)
-                && let Some(preview) = input.parts.iter().find_map(|p| match p {
-                    ContentPart::Text(s) => s.trim().lines().next(),
-                    _ => None,
-                })
+            if let Ok(Some(preview)) = SqliteHistory::open(path).and_then(|h| h.prompt_preview(100))
             {
                 label.push_str(" · ");
-                label.extend(preview.chars().take(100));
+                label.push_str(&preview);
             }
             if cwd.is_none()
                 && let Some(workspace) = workspace

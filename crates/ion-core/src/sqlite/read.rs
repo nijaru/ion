@@ -55,6 +55,36 @@ impl SqliteHistory {
         page(&self.db, after, limit)
     }
 
+    /// First nonempty line of human input, not an operator command or generated continuation.
+    pub fn prompt_preview(&self, chars: usize) -> Result<Option<String>, JournalError> {
+        let mut stmt = self.db.prepare(
+            "SELECT body FROM entries WHERE kind IN ('turn_started', 'steer_admitted') ORDER BY seq",
+        ).map_err(sqlite)?;
+        let mut rows = stmt.query([]).map_err(sqlite)?;
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let body = row.get_ref(0).map_err(sqlite)?.as_blob().map_err(storage)?;
+            let input = match serde_json::from_slice(body).map_err(storage)? {
+                Entry::TurnStarted {
+                    input,
+                    origin: crate::PromptOrigin::User,
+                    ..
+                }
+                | Entry::SteerAdmitted { input, .. } => input,
+                Entry::TurnStarted { .. } => continue,
+                _ => return Err(storage("prompt record has the wrong kind")),
+            };
+            if let Some(line) = input
+                .parts
+                .iter()
+                .filter_map(|p| p.text())
+                .find_map(|s| s.trim().lines().next())
+            {
+                return Ok(Some(line.chars().take(chars).collect()));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn last_workspace(&self) -> Result<Option<String>, JournalError> {
         match self.latest(
             "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed')

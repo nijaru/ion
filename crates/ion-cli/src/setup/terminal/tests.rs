@@ -190,6 +190,16 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(settings.context_window, Some(262_144));
     assert!(settings.auto_compact);
     source.set_effort(Some(Effort::High)).await.unwrap();
+    source
+        .set_model(
+            setup.client.clone(),
+            settings.model,
+            settings.context_window,
+            Some(Effort::High),
+        )
+        .await
+        .unwrap();
+    assert!(host.sessions(None).await.unwrap().is_empty());
     source.prompt("Remember the working context").await.unwrap();
     let rows = host.sessions(Some(old.clone())).await.unwrap();
     let [row] = rows.as_slice() else {
