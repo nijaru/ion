@@ -21,6 +21,10 @@ use crate::ChildEnv;
 pub(super) struct Stdio {
     #[cfg(unix)]
     group: Group,
+    /// Set when the fallback watcher reaped the leader via `try_wait`: the
+    /// numeric PGID may be reused and helper exits are unproven.
+    #[cfg(unix)]
+    unconfirmed: bool,
     #[cfg(unix)]
     watch: Option<crate::process_watch::Watch>,
     child: Child,
@@ -67,6 +71,8 @@ impl Stdio {
         Ok(Self {
             #[cfg(unix)]
             group,
+            #[cfg(unix)]
+            unconfirmed: false,
             #[cfg(unix)]
             watch,
             child,
@@ -195,7 +201,10 @@ impl Stdio {
             return false;
         };
         if exit.reaped() {
+            // Stop tracking the group so a reused numeric PGID is never
+            // signalled; cleanup can no longer be proven, so flag it.
             self.group.0 = None;
+            self.unconfirmed = true;
         }
         exit.exited()
     }
@@ -203,7 +212,11 @@ impl Stdio {
     pub async fn close(mut self) -> Result<(), Fault> {
         self.stdin.take();
         #[cfg(unix)]
-        let kill = self.group.kill();
+        let kill = if self.unconfirmed {
+            Ok(())
+        } else {
+            self.group.kill()
+        };
         #[cfg(not(unix))]
         let kill = self
             .child
@@ -223,18 +236,32 @@ impl Stdio {
         .map_err(|err| Fault::Transport(format!("could not kill MCP process group: {err}")));
         self.drain.abort();
         let _ = (&mut self.drain).await;
-        if !reaped {
-            // Fold in the kill outcome: whether the group can still be signalled
-            // changes what an operator may safely retry.
-            return Err(match kill {
-                Err(kill) => {
-                    Fault::Transport(format!("could not reap MCP subprocess; {}", kill.message()))
-                }
-                Ok(()) => Fault::Message("could not reap MCP subprocess"),
-            });
-        }
-        kill
+        #[cfg(unix)]
+        let unconfirmed = self.unconfirmed;
+        #[cfg(not(unix))]
+        let unconfirmed = false;
+        close_fold(kill, reaped, unconfirmed)
     }
+}
+
+/// Folds the kill outcome with the reap outcome: whether the group can still
+/// be signalled changes what an operator may safely retry, and a fallback
+/// reaped leader leaves group exit unproven, so cleanup must not read as clean.
+fn close_fold(kill: Result<(), Fault>, reaped: bool, unconfirmed: bool) -> Result<(), Fault> {
+    if !reaped {
+        return Err(match kill {
+            Err(kill) => {
+                Fault::Transport(format!("could not reap MCP subprocess; {}", kill.message()))
+            }
+            Ok(()) => Fault::Message("could not reap MCP subprocess"),
+        });
+    }
+    if unconfirmed {
+        return Err(Fault::Message(
+            "MCP subprocess exited; process group cleanup is unconfirmed",
+        ));
+    }
+    kill
 }
 
 impl Drop for Stdio {
@@ -336,6 +363,25 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn the_fallback_fold_reports_unconfirmed_group_cleanup() {
+        // A fallback watcher reaping the leader via try_wait cannot prove the
+        // group exited, and the PGID must never be signalled again.
+        let err = close_fold(Ok(()), true, true).unwrap_err();
+        assert!(
+            matches!(err, Fault::Message(msg) if msg.contains("unconfirmed")),
+            "{err:?}"
+        );
+        // A proven platform with a successful kill still closes cleanly.
+        assert!(close_fold(Ok(()), true, false).is_ok());
+        // A failed reap still folds in the kill outcome.
+        let err = close_fold(Err(Fault::Message("nope")), false, false).unwrap_err();
+        assert!(
+            matches!(err, Fault::Transport(ref msg) if msg.contains("could not reap")),
+            "{err:?}"
+        );
     }
 
     #[cfg(target_vendor = "apple")]
