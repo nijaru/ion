@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     future::pending,
     io,
     os::unix::process::CommandExt,
@@ -18,12 +19,13 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use ion_runtime::{ToolContext, ToolError, ToolOutput};
+use ion_runtime::{Policy, ToolContext, ToolError, ToolOutput};
 
 use super::{super::CAP, capture::Capture};
 use crate::{
     ChildEnv,
     process_watch::{Exit, Watch},
+    sandbox,
 };
 
 pub(super) async fn run(
@@ -65,7 +67,7 @@ pub(super) async fn run(
                 .ok_or_else(|| ToolError::InvalidArgs("timeout is too large".into()))
         })
         .transpose()?;
-    let mut child = spawn(&command, &cwd, env)?;
+    let mut child = spawn(&command, &cwd, env, &ctx.policy)?;
     let pid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -263,12 +265,16 @@ impl Drop for Group {
     }
 }
 
-fn spawn(command: &str, cwd: &Path, env: &ChildEnv) -> io::Result<Child> {
+fn spawn(command: &str, cwd: &Path, env: &ChildEnv, policy: &Policy) -> Result<Child, ToolError> {
     let mut shells = ["bash", "/bin/sh"].into_iter();
     let mut shell = "/bin/bash";
     loop {
-        let mut cmd = Command::new(shell);
-        cmd.arg("-c")
+        // The launch seam may hard-refuse (unsupported or uninitializable
+        // sandbox); a shell fallback never downgrades the policy.
+        let launch = sandbox::launch(OsStr::new(shell), &[], policy, cwd)?;
+        let mut cmd = Command::new(launch.program());
+        cmd.args(launch.args())
+            .arg("-c")
             .arg(command)
             .current_dir(cwd)
             .stdin(Stdio::null())
@@ -286,7 +292,7 @@ fn spawn(command: &str, cwd: &Path, env: &ChildEnv) -> io::Result<Child> {
             {
                 shell = shells.next().ok_or(err)?;
             }
-            result => return result,
+            result => return result.map_err(ToolError::from),
         }
     }
 }

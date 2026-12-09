@@ -18,6 +18,7 @@ pub mod paths;
 mod process_watch;
 pub mod prompt;
 mod read;
+mod sandbox;
 mod search;
 mod selection;
 pub mod skills;

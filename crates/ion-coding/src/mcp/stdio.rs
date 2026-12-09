@@ -1,5 +1,11 @@
 use std::{
-    ffi::OsString, future::poll_fn, pin::Pin, process::Stdio as Pipe, task::Poll, time::Duration,
+    ffi::{OsStr, OsString},
+    future::poll_fn,
+    path::PathBuf,
+    pin::Pin,
+    process::Stdio as Pipe,
+    task::Poll,
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -11,6 +17,8 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
+
+use ion_runtime::Policy;
 
 use super::{
     client::{FRAME_LIMIT, Fault, Reply, decode, encode},
@@ -34,9 +42,19 @@ pub(super) struct Stdio {
 }
 
 impl Stdio {
-    pub fn new(cfg: &config::Stdio, env: &[(String, OsString)]) -> Result<Self, Fault> {
-        let mut cmd = Command::new(&cfg.command);
-        cmd.args(&cfg.args)
+    pub fn new(
+        cfg: &config::Stdio,
+        env: &[(String, OsString)],
+        policy: &Policy,
+    ) -> Result<Self, Fault> {
+        // A server without an explicit cwd runs in the host cwd, so that is
+        // the root it would be able to touch; grant exactly that.
+        let root = cfg.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+        let args: Vec<OsString> = cfg.args.iter().map(OsString::from).collect();
+        let launch = crate::sandbox::launch(OsStr::new(&cfg.command), &args, policy, &root)
+            .map_err(|err| Fault::Transport(format!("could not start MCP subprocess: {err}")))?;
+        let mut cmd = Command::new(launch.program());
+        cmd.args(launch.args())
             .env_clear()
             .envs(env.iter().cloned())
             .stdin(Pipe::piped())
@@ -345,7 +363,7 @@ mod tests {
             "command":"/bin/sh", "args":["-c", "(printf r; exec /bin/sleep 30) &"]
         }))
         .unwrap();
-        let mut server = Stdio::new(&cfg, &[]).unwrap();
+        let mut server = Stdio::new(&cfg, &[], &Policy::default()).unwrap();
         let fd = server
             .stdout
             .get_ref()

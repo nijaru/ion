@@ -30,7 +30,13 @@ for line in sys.stdin:
     let cancel = CancellationToken::new();
     let close = CancellationToken::new();
     let gate = Gate::new(&cancel, &close);
-    let err = match Client::connect(&cfg.servers["test"], &crate::ChildEnv::default(), &gate).await
+    let err = match Client::connect(
+        &cfg.servers["test"],
+        &crate::ChildEnv::default(),
+        &ion_runtime::Policy::default(),
+        &gate,
+    )
+    .await
     {
         Ok(_) => panic!("expected a rejected initialize"),
         Err(err) => err,
@@ -76,9 +82,14 @@ for line in sys.stdin:
     let cancel = CancellationToken::new();
     let close = CancellationToken::new();
     let mut gate = Gate::new(&cancel, &close);
-    let mut client = Client::connect(&cfg.servers["test"], &crate::ChildEnv::default(), &gate)
-        .await
-        .unwrap();
+    let mut client = Client::connect(
+        &cfg.servers["test"],
+        &crate::ChildEnv::default(),
+        &ion_runtime::Policy::default(),
+        &gate,
+    )
+    .await
+    .unwrap();
     gate.end = Instant::now();
     let out = client.request("tools/call", json!({}), &gate).await;
     assert!(matches!(out, Err(ToolError::Failed(msg)) if msg.contains("timed out")));

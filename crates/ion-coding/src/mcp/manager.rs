@@ -31,6 +31,7 @@ pub struct McpManager {
 pub(super) struct Remote {
     cfg: Server,
     env: ChildEnv,
+    policy: ion_runtime::Policy,
     state: Mutex<State>,
     pub(super) identity: String,
 }
@@ -60,6 +61,13 @@ impl McpManager {
     }
 
     pub fn with_env(cfg: McpConfig, env: ChildEnv) -> Self {
+        Self::with_policy(cfg, env, ion_runtime::Policy::default())
+    }
+
+    /// Carries the session execution policy so stdio spawns launch under the
+    /// requested OS sandbox. Policy is not part of the server fingerprint;
+    /// authority hashing is owned by W4-2.
+    pub fn with_policy(cfg: McpConfig, env: ChildEnv, policy: ion_runtime::Policy) -> Self {
         let servers = cfg
             .servers
             .into_iter()
@@ -68,6 +76,7 @@ impl McpManager {
                     identity: cfg.fingerprint(&env),
                     cfg,
                     env: env.clone(),
+                    policy: policy.clone(),
                     state: Mutex::default(),
                 };
                 (name, remote)
@@ -220,7 +229,7 @@ impl Remote {
             }
             client.close().await?;
         }
-        Client::connect(&self.cfg, &self.env, gate).await
+        Client::connect(&self.cfg, &self.env, &self.policy, gate).await
     }
 
     pub async fn list(

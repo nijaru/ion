@@ -159,6 +159,7 @@ impl Client {
     pub async fn connect(
         cfg: &config::Server,
         env: &crate::ChildEnv,
+        policy: &ion_runtime::Policy,
         gate: &Gate<'_>,
     ) -> Result<Self, ToolError> {
         gate.check()?;
@@ -169,7 +170,7 @@ impl Client {
                 for val in env.iter().filter_map(|(_, val)| val.to_str()) {
                     secrets.add(val);
                 }
-                (Link::Stdio(Stdio::new(cfg, &env)?), secrets)
+                (Link::Stdio(Stdio::new(cfg, &env, policy)?), secrets)
             }
             config::Server::Http(cfg) => {
                 let (link, secrets) = Http::new(cfg)?;

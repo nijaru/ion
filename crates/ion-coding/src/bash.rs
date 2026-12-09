@@ -54,7 +54,7 @@ impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "bash",
-            "Run a shell command and capture its stdout, stderr, and exit status.",
+            "Run a shell command and capture its stdout, stderr, and exit status. Host permissions follow the session execution policy; any sandbox is enforced at launch.",
             json!({
                 "command": {"type": "string"},
                 "timeout_secs": {"type": ["number", "null"], "exclusiveMinimum": 0}
