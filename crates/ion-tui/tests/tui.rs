@@ -294,6 +294,7 @@ fn prompt_history_direction_and_literal_paste() {
     app.step(key(Key::AltEnter), None).unwrap();
     assert_eq!(app.next_action(), None);
     app.notice(Notice::TurnSettled {
+        rev: ion_core::Seq(0),
         turn: TurnId(1),
         outcome: ion_core::TurnOutcome::Completed,
     })
@@ -309,6 +310,7 @@ fn prompt_history_direction_and_literal_paste() {
     assert_eq!(app.next_action(), None);
     app.admitted(TurnId(2));
     app.notice(Notice::TurnSettled {
+        rev: ion_core::Seq(0),
         turn: TurnId(2),
         outcome: ion_core::TurnOutcome::Completed,
     })

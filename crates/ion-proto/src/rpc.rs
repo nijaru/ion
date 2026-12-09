@@ -5,6 +5,7 @@ pub use types::{Command, ErrorCode, Notification, OversizedEntry, Reply, Request
 
 use std::{future::pending, io};
 
+use futures_util::StreamExt;
 use ion_core::{JournalError, MachineError, RecoveryProof};
 use ion_runtime::{Admission, CloseMode, Notice, Observer, RuntimeError, Session};
 use ion_wire::{ContentPart, Message, Role};
@@ -152,53 +153,122 @@ enum End<'a> {
     },
 }
 
+type InFlight<'a> = futures_util::stream::FuturesUnordered<
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ProtoError>> + Send + 'a>>,
+>;
+
 async fn commands<'a>(
     session: &Session,
     reader: &mut (impl AsyncBufRead + Unpin),
     tx: &'a mpsc::Sender<Vec<u8>>,
 ) -> Result<End<'a>, ProtoError> {
+    // Commands run as in-flight futures polled beside the line reader: a
+    // slow Submit or Resume must not head-of-line block an Interrupt read
+    // from the next line. The reply slot is still reserved before dispatch,
+    // so admission never outruns the client's ability to receive its ack;
+    // the permit rides inside the future and is held across the call. At
+    // most QUEUE data commands are in flight; Interrupt bypasses the cap
+    // so stop never queues behind data work. Replies may complete out of
+    // order; ids correlate them. Futures borrow the session for this
+    // call's scope only — EOF and Close drain every in-flight command
+    // before returning, so nothing outlives the serve loop.
     let mut line = Line::default();
+    let mut in_flight: InFlight<'_> = futures_util::stream::FuturesUnordered::new();
     loop {
-        let req = match line.read(reader).await {
-            Ok(None) => return Ok(End::Eof),
-            Ok(Some(_)) => {
-                let req = serde_json::from_slice::<Request>(&line.buf).map_err(Into::into);
-                line.buf.clear();
-                req
+        tokio::select! {
+            biased;
+            done = in_flight.next(), if !in_flight.is_empty() => {
+                if let Some(out) = done {
+                    out?;
+                }
             }
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => Err(ProtoError::FrameTooLarge),
-            Err(err) => return Err(err.into()),
-        };
-        let slot = tx
-            .reserve()
+            req = line.read(reader) => {
+                let req = match req {
+                    Ok(None) => {
+                        while let Some(done) = in_flight.next().await {
+                            done?;
+                        }
+                        return Ok(End::Eof);
+                    }
+                    Ok(Some(_)) => {
+                        let req = serde_json::from_slice::<Request>(&line.buf).map_err(Into::into);
+                        line.buf.clear();
+                        req
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::InvalidData => Err(ProtoError::FrameTooLarge),
+                    Err(err) => return Err(err.into()),
+                };
+                let Request { id, cmd } = match req {
+                    Ok(req) => req,
+                    Err(err) => {
+                        let buf = reply(None, Err(err))?;
+                        let tx = tx.clone();
+                        in_flight.push(Box::pin(async move {
+                            let slot = tx
+                                .reserve()
+                                .await
+                                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                            slot.send(buf);
+                            Ok(())
+                        }));
+                        continue;
+                    }
+                };
+                match cmd {
+                    Command::Close { mode } => {
+                        while let Some(done) = in_flight.next().await {
+                            done?;
+                        }
+                        let slot = tx
+                            .reserve()
+                            .await
+                            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                        return Ok(End::Close {
+                            id,
+                            mode: mode.unwrap_or_default(),
+                            slot,
+                        });
+                    }
+                    cmd => {
+                        if !matches!(cmd, Command::Interrupt) && in_flight.len() >= QUEUE
+                            && let Some(done) = in_flight.next().await
+                        {
+                            done?;
+                        }
+                        let tx = tx.clone();
+                        in_flight.push(Box::pin(async move {
+                            // Reserve before dispatch: admission must never
+                            // outrun the client's ability to receive its ack.
+                            let slot = tx
+                                .reserve()
+                                .await
+                                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                            let buf = dispatch(session, id, cmd).await?;
+                            slot.send(buf);
+                            Ok(())
+                        }));
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn dispatch(
+    session: &Session,
+    id: Option<String>,
+    cmd: Command,
+) -> Result<Vec<u8>, ProtoError> {
+    match cmd {
+        Command::Entries {
+            after,
+            limit,
+            max_bytes,
+            summarize_oversized,
+        } => history::entries(session, &id, after, limit, max_bytes, summarize_oversized)
             .await
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        let Request { id, cmd } = match req {
-            Ok(req) => req,
-            Err(err) => {
-                slot.send(reply(None, Err(err))?);
-                continue;
-            }
-        };
-        let buf = match cmd {
-            Command::Close { mode } => {
-                return Ok(End::Close {
-                    id,
-                    mode: mode.unwrap_or_default(),
-                    slot,
-                });
-            }
-            Command::Entries {
-                after,
-                limit,
-                max_bytes,
-                summarize_oversized,
-            } => history::entries(session, &id, after, limit, max_bytes, summarize_oversized)
-                .await
-                .or_else(|err| reply(id, Err(err))),
-            cmd => reply(id, run(session, cmd).await),
-        };
-        slot.send(buf?);
+            .or_else(|err| reply(id, Err(err))),
+        cmd => reply(id, run(session, cmd).await),
     }
 }
 
@@ -317,8 +387,8 @@ async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
             msg = obs.recv() => {
                 let msg = match msg {
                     Some(Notice::Committed(rec)) => Notification::Committed { seq: rec.seq, entry: rec.entry },
-                    Some(Notice::TurnSettled { turn, outcome }) => Notification::TurnSettled { turn, outcome },
-                    Some(Notice::Live { tail: live, .. }) => Notification::Live { live },
+                    Some(Notice::TurnSettled { turn, outcome, rev }) => Notification::TurnSettled { turn, outcome, rev },
+                    Some(Notice::Live { rev, turn, tail: live }) => Notification::Live { rev, turn, live },
                     Some(Notice::Compacting(_) | Notice::ContextTokens(_)) => continue,
                     Some(Notice::Lagged { dropped: n }) => {
                         dropped = dropped.saturating_add(n);

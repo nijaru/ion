@@ -392,6 +392,7 @@ fn input_drained_after_settlement_cannot_overtake_a_follow_up() {
     app.step(TermEvent::Paste("older".into()), None).unwrap();
     app.step(TermEvent::Key(Key::AltEnter), None).unwrap();
     app.notice(Notice::TurnSettled {
+        rev: ion_core::Seq(0),
         turn: TurnId(1),
         outcome: TurnOutcome::Completed,
     })
@@ -407,6 +408,7 @@ fn input_drained_after_settlement_cannot_overtake_a_follow_up() {
     );
     app.admitted(TurnId(2));
     app.notice(Notice::TurnSettled {
+        rev: ion_core::Seq(0),
         turn: TurnId(2),
         outcome: TurnOutcome::Completed,
     })

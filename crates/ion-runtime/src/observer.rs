@@ -14,6 +14,9 @@ pub enum Notice {
     TurnSettled {
         turn: TurnId,
         outcome: TurnOutcome,
+        /// Committed revision at settlement: the resync cut a lagging
+        /// observer catches up to via `Status` + `Entries`.
+        rev: Seq,
     },
     Lagged {
         dropped: u64,

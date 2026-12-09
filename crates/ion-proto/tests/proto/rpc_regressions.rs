@@ -209,12 +209,24 @@ async fn burst_delivers_each_mutation_reply() {
     let (mut client, _, out) = Client::connect(256);
     let session = rt.open_memory().await.unwrap();
     let task = tokio::spawn(ion_proto::rpc::serve(session, BufReader::new(rx), out));
-    for i in 0..80 {
+    // Dispatch is concurrent (ids correlate replies), so completion order
+    // is not submission order; exactly one duplicate-key submit starts the
+    // turn and the other 79 resolve as existing against it.
+    let mut seen = std::collections::HashSet::new();
+    let mut fresh = 0;
+    for _ in 0..80 {
         let msg = client.find(|m| m["id"].is_string()).await.0;
-        assert_eq!(msg["id"], i.to_string());
         assert_eq!(msg["type"], "admitted");
-        assert_eq!(msg["existing"], i != 0);
+        assert!(
+            seen.insert(msg["id"].as_str().unwrap().to_string()),
+            "duplicate reply id"
+        );
+        if msg["existing"].as_bool() == Some(false) {
+            fresh += 1;
+        }
     }
+    assert_eq!(seen.len(), 80);
+    assert_eq!(fresh, 1);
     assert_eq!(client.reply("close").await["type"], "closed");
     joined(task).await;
 }
@@ -371,5 +383,132 @@ async fn entries_opt_in_can_advance_past_a_record_larger_than_the_frame() {
     assert_eq!(page["records"][0]["seq"], 2);
     assert!(page["next_after"].as_u64().unwrap() > next_after.0);
     client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn live_and_settled_notifications_carry_the_revision_cut() {
+    let rt = Runtime::builder(ScriptedProvider::new([say("done")]), model())
+        .build()
+        .unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client
+        .send(json!({"id":"s","cmd":"submit","text":"hi"}))
+        .await;
+    let admitted = client.reply("s").await;
+    assert_eq!(admitted["type"], "admitted");
+    let turn = admitted["turn"].clone();
+
+    let mut live_rev = None;
+    loop {
+        let (msg, _) = client.recv().await;
+        match msg["type"].as_str() {
+            Some("live") => {
+                assert_eq!(msg["turn"], turn);
+                live_rev = msg["rev"].as_u64();
+                assert!(live_rev.is_some_and(|rev| rev > 0), "{msg}");
+            }
+            Some("turn_settled") => {
+                assert_eq!(msg["turn"], turn);
+                let settled_rev = msg["rev"].as_u64().expect("settled rev");
+                assert!(
+                    live_rev.is_none_or(|rev| settled_rev >= rev),
+                    "settled rev {settled_rev} behind live rev {live_rev:?}"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    client.send(json!({"id":"c","cmd":"close"})).await;
+    assert_eq!(client.reply("c").await["type"], "closed");
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn interrupt_replies_while_tool_restoration_is_blocked() {
+    use ion_core::SessionId;
+    use ion_runtime::{CancellationToken, RestoreTools};
+
+    struct Gate {
+        entered: Arc<Semaphore>,
+        release: Arc<Semaphore>,
+    }
+    impl RestoreTools for Gate {
+        fn restore(
+            &self,
+            _names: Vec<String>,
+            cancel: CancellationToken,
+        ) -> ion_runtime::RestoredTools<'_> {
+            let entered = self.entered.clone();
+            let release = self.release.clone();
+            Box::pin(async move {
+                entered.add_permits(1);
+                // Honor cancellation like a real restorer: discovery stops
+                // when the token fires, without needing the gate release.
+                tokio::select! {
+                    permitted = release.acquire() => {
+                        let _permit = permitted.map_err(|_| ion_runtime::ToolError::Failed("gate closed".into()))?;
+                    }
+                    _ = cancel.cancelled() => {}
+                }
+                Ok(vec![])
+            })
+        }
+    }
+
+    let entered = Arc::new(Semaphore::new(0));
+    let gate = Arc::new(Semaphore::new(0));
+    let rt = Runtime::builder(ScriptedProvider::new([say("recovered")]), model())
+        .build()
+        .unwrap()
+        .with_tool_restorer(Arc::new(Gate {
+            entered: entered.clone(),
+            release: gate.clone(),
+        }));
+    let dir = Dir::new();
+    let path = dir.0.join("journal.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("recovery-lane".into())).unwrap();
+    let start = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("resume".into())],
+            },
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(start.plan.unwrap()).unwrap();
+    let active = db.head().unwrap().active.unwrap();
+    drop(db);
+
+    let (mut client, task) = rpc(rt.open_existing(&path).await.unwrap(), 4096);
+    client
+        .send(json!({"id":"r","cmd":"resume","turn":active.turn,"expected_generation":active.generation}))
+        .await;
+    // Wait until restoration is actually in flight, so the interrupt
+    // deterministically races a registered recovery job, not the mailbox.
+    let _entered = timeout(DEADLINE, entered.acquire()).await.unwrap().unwrap();
+    client.send(json!({"id":"i","cmd":"interrupt"})).await;
+    // The gate is still shut: with sequential dispatch the interrupt reply
+    // could not arrive until restoration finished (i.e. never, here).
+    // Both replies are collected without discarding either: the resume
+    // error lands before the joined interrupt report.
+    let mut replies = std::collections::HashMap::new();
+    while !replies.contains_key("r") || !replies.contains_key("i") {
+        let (m, _) = client.recv().await;
+        if let Some(id) = m["id"].as_str() {
+            replies.insert(id.to_string(), m);
+        }
+    }
+    assert_eq!(replies["i"]["type"], "interrupted", "{}", replies["i"]);
+    assert_eq!(replies["r"]["type"], "error", "{}", replies["r"]);
+    client.send(json!({"id":"c","cmd":"close"})).await;
+    assert_eq!(client.reply("c").await["type"], "closed");
     joined(task).await;
 }

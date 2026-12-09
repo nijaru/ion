@@ -1122,6 +1122,7 @@ dependencies = [
 name = "ion-proto"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "ion-core",
  "ion-runtime",
  "ion-wire",

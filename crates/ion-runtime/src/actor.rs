@@ -530,7 +530,11 @@ impl SessionActor {
                     .await?
                     .ok_or_else(|| MachineError::InvalidEvent("missing turn summary".into()))?;
                 self.settled.send_replace(Some(Ok(out)));
-                self.publish(Notice::TurnSettled { turn, outcome });
+                self.publish(Notice::TurnSettled {
+                    turn,
+                    outcome,
+                    rev: rec.seq,
+                });
             }
         }
         for eff in effects {

@@ -13,6 +13,7 @@ workspace = true
 ion-core.workspace = true
 ion-runtime.workspace = true
 ion-wire.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true

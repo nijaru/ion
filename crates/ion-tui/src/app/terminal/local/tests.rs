@@ -369,6 +369,7 @@ fn followups_wait_for_turn_and_compaction_to_finish() {
     app.key(crate::Key::AltEnter);
     assert_eq!(app.next_action(), None);
     app.notice(Notice::TurnSettled {
+        rev: ion_core::Seq(0),
         turn,
         outcome: ion_core::TurnOutcome::Completed,
     })
@@ -402,6 +403,7 @@ fn settlement_after_the_last_commit_repaints_working_status() {
     };
     assert!(status(&out).contains("Working"));
     app.notice(Notice::TurnSettled {
+        rev: ion_core::Seq(0),
         turn,
         outcome: ion_core::TurnOutcome::Completed,
     })

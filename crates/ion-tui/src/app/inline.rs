@@ -273,6 +273,7 @@ mod tests {
         }))
         .unwrap();
         app.notice(Notice::TurnSettled {
+            rev: ion_core::Seq(0),
             turn: TurnId(1),
             outcome: TurnOutcome::Completed,
         })

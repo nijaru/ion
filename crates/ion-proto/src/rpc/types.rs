@@ -130,12 +130,18 @@ pub enum Notification {
         entry: Entry,
     },
     Live {
+        /// Committed revision the provisional tail was projected against;
+        /// clients discard live updates at or below their last committed seq
+        /// and resync from `Status.rev` after `Lagged`.
+        rev: Seq,
+        turn: Option<TurnId>,
         #[serde(with = "live")]
         live: LiveTail,
     },
     TurnSettled {
         turn: TurnId,
         outcome: TurnOutcome,
+        rev: Seq,
     },
     Lagged {
         dropped: u64,
