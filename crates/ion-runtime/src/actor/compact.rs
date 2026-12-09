@@ -169,12 +169,6 @@ impl SessionActor {
         } else {
             images::present(&req)
         };
-        // Record the prefix the provider will see; merged into an anchor once
-        // the response commits with a response id.
-        self.sent = p
-            .provider
-            .replay_scope()
-            .map(|scope| continuation::sent(&req, scope, p.model.clone()));
         if p.compaction.hints
             && let Some(n) = tokens
             && let Some(note) = self
@@ -183,6 +177,13 @@ impl SessionActor {
         {
             req.messages.push(note);
         }
+        // Record only after the hint append: the anchor must describe the
+        // exact prefix the provider sees, or continuation would replay the
+        // ephemeral note as part of the continued input.
+        self.sent = p
+            .provider
+            .replay_scope()
+            .map(|scope| continuation::sent(&req, scope, p.model.clone()));
         req.continuation = continuation::attach(
             self.anchor.as_ref(),
             &req,

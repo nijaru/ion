@@ -224,3 +224,46 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
     s.close().await.unwrap();
     server.abort();
 }
+
+#[tokio::test]
+async fn hint_note_is_part_of_the_recorded_prefix() {
+    // The ephemeral [ctx] hint is appended to the wire request after
+    // projection. If the anchor undercounts it, the next turn would attach
+    // continuation against a prefix the provider never saw in that shape.
+    let scope = ReplayScope::new("loopback-hints", None);
+    let mut r1 = said("first", "resp_1");
+    r1.usage = Some(Usage {
+        input: 64_000,
+        ..Usage::default()
+    });
+    let mut r2 = said("second", "resp_2");
+    r2.usage = Some(Usage {
+        input: 65_000,
+        ..Usage::default()
+    });
+    let p = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::new([r1, r2, said("third", "resp_3")])),
+        scope: Mutex::new(scope),
+    });
+    let rt = Runtime::builder(p.clone(), model())
+        .context_window(128_000)
+        .compaction_hints(true)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("one").await.unwrap();
+    s.prompt("two").await.unwrap();
+    s.prompt("three").await.unwrap();
+    let reqs = p.requests();
+    assert_eq!(reqs.len(), 3);
+    // Turn 2 carried the hint as its last message (64k >= window/2).
+    let last = reqs[1].messages.last().unwrap();
+    assert!(
+        matches!(&last.parts[..], [ContentPart::Text(t)] if t.starts_with("[ctx ")),
+        "{last:?}"
+    );
+    // Turn 3's hint is throttled away (delta below threshold), so its prefix
+    // diverges from the recorded one at the note slot: no continuation.
+    assert_eq!(reqs[2].continuation, None);
+    s.close().await.unwrap();
+}
