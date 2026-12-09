@@ -158,6 +158,7 @@ fn advance_full(
     search: &mut Search,
     viewport: &mut Viewport,
     items: &[Item],
+    rev: Seq,
     history: Option<&SqliteHistory>,
 ) -> bool {
     let Some(history) = history else {
@@ -193,11 +194,18 @@ fn advance_full(
     };
     // Collect first: the mutable `full` borrow cannot alias the dedup reads.
     let mut found: Vec<Hit> = Vec::new();
+    let mut pending: Option<Seq> = None;
     for seq in page.hits {
         let i = items
             .partition_point(|item| item.id.seq <= seq)
             .saturating_sub(1);
-        let Some(id) = items.get(i).map(|item| item.id) else {
+        // A hit attaches only to the item whose seq matches exactly. The
+        // snapshot can run ahead of the transcript while streaming: a record
+        // that has not been applied yet holds the cursor so its match is
+        // re-examined once it lands, instead of borrowing a previous item's
+        // anchor. A record that will never produce an item is skipped.
+        let Some(id) = items.get(i).map(|item| item.id).filter(|id| id.seq == seq) else {
+            pending = pending.or((seq > rev).then_some(seq));
             continue;
         };
         let dup = search.committed.iter().any(|hit| hit.item() == Some(id))
@@ -217,8 +225,13 @@ fn advance_full(
         cancel,
     });
     full.hits.extend(found);
-    full.cursor = page.next;
-    full.done = page.complete || page.next.is_none();
+    full.cursor = match pending {
+        // `after` is exclusive, so resume at the record just before the
+        // first unresolved hit.
+        Some(seq) => Some(Seq(seq.0.saturating_sub(1))),
+        None => page.next,
+    };
+    full.done = page.complete && pending.is_none();
     !full.done
 }
 
@@ -263,7 +276,13 @@ impl TuiApp {
             search.committed = self.viewport.committed_hits(items, &query);
             search.scanned = Some(stamp);
         }
-        let more = advance_full(search, &mut self.viewport, items, self.history.as_deref());
+        let more = advance_full(
+            search,
+            &mut self.viewport,
+            items,
+            self.transcript.rev(),
+            self.history.as_deref(),
+        );
         if !scan && !scan_live && !more {
             return;
         }

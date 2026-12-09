@@ -361,3 +361,286 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     assert!(search.hit().is_some());
     assert!(search.full.as_ref().is_some_and(|full| full.done));
 }
+
+/// Commits one user+assistant turn per text and returns the db path plus
+/// every record in journal order. The large user texts force the
+/// full-content scan across more than one budgeted page.
+fn text_session(texts: &[String]) -> (tempfile::TempDir, std::path::PathBuf, Vec<Record>) {
+    use ion_core::{
+        Authority, Effect, Event, Journal, SessionId, SqliteHistory, SqliteJournal, TurnId,
+        TurnMachine, WallMs,
+    };
+    use ion_wire::{
+        ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("find".into())).unwrap();
+    let authority = Authority::new(
+        ModelRef {
+            provider: ProviderId("p".into()),
+            model: ModelId("m".into()),
+        },
+        Vec::new(),
+        [0; 32],
+    );
+    for (i, text) in texts.iter().enumerate() {
+        let turn = TurnId(i as u64 + 1);
+        let started = TurnMachine::step(
+            &db.head().unwrap(),
+            None,
+            Event::Submit {
+                key: None,
+                input: Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text(text.clone())],
+                },
+                authority: authority.clone(),
+                wall_ms: WallMs(1),
+            },
+        )
+        .unwrap();
+        db.commit(started.plan.unwrap()).unwrap();
+        let [Effect::CallModel { attempt, .. }] = started.effects[..] else {
+            panic!("expected a model dispatch");
+        };
+        let done = TurnMachine::step(
+            &db.head().unwrap(),
+            None,
+            Event::ModelDone {
+                turn,
+                attempt,
+                resp: Response {
+                    parts: vec![ContentPart::Text("ok".into())],
+                    stop: StopReason::EndTurn,
+                    usage: None,
+                    response_id: None,
+                },
+                rejected: Vec::new(),
+                wall_ms: WallMs(2),
+            },
+        )
+        .unwrap();
+        db.commit(done.plan.unwrap()).unwrap();
+    }
+    let records = SqliteHistory::open(&path)
+        .unwrap()
+        .page(Seq(0), 64)
+        .unwrap();
+    (temp, path, records)
+}
+
+fn filler(marker: &str) -> String {
+    let mut text = String::new();
+    if !marker.is_empty() {
+        text.push_str(marker);
+        text.push('\n');
+    }
+    for _ in 0..5000 {
+        text.push_str("filler line\n");
+    }
+    text
+}
+
+#[test]
+fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
+    let mut app = TuiApp::new(80, 8);
+    tool(&mut app, 1, "bash", "needle in history".into());
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.update_search();
+    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+
+    // The streaming tail holds the only other match; select it.
+    app.notice(Notice::Live {
+        rev: Seq(1),
+        turn: Some(TurnId(1)),
+        tail: LiveTail {
+            text: "streaming needle here".into(),
+            ..LiveTail::default()
+        },
+    })
+    .unwrap();
+    app.update_live(crate::Paint::Stream);
+    app.update_search();
+    keys(&mut app, b"\r");
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.len(), 2);
+    assert_eq!(search.selected, 1);
+    assert!(search.hit().is_some_and(|hit| hit.item().is_none()));
+
+    // The live text commits as its own item: the hit must not duplicate.
+    app.notice(Notice::Committed(Record {
+        seq: Seq(2),
+        entry: Entry::AssistantCommitted {
+            turn: TurnId(1),
+            attempt: ion_core::AttemptId(1),
+            input_rev: Seq(0),
+            msg: ion_wire::Message {
+                role: ion_wire::Role::Assistant,
+                parts: vec![ion_wire::ContentPart::Text("streaming needle here".into())],
+            },
+            stop: ion_wire::StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        },
+    }))
+    .unwrap();
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.committed.len(), 2);
+    assert!(search.live.is_empty());
+    assert_eq!(
+        search.len(),
+        2,
+        "the committed item must not duplicate its live hit"
+    );
+    assert_eq!(search.selected, 1);
+    assert_eq!(
+        search.hit().and_then(Hit::item),
+        Some(app.transcript.items()[1].id)
+    );
+    assert!(search.header(80).contains("2/2"));
+}
+
+#[test]
+fn query_edit_mid_scan_reflects_only_the_new_query() {
+    use ion_core::SqliteHistory;
+    use std::rc::Rc;
+
+    let (_temp, path, records) = text_session(&[
+        filler("beta marker here"),
+        filler("alpha marker"),
+        filler(""),
+        filler(""),
+        filler(""),
+        filler(""),
+    ]);
+    let mut app = TuiApp::new(80, 8);
+    app.history = Some(Rc::new(SqliteHistory::open(&path).unwrap()));
+    // Only turn one is applied; the snapshot runs ahead, as when streaming.
+    for rec in &records[..3] {
+        app.notice(Notice::Committed(rec.clone())).unwrap();
+    }
+
+    // The old query's only match is a record the transcript has not applied.
+    keys(&mut app, b"\x0f\x1b[102;6ualpha marker");
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert!(
+        search.full.as_ref().is_some_and(|full| !full.done),
+        "scan in flight"
+    );
+    assert_eq!(search.len(), 0);
+
+    // Editing the query restarts the scan; only the new query's hits remain.
+    keys(&mut app, b"\x15beta marker");
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.len(), 1);
+    assert_eq!(
+        search.hit().and_then(Hit::item),
+        Some(app.transcript.items()[0].id)
+    );
+    assert!(
+        search.full_hits().is_empty(),
+        "no stale-cursor hits from the old query"
+    );
+    assert!(search.full.as_ref().is_some_and(|full| !full.done));
+}
+
+#[test]
+fn streaming_matches_append_without_moving_the_selection() {
+    let mut app = TuiApp::new(80, 8);
+    tool(&mut app, 1, "bash", "needle one".into());
+    tool(&mut app, 2, "bash", "needle two".into());
+    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.len(), 2);
+    let selected = search.hit();
+    assert_eq!(
+        selected.and_then(Hit::item),
+        Some(app.transcript.items()[1].id)
+    );
+
+    for (text, n) in [
+        ("live needle one".to_owned(), 1),
+        ("live needle one\n\nlive needle two".to_owned(), 2),
+    ] {
+        app.notice(Notice::Live {
+            rev: Seq(2),
+            turn: Some(TurnId(1)),
+            tail: LiveTail {
+                text,
+                ..LiveTail::default()
+            },
+        })
+        .unwrap();
+        app.update_live(crate::Paint::Stream);
+        app.update_search();
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(search.live.len(), n);
+        assert_eq!(search.len(), 2 + n);
+        assert_eq!(search.selected, 1);
+        assert!(search.hit() == selected, "selection stays on the same hit");
+        assert!(search.header(80).contains(&format!("2/{}", 2 + n)));
+    }
+}
+
+#[test]
+fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
+    use ion_core::SqliteHistory;
+    use ion_wire::ContentPart;
+    use std::rc::Rc;
+
+    let (_temp, path, records) = text_session(&[
+        filler(""),
+        filler("needle output here"),
+        filler(""),
+        filler(""),
+        filler(""),
+        filler(""),
+    ]);
+    let mut app = TuiApp::new(80, 8);
+    app.history = Some(Rc::new(SqliteHistory::open(&path).unwrap()));
+    // Turn one is applied; the needle turn sits in the snapshot, unapplied.
+    // Locate it by entry rather than guessing record indices: each turn
+    // commits several records (started, admitted, answered, settled).
+    let needle_at = records
+        .iter()
+        .position(|rec| {
+            matches!(&rec.entry, ion_core::Entry::TurnStarted { input, .. }
+                if matches!(&input.parts[..], [ContentPart::Text(t)] if t.starts_with("needle")))
+        })
+        .unwrap();
+    for rec in &records[..needle_at] {
+        app.notice(Notice::Committed(rec.clone())).unwrap();
+    }
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert!(
+        search.full.as_ref().is_some_and(|full| !full.done),
+        "scan in flight"
+    );
+    assert_eq!(search.len(), 0);
+
+    // The item commits while the scan is mid-flight; its preview now matches.
+    for rec in &records[needle_at..needle_at + 2] {
+        app.notice(Notice::Committed(rec.clone())).unwrap();
+    }
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.committed.len(), 1);
+    assert!(
+        search.full_hits().is_empty(),
+        "preview wins, no duplicate hit"
+    );
+    assert_eq!(search.len(), 1);
+    assert_eq!(
+        search.hit().and_then(Hit::item).map(|id| id.seq),
+        Some(records[needle_at].seq)
+    );
+    assert!(search.header(80).contains("1/1"));
+}
