@@ -62,7 +62,7 @@ fn worktrees(cli: &Cli) -> Vec<PathBuf> {
 }
 
 #[tokio::test]
-async fn worktree_binds_tools_and_removes_clean_tree() {
+async fn worktree_binds_tools_and_preserves_clean_tree() {
     let Some(sock) = loopback::listen().await else {
         return;
     };
@@ -84,7 +84,7 @@ async fn worktree_binds_tools_and_removes_clean_tree() {
     assert!(text.contains("worktrees"), "{text}");
     assert!(!text.contains("repo"), "{text}");
     assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
-    assert!(worktrees(&cli).is_empty());
+    assert_eq!(worktrees(&cli).len(), 1);
 }
 
 #[tokio::test]
@@ -157,7 +157,7 @@ async fn worktree_config_enables_isolation_without_flag() {
         "{msg:?}"
     );
     assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
-    assert!(worktrees(&cli).is_empty());
+    assert_eq!(worktrees(&cli).len(), 1);
 }
 
 #[tokio::test]
