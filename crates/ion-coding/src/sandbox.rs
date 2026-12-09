@@ -6,7 +6,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use ion_runtime::{HostPermissions, Policy, ToolError};
@@ -87,10 +87,10 @@ fn seatbelt(_: &OsStr, _: &[OsString], _: &Path) -> Result<Launch, ToolError> {
 /// order matters twice over: Seatbelt is last-match-wins, so write allows
 /// follow the write deny and read allows follow the home read deny.
 #[cfg(target_vendor = "apple")]
-fn home() -> Option<PathBuf> {
+fn home() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+        .map(std::path::PathBuf::from)
 }
 
 #[cfg(target_vendor = "apple")]
