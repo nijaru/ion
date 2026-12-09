@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transaction, params};
+use sha2::{Digest, Sha256};
 
 use super::{FORMAT, artifact, permissions::verify_regular, sqlite, uint};
 use crate::journal::{apply_entry, input_hash, storage, validate_cut};
@@ -88,6 +89,58 @@ impl SqliteHistory {
 
     pub fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
         page(&self.db, after, limit)
+    }
+
+    /// Prefix signatures at each settled boundary (each `turn_ended` seq),
+    /// chained over every entry row up to that seq. A fork of this journal
+    /// reproduces the signatures up to its cut exactly; histories that
+    /// diverge produce different signatures past the divergence. Hosts use
+    /// these as lineage-trie node identities.
+    pub fn settled_signatures(&self) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT seq, kind, turn, req_key, input_hash, body FROM entries ORDER BY seq")
+            .map_err(sqlite)?;
+        let mut rows = stmt.query([]).map_err(sqlite)?;
+        let mut state = [0u8; 32];
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let seq = uint(row.get(0).map_err(sqlite)?)?;
+            let kind: String = row.get(1).map_err(sqlite)?;
+            let turn: Option<i64> = row.get(2).map_err(sqlite)?;
+            let req_key: Option<String> = row.get(3).map_err(sqlite)?;
+            let input_hash: Option<Vec<u8>> = row.get(4).map_err(sqlite)?;
+            let body: Vec<u8> = row.get(5).map_err(sqlite)?;
+            let mut hash = Sha256::new();
+            hash.update(state.as_slice());
+            hash.update(seq.to_be_bytes());
+            hash.update(kind.as_bytes());
+            match turn {
+                Some(turn) => hash.update((turn as u64).to_be_bytes()),
+                None => hash.update([0xff]),
+            }
+            match &req_key {
+                Some(key) => {
+                    hash.update([1u8]);
+                    hash.update(key.as_bytes());
+                }
+                None => hash.update([0u8]),
+            }
+            match &input_hash {
+                Some(input) => {
+                    hash.update([1u8]);
+                    hash.update(input.as_slice());
+                }
+                None => hash.update([0u8]),
+            }
+            hash.update((body.len() as u64).to_be_bytes());
+            hash.update(body.as_slice());
+            state = hash.finalize().into();
+            if kind == "turn_ended" {
+                out.push((Seq(seq), state));
+            }
+        }
+        Ok(out)
     }
 
     /// First nonempty line of human input, only if still at the listed cut.

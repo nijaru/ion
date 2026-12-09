@@ -542,6 +542,17 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     );
     drop(forked);
 
+    let src_sigs = SqliteHistory::open(&src)
+        .unwrap()
+        .settled_signatures()
+        .unwrap();
+    let fork_sigs = SqliteHistory::open(&dst)
+        .unwrap()
+        .settled_signatures()
+        .unwrap();
+    assert_eq!(src_sigs.len(), 2);
+    assert_eq!(fork_sigs, src_sigs[..1].to_vec());
+
     let mid = dir.join("mid.db");
     assert!(matches!(
         SqliteJournal::fork_journal(&src, &mid, SessionId("mid".into()), Seq(7)),
