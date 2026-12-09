@@ -6,6 +6,7 @@ mod compact_tool;
 mod error;
 mod hook;
 mod observer;
+pub mod policy;
 mod profile;
 mod provider;
 mod session;
@@ -31,6 +32,7 @@ pub use ion_wire::{
     WireError,
 };
 pub use observer::{Notice, Observer};
+pub use policy::{HostPermissions, Policy};
 pub use profile::{CompactionPolicy, RetryPolicy, RuntimeProfile, RuntimeProfileBuilder};
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
 pub use session::{
