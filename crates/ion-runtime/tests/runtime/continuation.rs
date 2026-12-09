@@ -1,19 +1,29 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
+use futures_util::stream;
 use ion_runtime::*;
 use ion_wire::{ReplayScope, prefix_hash};
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
 
-use super::{model, say};
+use super::{call, calls, input, model, say};
 
 fn said(s: &str, id: &str) -> Response {
     Response {
         response_id: Some(id.into()),
         ..say(s)
     }
+}
+
+fn done(resp: Response) -> Result<EventStream, WireError> {
+    let events = stream::iter([Ok(StreamEvent::Done(resp))]);
+    Ok(Box::pin(events))
 }
 
 struct Scoped {
@@ -264,6 +274,214 @@ async fn hint_note_is_part_of_the_recorded_prefix() {
     );
     // Turn 3's hint is throttled away (delta below threshold), so its prefix
     // diverges from the recorded one at the note slot: no continuation.
+    assert_eq!(reqs[2].continuation, None);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_turn_leaves_no_anchor_and_the_next_prompt_reprojects_in_full() {
+    let down = || WireError::Transport("down".into());
+    let p = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::from_streams([
+            Err(down()),
+            Err(down()),
+            Err(down()),
+            Err(down()),
+            done(said("second", "resp_2")),
+        ])),
+        scope: Mutex::new(ReplayScope::new("loopback-failed", None)),
+    });
+    let rt = Runtime::builder(p.clone(), model())
+        .retry(RetryPolicy {
+            initial_delay: Duration::ZERO,
+            ..RetryPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    assert!(matches!(
+        s.prompt("one").await.unwrap().outcome,
+        TurnOutcome::Failed(_)
+    ));
+    let out = s.prompt("two").await.unwrap();
+    assert_eq!(out.outcome, TurnOutcome::Completed);
+    let reqs = p.requests();
+    // Four failed attempts, then the next prompt: no response_id ever
+    // committed, so nothing may anchor the fresh full projection.
+    assert_eq!(reqs.len(), 5);
+    assert!(reqs[..4].iter().all(|r| r.continuation.is_none()));
+    assert_eq!(reqs[4].continuation, None);
+    assert_eq!(reqs[4].messages, vec![input("one"), input("two")]);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn overflow_prune_retry_drops_the_pre_prune_continuation() {
+    // An unavailable summarizer forces the pure prune path: the retry
+    // reprojects with stubbed tool output while the mid-turn anchor is
+    // still live.
+    struct Down;
+    impl ModelProvider for Down {
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            Box::pin(std::future::pending())
+        }
+        fn available(&self) -> bool {
+            false
+        }
+    }
+    let batch = |ids: &[&str]| {
+        Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(calls(
+            ids.iter()
+                .map(|id| call(id, "large", json!({"id": id})))
+                .collect(),
+        )))])) as EventStream)
+    };
+    let mid = Response {
+        parts: vec![call("b", "large", json!({"id": "b"}))],
+        stop: StopReason::ToolUse,
+        usage: None,
+        response_id: Some("resp_mid".into()),
+    };
+    let p = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::from_streams([
+            batch(&["a"]),
+            done(mid),
+            Err(WireError::ContextOverflow("test window exceeded".into())),
+            done(said("recovered", "resp_done")),
+        ])),
+        scope: Mutex::new(ReplayScope::new("loopback-prune", None)),
+    });
+    let tool = fn_tool(
+        ToolSpec {
+            name: "large".into(),
+            description: String::new(),
+            schema: json!({"type": "object"}),
+        },
+        |args: Value, _| async move {
+            let text = args["id"].as_str().unwrap().repeat(20_000);
+            Ok(ToolOutput {
+                raw: Some(text.as_bytes().to_vec()),
+                model_view: text,
+                ..ToolOutput::default()
+            })
+        },
+    );
+    let rt = Runtime::builder(p.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .compaction(CompactionPolicy {
+            summarizer: Some((Arc::new(Down), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let out = s.prompt("one").await.unwrap();
+    assert_eq!(out.outcome, TurnOutcome::Completed);
+    let reqs = p.requests();
+    assert_eq!(reqs.len(), 4);
+    // The overflowed attempt still carried the live mid-turn anchor.
+    assert!(matches!(
+        &reqs[2].continuation,
+        Some(c) if c.response_id == "resp_mid"
+    ));
+    // The pruned retry stubs the 20k tool output inside the anchor's
+    // recorded prefix, so the continuation must be dropped, never attached
+    // against the pre-prune prefix.
+    assert_eq!(reqs[3].continuation, None);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_during_model_dispatch_leaves_no_continuation_anchor() {
+    struct Gate {
+        entered: Arc<Notify>,
+        blocked: AtomicBool,
+        inner: Arc<ScriptedProvider>,
+        scope: ReplayScope,
+    }
+    impl ModelProvider for Gate {
+        fn stream(&self, req: Request) -> StreamFuture<'_> {
+            if !self.blocked.swap(true, Ordering::SeqCst) {
+                self.entered.notify_one();
+                return Box::pin(std::future::pending());
+            }
+            self.inner.stream(req)
+        }
+        fn wire_format(&self) -> Option<WireFormat> {
+            Some(WireFormat::Responses)
+        }
+        fn replay_scope(&self) -> Option<ReplayScope> {
+            Some(self.scope)
+        }
+    }
+    let gate = Arc::new(Gate {
+        entered: Arc::new(Notify::new()),
+        blocked: AtomicBool::new(false),
+        inner: Arc::new(ScriptedProvider::new([said("second", "resp_2")])),
+        scope: ReplayScope::new("loopback-stop", None),
+    });
+    let rt = Runtime::builder(gate.clone(), model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let turn = s.submit(input("one")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(2), gate.entered.notified())
+        .await
+        .unwrap();
+    s.interrupt().await.unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    let out = s.prompt("two").await.unwrap();
+    assert_eq!(out.outcome, TurnOutcome::Completed);
+    // The stopped turn never committed a response, so the next prompt sends
+    // a full projection without continuation.
+    let reqs = gate.inner.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].continuation, None);
+    assert_eq!(reqs[0].messages, vec![input("one"), input("two")]);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn hint_appearance_diverges_the_next_prefix_from_the_recorded_anchor() {
+    let scope = ReplayScope::new("loopback-hint-appear", None);
+    let mut r1 = said("first", "resp_1");
+    r1.usage = Some(Usage {
+        input: 70_000,
+        ..Usage::default()
+    });
+    let mut r2 = said("second", "resp_2");
+    r2.usage = Some(Usage {
+        input: 70_500,
+        ..Usage::default()
+    });
+    let p = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::new([r1, r2, said("third", "resp_3")])),
+        scope: Mutex::new(scope),
+    });
+    let rt = Runtime::builder(p.clone(), model())
+        .context_window(128_000)
+        .compaction_hints(true)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("one").await.unwrap();
+    s.prompt("two").await.unwrap();
+    s.prompt("three").await.unwrap();
+    let reqs = p.requests();
+    assert_eq!(reqs.len(), 3);
+    let note = |r: &Request| {
+        r.messages.last().is_some_and(
+            |m| matches!(&m.parts[..], [ContentPart::Text(t)] if t.starts_with("[ctx ")),
+        )
+    };
+    // Turn 1 stays under the hint threshold: clean anchor, no note.
+    assert_eq!(reqs[0].continuation, None);
+    assert!(!note(&reqs[0]));
+    // Turn 2 crosses the threshold: the note is appended after the committed
+    // prefix, so the previous anchor still attaches.
+    assert!(matches!(&reqs[1].continuation, Some(c) if c.response_id == "resp_1"));
+    assert!(note(&reqs[1]));
+    // Turn 3's projection drops the ephemeral note the anchor recorded, so
+    // the prefix diverges at the note slot: continuation must be None.
+    assert!(!note(&reqs[2]));
     assert_eq!(reqs[2].continuation, None);
     s.close().await.unwrap();
 }
