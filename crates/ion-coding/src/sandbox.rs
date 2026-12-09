@@ -6,7 +6,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use ion_runtime::{HostPermissions, Policy, ToolError};
@@ -61,7 +61,10 @@ fn seatbelt(program: &OsStr, args: &[OsString], cwd: &Path) -> Result<Launch, To
             cwd.display()
         ))
     })?;
-    let mut wrapped = vec![OsString::from("-p"), OsString::from(profile(&root))];
+    let mut wrapped = vec![
+        OsString::from("-p"),
+        OsString::from(profile(&root, home().as_deref())),
+    ];
     wrapped.push(program.to_os_string());
     wrapped.extend_from_slice(args);
     Ok(Launch {
@@ -77,15 +80,37 @@ fn seatbelt(_: &OsStr, _: &[OsString], _: &Path) -> Result<Launch, ToolError> {
     ))
 }
 
-/// Seatbelt profile: default-allow reads and everything else, deny network,
-/// and restrict writes to the granted root. Seatbelt is last-match-wins, so
-/// the write allow must follow the write deny.
+/// Seatbelt profile: writes and network are locked down, and reads under
+/// `$HOME` are denied except the granted root and the toolchain trees a
+/// build actually needs (rustup/cargo/mise/Homebrew) — so credential files
+/// and Ion session stores stay unreadable from a sandboxed shell. Rule
+/// order matters twice over: Seatbelt is last-match-wins, so write allows
+/// follow the write deny and read allows follow the home read deny.
 #[cfg(target_vendor = "apple")]
-fn profile(root: &Path) -> String {
-    format!(
-        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (subpath {}))\n",
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(target_vendor = "apple")]
+fn profile(root: &Path, home: Option<&Path>) -> String {
+    let mut out = format!(
+        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (subpath {}) (subpath \"/private/tmp\"))\n",
         quote(root)
-    )
+    );
+    if let Some(home) = home {
+        out += &format!(
+            "(deny file-read* (subpath {}))\n\
+             (allow file-read* (subpath {}) (subpath {}) (subpath {}) (subpath {}) (subpath \"/opt/homebrew\") (subpath \"/private/tmp\") (subpath \"/var/tmp\"))\n",
+            quote(home),
+            quote(root),
+            quote(&home.join(".rustup")),
+            quote(&home.join(".cargo")),
+            quote(&home.join(".local/share/mise")),
+        );
+    }
+    out
 }
 
 #[cfg(target_vendor = "apple")]
@@ -129,12 +154,19 @@ mod tests {
     fn profile_generation_is_deterministic_and_root_sensitive() {
         #[cfg(target_vendor = "apple")]
         {
-            let a = profile(Path::new("/tmp/grant"));
-            assert_eq!(a, profile(Path::new("/tmp/grant")));
-            assert_ne!(a, profile(Path::new("/tmp/other")));
+            let home = Path::new("/Users/test");
+            let a = profile(Path::new("/tmp/grant"), Some(home));
+            assert_eq!(a, profile(Path::new("/tmp/grant"), Some(home)));
+            assert_ne!(a, profile(Path::new("/tmp/other"), Some(home)));
             assert!(a.contains("(deny network*)"));
             assert!(a.contains("(deny file-write*)"));
-            assert!(a.contains("(allow file-write* (subpath \"/tmp/grant\"))"));
+            assert!(a.contains("(allow file-write* (subpath \"/tmp/grant\")"));
+            // Home reads denied, then the granted root and toolchain trees
+            // re-allowed after the deny (last-match-wins).
+            let deny = a.find("(deny file-read*").unwrap();
+            let allow = a.find("(allow file-read*").unwrap();
+            assert!(deny < allow);
+            assert!(a.contains("(subpath \"/Users/test/.cargo\")"));
         }
     }
 
