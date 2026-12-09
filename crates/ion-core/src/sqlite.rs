@@ -136,12 +136,8 @@ impl SqliteJournal {
         Ok((db, records))
     }
 
-    /// Copies the settled prefix through `through` into a new journal under
-    /// `session`. Entries keep their original seqs, so keyed receipts,
-    /// compaction cuts, and artifact references resolve exactly as in the
-    /// source. The copy is reopened and folded; any head mismatch (wrong
-    /// revision, or a turn still active at the cut) removes the dest file
-    /// and fails instead of leaving a half-valid session behind.
+    /// Copies a settled prefix under a fresh session identity. Entry seqs
+    /// are retained; only artifacts referenced by that prefix are copied.
     pub fn fork_journal(
         src: &Path,
         dst: &Path,
@@ -155,96 +151,78 @@ impl SqliteJournal {
             )));
         }
         let mut dest = Self::open_new(dst, session.clone())?;
-        let copied = (|| -> Result<(), JournalError> {
-            // Canonicalize: the dest connection is NOFOLLOW, and temp dirs
-            // under symlinked parents (macOS /var) would refuse the attach.
-            let src_literal = fs::canonicalize(src)
-                .map_err(|e| storage(format!("fork source: {e}")))?
-                .to_string_lossy()
-                .replace('\'', "''");
+        let copied = (|| -> Result<JournalHead, JournalError> {
+            // NOFOLLOW rejects paths with symlinked parents (e.g. macOS /var).
+            let src = fs::canonicalize(src).map_err(storage)?;
+            let src = src.to_str().ok_or_else(|| storage("non-UTF8 fork source"))?;
             dest.db
-                .execute_batch(&format!("ATTACH DATABASE '{src_literal}' AS fork_src"))
-                .map_err(|e| storage(format!("attach fork source: {e}")))?;
-            let tx = dest
-                .db
-                .transaction()
-                .map_err(|e| storage(format!("fork begin: {e}")))?;
+                .execute("ATTACH DATABASE ?1 AS fork_src", [src])
+                .map_err(sqlite)?;
+            let tx = dest.db.transaction().map_err(sqlite)?;
             tx.execute(
                 "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) \
                  SELECT seq, kind, turn, req_key, input_hash, body FROM fork_src.entries WHERE seq <= ?1",
-                params![through.0 as i64],
-            ).map_err(|e| storage(format!("fork entries: {e}")))?;
+                params![int(through.0)?],
+            ).map_err(sqlite)?;
+            let records = read::page(&tx, Seq(0), usize::MAX)?;
+            let head = crate::fold_head(session.clone(), &records)?;
+            if head.rev != through || head.active.is_some() {
+                return Err(JournalError::InvalidTransition(format!(
+                    "fork cut at {through:?} is not a settled boundary (rev {:?}, active {:?})",
+                    head.rev,
+                    head.active.as_ref().map(|a| a.turn)
+                )));
+            }
+            let mut copied = std::collections::HashSet::new();
+            for rec in &records {
+                let span = match &rec.entry {
+                    Entry::ToolResult {
+                        artifact: Some(span),
+                        ..
+                    }
+                    | Entry::ChildToolObserved {
+                        artifact: Some(span),
+                        ..
+                    } => span,
+                    _ => continue,
+                };
+                if copied.insert(&span.id) {
+                    tx.execute(
+                        "INSERT INTO artifacts (id, bytes, sha256, complete) \
+                         SELECT id, bytes, sha256, complete FROM fork_src.artifacts WHERE id = ?1",
+                        [&span.id.0],
+                    ).map_err(sqlite)?;
+                    tx.execute(
+                        "INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) \
+                         SELECT artifact_id, chunk_idx, data FROM fork_src.artifact_chunks WHERE artifact_id = ?1",
+                        [&span.id.0],
+                    ).map_err(sqlite)?;
+                }
+                if artifact::metadata(&tx, &span.id)?.as_ref() != Some(span) {
+                    return Err(storage("fork references a missing or mismatched artifact"));
+                }
+            }
+            // Entries, referenced artifacts, and their metadata form one cut.
             tx.execute(
-                "INSERT INTO artifacts (id, bytes, sha256, complete) \
-                 SELECT id, bytes, sha256, complete FROM fork_src.artifacts",
-                [],
+                "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2 WHERE id = 1",
+                params![
+                    int(head.next_turn.0 - 1)?,
+                    head.last_activity_ms.map(|ms| int(ms.0)).transpose()?
+                ],
             )
-            .map_err(|e| storage(format!("fork artifacts: {e}")))?;
-            tx.execute(
-                "INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) \
-                 SELECT artifact_id, chunk_idx, data FROM fork_src.artifact_chunks",
-                [],
-            )
-            .map_err(|e| storage(format!("fork chunks: {e}")))?;
-            tx.commit()
-                .map_err(|e| storage(format!("fork commit: {e}")))?;
+            .map_err(sqlite)?;
+            tx.commit().map_err(sqlite)?;
             dest.db
                 .execute_batch("DETACH DATABASE fork_src")
-                .map_err(|e| storage(format!("fork detach: {e}")))?;
-            Ok(())
+                .map_err(sqlite)?;
+            dest.writable()?;
+            read::verified_head(&dest.db, |_| {})
         })();
-        if let Err(err) = copied {
+        if copied.is_err() {
             drop(dest);
             let _ = fs::remove_file(dst);
-            return Err(err);
         }
-        // Dest meta must match the fold of exactly the copied entries
-        // (last_turn and last-activity are re-verified on reopen). Every
-        // failure past the copy removes the dest: no half-valid session.
-        let dst_path = dst.to_path_buf();
-        let fork_session = session.clone();
-        let verified = move || -> Result<JournalHead, JournalError> {
-            let history = SqliteHistory::open(&dst_path)?;
-            let mut records = Vec::new();
-            let mut after = Seq(0);
-            loop {
-                let page = history.page(after, 512)?;
-                if page.is_empty() {
-                    break;
-                }
-                let Some(last) = page.last() else { break };
-                after = last.seq;
-                records.extend(page);
-            }
-            let folded = crate::fold_head(fork_session, &records)?;
-            dest.db
-                .execute(
-                    "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2 WHERE id = 1",
-                    params![
-                        folded.next_turn.0.saturating_sub(1) as i64,
-                        folded.last_activity_ms.map(|w| w.0 as i64)
-                    ],
-                )
-                .map_err(storage)?;
-            drop(dest);
-            Self::open_existing(&dst_path)?.head()
-        }();
-        let head = match verified {
-            Ok(head) => head,
-            Err(err) => {
-                let _ = fs::remove_file(dst);
-                return Err(err);
-            }
-        };
-        if head.session != session || head.rev != through || head.active.is_some() {
-            let _ = fs::remove_file(dst);
-            return Err(JournalError::InvalidTransition(format!(
-                "fork cut at {through:?} is not a settled boundary (rev {:?}, active {:?})",
-                head.rev,
-                head.active.as_ref().map(|a| a.turn)
-            )));
-        }
-        Ok(head)
+        copied
     }
 
     fn reopen(lease: Lease, visit: impl FnMut(Record)) -> Result<Self, JournalError> {
