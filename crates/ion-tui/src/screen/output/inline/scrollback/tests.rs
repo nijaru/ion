@@ -364,6 +364,70 @@ fn sharp_resize_in_history_does_not_publish_the_parked_draft() {
     }
 }
 
+fn content(term: &Terminal) -> Vec<String> {
+    term.lines().filter(|s| !s.is_empty()).collect()
+}
+
+#[test]
+fn width_grow_leaves_committed_rows_untouched_and_continues_publication() {
+    let mut term = Terminal::new(24, 12);
+    term.feed(b"short\r\nwrapped-half-one\r\nwrapped-half-two\r\n");
+    let mut out = start(&term, Some((0, 3)));
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    let committed = ["short", "wrapped-half-one", "wrapped-half-two"];
+    assert_eq!(content(&term), [&committed[..], &["dock"; 4]].concat());
+
+    // Idle resize: no publication, committed rows survive verbatim.
+    term.resize(40, 12);
+    out.set_geometry((40, 12));
+    out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    let rows = content(&term);
+    let head: Vec<_> = rows.iter().map(String::as_str).take(3).collect();
+    assert_eq!(head, committed);
+
+    // Streaming continuation at the new width lands exactly once.
+    publish(&mut out, &["after-grow"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    let rows = content(&term);
+    let head: Vec<_> = rows.iter().map(String::as_str).take(3).collect();
+    assert_eq!(head, committed);
+    for want in [&committed[..], &["after-grow"][..]].concat() {
+        assert_eq!(rows.iter().filter(|row| *row == want).count(), 1);
+    }
+}
+
+#[test]
+fn width_change_while_history_open_keeps_primary_rows_and_dock() {
+    let mut term = Terminal::new(40, 12);
+    term.feed(b"SHELL-1\r\nSHELL-2\r\n");
+    let mut out = start(&term, Some((0, 2)));
+    publish(&mut out, &["committed"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    out.enter_alt(|| None).unwrap();
+    out.paint(Frame::new(40, 12)).unwrap();
+    term.drain(&mut out);
+    term.resize(60, 14);
+    out.set_geometry((60, 14));
+    out.paint(Frame::new(60, 14)).unwrap();
+    out.leave_alt(Some(4)).unwrap();
+    term.drain(&mut out);
+    let rows = content(&term);
+    let head: Vec<_> = rows.iter().map(String::as_str).take(3).collect();
+    assert_eq!(head, ["SHELL-1", "SHELL-2", "committed"]);
+    publish(&mut out, &["after"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    let rows = content(&term);
+    let head: Vec<_> = rows.iter().map(String::as_str).take(4).collect();
+    assert_eq!(head, ["SHELL-1", "SHELL-2", "committed", "after"]);
+    assert_eq!(rows.iter().filter(|row| *row == "committed").count(), 1);
+}
+
 #[derive(Default)]
 struct Cut {
     buf: Vec<u8>,

@@ -12,11 +12,14 @@ use std::{
 };
 
 use ion_core::{TurnId, TurnOutcome};
-use ion_runtime::{ModelProvider, Notice, Runtime, ScriptedProvider, StreamFuture};
+use ion_runtime::{EventStream, ModelProvider, Notice, Runtime, ScriptedProvider, StreamFuture};
 use ion_tui::{
     Action, Decoder, Intent, Key, Mode, ShadowDiff, TermEvent, TuiApp, run_terminal_with_mode,
 };
-use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason};
+use ion_wire::{
+    ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason, StreamEvent,
+    WireError,
+};
 use rustix::{
     fs::{Mode as Perms, OFlags, open},
     io::{FdFlags, fcntl_getfd, fcntl_setfd},
@@ -24,6 +27,8 @@ use rustix::{
     termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
 };
 
+#[path = "terminal/resize.rs"]
+mod resize;
 #[path = "terminal/skills.rs"]
 mod skills;
 #[path = "terminal/workflow.rs"]
@@ -38,10 +43,38 @@ impl ModelProvider for Provider {
             matches!(msg.parts.as_slice(), [ContentPart::Text(text)] if text == "BLOCKPROMPT")
         }) {
             Box::pin(std::future::pending())
+        } else if req.messages.last().is_some_and(|msg| {
+            matches!(msg.parts.as_slice(), [ContentPart::Text(text)] if text.starts_with("GATE"))
+        }) {
+            Box::pin(gated())
         } else {
             self.0.stream(req)
         }
     }
+}
+
+/// Streams a gated tail so resize tests can pause a turn at an observable point:
+/// the test waits for HEAD-LIVE, then releases TAIL-LIVE with SIGUSR2.
+async fn gated() -> Result<EventStream, WireError> {
+    use futures_util::{StreamExt, stream};
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut gate =
+        signal(SignalKind::user_defined2()).map_err(|err| WireError::Transport(err.to_string()))?;
+    let stream =
+        stream::once(async { Ok::<_, WireError>(StreamEvent::TextDelta("HEAD-LIVE".into())) })
+            .chain(stream::once(async move {
+                gate.recv().await;
+                Ok(StreamEvent::TextDelta("TAIL-LIVE".into()))
+            }))
+            .chain(stream::once(async {
+                Ok(StreamEvent::Done(Response {
+                    parts: vec![ContentPart::Text("STREAMFULL".into())],
+                    stop: StopReason::EndTurn,
+                    usage: None,
+                    response_id: None,
+                }))
+            }));
+    Ok(Box::pin(stream))
 }
 
 #[tokio::test]
@@ -64,6 +97,16 @@ async fn fixture() {
                 replay: None,
             }],
             stop: StopReason::ToolUse,
+            usage: None,
+            response_id: None,
+        }
+    } else if scenario == "resize" {
+        Response {
+            parts: vec![ContentPart::Text(format!(
+                "WRAPHEAD {} WRAPTAIL",
+                "x".repeat(160)
+            ))],
+            stop: StopReason::EndTurn,
             usage: None,
             response_id: None,
         }
@@ -137,6 +180,12 @@ async fn fixture() {
         assert_eq!(
             requests[0].messages.last().unwrap().parts,
             [ContentPart::Text(expected.into())]
+        );
+    } else if scenario == "resize" {
+        // Gated turns bypass the script, so only the seed prompt is recorded.
+        assert_eq!(
+            requests[0].messages.last().unwrap().parts,
+            [ContentPart::Text("SEEDWRAP".into())]
         );
     } else {
         assert!(requests.is_empty());
