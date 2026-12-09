@@ -136,6 +136,117 @@ impl SqliteJournal {
         Ok((db, records))
     }
 
+    /// Copies the settled prefix through `through` into a new journal under
+    /// `session`. Entries keep their original seqs, so keyed receipts,
+    /// compaction cuts, and artifact references resolve exactly as in the
+    /// source. The copy is reopened and folded; any head mismatch (wrong
+    /// revision, or a turn still active at the cut) removes the dest file
+    /// and fails instead of leaving a half-valid session behind.
+    pub fn fork_journal(
+        src: &Path,
+        dst: &Path,
+        session: SessionId,
+        through: Seq,
+    ) -> Result<JournalHead, JournalError> {
+        if !src.is_file() {
+            return Err(JournalError::InvalidTransition(format!(
+                "fork source not found: {}",
+                src.display()
+            )));
+        }
+        let mut dest = Self::open_new(dst, session.clone())?;
+        let copied = (|| -> Result<(), JournalError> {
+            // Canonicalize: the dest connection is NOFOLLOW, and temp dirs
+            // under symlinked parents (macOS /var) would refuse the attach.
+            let src_literal = fs::canonicalize(src)
+                .map_err(|e| storage(format!("fork source: {e}")))?
+                .to_string_lossy()
+                .replace('\'', "''");
+            dest.db
+                .execute_batch(&format!("ATTACH DATABASE '{src_literal}' AS fork_src"))
+                .map_err(|e| storage(format!("attach fork source: {e}")))?;
+            let tx = dest
+                .db
+                .transaction()
+                .map_err(|e| storage(format!("fork begin: {e}")))?;
+            tx.execute(
+                "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) \
+                 SELECT seq, kind, turn, req_key, input_hash, body FROM fork_src.entries WHERE seq <= ?1",
+                params![through.0 as i64],
+            ).map_err(|e| storage(format!("fork entries: {e}")))?;
+            tx.execute(
+                "INSERT INTO artifacts (id, bytes, sha256, complete) \
+                 SELECT id, bytes, sha256, complete FROM fork_src.artifacts",
+                [],
+            )
+            .map_err(|e| storage(format!("fork artifacts: {e}")))?;
+            tx.execute(
+                "INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) \
+                 SELECT artifact_id, chunk_idx, data FROM fork_src.artifact_chunks",
+                [],
+            )
+            .map_err(|e| storage(format!("fork chunks: {e}")))?;
+            tx.commit()
+                .map_err(|e| storage(format!("fork commit: {e}")))?;
+            dest.db
+                .execute_batch("DETACH DATABASE fork_src")
+                .map_err(|e| storage(format!("fork detach: {e}")))?;
+            Ok(())
+        })();
+        if let Err(err) = copied {
+            drop(dest);
+            let _ = fs::remove_file(dst);
+            return Err(err);
+        }
+        // Dest meta must match the fold of exactly the copied entries
+        // (last_turn and last-activity are re-verified on reopen). Every
+        // failure past the copy removes the dest: no half-valid session.
+        let dst_path = dst.to_path_buf();
+        let fork_session = session.clone();
+        let verified = move || -> Result<JournalHead, JournalError> {
+            let history = SqliteHistory::open(&dst_path)?;
+            let mut records = Vec::new();
+            let mut after = Seq(0);
+            loop {
+                let page = history.page(after, 512)?;
+                if page.is_empty() {
+                    break;
+                }
+                let Some(last) = page.last() else { break };
+                after = last.seq;
+                records.extend(page);
+            }
+            let folded = crate::fold_head(fork_session, &records)?;
+            dest.db
+                .execute(
+                    "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2 WHERE id = 1",
+                    params![
+                        folded.next_turn.0.saturating_sub(1) as i64,
+                        folded.last_activity_ms.map(|w| w.0 as i64)
+                    ],
+                )
+                .map_err(storage)?;
+            drop(dest);
+            Self::open_existing(&dst_path)?.head()
+        }();
+        let head = match verified {
+            Ok(head) => head,
+            Err(err) => {
+                let _ = fs::remove_file(dst);
+                return Err(err);
+            }
+        };
+        if head.session != session || head.rev != through || head.active.is_some() {
+            let _ = fs::remove_file(dst);
+            return Err(JournalError::InvalidTransition(format!(
+                "fork cut at {through:?} is not a settled boundary (rev {:?}, active {:?})",
+                head.rev,
+                head.active.as_ref().map(|a| a.turn)
+            )));
+        }
+        Ok(head)
+    }
+
     fn reopen(lease: Lease, visit: impl FnMut(Record)) -> Result<Self, JournalError> {
         let db = Self::persistent(&lease, None)?;
         let head = read::verified_head(&db, visit)?;

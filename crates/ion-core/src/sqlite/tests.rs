@@ -449,3 +449,109 @@ fn writer_lease_stays_with_the_database_inode_across_rename_and_unlink() {
     permissions::lock(&file).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
+    let dir = std::env::temp_dir().join(format!("ion-core-fork-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _temp = Temp(dir.clone());
+    let src = dir.join("src.db");
+    let mut j = SqliteJournal::open_new(&src, SessionId("src".into())).unwrap();
+    let turn = |j: &mut SqliteJournal, i: u64, text: &str| {
+        let turn = TurnId(i);
+        let auth = || {
+            Authority::new(
+                ModelRef {
+                    provider: ProviderId("provider".into()),
+                    model: ModelId("model".into()),
+                },
+                Vec::new(),
+                [0; 32],
+            )
+        };
+        for entries in [
+            vec![
+                Entry::TurnStarted {
+                    origin: Default::default(),
+                    turn,
+                    key: None,
+                    input: Message {
+                        role: Role::User,
+                        parts: vec![ContentPart::Text(text.into())],
+                    },
+                    wall_ms: WallMs(i),
+                },
+                Entry::TurnResumed {
+                    turn,
+                    authority: auth(),
+                    generation: 1,
+                    wall_ms: WallMs(i),
+                },
+            ],
+            vec![Entry::TurnStopRequested {
+                turn,
+                wall_ms: WallMs(i),
+            }],
+            vec![
+                Entry::ModelAborted {
+                    turn,
+                    attempt: crate::AttemptId(1),
+                },
+                Entry::TurnEnded {
+                    turn,
+                    outcome: crate::TurnOutcome::Stopped,
+                    wall_ms: WallMs(i + 10),
+                },
+            ],
+        ] {
+            j.commit(CommitPlan {
+                expected_rev: j.head().unwrap().rev,
+                entries,
+            })
+            .unwrap();
+        }
+    };
+    turn(&mut j, 1, "first");
+    j.write_artifact(ArtifactId("art".into()), b"payload", true)
+        .unwrap();
+    turn(&mut j, 2, "second");
+    let source_records = j.all_records().unwrap();
+    assert_eq!(source_records.len(), 10);
+    drop(j);
+
+    let dst = dir.join("fork.db");
+    let head = SqliteJournal::fork_journal(&src, &dst, SessionId("fork".into()), Seq(5)).unwrap();
+    assert_eq!(head.session, SessionId("fork".into()));
+    assert_eq!(head.rev, Seq(5));
+    assert!(head.active.is_none());
+    let forked = SqliteJournal::open_existing(&dst).unwrap();
+    assert_eq!(
+        forked.all_records().unwrap().as_slice(),
+        &source_records[..5]
+    );
+    assert_eq!(
+        artifact::slice(&forked.db, &ArtifactId("art".into()), 0, 7).unwrap(),
+        b"payload"
+    );
+    drop(forked);
+
+    let mid = dir.join("mid.db");
+    assert!(matches!(
+        SqliteJournal::fork_journal(&src, &mid, SessionId("mid".into()), Seq(7)),
+        Err(JournalError::InvalidTransition(_))
+    ));
+    assert!(!mid.exists());
+
+    let empty = dir.join("empty.db");
+    let head =
+        SqliteJournal::fork_journal(&src, &empty, SessionId("empty".into()), Seq(0)).unwrap();
+    assert_eq!(head.rev, Seq(0));
+    assert!(head.active.is_none());
+}
