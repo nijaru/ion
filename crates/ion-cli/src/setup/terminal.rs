@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, IsTerminal},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -11,11 +11,12 @@ use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
     config::{ConfigError, PROVIDERS, Provider, Route, UiSettings, catalog_models, default_model},
 };
-use ion_core::{Entry, Seq, SessionId, SqliteHistory, SqliteJournal};
+use ion_core::{Entry, PromptOrigin, Seq, SessionId, SqliteHistory, SqliteJournal, WallMs};
 use ion_runtime::{RuntimeError, Session};
 use ion_tui::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
-    SessionTarget, SkillCommand, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -128,6 +129,39 @@ impl<'a> Host<'a> {
                 cfg.select_route(selected);
                 Ok(())
             })
+            .map_err(|err| err.to_string())
+    }
+
+    /// Canonicalize a forked/cloned journal, read its workspace, and open
+    /// it through the saved-session binding (`open_at` revalidates).
+    async fn open_forked(
+        &self,
+        current: &Session,
+        dst: PathBuf,
+        new_id: SessionId,
+        through: Seq,
+    ) -> std::result::Result<Session, String> {
+        let dst = tokio::task::spawn_blocking(move || std::fs::canonicalize(dst))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        let header_dst = dst.clone();
+        let workspace = tokio::task::spawn_blocking(move || {
+            SqliteHistory::open(&header_dst)
+                .and_then(|h| h.header())
+                .map(|h| h.workspace)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        let row = SessionTarget {
+            path: dst,
+            id: new_id,
+            rev: through,
+            workspace,
+        };
+        self.open_at(current, Some(&row))
+            .await
             .map_err(|err| err.to_string())
     }
 
@@ -608,28 +642,248 @@ impl TuiHost for Host<'_> {
             })
             .await
             .map_err(|err| err.to_string())??;
-        let dst = tokio::task::spawn_blocking(move || std::fs::canonicalize(dst))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
-        let header_dst = dst.clone();
-        let workspace = tokio::task::spawn_blocking(move || {
-            SqliteHistory::open(&header_dst)
-                .and_then(|h| h.header())
-                .map(|h| h.workspace)
+        self.open_forked(current, dst, new_id, through).await
+    }
+
+    async fn tree_points(
+        &self,
+        current: &TreeSource,
+    ) -> std::result::Result<Vec<PickerRow<TreeTarget>>, String> {
+        let dir = self.setup.home.sessions();
+        let source = current.path.clone();
+        tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
+            let history = SqliteHistory::open(&source).map_err(|err| err.to_string())?;
+            let header = history.header().map_err(|err| err.to_string())?;
+            let sigs = history
+                .settled_signatures()
+                .map_err(|err| err.to_string())?;
+            if sigs.is_empty() {
+                return Err("No settled turns in this session yet".into());
+            }
+            let current_sigs: BTreeSet<[u8; 32]> = sigs.iter().map(|(_, sig)| *sig).collect();
+            let head_sig = sigs
+                .iter()
+                .find(|(rev, _)| *rev == header.rev)
+                .map(|(_, sig)| *sig);
+            let mut by_sig: BTreeMap<String, (TreeTarget, bool, Option<WallMs>)> = BTreeMap::new();
+            let entries = std::fs::read_dir(&dir).map_err(|err| err.to_string())?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "db") {
+                    continue;
+                }
+                let Some(journal) = lineage_journal(&path) else {
+                    continue;
+                };
+                if journal.workspace != header.workspace
+                    || !journal
+                        .sigs
+                        .iter()
+                        .any(|(_, sig)| current_sigs.contains(sig))
+                {
+                    continue;
+                }
+                for (through, sig) in &journal.sigs {
+                    if Some(*sig) == head_sig {
+                        continue;
+                    }
+                    let text = journal
+                        .prompts
+                        .iter()
+                        .find(|(seq, _)| seq > through)
+                        .map(|(_, text)| text.clone())
+                        .unwrap_or_default();
+                    let target = TreeTarget {
+                        journal: journal.path.clone(),
+                        session: journal.session.clone(),
+                        through: *through,
+                        sig: sig_hex(sig),
+                        text,
+                    };
+                    let tip = journal.rev == *through;
+                    let replace = match by_sig.get(&target.sig) {
+                        Some((_, existing_tip, _)) => tip && !existing_tip,
+                        None => true,
+                    };
+                    if replace {
+                        by_sig.insert(target.sig.clone(), (target, tip, journal.last_activity_ms));
+                    }
+                }
+            }
+            let mut rows: Vec<(TreeTarget, Option<WallMs>)> = by_sig
+                .into_values()
+                .map(|(target, _, activity)| (target, activity))
+                .collect();
+            rows.sort_by(|a, b| {
+                b.1.map(|w| w.0)
+                    .cmp(&a.1.map(|w| w.0))
+                    .then_with(|| b.0.through.cmp(&a.0.through))
+            });
+            Ok(rows
+                .into_iter()
+                .map(|(target, _)| {
+                    let label = tree_label(&target);
+                    PickerRow {
+                        id: target,
+                        label,
+                        available: true,
+                    }
+                })
+                .collect())
         })
         .await
         .map_err(|err| err.to_string())?
+    }
+
+    async fn tree(
+        &self,
+        current: &Session,
+        target: &TreeTarget,
+    ) -> std::result::Result<Session, String> {
+        let dir = self.setup.home.sessions();
+        let wanted = target.clone();
+        let found = tokio::task::spawn_blocking(move || -> Option<(PathBuf, SessionId)> {
+            for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "db") {
+                    continue;
+                }
+                let journal = lineage_journal(&path)?;
+                if journal.rev == wanted.through
+                    && journal
+                        .sigs
+                        .iter()
+                        .any(|(rev, sig)| *rev == wanted.through && sig_hex(sig) == wanted.sig)
+                {
+                    return Some((journal.path, journal.session));
+                }
+            }
+            None
+        })
+        .await
         .map_err(|err| err.to_string())?;
-        let row = SessionTarget {
-            path: dst,
-            id: new_id,
-            rev: through,
-            workspace,
-        };
-        self.open_at(current, Some(&row))
+        if let Some((path, session)) = found {
+            return self
+                .open_forked(current, path, session, target.through)
+                .await;
+        }
+        let dir = self.setup.home.sessions();
+        let src = target.journal.clone();
+        let through = target.through;
+        let (dst, new_id) =
+            tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
+                let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
+                let dst = dir.join(format!("{}.db", new_id.0));
+                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), through)
+                    .map_err(|err| err.to_string())?;
+                Ok((dst, new_id))
+            })
             .await
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())??;
+        self.open_forked(current, dst, new_id, through).await
+    }
+
+    async fn clone_session(&self, current: &Session) -> std::result::Result<Session, String> {
+        let src = current
+            .history_path()
+            .ok_or_else(|| "Cloning requires a saved session".to_string())?
+            .to_path_buf();
+        let dir = self.setup.home.sessions();
+        let (dst, new_id, through) =
+            tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
+                let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
+                let through = history.rev().map_err(|err| err.to_string())?;
+                let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
+                let dst = dir.join(format!("{}.db", new_id.0));
+                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), through)
+                    .map_err(|err| err.to_string())?;
+                Ok((dst, new_id, through))
+            })
+            .await
+            .map_err(|err| err.to_string())??;
+        self.open_forked(current, dst, new_id, through).await
+    }
+}
+
+struct LineageJournal {
+    path: PathBuf,
+    session: SessionId,
+    rev: Seq,
+    workspace: Option<String>,
+    last_activity_ms: Option<WallMs>,
+    sigs: Vec<(Seq, [u8; 32])>,
+    prompts: Vec<(Seq, String)>,
+}
+
+/// One detached journal read for lineage scanning; unreadable journals are
+/// skipped by callers rather than failing the whole listing.
+fn lineage_journal(path: &std::path::Path) -> Option<LineageJournal> {
+    let history = SqliteHistory::open(path).ok()?;
+    let header = history.header().ok()?;
+    let sigs = history.settled_signatures().ok()?;
+    let mut prompts = Vec::new();
+    let mut after = Seq(0);
+    loop {
+        let page = history.page(after, 512).ok()?;
+        if page.is_empty() {
+            break;
+        }
+        for rec in &page {
+            let Entry::TurnStarted {
+                input, origin, key, ..
+            } = &rec.entry
+            else {
+                continue;
+            };
+            if *origin == PromptOrigin::User || key.is_none() {
+                let text = input
+                    .parts
+                    .iter()
+                    .filter_map(|part| part.text())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                prompts.push((rec.seq, text));
+            }
+        }
+        after = page.last()?.seq;
+    }
+    Some(LineageJournal {
+        path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        session: header.session,
+        rev: header.rev,
+        workspace: header.workspace,
+        last_activity_ms: header.last_activity_ms,
+        sigs,
+        prompts,
+    })
+}
+
+fn sig_hex(sig: &[u8; 32]) -> String {
+    sig.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn tree_label(target: &TreeTarget) -> String {
+    let short: String = target
+        .session
+        .0
+        .rsplit('-')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(8)
+        .collect();
+    let head = target
+        .text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(60)
+        .collect::<String>();
+    if head.is_empty() {
+        format!("{short} · (branch tip)")
+    } else {
+        format!("{short} · {head}")
     }
 }
 

@@ -581,7 +581,7 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
 }
 
 #[tokio::test]
-async fn fork_switches_to_the_prefix_before_the_selected_user_message() {
+async fn fork_clone_and_tree_switch_branches() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let home = save(&cli, vec![route("fork", sock.local_addr().unwrap())]);
@@ -663,6 +663,102 @@ async fn fork_switches_to_the_prefix_before_the_selected_user_message() {
     assert!(!msgs.contains("second-answer"), "{msgs}");
     say(&mut conn, "forked-answer").await;
     tty.until("forked-answer").await;
+
+    // Clone duplicates the fork at its head: the clone's context is the
+    // fork's history, with no trace of the source's second answer.
+    let before_clone = db_count(&home.sessions());
+    timeout(WAIT, async {
+        loop {
+            tty.send("/clone\r").await;
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(500) {
+                if db_count(&home.sessions()) > before_clone {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    tty.until("forked-answer").await;
+    tty.send("three\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msgs = req["messages"].to_string();
+    assert!(msgs.contains("forked-answer"), "{msgs}");
+    assert!(!msgs.contains("second-answer"), "{msgs}");
+    say(&mut conn, "clone-answer").await;
+    tty.until("clone-answer").await;
+
+    // Tree back to the point before "two": no journal ends there, so a new
+    // fork is created from the shared prefix and the prompt is the draft.
+    fork_open_tree(&mut tty).await;
+    tty.send("two").await;
+    tty.until("· two").await;
+    let before_tree = db_count(&home.sessions());
+    timeout(WAIT, async {
+        loop {
+            tty.send("\r").await;
+            if db_count(&home.sessions()) > before_tree {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tty.until("first-answer").await;
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msgs = req["messages"].to_string();
+    assert!(msgs.contains("first-answer"), "{msgs}");
+    assert!(!msgs.contains("forked-answer"), "{msgs}");
+    assert!(!msgs.contains("clone-answer"), "{msgs}");
+    assert!(!msgs.contains("second-answer"), "{msgs}");
+    say(&mut conn, "tree-answer").await;
+    tty.until("tree-answer").await;
+
+    // Tree forward to the fork-branch tip: a journal already ends there,
+    // so navigation reuses it instead of creating another file.
+    fork_open_tree(&mut tty).await;
+    tty.send("branch tip").await;
+    tty.until("(branch tip)").await;
+    let before_tip = db_count(&home.sessions());
+    tty.buf.clear();
+    timeout(WAIT, async {
+        loop {
+            tty.send("\r").await;
+            let start = std::time::Instant::now();
+            let mut seen = false;
+            while start.elapsed() < std::time::Duration::from_millis(300) {
+                let mut chunk = [0u8; 8192];
+                match std::io::Read::read(&mut tty.master, &mut chunk) {
+                    Ok(n) if n > 0 => tty.buf.extend_from_slice(&chunk[..n]),
+                    _ => {}
+                }
+                if tty.buf.windows(13).any(|w| w == b"forked-answer") {
+                    seen = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            if seen {
+                break;
+            }
+            tty.buf.clear();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(db_count(&home.sessions()), before_tip);
+    tty.send("three\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msgs = req["messages"].to_string();
+    assert!(msgs.contains("forked-answer"), "{msgs}");
+    assert!(!msgs.contains("tree-answer"), "{msgs}");
+    say(&mut conn, "tip-answer").await;
+    tty.until("tip-answer").await;
+
     tty.send("/quit\r").await;
     tty.done().await;
 
@@ -678,7 +774,8 @@ async fn fork_switches_to_the_prefix_before_the_selected_user_message() {
             .then_some(path)
         })
         .collect();
-    assert_eq!(forks.len(), 1, "{forks:?}");
+    // Source + fork + clone + tree-back fork; tip navigation reused one.
+    assert_eq!(forks.len(), 3, "{forks:?}");
 }
 
 async fn fork_ended(h: &SqliteHistory, count: usize) {
@@ -695,6 +792,34 @@ async fn fork_ended(h: &SqliteHistory, count: usize) {
                 return;
             }
             poll.tick().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// Open `/tree`, resending past the window where the app still holds the
+/// just-settled turn as active (same race as the `/fork` menu above).
+async fn fork_open_tree(tty: &mut Pty) {
+    timeout(WAIT, async {
+        'open: loop {
+            tty.send("/tree\r").await;
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(500) {
+                let mut chunk = [0u8; 8192];
+                match std::io::Read::read(&mut tty.master, &mut chunk) {
+                    Ok(n) if n > 0 => tty.buf.extend_from_slice(&chunk[..n]),
+                    _ => {}
+                }
+                if tty.buf.windows(12).any(|w| w == b"Session tree") {
+                    break 'open;
+                }
+                if tty.buf.windows(21).any(|w| w == b"Stop the current turn") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            tty.buf.clear();
         }
     })
     .await
