@@ -322,6 +322,8 @@ mod tests {
             notice: None,
             continuation: None,
             saved: None,
+            wt: crate::setup::WorktreeOpts::default(),
+            worktree: crate::setup::WorktreeSlot::default(),
         };
         setup
             .opts

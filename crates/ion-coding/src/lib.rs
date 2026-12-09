@@ -23,6 +23,7 @@ mod search;
 mod selection;
 pub mod skills;
 pub mod subagent;
+pub mod worktree;
 mod write;
 
 use std::{

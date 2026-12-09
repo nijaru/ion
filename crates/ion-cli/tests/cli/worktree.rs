@@ -1,0 +1,178 @@
+use super::loopback::request;
+use super::*;
+
+fn repo(dir: &Path) -> PathBuf {
+    let repo = dir.join("repo");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("canary.txt"), "keep").unwrap();
+    git(&repo, ["init", "-q"]);
+    fs::write(repo.join("seed.txt"), "seed").unwrap();
+    git(&repo, ["add", "."]);
+    git(
+        &repo,
+        [
+            "-c",
+            "user.name=ion",
+            "-c",
+            "user.email=ion@local",
+            "commit",
+            "-qm",
+            "init",
+        ],
+    );
+    repo
+}
+
+fn git(dir: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn tool_reply(tool: &str, arguments: Value) -> Vec<Value> {
+    vec![
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":0,"id":"call_1","function":{"name":tool,"arguments":arguments.to_string()}}
+        ]}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+    ]
+}
+
+fn final_reply(text: &str) -> Vec<Value> {
+    vec![
+        json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+    ]
+}
+
+fn worktrees(cli: &Cli) -> Vec<PathBuf> {
+    let dir = cli.home().join("worktrees");
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect()
+}
+
+#[tokio::test]
+async fn worktree_binds_tools_and_removes_clean_tree() {
+    let Some(sock) = loopback::listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let repo = repo(cli.path());
+    let server = tokio::spawn(async move {
+        let first = request(&sock, &tool_reply("bash", json!({"command":"pwd"}))).await;
+        let second = request(&sock, &final_reply("done")).await;
+        (first, second)
+    });
+    let out = success(cli.run(&["--worktree", "--cwd", "repo", "-p", "go"]).await);
+    assert_eq!(out.trim(), "done");
+    let (first, second) = timeout(WAIT, server).await.unwrap().unwrap();
+    assert_eq!(first["messages"][1]["content"], "go");
+    let msg = second["messages"].as_array().unwrap().last().unwrap();
+    let text = msg["content"].as_str().unwrap();
+    assert!(text.contains("worktrees"), "{text}");
+    assert!(!text.contains("repo"), "{text}");
+    assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
+    assert!(worktrees(&cli).is_empty());
+}
+
+#[tokio::test]
+async fn dirty_worktree_is_kept_and_reported() {
+    let Some(sock) = loopback::listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let repo = repo(cli.path());
+    let server = tokio::spawn(async move {
+        let first = request(
+            &sock,
+            &tool_reply("write", json!({"path":"scratch.txt","content":"user work"})),
+        )
+        .await;
+        let second = request(&sock, &final_reply("done")).await;
+        (first, second)
+    });
+    let out = cli.run(&["--worktree", "--cwd", "repo", "-p", "go"]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    timeout(WAIT, server).await.unwrap().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("worktree kept"), "{stderr}");
+    let left = worktrees(&cli);
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        fs::read_to_string(left[0].join("scratch.txt")).unwrap(),
+        "user work"
+    );
+    assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
+}
+
+#[tokio::test]
+async fn worktree_config_enables_isolation_without_flag() {
+    let Some(sock) = loopback::listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let repo = repo(cli.path());
+    let cfg: Value = decode(&fs::read_to_string(cli.home().join("config.json")).unwrap());
+    let cfg = json!({
+        "active": cfg["active"],
+        "routes": cfg["routes"],
+        "worktree": {"enabled": true},
+    });
+    fs::write(
+        cli.home().join("config.json"),
+        serde_json::to_vec_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let first = request(&sock, &tool_reply("bash", json!({"command":"pwd"}))).await;
+        let second = request(&sock, &final_reply("done")).await;
+        (first, second)
+    });
+    let out = success(cli.run(&["--cwd", "repo", "-p", "go"]).await);
+    assert_eq!(out.trim(), "done");
+    let (_, second) = timeout(WAIT, server).await.unwrap().unwrap();
+    let msg = second["messages"].as_array().unwrap().last().unwrap();
+    assert!(
+        msg["content"].as_str().unwrap().contains("worktrees"),
+        "{msg:?}"
+    );
+    assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
+    assert!(worktrees(&cli).is_empty());
+}
+
+#[tokio::test]
+async fn worktree_flags_rejected_for_local_commands_and_reopen() {
+    let cli = Cli::new();
+    for args in [
+        &["doctor", "--worktree"][..],
+        &["models", "--worktree-dir", "x"],
+        &["--resume", "--worktree"],
+        &["-c", "--worktree", "-p", "go"],
+        &["--recover-turn", "--worktree", "-p", "go"],
+        &["acp", "connect", "--worktree", "peer"],
+    ] {
+        let out = cli.run(args).await;
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!cli.home().join("worktrees").exists());
+}

@@ -86,6 +86,15 @@ pub struct Config {
     pub compaction: CompactionSettings,
     #[serde(default)]
     pub ui: UiSettings,
+    #[serde(default)]
+    pub worktree: WorktreeSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorktreeSettings {
+    pub enabled: bool,
+    pub dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

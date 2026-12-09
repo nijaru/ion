@@ -94,6 +94,8 @@ for line in sys.stdin:
         notice: None,
         continuation: None,
         saved: None,
+        wt: crate::setup::WorktreeOpts::default(),
+        worktree: crate::setup::WorktreeSlot::default(),
         mcp_cfg: McpConfig::from_json(
             &serde_json::to_vec(&json!({"servers":{"demo":{
                 "command":python, "args":["-u","-c",server], "cwd":dir.path()

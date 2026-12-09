@@ -12,6 +12,8 @@ mod loopback;
 mod offline;
 #[path = "cli/startup.rs"]
 mod startup;
+#[path = "cli/worktree.rs"]
+mod worktree;
 
 use std::{
     ffi::OsStr,

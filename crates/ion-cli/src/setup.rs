@@ -9,7 +9,7 @@ use std::{
     cell::RefCell,
     env, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use ion_coding::{
@@ -17,6 +17,7 @@ use ion_coding::{
     auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
     config::{Config, ConfigError, IonHome, Provider, Route},
     mcp::{McpConfig, McpManager},
+    worktree::{Cleanup, Worktree},
 };
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
@@ -62,12 +63,34 @@ pub struct Setup {
     notice: Option<String>,
     continuation: Option<reopen::Continuation>,
     saved: Option<reopen::Saved>,
+    wt: WorktreeOpts,
+    worktree: WorktreeSlot,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct WorktreeOpts {
+    enabled: bool,
+    dir: Option<PathBuf>,
+}
+
+/// Shared so the `open_at` clone records the worktree for `close_with`.
+#[derive(Default)]
+pub(crate) struct WorktreeSlot(Arc<Mutex<Option<Worktree>>>);
+
+impl Clone for WorktreeSlot {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
 impl Setup {
     pub async fn new(cli: &Cli, interactive: bool) -> Result<Self> {
         let model = cli.model.clone();
         let opts = Options::from(cli);
+        let wt = WorktreeOpts {
+            enabled: cli.worktree,
+            dir: cli.worktree_dir.clone(),
+        };
         let cwd = cli.cwd.clone();
         let continuing = cli.continue_session;
         let recovering = cli.recover_turn;
@@ -96,7 +119,7 @@ impl Setup {
             } else {
                 startup::Mode::Headless
             };
-            Self::load(home, model.as_deref(), opts, mode, continuation, saved)
+            Self::load(home, model.as_deref(), opts, mode, continuation, saved, wt)
         })
         .await?
     }
@@ -108,8 +131,13 @@ impl Setup {
         mode: startup::Mode,
         continuation: Option<reopen::Continuation>,
         saved: Option<reopen::Saved>,
+        wt: WorktreeOpts,
     ) -> Result<Self> {
         let cfg = home.load()?;
+        let wt = WorktreeOpts {
+            enabled: wt.enabled || cfg.worktree.enabled,
+            dir: wt.dir.or_else(|| cfg.worktree.dir.clone()),
+        };
         let binding = continuation
             .as_ref()
             .and_then(|c| c.saved.as_ref())
@@ -150,6 +178,8 @@ impl Setup {
             notice,
             continuation,
             saved,
+            wt,
+            worktree: WorktreeSlot::default(),
         };
         setup.opts.prepare(
             &setup.cfg.compaction,
@@ -173,6 +203,9 @@ impl Setup {
     ) -> Result<u8> {
         let scope = RefCell::new(ToolScope::new(self));
         let out = run(&scope).await;
+        if let Some(msg) = self.leave_worktree() {
+            eprintln!("ion: {msg}");
+        }
         if let Some(mcp) = scope.into_inner().mcp
             && let Err(err) = mcp.close().await
         {
@@ -245,8 +278,10 @@ impl Setup {
     ) -> Result<Session> {
         let setup = self.clone();
         let mcp_bg = mcp.cloned();
+        let fresh = saved.is_none();
         let (rt, path) = tokio::task::spawn_blocking(move || {
             let cwd = workspace(cwd)?;
+            let cwd = setup.enter_worktree(cwd, fresh)?;
             let rt = setup.runtime(cwd, mcp_bg.as_ref())?;
             let path = match (no_session, path) {
                 (true, _) => None,
@@ -332,6 +367,47 @@ impl Setup {
                 Ok(())
             }))
         }))
+    }
+
+    /// Bind a fresh session to a managed worktree; reopened sessions stay put.
+    fn enter_worktree(&self, cwd: PathBuf, fresh: bool) -> Result<PathBuf> {
+        if !fresh || !self.wt.enabled {
+            return Ok(cwd);
+        }
+        let parent = self
+            .wt
+            .dir
+            .clone()
+            .unwrap_or_else(|| self.home.path().join("worktrees"));
+        let mut slot = self
+            .worktree
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // One managed worktree per run: later fresh sessions (/new) reuse it
+        // rather than orphaning the previous handle.
+        if let Some(wt) = slot.as_ref() {
+            return Ok(wt.path().to_owned());
+        }
+        let wt = Worktree::create(&cwd, &parent)?;
+        let path = wt.path().to_owned();
+        *slot = Some(wt);
+        Ok(path)
+    }
+
+    fn leave_worktree(&self) -> Option<String> {
+        let wt = self
+            .worktree
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        match wt.finish() {
+            Cleanup::Removed => None,
+            Cleanup::Kept { path, reason } => {
+                Some(format!("worktree kept ({reason}): {}", path.display()))
+            }
+        }
     }
 
     fn mcp(&self) -> Option<Arc<McpManager>> {

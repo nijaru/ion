@@ -31,6 +31,12 @@ pub struct Cli {
     /// Keep tool access read-only.
     #[arg(long, global = true)]
     pub read_only: bool,
+    /// Run file and shell tools in a managed git worktree.
+    #[arg(long, global = true)]
+    pub worktree: bool,
+    /// Parent directory for --worktree (default: ION_HOME/worktrees).
+    #[arg(long, global = true, requires = "worktree", value_name = "DIR")]
+    pub worktree_dir: Option<PathBuf>,
     /// Enable the bounded Python tool.
     #[arg(long, global = true)]
     pub code_mode: bool,
@@ -84,6 +90,8 @@ impl Cli {
                 (self.recover_turn, "--recover-turn"),
                 (self.read_only, "--read-only"),
                 (self.code_mode, "--code-mode"),
+                (self.worktree, "--worktree"),
+                (self.worktree_dir.is_some(), "--worktree-dir"),
                 (self.no_instructions, "--no-instructions"),
             ]) {
                 if set {
@@ -109,6 +117,11 @@ impl Cli {
         }
         if self.fullscreen && !tui {
             return Err(conflict("--fullscreen requires terminal mode"));
+        }
+        if self.worktree && (self.continue_session || self.resume || self.recover_turn) {
+            return Err(conflict(
+                "--worktree starts a new session and cannot be combined with reopening",
+            ));
         }
         if tui && self.prompts.len() > 1 {
             return Err(conflict("multiple prompts require print mode"));
@@ -152,6 +165,8 @@ impl Cli {
             for (set, flag) in self.tuning.flags().into_iter().chain([
                 (self.read_only, "--read-only"),
                 (self.code_mode, "--code-mode"),
+                (self.worktree, "--worktree"),
+                (self.worktree_dir.is_some(), "--worktree-dir"),
                 (self.session.is_some(), "--session"),
                 (self.no_session, "--no-session"),
                 (self.model.is_some(), "--model"),

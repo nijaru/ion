@@ -60,6 +60,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
         super::super::startup::Mode::Terminal,
         None,
         None,
+        crate::setup::WorktreeOpts::default(),
     )
     .unwrap();
     let scope = RefCell::new(ToolScope::new(&setup));
@@ -140,6 +141,7 @@ async fn open_rejects_a_same_revision_copy_with_a_different_model() {
         super::super::startup::Mode::Terminal,
         None,
         None,
+        crate::setup::WorktreeOpts::default(),
     )
     .unwrap();
     let [path, copy] = ["a.db", "b.db"].map(|name| cwd.join(name));
@@ -228,6 +230,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         notice: None,
         continuation: None,
         saved: None,
+        wt: crate::setup::WorktreeOpts::default(),
+        worktree: crate::setup::WorktreeSlot::default(),
     };
     setup
         .home
