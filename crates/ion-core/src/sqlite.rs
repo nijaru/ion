@@ -1,9 +1,11 @@
 mod artifact;
 mod permissions;
 mod read;
+mod search;
 
 use permissions::Lease;
 pub use permissions::{create_private_dir, create_private_dir_all};
+pub use search::{PAGE_BUDGET, SearchPage, SearchQuery};
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +22,13 @@ use crate::{
 };
 
 pub use read::{ReopenState, SessionHeader, SqliteHistory};
+
+impl SqliteHistory {
+    /// Bounded, cancellable substring search over the detached snapshot.
+    pub fn search(&self, q: &SearchQuery<'_>) -> Result<SearchPage, JournalError> {
+        search::run(self, q)
+    }
+}
 
 const FORMAT: i64 = 2;
 const SCHEMA: &str = "

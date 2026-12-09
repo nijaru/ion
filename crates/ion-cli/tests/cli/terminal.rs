@@ -19,6 +19,8 @@ use super::*;
 mod auth;
 #[path = "terminal/compaction.rs"]
 mod compaction;
+#[path = "terminal/find.rs"]
+mod find;
 #[path = "terminal/mcp.rs"]
 mod mcp;
 #[path = "terminal/progress.rs"]

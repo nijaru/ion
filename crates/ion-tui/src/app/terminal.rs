@@ -161,6 +161,9 @@ mod local {
             .workspace_notice(session)
             .await
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
+        // Detached read-only snapshot for full-content transcript Find; never
+        // takes the writer lease, so it cannot block close or handoff.
+        app.history = session.history().ok().map(std::rc::Rc::new);
         let (mut observer, status) = session.observe_with_status().await?;
         app.footer = Footer::read(session, host, multi_provider(host)).await?;
         app.update_complete();

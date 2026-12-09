@@ -1,8 +1,14 @@
-use ion_core::ItemId;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use ion_core::{
+    Item, ItemId, Seq,
+    sqlite::{PAGE_BUDGET, SearchQuery, SqliteHistory},
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Key, ToolDisplay,
+    Key, ToolDisplay, Viewport,
     display::{clip_left, width},
     view::{Hit, live_hits, normalize},
 };
@@ -36,6 +42,8 @@ pub(super) struct Search {
     jump: bool,
     from_fullscreen: bool,
     committed: Vec<Hit>,
+    /// Item-level hits from the paged full-content scan, in journal order.
+    full: Option<Full>,
     live: Vec<Hit>,
     selected: usize,
     scanned: Option<Committed>,
@@ -43,17 +51,39 @@ pub(super) struct Search {
     live_lead: bool,
 }
 
+/// Paged substring scan over the detached journal snapshot, continuing one
+/// budgeted page per frame until the journal is exhausted or cancelled.
+struct Full {
+    cursor: Option<Seq>,
+    hits: Vec<Hit>,
+    done: bool,
+    cancel: Arc<AtomicBool>,
+}
+
 impl Search {
     pub fn hit(&self) -> Option<Hit> {
+        let full = self.full.as_ref().map_or(0, |f| f.hits.len());
         if self.selected < self.committed.len() {
             self.committed.get(self.selected).copied()
+        } else if self.selected < self.committed.len() + full {
+            self.full
+                .as_ref()?
+                .hits
+                .get(self.selected - self.committed.len())
+                .copied()
         } else {
-            self.live.get(self.selected - self.committed.len()).copied()
+            self.live
+                .get(self.selected - self.committed.len() - full)
+                .copied()
         }
     }
 
     fn len(&self) -> usize {
-        self.committed.len() + self.live.len()
+        self.committed.len() + self.full.as_ref().map_or(0, |f| f.hits.len()) + self.live.len()
+    }
+
+    fn full_hits(&self) -> &[Hit] {
+        self.full.as_ref().map_or(&[], |f| &f.hits)
     }
 
     pub fn header(&self, w: u16) -> String {
@@ -62,7 +92,9 @@ impl Search {
         let caret = "_";
         let full = " · Enter/Shift+Enter · Esc close";
         let short = " · Esc";
-        let count = format!(" · {at}/{n}");
+        // A "+" marks matches still arriving from the paged full-content scan.
+        let more = self.full.as_ref().is_some_and(|f| !f.done);
+        let count = format!(" · {at}/{n}{}", if more { "+" } else { "" });
         let query = &self.query;
         let cols = width(query, w);
         let full = format!("{caret}{count}{full}");
@@ -109,6 +141,7 @@ impl Search {
 
     fn query_changed(&mut self) {
         self.scanned = None;
+        self.full = None;
         self.jump = true;
         self.live_changed();
     }
@@ -116,6 +149,77 @@ impl Search {
     pub(super) fn live_changed(&mut self) {
         self.live_dirty = true;
     }
+}
+
+/// Advances the paged full-content scan by one budgeted page over the
+/// detached journal snapshot. Returns true while more matches may still
+/// arrive. Preview hits win: an item with committed hits is not duplicated.
+fn advance_full(
+    search: &mut Search,
+    viewport: &mut Viewport,
+    items: &[Item],
+    history: Option<&SqliteHistory>,
+) -> bool {
+    let Some(history) = history else {
+        return false;
+    };
+    let query = normalize(&search.query);
+    if query.is_empty() {
+        search.full = None;
+        return false;
+    }
+    if search.full.as_ref().is_some_and(|f| f.done) {
+        return false;
+    }
+    let after = search
+        .full
+        .as_ref()
+        .map_or(Seq(0), |f| f.cursor.unwrap_or(Seq(0)));
+    let cancel = search
+        .full
+        .as_ref()
+        .map_or_else(|| Arc::new(AtomicBool::new(false)), |f| f.cancel.clone());
+    let page = history.search(&SearchQuery {
+        text: &query,
+        after,
+        budget: PAGE_BUDGET,
+        cancel: &cancel,
+    });
+    let Ok(page) = page else {
+        if let Some(f) = search.full.as_mut() {
+            f.done = true;
+        }
+        return false;
+    };
+    // Collect first: the mutable `full` borrow cannot alias the dedup reads.
+    let mut found: Vec<Hit> = Vec::new();
+    for seq in page.hits {
+        let i = items
+            .partition_point(|item| item.id.seq <= seq)
+            .saturating_sub(1);
+        let Some(id) = items.get(i).map(|item| item.id) else {
+            continue;
+        };
+        let dup = search.committed.iter().any(|hit| hit.item() == Some(id))
+            || search.full_hits().iter().any(|hit| hit.item() == Some(id))
+            || found.iter().any(|hit| hit.item() == Some(id));
+        if dup {
+            continue;
+        }
+        if let Some(hit) = viewport.item_hit(items, i, &query) {
+            found.push(hit);
+        }
+    }
+    let full = search.full.get_or_insert_with(|| Full {
+        cursor: None,
+        hits: Vec::new(),
+        done: false,
+        cancel,
+    });
+    full.hits.extend(found);
+    full.cursor = page.next;
+    full.done = page.complete || page.next.is_none();
+    !full.done
 }
 
 impl TuiApp {
@@ -152,18 +256,20 @@ impl TuiApp {
         let scan_live = search.live_dirty
             || lead != search.live_lead
             || (!search.live.is_empty() && !self.live_rows.has_content());
-        if !scan && !scan_live {
+        if scan {
+            self.viewport
+                .set_geometry(stamp.width, true, stamp.thinking, ToolDisplay::default());
+            let query = normalize(&search.query);
+            search.committed = self.viewport.committed_hits(items, &query);
+            search.scanned = Some(stamp);
+        }
+        let more = advance_full(search, &mut self.viewport, items, self.history.as_deref());
+        if !scan && !scan_live && !more {
             return;
         }
         let jump = std::mem::take(&mut search.jump);
         let old = search.hit();
         let query = normalize(&search.query);
-        if scan {
-            self.viewport
-                .set_geometry(stamp.width, true, stamp.thinking, ToolDisplay::default());
-            search.committed = self.viewport.committed_hits(items, &query);
-            search.scanned = Some(stamp);
-        }
         if scan_live {
             search.live = live_hits(live, &query);
             search.live_dirty = false;
@@ -183,11 +289,14 @@ impl TuiApp {
                     if scan && let Some(i) = search.committed.iter().position(|&h| h == hit) {
                         return Some(i);
                     }
+                    if let Some(i) = search.full_hits().iter().position(|&h| h == hit) {
+                        return Some(search.committed.len() + i);
+                    }
                     search
                         .live
                         .iter()
                         .position(|&h| h == hit)
-                        .map(|i| search.committed.len() + i)
+                        .map(|i| search.committed.len() + search.full_hits().len() + i)
                 })
                 .unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
         }

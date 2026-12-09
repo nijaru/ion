@@ -302,3 +302,62 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
         );
     }
 }
+
+#[test]
+fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
+    use std::rc::Rc;
+
+    use ion_core::{
+        Authority, Event, Journal, SessionId, SqliteHistory, SqliteJournal, TurnMachine, WallMs,
+    };
+    use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("find".into())).unwrap();
+    let ev = Event::Submit {
+        key: None,
+        input: Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("alpha beta needle".into())],
+        },
+        authority: Authority::new(
+            ModelRef {
+                provider: ProviderId("p".into()),
+                model: ModelId("m".into()),
+            },
+            Vec::new(),
+            [0; 32],
+        ),
+        wall_ms: WallMs(1),
+    };
+    let plan = TurnMachine::step(&db.head().unwrap(), None, ev)
+        .unwrap()
+        .plan
+        .unwrap();
+    db.commit(plan).unwrap();
+    let records = SqliteHistory::open(&path)
+        .unwrap()
+        .page(Seq(0), 16)
+        .unwrap();
+    drop(db);
+
+    // Without a detached snapshot, full-content search stays disabled.
+    let mut app = TuiApp::new(80, 8);
+    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.update_search();
+    assert_eq!(app.search.as_ref().unwrap().len(), 0);
+
+    // With the snapshot, a match already found in previewed rows counts once.
+    let mut app = TuiApp::new(80, 8);
+    app.history = Some(Rc::new(SqliteHistory::open(&path).unwrap()));
+    for rec in &records {
+        app.notice(Notice::Committed(rec.clone())).unwrap();
+    }
+    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    app.update_search();
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.len(), 1);
+    assert!(search.hit().is_some());
+    assert!(search.full.as_ref().is_some_and(|full| full.done));
+}

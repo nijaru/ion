@@ -142,6 +142,8 @@ pub struct TuiApp {
     complete: complete::Complete,
     skill_submit: skill::Submit,
     search: Option<history::Search>,
+    /// Detached read-only journal snapshot for full-content transcript Find.
+    history: Option<std::rc::Rc<ion_core::sqlite::SqliteHistory>>,
     log: Option<history::log::Log>,
     live_dirty: bool,
     actions: VecDeque<Action>,
@@ -200,6 +202,7 @@ impl TuiApp {
             complete: complete::Complete::default(),
             skill_submit: skill::Submit::default(),
             search: None,
+            history: None,
             log: None,
             live_dirty: false,
             actions: VecDeque::new(),

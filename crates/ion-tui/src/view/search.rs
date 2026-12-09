@@ -10,11 +10,14 @@ pub(crate) struct Hit {
 
 impl Hit {
     pub fn marks(self, id: Option<ItemId>, row: usize) -> bool {
-        let item = match self.anchor {
+        (self.item(), self.row) == (id, row)
+    }
+
+    pub(crate) fn item(self) -> Option<ItemId> {
+        match self.anchor {
             Anchor::Item { id, .. } => Some(id),
             Anchor::LiveTail { .. } => None,
-        };
-        (item, self.row) == (id, row)
+        }
     }
 }
 
@@ -83,6 +86,21 @@ pub(crate) fn live_hits(live: [&[Row]; 5], query: &str) -> Vec<Hit> {
 impl Viewport {
     pub(crate) fn artifact_version(&self) -> u64 {
         self.artifact_version
+    }
+
+    /// Item-level hit for a full-content match whose text is not in any
+    /// previewed row; prefers a matching row when one exists.
+    pub(crate) fn item_hit(&mut self, items: &[Item], i: usize, query: &str) -> Option<Hit> {
+        let item = items.get(i)?;
+        let layout = self.layout(items, i);
+        let row = matching(layout.rows.iter(), query)
+            .first()
+            .copied()
+            .unwrap_or(0);
+        Some(Hit {
+            anchor: layout.anchor(item.id, row)?,
+            row,
+        })
     }
 
     pub(crate) fn committed_hits(&mut self, items: &[Item], query: &str) -> Vec<Hit> {
