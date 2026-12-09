@@ -186,3 +186,53 @@ fn load_more_focuses_the_first_new_filtered_match() {
         Choice::Session(matching(i + 1).id),
     );
 }
+
+#[test]
+fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
+    use ion_core::{Entry, Record, TurnId, WallMs};
+    use ion_runtime::Notice;
+    use ion_wire::{ContentPart, Message, Role};
+
+    let mut app = TuiApp::new(80, 24);
+    let mut seq = 0u64;
+    for (turn, text) in [(1u64, "first prompt"), (2, "second prompt")] {
+        seq += 1;
+        app.notice(Notice::Committed(Record {
+            seq: ion_core::Seq(seq),
+            entry: Entry::TurnStarted {
+                origin: Default::default(),
+                turn: TurnId(turn),
+                key: None,
+                input: Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text(text.into())],
+                },
+                wall_ms: WallMs(1),
+            },
+        }))
+        .unwrap();
+        seq += 1;
+        app.notice(Notice::Committed(Record {
+            seq: ion_core::Seq(seq),
+            entry: Entry::TurnEnded {
+                turn: TurnId(turn),
+                outcome: ion_core::TurnOutcome::Completed,
+                wall_ms: WallMs(2),
+            },
+        }))
+        .unwrap();
+    }
+    app.active = None;
+    burst(&mut app, b"/fork\r");
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/2)");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Fork(crate::ForkTarget {
+            seq: ion_core::Seq(3),
+            text: "second prompt".into(),
+        }))
+    );
+}

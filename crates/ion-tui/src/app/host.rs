@@ -5,6 +5,14 @@ use ion_wire::{Effort, ModelId, ModelRef, ProviderId, Request, WireError};
 
 use crate::PickerRow;
 
+/// A user message to fork from: its journal seq and verbatim text (the
+/// text becomes the draft in the forked session).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForkTarget {
+    pub seq: ion_core::Seq,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTarget {
     /// Use the same canonical parent as `Session::history_path` for an open journal.
@@ -262,6 +270,12 @@ pub trait TuiHost {
         _target: Option<&SessionTarget>,
     ) -> Result<Session, String> {
         Err("Session switching is unavailable".into())
+    }
+
+    /// Create a forked session containing the settled prefix before the
+    /// target user message, and open it.
+    async fn fork(&self, _current: &Session, _target: &ForkTarget) -> Result<Session, String> {
+        Err("Forking is unavailable".into())
     }
 }
 

@@ -11,10 +11,11 @@ use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
     config::{ConfigError, PROVIDERS, Provider, Route, UiSettings, catalog_models, default_model},
 };
+use ion_core::{Entry, Seq, SessionId, SqliteHistory, SqliteJournal};
 use ion_runtime::{RuntimeError, Session};
 use ion_tui::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows, SessionTarget,
-    SkillCommand, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
+    SessionTarget, SkillCommand, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -563,6 +564,70 @@ impl TuiHost for Host<'_> {
         id: Option<&SessionTarget>,
     ) -> std::result::Result<Session, String> {
         self.open_at(current, id)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn fork(
+        &self,
+        current: &Session,
+        target: &ForkTarget,
+    ) -> std::result::Result<Session, String> {
+        let src = current
+            .history_path()
+            .ok_or_else(|| "Forking requires a saved session".to_string())?
+            .to_path_buf();
+        let dir = self.setup.home.sessions();
+        let target_seq = target.seq;
+        let (dst, new_id, through) =
+            tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
+                let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
+                let mut through = Seq(0);
+                let mut after = Seq(0);
+                'scan: loop {
+                    let page = history.page(after, 512).map_err(|err| err.to_string())?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    for rec in &page {
+                        if rec.seq >= target_seq {
+                            break 'scan;
+                        }
+                        if matches!(rec.entry, Entry::TurnEnded { .. }) {
+                            through = rec.seq;
+                        }
+                    }
+                    let Some(last) = page.last() else { break };
+                    after = last.seq;
+                }
+                let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
+                let dst = dir.join(format!("{}.db", new_id.0));
+                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), through)
+                    .map_err(|err| err.to_string())?;
+                Ok((dst, new_id, through))
+            })
+            .await
+            .map_err(|err| err.to_string())??;
+        let dst = tokio::task::spawn_blocking(move || std::fs::canonicalize(dst))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+        let header_dst = dst.clone();
+        let workspace = tokio::task::spawn_blocking(move || {
+            SqliteHistory::open(&header_dst)
+                .and_then(|h| h.header())
+                .map(|h| h.workspace)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        let row = SessionTarget {
+            path: dst,
+            id: new_id,
+            rev: through,
+            workspace,
+        };
+        self.open_at(current, Some(&row))
             .await
             .map_err(|err| err.to_string())
     }

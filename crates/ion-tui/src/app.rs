@@ -29,8 +29,8 @@ mod tests;
 mod turns;
 mod usage;
 pub use host::{
-    ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionRows, SessionTarget, SkillCommand,
-    StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionRows, SessionTarget,
+    SkillCommand, StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -75,6 +75,7 @@ pub enum Action {
     SaveUiPrefs(UiPrefs),
     New,
     Switch(SessionTarget),
+    Fork(ForkTarget),
     Exit,
 }
 

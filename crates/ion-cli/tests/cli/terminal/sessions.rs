@@ -579,3 +579,124 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
     tty.send("/quit\r").await;
     tty.done().await;
 }
+
+#[tokio::test]
+async fn fork_switches_to_the_prefix_before_the_selected_user_message() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("fork", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("fork-src.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    let h = SqliteHistory::open(&db).unwrap();
+    tty.send("one\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "first-answer").await;
+    tty.until("first-answer").await;
+    fork_ended(&h, 1).await;
+    tty.send("two\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "second-answer").await;
+    tty.until("second-answer").await;
+    fork_ended(&h, 2).await;
+
+    // The app may still hold the just-settled turn as active when the
+    // journal settles; resend /fork until the menu observably opens
+    // instead of racing that transition.
+    timeout(WAIT, async {
+        'open: loop {
+            tty.send("/fork\r").await;
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(500) {
+                let mut chunk = [0u8; 8192];
+                match std::io::Read::read(&mut tty.master, &mut chunk) {
+                    Ok(n) if n > 0 => tty.buf.extend_from_slice(&chunk[..n]),
+                    _ => {}
+                }
+                if tty.buf.windows(12).any(|w| w == b"Fork session") {
+                    break 'open;
+                }
+                if tty.buf.windows(21).any(|w| w == b"Stop the current turn") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            tty.buf.clear();
+        }
+    })
+    .await
+    .unwrap();
+    // Enter is only accepted once the picker selection is painted, so
+    // resend until the fork file observably appears.
+    let db_count = |dir: &std::path::Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "db"))
+            .count()
+    };
+    let before = db_count(&home.sessions());
+    timeout(WAIT, async {
+        loop {
+            tty.send("\r").await;
+            if db_count(&home.sessions()) > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The forked session replays its prefix history on install; that
+    // replay is the observable switch-complete sync point.
+    tty.until("first-answer").await;
+    // The selected prompt is restored as the draft; submit it in the fork,
+    // whose context ends before that prompt's original turn.
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msgs = req["messages"].to_string();
+    assert!(
+        msgs.contains("one") && msgs.contains("first-answer"),
+        "{msgs}"
+    );
+    assert!(msgs.contains("two"), "{msgs}");
+    assert!(!msgs.contains("second-answer"), "{msgs}");
+    say(&mut conn, "forked-answer").await;
+    tty.until("forked-answer").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let forks: Vec<_> = fs::read_dir(home.sessions())
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension().is_some_and(|ext| ext == "db")
+                && path.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy();
+                    name.starts_with("fork-") && name.as_ref() != "fork-src.db"
+                }))
+            .then_some(path)
+        })
+        .collect();
+    assert_eq!(forks.len(), 1, "{forks:?}");
+}
+
+async fn fork_ended(h: &SqliteHistory, count: usize) {
+    timeout(WAIT, async {
+        let mut poll = tokio::time::interval(std::time::Duration::from_millis(10));
+        loop {
+            if h.page(ion_core::Seq(0), 64)
+                .unwrap()
+                .iter()
+                .filter(|r| matches!(r.entry, ion_core::Entry::TurnEnded { .. }))
+                .count()
+                == count
+            {
+                return;
+            }
+            poll.tick().await;
+        }
+    })
+    .await
+    .unwrap();
+}

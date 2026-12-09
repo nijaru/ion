@@ -1,7 +1,9 @@
+use ion_core::ItemKind;
 use ion_wire::Effort;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Action, TuiApp};
+use crate::ForkTarget;
 use crate::{Key, Picker, PickerRow};
 
 mod hotkeys;
@@ -34,6 +36,7 @@ enum Kind {
     Login,
     Logout,
     Resume,
+    Fork,
     Recover,
     New,
     Compact,
@@ -63,6 +66,12 @@ impl Command {
         ),
         Self::new(Kind::Logout, "/logout", "Remove stored credentials", true),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
+        Self::new(
+            Kind::Fork,
+            "/fork",
+            "Fork from an earlier user message",
+            false,
+        ),
         Self::new(
             Kind::Recover,
             "/recover",
@@ -103,6 +112,7 @@ pub(super) enum Choice {
     Model(String),
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
+    Fork(ForkTarget),
     MoreSessions,
     Login(String),
     Logout(String),
@@ -118,6 +128,7 @@ pub(super) enum MenuKind {
     Login,
     Logout,
     Sessions,
+    Fork,
     Help,
 }
 
@@ -149,6 +160,7 @@ impl Menu {
             MenuKind::Logout => "Remove stored credentials",
             MenuKind::Sessions if self.all_folders => "Sessions · all",
             MenuKind::Sessions => "Sessions · folder",
+            MenuKind::Fork => "Fork session",
         };
         if self.loading {
             format!("{title} (loading)")
@@ -387,6 +399,10 @@ impl TuiApp {
                 self.start_sessions();
                 return;
             }
+            Kind::Fork => {
+                self.fork_menu();
+                return;
+            }
         };
         self.actions.push_back(action);
     }
@@ -402,6 +418,45 @@ impl TuiApp {
             .position(|&l| l == level)
             .map_or(0, |i| (i + 1) % levels.len());
         self.actions.push_back(Action::Think(levels[i]));
+    }
+
+    fn fork_menu(&mut self) {
+        if self.active.is_some() {
+            self.status = Some("Stop the current turn before forking".into());
+            return;
+        }
+        let rows: Vec<PickerRow<Choice>> = self
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .filter_map(|item| {
+                let ItemKind::User(msg) = &item.kind else {
+                    return None;
+                };
+                let text = msg
+                    .parts
+                    .iter()
+                    .filter_map(|p| p.text())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let label: String = text.lines().next().unwrap_or("").chars().take(80).collect();
+                Some(PickerRow {
+                    id: Choice::Fork(ForkTarget {
+                        seq: item.id.seq,
+                        text,
+                    }),
+                    label,
+                    available: true,
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            self.status = Some("No user messages to fork from".into());
+            return;
+        }
+        let active = rows.first().map(|row| row.id.clone());
+        self.open_menu(MenuKind::Fork, rows, active);
     }
 
     fn thinking_menu(&mut self) {
@@ -485,6 +540,7 @@ impl TuiApp {
                 Choice::Model(id) => Action::Model(id),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
+                Choice::Fork(target) => Action::Fork(target),
                 Choice::MoreSessions => {
                     menu.more_sessions();
                     return true;

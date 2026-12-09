@@ -129,6 +129,14 @@ async fn change(
                 app.status = Some("Thinking off".into());
             }
         }
+        Action::Fork(target) => {
+            let next = host.fork(session, &target).await?;
+            app.save_switch_draft();
+            app.composer.clear();
+            app.composer.insert(&target.text);
+            app.status = Some("Forked session — edit the restored prompt and submit".into());
+            return Ok(Some(next));
+        }
         Action::New | Action::Switch(_) => {
             let id = match &action {
                 Action::Switch(target)
