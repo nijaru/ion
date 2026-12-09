@@ -17,7 +17,7 @@ use ion_coding::{
     auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
     config::{Config, ConfigError, IonHome, Provider, Route},
     mcp::{McpConfig, McpManager},
-    worktree::{Cleanup, Worktree},
+    worktree::Worktree,
 };
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
@@ -203,9 +203,7 @@ impl Setup {
     ) -> Result<u8> {
         let scope = RefCell::new(ToolScope::new(self));
         let out = run(&scope).await;
-        // Join spawned processes before worktree teardown inspects the tree:
-        // a still-running MCP server must not be cleaned up under, or keep
-        // writing into, the directory finish() is about to remove.
+        // Retire execution resources before relinquishing the worktree handle.
         let mcp_err = match scope.into_inner().mcp {
             Some(mcp) => mcp.close().await.err(),
             None => None,
@@ -405,12 +403,9 @@ impl Setup {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()?;
-        match wt.finish() {
-            Cleanup::Removed => None,
-            Cleanup::Kept { path, reason } => {
-                Some(format!("worktree kept ({reason}): {}", path.display()))
-            }
-        }
+        // Saved sessions may still refer to this workspace. Reclamation
+        // requires a separate, explicit lifecycle operation.
+        Some(format!("worktree kept: {}", wt.path().display()))
     }
 
     fn mcp(&self) -> Option<Arc<McpManager>> {
