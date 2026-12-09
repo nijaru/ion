@@ -13,6 +13,26 @@ pub struct ForkTarget {
     pub text: String,
 }
 
+/// One settled point in a session lineage: a journal and the rev it is
+/// settled through, identified by the rolling prefix signature at that
+/// rev (`sig`, hex). `text` is the following user prompt, restored as the
+/// draft on navigation (empty at a journal tip).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TreeTarget {
+    pub journal: PathBuf,
+    pub session: ion_core::SessionId,
+    pub through: ion_core::Seq,
+    pub sig: String,
+    pub text: String,
+}
+
+/// The journal a tree listing starts from.
+#[derive(Clone, Debug)]
+pub struct TreeSource {
+    pub path: PathBuf,
+    pub session: ion_core::SessionId,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTarget {
     /// Use the same canonical parent as `Session::history_path` for an open journal.
@@ -276,6 +296,25 @@ pub trait TuiHost {
     /// target user message, and open it.
     async fn fork(&self, _current: &Session, _target: &ForkTarget) -> Result<Session, String> {
         Err("Forking is unavailable".into())
+    }
+
+    /// Branch points in the current session's lineage, newest first.
+    async fn tree_points(
+        &self,
+        _current: &TreeSource,
+    ) -> Result<Vec<PickerRow<TreeTarget>>, String> {
+        Err("Session tree is unavailable".into())
+    }
+
+    /// Open the branch ending at the target point, forking it first if no
+    /// existing journal ends there.
+    async fn tree(&self, _current: &Session, _target: &TreeTarget) -> Result<Session, String> {
+        Err("Session tree is unavailable".into())
+    }
+
+    /// Duplicate the current session at its current (settled) head.
+    async fn clone_session(&self, _current: &Session) -> Result<Session, String> {
+        Err("Cloning is unavailable".into())
     }
 }
 

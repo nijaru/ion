@@ -3,7 +3,7 @@ use ion_wire::Effort;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Action, TuiApp};
-use crate::ForkTarget;
+use crate::{ForkTarget, TreeTarget};
 use crate::{Key, Picker, PickerRow};
 
 mod hotkeys;
@@ -37,6 +37,8 @@ enum Kind {
     Logout,
     Resume,
     Fork,
+    Tree,
+    Clone,
     Recover,
     New,
     Compact,
@@ -70,6 +72,13 @@ impl Command {
             Kind::Fork,
             "/fork",
             "Fork from an earlier user message",
+            false,
+        ),
+        Self::new(Kind::Tree, "/tree", "Navigate session branches", false),
+        Self::new(
+            Kind::Clone,
+            "/clone",
+            "Duplicate the current session",
             false,
         ),
         Self::new(
@@ -113,6 +122,7 @@ pub(super) enum Choice {
     Thinking(Option<Effort>),
     Session(crate::SessionTarget),
     Fork(ForkTarget),
+    Tree(TreeTarget),
     MoreSessions,
     Login(String),
     Logout(String),
@@ -129,6 +139,7 @@ pub(super) enum MenuKind {
     Logout,
     Sessions,
     Fork,
+    Tree,
     Help,
 }
 
@@ -161,6 +172,7 @@ impl Menu {
             MenuKind::Sessions if self.all_folders => "Sessions · all",
             MenuKind::Sessions => "Sessions · folder",
             MenuKind::Fork => "Fork session",
+            MenuKind::Tree => "Session tree",
         };
         if self.loading {
             format!("{title} (loading)")
@@ -195,6 +207,8 @@ impl Menu {
         if self.loading {
             if self.kind == MenuKind::Model {
                 "Discovering models…"
+            } else if self.kind == MenuKind::Tree {
+                "Loading session tree…"
             } else if !self.all_rows.is_empty() && !self.query.trim().is_empty() {
                 "Searching older sessions…"
             } else {
@@ -403,6 +417,17 @@ impl TuiApp {
                 self.fork_menu();
                 return;
             }
+            Kind::Tree => {
+                self.start_tree();
+                return;
+            }
+            Kind::Clone => {
+                if self.active.is_some() {
+                    self.status = Some("Stop the current turn before cloning".into());
+                    return;
+                }
+                Action::CloneSession
+            }
         };
         self.actions.push_back(action);
     }
@@ -459,6 +484,49 @@ impl TuiApp {
         self.open_menu(MenuKind::Fork, rows, active);
     }
 
+    fn start_tree(&mut self) {
+        if self.active.is_some() {
+            self.status = Some("Stop the current turn before navigating the tree".into());
+            return;
+        }
+        self.status = None;
+        self.open_menu(MenuKind::Tree, Vec::new(), None);
+    }
+
+    pub(in crate::app) fn tree_request(&self) -> Option<u64> {
+        self.menu
+            .as_ref()
+            .filter(|m| m.kind == MenuKind::Tree && m.loading)
+            .map(|m| m.token)
+    }
+
+    pub(in crate::app) fn tree_loaded(
+        &mut self,
+        token: u64,
+        result: Result<Vec<PickerRow<TreeTarget>>, String>,
+    ) {
+        let Some(menu) = self
+            .menu
+            .as_mut()
+            .filter(|m| m.kind == MenuKind::Tree && m.loading && m.token == token)
+        else {
+            return;
+        };
+        match result {
+            Ok(rows) => {
+                menu.all_rows = Choice::rows(rows, Choice::Tree);
+                menu.loading = false;
+                menu.filter(None);
+            }
+            Err(err) => {
+                self.menu = None;
+                self.status = Some(format!("Could not load the session tree: {err}"));
+                self.update_complete();
+            }
+        }
+        self.scheduler.immediate();
+    }
+
     fn thinking_menu(&mut self) {
         let active = self.footer.settings.as_ref().and_then(|s| s.effort);
         let rows = LEVELS
@@ -494,7 +562,7 @@ impl TuiApp {
             query: String::new(),
             all_rows: rows,
             active,
-            loading: matches!(kind, MenuKind::Sessions | MenuKind::Model),
+            loading: matches!(kind, MenuKind::Sessions | MenuKind::Model | MenuKind::Tree),
             token: self.menu_token,
             all_folders: false,
             sessions: sessions::Window::default(),
@@ -541,6 +609,7 @@ impl TuiApp {
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
                 Choice::Fork(target) => Action::Fork(target),
+                Choice::Tree(target) => Action::Tree(target),
                 Choice::MoreSessions => {
                     menu.more_sessions();
                     return true;

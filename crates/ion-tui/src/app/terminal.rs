@@ -210,6 +210,7 @@ mod local {
         let mut sessions_load = None;
         let mut sessions_rest = None;
         let mut models_load = None;
+        let mut tree_load = None;
         let mut scanned = 0;
         app.viewport.artifacts.enable();
         loop {
@@ -340,6 +341,27 @@ mod local {
                     (id, Box::pin(super::sessions::page(host, cwd, rest)))
                 });
             }
+            let tree_request = app.tree_request();
+            if tree_load.as_ref().map(|(id, _)| *id) != tree_request {
+                tree_load = None;
+                if let Some(id) = tree_request {
+                    match session.history_path() {
+                        Some(path) => {
+                            let source = crate::TreeSource {
+                                path: path.to_path_buf(),
+                                session: session.id().clone(),
+                            };
+                            tree_load = Some((
+                                id,
+                                Box::pin(async move { host.tree_points(&source).await }),
+                            ));
+                        }
+                        None => {
+                            app.tree_loaded(id, Err("Session tree requires a saved session".into()))
+                        }
+                    }
+                }
+            }
             if open {
                 match app.render_with_cursor(now, out, || tty.recover_cursor()) {
                     Ok(_) => app.complete.acknowledge(out),
@@ -458,6 +480,15 @@ mod local {
                         page
                     });
                     app.sessions_loaded(id, page, sessions_rest.is_some());
+                }
+                (id, points) = async {
+                    match &mut tree_load {
+                        Some((id, load)) => (*id, load.await),
+                        None => pending().await,
+                    }
+                } => {
+                    tree_load = None;
+                    app.tree_loaded(id, points);
                 }
                 id = async {
                     match &mut models_load {

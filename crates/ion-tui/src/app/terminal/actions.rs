@@ -129,6 +129,29 @@ async fn change(
                 app.status = Some("Thinking off".into());
             }
         }
+        Action::Tree(target) => {
+            let next = host.tree(session, &target).await?;
+            app.save_switch_draft();
+            app.composer.clear();
+            if !target.text.is_empty() {
+                app.composer.insert(&target.text);
+            }
+            app.status = Some(
+                if target.text.is_empty() {
+                    "Navigated to the branch tip"
+                } else {
+                    "Navigated session tree — edit the restored prompt and submit"
+                }
+                .into(),
+            );
+            return Ok(Some(next));
+        }
+        Action::CloneSession => {
+            let next = host.clone_session(session).await?;
+            app.save_switch_draft();
+            app.status = Some("Cloned session".into());
+            return Ok(Some(next));
+        }
         Action::Fork(target) => {
             let next = host.fork(session, &target).await?;
             app.save_switch_draft();

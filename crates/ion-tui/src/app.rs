@@ -30,7 +30,8 @@ mod turns;
 mod usage;
 pub use host::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, SessionRows, SessionTarget,
-    SkillCommand, StatusOptions, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    SkillCommand, StatusOptions, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
+    unavailable_route,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -76,6 +77,8 @@ pub enum Action {
     New,
     Switch(SessionTarget),
     Fork(ForkTarget),
+    Tree(TreeTarget),
+    CloneSession,
     Exit,
 }
 

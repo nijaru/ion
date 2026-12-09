@@ -236,3 +236,37 @@ fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
         }))
     );
 }
+
+#[test]
+fn tree_menu_loads_points_and_returns_target() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"/tree\r");
+    let token = app.tree_request().expect("tree menu is loading");
+    let target = crate::TreeTarget {
+        journal: "/logs/a.db".into(),
+        session: ion_core::SessionId("fork-abc".into()),
+        through: ion_core::Seq(5),
+        sig: "00".into(),
+        text: "second prompt".into(),
+    };
+    app.tree_loaded(
+        token,
+        Ok(vec![crate::PickerRow {
+            id: target.clone(),
+            label: "abc · second prompt".into(),
+            available: true,
+        }]),
+    );
+    assert_eq!(app.menu.as_ref().unwrap().title(), "Session tree (1/1)");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), Some(Action::Tree(target)));
+}
+
+#[test]
+fn clone_command_queues_a_clone_when_idle() {
+    let mut app = TuiApp::new(80, 24);
+    burst(&mut app, b"/clone\r");
+    assert_eq!(app.next_action(), Some(Action::CloneSession));
+}

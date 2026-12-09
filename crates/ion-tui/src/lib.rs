@@ -11,9 +11,9 @@ pub mod view;
 
 pub use app::{
     Action, ForkTarget, Intent, Mode, ModelMeta, ModelPricing, ModelRoute, ModelSwitch,
-    SessionRows, SessionTarget, SkillCommand, StatusOptions, TerminalStart, TuiApp, TuiError,
-    TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, run_terminal, run_terminal_with_host,
-    run_terminal_with_mode, unavailable_route,
+    SessionRows, SessionTarget, SkillCommand, StatusOptions, TerminalStart, TreeSource, TreeTarget,
+    TuiApp, TuiError, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs, run_terminal,
+    run_terminal_with_host, run_terminal_with_mode, unavailable_route,
 };
 #[cfg(windows)]
 pub use app::{ConsoleInput, ConsoleOutput};
