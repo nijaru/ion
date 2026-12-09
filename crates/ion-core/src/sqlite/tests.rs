@@ -536,9 +536,10 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
         forked.all_records().unwrap().as_slice(),
         &source_records[..5]
     );
-    assert_eq!(
-        artifact::slice(&forked.db, &ArtifactId("art".into()), 0, 7).unwrap(),
-        b"payload"
+    assert!(
+        artifact::metadata(&forked.db, &ArtifactId("art".into()))
+            .unwrap()
+            .is_none()
     );
     drop(forked);
 
