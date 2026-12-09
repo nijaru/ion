@@ -83,6 +83,7 @@ pub struct HttpClient {
     retry: HttpRetryConfig,
     headers: HeaderMap,
     chat_token_field: Option<String>,
+    scope_headers: Vec<HeaderName>,
 }
 
 impl HttpClient {
@@ -131,21 +132,84 @@ impl HttpClient {
             retry: HttpRetryConfig::default(),
             headers,
             chat_token_field,
+            // Codex's account id has always partitioned replay; keep it
+            // declared by default so undeclared configs behave exactly as before.
+            scope_headers: vec![HeaderName::from_static("chatgpt-account-id")],
         })
     }
 
-    /// Bind native history to the resolved HTTP resource, and to the Codex account
-    /// when present. A query may contain both secrets and routing selectors: don't
-    /// persist it or guess which values can be ignored.
+    /// Bind native history to the resolved HTTP resource plus every declared
+    /// identity input: the caller's account (when given) and the values of the
+    /// scope-bearing headers. A query may contain both secrets and routing
+    /// selectors: don't persist it or guess which values can be ignored.
     pub fn replay_scope(&self, account: Option<&str>) -> Option<crate::ReplayScope> {
+        self.scope(account, &self.headers)
+    }
+
+    /// Declare additional header names whose values identify the transport
+    /// partition and must fold into the replay scope. Credential headers are
+    /// rejected at the boundary: scope never hashes bearer tokens.
+    pub fn with_scope_headers<I, S>(mut self, names: I) -> Result<Self, WireError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for name in names {
+            let name = HeaderName::from_bytes(name.as_ref().as_bytes())
+                .map_err(|_| invalid("invalid scope header name"))?;
+            if reserved(&name) || credential(&name) {
+                return Err(invalid("scope header must not be reserved or a credential"));
+            }
+            if !self.scope_headers.contains(&name) {
+                self.scope_headers.push(name);
+            }
+        }
+        Ok(self)
+    }
+
+    fn scope(&self, account: Option<&str>, headers: &HeaderMap) -> Option<crate::ReplayScope> {
         if self.base_url.query().is_some() {
             return None;
         }
-        let account = match (account, self.headers.get("chatgpt-account-id")) {
-            (None, Some(value)) => Some(value.to_str().ok()?),
-            (account, _) => account,
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(account) = account {
+            parts.push(account);
+        }
+        let mut declared: Vec<(&HeaderName, &str)> = Vec::new();
+        for name in &self.scope_headers {
+            if let Some(value) = headers.get(name) {
+                // Opaque identity material: refuse to guess the partition.
+                declared.push((name, value.to_str().ok()?));
+            }
+        }
+        // Sort by name so the scope is canonical regardless of declaration order.
+        declared.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        for (_, value) in declared {
+            if !parts.contains(&value) {
+                parts.push(value);
+            }
+        }
+        let identity = match parts.len() {
+            0 => None,
+            // A single identity hashes exactly as before the declaration
+            // mechanism, so already-bound scopes stay valid.
+            1 => Some(parts[0].to_owned()),
+            _ => {
+                // Fixed-width byte-length prefixes keep the fold injective;
+                // identity values (account ids, routing headers) never
+                // approach the 10^8-byte bound.
+                let mut buf = String::new();
+                for part in &parts {
+                    buf.push_str(&format!("{:08}", part.len()));
+                    buf.push_str(part);
+                }
+                Some(buf)
+            }
         };
-        Some(crate::ReplayScope::new(self.resource.as_str(), account))
+        Some(crate::ReplayScope::new(
+            self.resource.as_str(),
+            identity.as_deref(),
+        ))
     }
 
     pub fn with_retry(mut self, retry: HttpRetryConfig) -> Self {
@@ -176,10 +240,7 @@ impl HttpClient {
         let source = crate::ReplaySource {
             model: req.model.clone(),
             api: Some(self.wire),
-            scope: match headers.get("chatgpt-account-id") {
-                Some(h) => h.to_str().ok().and_then(|id| self.replay_scope(Some(id))),
-                None => self.replay_scope(None),
-            },
+            scope: self.scope(None, &headers),
         };
         let projected = req.for_transport(&source);
         let req = projected.as_ref();
@@ -404,21 +465,31 @@ fn custom_headers(headers: &[(String, String)]) -> Result<HeaderMap, WireError> 
     for (name, val) in headers {
         let name =
             HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid("invalid header name"))?;
-        if matches!(
-            name.as_str(),
-            "host"
-                | "content-length"
-                | "transfer-encoding"
-                | "connection"
-                | "accept"
-                | "anthropic-version"
-        ) || out.contains_key(&name)
-        {
+        if reserved(&name) || out.contains_key(&name) {
             return Err(invalid("reserved or repeated custom header"));
         }
         out.insert(name, sensitive(val)?);
     }
     Ok(out)
+}
+
+fn reserved(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "accept"
+            | "anthropic-version"
+    )
+}
+
+fn credential(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "x-api-key" | "x-goog-api-key"
+    )
 }
 
 fn sensitive(val: &str) -> Result<HeaderValue, WireError> {

@@ -46,10 +46,14 @@ impl CodexProvider {
         };
         let identity =
             serde_json::json!([endpoint.base_url.as_str(), endpoint.wire, account_id]).to_string();
-        let client = HttpClient::new(endpoint)?.with_retry(HttpRetryConfig {
-            max_retries: 0,
-            ..HttpRetryConfig::default()
-        });
+        // The account id rides per-request as a header; declare it so the
+        // replay partition stays bound to the account it routes by.
+        let client = HttpClient::new(endpoint)?
+            .with_scope_headers(["chatgpt-account-id"])?
+            .with_retry(HttpRetryConfig {
+                max_retries: 0,
+                ..HttpRetryConfig::default()
+            });
         Ok(Self {
             store,
             oauth,
