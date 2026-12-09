@@ -748,7 +748,9 @@ impl TuiHost for Host<'_> {
                 if path.extension().is_none_or(|ext| ext != "db") {
                     continue;
                 }
-                let journal = lineage_journal(&path)?;
+                let Some(journal) = lineage_journal(&path) else {
+                    continue;
+                };
                 if journal.rev == wanted.through
                     && journal
                         .sigs
