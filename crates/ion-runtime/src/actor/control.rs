@@ -274,30 +274,6 @@ impl SessionActor {
                 }
             }
             Command::Submit { key, input, tx } => {
-                // A committed key outranks provider availability: a retry
-                // whose first reply was lost must resolve its existing
-                // receipt (or a key conflict) instead of failing as
-                // unauthenticated now that the provider is gone. A lookup
-                // failure defers to admit(), which re-reads authoritatively.
-                let known = match &key {
-                    Some(k) => {
-                        let k = k.clone();
-                        self.store
-                            .call(move |s| Ok(s.journal().lookup_key(&k)?.is_some()))
-                            .await
-                            .unwrap_or(false)
-                    }
-                    None => false,
-                };
-                if !known && !self.profile.provider.available() {
-                    return reply(
-                        tx,
-                        Err(ion_wire::WireError::Auth("No model available".into()).into()),
-                    );
-                }
-                if !self.compacting && self.head().await?.active.is_none() {
-                    self.activate();
-                }
                 let ev = Event::Submit {
                     key: key.clone(),
                     input,
@@ -330,11 +306,6 @@ impl SessionActor {
                 input,
                 tx,
             } => {
-                if !self.has_active_worker()
-                    && self.head().await?.active.is_some_and(|a| a.turn == turn)
-                {
-                    return reply(tx, Err(RuntimeError::PassiveTurn(turn)));
-                }
                 let ev = Event::Steer {
                     turn,
                     key: key.clone(),
