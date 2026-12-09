@@ -23,17 +23,13 @@ pub enum WorktreeError {
 /// A managed git worktree created for one Ion session.
 #[derive(Debug, Clone)]
 pub struct Worktree {
-    repo: PathBuf,
     path: PathBuf,
     branch: String,
-    head: String,
 }
 
 impl Worktree {
     /// Create a worktree of `repo` under `parent` on a fresh `ion/wt-*` branch.
     pub fn create(repo: &Path, parent: &Path) -> Result<Self, WorktreeError> {
-        let head = git("rev-parse", repo, [os("rev-parse"), os("HEAD")])?;
-        let head = head.trim().to_owned();
         let tag = &Uuid::new_v4().simple().to_string()[..12];
         let branch = format!("ion/wt-{tag}");
         let path = parent.join(format!("ion-wt-{tag}"));
@@ -51,12 +47,7 @@ impl Worktree {
                 os("HEAD"),
             ],
         )?;
-        Ok(Self {
-            repo: repo.to_owned(),
-            path,
-            branch,
-            head,
-        })
+        Ok(Self { path, branch })
     }
 
     pub fn path(&self) -> &Path {
@@ -66,51 +57,6 @@ impl Worktree {
     pub fn branch(&self) -> &str {
         &self.branch
     }
-
-    /// Remove the worktree only while it is untouched; otherwise report it.
-    pub fn finish(self) -> Cleanup {
-        let dirty = match git("status", &self.path, [os("status"), os("--porcelain")]) {
-            Ok(out) => !out.trim().is_empty(),
-            Err(err) => return self.kept(err.to_string()),
-        };
-        if dirty {
-            return self.kept("uncommitted changes".into());
-        }
-        let head = match git("rev-parse", &self.path, [os("rev-parse"), os("HEAD")]) {
-            Ok(head) => head.trim().to_owned(),
-            Err(err) => return self.kept(err.to_string()),
-        };
-        if head != self.head {
-            return self.kept("new commits".into());
-        }
-        if let Err(err) = git(
-            "worktree remove",
-            &self.repo,
-            [os("worktree"), os("remove"), os(&self.path)],
-        ) {
-            return self.kept(err.to_string());
-        }
-        let _ = git(
-            "branch delete",
-            &self.repo,
-            [os("branch"), os("-D"), os("-q"), os(&self.branch)],
-        );
-        Cleanup::Removed
-    }
-
-    fn kept(self, reason: String) -> Cleanup {
-        Cleanup::Kept {
-            path: self.path,
-            reason,
-        }
-    }
-}
-
-pub enum Cleanup {
-    /// The worktree was untouched since launch and has been removed.
-    Removed,
-    /// The worktree holds user-visible work and was left in place.
-    Kept { path: PathBuf, reason: String },
 }
 
 fn os(value: impl AsRef<OsStr>) -> OsString {
@@ -177,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_worktree_is_removed_and_branch_pruned() {
+    fn clean_worktree_is_preserved() {
         let (dir, repo) = repo();
         let parent = dir.path().join("parent");
         let wt = Worktree::create(&repo, &parent).unwrap();
@@ -190,10 +136,10 @@ mod tests {
                 .trim(),
             wt.branch()
         );
-        assert!(matches!(wt.finish(), Cleanup::Removed));
-        assert!(!path.exists());
+        drop(wt);
+        assert!(path.exists());
         assert!(
-            git("test branches", &repo, ["branch", "--list", "ion/wt-*"])
+            !git("test branches", &repo, ["branch", "--list", "ion/wt-*"])
                 .unwrap()
                 .trim()
                 .is_empty()
@@ -208,14 +154,8 @@ mod tests {
         let wt = Worktree::create(&repo, &parent).unwrap();
         fs::write(wt.path().join("scratch.txt"), "user work").unwrap();
         let path = wt.path().to_owned();
-        match wt.finish() {
-            Cleanup::Kept { path: kept, reason } => {
-                assert_eq!(kept, path);
-                assert!(reason.contains("uncommitted"), "{reason}");
-                assert!(path.join("scratch.txt").is_file());
-            }
-            Cleanup::Removed => panic!("dirty worktree removed"),
-        }
+        drop(wt);
+        assert!(path.join("scratch.txt").is_file());
     }
 
     #[test]
@@ -240,12 +180,7 @@ mod tests {
         )
         .unwrap();
         let path = wt.path().to_owned();
-        match wt.finish() {
-            Cleanup::Kept { path: kept, reason } => {
-                assert_eq!(kept, path);
-                assert!(reason.contains("new commits"), "{reason}");
-            }
-            Cleanup::Removed => panic!("committed worktree removed"),
-        }
+        drop(wt);
+        assert!(path.join("work.txt").is_file());
     }
 }
