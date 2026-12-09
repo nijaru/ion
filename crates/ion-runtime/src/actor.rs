@@ -1,4 +1,5 @@
 mod compact;
+mod continuation;
 mod control;
 mod drive;
 mod hints;
@@ -191,6 +192,8 @@ pub(crate) struct SessionActor {
     images_unsupported: Option<ModelRef>,
     sent_images: bool,
     hint: hints::Hint,
+    sent: Option<continuation::Sent>,
+    anchor: Option<continuation::Anchor>,
     pending_compaction: Option<compact::Scheduled>,
     compacting: bool,
     manual_compact: Option<Reply<crate::CompactOutcome>>,
@@ -254,6 +257,8 @@ impl SessionActor {
             images_unsupported: None,
             sent_images: false,
             hint: hints::Hint::default(),
+            sent: None,
+            anchor: None,
             pending_compaction: None,
             compacting: false,
             manual_compact: None,
@@ -444,6 +449,27 @@ impl SessionActor {
                 && let Some(scheduled) = &mut self.pending_compaction
             {
                 scheduled.defer();
+            }
+            match &rec.entry {
+                Entry::AssistantCommitted { response_id, .. } => {
+                    let id = response_id.clone();
+                    self.anchor = id.and_then(|id| {
+                        let sent = self.sent.take()?;
+                        Some(continuation::Anchor {
+                            response_id: id,
+                            prefix_len: sent.prefix_len,
+                            prefix_hash: sent.prefix_hash,
+                            scope: sent.scope,
+                            model: sent.model,
+                        })
+                    });
+                }
+                // Compaction reprojects the prefix; no anchor survives it.
+                Entry::Compaction { .. } => {
+                    self.sent = None;
+                    self.anchor = None;
+                }
+                _ => {}
             }
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;

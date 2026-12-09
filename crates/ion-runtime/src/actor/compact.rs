@@ -12,7 +12,7 @@ use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    SessionActor,
+    SessionActor, continuation,
     drive::{Done, Work},
     images, reply, work,
 };
@@ -169,6 +169,12 @@ impl SessionActor {
         } else {
             images::present(&req)
         };
+        // Record the prefix the provider will see; merged into an anchor once
+        // the response commits with a response id.
+        self.sent = p
+            .provider
+            .replay_scope()
+            .map(|scope| continuation::sent(&req, scope, p.model.clone()));
         if p.compaction.hints
             && let Some(n) = tokens
             && let Some(note) = self
@@ -177,6 +183,12 @@ impl SessionActor {
         {
             req.messages.push(note);
         }
+        req.continuation = continuation::attach(
+            self.anchor.as_ref(),
+            &req,
+            p.provider.replay_scope(),
+            p.provider.wire_format(),
+        );
         let port = self.store.port();
         self.work = Some(Work {
             join: tokio::spawn(async move {

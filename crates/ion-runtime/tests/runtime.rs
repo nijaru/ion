@@ -9,6 +9,8 @@ mod compaction;
 mod compaction_evidence;
 #[path = "runtime/compaction_lifecycle.rs"]
 mod compaction_lifecycle;
+#[path = "runtime/continuation.rs"]
+mod continuation;
 #[path = "runtime/custody.rs"]
 mod custody;
 #[path = "runtime/extensions.rs"]
