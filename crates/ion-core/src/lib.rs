@@ -2,7 +2,6 @@
 
 pub mod clock;
 pub mod context;
-pub mod driver;
 pub mod ids;
 pub mod journal;
 pub mod machine;
@@ -16,7 +15,6 @@ pub use context::{
     estimate_context_tokens, estimate_request_bytes, plan_compaction, prepare_compaction_prefix,
     project_messages, project_pruned, project_with_envelope, select_compaction_cut,
 };
-pub use driver::{Driver, DriverState};
 pub use ids::{
     ArtifactId, ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId,
 };
