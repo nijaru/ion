@@ -9,9 +9,9 @@ use std::{
 use futures_util::stream;
 use ion_core::{Event, Journal, MachineError, SessionId, SqliteJournal, TurnMachine};
 use ion_runtime::{
-    Admission, CloseMode, ContentPart, Entry, EventStream, Notice, RecoveryProof, RequestKey,
-    Runtime, RuntimeError, ScriptedProvider, Seq, StreamEvent, Tool, ToolError, ToolOutput,
-    ToolSpec, ToolStatus, TurnId, TurnOutcome, WallMs, fn_tool,
+    Admission, CloseMode, ContentPart, Entry, EventStream, Notice, ReceiptStatus, RecoveryProof,
+    RequestKey, Runtime, RuntimeError, ScriptedProvider, Seq, StreamEvent, Tool, ToolError,
+    ToolOutput, ToolSpec, ToolStatus, TurnId, TurnOutcome, WallMs, fn_tool,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -31,7 +31,7 @@ async fn keyed_admissions_retry_without_dispatch_and_conflict() {
     assert_eq!(out.text, "once");
     let b = s.submit_keyed(key.clone(), input("hello")).await.unwrap();
     assert!(
-        matches!(b, Admission::Existing(ref rec) if rec.turn == a.turn() && rec.ended == Some(TurnOutcome::Completed))
+        matches!(&b, Admission::Existing { receipt, status } if receipt.turn == a.turn() && receipt.ended == Some(TurnOutcome::Completed) && status == &ReceiptStatus::Settled(TurnOutcome::Completed))
     );
     assert!(matches!(
         s.submit_keyed(key, input("changed")).await,
@@ -132,7 +132,7 @@ async fn steer_reaches_next_request_and_dedupes_after_settlement() {
     assert!(reqs[1].messages.contains(&input("again")));
     assert!(matches!(
         s.steer(turn, Some(key), input("again")).await.unwrap(),
-        Admission::Existing(_)
+        Admission::Existing { .. }
     ));
     s.close().await.unwrap();
 }

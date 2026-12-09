@@ -224,7 +224,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             };
             Response::Admitted {
                 turn: adm.turn(),
-                existing: matches!(adm, Admission::Existing(_)),
+                existing: matches!(adm, Admission::Existing { .. }),
             }
         }
         Command::Steer {
@@ -236,7 +236,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             let adm = session.steer(turn, key, input(text, images)).await?;
             Response::Steered {
                 turn: adm.turn(),
-                existing: matches!(adm, Admission::Existing(_)),
+                existing: matches!(adm, Admission::Existing { .. }),
             }
         }
         Command::Interrupt => Response::Interrupted {

@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use futures_util::stream;
-use ion_core::{Event, Journal, SqliteJournal, TurnMachine};
+use ion_core::{Event, Journal, MachineError, SqliteJournal, TurnMachine};
 use ion_runtime::*;
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::timeout};
@@ -342,6 +342,87 @@ async fn child_cwd_and_step_limits_follow_the_parent() {
     s.prompt("child").await.unwrap();
     assert!(s.page(Seq(0), 32).await.unwrap().iter().any(
         |r| matches!(&r.entry, Entry::ToolResult { model_view, .. } if model_view == "checked")
+    ));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn keyed_retry_reports_active_then_settled_receipt_status() {
+    let (tx, rx) = oneshot::channel();
+    let provider = ScriptedProvider::from_streams([Ok(Box::pin(stream::once(async {
+        rx.await.unwrap();
+        Ok(StreamEvent::Done(say("resumed")))
+    })) as EventStream)]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let key = RequestKey("k-status".into());
+    let a = s.submit_keyed(key.clone(), input("begin")).await.unwrap();
+    assert!(matches!(a, Admission::Started(_)));
+    assert_eq!(a.status(), ReceiptStatus::Active);
+
+    let b = s.submit_keyed(key.clone(), input("begin")).await.unwrap();
+    assert!(matches!(&b, Admission::Existing { status, .. } if *status == ReceiptStatus::Active));
+    assert_eq!(b.turn(), a.turn());
+
+    tx.send(()).unwrap();
+    assert_eq!(s.wait(a.turn()).await.unwrap().text, "resumed");
+    let c = s.submit_keyed(key.clone(), input("begin")).await.unwrap();
+    assert!(matches!(
+        &c,
+        Admission::Existing { status, .. }
+            if *status == ReceiptStatus::Settled(TurnOutcome::Completed)
+    ));
+    assert!(matches!(
+        s.submit_keyed(key, input("changed")).await,
+        Err(RuntimeError::Machine(MachineError::KeyConflict(_)))
+    ));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn passive_keyed_retry_resolves_receipt_without_a_provider() {
+    struct Down;
+    impl ModelProvider for Down {
+        fn stream(&self, _: Request) -> StreamFuture<'_> {
+            Box::pin(std::future::pending())
+        }
+        fn available(&self) -> bool {
+            false
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let rt = Runtime::builder(Down, model()).build().unwrap();
+    let mut db = SqliteJournal::open_new(&path, SessionId("lost".into())).unwrap();
+    let key = RequestKey("k-passive".into());
+    let step = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: Some(key.clone()),
+            input: input("begin"),
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(step.plan.unwrap()).unwrap();
+    let turn = db.head().unwrap().active.unwrap().turn;
+    drop(db);
+
+    let s = rt.open_existing(&path).await.unwrap();
+    assert!(s.status_detail().await.unwrap().passive);
+    // The provider is unavailable, yet the committed key resolves its
+    // receipt instead of failing authentication.
+    let retry = s.submit_keyed(key.clone(), input("begin")).await.unwrap();
+    assert!(matches!(
+        &retry,
+        Admission::Existing { receipt, status }
+            if receipt.turn == turn && *status == ReceiptStatus::PassiveNeedsRecovery
+    ));
+    assert!(matches!(
+        s.submit_keyed(key, input("changed")).await,
+        Err(RuntimeError::Machine(MachineError::KeyConflict(_)))
     ));
     s.close().await.unwrap();
 }

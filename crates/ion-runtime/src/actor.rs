@@ -32,17 +32,39 @@ use store::Store;
 
 const COMMANDS: usize = 64;
 
+/// Lifecycle of a duplicate keyed admission's original turn, resolved at
+/// the actor boundary: a retrying caller learns whether to wait, recover
+/// explicitly, or read the settled outcome without dispatching anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceiptStatus {
+    Active,
+    PassiveNeedsRecovery,
+    Settled(TurnOutcome),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
     Started(TurnId),
-    Existing(KeyReceipt),
+    Existing {
+        receipt: KeyReceipt,
+        status: ReceiptStatus,
+    },
 }
 
 impl Admission {
     pub fn turn(&self) -> TurnId {
         match self {
             Self::Started(turn) => *turn,
-            Self::Existing(rec) => rec.turn,
+            Self::Existing { receipt, .. } => receipt.turn,
+        }
+    }
+
+    /// `Started` is active by definition; `Existing` carries the status
+    /// resolved when the duplicate was admitted.
+    pub fn status(&self) -> ReceiptStatus {
+        match self {
+            Self::Started(_) => ReceiptStatus::Active,
+            Self::Existing { status, .. } => status.clone(),
         }
     }
 }
@@ -336,15 +358,36 @@ impl SessionActor {
             .receipt
             .ok_or_else(|| MachineError::InvalidEvent("missing admission receipt".into()))?;
         if let Some(rec) = rec {
-            return Ok(Admission::Existing(rec));
+            let status = self.receipt_status(&head, &rec);
+            return Ok(Admission::Existing {
+                receipt: rec,
+                status,
+            });
         }
         if self.compacting {
             return Err(RuntimeError::Compacting);
         }
-        Ok(self
-            .apply(step)
-            .await?
-            .map_or(Admission::Started(turn), Admission::Existing))
+        match self.apply(step).await? {
+            None => Ok(Admission::Started(turn)),
+            Some(rec) => {
+                let status = self.receipt_status(&head, &rec);
+                Ok(Admission::Existing {
+                    receipt: rec,
+                    status,
+                })
+            }
+        }
+    }
+
+    fn receipt_status(&self, head: &ion_core::JournalHead, rec: &KeyReceipt) -> ReceiptStatus {
+        if let Some(outcome) = &rec.ended {
+            return ReceiptStatus::Settled(outcome.clone());
+        }
+        if head.active.as_ref().is_some_and(|a| a.turn == rec.turn) && self.has_active_worker() {
+            ReceiptStatus::Active
+        } else {
+            ReceiptStatus::PassiveNeedsRecovery
+        }
     }
 
     fn require_model(&self) -> Result<(), RuntimeError> {

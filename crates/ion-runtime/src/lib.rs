@@ -13,7 +13,8 @@ mod session;
 mod tool;
 
 pub use actor::{
-    Admission, CloseMode, CloseReport, EffectGuard, EffectTracker, InterruptReport, TurnSummary,
+    Admission, CloseMode, CloseReport, EffectGuard, EffectTracker, InterruptReport, ReceiptStatus,
+    TurnSummary,
 };
 pub use clock::SystemClock;
 pub use compact_tool::CompactTool;

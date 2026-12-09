@@ -274,7 +274,22 @@ impl SessionActor {
                 }
             }
             Command::Submit { key, input, tx } => {
-                if !self.profile.provider.available() {
+                // A committed key outranks provider availability: a retry
+                // whose first reply was lost must resolve its existing
+                // receipt (or a key conflict) instead of failing as
+                // unauthenticated now that the provider is gone. A lookup
+                // failure defers to admit(), which re-reads authoritatively.
+                let known = match &key {
+                    Some(k) => {
+                        let k = k.clone();
+                        self.store
+                            .call(move |s| Ok(s.journal().lookup_key(&k)?.is_some()))
+                            .await
+                            .unwrap_or(false)
+                    }
+                    None => false,
+                };
+                if !known && !self.profile.provider.available() {
                     return reply(
                         tx,
                         Err(ion_wire::WireError::Auth("No model available".into()).into()),

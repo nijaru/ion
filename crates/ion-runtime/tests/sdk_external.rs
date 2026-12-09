@@ -83,7 +83,7 @@ async fn tier1_prompt_and_tier2_keyed_submission_via_public_api() {
         .unwrap();
     assert!(matches!(
         replayed,
-        Admission::Existing(rec) if rec.turn == started.turn()
+        Admission::Existing { receipt: rec, .. } if rec.turn == started.turn()
             && rec.ended == Some(TurnOutcome::Completed)
     ));
     assert!(matches!(
@@ -140,7 +140,7 @@ async fn tier2() -> Result<(), RuntimeError> {
     };
     match session.submit_keyed(key, input).await? {
         Admission::Started(turn) => println!("tier2: started turn {turn:?}"),
-        Admission::Existing(rec) => println!("tier2: existing turn {:?}", rec.turn),
+        Admission::Existing { receipt, .. } => println!("tier2: existing turn {:?}", receipt.turn),
     }
     let report = session.close().await?;
     println!("tier2 cleanup errors: {}", report.cleanup_errors.len());
