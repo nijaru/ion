@@ -338,7 +338,7 @@ impl SessionActor {
 
     async fn admit(
         &mut self,
-        ev: Event,
+        mut ev: Event,
         key: Option<RequestKey>,
     ) -> Result<Admission, RuntimeError> {
         let (head, rec) = self
@@ -353,6 +353,29 @@ impl SessionActor {
                 Ok((db.head()?, rec))
             })
             .await?;
+        // The journal's receipt is authoritative, even when the original
+        // provider or worker is no longer available.
+        if rec.is_none() {
+            match &mut ev {
+                Event::Submit { authority, .. } => {
+                    if !self.profile.provider.available() {
+                        return Err(ion_wire::WireError::Auth("No model available".into()).into());
+                    }
+                    if !self.compacting && head.active.is_none() {
+                        self.activate();
+                        *authority = self.profile.authority();
+                    }
+                }
+                Event::Steer { turn, .. } => {
+                    if !self.has_active_worker()
+                        && head.active.as_ref().is_some_and(|a| a.turn == *turn)
+                    {
+                        return Err(RuntimeError::PassiveTurn(*turn));
+                    }
+                }
+                _ => {}
+            }
+        }
         let step = TurnMachine::step(&head, rec.as_ref(), ev)?;
         let turn = step
             .receipt
