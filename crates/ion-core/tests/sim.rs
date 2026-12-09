@@ -2,6 +2,8 @@
 
 #[path = "sim/compaction.rs"]
 mod compaction;
+#[path = "sim/driver.rs"]
+mod driver;
 #[path = "sim/hardening.rs"]
 mod hardening;
 #[path = "sim/mem.rs"]
