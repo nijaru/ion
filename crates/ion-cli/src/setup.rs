@@ -203,22 +203,25 @@ impl Setup {
     ) -> Result<u8> {
         let scope = RefCell::new(ToolScope::new(self));
         let out = run(&scope).await;
+        // Join spawned processes before worktree teardown inspects the tree:
+        // a still-running MCP server must not be cleaned up under, or keep
+        // writing into, the directory finish() is about to remove.
+        let mcp_err = match scope.into_inner().mcp {
+            Some(mcp) => mcp.close().await.err(),
+            None => None,
+        };
         if let Some(msg) = self.leave_worktree() {
             eprintln!("ion: {msg}");
         }
-        if let Some(mcp) = scope.into_inner().mcp
-            && let Err(err) = mcp.close().await
-        {
-            return match out {
-                Ok(0) => Err(err.into()),
-                Ok(code) => {
-                    eprintln!("ion: {err}");
-                    Ok(code)
-                }
-                Err(run) => Err(io::Error::other(format!("{run}\n{err}")).into()),
-            };
+        match (out, mcp_err) {
+            (Ok(0), Some(err)) => Err(err.into()),
+            (Ok(code), Some(err)) => {
+                eprintln!("ion: {err}");
+                Ok(code)
+            }
+            (Err(run), Some(err)) => Err(io::Error::other(format!("{run}\n{err}")).into()),
+            (out, None) => out,
         }
-        out
     }
 
     pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
