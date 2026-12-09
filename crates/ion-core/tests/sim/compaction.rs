@@ -531,3 +531,78 @@ fn a_carried_summary_keeps_whole_lines_only() {
         "{summary}"
     );
 }
+
+fn fallback_summary(first: Message, budget: usize) -> String {
+    let mut j = MemJournal::new(sid());
+    let a = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: first,
+            authority: auth("model"),
+            wall_ms: WallMs(100),
+        },
+    ));
+    finish(&mut j, a);
+    let a = model(&run(&mut j, submit("recent")));
+    finish(&mut j, a);
+    let cfg = ContextConfig {
+        keep_recent_turns: 1,
+        ..projection::config(budget)
+    };
+    let records = j.all_records().unwrap();
+    let entry = plan_compaction(&records, &route("provider"), &cfg, 0).unwrap();
+    let Entry::Compaction { summary, .. } = entry else {
+        panic!("expected fallback compaction entry");
+    };
+    summary
+}
+
+#[test]
+fn fallback_names_omitted_earlier_paragraphs_and_keeps_trailing_ones_whole() {
+    let first = "alpha first paragraph that should be named as omitted when the budget runs out mid-instruction";
+    let second = "beta second paragraph stays verbatim in the summary";
+    let third = "gamma third paragraph also stays verbatim here";
+    let summary = fallback_summary(msg(&format!("{first}\n\n{second}\n\n{third}")), 395);
+    assert!(summary.contains(second), "{summary}");
+    assert!(summary.contains(third), "{summary}");
+    assert!(
+        summary.contains("[1 earlier paragraph(s) omitted]"),
+        "{summary}"
+    );
+    assert!(!summary.contains("alpha first paragraph"), "{summary}");
+}
+
+#[test]
+fn fallback_keeps_text_of_mixed_media_instruction_and_names_the_image() {
+    let summary = fallback_summary(
+        Message {
+            role: Role::User,
+            parts: vec![
+                ContentPart::Text("keep this instruction".into()),
+                ContentPart::Image(ion_wire::ImageData {
+                    media_type: "image/png".into(),
+                    data_b64: "AA==".into(),
+                }),
+            ],
+        },
+        1000,
+    );
+    assert!(summary.contains("keep this instruction"), "{summary}");
+    assert!(summary.contains("1 non-text part(s) omitted"), "{summary}");
+}
+
+#[test]
+fn fallback_names_a_non_text_only_instruction_instead_of_dropping_it() {
+    let summary = fallback_summary(
+        Message {
+            role: Role::User,
+            parts: vec![ContentPart::Image(ion_wire::ImageData {
+                media_type: "image/png".into(),
+                data_b64: "AA==".into(),
+            })],
+        },
+        1000,
+    );
+    assert!(summary.contains("[non-text input omitted]"), "{summary}");
+}

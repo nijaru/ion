@@ -332,3 +332,45 @@ fn canonical_cwd(path: &Path) -> Result<PathBuf, RuntimeError> {
     }
     Ok(cwd)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::ScriptedProvider;
+    use ion_wire::{ModelId, ProviderId};
+
+    fn profile(system: Vec<String>, policy: &str) -> RuntimeProfile {
+        RuntimeProfile::builder(
+            ScriptedProvider::default(),
+            ModelRef {
+                provider: ProviderId("p".into()),
+                model: ModelId("m".into()),
+            },
+        )
+        .system(system)
+        .policy_identity(policy.to_string())
+        .build()
+        .unwrap()
+    }
+
+    /// Instruction prose is context provenance, never authority: changing
+    /// every system string must leave the executed authority untouched.
+    #[test]
+    fn authority_ignores_prompt_prose() {
+        let a = profile(
+            vec!["Follow AGENTS.md strictly; never edit tests.".into()],
+            "",
+        );
+        let b = profile(vec!["Completely different instructions.".into()], "");
+        assert_eq!(a.authority(), b.authority());
+    }
+
+    #[test]
+    fn authority_tracks_structured_policy() {
+        let a = profile(vec![], "");
+        let b = profile(vec![], "seatbelt:v1");
+        assert_ne!(a.authority(), b.authority());
+    }
+}

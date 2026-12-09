@@ -297,35 +297,82 @@ fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
 }
 
 fn whole(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
-    let line = format!("\n{label}: {}", joined(msg)?);
+    let (text, omitted) = joined_text(msg);
+    let note = nontext_note(omitted, &text);
+    let line = format!("\n{label}: {text}{note}");
     let cost = size(&line) - 2;
     (cost <= room).then_some((line, cost))
 }
 
 /// An attached skill block ends at `</skill>`; everything after it is the user's own
-/// request and stays whole when the block cannot. Splitting on the last blank line
-/// instead would drop earlier paragraphs of a multi-paragraph request, or lift text
-/// out of the block itself and mislabel it as the user's.
+/// request and stays whole when the block cannot. Without a skill block, trailing
+/// paragraphs stay whole newest-first and omitted earlier paragraphs are named,
+/// never silently dropped. Non-text parts are counted and named either way.
 fn tail(label: &str, msg: &Message, room: usize) -> Option<(String, usize)> {
-    let text = joined(msg)?;
-    let task = match text.strip_prefix("<skill") {
-        Some(rest) => rest.split_once("</skill>")?.1.trim(),
-        None => text.rsplit_once("\n\n").map(|(_, task)| task.trim())?,
+    let (text, omitted) = joined_text(msg);
+    let note = nontext_note(omitted, &text);
+    let line = match text.strip_prefix("<skill") {
+        Some(rest) => {
+            let task = rest.split_once("</skill>")?.1.trim();
+            if task.is_empty() {
+                return None;
+            }
+            format!("\n{label}: {task}{note}")
+        }
+        None => trailing_line(label, &text, &note, room)?,
     };
-    let line = format!("\n{label}: {task}");
     let cost = size(&line) - 2;
-    (!task.is_empty() && cost <= room).then_some((line, cost))
+    (cost <= room).then_some((line, cost))
 }
 
-fn joined(msg: &Message) -> Option<String> {
-    let mut out = String::new();
-    for part in &msg.parts {
-        if !out.is_empty() {
-            out.push(' ');
+fn trailing_line(label: &str, text: &str, note: &str, room: usize) -> Option<String> {
+    let paras: Vec<&str> = text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut from = 0usize;
+    while from < paras.len() {
+        let cand = paras[from..].join("\n\n");
+        let line = if from == 0 {
+            format!("\n{label}: {cand}{note}")
+        } else {
+            format!("\n{label}: [{from} earlier paragraph(s) omitted]\n\n{cand}{note}")
+        };
+        if size(&line) - 2 <= room {
+            return Some(line);
         }
-        out.push_str(part.text()?);
+        from += 1;
     }
-    Some(out)
+    None
+}
+
+/// Joins the text parts of a message, counting non-text parts instead of
+/// failing the whole instruction when one is present.
+fn joined_text(msg: &Message) -> (String, usize) {
+    let (mut out, mut omitted) = (String::new(), 0usize);
+    for part in &msg.parts {
+        match part.text() {
+            Some(text) => {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(text);
+            }
+            None => omitted += 1,
+        }
+    }
+    (out, omitted)
+}
+
+fn nontext_note(omitted: usize, text: &str) -> String {
+    if omitted == 0 {
+        String::new()
+    } else if text.is_empty() {
+        "[non-text input omitted]".into()
+    } else {
+        format!(" [{omitted} non-text part(s) omitted]")
+    }
 }
 
 fn carried(prior: &str, room: usize) -> String {
