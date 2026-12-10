@@ -172,6 +172,7 @@ impl SqliteJournal {
         let (lease, _) = Lease::open(dst.clone(), permissions::Open::New)?;
         // A crash before the copy commits must not publish an empty session.
         let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING)?;
+        let mut publishing = false;
         let copied = (|| -> Result<JournalHead, JournalError> {
             // NOFOLLOW rejects paths with symlinked parents (e.g. macOS /var).
             let src = fs::canonicalize(src).map_err(storage)?;
@@ -249,6 +250,7 @@ impl SqliteJournal {
                         [&span.id.0],
                     )
                     .map_err(sqlite)?;
+                    artifact::verify(&tx, span)?;
                 }
                 if artifact::metadata(&tx, &span.id)?.as_ref() != Some(span) {
                     return Err(storage("fork references a missing or mismatched artifact"));
@@ -270,14 +272,19 @@ impl SqliteJournal {
                 ],
             )
             .map_err(sqlite)?;
-            tx.commit().map_err(sqlite)?;
+            // Validate the destination while publication can still roll back.
+            let verified = read::verified_cut(&tx, |_| {})?;
+            publishing = true;
+            finish(&mut dest.fenced, tx.commit())?;
             dest.db
                 .execute_batch("DETACH DATABASE fork_src")
                 .map_err(sqlite)?;
             dest.writable()?;
-            read::verified_head(&dest.db, |_| {})
+            Ok(verified)
         })();
-        if copied.is_err() && dest.writable().is_ok() {
+        // After a publication attempt, preserve the journal for inspection.
+        // A lost acknowledgment is not evidence that the commit failed.
+        if copied.is_err() && !publishing && dest.writable().is_ok() {
             // Never unlink a replacement path after relinquishing the lease.
             let _ = fs::remove_file(&dst);
         }

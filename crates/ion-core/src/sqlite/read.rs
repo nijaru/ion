@@ -482,10 +482,17 @@ pub(super) fn boundary(db: &Connection, seq: Seq) -> Result<bool, JournalError> 
 
 pub(super) fn verified_head(
     db: &Connection,
-    mut visit: impl FnMut(Record),
+    visit: impl FnMut(Record),
 ) -> Result<JournalHead, JournalError> {
     let tx = db.unchecked_transaction().map_err(sqlite)?;
-    if tx
+    verified_cut(&tx, visit)
+}
+
+pub(super) fn verified_cut(
+    db: &Connection,
+    mut visit: impl FnMut(Record),
+) -> Result<JournalHead, JournalError> {
+    if db
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'trigger' LIMIT 1",
             [],
@@ -507,7 +514,7 @@ pub(super) fn verified_head(
             "artifact_id,chunk_idx",
         ),
     ] {
-        let valid: bool = tx.query_row(
+        let valid: bool = db.query_row(
             "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE name = ?2 AND partial = 0)
              AND (SELECT group_concat(name) FROM (SELECT name FROM pragma_index_info(?2) ORDER BY seqno)) = ?3",
             params![table, index, cols], |row| row.get(0),
@@ -516,19 +523,19 @@ pub(super) fn verified_head(
             return Err(storage(format!("missing or invalid journal index {index}")));
         }
     }
-    let meta = meta(&tx)?;
-    let parent = lineage(&tx, &meta)?.parent;
+    let meta = meta(db)?;
+    let parent = lineage(db, &meta)?.parent;
     let inherited = parent.as_ref().map_or(Seq(0), |p| p.through);
     if let Some(p) = &parent
         && (p.session == meta.session
             || p.root == meta.session
-            || p.through > rev(&tx)?
-            || prefix_digest(&tx, p.through)? != p.digest)
+            || p.through > rev(db)?
+            || prefix_digest(db, p.through)? != p.digest)
     {
         return Err(storage("invalid fork provenance"));
     }
     let mut head = JournalHead::empty(meta.session);
-    let mut stmt = tx
+    let mut stmt = db
         .prepare("SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq")
         .map_err(sqlite)?;
     let mut rows = stmt.query([]).map_err(sqlite)?;
@@ -552,7 +559,19 @@ pub(super) fn verified_head(
         {
             return Err(storage("journal row metadata does not match its entry"));
         }
-        apply_entry(&mut head, &rec, |seq| boundary(&tx, seq))?;
+        if let Entry::ToolResult {
+            artifact: Some(span),
+            ..
+        }
+        | Entry::ChildToolObserved {
+            artifact: Some(span),
+            ..
+        } = &rec.entry
+            && artifact::metadata(db, &span.id)?.as_ref() != Some(span)
+        {
+            return Err(storage("journal references a missing or mismatched artifact"));
+        }
+        apply_entry(&mut head, &rec, |seq| boundary(db, seq))?;
         if rec.seq == inherited && head.active.is_some() {
             return Err(storage("fork provenance does not end at a settled cut"));
         }

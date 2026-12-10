@@ -658,7 +658,8 @@ impl TuiHost for Host<'_> {
                 .iter()
                 .find(|(rev, _)| *rev == here.rev)
                 .map(|(_, sig)| *sig);
-            let mut by_sig: BTreeMap<String, (TreeTarget, bool, Option<WallMs>)> = BTreeMap::new();
+            let mut by_sig: BTreeMap<[u8; 32], (TreeTarget, bool, Option<WallMs>)> =
+                BTreeMap::new();
             let entries = std::fs::read_dir(&dir).map_err(|err| err.to_string())?;
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -686,10 +687,18 @@ impl TuiHost for Host<'_> {
                     if Some(*sig) == head_sig || (!same_root && *through == Seq(0)) {
                         continue;
                     }
+                    let tip = journal.rev == *through;
+                    let replace = match by_sig.get(sig) {
+                        Some((_, existing_tip, _)) => tip && !existing_tip,
+                        None => true,
+                    };
+                    if !replace {
+                        continue;
+                    }
+                    let i = journal.prompts.partition_point(|(seq, _)| seq <= through);
                     let text = journal
                         .prompts
-                        .iter()
-                        .find(|(seq, _)| seq > through)
+                        .get(i)
                         .map(|(_, text)| text.clone())
                         .unwrap_or_default();
                     let target = TreeTarget {
@@ -699,14 +708,7 @@ impl TuiHost for Host<'_> {
                         sig: sig_hex(sig),
                         text,
                     };
-                    let tip = journal.rev == *through;
-                    let replace = match by_sig.get(&target.sig) {
-                        Some((_, existing_tip, _)) => tip && !existing_tip,
-                        None => true,
-                    };
-                    if replace {
-                        by_sig.insert(target.sig.clone(), (target, tip, journal.last_activity_ms));
-                    }
+                    by_sig.insert(*sig, (target, tip, journal.last_activity_ms));
                 }
             }
             let mut rows: Vec<(TreeTarget, Option<WallMs>)> = by_sig

@@ -334,20 +334,34 @@ fn trailing_line(label: &str, text: &str, note: &str, room: usize) -> Option<Str
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
-    let mut from = 0usize;
-    while from < paras.len() {
-        let cand = paras[from..].join("\n\n");
-        let line = if from == 0 {
-            format!("\n{label}: {cand}{note}")
-        } else {
-            format!("\n{label}: [{from} earlier paragraph(s) omitted]\n\n{cand}{note}")
-        };
-        if size(&line) - 2 <= room {
-            return Some(line);
+    let fixed = size(&format!("\n{label}: {note}")) - 2;
+    let room = room.checked_sub(fixed)?;
+    let mut bytes = 0usize;
+    let mut best = None;
+    for (from, para) in paras.iter().enumerate().rev() {
+        // JSON-escaped lengths are additive; each pair of newlines costs four bytes.
+        bytes = bytes
+            .saturating_add(size(para) - 2)
+            .saturating_add(if from + 1 < paras.len() { 4 } else { 0 });
+        if bytes > room {
+            break;
         }
-        from += 1;
+        let marker = if from == 0 {
+            0
+        } else {
+            size(&format!("[{from} earlier paragraph(s) omitted]\n\n")) - 2
+        };
+        if bytes.saturating_add(marker) <= room {
+            best = Some(from);
+        }
     }
-    None
+    let from = best?;
+    let cand = paras[from..].join("\n\n");
+    Some(if from == 0 {
+        format!("\n{label}: {cand}{note}")
+    } else {
+        format!("\n{label}: [{from} earlier paragraph(s) omitted]\n\n{cand}{note}")
+    })
 }
 
 /// Joins the text parts of a message, counting non-text parts instead of
