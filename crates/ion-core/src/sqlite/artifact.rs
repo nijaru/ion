@@ -146,18 +146,45 @@ pub(super) fn slice(
 
 fn full(db: &Connection, span: &ArtifactRef) -> Result<Vec<u8>, JournalError> {
     let mut out = Vec::new();
-    scan(db, span, |data| out.extend_from_slice(data))?;
+    scan(db, span, |_, data| {
+        out.extend_from_slice(data);
+        Ok(())
+    })?;
     Ok(out)
 }
 
 pub(super) fn verify(db: &Connection, span: &ArtifactRef) -> Result<(), JournalError> {
-    scan(db, span, |_| {})
+    scan(db, span, |_, _| Ok(()))
+}
+
+pub(super) fn copy(
+    src: &Connection,
+    dst: &Connection,
+    span: &ArtifactRef,
+) -> Result<(), JournalError> {
+    if metadata(src, &span.id)?.as_ref() != Some(span) {
+        return Err(storage("fork references a missing or mismatched artifact"));
+    }
+    dst.execute(
+        "INSERT INTO artifacts (id, bytes, sha256, complete) VALUES (?1, ?2, ?3, ?4)",
+        params![span.id.0, int(span.bytes)?, span.sha256, span.complete],
+    )
+    .map_err(sqlite)?;
+    let mut insert = dst
+        .prepare("INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) VALUES (?1, ?2, ?3)")
+        .map_err(sqlite)?;
+    scan(src, span, |i, data| {
+        insert
+            .execute(params![span.id.0, int(i)?, data])
+            .map_err(sqlite)?;
+        Ok(())
+    })
 }
 
 fn scan(
     db: &Connection,
     span: &ArtifactRef,
-    mut visit: impl FnMut(&[u8]),
+    mut visit: impl FnMut(u64, &[u8]) -> Result<(), JournalError>,
 ) -> Result<(), JournalError> {
     let mut stmt = db
         .prepare(
@@ -177,7 +204,7 @@ fn scan(
         }
         hash.update(data);
         bytes += data.len() as u64;
-        visit(data);
+        visit(i, data)?;
         i += 1;
     }
     if bytes != span.bytes || <[u8; 32]>::from(hash.finalize()) != span.sha256 {

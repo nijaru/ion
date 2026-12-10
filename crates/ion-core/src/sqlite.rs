@@ -1,4 +1,5 @@
 mod artifact;
+mod fork;
 mod permissions;
 mod read;
 mod search;
@@ -13,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use crate::journal::{Prepared, input_hash, prepare, storage};
 use crate::{
@@ -153,151 +154,6 @@ impl SqliteJournal {
     ) -> Result<Self, JournalError> {
         let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::Existing)?;
         Self::reopen(lease, visit)
-    }
-
-    /// Copies an identified settled prefix. Historical inputs retain their
-    /// keys in the transcript, but only new admissions own live receipts.
-    pub fn fork_journal(
-        src: &Path,
-        dst: &Path,
-        session: SessionId,
-        cut: &ForkCut,
-    ) -> Result<JournalHead, JournalError> {
-        let through = cut.through;
-        if session == cut.session || session == cut.root {
-            return Err(storage("fork requires a new session identity"));
-        }
-        if !src.is_file() {
-            return Err(JournalError::InvalidTransition(format!(
-                "fork source not found: {}",
-                src.display()
-            )));
-        }
-        let dst = new_path(dst)?;
-        let (lease, _) = Lease::open(dst.clone(), permissions::Open::New)?;
-        // A crash before the copy commits must not publish an empty session.
-        let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING, None)?;
-        let mut publishing = false;
-        let copied = (|| -> Result<JournalHead, JournalError> {
-            // NOFOLLOW rejects paths with symlinked parents (e.g. macOS /var).
-            let src = fs::canonicalize(src).map_err(storage)?;
-            let src = src
-                .to_str()
-                .ok_or_else(|| storage("non-UTF8 fork source"))?;
-            dest.db
-                .execute("ATTACH DATABASE ?1 AS fork_src", [src])
-                .map_err(sqlite)?;
-            let tx = dest.db.transaction().map_err(sqlite)?;
-            let (source, format): (String, i64) = tx
-                .query_row(
-                    "SELECT session_id, format_version FROM fork_src.meta WHERE id = 1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(sqlite)?;
-            let root = match format {
-                LEGACY_FORMAT => source.clone(),
-                FORMAT | LINEAGE_FORMAT => tx
-                    .query_row(
-                        "SELECT root_session_id FROM fork_src.fork_origin WHERE id = 1",
-                        [],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .optional()
-                    .map_err(sqlite)?
-                    .unwrap_or_else(|| source.clone()),
-                _ => return Err(storage("unsupported fork source format")),
-            };
-            let workspace = read::root_workspace(&tx, format, true)?;
-            if source != cut.session.0 || root != cut.root.0 || workspace != cut.root_workspace {
-                return Err(storage("fork source identity or workspace changed"));
-            }
-            tx.execute(
-                "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) \
-                 SELECT seq, kind, turn, NULL, NULL, body FROM fork_src.entries WHERE seq <= ?1",
-                params![int(through.0)?],
-            )
-            .map_err(sqlite)?;
-            let mut head = JournalHead::empty(session.clone());
-            let mut copied = std::collections::HashSet::new();
-            read::visit_records(&tx, |rec| {
-                crate::journal::apply_entry(&mut head, &rec, |seq| read::boundary(&tx, seq))?;
-                let span = match &rec.entry {
-                    Entry::ToolResult {
-                        artifact: Some(span),
-                        ..
-                    }
-                    | Entry::ChildToolObserved {
-                        artifact: Some(span),
-                        ..
-                    } => span,
-                    _ => return Ok(()),
-                };
-                if copied.insert(span.id.clone()) {
-                    tx.execute(
-                        "INSERT INTO artifacts (id, bytes, sha256, complete) \
-                         SELECT id, bytes, sha256, complete FROM fork_src.artifacts WHERE id = ?1",
-                        [&span.id.0],
-                    )
-                    .map_err(sqlite)?;
-                    tx.execute(
-                        "INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) \
-                         SELECT artifact_id, chunk_idx, data FROM fork_src.artifact_chunks WHERE artifact_id = ?1",
-                        [&span.id.0],
-                    )
-                    .map_err(sqlite)?;
-                    artifact::verify(&tx, span)?;
-                }
-                if artifact::metadata(&tx, &span.id)?.as_ref() != Some(span) {
-                    return Err(storage("fork references a missing or mismatched artifact"));
-                }
-                Ok(())
-            })?;
-            crate::journal::validate_cut(&head)?;
-            if head.rev != through || head.active.is_some() {
-                return Err(JournalError::InvalidTransition(format!(
-                    "fork cut at {through:?} is not a settled boundary (rev {:?}, active {:?})",
-                    head.rev,
-                    head.active.as_ref().map(|a| a.turn)
-                )));
-            }
-            if read::prefix_digest(&tx, through)? != cut.digest {
-                return Err(storage("fork source prefix changed"));
-            }
-            tx.execute(
-                "INSERT INTO fork_origin (id, parent_session_id, root_session_id, parent_revision, digest)
-                 VALUES (1, ?1, ?2, ?3, ?4)",
-                params![cut.session.0, cut.root.0, int(through.0)?, cut.digest],
-            )
-            .map_err(sqlite)?;
-            // Entries, artifacts, provenance, and publication form one cut.
-            tx.execute(
-                "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2, format_version = ?3, root_workspace = ?4 WHERE id = 1",
-                params![
-                    int(head.next_turn.0 - 1)?,
-                    head.last_activity_ms.map(|ms| int(ms.0)).transpose()?,
-                    FORMAT,
-                    workspace
-                ],
-            )
-            .map_err(sqlite)?;
-            // Validate the destination while publication can still roll back.
-            let verified = read::verified_cut(&tx, |_| {})?;
-            publishing = true;
-            finish(&mut dest.fenced, tx.commit())?;
-            dest.db
-                .execute_batch("DETACH DATABASE fork_src")
-                .map_err(sqlite)?;
-            dest.writable()?;
-            Ok(verified)
-        })();
-        // After a publication attempt, preserve the journal for inspection.
-        // A lost acknowledgment is not evidence that the commit failed.
-        if copied.is_err() && !publishing && dest.writable().is_ok() {
-            // Never unlink a replacement path after relinquishing the lease.
-            let _ = fs::remove_file(&dst);
-        }
-        copied
     }
 
     fn reopen(lease: Lease, visit: impl FnMut(Record)) -> Result<Self, JournalError> {

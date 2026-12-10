@@ -531,7 +531,6 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     turn(&mut j, 2, "second");
     let source_records = j.all_records().unwrap();
     assert_eq!(source_records.len(), 10);
-    drop(j);
 
     let history = SqliteHistory::open(&src).unwrap();
     let cut = history.fork_cut(Seq(5)).unwrap();
@@ -571,6 +570,9 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     );
     drop(forked);
     assert!(SqliteJournal::open_existing(&dst).is_ok());
+    assert_eq!(j.head().unwrap().rev, Seq(10));
+    assert_eq!(j.all_records().unwrap(), source_records);
+    drop(j);
 
     let src_sigs = SqliteHistory::open(&src)
         .unwrap()

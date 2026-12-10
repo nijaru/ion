@@ -111,19 +111,11 @@ impl SqliteHistory {
 
     /// A source identity and immutable prefix witness, read at one SQLite cut.
     pub fn fork_cut(&self, through: Seq) -> Result<ForkCut, JournalError> {
-        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
-        let meta = meta(&tx)?;
-        let lineage = lineage(&tx, &meta)?;
-        if through > rev(&tx)? {
-            return Err(storage("fork cut exceeds the journal head"));
-        }
-        Ok(ForkCut {
-            session: meta.session,
-            root: lineage.root,
-            through,
-            digest: prefix_digest(&tx, through)?,
-            root_workspace: root_workspace(&tx, meta.format, false)?,
-        })
+        fork_cut(&self.snapshot()?, through)
+    }
+
+    pub(super) fn snapshot(&self) -> Result<Transaction<'_>, JournalError> {
+        self.db.unchecked_transaction().map_err(sqlite)
     }
 
     pub fn lineage(&self) -> Result<Lineage, JournalError> {
@@ -191,6 +183,21 @@ impl SqliteHistory {
     }
 }
 
+pub(super) fn fork_cut(db: &Connection, through: Seq) -> Result<ForkCut, JournalError> {
+    let meta = meta(db)?;
+    let lineage = lineage(db, &meta)?;
+    if through > rev(db)? {
+        return Err(storage("fork cut exceeds the journal head"));
+    }
+    Ok(ForkCut {
+        session: meta.session,
+        root: lineage.root,
+        through,
+        digest: prefix_digest(db, through)?,
+        root_workspace: root_workspace(db, meta.format)?,
+    })
+}
+
 pub(super) fn reopen_state(
     db: &Connection,
     head: JournalHead,
@@ -217,31 +224,20 @@ fn last_workspace(db: &Connection, turn: i64, format: i64) -> Result<Option<Stri
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
             Ok(authority.cwd().map(str::to_owned))
         }
-        None => root_workspace(db, format, false),
+        None => root_workspace(db, format),
         Some(_) => Err(storage("authority record has the wrong kind")),
     }
 }
 
 // Legacy journals lack a creation-time binding. Their earliest recorded
 // authority is the best available workspace evidence for an empty prefix.
-pub(super) fn root_workspace(
-    db: &Connection,
-    format: i64,
-    attached: bool,
-) -> Result<Option<String>, JournalError> {
+fn root_workspace(db: &Connection, format: i64) -> Result<Option<String>, JournalError> {
     if format == FORMAT {
-        let query = if attached {
-            "SELECT root_workspace FROM fork_src.meta WHERE id = 1"
-        } else {
-            "SELECT root_workspace FROM meta WHERE id = 1"
-        };
-        return db.query_row(query, [], |row| row.get(0)).map_err(sqlite);
+        return db
+            .query_row("SELECT root_workspace FROM meta WHERE id = 1", [], |row| row.get(0))
+            .map_err(sqlite);
     }
-    let query = if attached {
-        "SELECT body FROM fork_src.entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1"
-    } else {
-        "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1"
-    };
+    let query = "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1";
     match latest(db, query, [])? {
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
             Ok(authority.cwd().map(str::to_owned))
@@ -330,7 +326,7 @@ fn lineage(db: &Connection, meta: &Meta) -> Result<Lineage, JournalError> {
                 root: SessionId(root),
                 through: Seq(uint(through)?),
                 digest,
-                root_workspace: root_workspace(db, meta.format, false)?,
+                root_workspace: root_workspace(db, meta.format)?,
             })
         })
         .transpose()?
@@ -489,20 +485,6 @@ pub(super) fn visit_turn_output(
     Ok(())
 }
 
-pub(super) fn visit_records(
-    db: &Connection,
-    mut visit: impl FnMut(Record) -> Result<(), JournalError>,
-) -> Result<(), JournalError> {
-    let mut stmt = db
-        .prepare("SELECT seq, body FROM entries ORDER BY seq")
-        .map_err(sqlite)?;
-    let mut rows = stmt.query([]).map_err(sqlite)?;
-    while let Some(row) = rows.next().map_err(sqlite)? {
-        visit(record(row)?)?;
-    }
-    Ok(())
-}
-
 fn read_records(mut rows: Rows<'_>) -> Result<Vec<Record>, JournalError> {
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(sqlite)? {
@@ -511,7 +493,7 @@ fn read_records(mut rows: Rows<'_>) -> Result<Vec<Record>, JournalError> {
     Ok(out)
 }
 
-fn record(row: &rusqlite::Row<'_>) -> Result<Record, JournalError> {
+pub(super) fn record(row: &rusqlite::Row<'_>) -> Result<Record, JournalError> {
     let seq = Seq(uint(row.get(0).map_err(sqlite)?)?);
     let buf = row.get_ref(1).map_err(sqlite)?.as_blob().map_err(storage)?;
     Ok(Record {
