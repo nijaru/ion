@@ -111,6 +111,16 @@ fn declared_scope_folding_is_canonical_and_injective() {
         build(vec!["x-org", "x-team"]).replay_scope(None),
         build(vec!["x-team", "x-org"]).replay_scope(None)
     );
+    // Every declared dimension is independent, including absence.
+    assert_ne!(
+        client_with(&[("x-org", "same")], &["x-org", "x-team"]).replay_scope(None),
+        client_with(&[("x-team", "same")], &["x-org", "x-team"]).replay_scope(None)
+    );
+    assert_ne!(
+        client_with(&[("x-org", "same")], &["x-org", "x-team"]).replay_scope(None),
+        client_with(&[("x-org", "same"), ("x-team", "same")], &["x-org", "x-team"])
+            .replay_scope(None)
+    );
     // An explicit account folds with declared values without colliding with
     // either identity alone.
     let both = build(vec!["x-org", "x-team"]).replay_scope(Some("acct"));

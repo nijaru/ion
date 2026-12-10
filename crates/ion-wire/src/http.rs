@@ -171,45 +171,28 @@ impl HttpClient {
         if self.base_url.query().is_some() {
             return None;
         }
-        let mut parts: Vec<&str> = Vec::new();
-        if let Some(account) = account {
-            parts.push(account);
-        }
-        let mut declared: Vec<(&HeaderName, &str)> = Vec::new();
+        let mut declared = Vec::with_capacity(self.scope_headers.len());
         for name in &self.scope_headers {
-            if let Some(value) = headers.get(name) {
-                // Opaque identity material: refuse to guess the partition.
-                declared.push((name, value.to_str().ok()?));
-            }
+            let values = headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.to_str().ok())
+                .collect::<Option<Vec<_>>>()?;
+            declared.push((name.as_str(), values));
         }
-        // Sort by name so the scope is canonical regardless of declaration order.
-        declared.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        for (_, value) in declared {
-            if !parts.contains(&value) {
-                parts.push(value);
-            }
-        }
-        let identity = match parts.len() {
-            0 => None,
-            // A single identity hashes exactly as before the declaration
-            // mechanism, so already-bound scopes stay valid.
-            1 => Some(parts[0].to_owned()),
-            _ => {
-                // Fixed-width byte-length prefixes keep the fold injective;
-                // identity values (account ids, routing headers) never
-                // approach the 10^8-byte bound.
-                let mut buf = String::new();
-                for part in &parts {
-                    buf.push_str(&format!("{:08}", part.len()));
-                    buf.push_str(part);
+        declared.sort_unstable_by_key(|(name, _)| *name);
+        // Preserve the original account-only partition, but don't collapse
+        // independent declared routing dimensions into an unnamed value set.
+        if let [("chatgpt-account-id", values)] = declared.as_slice() {
+            match values.as_slice() {
+                [] => return Some(crate::ReplayScope::new(self.resource.as_str(), account)),
+                [v] if account.is_none_or(|a| a == *v) => {
+                    return Some(crate::ReplayScope::new(self.resource.as_str(), Some(v)));
                 }
-                Some(buf)
+                _ => {}
             }
-        };
-        Some(crate::ReplayScope::new(
-            self.resource.as_str(),
-            identity.as_deref(),
-        ))
+        }
+        crate::ReplayScope::partitioned(self.resource.as_str(), account, &declared)
     }
 
     pub fn with_retry(mut self, retry: HttpRetryConfig) -> Self {

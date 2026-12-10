@@ -19,6 +19,20 @@ impl ReplayScope {
         }
         Self(hash.finalize().into())
     }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn partitioned(
+        route: &str,
+        account: Option<&str>,
+        headers: &[(&str, Vec<&str>)],
+    ) -> Option<Self> {
+        let mut hash = Sha256::new();
+        hash.update(b"ion replay scope v2\0");
+        hash.update((route.len() as u64).to_be_bytes());
+        hash.update(route);
+        hash.update(serde_json::to_vec(&(account, headers)).ok()?);
+        Some(Self(hash.finalize().into()))
+    }
 }
 
 impl ReplaySource {

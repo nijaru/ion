@@ -111,7 +111,8 @@ impl SqliteHistory {
 
     /// A source identity and immutable prefix witness, read at one SQLite cut.
     pub fn fork_cut(&self, through: Seq) -> Result<ForkCut, JournalError> {
-        fork_cut(&self.snapshot()?, through)
+        let tx = self.snapshot()?;
+        fork_cut(&tx, through)
     }
 
     pub(super) fn snapshot(&self) -> Result<Transaction<'_>, JournalError> {
