@@ -102,9 +102,8 @@ impl SqliteJournal {
         workspace: Option<&str>,
     ) -> Result<(Self, Vec<Record>), JournalError> {
         let mut records = Vec::new();
-        let db = Self::open_or_create_inner(path.as_ref(), session, workspace, |rec| {
-            records.push(rec)
-        })?;
+        let db =
+            Self::open_or_create_inner(path.as_ref(), session, workspace, |rec| records.push(rec))?;
         Ok((db, records))
     }
 

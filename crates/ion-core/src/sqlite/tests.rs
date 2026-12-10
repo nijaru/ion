@@ -466,7 +466,10 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     let (mut j, _) =
         SqliteJournal::open_or_create_with_records(&src, SessionId("src".into()), Some("/root"))
             .unwrap();
-    assert_eq!(j.reopen_state().unwrap().workspace.as_deref(), Some("/root"));
+    assert_eq!(
+        j.reopen_state().unwrap().workspace.as_deref(),
+        Some("/root")
+    );
     let turn = |j: &mut SqliteJournal, i: u64, text: &str| {
         let turn = TurnId(i);
         let auth = || {
@@ -603,7 +606,12 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     assert_eq!(head.rev, Seq(0));
     assert!(head.active.is_none());
     assert_eq!(
-        SqliteHistory::open(&empty).unwrap().header().unwrap().workspace.as_deref(),
+        SqliteHistory::open(&empty)
+            .unwrap()
+            .header()
+            .unwrap()
+            .workspace
+            .as_deref(),
         Some("/root")
     );
 }

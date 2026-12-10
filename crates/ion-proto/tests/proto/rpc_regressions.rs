@@ -395,30 +395,27 @@ async fn live_and_settled_notifications_carry_the_revision_cut() {
     client
         .send(json!({"id":"s","cmd":"submit","text":"hi"}))
         .await;
-    let admitted = client.reply("s").await;
-    assert_eq!(admitted["type"], "admitted");
-    let turn = admitted["turn"].clone();
-
-    let mut live_rev = None;
-    loop {
+    let mut admitted = None;
+    let mut settled = None;
+    let mut live = Vec::new();
+    while admitted.is_none() || settled.is_none() {
         let (msg, _) = client.recv().await;
         match msg["type"].as_str() {
-            Some("live") => {
-                assert_eq!(msg["turn"], turn);
-                live_rev = msg["rev"].as_u64();
-                assert!(live_rev.is_some_and(|rev| rev > 0), "{msg}");
-            }
-            Some("turn_settled") => {
-                assert_eq!(msg["turn"], turn);
-                let settled_rev = msg["rev"].as_u64().expect("settled rev");
-                assert!(
-                    live_rev.is_none_or(|rev| settled_rev >= rev),
-                    "settled rev {settled_rev} behind live rev {live_rev:?}"
-                );
-                break;
-            }
+            Some("admitted") if msg["id"] == "s" => admitted = Some(msg),
+            Some("live") => live.push(msg),
+            Some("turn_settled") => settled = Some(msg),
             _ => {}
         }
+    }
+    let admitted = admitted.unwrap();
+    let settled = settled.unwrap();
+    let turn = &admitted["turn"];
+    assert_eq!(&settled["turn"], turn);
+    let settled_rev = settled["rev"].as_u64().unwrap();
+    for msg in live {
+        assert_eq!(&msg["turn"], turn);
+        let rev = msg["rev"].as_u64().unwrap();
+        assert!(rev > 0 && rev <= settled_rev, "{msg}");
     }
     client.send(json!({"id":"c","cmd":"close"})).await;
     assert_eq!(client.reply("c").await["type"], "closed");

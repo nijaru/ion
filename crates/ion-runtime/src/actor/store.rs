@@ -90,18 +90,20 @@ impl Store {
         let (ready, open) = oneshot::channel();
         let thread = thread::Builder::new()
             .name("ion-store".into())
-            .spawn(move || match Owner::open(path, notices, workspace.as_deref()) {
-                Ok((mut owner, path)) => {
-                    if ready.send(Ok(path)).is_ok() {
-                        while let Some(job) = rx.blocking_recv() {
-                            job(&mut owner);
+            .spawn(
+                move || match Owner::open(path, notices, workspace.as_deref()) {
+                    Ok((mut owner, path)) => {
+                        if ready.send(Ok(path)).is_ok() {
+                            while let Some(job) = rx.blocking_recv() {
+                                job(&mut owner);
+                            }
                         }
                     }
-                }
-                Err(err) => {
-                    let _ = ready.send(Err(err));
-                }
-            })?;
+                    Err(err) => {
+                        let _ = ready.send(Err(err));
+                    }
+                },
+            )?;
         let path = open.await.map_err(|_| RuntimeError::Closed)??;
         Ok((
             Self {
