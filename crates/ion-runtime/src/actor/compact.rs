@@ -8,6 +8,7 @@ use ion_core::{
     Seq, TurnId, estimate_context_tokens, plan_compaction, prepare_compaction_prefix,
     project_pruned, project_with_envelope,
 };
+use ion_core::context::project_with_usage;
 use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError};
 use tokio_util::sync::CancellationToken;
 
@@ -82,11 +83,18 @@ impl SessionActor {
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
                 let target = cfg.replay_source();
-                let out = project_with_envelope(&records, &target, &cfg.context, envelope);
-                let tokens = (cfg.compaction.context_window.is_some() || cfg.compaction.hints)
-                    .then(|| {
-                        estimate_context_tokens(&records, &target, &cfg.context, envelope).tokens
-                    });
+                let (out, tokens) = if cfg.compaction.context_window.is_some()
+                    || cfg.compaction.hints
+                {
+                    let (out, usage) =
+                        project_with_usage(&records, &target, &cfg.context, envelope);
+                    (out, Some(usage.tokens))
+                } else {
+                    (
+                        project_with_envelope(&records, &target, &cfg.context, envelope),
+                        None,
+                    )
+                };
                 Ok((out, tokens, a.context_pruned))
             })
             .await?;

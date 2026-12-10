@@ -69,6 +69,25 @@ pub fn project_with_envelope(
     finish_projection(req, cfg, envelope)
 }
 
+/// Project and estimate the same request without building its view twice.
+pub fn project_with_usage(
+    records: &[Record],
+    target: &ReplaySource,
+    cfg: &ContextConfig,
+    envelope: usize,
+) -> (ProjectedContext, ContextUsage) {
+    let req = project(
+        records,
+        Some(target),
+        cfg.keep_recent_turns,
+        latest_compaction(records),
+        None,
+    );
+    let estimated_bytes = size(&req.messages).saturating_add(envelope);
+    let usage = usage::estimate(&req, estimated_bytes);
+    (finish_sized(req, cfg, estimated_bytes), usage)
+}
+
 /// Plans a durable cut without rewriting committed tool observations.
 pub fn project_pruned(
     records: &[Record],
@@ -118,6 +137,14 @@ fn finish_projection(
     envelope: usize,
 ) -> ProjectedContext {
     let estimated_bytes = size(&req.messages).saturating_add(envelope);
+    finish_sized(req, cfg, estimated_bytes)
+}
+
+fn finish_sized(
+    req: Projection<'_>,
+    cfg: &ContextConfig,
+    estimated_bytes: usize,
+) -> ProjectedContext {
     ProjectedContext {
         messages: req
             .messages

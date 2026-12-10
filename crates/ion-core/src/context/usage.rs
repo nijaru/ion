@@ -2,7 +2,7 @@ use ion_wire::{ReplaySource, StopReason, Usage};
 
 use crate::Record;
 
-use super::{ContextConfig, latest_compaction, project, size};
+use super::{ContextConfig, Projection, latest_compaction, project, size};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ContextUsage {
@@ -25,11 +25,16 @@ pub fn estimate_context_tokens(
         latest_compaction(records),
         None,
     );
+    let bytes = size(&out.messages).saturating_add(envelope_bytes);
+    estimate(&out, bytes)
+}
+
+pub(super) fn estimate(out: &Projection<'_>, estimated_bytes: usize) -> ContextUsage {
     let (tokens, bytes, from_usage) = if let Some((i, tokens)) = out.usage {
         let rest = &out.messages[i..];
         (tokens, if rest.is_empty() { 0 } else { size(rest) }, true)
     } else {
-        (0, size(&out.messages).saturating_add(envelope_bytes), false)
+        (0, estimated_bytes, false)
     };
     ContextUsage {
         tokens: tokens.saturating_add(tokens_for_bytes(bytes)),
