@@ -56,24 +56,30 @@ impl ModelProvider for Provider {
 /// Streams a gated tail so resize tests can pause a turn at an observable point:
 /// the test waits for HEAD-LIVE, then releases TAIL-LIVE with SIGUSR2.
 async fn gated() -> Result<EventStream, WireError> {
-    use futures_util::{StreamExt, stream};
+    use futures_util::stream;
     use tokio::signal::unix::{SignalKind, signal};
-    let mut gate =
+    let gate =
         signal(SignalKind::user_defined2()).map_err(|err| WireError::Transport(err.to_string()))?;
-    let stream =
-        stream::once(async { Ok::<_, WireError>(StreamEvent::TextDelta("HEAD-LIVE".into())) })
-            .chain(stream::once(async move {
+    let stream = stream::unfold((0, gate), |(step, mut gate)| async move {
+        let event = match step {
+            0 => StreamEvent::TextDelta("HEAD-LIVE".into()),
+            1 => {
                 gate.recv().await;
-                Ok(StreamEvent::TextDelta("TAIL-LIVE".into()))
-            }))
-            .chain(stream::once(async {
-                Ok(StreamEvent::Done(Response {
+                StreamEvent::TextDelta("TAIL-LIVE".into())
+            }
+            2 => {
+                gate.recv().await;
+                StreamEvent::Done(Response {
                     parts: vec![ContentPart::Text("STREAMFULL".into())],
                     stop: StopReason::EndTurn,
                     usage: None,
                     response_id: None,
-                }))
-            }));
+                })
+            }
+            _ => return None,
+        };
+        Some((Ok::<_, WireError>(event), (step + 1, gate)))
+    });
     Ok(Box::pin(stream))
 }
 
@@ -119,6 +125,7 @@ async fn fixture() {
         }
     };
     let provider = Arc::new(Provider(ScriptedProvider::new([resp])));
+    let workspace = tempfile::tempdir().unwrap();
     let runtime = Runtime::builder(
         provider.clone(),
         ModelRef {
@@ -126,6 +133,7 @@ async fn fixture() {
             model: ModelId("fixture".into()),
         },
     )
+    .cwd(workspace.path())
     .compaction_hints(scenario == "compact")
     .build()
     .unwrap();

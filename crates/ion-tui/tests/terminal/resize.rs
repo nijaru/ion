@@ -67,6 +67,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     assert!(out.contains("MIDRAFT"));
     pty.signal("-USR2");
     pty.wait_for("TAIL-LIVE");
+    pty.signal("-USR2");
     let out = pty.wait_for("STREAMFULL");
     untouched(&out);
 
@@ -84,6 +85,8 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.send("KEPT2");
     let out = pty.wait_for("KEPT2");
     assert!(!out.contains(SEED) && !out.contains(SEED_TAIL));
+    pty.signal("-USR2");
+    pty.wait_for("TAIL-LIVE");
     pty.signal("-USR2");
     let out = pty.wait_for("STREAMFULL");
     untouched(&out);
