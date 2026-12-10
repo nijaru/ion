@@ -567,11 +567,11 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
 
     let src_sigs = SqliteHistory::open(&src)
         .unwrap()
-        .settled_signatures()
+        .settled_signatures(Seq(10))
         .unwrap();
     let fork_sigs = SqliteHistory::open(&dst)
         .unwrap()
-        .settled_signatures()
+        .settled_signatures(Seq(10))
         .unwrap();
     assert_eq!(src_sigs.len(), 2);
     assert_eq!(fork_sigs[0], src_sigs[0]);
