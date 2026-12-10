@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, review/custody-hardening-2026-12-09]
   pull_request:
   schedule:
     - cron: "0 6 * * 1"
