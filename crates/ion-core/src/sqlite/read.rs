@@ -5,7 +5,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transaction, params};
 use sha2::{Digest, Sha256};
 
-use super::{FORMAT, artifact, permissions::verify_regular, sqlite, uint};
+use super::{FORMAT, LEGACY_FORMAT, artifact, int, permissions::verify_regular, sqlite, uint};
 use crate::journal::{apply_entry, input_hash, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
@@ -19,6 +19,21 @@ pub struct SessionHeader {
     pub has_turns: bool,
     pub workspace: Option<String>,
     pub last_activity_ms: Option<WallMs>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkCut {
+    pub session: SessionId,
+    pub root: SessionId,
+    pub through: Seq,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lineage {
+    pub root: SessionId,
+    pub parent: Option<ForkCut>,
+    pub legacy: bool,
 }
 
 pub struct ReopenState {
@@ -91,56 +106,31 @@ impl SqliteHistory {
         page(&self.db, after, limit)
     }
 
-    /// Prefix signatures at each settled boundary (each `turn_ended` seq),
-    /// chained over every entry row up to that seq. A fork of this journal
-    /// reproduces the signatures up to its cut exactly; histories that
-    /// diverge produce different signatures past the divergence. Hosts use
-    /// these as lineage-trie node identities.
-    pub fn settled_signatures(&self) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT seq, kind, turn, req_key, input_hash, body FROM entries ORDER BY seq")
-            .map_err(sqlite)?;
-        let mut rows = stmt.query([]).map_err(sqlite)?;
-        let mut state = [0u8; 32];
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(sqlite)? {
-            let seq = uint(row.get(0).map_err(sqlite)?)?;
-            let kind: String = row.get(1).map_err(sqlite)?;
-            let turn: Option<i64> = row.get(2).map_err(sqlite)?;
-            let req_key: Option<String> = row.get(3).map_err(sqlite)?;
-            let input_hash: Option<Vec<u8>> = row.get(4).map_err(sqlite)?;
-            let body: Vec<u8> = row.get(5).map_err(sqlite)?;
-            let mut hash = Sha256::new();
-            hash.update(state.as_slice());
-            hash.update(seq.to_be_bytes());
-            hash.update(kind.as_bytes());
-            match turn {
-                Some(turn) => hash.update((turn as u64).to_be_bytes()),
-                None => hash.update([0xff]),
-            }
-            match &req_key {
-                Some(key) => {
-                    hash.update([1u8]);
-                    hash.update(key.as_bytes());
-                }
-                None => hash.update([0u8]),
-            }
-            match &input_hash {
-                Some(input) => {
-                    hash.update([1u8]);
-                    hash.update(input.as_slice());
-                }
-                None => hash.update([0u8]),
-            }
-            hash.update((body.len() as u64).to_be_bytes());
-            hash.update(body.as_slice());
-            state = hash.finalize().into();
-            if kind == "turn_ended" {
-                out.push((Seq(seq), state));
-            }
+    /// A source identity and immutable prefix witness, read at one SQLite cut.
+    pub fn fork_cut(&self, through: Seq) -> Result<ForkCut, JournalError> {
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        let meta = meta(&tx)?;
+        let lineage = lineage(&tx, &meta)?;
+        if through > rev(&tx)? {
+            return Err(storage("fork cut exceeds the journal head"));
         }
-        Ok(out)
+        Ok(ForkCut {
+            session: meta.session,
+            root: lineage.root,
+            through,
+            digest: prefix_digest(&tx, through)?,
+        })
+    }
+
+    pub fn lineage(&self) -> Result<Lineage, JournalError> {
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        lineage(&tx, &meta(&tx)?)
+    }
+
+    /// Hash only immutable historical rows, not the branch-local receipt index.
+    pub fn settled_signatures(&self) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
+        let (_, sigs) = prefixes(&self.db, Seq(i64::MAX as u64), true)?;
+        Ok(sigs)
     }
 
     /// First nonempty line of human input, only if still at the listed cut.
@@ -258,6 +248,7 @@ fn latest(db: &Connection, query: &str, args: impl Params) -> Result<Option<Entr
 
 struct Meta {
     session: SessionId,
+    format: i64,
     last_turn: i64,
     last_activity_ms: Option<WallMs>,
 }
@@ -277,14 +268,77 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
             },
         )
         .map_err(sqlite)?;
-    if format != FORMAT {
+    if format != FORMAT && format != LEGACY_FORMAT {
         return Err(storage(format!("unsupported journal format {format}")));
     }
     Ok(Meta {
         session: SessionId(id),
+        format,
         last_turn,
         last_activity_ms: ms.map(uint).transpose()?.map(WallMs),
     })
+}
+
+fn lineage(db: &Connection, meta: &Meta) -> Result<Lineage, JournalError> {
+    let legacy = meta.format == LEGACY_FORMAT;
+    let parent = if legacy {
+        None
+    } else {
+        db.query_row(
+            "SELECT parent_session_id, root_session_id, parent_revision, digest FROM fork_origin WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(sqlite)?
+        .map(|(session, root, through, digest)| {
+            Ok::<_, JournalError>(ForkCut {
+                session: SessionId(session),
+                root: SessionId(root),
+                through: Seq(uint(through)?),
+                digest,
+            })
+        })
+        .transpose()?
+    };
+    let root = parent.as_ref().map_or_else(|| meta.session.clone(), |p| p.root.clone());
+    Ok(Lineage { root, parent, legacy })
+}
+
+pub(super) fn prefix_digest(db: &Connection, through: Seq) -> Result<[u8; 32], JournalError> {
+    prefixes(db, through, false).map(|(digest, _)| digest)
+}
+
+type Signatures = Vec<(Seq, [u8; 32])>;
+
+fn prefixes(
+    db: &Connection,
+    through: Seq,
+    collect: bool,
+) -> Result<([u8; 32], Signatures), JournalError> {
+    let mut stmt = db
+        .prepare("SELECT seq, kind, body FROM entries WHERE seq <= ?1 ORDER BY seq")
+        .map_err(sqlite)?;
+    let mut rows = stmt.query([int(through.0)?]).map_err(sqlite)?;
+    let mut state = [0u8; 32];
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        let seq = uint(row.get(0).map_err(sqlite)?)?;
+        let kind: String = row.get(1).map_err(sqlite)?;
+        let body = row.get_ref(2).map_err(sqlite)?.as_blob().map_err(storage)?;
+        let mut hash = Sha256::new();
+        hash.update(state);
+        hash.update(seq.to_be_bytes());
+        hash.update((kind.len() as u64).to_be_bytes());
+        hash.update(kind.as_bytes());
+        hash.update((body.len() as u64).to_be_bytes());
+        hash.update(body);
+        state = hash.finalize().into();
+        if collect && kind == "turn_ended" {
+            out.push((Seq(seq), state));
+        }
+    }
+    Ok((state, out))
 }
 
 pub(super) fn session(db: &Connection) -> Result<SessionId, JournalError> {
@@ -305,6 +359,7 @@ pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
         session,
         last_turn,
         last_activity_ms,
+        ..
     } = meta(tx)?;
     let rev = rev(tx)?;
     let mut head = JournalHead::empty(session);
@@ -450,6 +505,16 @@ pub(super) fn verified_head(
         }
     }
     let meta = meta(&tx)?;
+    let parent = lineage(&tx, &meta)?.parent;
+    let inherited = parent.as_ref().map_or(Seq(0), |p| p.through);
+    if let Some(p) = &parent
+        && (p.session == meta.session
+            || p.root == meta.session
+            || p.through > rev(&tx)?
+            || prefix_digest(&tx, p.through)? != p.digest)
+    {
+        return Err(storage("invalid fork provenance"));
+    }
     let mut head = JournalHead::empty(meta.session);
     let mut stmt = tx
         .prepare("SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq")
@@ -461,10 +526,13 @@ pub(super) fn verified_head(
         let turn: Option<i64> = row.get(3).map_err(sqlite)?;
         let key: Option<String> = row.get(4).map_err(sqlite)?;
         let hash: Option<[u8; 32]> = row.get(5).map_err(sqlite)?;
-        let expected = rec
-            .entry
-            .admission()
-            .map(|(key, kind, input, _)| (key.0.as_str(), input_hash(kind, input)));
+        let expected = if rec.seq <= inherited {
+            None
+        } else {
+            rec.entry
+                .admission()
+                .map(|(key, kind, input, _)| (key.0.as_str(), input_hash(kind, input)))
+        };
         if kind != rec.entry.kind()
             || turn.map(uint).transpose()?.map(TurnId) != rec.entry.turn()
             || key.as_deref() != expected.map(|(key, _)| key)
@@ -473,6 +541,9 @@ pub(super) fn verified_head(
             return Err(storage("journal row metadata does not match its entry"));
         }
         apply_entry(&mut head, &rec, |seq| boundary(&tx, seq))?;
+        if rec.seq == inherited && head.active.is_some() {
+            return Err(storage("fork provenance does not end at a settled cut"));
+        }
         visit(rec);
     }
     validate_cut(&head)?;
