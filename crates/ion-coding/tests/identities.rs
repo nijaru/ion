@@ -37,7 +37,7 @@ fn builtins_have_stable_identities_and_scope_custom_settings() {
 fn code_identity_tracks_limits_without_the_standalone_tool_descriptions() {
     use ion_coding::code_mode::{CodeExecTool, CodeLimits};
     let id = CodeExecTool::default().execution_identity();
-    assert!(id.starts_with("ion-coding:code_exec:v1:"));
+    assert!(id.starts_with("ion-coding:code_exec:v2:"));
     assert_eq!(
         id,
         CodeExecTool::default()
