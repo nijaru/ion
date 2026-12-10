@@ -46,8 +46,14 @@ pub fn prepare_compaction_prefix(
         .into_iter()
         .filter_map(|mut msg| {
             msg.parts.retain_mut(|part| match part {
-                Part::Borrowed(ContentPart::Image(_)) => false,
+                Part::Borrowed(ContentPart::Image(img)) => {
+                    *part = Part::View(View::Text(
+                        format!("[Image omitted from compaction: {}]", img.media_type).into(),
+                    ));
+                    true
+                }
                 Part::View(View::ToolResult { text, images, .. }) => {
+                    let omitted = images.len();
                     *images = &[];
                     let n = text.floor_char_boundary(2000);
                     if n < text.len() {
@@ -55,6 +61,12 @@ pub fn prepare_compaction_prefix(
                             "{}\n[... {} more bytes truncated]",
                             &text[..n],
                             text.len() - n
+                        )
+                        .into();
+                    }
+                    if omitted != 0 {
+                        *text = format!(
+                            "{text}\n[{omitted} tool image(s) omitted from compaction]"
                         )
                         .into();
                     }

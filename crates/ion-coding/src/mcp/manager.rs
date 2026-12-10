@@ -119,14 +119,36 @@ impl McpManager {
             .as_ref()
             .and_then(|tools| tools.get(&tool.ion_name))
             .is_some_and(|current| {
-                current.name == tool.name && current.input_schema == tool.input_schema
+                current.name == tool.name
+                    && current.input_schema == tool.input_schema
+                    && current.description == tool.description
             })
         {
             return Err(ToolError::InvalidArgs(
                 "MCP tool changed after discovery".into(),
             ));
         }
-        let mut client = remote.connect(&mut state, &gate).await?;
+        let (mut client, fresh) = remote.connect(&mut state, &gate).await?;
+        if fresh {
+            // A restarted server need not expose the same tool contract.
+            // Revalidate before sending an effect under the frozen descriptor.
+            let listed = match list(&mut client, &tool.server, &gate).await {
+                Ok(tools) => Arc::new(tools),
+                Err(err) => return Err(request_failed(err, client.close().await)),
+            };
+            let matches = listed.get(&tool.ion_name).is_some_and(|current| {
+                current.name == tool.name
+                    && current.input_schema == tool.input_schema
+                    && current.description == tool.description
+            });
+            state.tools = Some(listed);
+            if !matches {
+                state.conn = Some(client);
+                return Err(ToolError::InvalidArgs(
+                    "MCP tool changed after reconnect; refresh and activate it again".into(),
+                ));
+            }
+        }
         let params = json!({"name": tool.name, "arguments": args});
         let reply = match client.request("tools/call", params, &gate).await {
             Ok(reply) => reply,
@@ -221,15 +243,19 @@ fn belongs_to(name: &str, server: &str) -> bool {
 }
 
 impl Remote {
-    async fn connect(&self, state: &mut State, gate: &Gate<'_>) -> Result<Client, ToolError> {
+    async fn connect(
+        &self,
+        state: &mut State,
+        gate: &Gate<'_>,
+    ) -> Result<(Client, bool), ToolError> {
         gate.check()?;
         if let Some(mut client) = state.conn.take() {
             if !client.dead().await {
-                return Ok(client);
+                return Ok((client, false));
             }
             client.close().await?;
         }
-        Client::connect(&self.cfg, &self.env, &self.policy, gate).await
+        Ok((Client::connect(&self.cfg, &self.env, &self.policy, gate).await?, true))
     }
 
     pub async fn list(
@@ -246,7 +272,7 @@ impl Remote {
         {
             return Ok(tools.clone());
         }
-        let mut client = self.connect(&mut state, gate).await?;
+        let (mut client, _) = self.connect(&mut state, gate).await?;
         match list(&mut client, server, gate).await {
             Ok(tools) => {
                 let tools = Arc::new(tools);

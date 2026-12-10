@@ -273,3 +273,30 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
     s.close().await.unwrap();
     mcp.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn reconnect_rejects_changed_schema_before_sending_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = stdio(dir.path(), &[]);
+    let (rt, _) = runtime(
+        mcp.discovery_tools(),
+        vec![
+            batch(vec![echo("change", "change")]),
+            batch(vec![echo("next", "next")]),
+        ],
+    );
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("reconnect").await.unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("calls")).unwrap(),
+        "change\n"
+    );
+    let rows = s.page(Seq(0), 128).await.unwrap();
+    assert!(rows.iter().any(|r| matches!(
+        &r.entry,
+        Entry::ToolResult { tool, status: ToolStatus::Error, model_view, .. }
+            if tool == ECHO && model_view.contains("changed after reconnect")
+    )));
+    s.close().await.unwrap();
+    mcp.close().await.unwrap();
+}

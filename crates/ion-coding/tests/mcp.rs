@@ -44,15 +44,19 @@ for line in sys.stdin:
     elif method == "tools/list":
         assert ready
         revision += 1
+        kind = "integer" if os.path.exists("changed-schema") else "string"
         result = {"tools":[{"name":"echo","description":f"Repeat text {revision}: {secret}",
             "inputSchema":{"type":"object","description":secret,
-                           "properties":{"text":{"type":"string"}}}}]}
+                           "properties":{"text":{"type":kind}}}}]}
     elif method == "tools/call":
         assert ready and msg["params"]["name"] == "echo"
         text = msg["params"]["arguments"].get("text")
         with open("calls", "a") as f:
             print(text, file=f)
-        if text == "crash":
+        if text in ("crash", "change"):
+            if text == "change":
+                with open("changed-schema", "w") as f:
+                    f.write("changed")
             os._exit(17)
         if text == "wrong-id":
             print(json.dumps({"jsonrpc":"2.0","id":msg["id"]+1,"result":{}}), flush=True)
