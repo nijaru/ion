@@ -188,10 +188,15 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
         .unwrap_or_default();
     // Give new observations room, but don't discard earlier context just because it was already summarized.
     let (_, reserved) = fit(prior, room / 4);
+    let reserved = if prior.is_empty() {
+        0
+    } else {
+        reserved.max(size(PRIOR_CUT) - 2).min(room)
+    };
     room -= reserved;
-    let (lines, left) = select(records, room);
+    let (lines, left) = select(records, room)?;
     let mut summary = String::from(HEADER);
-    summary.push_str(&carried(prior, left + reserved));
+    summary.push_str(&carried(prior, left + reserved)?);
     for line in lines {
         summary.push_str(&line);
     }
@@ -199,7 +204,7 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
 }
 
 // Reserve complete user instructions before observations; emit the selected lines in journal order.
-fn select(records: &[Record], mut room: usize) -> (Vec<String>, usize) {
+fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
     let mut chosen = Vec::new();
     let mut omitted = None;
     for rec in records.iter().rev() {
@@ -222,10 +227,8 @@ fn select(records: &[Record], mut room: usize) -> (Vec<String>, usize) {
     const OMITTED: &str = "\n[instruction omitted]";
     if let Some(seq) = omitted {
         let cost = size(OMITTED) - 2;
-        if cost <= room {
-            chosen.push((seq, OMITTED.into()));
-            room -= cost;
-        }
+        room = room.checked_sub(cost)?;
+        chosen.push((seq, OMITTED.into()));
     }
     for rec in records.iter().rev() {
         if room < MIN_LINE {
@@ -281,7 +284,7 @@ fn select(records: &[Record], mut room: usize) -> (Vec<String>, usize) {
         chosen.push((rec.seq, text.to_owned()));
     }
     chosen.sort_by_key(|(seq, _)| *seq);
-    (chosen.into_iter().map(|(_, line)| line).collect(), room)
+    Some((chosen.into_iter().map(|(_, line)| line).collect(), room))
 }
 
 fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
@@ -375,22 +378,23 @@ fn nontext_note(omitted: usize, text: &str) -> String {
     }
 }
 
-fn carried(prior: &str, room: usize) -> String {
-    if prior.is_empty() || room < 2 {
-        return String::new();
+const PRIOR_CUT: &str = "\n[prior summary truncated]";
+
+fn carried(prior: &str, room: usize) -> Option<String> {
+    if prior.is_empty() {
+        return Some(String::new());
     }
-    let (text, _) = fit(prior, room - 2);
-    if text.len() == prior.len() {
-        return format!("\n{prior}");
+    let line = format!("\n{prior}");
+    if size(&line) - 2 <= room {
+        return Some(line);
     }
-    // Older summaries are free-form, so even a line break can split a condition.
-    const CUT: &str = "\n[prior summary truncated]";
-    let Some(left) = (room - 2).checked_sub(size(CUT) - 2) else {
-        return String::new();
-    };
-    let (text, _) = fit(prior, left);
-    text.rsplit_once('\n')
-        .map_or_else(String::new, |(head, _)| format!("\n{head}{CUT}"))
+    // Even a line break can split a condition; never emit a partial line.
+    let left = room.checked_sub(size(PRIOR_CUT) - 2)?;
+    let (text, _) = fit(prior, left.saturating_sub(2));
+    Some(text.rsplit_once('\n').map_or_else(
+        || PRIOR_CUT.into(),
+        |(head, _)| format!("\n{head}{PRIOR_CUT}"),
+    ))
 }
 
 fn fit(text: &str, room: usize) -> (&str, usize) {

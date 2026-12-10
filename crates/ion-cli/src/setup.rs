@@ -75,7 +75,7 @@ pub(crate) struct WorktreeOpts {
 
 /// Shared so the `open_at` clone records the worktree for `close_with`.
 #[derive(Default)]
-pub(crate) struct WorktreeSlot(Arc<Mutex<Option<Worktree>>>);
+pub(crate) struct WorktreeSlot(Arc<Mutex<Vec<PathBuf>>>);
 
 impl Clone for WorktreeSlot {
     fn clone(&self) -> Self {
@@ -208,8 +208,8 @@ impl Setup {
             Some(mcp) => mcp.close().await.err(),
             None => None,
         };
-        if let Some(msg) = self.leave_worktree() {
-            eprintln!("ion: {msg}");
+        for path in self.leave_worktrees() {
+            eprintln!("ion: worktree kept: {}", path.display());
         }
         match (out, mcp_err) {
             (Ok(0), Some(err)) => Err(err.into()),
@@ -385,27 +385,18 @@ impl Setup {
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // One managed worktree per run: later fresh sessions (/new) reuse it
-        // rather than orphaning the previous handle.
-        if let Some(wt) = slot.as_ref() {
-            return Ok(wt.path().to_owned());
-        }
         let wt = Worktree::create(&cwd, &parent)?;
         let path = wt.path().to_owned();
-        *slot = Some(wt);
+        slot.push(path.clone());
         Ok(path)
     }
 
-    fn leave_worktree(&self) -> Option<String> {
-        let wt = self
-            .worktree
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
-        // Saved sessions may still refer to this workspace. Reclamation
+    fn leave_worktrees(&self) -> Vec<PathBuf> {
+        // Saved sessions may still refer to these workspaces. Reclamation
         // requires a separate, explicit lifecycle operation.
-        Some(format!("worktree kept: {}", wt.path().display()))
+        std::mem::take(
+            &mut *self.worktree.0.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     fn mcp(&self) -> Option<Arc<McpManager>> {

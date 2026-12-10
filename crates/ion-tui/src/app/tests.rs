@@ -419,6 +419,9 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
     use ion_wire::Effort;
 
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("ion-tui");
+    std::fs::create_dir(&cwd).unwrap();
     let session = Runtime::builder(
         ScriptedProvider::new([]),
         ModelRef {
@@ -427,7 +430,7 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
         },
     )
     .effort(Effort::High)
-    .cwd(env!("CARGO_MANIFEST_DIR"))
+    .cwd(&cwd)
     .context_window(262_000)
     .build()
     .unwrap()
