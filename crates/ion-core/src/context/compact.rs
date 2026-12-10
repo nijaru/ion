@@ -65,10 +65,9 @@ pub fn prepare_compaction_prefix(
                         .into();
                     }
                     if omitted != 0 {
-                        *text = format!(
-                            "{text}\n[{omitted} tool image(s) omitted from compaction]"
-                        )
-                        .into();
+                        *text =
+                            format!("{text}\n[{omitted} tool image(s) omitted from compaction]")
+                                .into();
                     }
                     true
                 }

@@ -25,16 +25,15 @@ pub fn estimate_context_tokens(
         latest_compaction(records),
         None,
     );
-    let bytes = size(&out.messages).saturating_add(envelope_bytes);
-    estimate(&out, bytes)
+    estimate(&out, || size(&out.messages).saturating_add(envelope_bytes))
 }
 
-pub(super) fn estimate(out: &Projection<'_>, estimated_bytes: usize) -> ContextUsage {
+pub(super) fn estimate(out: &Projection<'_>, bytes: impl FnOnce() -> usize) -> ContextUsage {
     let (tokens, bytes, from_usage) = if let Some((i, tokens)) = out.usage {
         let rest = &out.messages[i..];
         (tokens, if rest.is_empty() { 0 } else { size(rest) }, true)
     } else {
-        (0, estimated_bytes, false)
+        (0, bytes(), false)
     };
     ContextUsage {
         tokens: tokens.saturating_add(tokens_for_bytes(bytes)),

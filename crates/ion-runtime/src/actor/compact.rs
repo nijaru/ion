@@ -5,10 +5,9 @@ use std::borrow::Cow;
 
 use ion_core::{
     AttemptId, CommitPlan, CompactionPlan, Entry, Event, MachineError, ProjectedContext, Record,
-    Seq, TurnId, estimate_context_tokens, plan_compaction, prepare_compaction_prefix,
-    project_pruned, project_with_envelope,
+    Seq, TurnId, context::project_with_usage, estimate_context_tokens, plan_compaction,
+    prepare_compaction_prefix, project_pruned, project_with_envelope,
 };
-use ion_core::context::project_with_usage;
 use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError};
 use tokio_util::sync::CancellationToken;
 

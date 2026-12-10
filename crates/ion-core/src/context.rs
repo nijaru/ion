@@ -84,7 +84,7 @@ pub fn project_with_usage(
         None,
     );
     let estimated_bytes = size(&req.messages).saturating_add(envelope);
-    let usage = usage::estimate(&req, estimated_bytes);
+    let usage = usage::estimate(&req, || estimated_bytes);
     (finish_sized(req, cfg, estimated_bytes), usage)
 }
 
@@ -140,11 +140,7 @@ fn finish_projection(
     finish_sized(req, cfg, estimated_bytes)
 }
 
-fn finish_sized(
-    req: Projection<'_>,
-    cfg: &ContextConfig,
-    estimated_bytes: usize,
-) -> ProjectedContext {
+fn finish_sized(req: Projection<'_>, cfg: &ContextConfig, estimated_bytes: usize) -> ProjectedContext {
     ProjectedContext {
         messages: req
             .messages

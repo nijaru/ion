@@ -255,7 +255,10 @@ impl Remote {
             }
             client.close().await?;
         }
-        Ok((Client::connect(&self.cfg, &self.env, &self.policy, gate).await?, true))
+        Ok((
+            Client::connect(&self.cfg, &self.env, &self.policy, gate).await?,
+            true,
+        ))
     }
 
     pub async fn list(
