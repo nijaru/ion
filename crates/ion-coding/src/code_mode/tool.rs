@@ -59,17 +59,17 @@ impl CodeExecTool {
     }
 
     fn list_tools(&self, ctx: &ToolContext, query: Option<&str>) -> Value {
-        let active = ctx.catalog().map(|catalog| catalog.snapshot());
+        let active = ctx.active_tools();
         let cap = self.limits.max_result_bytes;
-        match &active {
+        match active {
             Some(catalog) => list(catalog.specs(), query, cap),
             None => list(self.tools.iter(), query, cap),
         }
     }
 
     fn describe_tool(&self, ctx: &ToolContext, name: &str) -> Result<Value, CodeError> {
-        let active = ctx.catalog().map(|catalog| catalog.snapshot());
-        let spec = match &active {
+        let active = ctx.active_tools();
+        let spec = match active {
             Some(catalog) => catalog.specs().find(|spec| spec.name == name),
             None => self.tools.iter().find(|spec| spec.name == name),
         }

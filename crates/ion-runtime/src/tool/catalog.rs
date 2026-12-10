@@ -42,16 +42,14 @@ impl CatalogHandle {
         *self.active.lock().unwrap_or_else(|err| err.into_inner()) = active;
     }
 
-    /// Cheap immutable snapshot of callable tools, excluding staged changes.
-    pub fn snapshot(&self) -> ToolCatalog {
+    /// Returns the tools callable in this attempt, excluding staged changes.
+    pub fn specs(&self) -> Vec<ToolSpec> {
         self.active
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .clone()
-    }
-
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.snapshot().specs().cloned().collect()
+            .specs()
+            .cloned()
+            .collect()
     }
 
     pub fn iter_specs(&self) -> impl ExactSizeIterator<Item = ToolSpec> {
