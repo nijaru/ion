@@ -175,7 +175,9 @@ impl SqliteJournal {
         let copied = (|| -> Result<JournalHead, JournalError> {
             // NOFOLLOW rejects paths with symlinked parents (e.g. macOS /var).
             let src = fs::canonicalize(src).map_err(storage)?;
-            let src = src.to_str().ok_or_else(|| storage("non-UTF8 fork source"))?;
+            let src = src
+                .to_str()
+                .ok_or_else(|| storage("non-UTF8 fork source"))?;
             dest.db
                 .execute("ATTACH DATABASE ?1 AS fork_src", [src])
                 .map_err(sqlite)?;
@@ -207,7 +209,8 @@ impl SqliteJournal {
                 "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) \
                  SELECT seq, kind, turn, NULL, NULL, body FROM fork_src.entries WHERE seq <= ?1",
                 params![int(through.0)?],
-            ).map_err(sqlite)?;
+            )
+            .map_err(sqlite)?;
             let records = read::page(&tx, Seq(0), usize::MAX)?;
             let head = crate::fold_head(session.clone(), &records)?;
             if head.rev != through || head.active.is_some() {
@@ -238,12 +241,14 @@ impl SqliteJournal {
                         "INSERT INTO artifacts (id, bytes, sha256, complete) \
                          SELECT id, bytes, sha256, complete FROM fork_src.artifacts WHERE id = ?1",
                         [&span.id.0],
-                    ).map_err(sqlite)?;
+                    )
+                    .map_err(sqlite)?;
                     tx.execute(
                         "INSERT INTO artifact_chunks (artifact_id, chunk_idx, data) \
                          SELECT artifact_id, chunk_idx, data FROM fork_src.artifact_chunks WHERE artifact_id = ?1",
                         [&span.id.0],
-                    ).map_err(sqlite)?;
+                    )
+                    .map_err(sqlite)?;
                 }
                 if artifact::metadata(&tx, &span.id)?.as_ref() != Some(span) {
                     return Err(storage("fork references a missing or mismatched artifact"));
