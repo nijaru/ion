@@ -189,7 +189,12 @@ impl SessionActor {
         let format = p.provider.wire_format();
         let scope = p.provider.replay_scope();
         self.sent = scope
-            .filter(|_| matches!(format, Some(WireFormat::Responses | WireFormat::CodexResponses)))
+            .filter(|_| {
+                matches!(
+                    format,
+                    Some(WireFormat::Responses | WireFormat::CodexResponses)
+                )
+            })
             .map(|scope| continuation::sent(&req, scope, p.model.clone()));
         req.continuation = continuation::attach(self.anchor.as_ref(), &req, scope, format);
         let port = self.store.port();
