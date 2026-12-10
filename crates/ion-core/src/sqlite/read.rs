@@ -234,7 +234,9 @@ fn last_workspace(db: &Connection, turn: i64, format: i64) -> Result<Option<Stri
 fn root_workspace(db: &Connection, format: i64) -> Result<Option<String>, JournalError> {
     if format == FORMAT {
         return db
-            .query_row("SELECT root_workspace FROM meta WHERE id = 1", [], |row| row.get(0))
+            .query_row("SELECT root_workspace FROM meta WHERE id = 1", [], |row| {
+                row.get(0)
+            })
             .map_err(sqlite);
     }
     let query = "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1";

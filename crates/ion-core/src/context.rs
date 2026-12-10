@@ -140,7 +140,11 @@ fn finish_projection(
     finish_sized(req, cfg, estimated_bytes)
 }
 
-fn finish_sized(req: Projection<'_>, cfg: &ContextConfig, estimated_bytes: usize) -> ProjectedContext {
+fn finish_sized(
+    req: Projection<'_>,
+    cfg: &ContextConfig,
+    estimated_bytes: usize,
+) -> ProjectedContext {
     ProjectedContext {
         messages: req
             .messages

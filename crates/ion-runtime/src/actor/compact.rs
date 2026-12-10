@@ -82,18 +82,17 @@ impl SessionActor {
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
                 let target = cfg.replay_source();
-                let (out, tokens) = if cfg.compaction.context_window.is_some()
-                    || cfg.compaction.hints
-                {
-                    let (out, usage) =
-                        project_with_usage(&records, &target, &cfg.context, envelope);
-                    (out, Some(usage.tokens))
-                } else {
-                    (
-                        project_with_envelope(&records, &target, &cfg.context, envelope),
-                        None,
-                    )
-                };
+                let (out, tokens) =
+                    if cfg.compaction.context_window.is_some() || cfg.compaction.hints {
+                        let (out, usage) =
+                            project_with_usage(&records, &target, &cfg.context, envelope);
+                        (out, Some(usage.tokens))
+                    } else {
+                        (
+                            project_with_envelope(&records, &target, &cfg.context, envelope),
+                            None,
+                        )
+                    };
                 Ok((out, tokens, a.context_pruned))
             })
             .await?;
