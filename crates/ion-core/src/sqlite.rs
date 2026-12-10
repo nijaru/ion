@@ -223,8 +223,14 @@ impl SqliteJournal {
             read::visit_records(&tx, |rec| {
                 crate::journal::apply_entry(&mut head, &rec, |seq| read::boundary(&tx, seq))?;
                 let span = match &rec.entry {
-                    Entry::ToolResult { artifact: Some(span), .. }
-                    | Entry::ChildToolObserved { artifact: Some(span), .. } => span,
+                    Entry::ToolResult {
+                        artifact: Some(span),
+                        ..
+                    }
+                    | Entry::ChildToolObserved {
+                        artifact: Some(span),
+                        ..
+                    } => span,
                     _ => return Ok(()),
                 };
                 if copied.insert(span.id.clone()) {
