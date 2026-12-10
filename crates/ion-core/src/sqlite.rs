@@ -383,7 +383,7 @@ impl SqliteJournal {
     /// Visit the assistant output and settlement of one completed turn.
     pub fn visit_turn_output(
         &self,
-        turn: TurnId,
+        turn: crate::TurnId,
         visit: impl FnMut(&Record),
     ) -> Result<(), JournalError> {
         self.writable()?;
