@@ -31,10 +31,7 @@ impl CodeExecTool {
 
     /// Supplies the tool descriptions advertised to scripts in this registration.
     pub fn with_tools(mut self, specs: impl IntoIterator<Item = ToolSpec>) -> Self {
-        self.tools = specs
-            .into_iter()
-            .filter(|spec| spec.name != NAME)
-            .collect();
+        self.tools = specs.into_iter().filter(|spec| spec.name != NAME).collect();
         self
     }
 
@@ -84,7 +81,9 @@ impl CodeExecTool {
             "schema": spec.schema,
         });
         if out.to_string().len() > self.limits.max_result_bytes {
-            return Err(CodeError::HostCall("tool schema exceeds the host result limit".into()));
+            return Err(CodeError::HostCall(
+                "tool schema exceeds the host result limit".into(),
+            ));
         }
         Ok(out)
     }
@@ -98,11 +97,7 @@ fn matches(text: &str, query: &str) -> bool {
             .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
 }
 
-fn list<'a>(
-    tools: impl Iterator<Item = &'a ToolSpec>,
-    query: Option<&str>,
-    cap: usize,
-) -> Value {
+fn list<'a>(tools: impl Iterator<Item = &'a ToolSpec>, query: Option<&str>, cap: usize) -> Value {
     let mut out = Vec::new();
     let mut room = cap.saturating_sub(2);
     for spec in tools

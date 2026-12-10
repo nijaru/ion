@@ -219,7 +219,11 @@ fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeE
             let listing = call.function_name == LIST_TOOLS;
             let param = if listing { "query" } else { "name" };
             let n = args.args().len();
-            if n > 1 || args.kwargs().any(|(key, _)| n > 0 || key.as_str() != Some(param)) {
+            if n > 1
+                || args
+                    .kwargs()
+                    .any(|(key, _)| n > 0 || key.as_str() != Some(param))
+            {
                 return Err(CodeError::HostCall(if listing {
                     "expected list_tools(query=None)".into()
                 } else {
@@ -232,7 +236,9 @@ fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeE
                 Some(v) if listing && v.type_name() == "NoneType" => None,
                 Some(v) => Some(
                     v.as_str()
-                        .filter(|s| s.len() <= limits.max_result_bytes && (listing || !s.is_empty()))
+                        .filter(|s| {
+                            s.len() <= limits.max_result_bytes.min(256) && (listing || !s.is_empty())
+                        })
                         .ok_or_else(|| CodeError::HostCall("expected a bounded string".into()))?
                         .to_owned(),
                 ),
@@ -242,7 +248,8 @@ fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeE
                 Ok(HostRequest::ListTools { query: selector })
             } else {
                 Ok(HostRequest::DescribeTool {
-                    name: selector.ok_or_else(|| CodeError::HostCall("api requires a tool name".into()))?,
+                    name: selector
+                        .ok_or_else(|| CodeError::HostCall("api requires a tool name".into()))?,
                 })
             }
         }
