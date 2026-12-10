@@ -18,8 +18,14 @@ async fn full_reply_queue_keeps_submit_unadmitted_until_a_slot_is_free() {
     {
         let (tx, mut rx) = mpsc::channel(1);
         tx.send(Vec::new()).await.unwrap();
-        let mut reader =
-            BufReader::new(&b"{\"id\":\"sub\",\"cmd\":\"submit\",\"text\":\"x\"}\n"[..]);
+        use tokio::io::{AsyncWriteExt, duplex};
+
+        let (mut input, peer) = duplex(256);
+        input
+            .write_all(b"{\"id\":\"sub\",\"cmd\":\"submit\",\"text\":\"x\"}\n")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(peer);
         let mut cmd = std::pin::pin!(commands(&session, &mut reader, &tx));
         tokio::select! {
             biased;
@@ -28,10 +34,16 @@ async fn full_reply_queue_keeps_submit_unadmitted_until_a_slot_is_free() {
         }
         assert_eq!(session.status().await.unwrap(), (Seq(0), None));
         assert_eq!(rx.recv().await, Some(Vec::new()));
-        assert!(matches!(cmd.await, Ok(End::Eof)));
-        let reply: Reply = serde_json::from_slice(&rx.recv().await.unwrap()).unwrap();
+        let frame = tokio::select! {
+            biased;
+            _ = &mut cmd => panic!("command loop ended before the reply"),
+            frame = rx.recv() => frame.unwrap(),
+        };
+        let reply: Reply = serde_json::from_slice(&frame).unwrap();
         assert_eq!(reply.id.as_deref(), Some("sub"));
         assert!(matches!(reply.response, Response::Admitted { .. }));
+        input.shutdown().await.unwrap();
+        assert!(matches!(cmd.await, Ok(End::Eof)));
     }
     session.close().await.unwrap();
 }
