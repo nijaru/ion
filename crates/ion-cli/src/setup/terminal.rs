@@ -652,8 +652,7 @@ impl TuiHost for Host<'_> {
             let here = lineage_journal(&source, |_, _| true)
                 .filter(|journal| journal.session == session)
                 .ok_or_else(|| "Current journal changed; reopen the session".to_string())?;
-            let current_sigs: BTreeSet<[u8; 32]> =
-                here.sigs.iter().map(|(_, sig)| *sig).collect();
+            let current_sigs: BTreeSet<[u8; 32]> = here.sigs.iter().map(|(_, sig)| *sig).collect();
             let head_sig = here
                 .sigs
                 .iter()
