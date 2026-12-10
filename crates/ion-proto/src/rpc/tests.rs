@@ -47,3 +47,61 @@ async fn full_reply_queue_keeps_submit_unadmitted_until_a_slot_is_free() {
     }
     session.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn interrupt_stops_work_with_a_full_reply_queue() {
+    let events: ion_runtime::EventStream = Box::pin(futures_util::stream::pending());
+    let rt = Runtime::builder(
+        ScriptedProvider::from_streams([Ok(events)]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let turn = session
+        .submit(input("start".into(), vec![]))
+        .await
+        .unwrap()
+        .turn();
+    {
+        use tokio::io::{AsyncWriteExt, duplex};
+
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.send(Vec::new()).await.unwrap();
+        let (mut input, peer) = duplex(4096);
+        for _ in 0..QUEUE {
+            input
+                .write_all(b"{\"id\":\"status\",\"cmd\":\"status\"}\n")
+                .await
+                .unwrap();
+        }
+        input
+            .write_all(b"{\"id\":\"stop\",\"cmd\":\"interrupt\"}\n")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(peer);
+        let mut cmd = std::pin::pin!(commands(&session, &mut reader, &tx));
+        let settled = tokio::select! {
+            biased;
+            _ = &mut cmd => panic!("command loop ended before stop"),
+            settled = tokio::time::timeout(std::time::Duration::from_secs(5), session.wait(turn)) => settled.unwrap().unwrap(),
+        };
+        assert_eq!(settled.outcome, ion_core::TurnOutcome::Stopped);
+        assert_eq!(rx.recv().await, Some(Vec::new()));
+        for _ in 0..=QUEUE {
+            tokio::select! {
+                biased;
+                _ = &mut cmd => panic!("command loop ended before replies"),
+                frame = rx.recv() => {
+                    let _: Reply = serde_json::from_slice(&frame.unwrap()).unwrap();
+                }
+            }
+        }
+        input.shutdown().await.unwrap();
+        assert!(matches!(cmd.await, Ok(End::Eof)));
+    }
+    session.close().await.unwrap();
+}

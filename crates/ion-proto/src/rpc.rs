@@ -153,8 +153,12 @@ enum End<'a> {
     },
 }
 
+const MAX_PENDING: usize = 128;
+const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
+const CONTROL_RESERVE: usize = 2;
+
 type InFlight<'a> = futures_util::stream::FuturesUnordered<
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ProtoError>> + Send + 'a>>,
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize, ProtoError>> + Send + 'a>>,
 >;
 
 async fn commands<'a>(
@@ -164,36 +168,42 @@ async fn commands<'a>(
 ) -> Result<End<'a>, ProtoError> {
     // Commands run as in-flight futures polled beside the line reader: a
     // slow Submit or Resume must not head-of-line block an Interrupt read
-    // from the next line. The reply slot is still reserved before dispatch,
-    // so admission never outruns the client's ability to receive its ack;
-    // the permit rides inside the future and is held across the call. At
-    // most QUEUE data commands are in flight; Interrupt bypasses the cap
-    // so stop never queues behind data work. Replies may complete out of
-    // order; ids correlate them. Futures borrow the session for this
-    // call's scope only. EOF discards outstanding reply waits; the
-    // session owner still stops and joins any admitted work. A draining
-    // Close waits for replies unless the peer disconnects.
+    // from the next line. Data commands reserve a reply before dispatch.
+    // Interrupt stops owned work even if the reply channel is full.
+    // Bound pending request count and bytes, including malformed frames;
+    // overload closes the transport and joins admitted work rather than
+    // blocking the reader behind a pending data request.
+    // EOF discards outstanding reply waits, not admitted work.
     let mut line = Line::default();
     let mut in_flight: InFlight<'_> = futures_util::stream::FuturesUnordered::new();
+    let mut pending = 0usize;
     loop {
         tokio::select! {
             biased;
             done = in_flight.next(), if !in_flight.is_empty() => {
                 if let Some(out) = done {
-                    out?;
+                    pending -= out?;
                 }
             }
             req = line.read(reader) => {
-                let req = match req {
+                let (req, bytes) = match req {
                     Ok(None) => return Ok(End::Eof),
-                    Ok(Some(_)) => {
+                    Ok(Some(n)) => {
                         let req = serde_json::from_slice::<Request>(&line.buf).map_err(Into::into);
                         line.buf.clear();
-                        req
+                        (req, n)
                     }
-                    Err(err) if err.kind() == io::ErrorKind::InvalidData => Err(ProtoError::FrameTooLarge),
+                    Err(err) if err.kind() == io::ErrorKind::InvalidData => (Err(ProtoError::FrameTooLarge), 0),
                     Err(err) => return Err(err.into()),
                 };
+                if !matches!(&req, Ok(Request { cmd: Command::Close { .. }, .. })) {
+                    let urgent = matches!(&req, Ok(Request { cmd: Command::Interrupt, .. }));
+                    let limit = MAX_PENDING + if urgent { CONTROL_RESERVE } else { 0 };
+                    if in_flight.len() >= limit || pending.saturating_add(bytes) > MAX_PENDING_BYTES {
+                        return Err(ProtoError::Backpressure);
+                    }
+                    pending += bytes;
+                }
                 let Request { id, cmd } = match req {
                     Ok(req) => req,
                     Err(err) => {
@@ -205,7 +215,7 @@ async fn commands<'a>(
                                 .await
                                 .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
                             slot.send(buf);
-                            Ok(())
+                            Ok(bytes)
                         }));
                         continue;
                     }
@@ -244,22 +254,19 @@ async fn commands<'a>(
                         });
                     }
                     cmd => {
-                        if !matches!(cmd, Command::Interrupt) && in_flight.len() >= QUEUE
-                            && let Some(done) = in_flight.next().await
-                        {
-                            done?;
-                        }
                         let tx = tx.clone();
                         in_flight.push(Box::pin(async move {
-                            // Reserve before dispatch: admission must never
-                            // outrun the client's ability to receive its ack.
-                            let slot = tx
-                                .reserve()
-                                .await
-                                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                            let buf = dispatch(session, id, cmd).await?;
-                            slot.send(buf);
-                            Ok(())
+                            if matches!(cmd, Command::Interrupt) {
+                                let buf = dispatch(session, id, cmd).await?;
+                                tx.send(buf).await.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                            } else {
+                                let slot = tx
+                                    .reserve()
+                                    .await
+                                    .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+                                slot.send(dispatch(session, id, cmd).await?);
+                            }
+                            Ok(bytes)
                         }));
                     }
                 }
