@@ -569,7 +569,9 @@ pub(super) fn verified_cut(
         } = &rec.entry
             && artifact::metadata(db, &span.id)?.as_ref() != Some(span)
         {
-            return Err(storage("journal references a missing or mismatched artifact"));
+            return Err(storage(
+                "journal references a missing or mismatched artifact",
+            ));
         }
         apply_entry(&mut head, &rec, |seq| boundary(db, seq))?;
         if rec.seq == inherited && head.active.is_some() {

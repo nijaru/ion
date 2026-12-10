@@ -316,6 +316,10 @@ impl ToolCatalog {
         self.0.values().map(|e| &e.spec)
     }
 
+    pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
+        self.0.get(name).map(|e| &e.spec)
+    }
+
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.0.get(name).map(|e| e.tool.as_ref())
     }

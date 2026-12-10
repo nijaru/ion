@@ -16,23 +16,13 @@ pub(super) const NAME: &str = "code_exec";
 #[derive(Debug, Clone, Default)]
 pub struct CodeExecTool {
     limits: CodeLimits,
-    tools: Vec<ToolSpec>,
 }
 
 impl CodeExecTool {
     /// Execution requires a tracking allocator by default. Embedders can install
     /// `monty_alloc::LimitedAllocator` globally or use [CodeLimits::allow_untracked_memory].
     pub fn new(limits: CodeLimits) -> Self {
-        Self {
-            limits,
-            ..Self::default()
-        }
-    }
-
-    /// Supplies the tool descriptions advertised to scripts in this registration.
-    pub fn with_tools(mut self, specs: impl IntoIterator<Item = ToolSpec>) -> Self {
-        self.tools = specs.into_iter().filter(|spec| spec.name != NAME).collect();
-        self
+        Self { limits }
     }
 
     async fn run(&self, a: Args, ctx: &ToolContext) -> Result<CodeOutcome, CodeError> {
@@ -63,18 +53,16 @@ impl CodeExecTool {
         let cap = self.limits.max_result_bytes;
         match active {
             Some(catalog) => list(catalog.specs(), query, cap),
-            None => list(self.tools.iter(), query, cap),
+            None => Value::Array(Vec::new()),
         }
     }
 
     fn describe_tool(&self, ctx: &ToolContext, name: &str) -> Result<Value, CodeError> {
-        let active = ctx.active_tools();
-        let spec = match active {
-            Some(catalog) => catalog.specs().find(|spec| spec.name == name),
-            None => self.tools.iter().find(|spec| spec.name == name),
-        }
-        .filter(|spec| spec.name != NAME)
-        .ok_or_else(|| CodeError::HostCall("tool is not in the active catalog".into()))?;
+        let spec = ctx
+            .active_tools()
+            .and_then(|catalog| catalog.spec(name))
+            .filter(|spec| spec.name != NAME)
+            .ok_or_else(|| CodeError::HostCall("tool is not in the active catalog".into()))?;
         let out = json!({
             "name": spec.name,
             "description": spec.description,
@@ -116,7 +104,7 @@ fn list<'a>(tools: impl Iterator<Item = &'a ToolSpec>, query: Option<&str>, cap:
         let item = json!({"name": name, "description": &desc[..end]});
         let n = item.to_string().len() + usize::from(!out.is_empty());
         if n > room {
-            break;
+            continue;
         }
         room -= n;
         out.push(item);

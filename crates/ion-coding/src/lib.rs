@@ -60,9 +60,7 @@ pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     #[cfg(feature = "code-mode")]
     let tools = {
         let mut tools = tools;
-        let code =
-            code_mode::CodeExecTool::default().with_tools(tools.iter().map(|tool| tool.spec()));
-        tools.push(Arc::new(code));
+        tools.push(Arc::new(code_mode::CodeExecTool::default()));
         tools
     };
     tools

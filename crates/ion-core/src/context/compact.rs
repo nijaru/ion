@@ -191,7 +191,9 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
     let reserved = if prior.is_empty() {
         0
     } else {
-        reserved.max(size(PRIOR_CUT) - 2).min(room)
+        reserved
+            .max((size(PRIOR_CUT) - 2).min(size(prior) - 2 + 2))
+            .min(room)
     };
     room -= reserved;
     let (lines, left) = select(records, room)?;
@@ -205,6 +207,25 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
 
 // Reserve complete user instructions before observations; emit the selected lines in journal order.
 fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
+    // Reserve the omission notice before selecting partial instructions.
+    // If every instruction fits, don't charge the notice against the budget.
+    let mut available = room;
+    let mut all_fit = true;
+    for rec in records.iter().rev() {
+        if let Some((label, input)) = instruction(&rec.entry) {
+            match whole(label, input, available) {
+                Some((_, cost)) => available -= cost,
+                None => {
+                    all_fit = false;
+                    break;
+                }
+            }
+        }
+    }
+    const OMITTED: &str = "\n[instruction omitted]";
+    if !all_fit {
+        room = room.checked_sub(size(OMITTED) - 2)?;
+    }
     let mut chosen = Vec::new();
     let mut omitted = None;
     for rec in records.iter().rev() {
@@ -224,10 +245,7 @@ fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
         }
         omitted.get_or_insert(rec.seq);
     }
-    const OMITTED: &str = "\n[instruction omitted]";
     if let Some(seq) = omitted {
-        let cost = size(OMITTED) - 2;
-        room = room.checked_sub(cost)?;
         chosen.push((seq, OMITTED.into()));
     }
     for rec in records.iter().rev() {
