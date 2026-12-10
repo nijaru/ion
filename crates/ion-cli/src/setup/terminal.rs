@@ -613,6 +613,7 @@ impl TuiHost for Host<'_> {
             .to_path_buf();
         let dir = self.setup.home.sessions();
         let target_seq = target.seq;
+        let source = current.id().clone();
         let (dst, new_id, through) =
             tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
                 let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
@@ -634,9 +635,13 @@ impl TuiHost for Host<'_> {
                     let Some(last) = page.last() else { break };
                     after = last.seq;
                 }
+                let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
+                if cut.session != source {
+                    return Err("Fork source changed; reopen the session".into());
+                }
                 let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
                 let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), through)
+                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), &cut)
                     .map_err(|err| err.to_string())?;
                 Ok((dst, new_id, through))
             })
@@ -772,11 +777,18 @@ impl TuiHost for Host<'_> {
         let dir = self.setup.home.sessions();
         let src = target.journal.clone();
         let through = target.through;
+        let expected = target.clone();
         let (dst, new_id) =
             tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
+                let cut = SqliteHistory::open(&src)
+                    .and_then(|history| history.fork_cut(through))
+                    .map_err(|err| err.to_string())?;
+                if cut.session != expected.session || sig_hex(&cut.digest) != expected.sig {
+                    return Err("Tree point changed; list sessions again".into());
+                }
                 let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
                 let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), through)
+                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), &cut)
                     .map_err(|err| err.to_string())?;
                 Ok((dst, new_id))
             })
@@ -791,13 +803,18 @@ impl TuiHost for Host<'_> {
             .ok_or_else(|| "Cloning requires a saved session".to_string())?
             .to_path_buf();
         let dir = self.setup.home.sessions();
+        let source = current.id().clone();
         let (dst, new_id, through) =
             tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
                 let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
                 let through = history.rev().map_err(|err| err.to_string())?;
+                let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
+                if cut.session != source {
+                    return Err("Clone source changed; reopen the session".into());
+                }
                 let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
                 let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), through)
+                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), &cut)
                     .map_err(|err| err.to_string())?;
                 Ok((dst, new_id, through))
             })
