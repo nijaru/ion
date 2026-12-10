@@ -395,7 +395,11 @@ impl Setup {
         // Saved sessions may still refer to these workspaces. Reclamation
         // requires a separate, explicit lifecycle operation.
         std::mem::take(
-            &mut *self.worktree.0.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut *self
+                .worktree
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
         )
     }
 
