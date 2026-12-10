@@ -366,12 +366,11 @@ impl SessionActor {
                         *authority = self.profile.authority();
                     }
                 }
-                Event::Steer { turn, .. } => {
+                Event::Steer { turn, .. }
                     if !self.has_active_worker()
-                        && head.active.as_ref().is_some_and(|a| a.turn == *turn)
-                    {
-                        return Err(RuntimeError::PassiveTurn(*turn));
-                    }
+                        && head.active.as_ref().is_some_and(|a| a.turn == *turn) =>
+                {
+                    return Err(RuntimeError::PassiveTurn(*turn));
                 }
                 _ => {}
             }
