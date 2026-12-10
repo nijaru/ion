@@ -96,15 +96,14 @@ impl SqliteJournal {
         Self::open_or_create_inner(path.as_ref(), session, None, |_| {})
     }
 
-    pub fn open_or_create_with_records(
+    /// Visits records during verification. Discard derived state on failure.
+    pub fn open_or_create_visit(
         path: impl AsRef<Path>,
         session: SessionId,
         workspace: Option<&str>,
-    ) -> Result<(Self, Vec<Record>), JournalError> {
-        let mut records = Vec::new();
-        let db =
-            Self::open_or_create_inner(path.as_ref(), session, workspace, |rec| records.push(rec))?;
-        Ok((db, records))
+        visit: impl FnMut(Record),
+    ) -> Result<Self, JournalError> {
+        Self::open_or_create_inner(path.as_ref(), session, workspace, visit)
     }
 
     fn open_or_create_inner(
@@ -147,13 +146,13 @@ impl SqliteJournal {
         Self::reopen(lease, |_| {})
     }
 
-    pub fn open_existing_with_records(
+    /// Visits records during verification. Discard derived state on failure.
+    pub fn open_existing_visit(
         path: impl AsRef<Path>,
-    ) -> Result<(Self, Vec<Record>), JournalError> {
+        visit: impl FnMut(Record),
+    ) -> Result<Self, JournalError> {
         let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::Existing)?;
-        let mut records = Vec::new();
-        let db = Self::reopen(lease, |rec| records.push(rec))?;
-        Ok((db, records))
+        Self::reopen(lease, visit)
     }
 
     /// Copies an identified settled prefix. Historical inputs retain their
@@ -219,32 +218,16 @@ impl SqliteJournal {
                 params![int(through.0)?],
             )
             .map_err(sqlite)?;
-            let records = read::page(&tx, Seq(0), usize::MAX)?;
-            let head = crate::fold_head(session.clone(), &records)?;
-            if head.rev != through || head.active.is_some() {
-                return Err(JournalError::InvalidTransition(format!(
-                    "fork cut at {through:?} is not a settled boundary (rev {:?}, active {:?})",
-                    head.rev,
-                    head.active.as_ref().map(|a| a.turn)
-                )));
-            }
-            if read::prefix_digest(&tx, through)? != cut.digest {
-                return Err(storage("fork source prefix changed"));
-            }
+            let mut head = JournalHead::empty(session.clone());
             let mut copied = std::collections::HashSet::new();
-            for rec in &records {
+            read::visit_records(&tx, |rec| {
+                crate::journal::apply_entry(&mut head, &rec, |seq| read::boundary(&tx, seq))?;
                 let span = match &rec.entry {
-                    Entry::ToolResult {
-                        artifact: Some(span),
-                        ..
-                    }
-                    | Entry::ChildToolObserved {
-                        artifact: Some(span),
-                        ..
-                    } => span,
-                    _ => continue,
+                    Entry::ToolResult { artifact: Some(span), .. }
+                    | Entry::ChildToolObserved { artifact: Some(span), .. } => span,
+                    _ => return Ok(()),
                 };
-                if copied.insert(&span.id) {
+                if copied.insert(span.id.clone()) {
                     tx.execute(
                         "INSERT INTO artifacts (id, bytes, sha256, complete) \
                          SELECT id, bytes, sha256, complete FROM fork_src.artifacts WHERE id = ?1",
@@ -262,6 +245,18 @@ impl SqliteJournal {
                 if artifact::metadata(&tx, &span.id)?.as_ref() != Some(span) {
                     return Err(storage("fork references a missing or mismatched artifact"));
                 }
+                Ok(())
+            })?;
+            crate::journal::validate_cut(&head)?;
+            if head.rev != through || head.active.is_some() {
+                return Err(JournalError::InvalidTransition(format!(
+                    "fork cut at {through:?} is not a settled boundary (rev {:?}, active {:?})",
+                    head.rev,
+                    head.active.as_ref().map(|a| a.turn)
+                )));
+            }
+            if read::prefix_digest(&tx, through)? != cut.digest {
+                return Err(storage("fork source prefix changed"));
             }
             tx.execute(
                 "INSERT INTO fork_origin (id, parent_session_id, root_session_id, parent_revision, digest)

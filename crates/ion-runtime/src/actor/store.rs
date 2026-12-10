@@ -29,13 +29,14 @@ impl JournalStore {
         path: &Path,
         create: bool,
         workspace: Option<&str>,
-    ) -> Result<(Self, PathBuf, Vec<Record>), RuntimeError> {
-        let (db, records) = if create {
-            SqliteJournal::open_or_create_with_records(path, id(), workspace)?
+        visit: impl FnMut(Record),
+    ) -> Result<(Self, PathBuf), RuntimeError> {
+        let db = if create {
+            SqliteJournal::open_or_create_visit(path, id(), workspace, visit)?
         } else {
-            SqliteJournal::open_existing_with_records(path)?
+            SqliteJournal::open_existing_visit(path, visit)?
         };
-        Ok((Self::Sqlite(db), path.canonicalize()?, records))
+        Ok((Self::Sqlite(db), path.canonicalize()?))
     }
 
     pub(super) fn journal(&self) -> &dyn Journal {
@@ -182,17 +183,15 @@ impl Owner {
         notices: broadcast::Sender<Notice>,
         workspace: Option<&str>,
     ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
-        let (db, path, records) = match path {
-            Some((path, create)) => {
-                let (db, path, records) = JournalStore::open(&path, create, workspace)?;
-                (db, Some(path), records)
-            }
-            None => (JournalStore::memory(), None, Vec::new()),
-        };
         let mut index = Index::default();
-        for rec in records {
-            index.apply(&rec);
-        }
+        let (db, path) = match path {
+            Some((path, create)) => {
+                let (db, path) =
+                    JournalStore::open(&path, create, workspace, |rec| index.apply(&rec))?;
+                (db, Some(path))
+            }
+            None => (JournalStore::memory(), None),
+        };
         let head = db.journal().head()?;
         Ok((
             Self {

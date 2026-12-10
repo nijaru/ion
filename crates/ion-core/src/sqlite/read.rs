@@ -466,6 +466,20 @@ pub(super) fn page(db: &Connection, after: Seq, limit: usize) -> Result<Vec<Reco
     read_records(stmt.query(params![after, limit]).map_err(sqlite)?)
 }
 
+pub(super) fn visit_records(
+    db: &Connection,
+    mut visit: impl FnMut(Record) -> Result<(), JournalError>,
+) -> Result<(), JournalError> {
+    let mut stmt = db
+        .prepare("SELECT seq, body FROM entries ORDER BY seq")
+        .map_err(sqlite)?;
+    let mut rows = stmt.query([]).map_err(sqlite)?;
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        visit(record(row)?)?;
+    }
+    Ok(())
+}
+
 fn read_records(mut rows: Rows<'_>) -> Result<Vec<Record>, JournalError> {
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(sqlite)? {

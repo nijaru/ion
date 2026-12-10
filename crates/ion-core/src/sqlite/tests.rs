@@ -53,7 +53,8 @@ fn reopen_after_lost_sqlite_acknowledgment() {
     );
     drop(j);
 
-    let (j, records) = SqliteJournal::open_existing_with_records(&path).unwrap();
+    let mut records = Vec::new();
+    let j = SqliteJournal::open_existing_visit(&path, |rec| records.push(rec)).unwrap();
     assert_eq!(records, j.all_records().unwrap());
     let rec = j.lookup_key(&key).unwrap().unwrap();
     assert_eq!(rec.seq, Seq(1));
@@ -463,8 +464,8 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     }
     let _temp = Temp(dir.clone());
     let src = dir.join("src.db");
-    let (mut j, _) =
-        SqliteJournal::open_or_create_with_records(&src, SessionId("src".into()), Some("/root"))
+    let mut j =
+        SqliteJournal::open_or_create_visit(&src, SessionId("src".into()), Some("/root"), |_| {})
             .unwrap();
     assert_eq!(
         j.reopen_state().unwrap().workspace.as_deref(),
