@@ -167,6 +167,31 @@ impl HttpClient {
         Ok(self)
     }
 
+    /// Identify explicitly configured routing headers for execution authority,
+    /// independently of whether the endpoint permits native replay.
+    pub fn routing_identity(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+
+        if self.scope_headers.len() == 1 && !self.headers.contains_key(&self.scope_headers[0]) {
+            return None;
+        }
+        let mut names: Vec<_> = self.scope_headers.iter().collect();
+        names.sort_unstable_by_key(|name| name.as_str());
+        let mut hash = Sha256::new();
+        hash.update(b"ion routing headers v1\0");
+        for name in names {
+            hash.update((name.as_str().len() as u64).to_be_bytes());
+            hash.update(name.as_str());
+            let values = self.headers.get_all(name);
+            hash.update((values.iter().count() as u64).to_be_bytes());
+            for value in values.iter() {
+                hash.update((value.as_bytes().len() as u64).to_be_bytes());
+                hash.update(value.as_bytes());
+            }
+        }
+        Some(hash.finalize().into())
+    }
+
     fn scope(&self, account: Option<&str>, headers: &HeaderMap) -> Option<crate::ReplayScope> {
         if self.base_url.query().is_some() {
             return None;

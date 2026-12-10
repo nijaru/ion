@@ -92,7 +92,12 @@ impl HttpProvider {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
         url.set_query(None);
-        let route = serde_json::json!([url.as_str(), query, wire, chat_token_field,]).to_string();
+        let route = if let Some(identity) = client.routing_identity() {
+            serde_json::json!([url.as_str(), query, wire, chat_token_field, identity])
+        } else {
+            serde_json::json!([url.as_str(), query, wire, chat_token_field])
+        }
+        .to_string();
         let client = client.with_retry(HttpRetryConfig {
             max_retries: 0,
             ..HttpRetryConfig::default()
@@ -183,5 +188,41 @@ impl ModelProvider for ScriptedProvider {
             ))
         });
         Box::pin(std::future::ready(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_routing_headers_bind_execution_authority() {
+        let provider = |org: &str, key: &str, declare: bool| {
+            let endpoint = Endpoint {
+                wire: WireFormat::Responses,
+                base_url: "https://example.test/v1?region=us".parse().unwrap(),
+                api_key: Some(key.into()),
+                headers: vec![("x-org".into(), org.into())],
+                chat_token_field: None,
+            };
+            let mut client = HttpClient::new(endpoint).unwrap();
+            if declare {
+                client = client.with_scope_headers(["x-org"]).unwrap();
+            }
+            HttpProvider::from_client(client)
+        };
+        let a = provider("a", "one", true);
+        assert_ne!(
+            a.execution_identity(),
+            provider("b", "one", true).execution_identity()
+        );
+        assert_eq!(
+            a.execution_identity(),
+            provider("a", "two", true).execution_identity()
+        );
+        assert_eq!(
+            provider("a", "one", false).execution_identity(),
+            provider("b", "two", false).execution_identity()
+        );
     }
 }
