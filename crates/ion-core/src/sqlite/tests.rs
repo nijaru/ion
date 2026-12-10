@@ -543,10 +543,25 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
             .unwrap()
             .is_none()
     );
-    assert!(forked.lookup_key(&RequestKey("first".into())).unwrap().is_none());
-    assert_eq!(SqliteHistory::open(&dst).unwrap().lineage().unwrap().parent, Some(cut.clone()));
+    assert!(
+        forked
+            .lookup_key(&RequestKey("first".into()))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        SqliteHistory::open(&dst).unwrap().lineage().unwrap().parent,
+        Some(cut.clone())
+    );
     turn(&mut forked, 2, "first");
-    assert_eq!(forked.lookup_key(&RequestKey("first".into())).unwrap().unwrap().turn, TurnId(2));
+    assert_eq!(
+        forked
+            .lookup_key(&RequestKey("first".into()))
+            .unwrap()
+            .unwrap()
+            .turn,
+        TurnId(2)
+    );
     drop(forked);
     assert!(SqliteJournal::open_existing(&dst).is_ok());
 
