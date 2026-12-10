@@ -89,7 +89,8 @@ impl From<ToolError> for CodeError {
 #[derive(Debug)]
 pub enum HostRequest {
     CallTool { name: String, args: Value },
-    ListTools,
+    ListTools { query: Option<String> },
+    DescribeTool { name: String },
 }
 
 pub enum CodeStep<S> {

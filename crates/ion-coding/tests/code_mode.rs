@@ -99,7 +99,16 @@ async fn reads_and_aggregates_under_wal_custody() {
     }
     let db = dir.path().join("session.db");
     let script = r#"
-available = [tool["name"] for tool in list_tools()]
+available = [tool["name"] for tool in list_tools("READ")]
+assert "read" in available
+assert "bash" not in available
+schema = api("read")["schema"]
+assert "path" in schema["properties"]
+try:
+    api("code_exec")
+    assert False
+except RuntimeError:
+    pass
 matches = []
 for path in INPUT["paths"]:
     result = call_tool(name="read", args={"path": path})
@@ -133,7 +142,7 @@ print("filtered", len(matches))
             "matches": ["keep cat", "keep oak"], "has_read": true, "has_self": false
         })
     );
-    assert!(view.starts_with("host_calls=3\n") && view.ends_with("stdout:\nfiltered 2\n"));
+    assert!(view.starts_with("host_calls=5\n") && view.ends_with("stdout:\nfiltered 2\n"));
     let parent = page
         .iter()
         .find_map(|r| match &r.entry {

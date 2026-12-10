@@ -16,7 +16,7 @@ pub(super) const NAME: &str = "code_exec";
 #[derive(Debug, Clone, Default)]
 pub struct CodeExecTool {
     limits: CodeLimits,
-    tools: Vec<(String, String)>,
+    tools: Vec<ToolSpec>,
 }
 
 impl CodeExecTool {
@@ -34,7 +34,6 @@ impl CodeExecTool {
         self.tools = specs
             .into_iter()
             .filter(|spec| spec.name != NAME)
-            .map(|spec| (spec.name, spec.description))
             .collect();
         self
     }
@@ -55,38 +54,66 @@ impl CodeExecTool {
                     .await
                     .map(|out| json!({"ok": !out.is_error, "output": out.model_view}))
                     .map_err(CodeError::from),
-                HostRequest::ListTools => Ok(self.list_tools(ctx)),
+                HostRequest::ListTools { query } => Ok(self.list_tools(ctx, query.as_deref())),
+                HostRequest::DescribeTool { name } => self.describe_tool(ctx, &name),
             };
             step = MontyRuntime.resume(state, result, ctx).await?;
         }
     }
 
-    fn list_tools(&self, ctx: &ToolContext) -> Value {
+    fn list_tools(&self, ctx: &ToolContext, query: Option<&str>) -> Value {
+        let active = ctx.catalog().map(|catalog| catalog.snapshot());
         let cap = self.limits.max_result_bytes;
-        match ctx.catalog() {
-            Some(catalog) => {
-                let specs = catalog.specs();
-                list(
-                    specs
-                        .iter()
-                        .map(|spec| (spec.name.as_str(), spec.description.as_str())),
-                    cap,
-                )
-            }
-            None => list(
-                self.tools
-                    .iter()
-                    .map(|(name, desc)| (name.as_str(), desc.as_str())),
-                cap,
-            ),
+        match &active {
+            Some(catalog) => list(catalog.specs(), query, cap),
+            None => list(self.tools.iter(), query, cap),
         }
+    }
+
+    fn describe_tool(&self, ctx: &ToolContext, name: &str) -> Result<Value, CodeError> {
+        let active = ctx.catalog().map(|catalog| catalog.snapshot());
+        let spec = match &active {
+            Some(catalog) => catalog.specs().find(|spec| spec.name == name),
+            None => self.tools.iter().find(|spec| spec.name == name),
+        }
+        .filter(|spec| spec.name != NAME)
+        .ok_or_else(|| CodeError::HostCall("tool is not in the active catalog".into()))?;
+        let out = json!({
+            "name": spec.name,
+            "description": spec.description,
+            "schema": spec.schema,
+        });
+        if out.to_string().len() > self.limits.max_result_bytes {
+            return Err(CodeError::HostCall("tool schema exceeds the host result limit".into()));
+        }
+        Ok(out)
     }
 }
 
-fn list<'a>(tools: impl Iterator<Item = (&'a str, &'a str)>, cap: usize) -> Value {
+fn matches(text: &str, query: &str) -> bool {
+    query.is_empty()
+        || text
+            .as_bytes()
+            .windows(query.len())
+            .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
+}
+
+fn list<'a>(
+    tools: impl Iterator<Item = &'a ToolSpec>,
+    query: Option<&str>,
+    cap: usize,
+) -> Value {
     let mut out = Vec::new();
     let mut room = cap.saturating_sub(2);
-    for (name, desc) in tools.filter(|(name, _)| *name != NAME).take(128) {
+    for spec in tools
+        .filter(|spec| {
+            spec.name != NAME
+                && query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
+        })
+        .take(128)
+    {
+        let name = &spec.name;
+        let desc = &spec.description;
         if name.len() > room {
             continue;
         }
@@ -115,7 +142,7 @@ impl Tool for CodeExecTool {
             NAME,
             "Run bounded Python in a sandbox and combine tool results in one script.",
             json!({
-                "code": {"type": "string", "description": "Python script. Use call_tool(name, args=None), list_tools(), print(...), and a final expression for the return value."},
+                "code": {"type": "string", "description": "Python script. Use list_tools(query=None) for up to 128 matching active tools, api(name) for the exact argument schema, call_tool(name, args=None), print(...), and a final expression for the return value."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],
@@ -147,7 +174,7 @@ impl Tool for CodeExecTool {
             require_memory_tracker
         ]);
         format!(
-            "ion-coding:code_exec:v1:{:x}",
+            "ion-coding:code_exec:v2:{:x}",
             Sha256::digest(limits.to_string())
         )
     }

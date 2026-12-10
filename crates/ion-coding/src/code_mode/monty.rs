@@ -20,6 +20,7 @@ use super::{
 
 const CALL_TOOL: &str = "call_tool";
 const LIST_TOOLS: &str = "list_tools";
+const API: &str = "api";
 const VM_ALLOCATION_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -58,7 +59,12 @@ impl CodeRuntime for MontyRuntime {
             let vm = MontyRun::new(
                 code,
                 "code_exec.py",
-                vec!["INPUT".into(), CALL_TOOL.into(), LIST_TOOLS.into()],
+                vec![
+                    "INPUT".into(),
+                    CALL_TOOL.into(),
+                    LIST_TOOLS.into(),
+                    API.into(),
+                ],
                 CompileOptions::default(),
             )
             .map_err(|err| CodeError::Compile(err.to_string()))?
@@ -80,6 +86,7 @@ impl CodeRuntime for MontyRuntime {
                 convert::from_json(input, limits)?,
                 MontyObject::function(CALL_TOOL, None),
                 MontyObject::function(LIST_TOOLS, None),
+                MontyObject::function(API, None),
             ];
             Run {
                 limits,
@@ -208,12 +215,37 @@ impl Run {
 fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeError> {
     let args = &call.args;
     match call.function_name.as_str() {
-        LIST_TOOLS if args.args().len() == 0 && args.kwargs().len() == 0 => {
-            Ok(HostRequest::ListTools)
+        LIST_TOOLS | API => {
+            let listing = call.function_name == LIST_TOOLS;
+            let param = if listing { "query" } else { "name" };
+            let n = args.args().len();
+            if n > 1 || args.kwargs().any(|(key, _)| n > 0 || key.as_str() != Some(param)) {
+                return Err(CodeError::HostCall(if listing {
+                    "expected list_tools(query=None)".into()
+                } else {
+                    "expected api(name)".into()
+                }));
+            }
+            let value = args.arg(0).or_else(|| args.kwarg(param));
+            let selector = match value {
+                None if listing => None,
+                Some(v) if listing && v.type_name() == "NoneType" => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .filter(|s| s.len() <= limits.max_result_bytes && (listing || !s.is_empty()))
+                        .ok_or_else(|| CodeError::HostCall("expected a bounded string".into()))?
+                        .to_owned(),
+                ),
+                None => return Err(CodeError::HostCall("api requires a tool name".into())),
+            };
+            if listing {
+                Ok(HostRequest::ListTools { query: selector })
+            } else {
+                Ok(HostRequest::DescribeTool {
+                    name: selector.ok_or_else(|| CodeError::HostCall("api requires a tool name".into()))?,
+                })
+            }
         }
-        LIST_TOOLS => Err(CodeError::HostCall(
-            "list_tools() takes no arguments".into(),
-        )),
         CALL_TOOL => {
             let n = args.args().len();
             if n > 2
