@@ -660,20 +660,7 @@ impl TuiHost for Host<'_> {
                 .map(|(_, sig)| *sig);
             let mut by_sig: BTreeMap<[u8; 32], (TreeTarget, bool, Option<WallMs>)> =
                 BTreeMap::new();
-            let entries = std::fs::read_dir(&dir).map_err(|err| err.to_string())?;
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().is_none_or(|ext| ext != "db") {
-                    continue;
-                }
-                let Some(journal) = lineage_journal(&path, |header, lineage| {
-                    lineage.root == here.lineage.root
-                        || (lineage.legacy
-                            && here.lineage.legacy
-                            && header.workspace == here.workspace)
-                }) else {
-                    continue;
-                };
+            let mut add = |journal: &LineageJournal| {
                 let same_root = journal.lineage.root == here.lineage.root;
                 if !same_root
                     && !journal
@@ -681,7 +668,7 @@ impl TuiHost for Host<'_> {
                         .iter()
                         .any(|(rev, sig)| *rev != Seq(0) && current_sigs.contains(sig))
                 {
-                    continue;
+                    return;
                 }
                 for (through, sig) in &journal.sigs {
                     if Some(*sig) == head_sig || (!same_root && *through == Seq(0)) {
@@ -689,7 +676,10 @@ impl TuiHost for Host<'_> {
                     }
                     let tip = journal.rev == *through;
                     let replace = match by_sig.get(sig) {
-                        Some((_, existing_tip, _)) => tip && !existing_tip,
+                        Some((old, existing_tip, activity)) => {
+                            (tip, journal.last_activity_ms.map(|w| w.0), &journal.path)
+                                > (*existing_tip, activity.map(|w| w.0), &old.journal)
+                        }
                         None => true,
                     };
                     if !replace {
@@ -710,6 +700,34 @@ impl TuiHost for Host<'_> {
                     };
                     by_sig.insert(*sig, (target, tip, journal.last_activity_ms));
                 }
+            };
+            // Explicit --session paths can be outside the default sessions directory.
+            add(&here);
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => Some(entries),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(err.to_string()),
+            };
+            for entry in entries.into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "db") {
+                    continue;
+                }
+                let Ok(path) = std::fs::canonicalize(path) else {
+                    continue;
+                };
+                if path == here.path {
+                    continue;
+                }
+                let Some(journal) = lineage_journal(&path, |header, lineage| {
+                    lineage.root == here.lineage.root
+                        || (lineage.legacy
+                            && here.lineage.legacy
+                            && header.workspace == here.workspace)
+                }) else {
+                    continue;
+                };
+                add(&journal);
             }
             let mut rows: Vec<(TreeTarget, Option<WallMs>)> = by_sig
                 .into_values()
@@ -719,6 +737,7 @@ impl TuiHost for Host<'_> {
                 b.1.map(|w| w.0)
                     .cmp(&a.1.map(|w| w.0))
                     .then_with(|| b.0.through.cmp(&a.0.through))
+                    .then_with(|| a.0.sig.cmp(&b.0.sig))
             });
             Ok(rows
                 .into_iter()
