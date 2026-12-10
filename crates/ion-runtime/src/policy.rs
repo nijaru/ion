@@ -50,7 +50,7 @@ impl fmt::Display for HostPermissions {
 pub struct Policy {
     /// OS sandbox mode; defaults to unsandboxed.
     pub permissions: HostPermissions,
-    /// Opt-in git worktree isolation for tool effects.
+    /// Workspace provisioning mode, not a security boundary.
     pub worktree: bool,
 }
 
@@ -69,7 +69,7 @@ impl fmt::Display for Policy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.permissions)?;
         if self.worktree {
-            write!(f, ", git worktree isolation")?;
+            write!(f, ", managed git worktree")?;
         }
         Ok(())
     }

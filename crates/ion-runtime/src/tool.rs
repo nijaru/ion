@@ -208,7 +208,14 @@ pub trait Tool: Send + Sync {
         ReplayPolicy::Unsafe
     }
 
+    /// Whether this trusted implementation enforces the requested execution policy.
+    /// Restrictive modes reject tools without explicit support, including native tools.
+    fn supports_policy(&self, policy: &crate::Policy) -> bool {
+        policy.permissions == crate::HostPermissions::Unsandboxed
+    }
+
     /// Allows this call to run alongside other opted-in calls in the same batch.
+    /// Concurrency safety is independent of replay safety.
     fn parallel(&self) -> bool {
         false
     }

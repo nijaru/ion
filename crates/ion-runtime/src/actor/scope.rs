@@ -179,11 +179,12 @@ impl Scope {
                 (n < 128).then_some(n + 1)
             })
             .map_err(|_| ToolError::InvalidArgs("nested tool call limit reached".into()))?;
-        let ctx = ToolContext::new(
+        let mut ctx = ToolContext::new(
             self.profile.cwd.clone(),
             self.cancel.child_token(),
             *self.budget.lock().unwrap_or_else(|err| err.into_inner()),
         );
+        ctx.policy = self.profile.policy.clone();
         scope.cancel = ctx.cancel.clone();
         scope.calls = Arc::default();
         scope.tool_depth += 1;
@@ -354,6 +355,13 @@ impl Scope {
             profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
                 .await
                 .map_err(super::join_error)??;
+        }
+        if profile.policy.permissions != crate::HostPermissions::Unsandboxed
+            && !profile.cwd.starts_with(&self.profile.cwd)
+        {
+            return Err(RuntimeError::InvalidConfig(
+                "child workspace exceeds its parent policy".into(),
+            ));
         }
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);

@@ -121,8 +121,8 @@ impl RuntimeBuilder {
         Self(self.0.approval(approval))
     }
 
-    pub fn policy_identity(self, id: impl Into<String>) -> Self {
-        Self(self.0.policy_identity(id))
+    pub fn policy(self, policy: crate::Policy) -> Self {
+        Self(self.0.policy(policy))
     }
 
     pub fn build(self) -> Result<Runtime, RuntimeError> {

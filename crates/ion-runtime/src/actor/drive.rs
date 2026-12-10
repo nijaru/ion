@@ -340,6 +340,7 @@ impl SessionActor {
         budget: usize,
     ) -> ToolContext {
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
+        ctx.policy = self.profile.policy.clone();
         if active.prompt == Some(ion_core::PromptOrigin::User)
             && self.profile.compaction.enabled
             && self.summarizer_available()

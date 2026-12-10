@@ -217,6 +217,14 @@ pub(super) async fn authorize(
     cancel: &CancellationToken,
     mode: ToolArgs,
 ) -> Result<serde_json::Value, ToolError> {
+    if let Some(tool) = p.tools.get(&call.tool)
+        && !tool.supports_policy(&p.policy)
+    {
+        return Err(ToolError::Denied(format!(
+            "tool {} does not support the execution policy",
+            call.tool
+        )));
+    }
     cancelled(
         cancel,
         p.hooks
@@ -301,6 +309,12 @@ async fn tool(
             .tools
             .get(&call.tool)
             .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?;
+        if ctx.policy != p.policy || !tool.supports_policy(&p.policy) {
+            return Err(ToolError::Denied(format!(
+                "tool {} does not support the execution policy",
+                call.tool
+            )));
+        }
         let args = if approved {
             args
         } else {

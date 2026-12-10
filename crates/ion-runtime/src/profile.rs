@@ -7,7 +7,7 @@ use std::{
 use ion_core::{Authority, Clock, ContextConfig, SessionId};
 use ion_wire::{Effort, Message, ModelRef, ReplaySource, Request};
 
-use crate::{HookPipeline, ModelProvider, RuntimeError, SystemClock, Tool, ToolCatalog};
+use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog};
 
 #[derive(Clone)]
 pub struct CompactionPolicy {
@@ -73,7 +73,7 @@ pub struct RuntimeProfile {
     pub clock: Arc<dyn Clock>,
     pub max_steps: u64,
     pub approval: Option<Arc<dyn crate::Approval>>,
-    pub policy_identity: String,
+    pub policy: Policy,
 }
 
 impl RuntimeProfile {
@@ -127,7 +127,12 @@ impl RuntimeProfile {
             self.tools.implementation_hash(),
             self.hooks.identities(),
             self.approval.as_ref().map(|a| a.execution_identity()),
-            self.policy_identity,
+            if self.policy == Policy::default() {
+                // Preserve the authority of existing default-policy journals.
+                serde_json::Value::String(String::new())
+            } else {
+                serde_json::json!(self.policy.execution_identity())
+            },
         ]);
         if let Some((provider, model)) = &self.compaction.summarizer
             && let Some(scope) = scope.as_array_mut()
@@ -218,7 +223,7 @@ impl RuntimeProfileBuilder {
                 clock: Arc::new(SystemClock::default()),
                 max_steps: 64,
                 approval: None,
-                policy_identity: String::new(),
+                policy: Policy::default(),
             },
             tools: None,
         }
@@ -300,8 +305,8 @@ impl RuntimeProfileBuilder {
         self
     }
 
-    pub fn policy_identity(mut self, id: impl Into<String>) -> Self {
-        self.profile.policy_identity = id.into();
+    pub fn policy(mut self, policy: Policy) -> Self {
+        self.profile.policy = policy;
         self
     }
 
@@ -341,7 +346,7 @@ mod tests {
     use crate::ScriptedProvider;
     use ion_wire::{ModelId, ProviderId};
 
-    fn profile(system: Vec<String>, policy: &str) -> RuntimeProfile {
+    fn profile(system: Vec<String>, policy: Policy) -> RuntimeProfile {
         RuntimeProfile::builder(
             ScriptedProvider::default(),
             ModelRef {
@@ -350,7 +355,7 @@ mod tests {
             },
         )
         .system(system)
-        .policy_identity(policy.to_string())
+        .policy(policy)
         .build()
         .unwrap()
     }
@@ -361,16 +366,25 @@ mod tests {
     fn authority_ignores_prompt_prose() {
         let a = profile(
             vec!["Follow AGENTS.md strictly; never edit tests.".into()],
-            "",
+            Policy::default(),
         );
-        let b = profile(vec!["Completely different instructions.".into()], "");
+        let b = profile(
+            vec!["Completely different instructions.".into()],
+            Policy::default(),
+        );
         assert_eq!(a.authority(), b.authority());
     }
 
     #[test]
     fn authority_tracks_structured_policy() {
-        let a = profile(vec![], "");
-        let b = profile(vec![], "seatbelt:v1");
+        let a = profile(vec![], Policy::default());
+        let b = profile(
+            vec![],
+            Policy {
+                permissions: crate::HostPermissions::Seatbelt,
+                worktree: false,
+            },
+        );
         assert_ne!(a.authority(), b.authority());
     }
 }
