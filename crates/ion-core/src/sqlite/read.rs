@@ -128,8 +128,11 @@ impl SqliteHistory {
     }
 
     /// Hash only immutable historical rows, not the branch-local receipt index.
-    pub fn settled_signatures(&self) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
-        let (_, sigs) = prefixes(&self.db, Seq(i64::MAX as u64), true)?;
+    pub fn settled_signatures(
+        &self,
+        through: Seq,
+    ) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
+        let (_, sigs) = prefixes(&self.db, through, true)?;
         Ok(sigs)
     }
 
@@ -328,6 +331,7 @@ fn prefixes(
     let mut rows = stmt.query([int(through.0)?]).map_err(sqlite)?;
     let mut state = [0u8; 32];
     let mut out = Vec::new();
+    let mut active = false;
     while let Some(row) = rows.next().map_err(sqlite)? {
         let seq = uint(row.get(0).map_err(sqlite)?)?;
         let kind: String = row.get(1).map_err(sqlite)?;
@@ -340,7 +344,12 @@ fn prefixes(
         hash.update((body.len() as u64).to_be_bytes());
         hash.update(body);
         state = hash.finalize().into();
-        if collect && kind == "turn_ended" {
+        match kind.as_str() {
+            "turn_started" | "operator_started" => active = true,
+            "turn_ended" => active = false,
+            _ => {}
+        }
+        if collect && !active {
             out.push((Seq(seq), state));
         }
     }
