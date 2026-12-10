@@ -237,7 +237,8 @@ fn request(call: &FunctionCall, limits: CodeLimits) -> Result<HostRequest, CodeE
                 Some(v) => Some(
                     v.as_str()
                         .filter(|s| {
-                            s.len() <= limits.max_result_bytes.min(256) && (listing || !s.is_empty())
+                            s.len() <= limits.max_result_bytes.min(256)
+                                && (listing || !s.is_empty())
                         })
                         .ok_or_else(|| CodeError::HostCall("expected a bounded string".into()))?
                         .to_owned(),
