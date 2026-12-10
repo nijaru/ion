@@ -301,8 +301,14 @@ fn lineage(db: &Connection, meta: &Meta) -> Result<Lineage, JournalError> {
         })
         .transpose()?
     };
-    let root = parent.as_ref().map_or_else(|| meta.session.clone(), |p| p.root.clone());
-    Ok(Lineage { root, parent, legacy })
+    let root = parent
+        .as_ref()
+        .map_or_else(|| meta.session.clone(), |p| p.root.clone());
+    Ok(Lineage {
+        root,
+        parent,
+        legacy,
+    })
 }
 
 pub(super) fn prefix_digest(db: &Connection, through: Seq) -> Result<[u8; 32], JournalError> {
