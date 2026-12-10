@@ -202,6 +202,7 @@ pub(crate) struct SessionActor {
     cancel: Option<CancellationToken>,
     recovery: Option<recovery::Recovery>,
     work: Option<drive::Work>,
+    tool_results: Option<mpsc::Receiver<(work::Call, work::ToolDone)>>,
     calls: VecDeque<DispatchedCall>,
     approved: bool,
     budget: usize,
@@ -267,6 +268,7 @@ impl SessionActor {
             cancel: None,
             recovery: None,
             work: None,
+            tool_results: None,
             calls: VecDeque::new(),
             approved: false,
             budget: 0,
@@ -315,6 +317,8 @@ impl SessionActor {
                 job.cancel.cancel();
                 let _ = job.work.await;
             }
+            // Unblock result delivery before joining owned work on failure.
+            self.tool_results = None;
             if let Some(work) = self.work.take() {
                 let _ = work.join.await;
             }

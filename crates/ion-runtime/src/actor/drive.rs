@@ -1,4 +1,4 @@
-use futures_util::future::join_all;
+use futures_util::{StreamExt, stream::FuturesOrdered};
 use ion_core::{
     ActiveTool, AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail,
     MachineError, ToolStatus, TurnId, batch_allowance,
@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::{task::JoinHandle, time::timeout};
+use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::{EffectTracker, RuntimeError, ToolContext, ToolOutput};
@@ -204,6 +204,7 @@ impl SessionActor {
             }
             Done::Compacted(out) => self.finish_compaction(*out).await?,
             Done::Tools(tools) => {
+                self.tool_results = None;
                 let err = self.terminal.borrow().clone();
                 if let Some(err) = err {
                     return Err(err);
@@ -214,18 +215,30 @@ impl SessionActor {
                         Ok(())
                     })
                     .await?;
-                for (call, mut done) in tools {
-                    if done.panic {
-                        return Err(std::io::Error::other("tool panicked").into());
-                    }
-                    let n = done.admit_images(self.image_room.min(self.budget));
-                    self.image_room -= n;
-                    work::bound(&mut done.out, self.budget.saturating_sub(n));
-                    self.observe(call, done).await?;
+                for (call, done) in tools {
+                    self.complete_tool(call, done).await?;
                 }
             }
         }
         Ok(())
+    }
+
+    pub(super) async fn complete_tool(
+        &mut self,
+        call: Call,
+        mut done: ToolDone,
+    ) -> Result<(), RuntimeError> {
+        let err = self.terminal.borrow().clone();
+        if let Some(err) = err {
+            return Err(err);
+        }
+        if done.panic {
+            return Err(std::io::Error::other("tool panicked").into());
+        }
+        let n = done.admit_images(self.image_room.min(self.budget));
+        self.image_room -= n;
+        work::bound(&mut done.out, self.budget.saturating_sub(n));
+        self.observe(call, done).await
     }
 
     pub(super) async fn finish_model(
@@ -309,7 +322,7 @@ impl SessionActor {
         let port = self.store.port();
         port.live(turn, live.clone()).await?;
         let (tx, rx) = tokio::sync::watch::channel(live);
-        let jobs: Vec<_> = calls
+        let mut jobs: FuturesOrdered<_> = calls
             .into_iter()
             .enumerate()
             .map(|(i, call)| {
@@ -324,9 +337,25 @@ impl SessionActor {
                 }
             })
             .collect();
+        let (results, recv) = mpsc::channel(1);
+        self.tool_results = Some(recv);
         self.work = Some(Work {
             join: tokio::spawn(async move {
-                Done::Tools(progress::run(join_all(jobs), rx, port, turn).await)
+                let run = async move {
+                    // Preserve deterministic result budgets while publishing
+                    // each finished prefix. The last result must follow the
+                    // worker join so it cannot start a new model prematurely.
+                    while let Some(result) = jobs.next().await {
+                        if jobs.is_empty() {
+                            return vec![result];
+                        }
+                        // A failed actor drops the receiver, but we still join
+                        // every effect before releasing custody.
+                        let _ = results.send(result).await;
+                    }
+                    Vec::new()
+                };
+                Done::Tools(progress::run(run, rx, port, turn).await)
             }),
         });
         Ok(())

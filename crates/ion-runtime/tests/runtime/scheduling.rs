@@ -83,6 +83,59 @@ async fn parallel_batches_stop_at_a_serial_call() {
 }
 
 #[tokio::test]
+async fn parallel_prefix_commits_while_the_next_tool_is_running() {
+    let (entered, mut rx) = mpsc::unbounded_channel();
+    let first = Arc::new(Semaphore::new(0));
+    let second = Arc::new(Semaphore::new(0));
+    let p = ScriptedProvider::new([
+        calls(vec![call("a", "a", json!({})), call("b", "b", json!({}))]),
+        say("done"),
+    ]);
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(Record {
+            name: "a",
+            entered: entered.clone(),
+            release: first.clone(),
+        }),
+        Arc::new(Record {
+            name: "b",
+            entered,
+            release: second.clone(),
+        }),
+    ];
+    let s = Runtime::builder(p, model())
+        .tools(tools)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let turn = s.submit(super::input("batch")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        rx.recv().await.unwrap();
+        rx.recv().await.unwrap();
+    })
+    .await
+    .unwrap();
+    first.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if s.page(ion_runtime::Seq(0), 100).await.unwrap().iter().any(
+                |r| matches!(&r.entry, ion_runtime::Entry::ToolResult { tool, .. } if tool == "a"),
+            ) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    second.add_permits(1);
+    s.wait(turn).await.unwrap();
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn nested_child_fanout_shares_the_root_capacity() {
     let entered = Arc::new(Semaphore::new(0));
     let release = Arc::new(Semaphore::new(0));
