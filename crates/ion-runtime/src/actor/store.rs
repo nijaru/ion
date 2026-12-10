@@ -28,9 +28,10 @@ impl JournalStore {
     pub(super) fn open(
         path: &Path,
         create: bool,
+        workspace: Option<&str>,
     ) -> Result<(Self, PathBuf, Vec<Record>), RuntimeError> {
         let (db, records) = if create {
-            SqliteJournal::open_or_create_with_records(path, id())?
+            SqliteJournal::open_or_create_with_records(path, id(), workspace)?
         } else {
             SqliteJournal::open_existing_with_records(path)?
         };
@@ -78,6 +79,7 @@ impl Store {
     pub(super) async fn open(
         path: Option<(PathBuf, bool)>,
         notices: broadcast::Sender<Notice>,
+        workspace: Option<String>,
     ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
         let capture_limit = if path.is_some() {
             DISK_CAPTURE
@@ -88,7 +90,7 @@ impl Store {
         let (ready, open) = oneshot::channel();
         let thread = thread::Builder::new()
             .name("ion-store".into())
-            .spawn(move || match Owner::open(path, notices) {
+            .spawn(move || match Owner::open(path, notices, workspace.as_deref()) {
                 Ok((mut owner, path)) => {
                     if ready.send(Ok(path)).is_ok() {
                         while let Some(job) = rx.blocking_recv() {
@@ -176,10 +178,11 @@ impl Owner {
     fn open(
         path: Option<(PathBuf, bool)>,
         notices: broadcast::Sender<Notice>,
+        workspace: Option<&str>,
     ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
         let (db, path, records) = match path {
             Some((path, create)) => {
-                let (db, path, records) = JournalStore::open(&path, create)?;
+                let (db, path, records) = JournalStore::open(&path, create, workspace)?;
                 (db, Some(path), records)
             }
             None => (JournalStore::memory(), None, Vec::new()),
@@ -468,7 +471,7 @@ mod tests {
     async fn owner_leaves_tokio_and_holds_the_writer_until_effect_custody_ends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let (store, _) = Store::open(Some((path.clone(), true)), broadcast::channel(1).0)
+        let (store, _) = Store::open(Some((path.clone(), true)), broadcast::channel(1).0, None)
             .await
             .unwrap();
         store

@@ -30,7 +30,8 @@ impl SqliteHistory {
     }
 }
 
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
+const LINEAGE_FORMAT: i64 = 3;
 const LEGACY_FORMAT: i64 = 2;
 const FORK_PENDING: i64 = 0;
 const SCHEMA: &str = "
@@ -39,7 +40,8 @@ const SCHEMA: &str = "
         session_id TEXT NOT NULL,
         format_version INTEGER NOT NULL,
         last_turn INTEGER NOT NULL DEFAULT 0,
-        last_activity_ms INTEGER
+        last_activity_ms INTEGER,
+        root_workspace TEXT
     );
     CREATE TABLE fork_origin (
         id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -84,33 +86,37 @@ impl SqliteJournal {
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
         let path = new_path(path.as_ref())?;
         let (lease, _) = Lease::open(path, permissions::Open::New)?;
-        Self::create(lease, session, true, FORMAT)
+        Self::create(lease, session, true, FORMAT, None)
     }
 
     pub fn open_or_create(
         path: impl AsRef<Path>,
         session: SessionId,
     ) -> Result<Self, JournalError> {
-        Self::open_or_create_inner(path.as_ref(), session, |_| {})
+        Self::open_or_create_inner(path.as_ref(), session, None, |_| {})
     }
 
     pub fn open_or_create_with_records(
         path: impl AsRef<Path>,
         session: SessionId,
+        workspace: Option<&str>,
     ) -> Result<(Self, Vec<Record>), JournalError> {
         let mut records = Vec::new();
-        let db = Self::open_or_create_inner(path.as_ref(), session, |rec| records.push(rec))?;
+        let db = Self::open_or_create_inner(path.as_ref(), session, workspace, |rec| {
+            records.push(rec)
+        })?;
         Ok((db, records))
     }
 
     fn open_or_create_inner(
         path: &Path,
         session: SessionId,
+        workspace: Option<&str>,
         visit: impl FnMut(Record),
     ) -> Result<Self, JournalError> {
         let (lease, created) = Lease::open(new_path(path)?, permissions::Open::Either)?;
         if created || fs::metadata(lease.path()).map_err(storage)?.len() == 0 {
-            Self::create(lease, session, created, FORMAT)
+            Self::create(lease, session, created, FORMAT, workspace)
         } else {
             Self::reopen(lease, visit)
         }
@@ -121,9 +127,10 @@ impl SqliteJournal {
         session: SessionId,
         created: bool,
         format: i64,
+        workspace: Option<&str>,
     ) -> Result<Self, JournalError> {
         match ensure_empty_sidecars(lease.path())
-            .and_then(|()| Self::persistent(&lease, Some((&session, format))))
+            .and_then(|()| Self::persistent(&lease, Some((&session, format, workspace))))
         {
             Ok(db) => Ok(Self::new(db, Some(lease), JournalHead::empty(session))),
             Err(err) if !created || lease.verify_lease().is_err() => Err(err),
@@ -171,7 +178,7 @@ impl SqliteJournal {
         let dst = new_path(dst)?;
         let (lease, _) = Lease::open(dst.clone(), permissions::Open::New)?;
         // A crash before the copy commits must not publish an empty session.
-        let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING)?;
+        let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING, None)?;
         let mut publishing = false;
         let copied = (|| -> Result<JournalHead, JournalError> {
             // NOFOLLOW rejects paths with symlinked parents (e.g. macOS /var).
@@ -192,7 +199,7 @@ impl SqliteJournal {
                 .map_err(sqlite)?;
             let root = match format {
                 LEGACY_FORMAT => source.clone(),
-                FORMAT => tx
+                FORMAT | LINEAGE_FORMAT => tx
                     .query_row(
                         "SELECT root_session_id FROM fork_src.fork_origin WHERE id = 1",
                         [],
@@ -203,8 +210,9 @@ impl SqliteJournal {
                     .unwrap_or_else(|| source.clone()),
                 _ => return Err(storage("unsupported fork source format")),
             };
-            if source != cut.session.0 || root != cut.root.0 {
-                return Err(storage("fork source identity changed"));
+            let workspace = read::root_workspace(&tx, format, true)?;
+            if source != cut.session.0 || root != cut.root.0 || workspace != cut.root_workspace {
+                return Err(storage("fork source identity or workspace changed"));
             }
             tx.execute(
                 "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body) \
@@ -264,11 +272,12 @@ impl SqliteJournal {
             .map_err(sqlite)?;
             // Entries, artifacts, provenance, and publication form one cut.
             tx.execute(
-                "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2, format_version = ?3 WHERE id = 1",
+                "UPDATE meta SET last_turn = ?1, last_activity_ms = ?2, format_version = ?3, root_workspace = ?4 WHERE id = 1",
                 params![
                     int(head.next_turn.0 - 1)?,
                     head.last_activity_ms.map(|ms| int(ms.0)).transpose()?,
-                    FORMAT
+                    FORMAT,
+                    workspace
                 ],
             )
             .map_err(sqlite)?;
@@ -302,7 +311,7 @@ impl SqliteJournal {
     pub fn in_memory(session: SessionId) -> Result<Self, JournalError> {
         let mut db = Connection::open_in_memory().map_err(sqlite)?;
         Self::configure(&db)?;
-        Self::init(&mut db, &session, FORMAT)?;
+        Self::init(&mut db, &session, FORMAT, None)?;
         Ok(Self::new(db, None, JournalHead::empty(session)))
     }
 
@@ -319,7 +328,7 @@ impl SqliteJournal {
 
     fn persistent(
         lease: &Lease,
-        session: Option<(&SessionId, i64)>,
+        session: Option<(&SessionId, i64, Option<&str>)>,
     ) -> Result<Connection, JournalError> {
         lease.verify_lease()?;
         let mut db = Connection::open_with_flags(
@@ -330,8 +339,8 @@ impl SqliteJournal {
         lease.verify_lease()?;
         permissions::verify_db(&db)?;
         Self::configure(&db)?;
-        if let Some((session, format)) = session {
-            Self::init(&mut db, session, format)?;
+        if let Some((session, format, workspace)) = session {
+            Self::init(&mut db, session, format, workspace)?;
         } else {
             read::session(&db)?;
         }
@@ -355,12 +364,17 @@ impl SqliteJournal {
         db.pragma_update(None, "foreign_keys", true).map_err(sqlite)
     }
 
-    fn init(db: &mut Connection, session: &SessionId, format: i64) -> Result<(), JournalError> {
+    fn init(
+        db: &mut Connection,
+        session: &SessionId,
+        format: i64,
+        workspace: Option<&str>,
+    ) -> Result<(), JournalError> {
         let tx = db.transaction().map_err(sqlite)?;
         tx.execute_batch(SCHEMA).map_err(sqlite)?;
         tx.execute(
-            "INSERT INTO meta (id, session_id, format_version) VALUES (1, ?1, ?2)",
-            params![session.0, format],
+            "INSERT INTO meta (id, session_id, format_version, root_workspace) VALUES (1, ?1, ?2, ?3)",
+            params![session.0, format, workspace],
         )
         .map_err(sqlite)?;
         tx.commit().map_err(sqlite)

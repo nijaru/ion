@@ -192,7 +192,7 @@ fn summarize(records: &[Record], prior: Option<&str>, mut room: usize) -> Option
         0
     } else {
         reserved
-            .max((size(PRIOR_CUT) - 2).min(size(prior) - 2 + 2))
+            .max((size(PRIOR_CUT) - 2).min(size(prior)))
             .min(room)
     };
     room -= reserved;

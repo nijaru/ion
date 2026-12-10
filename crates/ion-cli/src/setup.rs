@@ -228,7 +228,7 @@ impl Setup {
             None => self
                 .saved
                 .as_ref()
-                .map(|s| s.paused_cwd())
+                .map(|s| s.recorded_cwd())
                 .transpose()?
                 .flatten(),
         };

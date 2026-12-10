@@ -240,7 +240,8 @@ impl SessionActor {
     ) -> Result<Session, RuntimeError> {
         profile.validate()?;
         let (notices, _) = broadcast::channel(256);
-        let (store, path) = Store::open(path, notices.clone()).await?;
+        let workspace = profile.cwd.to_str().map(str::to_owned);
+        let (store, path) = Store::open(path, notices.clone(), workspace).await?;
         let id = store.call(|s| Ok(s.journal().head()?.session)).await?;
 
         let (tx, rx) = mpsc::channel(COMMANDS);

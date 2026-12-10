@@ -84,10 +84,9 @@ impl Saved {
         Ok((cwd, saved))
     }
 
-    pub fn paused_cwd(&self) -> Result<Option<PathBuf>> {
+    pub fn recorded_cwd(&self) -> Result<Option<PathBuf>> {
         self.cwd
             .as_ref()
-            .filter(|_| self.cut != Cut::Idle)
             .map(|cwd| Self::checked_workspace(cwd))
             .transpose()
     }

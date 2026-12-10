@@ -5,7 +5,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transaction, params};
 use sha2::{Digest, Sha256};
 
-use super::{FORMAT, LEGACY_FORMAT, artifact, int, permissions::verify_regular, sqlite, uint};
+use super::{
+    FORMAT, LEGACY_FORMAT, LINEAGE_FORMAT, artifact, int, permissions::verify_regular, sqlite, uint,
+};
 use crate::journal::{apply_entry, input_hash, storage, validate_cut};
 use crate::{
     ActiveTurnSummary, ArtifactId, Entry, JournalError, JournalHead, KeyReceipt, Record,
@@ -27,6 +29,7 @@ pub struct ForkCut {
     pub root: SessionId,
     pub through: Seq,
     pub digest: [u8; 32],
+    pub root_workspace: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,7 +94,7 @@ impl SqliteHistory {
             session: meta.session,
             rev: rev(&tx)?,
             has_turns: uint(meta.last_turn)? != 0,
-            workspace: last_workspace(&tx, meta.last_turn)?,
+            workspace: last_workspace(&tx, meta.last_turn, meta.format)?,
             last_activity_ms: meta.last_activity_ms,
         })
     }
@@ -119,6 +122,7 @@ impl SqliteHistory {
             root: lineage.root,
             through,
             digest: prefix_digest(&tx, through)?,
+            root_workspace: root_workspace(&tx, meta.format, false)?,
         })
     }
 
@@ -195,7 +199,7 @@ pub(super) fn reopen_state(
         Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
         _ => last_model(db)?,
     };
-    let workspace = last_workspace(db, super::int(head.next_turn.0 - 1)?)?;
+    let workspace = last_workspace(db, super::int(head.next_turn.0 - 1)?, meta(db)?.format)?;
     Ok(ReopenState {
         head,
         workspace,
@@ -203,13 +207,42 @@ pub(super) fn reopen_state(
     })
 }
 
-fn last_workspace(db: &Connection, turn: i64) -> Result<Option<String>, JournalError> {
+fn last_workspace(db: &Connection, turn: i64, format: i64) -> Result<Option<String>, JournalError> {
     match latest(
         db,
         "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('authority_updated', 'turn_resumed')
          ORDER BY seq DESC LIMIT 1",
         [turn],
     )? {
+        Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
+            Ok(authority.cwd().map(str::to_owned))
+        }
+        None => root_workspace(db, format, false),
+        Some(_) => Err(storage("authority record has the wrong kind")),
+    }
+}
+
+// Legacy journals lack a creation-time binding. Their earliest recorded
+// authority is the best available workspace evidence for an empty prefix.
+pub(super) fn root_workspace(
+    db: &Connection,
+    format: i64,
+    attached: bool,
+) -> Result<Option<String>, JournalError> {
+    if format == FORMAT {
+        let query = if attached {
+            "SELECT root_workspace FROM fork_src.meta WHERE id = 1"
+        } else {
+            "SELECT root_workspace FROM meta WHERE id = 1"
+        };
+        return db.query_row(query, [], |row| row.get(0)).map_err(sqlite);
+    }
+    let query = if attached {
+        "SELECT body FROM fork_src.entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1"
+    } else {
+        "SELECT body FROM entries WHERE kind IN ('authority_updated', 'turn_resumed') ORDER BY seq LIMIT 1"
+    };
+    match latest(db, query, [])? {
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
             Ok(authority.cwd().map(str::to_owned))
         }
@@ -268,7 +301,7 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
             },
         )
         .map_err(sqlite)?;
-    if format != FORMAT && format != LEGACY_FORMAT {
+    if !matches!(format, FORMAT | LINEAGE_FORMAT | LEGACY_FORMAT) {
         return Err(storage(format!("unsupported journal format {format}")));
     }
     Ok(Meta {
@@ -297,6 +330,7 @@ fn lineage(db: &Connection, meta: &Meta) -> Result<Lineage, JournalError> {
                 root: SessionId(root),
                 through: Seq(uint(through)?),
                 digest,
+                root_workspace: root_workspace(db, meta.format, false)?,
             })
         })
         .transpose()?
