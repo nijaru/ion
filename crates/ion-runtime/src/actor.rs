@@ -426,7 +426,7 @@ impl SessionActor {
     }
 
     async fn wait(&self, turn: TurnId) -> Result<Settlement, RuntimeError> {
-        if let Some(out) = self.store.call(move |s| Ok(s.summary(turn))).await? {
+        if let Some(out) = self.store.call(move |s| s.summary(turn)).await? {
             return Ok(watch::channel(Some(Ok(out))).1);
         }
         let head = self.head().await?;
@@ -553,7 +553,7 @@ impl SessionActor {
                 }
                 let out = self
                     .store
-                    .call(move |s| Ok(s.summary(turn)))
+                    .call(move |s| s.summary(turn))
                     .await?
                     .ok_or_else(|| MachineError::InvalidEvent("missing turn summary".into()))?;
                 self.settled.send_replace(Some(Ok(out)));

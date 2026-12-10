@@ -466,6 +466,29 @@ pub(super) fn page(db: &Connection, after: Seq, limit: usize) -> Result<Vec<Reco
     read_records(stmt.query(params![after, limit]).map_err(sqlite)?)
 }
 
+pub(super) fn visit_turn_output(
+    db: &Connection,
+    turn: TurnId,
+    mut visit: impl FnMut(&Record),
+) -> Result<(), JournalError> {
+    let Ok(turn) = i64::try_from(turn.0) else {
+        return Ok(());
+    };
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT seq, body FROM entries
+             WHERE turn = ?1 AND kind IN ('assistant_committed', 'turn_ended')
+             AND EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')
+             ORDER BY seq",
+        )
+        .map_err(sqlite)?;
+    let mut rows = stmt.query([turn]).map_err(sqlite)?;
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        visit(&record(row)?);
+    }
+    Ok(())
+}
+
 pub(super) fn visit_records(
     db: &Connection,
     mut visit: impl FnMut(Record) -> Result<(), JournalError>,

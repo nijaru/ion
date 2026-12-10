@@ -380,6 +380,16 @@ impl SqliteJournal {
         tx.commit().map_err(sqlite)
     }
 
+    /// Visit the assistant output and settlement of one completed turn.
+    pub fn visit_turn_output(
+        &self,
+        turn: TurnId,
+        visit: impl FnMut(&Record),
+    ) -> Result<(), JournalError> {
+        self.writable()?;
+        read::visit_turn_output(&self.db, turn, visit)
+    }
+
     pub fn reopen_state(&self) -> Result<ReopenState, JournalError> {
         self.writable()?;
         read::reopen_state(&self.db, self.head.clone())

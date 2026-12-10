@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     io::{Read, Seek},
     path::{Path, PathBuf},
     thread,
@@ -297,8 +296,39 @@ impl Owner {
         })
     }
 
-    pub(super) fn summary(&self, turn: TurnId) -> Option<TurnSummary> {
-        self.index.ended.get(&turn).cloned()
+    pub(super) fn summary(&self, turn: TurnId) -> Result<Option<TurnSummary>, RuntimeError> {
+        let mut text = String::new();
+        let mut total = Usage::default();
+        let mut summary = None;
+        let visit = |rec: &Record| match &rec.entry {
+            Entry::AssistantCommitted { msg, usage, .. } => {
+                for part in &msg.parts {
+                    if let Some(part) = part.text() {
+                        text.push_str(part);
+                    }
+                }
+                if let Some(u) = usage {
+                    total.input = total.input.saturating_add(u.input);
+                    total.output = total.output.saturating_add(u.output);
+                    total.cache_read = total.cache_read.saturating_add(u.cache_read);
+                    total.cache_write = total.cache_write.saturating_add(u.cache_write);
+                }
+            }
+            Entry::TurnEnded { outcome, .. } => {
+                summary = Some(TurnSummary {
+                    turn,
+                    outcome: outcome.clone(),
+                    text: std::mem::take(&mut text),
+                    usage: total,
+                });
+            }
+            _ => {}
+        };
+        match &self.db {
+            JournalStore::Sqlite(db) => db.visit_turn_output(turn, visit)?,
+            JournalStore::Mem(db) => db.visit_turn_output(turn, visit)?,
+        }
+        Ok(summary)
     }
 
     pub(super) fn context(&self) -> &[Record] {
@@ -389,40 +419,12 @@ struct Index {
     context: Vec<Record>,
     compacted_at: Option<Seq>,
     local_operator: bool,
-    ended: HashMap<TurnId, TurnSummary>,
-    text: String,
-    usage: Usage,
 }
 
 impl Index {
     fn apply(&mut self, rec: &Record) {
         match &rec.entry {
             Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
-            Entry::AssistantCommitted { msg, usage, .. } => {
-                for part in &msg.parts {
-                    if let Some(text) = part.text() {
-                        self.text.push_str(text);
-                    }
-                }
-                if let Some(u) = usage {
-                    let total = &mut self.usage;
-                    total.input = total.input.saturating_add(u.input);
-                    total.output = total.output.saturating_add(u.output);
-                    total.cache_read = total.cache_read.saturating_add(u.cache_read);
-                    total.cache_write = total.cache_write.saturating_add(u.cache_write);
-                }
-            }
-            Entry::TurnEnded { turn, outcome, .. } => {
-                self.ended.insert(
-                    *turn,
-                    TurnSummary {
-                        turn: *turn,
-                        outcome: outcome.clone(),
-                        text: std::mem::take(&mut self.text),
-                        usage: std::mem::take(&mut self.usage),
-                    },
-                );
-            }
             Entry::Compaction {
                 covered_through, ..
             } => {

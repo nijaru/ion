@@ -14,7 +14,7 @@ pub struct MemJournal {
     head: JournalHead,
     records: Vec<Record>,
     keys: HashMap<RequestKey, KeyReceipt>,
-    outcomes: HashMap<TurnId, TurnOutcome>,
+    outcomes: HashMap<TurnId, (TurnOutcome, Seq)>,
     artifacts: Artifacts,
     fault: Option<Fault>,
     fenced: bool,
@@ -70,6 +70,39 @@ impl MemJournal {
             fault: None,
             fenced: false,
         }
+    }
+
+    /// Visit the assistant output and settlement of one completed turn.
+    pub fn visit_turn_output(
+        &self,
+        turn: TurnId,
+        mut visit: impl FnMut(&Record),
+    ) -> Result<(), JournalError> {
+        if self.fenced {
+            return Err(JournalError::Fenced);
+        }
+        let Some((_, end)) = self.outcomes.get(&turn) else {
+            return Ok(());
+        };
+        let end = self.records.partition_point(|rec| rec.seq <= *end);
+        let start = self.records[..end]
+            .iter()
+            .rposition(|rec| {
+                matches!(
+                    rec.entry,
+                    Entry::TurnStarted { .. } | Entry::OperatorStarted { .. }
+                )
+            })
+            .ok_or_else(|| storage("missing settled turn start"))?;
+        for rec in &self.records[start..end] {
+            if matches!(
+                rec.entry,
+                Entry::AssistantCommitted { .. } | Entry::TurnEnded { .. }
+            ) {
+                visit(rec);
+            }
+        }
+        Ok(())
     }
 
     pub fn fail_next_clean(&mut self) {
@@ -139,7 +172,7 @@ impl Journal for MemJournal {
                 );
             }
             if let Entry::TurnEnded { turn, outcome, .. } = &rec.entry {
-                self.outcomes.insert(*turn, outcome.clone());
+                self.outcomes.insert(*turn, (outcome.clone(), rec.seq));
             }
         }
         self.records.extend(records);
@@ -155,7 +188,7 @@ impl Journal for MemJournal {
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {
         Ok(self.keys.get(key).cloned().map(|mut rec| {
-            rec.ended = self.outcomes.get(&rec.turn).cloned();
+            rec.ended = self.outcomes.get(&rec.turn).map(|(outcome, _)| outcome.clone());
             rec
         }))
     }
