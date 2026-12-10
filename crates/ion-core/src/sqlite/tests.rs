@@ -481,7 +481,7 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
                 Entry::TurnStarted {
                     origin: Default::default(),
                     turn,
-                    key: None,
+                    key: Some(RequestKey(text.into())),
                     input: Message {
                         role: Role::User,
                         parts: vec![ContentPart::Text(text.into())],
@@ -526,12 +526,14 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     assert_eq!(source_records.len(), 10);
     drop(j);
 
+    let history = SqliteHistory::open(&src).unwrap();
+    let cut = history.fork_cut(Seq(5)).unwrap();
     let dst = dir.join("fork.db");
-    let head = SqliteJournal::fork_journal(&src, &dst, SessionId("fork".into()), Seq(5)).unwrap();
+    let head = SqliteJournal::fork_journal(&src, &dst, SessionId("fork".into()), &cut).unwrap();
     assert_eq!(head.session, SessionId("fork".into()));
     assert_eq!(head.rev, Seq(5));
     assert!(head.active.is_none());
-    let forked = SqliteJournal::open_existing(&dst).unwrap();
+    let mut forked = SqliteJournal::open_existing(&dst).unwrap();
     assert_eq!(
         forked.all_records().unwrap().as_slice(),
         &source_records[..5]
@@ -541,7 +543,12 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
             .unwrap()
             .is_none()
     );
+    assert!(forked.lookup_key(&RequestKey("first".into())).unwrap().is_none());
+    assert_eq!(SqliteHistory::open(&dst).unwrap().lineage().unwrap().parent, Some(cut.clone()));
+    turn(&mut forked, 2, "first");
+    assert_eq!(forked.lookup_key(&RequestKey("first".into())).unwrap().unwrap().turn, TurnId(2));
     drop(forked);
+    assert!(SqliteJournal::open_existing(&dst).is_ok());
 
     let src_sigs = SqliteHistory::open(&src)
         .unwrap()
@@ -552,18 +559,29 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
         .settled_signatures()
         .unwrap();
     assert_eq!(src_sigs.len(), 2);
-    assert_eq!(fork_sigs, src_sigs[..1].to_vec());
+    assert_eq!(fork_sigs[0], src_sigs[0]);
+    assert_ne!(fork_sigs[1], src_sigs[1]);
 
     let mid = dir.join("mid.db");
     assert!(matches!(
-        SqliteJournal::fork_journal(&src, &mid, SessionId("mid".into()), Seq(7)),
+        SqliteJournal::fork_journal(
+            &src,
+            &mid,
+            SessionId("mid".into()),
+            &history.fork_cut(Seq(7)).unwrap(),
+        ),
         Err(JournalError::InvalidTransition(_))
     ));
     assert!(!mid.exists());
 
     let empty = dir.join("empty.db");
-    let head =
-        SqliteJournal::fork_journal(&src, &empty, SessionId("empty".into()), Seq(0)).unwrap();
+    let head = SqliteJournal::fork_journal(
+        &src,
+        &empty,
+        SessionId("empty".into()),
+        &history.fork_cut(Seq(0)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(head.rev, Seq(0));
     assert!(head.active.is_none());
 }
