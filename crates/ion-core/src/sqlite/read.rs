@@ -128,10 +128,7 @@ impl SqliteHistory {
     }
 
     /// Hash only immutable historical rows, not the branch-local receipt index.
-    pub fn settled_signatures(
-        &self,
-        through: Seq,
-    ) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
+    pub fn settled_signatures(&self, through: Seq) -> Result<Vec<(Seq, [u8; 32])>, JournalError> {
         let (_, sigs) = prefixes(&self.db, through, true)?;
         Ok(sigs)
     }
