@@ -166,13 +166,18 @@ async fn parallel_image_results_share_one_admission_budget() {
             true
         }
 
-        fn execute(&self, _: Value, _: ToolContext) -> ToolFuture<'_> {
-            Box::pin(async {
+        fn execute(&self, args: Value, _: ToolContext) -> ToolFuture<'_> {
+            Box::pin(async move {
                 self.ready.wait().await;
+                let bytes = if args["small"] == true {
+                    self.bytes / 4
+                } else {
+                    self.bytes
+                };
                 Ok(ToolOutput {
                     images: vec![ImageData {
                         media_type: "image/png".into(),
-                        data_b64: "A".repeat(self.bytes),
+                        data_b64: "A".repeat(bytes),
                     }],
                     ..ToolOutput::default()
                 })
@@ -188,7 +193,7 @@ async fn parallel_image_results_share_one_admission_budget() {
             calls(
                 ["a", "b", "c"]
                     .into_iter()
-                    .map(|id| call(id, "read", json!({})))
+                    .map(|id| call(id, "read", json!({"small": id == "b"})))
                     .collect(),
             ),
             say("done"),
@@ -224,18 +229,22 @@ async fn parallel_image_results_share_one_admission_budget() {
                     status,
                     images,
                     model_view,
+                    call_id,
                     ..
-                } => Some((*status, images, model_view)),
+                } => Some((call_id, *status, images, model_view)),
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0].0, ToolStatus::Ok);
-        assert_eq!(out[0].1.len(), 1);
-        for (status, images, text) in &out[1..] {
-            assert_eq!(*status, ToolStatus::Error);
-            assert!(images.is_empty());
-            assert!(text.contains("image budget exceeded"));
+        for (id, status, images, text) in out {
+            if id == "b" {
+                assert_eq!(status, ToolStatus::Ok);
+                assert_eq!(images.len(), 1);
+            } else {
+                assert_eq!(status, ToolStatus::Error);
+                assert!(images.is_empty());
+                assert!(text.contains("image budget exceeded"));
+            }
         }
         let reqs = script.requests();
         let bytes: usize = reqs[1]

@@ -409,7 +409,7 @@ impl ToolDone {
     }
 }
 
-fn image_bytes(out: &ToolOutput) -> usize {
+pub(super) fn image_bytes(out: &ToolOutput) -> usize {
     out.images.iter().fold(0_usize, |n, img| {
         n.saturating_add(img.media_type.len())
             .saturating_add(img.data_b64.len())

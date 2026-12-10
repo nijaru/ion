@@ -83,14 +83,14 @@ async fn parallel_batches_stop_at_a_serial_call() {
 }
 
 #[tokio::test]
-async fn parallel_prefix_commits_while_the_next_tool_is_running() {
+async fn parallel_results_commit_before_an_earlier_tool_finishes() {
     let (entered, mut rx) = mpsc::unbounded_channel();
     let first = Arc::new(Semaphore::new(0));
     let second = Arc::new(Semaphore::new(0));
-    let p = ScriptedProvider::new([
+    let p = Arc::new(ScriptedProvider::new([
         calls(vec![call("a", "a", json!({})), call("b", "b", json!({}))]),
         say("done"),
-    ]);
+    ]));
     let tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(Record {
             name: "a",
@@ -103,7 +103,7 @@ async fn parallel_prefix_commits_while_the_next_tool_is_running() {
             release: second.clone(),
         }),
     ];
-    let s = Runtime::builder(p, model())
+    let s = Runtime::builder(p.clone(), model())
         .tools(tools)
         .build()
         .unwrap()
@@ -117,11 +117,11 @@ async fn parallel_prefix_commits_while_the_next_tool_is_running() {
     })
     .await
     .unwrap();
-    first.add_permits(1);
+    second.add_permits(1);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if s.page(ion_runtime::Seq(0), 100).await.unwrap().iter().any(
-                |r| matches!(&r.entry, ion_runtime::Entry::ToolResult { tool, .. } if tool == "a"),
+                |r| matches!(&r.entry, ion_runtime::Entry::ToolResult { tool, .. } if tool == "b"),
             ) {
                 break;
             }
@@ -130,8 +130,20 @@ async fn parallel_prefix_commits_while_the_next_tool_is_running() {
     })
     .await
     .unwrap();
-    second.add_permits(1);
+    assert_eq!(p.requests().len(), 1);
+    first.add_permits(1);
     s.wait(turn).await.unwrap();
+    let reqs = p.requests();
+    let ids: Vec<_> = reqs[1]
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.parts)
+        .filter_map(|part| match part {
+            ion_runtime::ContentPart::ToolResult { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
     s.close().await.unwrap();
 }
 

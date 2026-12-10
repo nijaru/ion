@@ -1,4 +1,4 @@
-use futures_util::{StreamExt, stream::FuturesOrdered};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use ion_core::{
     ActiveTool, AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail,
     MachineError, ToolStatus, TurnId, batch_allowance,
@@ -226,7 +226,7 @@ impl SessionActor {
     pub(super) async fn complete_tool(
         &mut self,
         call: Call,
-        mut done: ToolDone,
+        done: ToolDone,
     ) -> Result<(), RuntimeError> {
         let err = self.terminal.borrow().clone();
         if let Some(err) = err {
@@ -235,9 +235,7 @@ impl SessionActor {
         if done.panic {
             return Err(std::io::Error::other("tool panicked").into());
         }
-        let n = done.admit_images(self.image_room.min(self.budget));
-        self.image_room -= n;
-        work::bound(&mut done.out, self.budget.saturating_sub(n));
+        self.image_room = self.image_room.saturating_sub(work::image_bytes(&done.out));
         self.observe(call, done).await
     }
 
@@ -305,6 +303,14 @@ impl SessionActor {
             let n = self.calls.iter().take_while(|call| parallel(call)).count();
             calls.extend(self.calls.drain(..n));
         }
+        // Reserve each concurrent call's share before dispatch. Completion
+        // order must not determine which tool's output fits in the context.
+        let (room, image_room) = if calls.len() > 1 {
+            (self.budget / slots, self.image_room / slots)
+        } else {
+            (self.budget, self.image_room)
+        };
+        let image_room = image_room.min(room);
         let active_tools = calls
             .iter()
             .map(|call| {
@@ -322,7 +328,7 @@ impl SessionActor {
         let port = self.store.port();
         port.live(turn, live.clone()).await?;
         let (tx, rx) = tokio::sync::watch::channel(live);
-        let mut jobs: FuturesOrdered<_> = calls
+        let mut jobs: FuturesUnordered<_> = calls
             .into_iter()
             .enumerate()
             .map(|(i, call)| {
@@ -332,7 +338,9 @@ impl SessionActor {
                 let p = self.profile.clone();
                 let approved = self.approved;
                 async move {
-                    let done = work::run_scoped(p, &call, args, turn, ctx, approved).await;
+                    let mut done = work::run_scoped(p, &call, args, turn, ctx, approved).await;
+                    let n = done.admit_images(image_room);
+                    work::bound(&mut done.out, room.saturating_sub(n));
                     (call, done)
                 }
             })
@@ -342,9 +350,8 @@ impl SessionActor {
         self.work = Some(Work {
             join: tokio::spawn(async move {
                 let run = async move {
-                    // Preserve deterministic result budgets while publishing
-                    // each finished prefix. The last result must follow the
-                    // worker join so it cannot start a new model prematurely.
+                    // Each observation is independent. The final result
+                    // follows the worker join, before the next model dispatch.
                     while let Some(result) = jobs.next().await {
                         if jobs.is_empty() {
                             return vec![result];

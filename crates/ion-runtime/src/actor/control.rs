@@ -84,7 +84,7 @@ impl SessionActor {
                         Some(results) => results.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if self.stop_hook.is_none() => {
+                } => {
                     self.complete_tool(call, done).await?;
                 }
                 out = async {
