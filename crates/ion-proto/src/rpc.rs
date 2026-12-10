@@ -170,8 +170,9 @@ async fn commands<'a>(
     // most QUEUE data commands are in flight; Interrupt bypasses the cap
     // so stop never queues behind data work. Replies may complete out of
     // order; ids correlate them. Futures borrow the session for this
-    // call's scope only — EOF and Close drain every in-flight command
-    // before returning, so nothing outlives the serve loop.
+    // call's scope only. EOF discards outstanding reply waits; the
+    // session owner still stops and joins any admitted work. A draining
+    // Close waits for replies unless the peer disconnects.
     let mut line = Line::default();
     let mut in_flight: InFlight<'_> = futures_util::stream::FuturesUnordered::new();
     loop {
@@ -184,12 +185,7 @@ async fn commands<'a>(
             }
             req = line.read(reader) => {
                 let req = match req {
-                    Ok(None) => {
-                        while let Some(done) = in_flight.next().await {
-                            done?;
-                        }
-                        return Ok(End::Eof);
-                    }
+                    Ok(None) => return Ok(End::Eof),
                     Ok(Some(_)) => {
                         let req = serde_json::from_slice::<Request>(&line.buf).map_err(Into::into);
                         line.buf.clear();
@@ -216,16 +212,34 @@ async fn commands<'a>(
                 };
                 match cmd {
                     Command::Close { mode } => {
-                        while let Some(done) = in_flight.next().await {
-                            done?;
+                        let mode = mode.unwrap_or_default();
+                        if mode == CloseMode::Drain {
+                            let mut lost = std::pin::pin!(eof(reader));
+                            while !in_flight.is_empty() {
+                                tokio::select! {
+                                    biased;
+                                    done = in_flight.next() => {
+                                        if let Some(done) = done {
+                                            done?;
+                                        }
+                                    }
+                                    end = &mut lost => {
+                                        end?;
+                                        return Ok(End::Eof);
+                                    }
+                                }
+                            }
                         }
+                        // Stop-and-join must not wait for requests that need
+                        // that stop to complete. Only reply waits are dropped.
+                        drop(in_flight);
                         let slot = tx
                             .reserve()
                             .await
                             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
                         return Ok(End::Close {
                             id,
-                            mode: mode.unwrap_or_default(),
+                            mode,
                             slot,
                         });
                     }

@@ -423,7 +423,7 @@ async fn live_and_settled_notifications_carry_the_revision_cut() {
 }
 
 #[tokio::test]
-async fn interrupt_replies_while_tool_restoration_is_blocked() {
+async fn shutdown_and_interrupt_join_blocked_tool_restoration() {
     use ion_core::SessionId;
     use ion_runtime::{CancellationToken, RestoreTools};
 
@@ -454,58 +454,78 @@ async fn interrupt_replies_while_tool_restoration_is_blocked() {
         }
     }
 
-    let entered = Arc::new(Semaphore::new(0));
-    let gate = Arc::new(Semaphore::new(0));
-    let rt = Runtime::builder(ScriptedProvider::new([say("recovered")]), model())
-        .build()
-        .unwrap()
-        .with_tool_restorer(Arc::new(Gate {
-            entered: entered.clone(),
-            release: gate.clone(),
-        }));
-    let dir = Dir::new();
-    let path = dir.0.join("journal.db");
-    let mut db = SqliteJournal::open_new(&path, SessionId("recovery-lane".into())).unwrap();
-    let start = TurnMachine::step(
-        &db.head().unwrap(),
-        None,
-        Event::Submit {
-            key: None,
-            input: Message {
-                role: Role::User,
-                parts: vec![ContentPart::Text("resume".into())],
+    for mode in ["interrupt", "eof", "stop_and_join"] {
+        let entered = Arc::new(Semaphore::new(0));
+        let gate = Arc::new(Semaphore::new(0));
+        let rt = Runtime::builder(ScriptedProvider::new([say("recovered")]), model())
+            .build()
+            .unwrap()
+            .with_tool_restorer(Arc::new(Gate {
+                entered: entered.clone(),
+                release: gate.clone(),
+            }));
+        let dir = Dir::new();
+        let path = dir.0.join("journal.db");
+        let mut db = SqliteJournal::open_new(&path, SessionId("recovery-lane".into())).unwrap();
+        let start = TurnMachine::step(
+            &db.head().unwrap(),
+            None,
+            Event::Submit {
+                key: None,
+                input: Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text("resume".into())],
+                },
+                authority: rt.profile().authority(),
+                wall_ms: WallMs(1),
             },
-            authority: rt.profile().authority(),
-            wall_ms: WallMs(1),
-        },
-    )
-    .unwrap();
-    db.commit(start.plan.unwrap()).unwrap();
-    let active = db.head().unwrap().active.unwrap();
-    drop(db);
+        )
+        .unwrap();
+        db.commit(start.plan.unwrap()).unwrap();
+        let active = db.head().unwrap().active.unwrap();
+        drop(db);
 
-    let (mut client, task) = rpc(rt.open_existing(&path).await.unwrap(), 4096);
-    client
-        .send(json!({"id":"r","cmd":"resume","turn":active.turn,"expected_generation":active.generation}))
-        .await;
-    // Wait until restoration is actually in flight, so the interrupt
-    // deterministically races a registered recovery job, not the mailbox.
-    let _entered = timeout(DEADLINE, entered.acquire()).await.unwrap().unwrap();
-    client.send(json!({"id":"i","cmd":"interrupt"})).await;
-    // The gate is still shut: with sequential dispatch the interrupt reply
-    // could not arrive until restoration finished (i.e. never, here).
-    // Both replies are collected without discarding either: the resume
-    // error lands before the joined interrupt report.
-    let mut replies = std::collections::HashMap::new();
-    while !replies.contains_key("r") || !replies.contains_key("i") {
-        let (m, _) = client.recv().await;
-        if let Some(id) = m["id"].as_str() {
-            replies.insert(id.to_string(), m);
+        let (mut client, task) = rpc(rt.open_existing(&path).await.unwrap(), 4096);
+        client
+            .send(json!({"id":"r","cmd":"resume","turn":active.turn,"expected_generation":active.generation}))
+            .await;
+        // Wait until restoration is actually in flight, so the interrupt
+        // deterministically races a registered recovery job, not the mailbox.
+        let _entered = timeout(DEADLINE, entered.acquire()).await.unwrap().unwrap();
+        match mode {
+            "eof" => {
+                client.eof().await;
+                joined(task).await;
+                assert!(SqliteJournal::open_existing(&path).is_ok());
+                continue;
+            }
+            "stop_and_join" => {
+                client
+                    .send(json!({"id":"c","cmd":"close","mode":"stop_and_join"}))
+                    .await;
+                assert_eq!(client.reply("c").await["type"], "closed");
+                joined(task).await;
+                assert!(SqliteJournal::open_existing(&path).is_ok());
+                continue;
+            }
+            _ => {}
         }
+        client.send(json!({"id":"i","cmd":"interrupt"})).await;
+        // The gate is still shut: with sequential dispatch the interrupt reply
+        // could not arrive until restoration finished (i.e. never, here).
+        // Both replies are collected without discarding either: the resume
+        // error lands before the joined interrupt report.
+        let mut replies = std::collections::HashMap::new();
+        while !replies.contains_key("r") || !replies.contains_key("i") {
+            let (m, _) = client.recv().await;
+            if let Some(id) = m["id"].as_str() {
+                replies.insert(id.to_string(), m);
+            }
+        }
+        assert_eq!(replies["i"]["type"], "interrupted", "{}", replies["i"]);
+        assert_eq!(replies["r"]["type"], "error", "{}", replies["r"]);
+        client.send(json!({"id":"c","cmd":"close"})).await;
+        assert_eq!(client.reply("c").await["type"], "closed");
+        joined(task).await;
     }
-    assert_eq!(replies["i"]["type"], "interrupted", "{}", replies["i"]);
-    assert_eq!(replies["r"]["type"], "error", "{}", replies["r"]);
-    client.send(json!({"id":"c","cmd":"close"})).await;
-    assert_eq!(client.reply("c").await["type"], "closed");
-    joined(task).await;
 }
