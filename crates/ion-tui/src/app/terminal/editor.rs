@@ -50,8 +50,9 @@ pub(super) async fn edit<W: Write>(
         },
         Err(err) => Err(err),
     };
-    signal.editor_done()?;
     resume(app, tty, out)?;
+    // The editor owns interrupts until the terminal has been reclaimed.
+    signal.editor_done()?;
     #[cfg(unix)]
     if result
         .as_ref()

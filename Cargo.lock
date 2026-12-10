@@ -1167,6 +1167,7 @@ dependencies = [
  "ion-wire",
  "pulldown-cmark",
  "rustix",
+ "signal-hook",
  "tempfile",
  "thiserror",
  "tokio",

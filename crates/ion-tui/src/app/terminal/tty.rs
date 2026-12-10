@@ -296,7 +296,7 @@ fn input_tracks_paste_across_reads() {
 
 pub(super) struct Shutdown {
     term: tokio::signal::unix::Signal,
-    int: tokio::signal::unix::Signal,
+    int: Interrupt,
     quit: tokio::signal::unix::Signal,
     hup: tokio::signal::unix::Signal,
 }
@@ -306,7 +306,7 @@ impl Shutdown {
         use tokio::signal::unix::{SignalKind, signal};
         Ok(Self {
             term: signal(SignalKind::terminate())?,
-            int: signal(SignalKind::interrupt())?,
+            int: Interrupt::new()?,
             quit: signal(SignalKind::quit())?,
             hup: signal(SignalKind::hangup())?,
         })
@@ -319,15 +319,61 @@ impl Shutdown {
                 _ = self.term.recv() => return Ok(143),
                 _ = self.hup.recv() => return Ok(129),
                 _ = self.quit.recv() => return Ok(131),
-                _ = self.int.recv() => if !editor { return Ok(130) },
+                res = self.int.recv() => {
+                    res?;
+                    if !editor { return Ok(130); }
+                },
             }
         }
     }
 
     pub fn editor_done(&mut self) -> io::Result<()> {
-        // The child shares the foreground group. Don't replay its pending Ctrl-C in raw mode.
-        use tokio::signal::unix::{SignalKind, signal};
-        self.int = signal(SignalKind::interrupt())?;
-        Ok(())
+        self.int.drain().map(|_| ())
+    }
+}
+
+// Unlike Tokio's asynchronous signal broadcast, this pipe records SIGINT
+// at delivery. A late reactor notification cannot resurrect a drained signal.
+struct Interrupt {
+    read: tokio::net::UnixStream,
+    id: signal_hook::SigId,
+}
+
+impl Interrupt {
+    fn new() -> io::Result<Self> {
+        let (read, write) = std::os::unix::net::UnixStream::pair()?;
+        read.set_nonblocking(true)?;
+        let read = tokio::net::UnixStream::from_std(read)?;
+        let id = signal_hook::low_level::pipe::register(signal_hook::consts::SIGINT, write)?;
+        Ok(Self { read, id })
+    }
+
+    fn drain(&self) -> io::Result<bool> {
+        let mut seen = false;
+        let mut buf = [0; 256];
+        loop {
+            match self.read.try_read(&mut buf) {
+                Ok(0) => return Err(io::ErrorKind::BrokenPipe.into()),
+                Ok(_) => seen = true,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(seen),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    async fn recv(&self) -> io::Result<()> {
+        loop {
+            self.read.readable().await?;
+            if self.drain()? {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        signal_hook::low_level::unregister(self.id);
     }
 }
