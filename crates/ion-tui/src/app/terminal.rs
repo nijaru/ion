@@ -215,7 +215,11 @@ mod local {
         app.viewport.artifacts.enable();
         loop {
             let now = Instant::now();
-            let open = tty.read(now, events)?;
+            if !tty.read(now, events)? {
+                // No terminal remains to authorize new input or observe a reply.
+                // Return custody to the session owner; the CLI stops and joins.
+                return Ok(None);
+            }
             app.input(events)?;
             if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit))
                 && let Some(cancel) = &recovery
@@ -252,7 +256,7 @@ mod local {
                 clear_dock(app, out, false).await?;
                 return Ok(None);
             }
-            let mut drained = open && events.is_empty();
+            let mut drained = events.is_empty();
             #[cfg(unix)]
             {
                 drained &= !tty.input_pending();
@@ -362,15 +366,10 @@ mod local {
                     }
                 }
             }
-            if open {
-                match app.render_with_cursor(now, out, || tty.recover_cursor()) {
-                    Ok(_) => app.complete.acknowledge(out),
-                    Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
-                    Err(err) => return Err(err),
-                }
-            } else if events.is_empty() && command.is_none() {
-                clear_dock(app, out, false).await?;
-                return Ok(None);
+            match app.render_with_cursor(now, out, || tty.recover_cursor()) {
+                Ok(_) => app.complete.acknowledge(out),
+                Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
+                Err(err) => return Err(err),
             }
 
             if artifact.is_none() {

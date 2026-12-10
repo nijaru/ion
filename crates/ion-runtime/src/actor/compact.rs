@@ -8,7 +8,7 @@ use ion_core::{
     Seq, TurnId, context::project_with_usage, estimate_context_tokens, plan_compaction,
     prepare_compaction_prefix, project_pruned, project_with_envelope,
 };
-use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError};
+use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError, WireFormat};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -186,16 +186,12 @@ impl SessionActor {
         // Record only after the hint append: the anchor must describe the
         // exact prefix the provider sees, or continuation would replay the
         // ephemeral note as part of the continued input.
-        self.sent = p
-            .provider
-            .replay_scope()
+        let format = p.provider.wire_format();
+        let scope = p.provider.replay_scope();
+        self.sent = scope
+            .filter(|_| matches!(format, Some(WireFormat::Responses | WireFormat::CodexResponses)))
             .map(|scope| continuation::sent(&req, scope, p.model.clone()));
-        req.continuation = continuation::attach(
-            self.anchor.as_ref(),
-            &req,
-            p.provider.replay_scope(),
-            p.provider.wire_format(),
-        );
+        req.continuation = continuation::attach(self.anchor.as_ref(), &req, scope, format);
         let port = self.store.port();
         self.work = Some(Work {
             join: tokio::spawn(async move {

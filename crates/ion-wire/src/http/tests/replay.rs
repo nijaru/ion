@@ -118,8 +118,11 @@ fn declared_scope_folding_is_canonical_and_injective() {
     );
     assert_ne!(
         client_with(&[("x-org", "same")], &["x-org", "x-team"]).replay_scope(None),
-        client_with(&[("x-org", "same"), ("x-team", "same")], &["x-org", "x-team"])
-            .replay_scope(None)
+        client_with(
+            &[("x-org", "same"), ("x-team", "same")],
+            &["x-org", "x-team"]
+        )
+        .replay_scope(None)
     );
     // An explicit account folds with declared values without colliding with
     // either identity alone.
