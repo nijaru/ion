@@ -188,7 +188,10 @@ impl Journal for MemJournal {
 
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError> {
         Ok(self.keys.get(key).cloned().map(|mut rec| {
-            rec.ended = self.outcomes.get(&rec.turn).map(|(outcome, _)| outcome.clone());
+            rec.ended = self
+                .outcomes
+                .get(&rec.turn)
+                .map(|(outcome, _)| outcome.clone());
             rec
         }))
     }

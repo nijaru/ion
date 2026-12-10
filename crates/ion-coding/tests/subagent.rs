@@ -61,16 +61,24 @@ fn rt(p: Arc<ScriptedProvider>) -> ion_runtime::RuntimeBuilder {
 }
 
 async fn results(s: &Session) -> Vec<(ToolStatus, String)> {
-    s.page(Seq(0), 256)
+    let mut rows: Vec<_> = s
+        .page(Seq(0), 256)
         .await
         .unwrap()
         .into_iter()
         .filter_map(|rec| match rec.entry {
             Entry::ToolResult {
-                status, model_view, ..
-            } => Some((status, model_view)),
+                occ,
+                status,
+                model_view,
+                ..
+            } => Some((occ, status, model_view)),
             _ => None,
         })
+        .collect();
+    rows.sort_unstable_by_key(|(occ, _, _)| *occ);
+    rows.into_iter()
+        .map(|(_, status, view)| (status, view))
         .collect()
 }
 
