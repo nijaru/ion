@@ -197,6 +197,7 @@ async fn seatbelt_request_hard_refuses_instead_of_downgrading() {
     );
 }
 
+#[cfg(not(target_os = "linux"))]
 #[tokio::test]
 async fn unimplemented_landlock_hard_refuses_instead_of_downgrading() {
     let dir = tempdir().unwrap();

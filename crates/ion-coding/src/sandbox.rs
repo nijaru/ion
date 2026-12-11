@@ -140,33 +140,37 @@ fn landlock_launch(_: &OsStr, _: &[OsString], _: &Path) -> Result<Launch, ToolEr
 
 // Landlock access-right bits (uapi <linux/landlock.h>), in ABI order.
 #[cfg(any(target_os = "linux", test))]
-const FS_READ_FILE: u64 = 1 << 0;
+const FS_EXECUTE: u64 = 1 << 0;
 #[cfg(any(target_os = "linux", test))]
 const FS_WRITE_FILE: u64 = 1 << 1;
 #[cfg(any(target_os = "linux", test))]
-const FS_READ_DIR: u64 = 1 << 2;
+const FS_READ_FILE: u64 = 1 << 2;
 #[cfg(any(target_os = "linux", test))]
-const FS_WRITE_DIR: u64 = 1 << 3;
+const FS_READ_DIR: u64 = 1 << 3;
 #[cfg(any(target_os = "linux", test))]
-const FS_MAKE_DIR: u64 = 1 << 4;
+const FS_REMOVE_DIR: u64 = 1 << 4;
 #[cfg(any(target_os = "linux", test))]
-const FS_MAKE_REG: u64 = 1 << 5;
+const FS_REMOVE_FILE: u64 = 1 << 5;
 #[cfg(any(target_os = "linux", test))]
-const FS_MAKE_SOCK: u64 = 1 << 6;
+const FS_MAKE_CHAR: u64 = 1 << 6;
 #[cfg(any(target_os = "linux", test))]
-const FS_MAKE_FIFO: u64 = 1 << 7;
+const FS_MAKE_DIR: u64 = 1 << 7;
 #[cfg(any(target_os = "linux", test))]
-const FS_MAKE_BLOCK: u64 = 1 << 8;
+const FS_MAKE_REG: u64 = 1 << 8;
 #[cfg(any(target_os = "linux", test))]
-const FS_MAKE_CHAR: u64 = 1 << 9;
+const FS_MAKE_SOCK: u64 = 1 << 9;
 #[cfg(any(target_os = "linux", test))]
-const FS_REFER: u64 = 1 << 10;
+const FS_MAKE_FIFO: u64 = 1 << 10;
 #[cfg(any(target_os = "linux", test))]
-const FS_TRUNCATE: u64 = 1 << 11;
+const FS_MAKE_BLOCK: u64 = 1 << 11;
 #[cfg(any(target_os = "linux", test))]
-const FS_IOCTL_DEV: u64 = 1 << 12;
+const FS_MAKE_SYM: u64 = 1 << 12;
 #[cfg(any(target_os = "linux", test))]
-const FS_EXECUTE: u64 = 1 << 13;
+const FS_REFER: u64 = 1 << 13;
+#[cfg(any(target_os = "linux", test))]
+const FS_TRUNCATE: u64 = 1 << 14;
+#[cfg(any(target_os = "linux", test))]
+const FS_IOCTL_DEV: u64 = 1 << 15;
 #[cfg(target_os = "linux")]
 const NET_TCP_BIND: u64 = 1 << 0;
 #[cfg(target_os = "linux")]
@@ -177,18 +181,21 @@ const NET_TCP_CONNECT: u64 = 1 << 1;
 /// the granted roots.
 #[cfg(any(target_os = "linux", test))]
 fn fs_mask(abi: i32) -> u64 {
-    let mut mask = FS_READ_FILE
+    let mut mask = FS_EXECUTE
         | FS_WRITE_FILE
+        | FS_READ_FILE
         | FS_READ_DIR
-        | FS_WRITE_DIR
+        | FS_REMOVE_DIR
+        | FS_REMOVE_FILE
+        | FS_MAKE_CHAR
         | FS_MAKE_DIR
         | FS_MAKE_REG
         | FS_MAKE_SOCK
         | FS_MAKE_FIFO
         | FS_MAKE_BLOCK
-        | FS_MAKE_CHAR;
+        | FS_MAKE_SYM;
     if abi >= 2 {
-        mask |= FS_REFER | FS_TRUNCATE | FS_EXECUTE;
+        mask |= FS_REFER | FS_TRUNCATE;
     }
     if abi >= 3 {
         mask |= FS_IOCTL_DEV;
@@ -198,12 +205,8 @@ fn fs_mask(abi: i32) -> u64 {
 
 /// Read+execute rights for system trees (binaries, libraries, config).
 #[cfg(any(target_os = "linux", test))]
-fn fs_read_exec(abi: i32) -> u64 {
-    let mut mask = FS_READ_FILE | FS_READ_DIR;
-    if abi >= 2 {
-        mask |= FS_EXECUTE;
-    }
-    mask
+fn fs_read_exec(_abi: i32) -> u64 {
+    FS_READ_FILE | FS_READ_DIR | FS_EXECUTE
 }
 
 /// One classic-BPF instruction (`struct sock_filter` layout).
@@ -531,7 +534,7 @@ mod tests {
 
     #[test]
     fn fs_masks_grow_with_abi_and_stay_within_defined_bits() {
-        let defined = (1 << 14) - 1;
+        let defined = (1 << 16) - 1;
         let mut prev = 0;
         for abi in 1..=6 {
             let mask = fs_mask(abi);
@@ -542,8 +545,9 @@ mod tests {
             assert_eq!(exec & !mask, 0, "abi {abi}");
             assert!(exec & FS_READ_FILE != 0 && exec & FS_READ_DIR != 0);
         }
-        assert_eq!(fs_mask(1) & FS_EXECUTE, 0);
-        assert_ne!(fs_mask(2) & FS_EXECUTE, 0);
+        assert_ne!(fs_mask(1) & FS_EXECUTE, 0);
+        assert_eq!(fs_mask(1) & FS_REFER, 0);
+        assert_ne!(fs_mask(2) & FS_REFER, 0);
         assert_ne!(fs_mask(3) & FS_IOCTL_DEV, 0);
     }
 
