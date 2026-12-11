@@ -10,6 +10,63 @@ fn submit(text: &str) -> Event {
 }
 
 #[test]
+fn recovery_keeps_an_observed_checkpoint_but_does_not_replay_its_sibling() {
+    let mut j = MemJournal::new(sid());
+    let mut tools = auth("model").tools().to_vec();
+    tools.push(ToolFingerprint {
+        name: "compact".into(),
+        ..tools[0].clone()
+    });
+    let authority = Authority::new(auth("model").model().clone(), tools, [0; 32]);
+    let mut start = super::submit("finish work");
+    if let Event::Submit { authority: a, .. } = &mut start {
+        *a = authority.clone();
+    }
+    let attempt = model(&run(&mut j, start));
+    let request = CompactRequest {
+        instructions: Some("keep progress".into()),
+        continue_after_compaction: true,
+    };
+    let checkpoint = ContentPart::ToolCall {
+        id: "checkpoint".into(),
+        name: "compact".into(),
+        args: json!(request),
+        replay: None,
+    };
+    let step = run(
+        &mut j,
+        done(attempt, StopReason::ToolUse, vec![checkpoint, call()]),
+    );
+    let mut observed = observe(&calls(&step)[0], "scheduled", None);
+    if let Event::ToolObserved { compact, .. } = &mut observed {
+        *compact = Some(request);
+    }
+    assert!(run(&mut j, observed).effects.is_empty());
+    let mut j = j.reopen();
+    let mut recover = resume("model");
+    if let Event::Resume { authority: a, .. } = &mut recover {
+        *a = authority;
+    }
+    let step = run(&mut j, recover);
+    assert!(matches!(step.effects.as_slice(), [Effect::Compact {
+        instructions: Some(text), continuation: Some(TurnId(2))
+    }] if text == "keep progress"));
+    assert!(j.all_records().unwrap().iter().any(|r| matches!(&r.entry,
+        Entry::ToolResult { tool, status: ToolStatus::Unknown, .. } if tool == "tool"
+    )));
+    let active = j.head().unwrap().active.unwrap();
+    assert_eq!(active.prompt, Some(PromptOrigin::Continuation));
+    assert_eq!(active.turn, TurnId(2));
+    assert_eq!(
+        j.lookup_key(&RequestKey("request".into()))
+            .unwrap()
+            .unwrap()
+            .ended,
+        Some(TurnOutcome::Completed)
+    );
+}
+
+#[test]
 fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     let mut j = MemJournal::new(sid());
     let a = model(&run(&mut j, submit("previous work")));
