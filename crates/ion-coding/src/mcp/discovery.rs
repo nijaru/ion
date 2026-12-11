@@ -64,7 +64,7 @@ impl McpManager {
                 let mcp = mcp.clone();
                 async move { mcp.search(args, ctx).await }
             },
-        ).with_replay(ReplayPolicy::Idempotent).with_execution_identity("ion-coding:mcp_search:v1");
+        ).with_execution_policy(self.policy.clone()).with_replay(ReplayPolicy::Idempotent).with_execution_identity("ion-coding:mcp_search:v1");
         let mcp = self.clone();
         let activate = fn_tool(
             spec(
@@ -80,6 +80,7 @@ impl McpManager {
                 async move { mcp.activate(args, ctx).await }
             },
         )
+        .with_execution_policy(self.policy.clone())
         .with_execution_identity("ion-coding:mcp_activate:v1");
         vec![Arc::new(search), Arc::new(activate)]
     }
@@ -215,8 +216,8 @@ impl McpManager {
 impl Tool for RemoteTool {
     // Stdio servers spawn through the sandbox launch seam (enforce or
     // hard-refuse); http servers execute nothing locally.
-    fn supports_policy(&self, _: &Policy) -> bool {
-        true
+    fn supports_policy(&self, policy: &Policy) -> bool {
+        &self.mcp.policy == policy
     }
 
     fn spec(&self) -> ToolSpec {

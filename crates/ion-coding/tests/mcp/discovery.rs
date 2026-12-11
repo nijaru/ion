@@ -126,12 +126,17 @@ async fn restores_recorded_names_and_checks_remote_configuration_identity() {
         ids,
         ["ion-coding:mcp_search:v1", "ion-coding:mcp_activate:v1"]
     );
-    assert_eq!(
-        catalog
-            .extend(a.restore(names.to_vec(), Default::default()).await.unwrap())
-            .unwrap(),
-        [ECHO]
-    );
+    let restored = a.restore(names.to_vec(), Default::default()).await.unwrap();
+    let other = ion_runtime::Policy {
+        permissions: ion_runtime::HostPermissions::Seatbelt,
+        ..Default::default()
+    };
+    assert!(!a.supports_policy(&other));
+    for tool in a.discovery_tools().iter().chain(&restored) {
+        assert!(tool.supports_policy(&Default::default()));
+        assert!(!tool.supports_policy(&other));
+    }
+    assert_eq!(catalog.extend(restored).unwrap(), [ECHO]);
     assert_eq!(
         fs::read_to_string(dir.path().join("pids"))
             .unwrap()

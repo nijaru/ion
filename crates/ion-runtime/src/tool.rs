@@ -223,6 +223,7 @@ pub struct TypedTool<A, F> {
     spec: ToolSpec,
     replay: ReplayPolicy,
     identity: String,
+    policy: Option<crate::Policy>,
     exec: F,
     args: PhantomData<fn(A)>,
 }
@@ -238,11 +239,18 @@ where
         exec,
         replay: ReplayPolicy::Unsafe,
         identity: format!("{:?}", TypeId::of::<F>()),
+        policy: None,
         args: PhantomData,
     }
 }
 
 impl<A, F> TypedTool<A, F> {
+    /// Bind a trusted implementation that enforces exactly this launch policy.
+    pub fn with_execution_policy(mut self, policy: crate::Policy) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
     pub fn with_execution_identity(mut self, id: impl Into<String>) -> Self {
         self.identity = id.into();
         self
@@ -260,6 +268,13 @@ where
     F: Fn(A, ToolContext) -> Fut + Send + Sync,
     Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
 {
+    fn supports_policy(&self, policy: &crate::Policy) -> bool {
+        match &self.policy {
+            Some(bound) => bound == policy,
+            None => policy.permissions == crate::HostPermissions::Unsandboxed,
+        }
+    }
+
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
     }

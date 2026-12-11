@@ -54,6 +54,11 @@ impl SessionActor {
             let Some(auth) = self.passive_authority(Some(&proof)).await? else {
                 return Ok(None);
             };
+            if auth.model() != &self.profile.model
+                || !restorer.supports_policy(&self.profile.policy)
+            {
+                return Err(MachineError::AuthorityMismatch.into());
+            }
             let names = auth.tools().iter().map(|t| t.name.clone()).collect();
             let cancel = cancel.clone();
             let work = tokio::spawn(async move { restorer.restore(names, cancel).await });

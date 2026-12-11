@@ -110,6 +110,11 @@ pub type RestoredTools<'a> = std::pin::Pin<
 >;
 
 pub trait RestoreTools: Send + Sync {
+    /// Discovery can itself start processes before restored tools are authorized.
+    fn supports_policy(&self, policy: &crate::Policy) -> bool {
+        policy.permissions == crate::HostPermissions::Unsandboxed
+    }
+
     /// On cancellation, stop discovery and join any owned work before returning.
     fn restore(&self, names: Vec<String>, cancel: CancellationToken) -> RestoredTools<'_>;
 }

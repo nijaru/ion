@@ -26,6 +26,7 @@ const CATALOG_BYTES: usize = 2 * 1024 * 1024;
 pub struct McpManager {
     pub(super) servers: Arc<BTreeMap<String, Remote>>,
     pub(super) closed: CancellationToken,
+    pub(super) policy: ion_runtime::Policy,
 }
 
 pub(super) struct Remote {
@@ -65,8 +66,7 @@ impl McpManager {
     }
 
     /// Carries the session execution policy so stdio spawns launch under the
-    /// requested OS sandbox. Policy is not part of the server fingerprint;
-    /// authority hashing is owned by W4-2.
+    /// requested OS sandbox. The runtime binds policy in the session authority.
     pub fn with_policy(cfg: McpConfig, env: ChildEnv, policy: ion_runtime::Policy) -> Self {
         let servers = cfg
             .servers
@@ -85,6 +85,7 @@ impl McpManager {
         Self {
             servers: Arc::new(servers),
             closed: CancellationToken::new(),
+            policy,
         }
     }
 
@@ -199,6 +200,10 @@ impl McpManager {
 }
 
 impl RestoreTools for McpManager {
+    fn supports_policy(&self, policy: &ion_runtime::Policy) -> bool {
+        &self.policy == policy
+    }
+
     fn restore(&self, names: Vec<String>, cancel: CancellationToken) -> RestoredTools<'_> {
         Box::pin(async move {
             let gate = Gate::new(&cancel, &self.closed);
