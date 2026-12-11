@@ -107,6 +107,29 @@ async fn interrupt_stops_work_with_a_full_reply_queue() {
 }
 
 #[tokio::test]
+async fn blocked_interrupt_replies_have_a_hard_limit() {
+    let rt = Runtime::builder(
+        ScriptedProvider::default(),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let (tx, _rx) = mpsc::channel(1);
+    tx.send(Vec::new()).await.unwrap();
+    let input = "{\"cmd\":\"interrupt\"}\n".repeat(MAX_PENDING + 2);
+    let mut reader = input.as_bytes();
+    assert!(matches!(
+        commands(&session, &mut reader, &tx).await,
+        Err(ProtoError::Backpressure)
+    ));
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupt_bypasses_saturated_pending_bytes() {
     let rt = Runtime::builder(
         ScriptedProvider::default(),

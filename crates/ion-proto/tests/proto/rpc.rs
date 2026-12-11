@@ -25,6 +25,7 @@ async fn admission_is_immediate_keyed_and_observable() {
     let Response::Admitted {
         turn,
         existing: false,
+        status: None,
     } = reply.response
     else {
         panic!("{reply:?}")
@@ -36,8 +37,9 @@ async fn admission_is_immediate_keyed_and_observable() {
     client.send(retry.clone()).await;
     assert_eq!(
         client.reply("retry").await,
-        json!({"id":"retry", "type":"admitted", "turn":turn, "existing":true})
+        json!({"id":"retry", "type":"admitted", "turn":turn, "existing":true, "status":"active"})
     );
+    let mut settled_retry = retry.clone();
     retry["id"] = json!("conflict");
     retry["text"] = json!("different");
     client.send(retry).await;
@@ -60,10 +62,58 @@ async fn admission_is_immediate_keyed_and_observable() {
     let settled = client.find(|m| m["type"] == "turn_settled").await.0;
     assert_eq!(settled["turn"], json!(turn));
     assert_eq!(settled["outcome"], json!(TurnOutcome::Completed));
+    settled_retry["id"] = json!("again");
+    client.send(settled_retry).await;
+    assert_eq!(
+        client.reply("again").await["status"],
+        json!({"settled":"Completed"})
+    );
     client
         .send(json!({"id":"close", "cmd":"close", "mode":"stop_and_join"}))
         .await;
     assert_eq!(client.reply("close").await["type"], "closed");
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn settlement_identifies_the_interruptible_continuation_during_summary() {
+    let (summary, start, _go) = gated(vec![say("summary")]);
+    let script = ScriptedProvider::new([response(
+        StopReason::ToolUse,
+        vec![ContentPart::ToolCall {
+            id: "compact".into(),
+            name: "compact".into(),
+            args: json!({"continue_after_compaction": true}),
+            replay: None,
+        }],
+    )]);
+    let rt = Runtime::builder(script, model())
+        .tools(vec![Arc::new(ion_runtime::CompactTool)])
+        .compaction(ion_runtime::CompactionPolicy {
+            summarizer: Some((Arc::new(summary), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client
+        .send(json!({"id":"s","cmd":"submit","text":"finish"}))
+        .await;
+    started(&start).await;
+    let end = client.find(|msg| msg["type"] == "turn_settled").await.0;
+    assert_eq!(end["turn"], 1);
+    assert_eq!(end["continuation"], 2);
+    client.send(json!({"id":"q","cmd":"status"})).await;
+    let status = client.reply("q").await;
+    assert_eq!(status["active_turn"], 2);
+    assert_eq!(status["compacting"], true);
+    client.send(json!({"id":"stop","cmd":"interrupt"})).await;
+    assert_eq!(client.reply("stop").await["type"], "interrupted");
+    client.send(json!({"id":"after","cmd":"status"})).await;
+    let after = client.reply("after").await;
+    assert_eq!(after["compacting"], false);
+    assert_eq!(after["active_turn"], Value::Null);
+    client.eof().await;
     joined(task).await;
 }
 

@@ -51,10 +51,14 @@ pub enum Response {
     Admitted {
         turn: TurnId,
         existing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ion_runtime::ReceiptStatus>,
     },
     Steered {
         turn: TurnId,
         existing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ion_runtime::ReceiptStatus>,
     },
     Interrupted {
         cleanup_errors: Vec<String>,
@@ -73,6 +77,8 @@ pub enum Response {
         rev: Seq,
         active_turn: Option<TurnId>,
         passive: bool,
+        #[serde(default)]
+        compacting: bool,
         generation: Option<u64>,
     },
     Closed {
@@ -138,8 +144,13 @@ pub enum Notification {
         #[serde(with = "live")]
         live: LiveTail,
     },
+    Compacting {
+        active: bool,
+    },
     TurnSettled {
         turn: TurnId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuation: Option<TurnId>,
         outcome: TurnOutcome,
         rev: Seq,
     },

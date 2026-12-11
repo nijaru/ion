@@ -14,6 +14,8 @@ pub enum Notice {
     TurnSettled {
         turn: TurnId,
         outcome: TurnOutcome,
+        /// Next physical turn admitted in the same commit, if work continues.
+        continuation: Option<TurnId>,
         /// Committed revision at settlement: the resync cut a lagging
         /// observer catches up to via `Status` + `Entries`.
         rev: Seq,

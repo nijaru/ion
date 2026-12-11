@@ -196,14 +196,11 @@ async fn commands<'a>(
                     Err(err) => return Err(err.into()),
                 };
                 if !matches!(&req, Ok(Request { cmd: Command::Close { .. }, .. })) {
-                    // Interrupt is the escape hatch: admit it regardless of
-                    // pending count/bytes. Its future dispatches before
-                    // sending, so the stop lands even when nothing else can
-                    // make wire progress.
+                    // Reserve one extra frame for stop, even with a blocked writer.
                     let urgent = matches!(&req, Ok(Request { cmd: Command::Interrupt, .. }));
-                    if !urgent
-                        && (in_flight.len() >= MAX_PENDING
-                            || pending.saturating_add(bytes) > MAX_PENDING_BYTES)
+                    let extra = usize::from(urgent);
+                    if in_flight.len() >= MAX_PENDING + extra
+                        || pending.saturating_add(bytes) > MAX_PENDING_BYTES + extra * MAX_LINE_BYTES
                     {
                         return Err(ProtoError::Backpressure);
                     }
@@ -321,6 +318,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             Response::Admitted {
                 turn: adm.turn(),
                 existing: matches!(adm, Admission::Existing { .. }),
+                status: receipt_status(adm),
             }
         }
         Command::Steer {
@@ -333,6 +331,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             Response::Steered {
                 turn: adm.turn(),
                 existing: matches!(adm, Admission::Existing { .. }),
+                status: receipt_status(adm),
             }
         }
         Command::Interrupt => Response::Interrupted {
@@ -377,6 +376,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
                 rev: st.rev,
                 active_turn: st.active_turn,
                 passive: st.passive,
+                compacting: st.compacting,
                 generation: st.generation,
             }
         }
@@ -385,6 +385,13 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
         }
     };
     Ok(out)
+}
+
+fn receipt_status(admission: Admission) -> Option<ion_runtime::ReceiptStatus> {
+    match admission {
+        Admission::Started(_) => None,
+        Admission::Existing { status, .. } => Some(status),
+    }
 }
 
 fn input(text: String, images: Vec<ion_wire::ImageData>) -> Message {
@@ -413,9 +420,10 @@ async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
             msg = obs.recv() => {
                 let msg = match msg {
                     Some(Notice::Committed(rec)) => Notification::Committed { seq: rec.seq, entry: rec.entry },
-                    Some(Notice::TurnSettled { turn, outcome, rev }) => Notification::TurnSettled { turn, outcome, rev },
+                    Some(Notice::TurnSettled { turn, outcome, rev, continuation }) => Notification::TurnSettled { turn, outcome, rev, continuation },
                     Some(Notice::Live { rev, turn, tail: live }) => Notification::Live { rev, turn, live },
-                    Some(Notice::Compacting(_) | Notice::ContextTokens(_)) => continue,
+                    Some(Notice::Compacting(active)) => Notification::Compacting { active },
+                    Some(Notice::ContextTokens(_)) => continue,
                     Some(Notice::Lagged { dropped: n }) => {
                         dropped = dropped.saturating_add(n);
                         continue;

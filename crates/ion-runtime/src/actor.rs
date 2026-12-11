@@ -35,7 +35,8 @@ const COMMANDS: usize = 64;
 /// Lifecycle of a duplicate keyed admission's original turn, resolved at
 /// the actor boundary: a retrying caller learns whether to wait, recover
 /// explicitly, or read the settled outcome without dispatching anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReceiptStatus {
     Active,
     PassiveNeedsRecovery,
@@ -563,6 +564,10 @@ impl SessionActor {
                     turn,
                     outcome,
                     rev: rec.seq,
+                    continuation: effects.iter().find_map(|eff| match eff {
+                        ion_core::Effect::Compact { continuation, .. } => *continuation,
+                        _ => None,
+                    }),
                 });
             }
         }
