@@ -20,6 +20,8 @@ trap 'rm -rf -- "$ION_HOME"' EXIT
 "$ion" --version
 "$ion" use local smoke --wire chat --endpoint http://127.0.0.1:8080/v1
 "$ion" doctor
+doctor_json=$("$ion" doctor --json)
+[[ $doctor_json == *'"execution_policy":"Unsandboxed"'* ]]
 "$ion" models
 
 # Exercise print-mode validation offline before a journal can open.

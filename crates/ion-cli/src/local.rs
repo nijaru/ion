@@ -11,6 +11,7 @@ use ion_coding::{
     },
 };
 use ion_core::{Seq, SqliteHistory};
+use ion_runtime::Policy;
 use serde::Serialize;
 
 use crate::{Result, args::RouteArgs, setup};
@@ -180,16 +181,19 @@ pub fn doctor(json: bool) -> Result<bool> {
             #[serde(flatten)]
             report: &'a DoctorReport,
             compaction: Option<&'a CompactionSettings>,
+            execution_policy: String,
         }
         line(
             &mut out,
             &Report {
                 report: &report,
                 compaction: compaction.as_ref(),
+                execution_policy: format!("{:?}", Policy::default().permissions),
             },
         )?;
     } else {
         doctor_text(&mut out, &report)?;
+        writeln!(out, "execution policy: {}", Policy::default())?;
         if let Some(cfg) = compaction {
             writeln!(out, "auto compaction: {}", enabled(cfg.enabled))?;
             writeln!(out, "compaction hints: {}", enabled(cfg.hints))?;
