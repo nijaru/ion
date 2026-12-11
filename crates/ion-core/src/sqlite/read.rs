@@ -552,6 +552,43 @@ pub(super) fn verified_cut(
     fold(db, None, visit)
 }
 
+pub(super) enum ForkState {
+    Published(JournalHead),
+    Pending,
+}
+
+/// Classifies a fork destination after a failed publication attempt:
+/// fully published for `cut`, still at the pending format, or neither
+/// (ambiguous state the caller must preserve for inspection).
+pub(super) fn fork_state(
+    db: &Connection,
+    session: &SessionId,
+    cut: &ForkCut,
+) -> Result<ForkState, JournalError> {
+    // Read raw session/format first: `meta` rejects the pending format.
+    let (id, format): (String, i64) = db
+        .query_row(
+            "SELECT session_id, format_version FROM meta WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sqlite)?;
+    if SessionId(id) != *session {
+        return Err(storage("fork destination session does not match"));
+    }
+    if format == super::FORK_PENDING {
+        return Ok(ForkState::Pending);
+    }
+    if format != FORMAT {
+        return Err(storage("fork destination is neither published nor pending"));
+    }
+    let meta = meta(db)?;
+    if lineage(db, &meta)?.parent.as_ref() != Some(cut) {
+        return Err(storage("fork destination is neither published nor pending"));
+    }
+    Ok(ForkState::Published(fold(db, None, |_| {})?))
+}
+
 /// Verifies a settled prefix of the journal on the same terms as
 /// `verified_cut`, without requiring whole-journal meta to match the cut.
 pub(super) fn verified_through(db: &Connection, through: Seq) -> Result<JournalHead, JournalError> {

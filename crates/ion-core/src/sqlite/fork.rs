@@ -70,13 +70,47 @@ impl SqliteJournal {
             dest.writable()?;
             Ok(verified)
         })();
-        // After a publication attempt, preserve the journal for inspection.
-        // A lost acknowledgment is not evidence that the commit failed.
+        // After a publication attempt, a lost acknowledgment is not
+        // evidence that the commit failed: reconcile against the
+        // destination itself. Published forks report success, pending
+        // forks still under our lease are reclaimed, anything else is
+        // preserved for inspection.
+        if copied.is_err() && publishing {
+            let state = SqliteHistory::open(&dst).ok().and_then(|history| {
+                history
+                    .snapshot()
+                    .and_then(|snap| read::fork_state(&snap, &session, cut))
+                    .ok()
+            });
+            match state {
+                Some(read::ForkState::Published(head)) => return Ok(head),
+                Some(read::ForkState::Pending)
+                    if dest
+                        ._lease
+                        .as_ref()
+                        .is_some_and(|lease| lease.verify_lease().is_ok()) =>
+                {
+                    drop(dest);
+                    unlink_fork(&dst);
+                }
+                _ => {}
+            }
+            return copied;
+        }
         if copied.is_err() && !publishing && dest.writable().is_ok() {
             // Never unlink a replacement path after relinquishing the lease.
-            let _ = fs::remove_file(&dst);
+            unlink_fork(&dst);
         }
         copied
+    }
+}
+
+fn unlink_fork(dst: &Path) {
+    let base = dst.as_os_str().to_os_string();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut path = base.clone();
+        path.push(suffix);
+        let _ = fs::remove_file(Path::new(&path));
     }
 }
 

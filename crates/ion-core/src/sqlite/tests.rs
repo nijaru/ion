@@ -617,6 +617,29 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
             .as_deref(),
         Some("/root")
     );
+
+    // Publication reconciliation distinguishes published, pending, and
+    // ambiguous destinations.
+    let fork_id = SessionId("fork".into());
+    let dst_conn = Connection::open(&dst).unwrap();
+    assert!(matches!(
+        read::fork_state(&dst_conn, &fork_id, &cut).unwrap(),
+        read::ForkState::Published(head) if head.rev.0 >= 5
+    ));
+    dst_conn
+        .execute("UPDATE meta SET format_version = 0 WHERE id = 1", [])
+        .unwrap();
+    assert!(matches!(
+        read::fork_state(&dst_conn, &fork_id, &cut).unwrap(),
+        read::ForkState::Pending
+    ));
+    dst_conn
+        .execute("UPDATE meta SET format_version = 4 WHERE id = 1", [])
+        .unwrap();
+    dst_conn
+        .execute("UPDATE fork_origin SET digest = zeroblob(32)", [])
+        .unwrap();
+    assert!(read::fork_state(&dst_conn, &fork_id, &cut).is_err());
 }
 
 #[test]
