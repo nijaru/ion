@@ -177,6 +177,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
         tool(&mut app, seq, "bash", "ordinary output".into());
     }
     keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    finish_previews(&mut app);
     let committed = app.search.as_ref().unwrap().committed.as_ptr();
     assert_eq!(app.search.as_ref().unwrap().len(), 1);
     for (text, n) in [("partial nee", 0), ("partial needle", 1), ("replaced", 0)] {
@@ -297,6 +298,7 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
         (b"\x15epsilon\r", 1),
     ] {
         keys(&mut app, keys_with_query);
+        app.update_search();
         assert_eq!(
             app.search.as_ref().unwrap().len(),
             hits,
@@ -307,8 +309,6 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
 
 #[test]
 fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
-    use std::rc::Rc;
-
     use ion_core::{
         Authority, Event, Journal, SessionId, SqliteHistory, SqliteJournal, TurnMachine, WallMs,
     };
@@ -352,33 +352,42 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
 
     // With the snapshot, a match already found in previewed rows counts once.
     let mut app = TuiApp::new(80, 8);
-    app.history = Some(Rc::new(SqliteHistory::open(&path).unwrap()));
+    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
     for rec in &records {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
-    keys(&mut app, b"\x0f\x1b[102;6uneedle\r");
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    finish_previews(&mut app);
+    wait_page(&mut app);
     app.update_search();
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     assert!(search.hit().is_some());
-    assert!(search.full.as_ref().is_some_and(|full| full.done));
+    assert!(search.full.as_ref().unwrap().done);
 }
 
 /// Commits one user+assistant turn per text and returns the db path plus
 /// every record in journal order. The large user texts force the
 /// full-content scan across more than one budgeted page.
 fn text_session(texts: &[String]) -> (tempfile::TempDir, std::path::PathBuf, Vec<Record>) {
-    use ion_core::{
-        Authority, Effect, Event, Journal, SessionId, SqliteHistory, SqliteJournal, TurnId,
-        TurnMachine, WallMs,
-    };
+    use ion_core::{SessionId, SqliteHistory, SqliteJournal};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("find".into())).unwrap();
+    append(&mut db, 1, texts);
+    let records = SqliteHistory::open(&path)
+        .unwrap()
+        .page(Seq(0), 64)
+        .unwrap();
+    (temp, path, records)
+}
+
+fn append(db: &mut ion_core::SqliteJournal, first: u64, texts: &[String]) {
+    use ion_core::{Authority, Effect, Event, Journal, TurnId, TurnMachine, WallMs};
     use ion_wire::{
         ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason,
     };
 
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("session.db");
-    let mut db = SqliteJournal::open_new(&path, SessionId("find".into())).unwrap();
     let authority = Authority::new(
         ModelRef {
             provider: ProviderId("p".into()),
@@ -388,7 +397,7 @@ fn text_session(texts: &[String]) -> (tempfile::TempDir, std::path::PathBuf, Vec
         [0; 32],
     );
     for (i, text) in texts.iter().enumerate() {
-        let turn = TurnId(i as u64 + 1);
+        let turn = TurnId(i as u64 + first);
         let started = TurnMachine::step(
             &db.head().unwrap(),
             None,
@@ -426,13 +435,86 @@ fn text_session(texts: &[String]) -> (tempfile::TempDir, std::path::PathBuf, Vec
         .unwrap();
         db.commit(done.plan.unwrap()).unwrap();
     }
-    let records = SqliteHistory::open(&path)
-        .unwrap()
-        .page(Seq(0), 64)
-        .unwrap();
-    (temp, path, records)
 }
 
+fn finish_previews(app: &mut TuiApp) {
+    for _ in 0..=app.transcript.items().len() {
+        app.update_search();
+        if !app.search.as_ref().unwrap().preview_pending {
+            return;
+        }
+    }
+    panic!("preview scan stalled");
+}
+
+fn wait_page(app: &mut TuiApp) {
+    app.search
+        .as_mut()
+        .unwrap()
+        .full
+        .as_mut()
+        .unwrap()
+        .pending
+        .as_mut()
+        .unwrap()
+        .wait();
+}
+
+fn idle_scheduler_finishes_pages_and_resumes_after_append() {
+    use crate::ShadowDiff;
+    use ion_core::{SqliteHistory, SqliteJournal};
+
+    let mut texts = vec![filler(""); 5];
+    texts.push("needle".into());
+    let (_temp, path, records) = text_session(&texts);
+    let history = SqliteHistory::open(&path).unwrap();
+    let mut app = TuiApp::new(80, 8);
+    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    let mut out = ShadowDiff::new(Vec::new());
+    let now = Instant::now();
+    // Model a clipped preview at each journal position so only the
+    // detached scan can find either marker.
+    for rec in records {
+        tool(&mut app, rec.seq.0, "bash", "preview".into());
+    }
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    for expected in 1..=2 {
+        let before = app.transcript.rev();
+        if expected == 2 {
+            let mut db = SqliteJournal::open_existing(&path).unwrap();
+            append(&mut db, 7, &["another needle".into()]);
+            for rec in history.page(before, 64).unwrap() {
+                tool(&mut app, rec.seq.0, "bash", "preview".into());
+            }
+        }
+        assert!(app.render(now, &mut out).unwrap().is_some());
+        let search = app.search.as_ref().unwrap();
+        if expected == 1 {
+            assert!(search.preview_pending);
+            assert!(search.next <= 16);
+        } else {
+            assert_eq!(search.full.as_ref().unwrap().cursor, before);
+        }
+        let mut pages = 0;
+        for _ in 0..64 {
+            let search = app.search.as_ref().unwrap();
+            if let Some(full) = &search.full {
+                if full.done {
+                    break;
+                }
+                wait_page(&mut app);
+                pages += 1;
+            }
+            assert!(app.render(now, &mut out).unwrap().is_some());
+        }
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(pages, if expected == 1 { 2 } else { 1 });
+        assert_eq!(search.full_hits().len(), expected);
+        assert!(search.full.as_ref().unwrap().done);
+        assert!(app.viewport.is_at_hit());
+        assert!(app.render(now, &mut out).unwrap().is_none());
+    }
+}
 fn filler(marker: &str) -> String {
     let mut text = String::new();
     if !marker.is_empty() {
@@ -508,7 +590,6 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
 #[test]
 fn query_edit_mid_scan_reflects_only_the_new_query() {
     use ion_core::SqliteHistory;
-    use std::rc::Rc;
 
     let (_temp, path, records) = text_session(&[
         filler("beta marker here"),
@@ -519,7 +600,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
         filler(""),
     ]);
     let mut app = TuiApp::new(80, 8);
-    app.history = Some(Rc::new(SqliteHistory::open(&path).unwrap()));
+    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
     // Only turn one is applied; the snapshot runs ahead, as when streaming.
     for rec in &records[..3] {
         app.notice(Notice::Committed(rec.clone())).unwrap();
@@ -527,7 +608,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
 
     // The old query's only match is a record the transcript has not applied.
     keys(&mut app, b"\x0f\x1b[102;6ualpha marker");
-    app.update_search();
+    finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert!(
         search.full.as_ref().is_some_and(|full| !full.done),
@@ -537,7 +618,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
 
     // Editing the query restarts the scan; only the new query's hits remain.
     keys(&mut app, b"\x15beta marker");
-    app.update_search();
+    finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     assert_eq!(
@@ -594,7 +675,6 @@ fn streaming_matches_append_without_moving_the_selection() {
 fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     use ion_core::SqliteHistory;
     use ion_wire::ContentPart;
-    use std::rc::Rc;
 
     let (_temp, path, records) = text_session(&[
         filler(""),
@@ -605,7 +685,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
         filler(""),
     ]);
     let mut app = TuiApp::new(80, 8);
-    app.history = Some(Rc::new(SqliteHistory::open(&path).unwrap()));
+    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
     // Turn one is applied; the needle turn sits in the snapshot, unapplied.
     // Locate it by entry rather than guessing record indices: each turn
     // commits several records (started, admitted, answered, settled).
@@ -620,7 +700,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
     keys(&mut app, b"\x0f\x1b[102;6uneedle");
-    app.update_search();
+    finish_previews(&mut app);
     let search = app.search.as_ref().unwrap();
     assert!(
         search.full.as_ref().is_some_and(|full| !full.done),
@@ -632,7 +712,11 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     for rec in &records[needle_at..needle_at + 2] {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
-    app.update_search();
+    finish_previews(&mut app);
+    while !app.search.as_ref().unwrap().full.as_ref().unwrap().done {
+        wait_page(&mut app);
+        app.update_search();
+    }
     let search = app.search.as_ref().unwrap();
     assert_eq!(search.committed.len(), 1);
     assert!(

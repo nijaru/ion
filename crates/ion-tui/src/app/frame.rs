@@ -24,6 +24,7 @@ impl TuiApp {
     #[cfg(test)]
     pub(super) fn frame(&mut self, layout: &DockLayout) -> Frame {
         let (w, h) = self.size;
+        self.update_search();
         self.frame_into(layout, Frame::new(w, h))
     }
 
@@ -34,7 +35,6 @@ impl TuiApp {
             return frame;
         }
         if self.mode == Mode::Viewer {
-            self.update_search();
             self.paint_viewer_header(&mut frame, layout.live.start);
         } else {
             self.paint_dock(&mut frame, layout);

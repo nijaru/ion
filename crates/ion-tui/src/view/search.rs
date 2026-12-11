@@ -88,40 +88,36 @@ impl Viewport {
         self.artifact_version
     }
 
-    /// Item-level hit for a full-content match whose text is not in any
-    /// previewed row; prefers a matching row when one exists.
-    pub(crate) fn item_hit(&mut self, items: &[Item], i: usize, query: &str) -> Option<Hit> {
-        let item = items.get(i)?;
-        let layout = self.layout(items, i);
-        let row = matching(layout.rows.iter(), query)
-            .first()
-            .copied()
-            .unwrap_or(0);
+    pub(crate) fn item_hit(&mut self, item: &Item) -> Option<Hit> {
+        self.group(item)?;
         Some(Hit {
-            anchor: layout.anchor(item.id, row)?,
-            row,
+            anchor: Anchor::Item {
+                id: item.id,
+                source: 0,
+                sub_row: 0,
+            },
+            row: 0,
         })
     }
 
-    pub(crate) fn committed_hits(&mut self, items: &[Item], query: &str) -> Vec<Hit> {
-        let mut hits = Vec::new();
-        if query.is_empty() {
-            return hits;
-        }
-        for (i, item) in items.iter().enumerate() {
-            let layout = self.layout(items, i);
-            hits.extend(
-                matching(layout.rows.iter(), query)
-                    .into_iter()
-                    .filter_map(|row| {
-                        Some(Hit {
-                            anchor: layout.anchor(item.id, row)?,
-                            row,
-                        })
-                    }),
-            );
-        }
-        hits
+    pub(crate) fn committed_hits(
+        &mut self,
+        items: &[Item],
+        i: usize,
+        query: &str,
+        hits: &mut Vec<Hit>,
+    ) {
+        let layout = self.layout(items, i);
+        hits.extend(
+            matching(layout.rows.iter(), query)
+                .into_iter()
+                .filter_map(|row| {
+                    Some(Hit {
+                        anchor: layout.anchor(items[i].id, row)?,
+                        row,
+                    })
+                }),
+        );
     }
 
     pub(crate) fn nearest_hit(

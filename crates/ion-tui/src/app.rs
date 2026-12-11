@@ -153,7 +153,7 @@ pub struct TuiApp {
     skill_submit: skill::Submit,
     search: Option<history::Search>,
     /// Detached read-only journal snapshot for full-content transcript Find.
-    history: Option<std::rc::Rc<ion_core::sqlite::SqliteHistory>>,
+    history: Option<history::Reader>,
     log: Option<history::log::Log>,
     copy: Option<String>,
     live_dirty: bool,
@@ -398,10 +398,17 @@ impl TuiApp {
         ) {
             self.scheduler.immediate();
         }
+        let searching = self.mode == Mode::Viewer && self.log.is_none() && self.search.is_some();
+        if searching && self.search.as_mut().is_some_and(history::Search::ready) {
+            self.scheduler.immediate();
+        }
         let Some(paint) = self.scheduler.take(now) else {
             return Ok(None);
         };
         self.update_live(paint);
+        if searching {
+            self.update_search();
+        }
         let layout = self.dock_layout();
         let surface = if self.mode == Mode::Inline {
             let rows = self.size.1 - layout.live.start;
