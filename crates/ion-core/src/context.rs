@@ -248,6 +248,8 @@ fn project<'a>(
     let mut settled = BTreeSet::new();
     let mut cuts = BTreeMap::new();
     let mut signed_through = covered;
+    let mut latest: Option<Seq> = None;
+    let mut signed: Option<Seq> = None;
     let mut local_operator = false;
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
@@ -261,13 +263,28 @@ fn project<'a>(
                 }
                 local_operator = false;
             }
-            Entry::AssistantCommitted { msg, .. }
+            Entry::AssistantCommitted { msg, .. } => {
                 if msg
                     .parts
                     .iter()
-                    .any(|part| matches!(part, ContentPart::Reasoning { sig: Some(_), .. })) =>
-            {
-                signed_through = rec.seq;
+                    .any(|part| matches!(part, ContentPart::Reasoning { sig: Some(_), .. }))
+                {
+                    signed_through = rec.seq;
+                }
+                // Tracked here so projection needs no second reverse scan:
+                // both freeze at the compaction boundary (see below).
+                if rec.seq < boundary {
+                    if has_calls(msg) {
+                        latest = Some(rec.seq);
+                    }
+                    if target.is_some_and(|t| {
+                        msg.parts.iter().any(|part| {
+                            matches!(part, ContentPart::Reasoning { sig: Some(_), .. } if t.accepts(part))
+                        })
+                    }) {
+                        signed = Some(rec.seq);
+                    }
+                }
             }
             Entry::ContextPruned {
                 turn, keep_from, ..
@@ -289,28 +306,6 @@ fn project<'a>(
             .nth(n)
             .or_else(|| settled.first())
             .copied()
-    });
-    let latest = records.iter().rev().find_map(|rec| match &rec.entry {
-        Entry::AssistantCommitted { msg, .. }
-            if rec.seq > covered && rec.seq < boundary && has_calls(msg) =>
-        {
-            Some(rec.seq)
-        }
-        _ => None,
-    });
-
-    // Freeze replacements at the compaction record so later requests reuse the same prefix.
-    let signed = records.iter().rev().find_map(|rec| {
-        if rec.seq <= covered || rec.seq >= boundary {
-            return None;
-        }
-        match &rec.entry {
-            Entry::AssistantCommitted { msg, .. }
-                if msg.parts.iter().any(|part| matches!(part,
-                    ContentPart::Reasoning { sig: Some(_), .. } if target.is_some_and(|t| t.accepts(part))
-                )) => Some(rec.seq),
-            _ => None,
-        }
     });
     let mut model = None;
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
