@@ -96,18 +96,32 @@ async fn entries_budget_counts_the_envelope_and_lf() {
 #[tokio::test]
 async fn memory_reads_include_prior_commits_and_recover_from_notice_lag() {
     let parts = |lo, hi| (lo..hi).map(|i: usize| call(&i.to_string())).collect();
-    let script = ScriptedProvider::new([
+    let (provider, start, go) = gated(vec![
         say("prior"),
         response(StopReason::ToolUse, parts(0, 128)),
         response(StopReason::ToolUse, parts(128, 160)),
         say("done"),
     ]);
-    let tool = fn_tool(spec(), |_: Value, _| async { Ok(ToolOutput::default()) });
-    let rt = Runtime::builder(script, model())
+    let dispatched = Arc::new(Semaphore::new(0));
+    let run = Arc::new(Semaphore::new(0));
+    let tool = fn_tool(spec(), {
+        let dispatched = dispatched.clone();
+        let run = run.clone();
+        move |_: Value, _| {
+            let run = run.clone();
+            dispatched.add_permits(1);
+            async move {
+                run.acquire().await.unwrap().forget();
+                Ok(ToolOutput::default())
+            }
+        }
+    });
+    let rt = Runtime::builder(provider, model())
         .tools(vec![Arc::new(tool)])
         .build()
         .unwrap();
     let session = rt.open_memory().await.unwrap();
+    go.add_permits(1);
     session.prompt("prior").await.unwrap();
     let (prior, _) = session.status().await.unwrap();
     let mut obs = session.observe();
@@ -118,19 +132,42 @@ async fn memory_reads_include_prior_commits_and_recover_from_notice_lag() {
     client
         .send(json!({"id":"s", "cmd":"submit", "text":"burst"}))
         .await;
-    timeout(DEADLINE, async {
-        while !matches!(obs.recv().await, Some(Notice::TurnSettled { .. })) {}
-    })
-    .await
-    .unwrap();
+    started(&start).await;
+    go.add_permits(1);
+    // Hold the batch gated while the client drains: not reading the 128-byte
+    // duplex lets the burst outlast the output pump's per-frame timeout,
+    // which tears the transport down mid-frame.
+    started(&dispatched).await;
     assert!(
         client.find(|m| m["type"] == "lagged").await.0["dropped"]
             .as_u64()
             .unwrap()
             > 0
     );
-    client.send(json!({"id":"end", "cmd":"status"})).await;
-    let end = client.reply("end").await;
+    run.add_permits(160);
+    go.add_permits(2);
+    let Client { rx, tx, buf } = &mut client;
+    let end = timeout(DEADLINE, async {
+        tokio::join!(
+            async {
+                while !matches!(obs.recv().await, Some(Notice::TurnSettled { .. })) {}
+                write_json_line(tx, &json!({"id":"end", "cmd":"status"}))
+                    .await
+                    .unwrap();
+            },
+            async {
+                loop {
+                    let (msg, _) = recv(rx, buf).await;
+                    if msg["id"] == "end" {
+                        break msg;
+                    }
+                }
+            },
+        )
+    })
+    .await
+    .unwrap()
+    .1;
     let rev = end["rev"].as_u64().unwrap();
     assert!(rev > 256);
     assert_eq!(end["active_turn"], Value::Null);
