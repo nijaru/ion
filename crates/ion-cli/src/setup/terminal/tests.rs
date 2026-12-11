@@ -13,6 +13,7 @@ use ion_runtime::ScriptedProvider;
 use ion_wire::{ContentPart, Effort, Response, StopReason, http::WireFormat};
 
 use super::*;
+use crate::setup::profile::Options;
 
 #[test]
 fn workspace_files_are_relative_sorted_and_skip_generated_trees() {

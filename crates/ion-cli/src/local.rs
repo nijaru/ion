@@ -5,10 +5,7 @@ use std::{
 
 use ion_coding::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{
-        CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route,
-        UiSettings,
-    },
+    config::{CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, UiSettings},
 };
 use ion_core::{Seq, SqliteHistory};
 use ion_runtime::Policy;

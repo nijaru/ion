@@ -38,8 +38,9 @@ the current catalog. Partial, ambiguous, and unavailable names open the picker.
 `Ctrl+P` cycles available routes. An accepted TUI switch also sets the
 default for future launches; use `--model PROVIDER/MODEL` for a one-launch
 override. Unqualified model names or unique substrings also work on the CLI;
-ambiguous names require a qualified route. If two local endpoints advertise the same provider/model ID,
-configure the intended endpoint with `ion use` before selecting it.
+ambiguous names require a qualified route. If two local endpoints advertise the
+same provider/model ID, configure the intended endpoint with `ion use` before
+selecting it.
 
 Reopening a settled session uses its last explicit model selection or model
 turn, whichever came later, resolved against today’s route configuration. `--model` overrides
@@ -101,9 +102,9 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   subagents, MCP, and the compact tool.
 - `--thinking` (alias `--effort`) accepts `off`, `minimal`, `low`, `medium`,
   `high`, or `xhigh`, subject to the model capabilities. `off` omits the
-  reasoning-effort request rather than guaranteeing the provider does no reasoning. `--max-steps` limits model steps per turn, `--max-output`
-  limits output tokens per request, and `--timeout` caps print mode in
-  seconds.
+  reasoning-effort request rather than guaranteeing the provider does no
+  reasoning. `--max-steps` limits model steps per turn, `--max-output` limits
+  output tokens per request, and `--timeout` caps print mode in seconds.
 - `--compaction-hints` exposes the compact tool and enables context-pressure
   reminders when compaction is enabled. Hints default to off. Use
   `--no-compaction-hints` to override a saved preference, `--no-compaction`
