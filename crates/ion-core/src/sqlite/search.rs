@@ -166,6 +166,7 @@ mod tests {
             status: crate::ToolStatus::Ok,
             model_view: view.into(),
             artifact: None,
+            compact: None,
             images: Vec::new(),
         }
     }

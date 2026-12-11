@@ -41,6 +41,19 @@ pub enum TurnOutcome {
     MaxTokens,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompactRequest {
+    pub instructions: Option<String>,
+    pub continue_after_compaction: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Scheduled {
+    AfterBatch(CompactRequest),
+    AfterTurn(Option<String>),
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptOrigin {
@@ -105,6 +118,8 @@ pub enum Entry {
         model_view: String,
         artifact: Option<ArtifactRef>,
         images: Vec<ImageData>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compact: Option<CompactRequest>,
     },
     ChildToolIntent {
         turn: TurnId,
@@ -336,6 +351,7 @@ pub struct ActiveTurnSummary {
     pub(crate) nested_roots: std::collections::BTreeSet<OccurrenceId>,
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
     pub steer_pending: bool,
+    pub(crate) compact: Option<Scheduled>,
     pub last_attempt_input_rev: Seq,
     pub context_pruned: bool,
     pub(crate) authority: Option<Authority>,

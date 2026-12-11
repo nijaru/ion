@@ -123,6 +123,7 @@ pub enum Event {
         model_view: String,
         artifact: Option<ArtifactRef>,
         images: Vec<ImageData>,
+        compact: Option<crate::CompactRequest>,
         wall_ms: WallMs,
     },
     StopRequested {
@@ -132,6 +133,10 @@ pub enum Event {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    Compact {
+        instructions: Option<String>,
+        continuation: Option<TurnId>,
+    },
     CallModel {
         turn: TurnId,
         attempt: AttemptId,
@@ -280,32 +285,9 @@ impl TurnMachine {
         if let Some(active) = &head.active {
             return Err(MachineError::TurnActive(active.turn));
         }
-        if !authority.valid() || input.role != Role::User {
-            return Err(invalid("invalid authority or input"));
-        }
+        let mut step = PlanBuilder::new(head.rev, Vec::new());
         let turn = head.next_turn;
-        if turn.0 == u64::MAX {
-            return Err(invalid("turn ID exhausted"));
-        }
-        let mut step = PlanBuilder::new(
-            head.rev,
-            vec![
-                Entry::TurnStarted {
-                    origin,
-                    turn,
-                    key,
-                    input,
-                    wall_ms,
-                },
-                // Binding authority in the admission commit makes the first dispatch recoverable.
-                Entry::TurnResumed {
-                    turn,
-                    authority,
-                    generation: 1,
-                    wall_ms,
-                },
-            ],
-        );
+        step.start(turn, key, input, origin, authority, wall_ms)?;
         step.receipt = Some(turn);
         step.model(turn, AttemptId(1));
         Ok(step.build())
@@ -361,6 +343,7 @@ impl TurnMachine {
                 model_view,
                 artifact,
                 images,
+                compact,
                 wall_ms,
             } => {
                 if generation != active.generation {
@@ -383,8 +366,9 @@ impl TurnMachine {
                     model_view,
                     artifact,
                     images,
+                    compact: compact.clone(),
                 });
-                tools::after_observation(&mut step, active, wall_ms)?;
+                tools::after_observation(&mut step, active, compact.as_ref(), wall_ms)?;
             }
             Event::Submit { .. }
             | Event::Continue { .. }
@@ -477,6 +461,37 @@ impl PlanBuilder {
             settled: self.settled,
             receipt: self.receipt,
         }
+    }
+
+    fn start(
+        &mut self,
+        turn: TurnId,
+        key: Option<RequestKey>,
+        input: Message,
+        origin: crate::PromptOrigin,
+        authority: Authority,
+        wall_ms: WallMs,
+    ) -> Result<(), MachineError> {
+        if !authority.valid() || input.role != Role::User {
+            return Err(invalid("invalid authority or input"));
+        }
+        if turn.0 == u64::MAX {
+            return Err(invalid("turn ID exhausted"));
+        }
+        self.push(Entry::TurnStarted {
+            origin,
+            turn,
+            key,
+            input,
+            wall_ms,
+        });
+        self.push(Entry::TurnResumed {
+            turn,
+            authority,
+            generation: 1,
+            wall_ms,
+        });
+        Ok(())
     }
 
     fn model(&mut self, turn: TurnId, attempt: AttemptId) {

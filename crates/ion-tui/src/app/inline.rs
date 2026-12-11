@@ -246,6 +246,7 @@ mod tests {
                     status: ToolStatus::Ok,
                     model_view: String::new(),
                     artifact: None,
+                    compact: None,
                     images: vec![],
                 },
             }))

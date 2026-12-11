@@ -225,7 +225,6 @@ pub(crate) struct SessionActor {
     hint: hints::Hint,
     sent: Option<continuation::Sent>,
     anchor: Option<continuation::Anchor>,
-    pending_compaction: Option<compact::Scheduled>,
     compacting: bool,
     manual_compact: Option<Reply<crate::CompactOutcome>>,
 }
@@ -292,7 +291,6 @@ impl SessionActor {
             hint: hints::Hint::default(),
             sent: None,
             anchor: None,
-            pending_compaction: None,
             compacting: false,
             manual_compact: None,
         };
@@ -530,11 +528,6 @@ impl SessionActor {
                 self.cleanup_start = self.report.cleanup_errors.len();
                 self.overflow_retried = false;
             }
-            if matches!(rec.entry, Entry::SteerAdmitted { .. })
-                && let Some(scheduled) = &mut self.pending_compaction
-            {
-                scheduled.defer();
-            }
             match &rec.entry {
                 Entry::AssistantCommitted { response_id, .. } => {
                     let id = response_id.clone();
@@ -560,12 +553,6 @@ impl SessionActor {
                 self.cancel = None;
                 self.calls.clear();
                 self.approved = false;
-                if let Some(req) = self.pending_compaction.take()
-                    && outcome == TurnOutcome::Completed
-                    && !self.root.is_cancelled()
-                {
-                    self.manual_compaction(req.request).await?;
-                }
                 let out = self
                     .store
                     .call(move |s| s.summary(turn))

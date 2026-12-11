@@ -27,6 +27,7 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
             status: ToolStatus::Ok,
             model_view: output,
             artifact: None,
+            compact: None,
             images: Vec::new(),
         },
     }))
@@ -229,6 +230,7 @@ fn history_search_refreshes_when_an_artifact_arrives() {
                 sha256: [0; 32],
                 complete: true,
             }),
+            compact: None,
             images: Vec::new(),
         },
     }))

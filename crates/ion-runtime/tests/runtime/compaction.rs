@@ -207,7 +207,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         .unwrap()
         .turn();
     let out = s.wait(turn).await.unwrap();
-    assert_eq!(out.text, "Compacting context...");
+    assert!(out.text.is_empty());
     let final_turn = s.wait_task(turn).await.unwrap();
     assert_eq!(final_turn.text, "finished work");
     assert!(final_turn.rev > out.rev);
@@ -225,7 +225,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     for phrase in [
         "Keep the exact API.",
         "remaining authorized work",
-        "Compacting context...",
+        "Verify the public API.",
     ] {
         assert!(transcript.contains(phrase));
     }
@@ -435,10 +435,7 @@ async fn compact_tool_can_finish_without_a_continuation() {
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
-    assert_eq!(
-        s.prompt("finish").await.unwrap().text,
-        "Compacting context..."
-    );
+    assert!(s.prompt("finish").await.unwrap().text.is_empty());
     s.close().await.unwrap();
     let req = script.requests();
     assert_eq!(req.len(), 2);

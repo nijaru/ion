@@ -97,6 +97,7 @@ pub(super) fn done(
                     model_view: reason,
                     artifact: None,
                     images: Vec::new(),
+                    compact: None,
                 }),
             }
         }
@@ -123,6 +124,14 @@ pub(super) fn done(
         }
         StopReason::EndTurn => TurnOutcome::Completed,
     };
+    if outcome == TurnOutcome::Completed
+        && let Some(crate::journal::Scheduled::AfterTurn(instructions)) = &active.compact
+    {
+        step.effects.push(Effect::Compact {
+            instructions: instructions.clone(),
+            continuation: None,
+        });
+    }
     step.end(turn, outcome, wall_ms);
     Ok(step.build())
 }

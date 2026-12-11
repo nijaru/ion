@@ -363,6 +363,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
                     sha256: [0; 32],
                     complete: true,
                 }),
+                compact: None,
                 images: if name == "write" {
                     vec![ImageData {
                         media_type: "image/png".into(),

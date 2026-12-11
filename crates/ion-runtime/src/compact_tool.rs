@@ -1,17 +1,10 @@
 use std::sync::{Arc, Mutex};
 
+use ion_core::CompactRequest;
 use ion_wire::ToolSpec;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CompactRequest {
-    pub instructions: Option<String>,
-    pub continue_after_compaction: bool,
-}
 
 pub(crate) type CompactSlot = Arc<Mutex<Option<CompactRequest>>>;
 
@@ -56,7 +49,7 @@ impl Tool for CompactTool {
                 return Err(ToolError::Failed("Compaction is already pending.".into()));
             }
             let text = if req.continue_after_compaction {
-                "Compaction scheduled. Unfinished work will resume after the summary is saved."
+                "Compaction scheduled. Unfinished work will resume after compaction."
             } else {
                 "Compaction scheduled. No follow-up turn will be started."
             };

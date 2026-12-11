@@ -6,7 +6,7 @@ use ion_wire::{ContentPart, Message, Role, StopReason};
 
 use super::{
     ActiveTurnSummary, Entry, JournalError, JournalHead, PendingIntent, QueuedCall, Record,
-    ReplayPolicy, ToolStatus, TurnOutcome, next_seq, transition,
+    ReplayPolicy, Scheduled, ToolStatus, TurnOutcome, next_seq, transition,
 };
 use crate::{AttemptId, OccurrenceId, Seq, SessionId, TurnId};
 
@@ -112,6 +112,7 @@ pub(crate) fn apply_entry(
                 nested_roots: Default::default(),
                 unstarted_calls: operator.into_iter().map(|call| (call.occ, call)).collect(),
                 steer_pending: false,
+                compact: None,
                 last_attempt_input_rev: Seq(0),
                 context_pruned: false,
                 authority: None,
@@ -188,6 +189,9 @@ pub(crate) fn apply_entry(
                         return Err(transition("invalid steering input"));
                     }
                     active.steer_pending = true;
+                    if let Some(Scheduled::AfterBatch(req)) = &mut active.compact {
+                        active.compact = Some(Scheduled::AfterTurn(req.instructions.take()));
+                    }
                 }
                 Entry::AssistantCommitted {
                     attempt,
@@ -330,10 +334,32 @@ pub(crate) fn apply_entry(
                     status,
                     artifact,
                     images,
+                    compact,
                     ..
                 } => {
                     if active.children.values().any(|child| child.root == *occ) {
                         return Err(transition("tool still owns pending child calls"));
+                    }
+                    if let Some(req) = compact {
+                        let intent = active.pending_intents.get(occ);
+                        if active.prompt != Some(crate::PromptOrigin::User)
+                            || active.compact.is_some()
+                            || *status != ToolStatus::Ok
+                            || tool != "compact"
+                            || intent.is_none_or(|p| {
+                                serde_json::from_value::<crate::CompactRequest>(p.args.clone())
+                                    .as_ref()
+                                    .ok()
+                                    != Some(req)
+                            })
+                        {
+                            return Err(transition("invalid compaction request"));
+                        }
+                        active.compact = Some(if active.steer_pending {
+                            Scheduled::AfterTurn(req.instructions.clone())
+                        } else {
+                            Scheduled::AfterBatch(req.clone())
+                        });
                     }
                     active.nested_roots.remove(occ);
                     let valid = if let Some(p) = active.pending_intents.remove(occ) {
@@ -358,7 +384,11 @@ pub(crate) fn apply_entry(
                     if !valid {
                         return Err(transition("tool result does not match dispatched work"));
                     }
-                    if !active.is_operator() && active.batch_empty() && !active.stopping {
+                    if !active.is_operator()
+                        && active.batch_empty()
+                        && !active.stopping
+                        && active.after_batch().is_none()
+                    {
                         active.start_attempt(seq);
                     }
                 }
@@ -379,6 +409,17 @@ impl ActiveTurnSummary {
 
     pub fn authority(&self) -> Option<&crate::Authority> {
         self.authority.as_ref()
+    }
+
+    pub fn compaction_scheduled(&self) -> bool {
+        self.compact.is_some()
+    }
+
+    pub(crate) fn after_batch(&self) -> Option<&crate::CompactRequest> {
+        match &self.compact {
+            Some(Scheduled::AfterBatch(req)) => Some(req),
+            _ => None,
+        }
     }
 
     fn batch_empty(&self) -> bool {
@@ -402,6 +443,7 @@ impl ActiveTurnSummary {
         match (outcome, &self.assistant_stop) {
             (TurnOutcome::Stopped, _) => self.stopping,
             _ if self.stopping => false,
+            (TurnOutcome::Completed, _) if self.after_batch().is_some() => !self.steer_pending,
             (TurnOutcome::Completed, Some(StopReason::EndTurn)) => !self.steer_pending,
             (TurnOutcome::MaxTokens, Some(StopReason::MaxTokens)) => true,
             (

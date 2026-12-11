@@ -184,6 +184,7 @@ fn observe(call: &DispatchedCall, view: &str, artifact: Option<ArtifactRef>) -> 
         status: ToolStatus::Ok,
         model_view: view.into(),
         artifact,
+        compact: None,
         images: Vec::new(),
         wall_ms: WallMs(120),
     }

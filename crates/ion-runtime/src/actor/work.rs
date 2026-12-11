@@ -39,7 +39,7 @@ pub(super) struct ToolDone {
     pub status: ToolStatus,
     pub out: ToolOutput,
     pub cleanup: Option<String>,
-    pub compact: Option<crate::compact_tool::CompactRequest>,
+    pub compact: Option<ion_core::CompactRequest>,
 }
 
 pub(super) async fn model(

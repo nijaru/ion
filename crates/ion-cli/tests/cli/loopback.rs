@@ -130,6 +130,58 @@ async fn print_continue_reopens_the_latest_session_in_this_folder() {
 }
 
 #[tokio::test]
+async fn killed_during_summary_leaves_one_recoverable_continuation() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let mut child = cli
+        .cmd([
+            "-p",
+            "--session",
+            "cut.db",
+            "--max-steps",
+            "1",
+            "finish task",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    timeout(WAIT, async {
+        request(&sock, &[
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":"c","function":{"name":"compact","arguments":r#"{"continue_after_compaction":true}"#}}
+            ]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]).await;
+        let (mut conn, _) = sock.accept().await.unwrap();
+        let summary = read_request(&mut conn).await;
+        assert!(summary["messages"][0]["content"].as_str().unwrap().contains("Summarize"));
+        child.kill().await.unwrap();
+    }).await.unwrap();
+    assert!(child.wait_with_output().await.unwrap().stdout.is_empty());
+
+    let run = cli.run(&["-p", "--session", "cut.db", "--recover-turn"]);
+    let events = [
+        json!({"choices":[{"index":0,"delta":{"content":"finished"}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+    ];
+    let (out, req) = timeout(WAIT, async { tokio::join!(run, request(&sock, &events)) })
+        .await
+        .unwrap();
+    assert_eq!(success(out).trim(), "finished");
+    assert!(req["messages"].to_string().contains("finish task"));
+    assert!(
+        success(
+            cli.run(&["-p", "--session", "cut.db", "--recover-turn"])
+                .await
+        )
+        .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
     let Some(mut sock) = listen().await else {
         return;

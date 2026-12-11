@@ -4,8 +4,8 @@ use budget::{fits, recent_turns};
 use std::borrow::Cow;
 
 use ion_core::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, Event, MachineError, ProjectedContext, Record,
-    Seq, TurnId, context::project_with_usage, estimate_context_tokens, plan_compaction,
+    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, ProjectedContext, Record, Seq,
+    TurnId, context::project_with_usage, estimate_context_tokens, plan_compaction,
     prepare_compaction_prefix, project_pruned, project_with_envelope,
 };
 use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError, WireFormat};
@@ -16,28 +16,13 @@ use super::{
     drive::{Done, Work},
     images, reply, work,
 };
-use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile, compact_tool::CompactRequest};
-
-const RESUME: &str = "Resume the active user request at its next concrete unfinished step. Use the summary as working context. Carry out remaining authorized work and checks, or give the user the still-needed final response.";
+use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile};
 const CONTINUATION: &str = "Preserve the active user request, verified progress, remaining authorized work, the next concrete action, and any blockers or missing permissions for the continuation.";
 
-pub(super) struct Scheduled {
-    pub request: CompactRequest,
-    pub finish: bool,
-}
-
-impl Scheduled {
-    pub fn defer(&mut self) {
-        // New operator input supersedes the model's decision to end or resume this task.
-        self.finish = false;
-        self.request.continue_after_compaction = false;
-    }
-}
-
 pub(super) enum Mode {
-    Automatic(TurnId, AttemptId),
+    BeforeModel(TurnId, AttemptId),
     Overflow(TurnId, AttemptId, WireError),
-    Manual { resume: bool },
+    Manual,
 }
 
 pub(super) struct Compacted {
@@ -75,7 +60,7 @@ impl SessionActor {
         let p = self.profile.clone();
         let cfg = p.clone();
         let envelope = cfg.envelope(&self.id);
-        let (out, tokens, pruned) = self
+        let (out, tokens, pruned, scheduled) = self
             .store
             .call(move |s| {
                 let head = s.journal().head()?;
@@ -93,7 +78,7 @@ impl SessionActor {
                             None,
                         )
                     };
-                Ok((out, tokens, a.context_pruned))
+                Ok((out, tokens, a.context_pruned, a.compaction_scheduled()))
             })
             .await?;
         self.overflow_retried |= pruned;
@@ -105,10 +90,10 @@ impl SessionActor {
         });
         if proactive
             && p.compaction.enabled
-            && self.pending_compaction.is_none()
+            && !scheduled
             && (out.needs_compaction || over_tokens)
             && self
-                .start_compaction(Mode::Automatic(turn, attempt), None)
+                .start_compaction(Mode::BeforeModel(turn, attempt), None)
                 .await?
         {
             return Ok(());
@@ -210,37 +195,27 @@ impl SessionActor {
         Ok(())
     }
 
-    pub(super) async fn manual_compaction(
+    pub(super) async fn requested_compaction(
         &mut self,
-        req: CompactRequest,
+        instructions: Option<String>,
+        continuation: Option<TurnId>,
     ) -> Result<(), RuntimeError> {
-        let resume = req.continue_after_compaction;
-        let mut instructions = req.instructions.unwrap_or_default();
-        if resume {
-            if !instructions.is_empty() {
-                instructions.push_str("\n\n");
-            }
-            instructions.push_str(CONTINUATION);
+        let Some(turn) = continuation else {
+            self.compact(instructions, self.root.child_token()).await?;
+            return Ok(());
+        };
+        self.cancel = Some(self.root.child_token());
+        self.activate_for_request(turn, AttemptId(1)).await?;
+        let mut instructions = instructions.unwrap_or_default();
+        if !instructions.is_empty() {
+            instructions.push_str("\n\n");
         }
-        let instructions = (!instructions.is_empty()).then_some(instructions);
-        let started = self
-            .start_manual(resume, instructions, self.root.child_token())
-            .await?;
-        if !started && resume && !self.root.is_cancelled() {
-            // A requested continuation still owes the unfinished task a response,
-            // even if no prefix is eligible for compaction.
-            self.cancel = Some(self.root.child_token());
-            self.compacting = true;
-            self.publish(Notice::Compacting(true));
-            self.work = Some(Work {
-                join: tokio::spawn(async {
-                    Done::Compacted(Box::new(Compacted {
-                        mode: Mode::Manual { resume: true },
-                        summary: Ok(None),
-                        fallback: None,
-                    }))
-                }),
-            });
+        instructions.push_str(CONTINUATION);
+        if !self
+            .start_compaction(Mode::BeforeModel(turn, AttemptId(1)), Some(instructions))
+            .await?
+        {
+            self.request_model(turn, AttemptId(1), false).await?;
         }
         Ok(())
     }
@@ -251,19 +226,8 @@ impl SessionActor {
         cancel: CancellationToken,
     ) -> Result<bool, RuntimeError> {
         self.cleanup_start = self.report.cleanup_errors.len();
-        self.start_manual(false, instructions, cancel).await
-    }
-
-    async fn start_manual(
-        &mut self,
-        resume: bool,
-        instructions: Option<String>,
-        cancel: CancellationToken,
-    ) -> Result<bool, RuntimeError> {
         self.cancel = Some(cancel);
-        let started = self
-            .start_compaction(Mode::Manual { resume }, instructions)
-            .await;
+        let started = self.start_compaction(Mode::Manual, instructions).await;
         if !matches!(started, Ok(true)) {
             self.cancel = None;
         }
@@ -287,10 +251,10 @@ impl SessionActor {
         let p = self.profile.clone();
         let cfg = p.clone();
         let envelope = cfg.envelope(&self.id);
-        let forced = !matches!(mode, Mode::Automatic(..));
+        let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel(..));
         let overflow = matches!(mode, Mode::Overflow(..));
         if !self.summarizer_available() {
-            return if matches!(mode, Mode::Manual { resume: false }) {
+            return if matches!(mode, Mode::Manual) {
                 Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
             } else {
                 Ok(false)
@@ -374,7 +338,7 @@ impl SessionActor {
         self.compacting = false;
         self.publish(Notice::Compacting(false));
         match out.mode {
-            Mode::Automatic(turn, attempt) if cancelled => {
+            Mode::BeforeModel(turn, attempt) if cancelled => {
                 self.finish_model(
                     turn,
                     attempt,
@@ -382,7 +346,7 @@ impl SessionActor {
                 )
                 .await
             }
-            Mode::Automatic(turn, attempt) => self.request_model(turn, attempt, false).await,
+            Mode::BeforeModel(turn, attempt) => self.request_model(turn, attempt, false).await,
             Mode::Overflow(turn, attempt, err) => {
                 if !cancelled {
                     if self.retry_pruned(turn, attempt).await? {
@@ -394,7 +358,7 @@ impl SessionActor {
                 }
                 self.finish_model(turn, attempt, Err(err)).await
             }
-            Mode::Manual { resume } => {
+            Mode::Manual => {
                 self.cancel = None;
                 if let Some(tx) = self.manual_compact.take() {
                     let outcome = match (saved, cancelled, err) {
@@ -408,25 +372,7 @@ impl SessionActor {
                     };
                     reply(tx, outcome)?;
                 }
-                if resume && !cancelled && !self.root.is_cancelled() {
-                    self.activate();
-                    self.admit(
-                        Event::Continue {
-                            input: message(format!(
-                                "Automatic continuation from Ion. {}{RESUME}",
-                                if saved.is_none() {
-                                    "Compaction produced no summary. "
-                                } else {
-                                    ""
-                                }
-                            )),
-                            authority: self.profile.authority(),
-                            wall_ms: self.profile.clock.now_wall(),
-                        },
-                        None,
-                    )
-                    .await?;
-                }
+
                 Ok(())
             }
         }

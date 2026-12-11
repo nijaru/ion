@@ -115,7 +115,11 @@ pub(super) fn resume(
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else {
         calls.extend(dispatch_queued(&mut step, active, generation)?);
-        if calls.is_empty() {
+        if calls.is_empty()
+            && let Some(req) = active.after_batch()
+        {
+            compact(&mut step, active, req, wall_ms)?;
+        } else if calls.is_empty() {
             let attempt = match active.in_flight_attempt {
                 Some(attempt) => next(attempt)?,
                 None => active.next_attempt,
@@ -150,6 +154,7 @@ pub(super) fn stop(rev: Seq, active: &ActiveTurnSummary, wall_ms: WallMs) -> Ste
 pub(super) fn after_observation(
     step: &mut PlanBuilder,
     active: &ActiveTurnSummary,
+    request: Option<&crate::CompactRequest>,
     wall_ms: WallMs,
 ) -> Result<(), MachineError> {
     if active.pending_intents.len() != 1 {
@@ -162,7 +167,13 @@ pub(super) fn after_observation(
     } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else if active.unstarted_calls.is_empty() {
-        step.model(turn, active.next_attempt);
+        if !active.steer_pending
+            && let Some(req) = request.or_else(|| active.after_batch())
+        {
+            compact(step, active, req, wall_ms)?;
+        } else {
+            step.model(turn, active.next_attempt);
+        }
     } else {
         let calls = dispatch_queued(step, active, active.generation)?;
         step.effects.push(Effect::RunTools {
@@ -171,6 +182,51 @@ pub(super) fn after_observation(
             operator: false,
         });
     }
+    Ok(())
+}
+
+fn compact(
+    step: &mut PlanBuilder,
+    active: &ActiveTurnSummary,
+    req: &crate::CompactRequest,
+    wall_ms: WallMs,
+) -> Result<(), MachineError> {
+    step.end(active.turn, TurnOutcome::Completed, wall_ms);
+    // The summary is an optimization. A crash while producing it must leave
+    // the promised next turn recoverable, never a falsely idle journal.
+    let continuation = if req.continue_after_compaction {
+        let turn = TurnId(
+            active
+                .turn
+                .0
+                .checked_add(1)
+                .ok_or_else(|| invalid("turn ID exhausted"))?,
+        );
+        let input = ion_wire::Message {
+            role: ion_wire::Role::User,
+            parts: vec![ion_wire::ContentPart::Text(
+                "Automatic continuation from Ion. Resume the active user request at its next concrete unfinished step. Carry out remaining authorized work and checks, or give the user the still-needed final response.".into(),
+            )],
+        };
+        step.start(
+            turn,
+            None,
+            input,
+            crate::PromptOrigin::Continuation,
+            active
+                .authority()
+                .ok_or(MachineError::AuthorityMismatch)?
+                .clone(),
+            wall_ms,
+        )?;
+        Some(turn)
+    } else {
+        None
+    };
+    step.effects.push(Effect::Compact {
+        instructions: req.instructions.clone(),
+        continuation,
+    });
     Ok(())
 }
 
@@ -250,5 +306,6 @@ fn result(turn: TurnId, occ: OccurrenceId, call_id: &str, tool: &str, status: To
         model_view: msg.into(),
         artifact: None,
         images: Vec::new(),
+        compact: None,
     }
 }

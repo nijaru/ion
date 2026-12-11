@@ -308,6 +308,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
                     status: ToolStatus::Ok,
                     model_view: "file data".into(),
                     artifact: None,
+                    compact: None,
                     images: Vec::new(),
                 },
             },
@@ -436,6 +437,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
                 status: ToolStatus::Ok,
                 model_view: "tool output".into(),
                 artifact: None,
+                compact: None,
                 images: Vec::new(),
             },
         }))

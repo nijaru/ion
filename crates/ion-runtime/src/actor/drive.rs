@@ -33,8 +33,40 @@ pub(super) enum Done {
 }
 
 impl SessionActor {
+    pub(super) async fn activate_for_request(
+        &mut self,
+        turn: TurnId,
+        attempt: AttemptId,
+    ) -> Result<(), RuntimeError> {
+        if self.activate() {
+            let authority = self.profile.authority();
+            self.store
+                .call(move |s| {
+                    let head = s.journal().head()?;
+                    s.commit(CommitPlan {
+                        expected_rev: head.rev,
+                        entries: vec![Entry::AuthorityUpdated {
+                            turn,
+                            attempt,
+                            authority,
+                        }],
+                    })?;
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn effect(&mut self, eff: Effect) -> Result<(), RuntimeError> {
         match eff {
+            Effect::Compact {
+                instructions,
+                continuation,
+            } => {
+                self.requested_compaction(instructions, continuation)
+                    .await?;
+            }
             Effect::CallModel { turn, attempt } => {
                 self.cancel.get_or_insert_with(|| self.root.child_token());
                 if attempt.0 > self.profile.max_steps {
@@ -49,40 +81,8 @@ impl SessionActor {
                     });
                     return Ok(());
                 }
-                if self.activate() {
-                    let authority = self.profile.authority();
-                    self.store
-                        .call(move |s| {
-                            let head = s.journal().head()?;
-                            s.commit(CommitPlan {
-                                expected_rev: head.rev,
-                                entries: vec![Entry::AuthorityUpdated {
-                                    turn,
-                                    attempt,
-                                    authority,
-                                }],
-                            })?;
-                            Ok(())
-                        })
-                        .await?;
-                }
-                if self.pending_compaction.as_ref().is_some_and(|s| s.finish) {
-                    self.work = Some(Work {
-                        join: tokio::spawn(async move {
-                            Done::Model(
-                                turn,
-                                attempt,
-                                Ok(Response {
-                                    parts: vec![ContentPart::Text("Compacting context...".into())],
-                                    stop: StopReason::EndTurn,
-                                    usage: None,
-                                    response_id: None,
-                                }),
-                            )
-                        }),
-                    });
-                    return Ok(());
-                }
+                self.activate_for_request(turn, attempt).await?;
+
                 self.request_model(turn, attempt, true).await?;
             }
             Effect::RunTools {
@@ -375,7 +375,7 @@ impl SessionActor {
         ctx.policy = self.profile.policy.clone();
         if active.prompt == Some(ion_core::PromptOrigin::User)
             && self.summarizer_available()
-            && self.pending_compaction.is_none()
+            && !active.compaction_scheduled()
             && call.tool == "compact"
         {
             ctx.compact = Some(Arc::default());
@@ -423,27 +423,13 @@ impl SessionActor {
         } else {
             None
         };
-        if let Some(request) = done.compact {
-            let mut scheduled = super::compact::Scheduled {
-                request,
-                finish: true,
-            };
-            if self
-                .head()
-                .await?
-                .active
-                .ok_or(MachineError::NoActiveTurn)?
-                .steer_pending
-            {
-                scheduled.defer();
-            }
-            self.pending_compaction = Some(scheduled);
-        }
+
         self.advance(Event::ToolObserved {
             generation: call.generation,
             occ: call.occ,
             call_id: call.call_id,
             tool: call.tool,
+            compact: done.compact,
             status: done.status,
             model_view,
             artifact,
