@@ -312,6 +312,8 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert_eq!(req["max_completion_tokens"], 321);
         let system = msgs(&req)[0]["content"].as_str().unwrap();
         assert!(system.contains("expert coding assistant"));
+        assert!(system.contains("<model>"));
+        assert!(system.contains(req["model"].as_str().unwrap()));
         for name in names {
             assert!(system.contains(&format!("- {name}:")));
         }

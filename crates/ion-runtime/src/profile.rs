@@ -177,33 +177,40 @@ impl RuntimeProfile {
         }
     }
 
-    pub(crate) fn model_context(&self, model: &ModelRef) -> Option<String> {
-        self.identify_model.then(|| {
-            let id = serde_json::json!(model.model.0)
-                .to_string()
-                .replace('<', "\\u003c");
-            let provider = serde_json::json!(model.provider.0)
-                .to_string()
-                .replace('<', "\\u003c");
-            format!("<model>\nYou are powered by the model {id} (provider: {provider}).\n</model>")
-        })
+    pub(crate) fn identify_request(&self, req: &mut Request) {
+        if !self.identify_model {
+            return;
+        }
+        let id = serde_json::json!(req.model.model.0)
+            .to_string()
+            .replace('<', "\\u003c");
+        let provider = serde_json::json!(req.model.provider.0)
+            .to_string()
+            .replace('<', "\\u003c");
+        let section =
+            format!("<model>\nYou are powered by the model {id} (provider: {provider}).\n</model>");
+        // Some chat templates consume only the initial system message.
+        if let Some(first) = req.system.first_mut() {
+            first.push_str("\n\n");
+            first.push_str(&section);
+        } else {
+            req.system.push(section);
+        }
     }
 
     pub(crate) fn request(&self, id: &SessionId, messages: Vec<Message>) -> Request {
-        Request {
+        let mut req = Request {
             model: self.model.clone(),
-            system: self
-                .system()
-                .map(str::to_owned)
-                .chain(self.model_context(&self.model))
-                .collect(),
+            system: self.system().map(str::to_owned).collect(),
             messages,
             tools: self.tools.specs().cloned().collect(),
             max_output: self.max_output,
             effort: self.effort,
             continuation: None,
             session_id: Some(id.0.clone()),
-        }
+        };
+        self.identify_request(&mut req);
+        req
     }
 
     pub(crate) fn envelope(&self, id: &SessionId) -> usize {
@@ -407,12 +414,13 @@ mod tests {
         let authority = p.authority();
         p.identify_model = true;
         assert_eq!(p.authority(), authority);
-        assert!(p.request(&id, vec![]).system[1].contains("\\"m\\""));
+        assert!(p.request(&id, vec![]).system[0].contains(r#""m""#));
         p.model.model = ModelId("other".into());
         let req = p.request(&id, vec![]);
-        assert_eq!(req.system[0], "custom");
-        assert!(req.system[1].contains("\\"other\\""));
-        assert!(!req.system[1].contains("\\"m\\""));
+        assert_eq!(req.system.len(), 1);
+        assert!(req.system[0].starts_with("custom\n\n<model>"));
+        assert!(req.system[0].contains(r#""other""#));
+        assert!(!req.system[0].contains(r#""m""#));
     }
 
     #[test]

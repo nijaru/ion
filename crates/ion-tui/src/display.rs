@@ -108,3 +108,24 @@ pub(crate) fn clip(s: &str, w: u16) -> String {
     }
     format!("{}…", &s[..end])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framed_width_matches_grapheme_measurement() {
+        let framed: String = ('\u{2500}'..='\u{259f}').collect();
+        for s in [
+            "plain ASCII",
+            framed.as_str(),
+            "│ e\u{301} 👩🏽‍💻 ─",
+            "│\t\r\n█",
+        ] {
+            for w in [0, 1, 2, 80] {
+                let expected = s.graphemes(true).fold(0, |col, g| col + glyph(g, w, col).1);
+                assert_eq!(width(s, w), expected);
+            }
+        }
+    }
+}

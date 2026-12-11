@@ -518,7 +518,7 @@ async fn summarize(
         continuation: None,
         session_id: Some(id),
     };
-    req.system.extend(p.model_context(model));
+    p.identify_request(&mut req);
     let resp = work::model(p, provider.as_ref(), req, None, cancel).await?;
     if resp.stop != StopReason::EndTurn {
         return Err(WireError::Protocol(format!(
