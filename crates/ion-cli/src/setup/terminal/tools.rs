@@ -29,27 +29,18 @@ impl Host<'_> {
         let mut setup = self.setup.clone();
         setup.cfg = Arc::new(setup.home.load().map_err(|err| err.to_string())?);
         let tool = setup.subagent();
-        let previous = session.catalog().iter_specs().any(|s| s.name == "subagent");
         session
-            .set_tool_enabled(tool.clone(), enabled)
+            .set_tool_enabled(tool, enabled)
             .await
             .map_err(|err| err.to_string())?;
-        let saved = setup
+        self.subagents.set(Some(enabled));
+        setup
             .home
             .update_config::<_, ion_coding::config::ConfigError>(|cfg| {
                 cfg.set_subagents(enabled);
                 Ok(())
-            });
-        if let Err(err) = saved {
-            let restored = session.set_tool_enabled(tool, previous).await;
-            return Err(match restored {
-                Ok(()) => err.to_string(),
-                Err(restore) => {
-                    format!("{err}; could not restore previous tool selection: {restore}")
-                }
-            });
-        }
-        Ok(())
+            })
+            .map_err(|err| format!("Subagents changed; could not save preference: {err}"))
     }
 
     pub(super) async fn reload_resources(&self, session: &Session) -> Result<(), String> {
@@ -62,6 +53,7 @@ impl Host<'_> {
         setup.env = self.child_env(&cfg, Some(&route));
         setup.cfg = Arc::new(cfg);
         setup.opts = Options::from(self.cli);
+        setup.opts.subagents = self.subagents.get();
         setup.opts.effort = settings.effort;
         if settings
             .effort
@@ -141,6 +133,8 @@ impl Host<'_> {
         let env = self.child_env(&cfg, route);
         let mut setup = self.setup.clone();
         setup.cfg = Arc::new(cfg);
+        // Model switches preserve the current selection even if a launch flag differed.
+        setup.opts.subagents = Some(session.catalog().iter_specs().any(|s| s.name == "subagent"));
         if env == self.scope.borrow().env {
             let update = if session.catalog().iter_specs().any(|s| s.name == "subagent") {
                 Some(ToolUpdate::Overlay(ToolCatalog::new([setup.subagent()])?))

@@ -287,18 +287,12 @@ impl SessionActor {
                         ));
                     }
                     self.activate();
-                    let mut profile = self.profile.as_ref().clone();
-                    profile.tools = if enabled {
-                        profile.tools.with_tool(tool)?
+                    let catalog = if enabled {
+                        self.profile.tools.with_tool(tool)?
                     } else {
-                        profile.tools.without_tool(&tool.spec().name)
+                        self.profile.tools.without_tool(&tool.spec().name)
                     };
-                    let next =
-                        tokio::task::spawn_blocking(move || profile.refresh_workspace_prompt())
-                            .await
-                            .map_err(join_error)??;
-                    self.catalog.stage(next.tools.clone());
-                    self.profile = Arc::new(next);
+                    self.catalog.stage(catalog);
                     self.activate();
                     Ok(())
                 };

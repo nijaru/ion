@@ -287,7 +287,6 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
         "grep",
         "find",
         "ls",
-        "subagent",
         "code_exec",
         "compact",
         "mcp_search",

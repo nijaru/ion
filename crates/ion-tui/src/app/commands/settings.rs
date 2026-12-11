@@ -49,7 +49,7 @@ impl Setting {
         (
             Self::Subagents,
             "Subagents",
-            "Allow delegation to child sessions (change while idle)",
+            "Allow delegation to child sessions",
         ),
     ];
 
@@ -99,7 +99,7 @@ impl TuiApp {
         }
         if setting == Setting::Subagents {
             if self.subagents_locked {
-                self.status = Some("Subagents are fixed by the host or invocation options".into());
+                self.status = Some("Subagents are unavailable in this session".into());
             } else if self.busy() {
                 self.status = Some("Change subagents when the session is idle".into());
             } else {

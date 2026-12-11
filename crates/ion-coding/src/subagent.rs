@@ -94,7 +94,7 @@ impl Tool for SubagentTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Delegate a focused task to a child session, or continue a saved child by ID.",
+            "Delegate a focused, self-contained task to a child session, or continue a saved child by ID. Verify the child's results.",
             json!({
                 "prompt": {"type": "string", "description": "Focused task brief or follow-up."},
                 "role": {"type": "string", "description": "Instruction to prepend to the child system prompt."},

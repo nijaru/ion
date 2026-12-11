@@ -20,6 +20,7 @@ const PROMPT_LIMIT: u64 = 256 * 1024;
 pub(super) struct Options {
     pub(super) tuning: Tuning,
     pub(super) read_only: bool,
+    pub(super) subagents: Option<bool>,
     pub(super) effort: Option<ion_wire::Effort>,
     code_mode: bool,
     no_instructions: bool,
@@ -32,6 +33,7 @@ impl From<&Cli> for Options {
         Self {
             tuning: cli.tuning.clone(),
             read_only: cli.read_only,
+            subagents: None,
             effort: cli.tuning.thinking.and_then(crate::args::Thinking::effort),
             code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
@@ -132,6 +134,14 @@ impl Setup {
             },
             vec![self.subagent()],
         )?;
+        if !opts.read_only && !t.no_tools
+            && let Some(enabled) = opts.subagents
+        {
+            tools.retain(|tool| tool.spec().name != "subagent");
+            if enabled {
+                tools.push(self.subagent());
+            }
+        }
         if t.no_compaction {
             tools.retain(|tool| tool.spec().name != "compact");
         }

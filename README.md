@@ -108,9 +108,10 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 - `--tools` selects built-ins with a comma-separated allowlist or signed
   deltas. The default is `read,write,edit,bash,compact`; opt into delegation with
   `--tools +subagent` or toggle **Subagents** in `/settings` while idle.
-  Explicit invocation tool selections and read-only/no-tools restrictions
-  take precedence over the saved setting. The toggle preserves unrelated
-  tool selections. Use `ion config set subagents on` or `off` outside
+  Launch flags set the initial selection; the interactive toggle changes only
+  subagent availability and saves the preference. Read-only and no-tools
+  sessions cannot enable delegation. The change takes effect while idle;
+  changing the tool declarations may cause a provider cache miss. Use `ion config set subagents on` or `off` outside
   the TUI; `ion config` shows the saved state. The setting is stored in
   `default_tools`, so it works with existing allowlists and deltas. Use `/reload` while idle to reload saved
   configuration, instructions, skills, and MCP definitions without changing

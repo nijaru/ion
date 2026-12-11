@@ -175,7 +175,6 @@ pub fn tool_snippet(name: &str) -> Option<&'static str> {
         "grep" => "Search file contents.",
         "find" => "Find files by glob pattern.",
         "ls" => "List directory contents.",
-        "subagent" => "Delegate work to a child agent.",
         "code_exec" => "Run Python code and call tools from it.",
         "compact" => "Compact older conversation context.",
         "mcp_search" => "Discover MCP tools.",
@@ -195,7 +194,6 @@ pub fn tool_guidelines(name: &str) -> &'static [&'static str] {
         "grep" => &["Narrow content searches with a path or glob when possible."],
         "find" => &["Use find to locate files by name or path pattern."],
         "ls" => &["Use ls to inspect a single directory."],
-        "subagent" => &["Give subagents a self-contained task and verify their results."],
         "code_exec" => &["Return only the results needed from code execution."],
         "compact" => &[
             "Use compact when older context can be summarized. Preserve the goal, constraints, decisions, and unfinished work.",

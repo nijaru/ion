@@ -382,9 +382,10 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert!(system.contains("expert coding assistant"));
         assert!(system.contains("<model>"));
         assert!(system.contains(req["model"].as_str().unwrap()));
-        for name in names {
+        for name in names.iter().filter(|&&name| name != "subagent") {
             assert!(system.contains(&format!("- {name}:")));
         }
+        assert!(!system.contains("- subagent:"));
         if names.is_empty() {
             assert!(!system.contains("<tools>"));
         }
