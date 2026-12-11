@@ -11,7 +11,9 @@ use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool
 
 #[derive(Clone)]
 pub struct CompactionPolicy {
+    /// Enable automatic threshold and overflow compaction.
     pub enabled: bool,
+    /// Include informational context usage reminders.
     pub hints: bool,
     pub context_window: Option<u64>,
     pub reserve_tokens: u64,
@@ -334,9 +336,6 @@ impl RuntimeBuilder {
         p.cwd = canonical_cwd(&p.cwd)?;
         if let Some(tools) = self.tools.take() {
             p.tools = ToolCatalog::new(tools)?;
-        }
-        if p.compaction.hints && p.compaction.enabled {
-            p.tools = p.tools.with_tool(Arc::new(crate::CompactTool))?;
         }
         Ok(crate::Runtime::new(self.profile))
     }

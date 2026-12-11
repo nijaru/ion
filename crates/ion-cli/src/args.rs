@@ -241,10 +241,10 @@ pub struct Tuning {
     /// Skip skill discovery.
     #[arg(long, global = true, conflicts_with = "skill")]
     pub no_skills: bool,
-    /// Expose the compact tool to the model.
+    /// Include informational context usage reminders.
     #[arg(long, global = true, conflicts_with_all = ["no_compaction_hints", "no_compaction"])]
     pub compaction_hints: bool,
-    /// Hide the compact tool.
+    /// Suppress context usage reminders.
     #[arg(long, global = true)]
     pub no_compaction_hints: bool,
     /// Disable automatic compaction and the compact tool.

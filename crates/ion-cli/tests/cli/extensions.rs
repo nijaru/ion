@@ -49,7 +49,10 @@ assert out["ok"]
 out["output"]
 "#;
         let req = call(&sock, "code_exec", json!({"code":code})).await;
-        assert_eq!(names(&req), ["code_exec", "find", "grep", "ls", "read"]);
+        assert_eq!(
+            names(&req),
+            ["code_exec", "compact", "find", "grep", "ls", "read"]
+        );
         let req = finish(&sock).await;
         assert!(
             req["messages"].as_array().unwrap().last().unwrap()["content"]

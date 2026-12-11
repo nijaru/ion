@@ -61,7 +61,7 @@ impl CodeExecTool {
         let spec = ctx
             .active_tools()
             .and_then(|catalog| catalog.spec(name))
-            .filter(|spec| spec.name != NAME)
+            .filter(|spec| spec.name != NAME && spec.name != "compact")
             .ok_or_else(|| CodeError::HostCall("tool is not in the active catalog".into()))?;
         let out = json!({
             "name": spec.name,
@@ -91,6 +91,7 @@ fn list<'a>(tools: impl Iterator<Item = &'a ToolSpec>, query: Option<&str>, cap:
     for spec in tools
         .filter(|spec| {
             spec.name != NAME
+                && spec.name != "compact"
                 && query.is_none_or(|q| matches(&spec.name, q) || matches(&spec.description, q))
         })
         .take(128)

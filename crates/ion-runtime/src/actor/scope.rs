@@ -163,6 +163,11 @@ impl Scope {
     }
 
     pub(crate) async fn invoke(&self, name: String, args: Value) -> Result<ToolOutput, ToolError> {
+        if name == "compact" {
+            return Err(ToolError::InvalidArgs(
+                "compact must be called directly by the model".into(),
+            ));
+        }
         if self.tool_depth >= MAX_DEPTH {
             return Err(ToolError::InvalidArgs(
                 "nested tool depth limit reached".into(),

@@ -124,7 +124,6 @@ pub fn config(json: bool) -> Result<()> {
             .as_ref()
             .map(|r| format!("{}/{}", r.provider, r.model)),
         compaction: CompactionSettings {
-            hints: cfg.compaction.enabled && cfg.compaction.hints,
             context_window: window.or(cfg.compaction.context_window),
             ..cfg.compaction
         },

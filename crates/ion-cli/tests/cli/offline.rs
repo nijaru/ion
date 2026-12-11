@@ -432,7 +432,14 @@ async fn interrupted_saved_turn_requires_explicit_resume() {
     let pending = before.active.as_ref().unwrap();
     drop(db);
 
-    let args = ["-c", "--no-instructions", "--read-only", "--json"];
+    let args = [
+        "-c",
+        "--no-instructions",
+        "--read-only",
+        "--tools",
+        "-compact",
+        "--json",
+    ];
     let out = run(cli.cmd(args).args(["-p", "follow-up"])).await;
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8(out.stderr).unwrap().contains(&format!(

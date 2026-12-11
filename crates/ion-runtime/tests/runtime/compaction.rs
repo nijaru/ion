@@ -188,6 +188,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     )]));
     let rt = Runtime::builder(script.clone(), model())
         .compaction(CompactionPolicy {
+            enabled: false,
             summarizer: Some((summarizer.clone(), model())),
             ..CompactionPolicy::default()
         })
@@ -303,7 +304,7 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
         say("done"),
     ]));
     let rt = Runtime::builder(script.clone(), model())
-        .compaction_hints(true)
+        .tools(vec![Arc::new(CompactTool)])
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -390,9 +391,8 @@ async fn accepted_steering_supersedes_the_compact_tools_finish_decision() {
         ]));
         let summaries = Arc::new(ScriptedProvider::new([say("checkpoint")]));
         let rt = Runtime::builder(task.clone(), model())
-            .tools(vec![Arc::new(gate)])
+            .tools(vec![Arc::new(gate), Arc::new(CompactTool)])
             .compaction(CompactionPolicy {
-                hints: true,
                 summarizer: Some((summaries.clone(), model())),
                 ..Default::default()
             })
@@ -431,7 +431,7 @@ async fn compact_tool_can_finish_without_a_continuation() {
         say("## Progress\nVerified completion."),
     ]));
     let rt = Runtime::builder(script.clone(), model())
-        .compaction_hints(true)
+        .tools(vec![Arc::new(CompactTool)])
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();

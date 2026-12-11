@@ -102,29 +102,31 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 `--append-system-prompt` accept literal text or a regular file path.
 
 - `--tools` selects built-ins with a comma-separated allowlist or signed
-  deltas. The default is `read,write,edit,bash`; opt into delegation with
+  deltas. The default is `read,write,edit,bash,compact`; opt into delegation with
   `--tools +subagent`. Set `"default_tools": ["+subagent"]` in `config.json`
   to persist that preference. Saved allowlists replace the stock tools; signed
   deltas modify them. CLI allowlists replace saved defaults and CLI deltas
   modify them. `--exclude-tools` removes built-ins by name.
-  `--read-only` starts with `read,grep,find,ls` and rejects subagents and
+  `--read-only` starts with `read,grep,find,ls,compact` and rejects subagents and
   write/shell tools; it ignores saved defaults and omits MCP. Explicit
   `--code-mode` can call only the tools available in that session.
   `--no-tools` disables all model-callable tools, including Code Mode,
   subagents, MCP, and the compact tool. A paused turn from an older build
-  may require `--tools +subagent` to restore its original tool authority.
+  may require `--tools -compact` or `--tools +subagent,-compact` to restore
+  its original tool authority.
 - `--thinking` (alias `--effort`) accepts `off`, `minimal`, `low`, `medium`,
   `high`, or `xhigh`, subject to the model capabilities. `off` omits the
   reasoning-effort request rather than guaranteeing the provider does no
   reasoning. `--max-steps` limits model steps per turn, `--max-output` limits
   output tokens per request, and `--timeout` caps print mode in seconds.
-- Automatic compaction is enabled by default. Opt into agent-directed
-  compaction without injecting context-pressure reminders with
-  `--tools +compact --no-compaction-hints`. `--compaction-hints` enables both
-  the tool and throttled reminders; hints default to off. Disable hints as
-  well as excluding the tool to prevent its exposure. Use `--no-compaction`
-  to disable automatic compaction and the model-facing compact tool, and
-  `--compaction-model PROVIDER/MODEL` or `--context-window TOKENS` to tune it.
+- Automatic compaction and the agent-directed compact tool are enabled by
+  default. Context usage reminders are independently opt-in with
+  `--compaction-hints`; suppress them with `--no-compaction-hints`.
+  Use `--tools -compact` to keep automatic compaction without the tool, or
+  `--no-compaction` to disable both and suppress reminders. Tune automatic
+  compaction with `--compaction-model PROVIDER/MODEL` or `--context-window TOKENS`.
+  The compact tool is called directly, not through Code Mode. SDK callers
+  explicitly include `CompactTool` in their tool catalog.
 - Use `--session PATH` to choose a journal, `--no-session` for memory
   only, and `ion -p --recover-turn --session PATH` to recover an interrupted
   turn. `ion -p --json` emits JSONL with a final settlement and committed

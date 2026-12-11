@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ion_runtime::{Tool, ToolError};
+use ion_runtime::{CompactTool, Tool, ToolError};
 
 use crate::{ChildEnv, base_tools_with_env, read_only_tools};
 
@@ -11,6 +11,7 @@ pub struct ToolSelection<'a> {
     pub exclude_tools: Option<&'a str>,
     pub no_tools: bool,
     pub read_only: bool,
+    pub compact: bool,
 }
 
 pub fn select_tools(
@@ -30,6 +31,11 @@ pub fn select_tools(
     };
     let mut available = read_only;
     available.extend(base.into_iter().filter(|tool| tool.spec().name != "read"));
+    let compact: Arc<dyn Tool> = Arc::new(CompactTool);
+    if opts.compact {
+        selected.push(compact.clone());
+    }
+    available.push(compact);
     available.extend(optional);
     if !opts.read_only
         && opts.tools.is_none_or(signed)

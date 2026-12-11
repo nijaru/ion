@@ -22,7 +22,7 @@ impl Tool for CompactTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "compact".into(),
-            description: "Schedule context compaction when older context is no longer useful, preferably after completing a task or phase. Avoid compacting mid-investigation or before the current step is verified. Context-usage notes, if present, are informational. Finish the current step before calling this tool, then end this turn. If work remains, preserve its next action and blockers in the summary.".into(),
+            description: "Schedule context compaction when older context is no longer useful, preferably after completing a task or phase. Avoid compacting mid-investigation or before the current step is verified. Context-usage notes, if present, are informational. Finish the current step before calling this tool directly (not from code), then end this turn. If work remains, preserve its next action and blockers in the summary.".into(),
             schema: json!({
                 "type": "object",
                 "properties": {

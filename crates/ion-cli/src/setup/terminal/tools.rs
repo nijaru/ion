@@ -41,12 +41,7 @@ impl Host<'_> {
         }
         setup.env = env.clone();
         let mcp = setup.mcp();
-        let mut tools = setup.tools(mcp.as_ref())?;
-        if session.catalog().iter_specs().any(|s| s.name == "compact")
-            && !tools.iter().any(|tool| tool.spec().name == "compact")
-        {
-            tools.push(Arc::new(ion_runtime::CompactTool));
-        }
+        let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);
         let update = ToolUpdate::Replace(ToolCatalog::new(tools)?, restorer);
         Ok((Some(update), Some(Replacement { env, mcp })))

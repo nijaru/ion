@@ -127,7 +127,11 @@ async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> 
         },
     )
     .cwd(cwd)
-    .tools(ion_coding::read_only_tools())
+    .tools({
+        let mut tools = ion_coding::read_only_tools();
+        tools.push(std::sync::Arc::new(ion_runtime::CompactTool));
+        tools
+    })
     .build()
     .unwrap();
     let path = home.sessions().join("paused.db");

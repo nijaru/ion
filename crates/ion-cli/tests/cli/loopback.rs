@@ -200,7 +200,7 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         assert!(!system.contains("shadowed"));
         assert_eq!(first["messages"][1]["content"], "fix");
         let tools = first["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         assert!(!tools.iter().any(|v| v["function"]["name"] == "code_exec"));
         assert!(tools.iter().any(|v| v["function"]["name"] == tool));
         let msg = second["messages"].as_array().unwrap().last().unwrap();

@@ -325,16 +325,22 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     for (extra, names) in [
-        (&[][..], &["bash", "edit", "read", "write"][..]),
-        (&["--read-only"][..], &["find", "grep", "ls", "read"][..]),
-        (&["-t", "+grep,-bash"], &["edit", "grep", "read", "write"]),
+        (&[][..], &["bash", "compact", "edit", "read", "write"][..]),
+        (
+            &["--read-only"][..],
+            &["compact", "find", "grep", "ls", "read"][..],
+        ),
+        (
+            &["-t", "+grep,-bash"],
+            &["compact", "edit", "grep", "read", "write"],
+        ),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
             &["ls", "read"],
         ),
         (
             &["--tools", "+subagent"],
-            &["bash", "edit", "read", "subagent", "write"],
+            &["bash", "compact", "edit", "read", "subagent", "write"],
         ),
         (
             &["--tools", "read,subagent", "--exclude-tools", "subagent"],
@@ -349,6 +355,9 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &["compact", "find", "grep", "ls", "read"],
         ),
         (&["--no-tools"], &[]),
+        (&["--no-compaction"], &["bash", "edit", "read", "write"]),
+        (&["--tools", "-compact"], &["bash", "edit", "read", "write"]),
+        (&["--compaction-hints", "--tools", "read"], &["read"]),
         (
             &["--compaction-hints", "--code-mode"],
             &["bash", "code_exec", "compact", "edit", "read", "write"],
@@ -386,10 +395,19 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     cfg["default_tools"] = json!(["+subagent"]);
     fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
     for (extra, names) in [
-        (&[][..], &["bash", "edit", "read", "subagent", "write"][..]),
-        (&["--tools", "-subagent"], &["bash", "edit", "read", "write"]),
+        (
+            &[][..],
+            &["bash", "compact", "edit", "read", "subagent", "write"][..],
+        ),
+        (
+            &["--tools", "-subagent"],
+            &["bash", "compact", "edit", "read", "write"],
+        ),
         (&["--tools", "read"], &["read"]),
-        (&["--read-only"], &["find", "grep", "ls", "read"]),
+        (
+            &["--read-only"],
+            &["compact", "find", "grep", "ls", "read"],
+        ),
     ] {
         let mut args = vec!["-p", "test", "--no-session"];
         args.extend_from_slice(extra);
@@ -609,7 +627,7 @@ async fn compaction_uses_the_cli_context_window_and_summary_route() {
             for _ in 0..3 {
                 let req = request(&sock, &answer("settled", "stop")).await;
                 assert_eq!(req["model"], "test");
-                assert!(!tools(&req).contains(&"compact"));
+                assert_eq!(tools(&req).contains(&"compact"), !disabled);
             }
             if !disabled {
                 let req = request(&sock, &answer("retained alpha", "stop")).await;

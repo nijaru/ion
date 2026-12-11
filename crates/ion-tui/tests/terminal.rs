@@ -134,7 +134,11 @@ async fn fixture() {
         },
     )
     .cwd(workspace.path())
-    .compaction_hints(scenario == "compact")
+    .tools(if scenario == "compact" {
+        vec![Arc::new(ion_runtime::CompactTool)]
+    } else {
+        Vec::new()
+    })
     .build()
     .unwrap();
     let session = if scenario == "resume" {
