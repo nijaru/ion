@@ -34,8 +34,9 @@ pub(in crate::setup) fn recent(
             if path.extension()? != "db" || !file.file_type().ok()?.is_file() {
                 return None;
             }
-            let hdr = SqliteHistory::open(&path).ok()?.header().ok()?;
-            if !hdr.has_turns
+            let history = SqliteHistory::open(&path).ok()?;
+            let hdr = history.header().ok()?;
+            if (!hdr.has_turns && history.name().ok().flatten().is_none())
                 || cwd.as_ref().is_some_and(|cwd| {
                     hdr.workspace
                         .as_deref()
@@ -72,13 +73,7 @@ pub(in crate::setup) fn recent(
 impl Listed {
     pub(super) fn row(self, now: SystemTime) -> PickerRow<SessionTarget> {
         let session = &self.target.id.0;
-        let short: String = session
-            .rsplit('-')
-            .next()
-            .unwrap_or(session)
-            .chars()
-            .take(8)
-            .collect();
+        let short: String = session.chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect();
         let age = age(now, self.modified);
         let mut label = format!("{short} · {age}");
         if let Ok(history) = SqliteHistory::open(&self.target.path) {

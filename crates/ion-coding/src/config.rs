@@ -95,6 +95,14 @@ pub struct Config {
 impl Config {
     /// Edit the saved preset without losing unrelated selections.
     pub fn set_subagents(&mut self, enabled: bool) {
+        self.set_default_tool("subagent", false, enabled);
+    }
+
+    pub fn set_agent_compaction(&mut self, enabled: bool) {
+        self.set_default_tool("compact", true, enabled);
+    }
+
+    fn set_default_tool(&mut self, tool: &str, stock: bool, enabled: bool) {
         let mut names: Vec<String> = self
             .default_tools
             .iter()
@@ -105,10 +113,14 @@ impl Config {
             .collect();
         let delta =
             self.default_tools.is_empty() || names.iter().any(|name| name.starts_with(['+', '-']));
-        names.retain(|name| !matches!(name.as_str(), "subagent" | "+subagent" | "-subagent"));
-        if enabled {
-            names.push(if delta { "+subagent" } else { "subagent" }.into());
-        } else if !delta && names.is_empty() {
+        names.retain(|name| name.trim_start_matches(['+', '-']) != tool);
+        if delta {
+            if enabled != stock {
+                names.push(format!("{}{tool}", if enabled { '+' } else { '-' }));
+            }
+        } else if enabled {
+            names.push(tool.into());
+        } else if names.is_empty() {
             // An empty stored list means the stock preset. Preserve an explicitly empty
             // allowlist when removing its only tool.
             names = ["-read", "-write", "-edit", "-bash", "-compact"]
@@ -345,7 +357,8 @@ impl IonHome {
     pub fn load(&self) -> Result<Config, ConfigError> {
         let path = self.0.join("config.json");
         match read_regular(&path, CONFIG_LIMIT).map_err(|err| at(&path, err))? {
-            Some(buf) => Ok(serde_json::from_slice(&buf)?),
+            Some(buf) => serde_json::from_slice(&buf)
+                .map_err(|err| at(&path, io::Error::new(io::ErrorKind::InvalidData, err))),
             None => Ok(Config::default()),
         }
     }
