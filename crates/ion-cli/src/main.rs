@@ -176,7 +176,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 .await;
             }
             let host = setup::Host::new(&setup, scope, &cli);
-            let mode = if cli.fullscreen {
+            let mode = if cli.fullscreen || (!cli.inline && setup.fullscreen()) {
                 ion_tui::Mode::Fullscreen
             } else {
                 ion_tui::Mode::Inline

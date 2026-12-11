@@ -107,6 +107,7 @@ pub fn config(json: bool) -> Result<()> {
         active: Option<String>,
         compaction: CompactionSettings,
         ui: UiSettings,
+        enabled_models: &'a [String],
     }
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
@@ -128,6 +129,7 @@ pub fn config(json: bool) -> Result<()> {
             ..cfg.compaction
         },
         ui: cfg.ui,
+        enabled_models: &cfg.enabled_models,
     };
     let mut out = io::stdout().lock();
     if json {
@@ -163,6 +165,15 @@ pub fn config(json: bool) -> Result<()> {
             "  Summary route: {}",
             c.model.as_deref().unwrap_or("active route")
         )?;
+        writeln!(
+            out,
+            "Model cycle: {}",
+            if report.enabled_models.is_empty() {
+                "all available".into()
+            } else {
+                report.enabled_models.join(", ")
+            }
+        )?;
         writeln!(out, "UI:")?;
         let ui = report.ui;
         for (label, on) in [
@@ -171,6 +182,7 @@ pub fn config(json: bool) -> Result<()> {
             ("Status: tokens", ui.show_tokens),
             ("Status: cache hit %", ui.show_cache_hit),
             ("Show thinking", ui.show_thinking),
+            ("Fullscreen", ui.fullscreen),
         ] {
             writeln!(out, "  {label}: {}", if on { "on" } else { "off" })?;
         }

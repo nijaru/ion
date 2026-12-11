@@ -190,6 +190,10 @@ pub trait TuiHost {
         Vec::new()
     }
 
+    fn cycle_models(&self) -> Result<Vec<PickerRow<String>>, String> {
+        Ok(self.models())
+    }
+
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
     async fn discover_models(&self) {}
 

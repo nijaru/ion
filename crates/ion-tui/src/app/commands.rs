@@ -43,7 +43,8 @@ enum Kind {
     New,
     Compact,
     Skills,
-    Stats,
+    SessionInfo,
+    Copy,
     Help,
     Exit,
 }
@@ -90,11 +91,12 @@ impl Command {
         Self::new(Kind::New, "/new", "Start a fresh session", false),
         Self::new(Kind::Compact, "/compact", "Compact older context", true),
         Self::new(
-            Kind::Stats,
-            "/stats",
-            "Show session token, cache, context, and cost stats",
+            Kind::SessionInfo,
+            "/session",
+            "Show session identity, model, usage, and recovery state",
             false,
         ),
+        Self::new(Kind::Copy, "/copy", "Copy latest assistant text", false),
         Self::new(
             Kind::Skills,
             SKILL,
@@ -141,6 +143,7 @@ pub(super) enum MenuKind {
     Fork,
     Tree,
     Help,
+    SessionInfo,
 }
 
 pub(super) struct Menu {
@@ -168,6 +171,7 @@ impl Menu {
             MenuKind::Settings => "Settings",
             MenuKind::Login => "Sign in to a provider",
             MenuKind::Help => "Keyboard shortcuts",
+            MenuKind::SessionInfo => "Session information",
             MenuKind::Logout => "Remove stored credentials",
             MenuKind::Sessions if self.all_folders => "Sessions · all",
             MenuKind::Sessions => "Sessions · folder",
@@ -369,8 +373,9 @@ impl TuiApp {
                 self.settings_menu();
                 return;
             }
-            Kind::Stats => {
-                self.status = Some(self.footer.stats(&self.usage));
+            Kind::SessionInfo => Action::SessionInfo,
+            Kind::Copy => {
+                self.copy_answer();
                 return;
             }
             Kind::Model if args.is_empty() => {
@@ -430,6 +435,30 @@ impl TuiApp {
             }
         };
         self.actions.push_back(action);
+    }
+
+    fn copy_answer(&mut self) {
+        let text = self.transcript.items().iter().rev().find_map(|item| {
+            let ItemKind::Assistant(msg) = &item.kind else {
+                return None;
+            };
+            let text = msg
+                .parts
+                .iter()
+                .filter_map(ion_wire::ContentPart::text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.is_empty()).then_some(text)
+        });
+        match text {
+            Some(text) if text.len() <= 64 * 1024 => {
+                self.copy = Some(text);
+                self.status = Some("Clipboard copy requested".into());
+            }
+            Some(_) => self.status = Some("Assistant text exceeds 64 KiB clipboard limit".into()),
+            None => self.status = Some("No committed assistant text to copy".into()),
+        }
+        self.scheduler.immediate();
     }
 
     pub(super) fn cycle_thinking(&mut self) {
@@ -591,7 +620,7 @@ impl TuiApp {
             menu.all_rows.clear();
             menu.filter(None);
         } else {
-            if menu.kind == MenuKind::Help {
+            if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo) {
                 match key {
                     Key::Home => menu.picker.scroll_by(-isize::MAX),
                     Key::End => menu.picker.scroll_by(isize::MAX),

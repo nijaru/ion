@@ -206,6 +206,10 @@ impl Setup {
         self.notice.as_deref()
     }
 
+    pub fn fullscreen(&self) -> bool {
+        self.cfg.ui.fullscreen
+    }
+
     pub async fn close_with(
         &self,
         run: impl AsyncFnOnce(&RefCell<ToolScope>) -> Result<u8>,

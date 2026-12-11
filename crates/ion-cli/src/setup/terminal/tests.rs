@@ -289,6 +289,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             show_tokens: false,
             show_cache_hit: true,
             show_thinking: true,
+            fullscreen: false,
         }
     );
     assert_eq!(cfg.active.as_ref().map(|r| &r.model), Some(&alt.model));

@@ -202,6 +202,7 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
                 show_tokens,
                 show_cache_hit,
                 show_thinking: false,
+                fullscreen: false,
             }
         );
     }
@@ -215,6 +216,7 @@ fn ui_settings_default_each_field_and_round_trip_through_config_json() {
                 show_tokens: !group_tools,
                 show_cache_hit: !inline_diffs,
                 show_thinking: !group_tools,
+                fullscreen: inline_diffs,
             };
             home.update_config::<_, ConfigError>(|cfg| {
                 cfg.ui = ui;

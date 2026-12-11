@@ -34,7 +34,11 @@ pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
 }
 
 fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
-    let mut rows: Vec<_> = host.models().into_iter().filter(|r| r.available).collect();
+    let mut rows: Vec<_> = host
+        .cycle_models()?
+        .into_iter()
+        .filter(|r| r.available)
+        .collect();
     // Persisting a discovered route moves it into the saved list, not the cycle order.
     rows.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     rows.dedup_by(|a, b| a.id == b.id);
@@ -112,6 +116,7 @@ async fn change(
     };
     match action {
         Action::Model(id) => select_model(session, host, app, &id).await?,
+        Action::SessionInfo => session_info(session, app).await?,
         Action::Think(effort) => {
             let settings = session.settings().await.map_err(notice)?;
             if !host.model_meta(&settings.model).supports(effort) {
@@ -178,6 +183,48 @@ async fn change(
         _ => {}
     }
     Ok(None)
+}
+
+async fn session_info(session: &Session, app: &mut TuiApp) -> Result<(), String> {
+    use crate::app::commands::{Choice, MenuKind};
+
+    let settings = session.settings().await.map_err(notice)?;
+    let status = session.status_detail().await.map_err(notice)?;
+    let path = session
+        .history_path()
+        .map_or_else(|| "in memory".into(), |p| p.display().to_string());
+    let state = if status.passive {
+        "paused — /recover"
+    } else if status.active_turn.is_some() {
+        "active"
+    } else {
+        "idle"
+    };
+    let mut rows = vec![
+        format!("Session: {}", session.id().0),
+        format!("Journal: {path}"),
+        format!("Workspace: {}", settings.cwd.display()),
+        format!(
+            "Model: {}/{}",
+            settings.model.provider.0, settings.model.model.0
+        ),
+        format!("State: {state} · Revision {}", status.rev.0),
+        "Execution: unsandboxed host (tool restrictions are not a sandbox)".into(),
+    ];
+    rows.extend(app.footer.stats(&app.usage).split(" · ").map(str::to_owned));
+    app.open_menu(
+        MenuKind::SessionInfo,
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, label)| crate::PickerRow {
+                id: Choice::Shortcut(i),
+                label,
+                available: true,
+            })
+            .collect(),
+        None,
+    );
+    Ok(())
 }
 
 pub(super) async fn select_model(

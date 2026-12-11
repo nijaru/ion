@@ -32,6 +32,8 @@ In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
 shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
 `Ctrl+C` clears the draft; press it twice quickly to quit.
+Use `/session` to inspect session identity, state, model, and usage, and
+`/copy` to request copying the latest committed assistant text through OSC 52.
 
 To switch models, type `/model provider/model` or a unique model ID from
 the current catalog. Partial, ambiguous, and unavailable names open the picker.
@@ -40,7 +42,9 @@ default for future launches; use `--model PROVIDER/MODEL` for a one-launch
 override. Unqualified model names or unique substrings also work on the CLI;
 ambiguous names require a qualified route. If two local endpoints advertise the
 same provider/model ID, configure the intended endpoint with `ion use` before
-selecting it.
+selecting it. Limit cycling with `--models 'openai-codex/*,local/test'` or
+the `enabled_models` array in `$ION_HOME/config.json` (empty means all).
+The full model picker remains available.
 
 Reopening a settled session uses its last explicit model selection or model
 turn, whichever came later, resolved against today’s route configuration. `--model` overrides
@@ -80,7 +84,9 @@ or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new outp
 Inline is the default and preserves the shell’s native scrollback. Some
 terminals can move the visible draft into scrollback during a sharp resize,
 before Ion can repaint it. Start with `ion --fullscreen` to keep drafts on
-the alternate screen instead.
+the alternate screen instead. Set `ui.fullscreen` in `config.json` to
+make fullscreen the startup preference; `--inline` overrides it for one
+invocation. F10 changes only the running terminal layout.
 
 Ion builds a coding-agent system prompt with the active tools, workspace
 and agent-home instructions, and discovered skill descriptions. Skills

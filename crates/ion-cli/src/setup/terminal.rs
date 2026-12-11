@@ -360,6 +360,20 @@ impl TuiHost for Host<'_> {
         rows
     }
 
+    fn cycle_models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
+        let cfg = self.setup.home.load().map_err(|err| err.to_string())?;
+        let scope = if self.cli.models.is_empty() {
+            &cfg.enabled_models
+        } else {
+            &self.cli.models
+        };
+        Ok(self
+            .models()
+            .into_iter()
+            .filter(|row| super::Config::model_in_scope(scope, &row.id))
+            .collect())
+    }
+
     async fn discover_models(&self) {
         let home = self.setup.home.clone();
         let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || home.load()).await else {
@@ -425,6 +439,7 @@ impl TuiHost for Host<'_> {
                     show_tokens: prefs.show_tokens,
                     show_cache_hit: prefs.show_cache_hit,
                     show_thinking: prefs.show_thinking,
+                    ..cfg.ui
                 };
                 if !self.auto_compact_locked() {
                     cfg.compaction.enabled = prefs.auto_compact;

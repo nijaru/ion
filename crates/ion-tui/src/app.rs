@@ -74,6 +74,7 @@ pub enum Action {
     EditDraft,
     Think(Option<Effort>),
     SaveUiPrefs(UiPrefs),
+    SessionInfo,
     New,
     Switch(SessionTarget),
     Fork(ForkTarget),
@@ -149,6 +150,7 @@ pub struct TuiApp {
     /// Detached read-only journal snapshot for full-content transcript Find.
     history: Option<std::rc::Rc<ion_core::sqlite::SqliteHistory>>,
     log: Option<history::log::Log>,
+    copy: Option<String>,
     live_dirty: bool,
     actions: VecDeque<Action>,
 }
@@ -208,6 +210,7 @@ impl TuiApp {
             search: None,
             history: None,
             log: None,
+            copy: None,
             live_dirty: false,
             actions: VecDeque::new(),
         };
@@ -368,7 +371,10 @@ impl TuiApp {
             return Ok(None);
         }
         self.finish_row(out);
-        if let Some(text) = self.log.as_mut().and_then(history::log::Log::take_copy)
+        if let Some(text) = self
+            .copy
+            .take()
+            .or_else(|| self.log.as_mut().and_then(history::log::Log::take_copy))
             && out.request_clipboard(&text)? == WriteStatus::Accepted
         {
             self.scheduler.immediate();

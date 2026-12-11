@@ -83,6 +83,7 @@ pub struct Route {
 pub struct Config {
     pub active: Option<Route>,
     pub routes: Vec<Route>,
+    pub enabled_models: Vec<String>,
     pub compaction: CompactionSettings,
     #[serde(default)]
     pub ui: UiSettings,
@@ -105,6 +106,7 @@ pub struct UiSettings {
     pub show_tokens: bool,
     pub show_cache_hit: bool,
     pub show_thinking: bool,
+    pub fullscreen: bool,
 }
 
 impl Default for UiSettings {
@@ -115,6 +117,7 @@ impl Default for UiSettings {
             show_tokens: false,
             show_cache_hit: false,
             show_thinking: false,
+            fullscreen: false,
         }
     }
 }

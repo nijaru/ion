@@ -63,8 +63,14 @@ pub struct Cli {
     )]
     pub model: Option<String>,
     /// Start the terminal in fullscreen mode.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, conflicts_with = "inline")]
     pub fullscreen: bool,
+    /// Start the terminal with native scrollback, overriding saved preferences.
+    #[arg(long, global = true)]
+    pub inline: bool,
+    /// Scope model cycling to comma-separated model IDs or '*' patterns.
+    #[arg(long, global = true, value_delimiter = ',', value_name = "LIST")]
+    pub models: Vec<String>,
     #[command(subcommand)]
     pub cmd: Option<Command>,
 }
@@ -115,8 +121,14 @@ impl Cli {
                 "--recover-turn requires print mode and --session or --continue",
             ));
         }
-        if self.fullscreen && !tui {
-            return Err(conflict("--fullscreen requires terminal mode"));
+        if (self.fullscreen || self.inline) && !tui {
+            return Err(conflict("--fullscreen and --inline require terminal mode"));
+        }
+        if !self.models.is_empty() && !tui {
+            return Err(conflict("--models requires terminal mode"));
+        }
+        if self.models.iter().any(|s| s.trim().is_empty()) {
+            return Err(conflict("--models requires non-empty model patterns"));
         }
         if self.worktree && (self.continue_session || self.resume || self.recover_turn) {
             return Err(conflict(

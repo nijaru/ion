@@ -91,7 +91,9 @@ impl TuiApp {
                 MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
                 MenuKind::Model if let Some(hint) = menu.description() => clip(hint, w),
                 MenuKind::Sessions => clip("Tab scope · Ctrl+P path · ↑↓ · Enter · Esc close", w),
-                MenuKind::Help => clip("Type to filter · ↑↓/PgUp/PgDn · Esc close", w),
+                MenuKind::Help | MenuKind::SessionInfo => {
+                    clip("Type to filter · ↑↓/PgUp/PgDn · Esc close", w)
+                }
                 _ => Footer::hints_line(w, menu.filterable(), filtered),
             };
             Row::plain(text, DIM)
