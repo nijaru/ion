@@ -290,16 +290,38 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
     let config = cli.home().join("config.json");
     let saved = fs::read(&config).unwrap();
     login_browser(&cli, &sock, false).await;
-    for args in [["doctor", "--json"], ["models", "--json"]] {
+    let out = run(cli
+        .cmd(["models", "--json"])
+        .env("ION_OAUTH_ISSUER", "https://invalid.example")
+        .env("ION_CODEX_ENDPOINT", "https://invalid.example"))
+    .await;
+    let doc = decode(&checked(out));
+    assert_eq!(doc["codex_auth"]["status"], "ready");
+    assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
+
+    let out = run(cli
+        .cmd(["doctor", "--json"])
+        .env("ION_OAUTH_ISSUER", &issuer)
+        .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex")))
+    .await;
+    let doc = decode(&checked(out));
+    assert_eq!(doc["codex_auth"]["status"], "ready");
+    assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
+    assert!(doc["route_error"].is_null());
+
+    for var in ["ION_OAUTH_ISSUER", "ION_CODEX_ENDPOINT"] {
         let out = run(cli
-            .cmd(args)
-            .env("ION_OAUTH_ISSUER", "https://invalid.example")
-            .env("ION_CODEX_ENDPOINT", "https://invalid.example"))
+            .cmd(["doctor", "--json"])
+            .env(var, "https://invalid.example"))
         .await;
-        let doc = decode(&checked(out));
+        assert!(!out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        redacted(&text);
+        let doc = decode(&text);
         assert_eq!(doc["codex_auth"]["status"], "ready");
-        assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
-        assert!(doc["route_error"].is_null());
+        let err = doc["route_error"].as_str().unwrap();
+        assert!(err.contains(var) && err.contains("loopback"));
+        assert!(!err.contains("https://invalid.example"));
     }
     assert!(checked(cli.run(&["models"]).await).contains("(subscription, CodexResponses)  ready"));
     assert!(checked(cli.run(&["doctor"]).await).contains("openai-codex subscription: ready"));
