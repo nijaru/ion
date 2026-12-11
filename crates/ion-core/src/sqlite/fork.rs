@@ -26,6 +26,10 @@ impl SqliteJournal {
         if read::fork_cut(&source, through)? != *cut {
             return Err(storage("fork source identity, workspace or prefix changed"));
         }
+        // The cut binds identity and body digest; the source prefix must
+        // also verify on its own terms (row metadata, artifacts, lineage)
+        // so tampering cannot be laundered into a clean child.
+        read::verified_through(&source, through)?;
         let dst = new_path(dst)?;
         let (lease, _) = Lease::open(dst.clone(), permissions::Open::New)?;
         // A crash before the copy commits must not publish an empty session.

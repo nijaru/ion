@@ -547,6 +547,20 @@ pub(super) fn verified_head(
 
 pub(super) fn verified_cut(
     db: &Connection,
+    visit: impl FnMut(Record),
+) -> Result<JournalHead, JournalError> {
+    fold(db, None, visit)
+}
+
+/// Verifies a settled prefix of the journal on the same terms as
+/// `verified_cut`, without requiring whole-journal meta to match the cut.
+pub(super) fn verified_through(db: &Connection, through: Seq) -> Result<JournalHead, JournalError> {
+    fold(db, Some(through), |_| {})
+}
+
+fn fold(
+    db: &Connection,
+    through: Option<Seq>,
     mut visit: impl FnMut(Record),
 ) -> Result<JournalHead, JournalError> {
     if db
@@ -594,9 +608,15 @@ pub(super) fn verified_cut(
     let mut head = JournalHead::empty(meta.session);
     let mut spans: HashSet<ArtifactId> = HashSet::new();
     let mut stmt = db
-        .prepare("SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq")
+        .prepare(&match through {
+            Some(_) => "SELECT seq, body, kind, turn, req_key, input_hash FROM entries WHERE seq <= ?1 ORDER BY seq",
+            None => "SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq",
+        })
         .map_err(sqlite)?;
-    let mut rows = stmt.query([]).map_err(sqlite)?;
+    let mut rows = match through {
+        Some(through) => stmt.query([int(through.0)?]).map_err(sqlite)?,
+        None => stmt.query([]).map_err(sqlite)?,
+    };
     while let Some(row) = rows.next().map_err(sqlite)? {
         let rec = record(row)?;
         let kind: String = row.get(2).map_err(sqlite)?;
@@ -644,10 +664,19 @@ pub(super) fn verified_cut(
         visit(rec);
     }
     validate_cut(&head)?;
-    if head.next_turn.0 - 1 != uint(meta.last_turn)?
-        || head.last_activity_ms != meta.last_activity_ms
-    {
-        return Err(storage("journal meta does not match the committed entries"));
+    match through {
+        Some(through) if head.rev == through => Ok(head),
+        Some(through) => Err(storage(format!(
+            "journal prefix ends at {:?}, expected {through:?}",
+            head.rev
+        ))),
+        None => {
+            if head.next_turn.0 - 1 != uint(meta.last_turn)?
+                || head.last_activity_ms != meta.last_activity_ms
+            {
+                return Err(storage("journal meta does not match the committed entries"));
+            }
+            Ok(head)
+        }
     }
-    Ok(head)
 }

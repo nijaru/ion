@@ -618,3 +618,83 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
         Some("/root")
     );
 }
+
+#[test]
+fn fork_rejects_a_tampered_source_row() {
+    let dir = std::env::temp_dir().join(format!("ion-core-fork-tamper-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _temp = Temp(dir.clone());
+    let src = dir.join("src.db");
+    let mut j = SqliteJournal::open_new(&src, SessionId("src".into())).unwrap();
+    let turn = TurnId(1);
+    for entries in [
+        vec![
+            Entry::TurnStarted {
+                origin: Default::default(),
+                turn,
+                key: Some(RequestKey("first".into())),
+                input: Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text("first".into())],
+                },
+                wall_ms: WallMs(1),
+            },
+            Entry::TurnResumed {
+                turn,
+                authority: Authority::new(
+                    ModelRef {
+                        provider: ProviderId("provider".into()),
+                        model: ModelId("model".into()),
+                    },
+                    Vec::new(),
+                    [0; 32],
+                ),
+                generation: 1,
+                wall_ms: WallMs(1),
+            },
+        ],
+        vec![Entry::TurnStopRequested {
+            turn,
+            wall_ms: WallMs(1),
+        }],
+        vec![
+            Entry::ModelAborted {
+                turn,
+                attempt: crate::AttemptId(1),
+            },
+            Entry::TurnEnded {
+                turn,
+                outcome: crate::TurnOutcome::Stopped,
+                wall_ms: WallMs(2),
+            },
+        ],
+    ] {
+        j.commit(CommitPlan {
+            expected_rev: j.head().unwrap().rev,
+            entries,
+        })
+        .unwrap();
+    }
+    drop(j);
+
+    let conn = Connection::open(&src).unwrap();
+    conn.execute("UPDATE entries SET req_key = 'forged' WHERE seq = 1", [])
+        .unwrap();
+    drop(conn);
+
+    let history = SqliteHistory::open(&src).unwrap();
+    let cut = history.fork_cut(Seq(5)).unwrap();
+    let dst = dir.join("fork.db");
+    assert!(matches!(
+        SqliteJournal::fork_journal(&src, &dst, SessionId("fork".into()), &cut),
+        Err(JournalError::Storage(_))
+    ));
+    assert!(!dst.exists());
+}
