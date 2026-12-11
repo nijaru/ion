@@ -79,7 +79,14 @@ pub struct SqliteHistory {
 
 impl SqliteHistory {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
-        let path = super::new_path(path.as_ref())?;
+        Self::open_bound(path.as_ref(), None)
+    }
+
+    pub(super) fn open_bound(
+        path: &Path,
+        binding: Option<&super::HistoryBinding>,
+    ) -> Result<Self, JournalError> {
+        let path = super::new_path(path)?;
         let meta = std::fs::symlink_metadata(&path).map_err(storage)?;
         verify_regular(&meta)?;
         #[cfg(unix)]
@@ -95,7 +102,16 @@ impl SqliteHistory {
             super::permissions::verify_db(&db)?;
         }
         db.busy_timeout(Duration::from_secs(5)).map_err(sqlite)?;
-        session(&db)?;
+        let id = session(&db)?;
+        if let Some(binding) = binding {
+            if id != binding.session {
+                return Err(storage("history source changed"));
+            }
+            #[cfg(unix)]
+            if binding.inode != super::permissions::unix::Inode::from(&meta) {
+                return Err(storage("history source changed"));
+            }
+        }
         Ok(Self {
             db,
             #[cfg(unix)]

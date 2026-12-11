@@ -362,12 +362,12 @@ impl Setup {
     }
 
     async fn workspace_notice(session: &Session) -> Result<Option<String>> {
-        let Some(path) = session.history_path().map(Path::to_path_buf) else {
+        let Some(binding) = session.history_binding() else {
             return Ok(None);
         };
         let cwd = session.settings().await?.cwd;
         tokio::task::spawn_blocking(move || {
-            let hdr = ion_core::SqliteHistory::open(path)?.header()?;
+            let hdr = binding.open()?.header()?;
             let notice = match hdr.workspace {
                 Some(old) if Path::new(&old) != cwd => Some(format!(
                     "Session last used {old}; active workspace is {}",

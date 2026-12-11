@@ -1,6 +1,6 @@
 use std::io;
 
-use ion_core::{Entry, Record, Seq, SqliteHistory};
+use ion_core::{Entry, Record, Seq};
 use ion_runtime::Session;
 
 use super::OversizedEntry;
@@ -18,9 +18,9 @@ pub(super) async fn entries(
     summarize: bool,
 ) -> Result<Vec<u8>, ProtoError> {
     let mut page = Page::new(id, after, max, summarize)?;
-    if let Some(path) = session.history_path().map(ToOwned::to_owned) {
+    if let Some(binding) = session.history_binding() {
         return blocking(move || {
-            let db = SqliteHistory::open(path)?;
+            let db = binding.open()?;
             while page.has_room(limit) {
                 let n = page.batch(limit);
                 if !page.extend(db.page(page.after, n)?, n)? {

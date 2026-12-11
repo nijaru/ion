@@ -40,13 +40,10 @@ pub(super) async fn read(
     after: Seq,
 ) -> Result<Page, TuiError> {
     let Snapshot { source, status } = snapshot;
-    let path = session.history_path().map(std::path::Path::to_path_buf);
-    let history = match (source, path) {
-        (Source::Start, Some(path)) => {
-            tokio::task::spawn_blocking(move || SqliteHistory::open(path))
-                .await
-                .map_err(io::Error::other)??
-        }
+    let history = match (source, session.history_binding()) {
+        (Source::Start, Some(binding)) => tokio::task::spawn_blocking(move || binding.open())
+            .await
+            .map_err(io::Error::other)??,
         (Source::Disk(history), _) => history,
         (Source::Start | Source::Memory, _) => {
             let records = if after < status.rev {

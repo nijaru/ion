@@ -248,7 +248,7 @@ impl SessionActor {
         profile.validate()?;
         let (notices, _) = broadcast::channel(256);
         let workspace = profile.cwd.to_str().map(str::to_owned);
-        let (store, path) = Store::open(path, notices.clone(), workspace).await?;
+        let (store, history) = Store::open(path, notices.clone(), workspace).await?;
         let id = store.call(|s| Ok(s.journal().head()?.session)).await?;
 
         let (tx, rx) = mpsc::channel(COMMANDS);
@@ -263,7 +263,7 @@ impl SessionActor {
         };
         let actor = Self {
             catalog: catalog.clone(),
-            path: path.clone(),
+            path: history.as_ref().map(|h| h.path().to_owned()),
             root,
             id: id.clone(),
             children,
@@ -302,7 +302,7 @@ impl SessionActor {
             catalog,
             id,
             notices: weak,
-            path,
+            history,
             task,
         })
     }

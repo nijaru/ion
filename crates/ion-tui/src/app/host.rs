@@ -26,12 +26,7 @@ pub struct TreeTarget {
     pub text: String,
 }
 
-/// The journal a tree listing starts from.
-#[derive(Clone, Debug)]
-pub struct TreeSource {
-    pub path: PathBuf,
-    pub session: ion_core::SessionId,
-}
+pub use ion_core::sqlite::HistoryBinding as TreeSource;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTarget {

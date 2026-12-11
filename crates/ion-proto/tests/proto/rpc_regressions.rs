@@ -33,6 +33,64 @@ async fn unterminated_submit_does_not_commit() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_reads_reject_replaced_session_directory() {
+    check_replacement(false).await;
+    check_replacement(true).await;
+}
+
+#[cfg(unix)]
+async fn check_replacement(same_id: bool) {
+    use std::fs;
+
+    let dir = Dir::new();
+    let live = dir.0.join("live");
+    let next = dir.0.join("next");
+    fs::create_dir(&live).unwrap();
+    fs::create_dir(&next).unwrap();
+    let rt = Runtime::builder(ScriptedProvider::new([say("other")]), model())
+        .build()
+        .unwrap();
+    let session = rt.open_or_create(live.join("journal.db")).await.unwrap();
+    let binding = session.history_binding().unwrap();
+    let path = next.join("journal.db");
+    // A restored copy can carry the same logical session ID.
+    if same_id {
+        drop(SqliteJournal::open_new(&path, session.id().clone()).unwrap());
+    }
+    let replacement = rt.open_or_create(&path).await.unwrap();
+    replacement.prompt("replacement").await.unwrap();
+    replacement.close().await.unwrap();
+    fs::rename(&live, dir.0.join("old")).unwrap();
+    fs::rename(next, live).unwrap();
+
+    assert!(
+        ion_core::SqliteHistory::open(binding.path())
+            .unwrap()
+            .rev()
+            .unwrap()
+            > Seq(0)
+    );
+    assert!(binding.open().is_err());
+    assert!(session.history().is_err());
+    let err = session
+        .artifact_slice(ion_core::ArtifactId("missing".into()), 0, 1)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("history source changed"));
+
+    let (mut client, task) = rpc(session, 4096);
+    client
+        .send(json!({"cmd":"entries","after":0,"limit":10}))
+        .await;
+    let (reply, _) = client.recv().await;
+    assert_eq!(reply["code"], "runtime");
+    assert!(reply.get("records").is_none());
+    client.eof().await;
+    joined(task).await;
+}
+
 #[tokio::test]
 async fn entries_budget_counts_the_envelope_and_lf() {
     let rt = Runtime::builder(ScriptedProvider::new([say("done")]), model())

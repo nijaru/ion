@@ -11,7 +11,7 @@ use super::{Open, lock, open_db, storage, verify_path, verify_regular};
 use crate::JournalError;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Inode(u64, u64);
+pub(in crate::sqlite) struct Inode(u64, u64);
 
 impl From<&Metadata> for Inode {
     fn from(meta: &Metadata) -> Self {
@@ -55,7 +55,7 @@ impl Drop for Reader {
 }
 
 pub(super) struct Writer {
-    inode: Inode,
+    pub(super) inode: Inode,
     file: Option<File>,
 }
 

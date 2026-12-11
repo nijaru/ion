@@ -658,16 +658,15 @@ impl TuiHost for Host<'_> {
         current: &Session,
         target: &ForkTarget,
     ) -> std::result::Result<Session, String> {
-        let src = current
-            .history_path()
-            .ok_or_else(|| "Forking requires a saved session".to_string())?
-            .to_path_buf();
+        let binding = current
+            .history_binding()
+            .ok_or_else(|| "Forking requires a saved session".to_string())?;
         let dir = self.setup.home.sessions();
         let target_seq = target.seq;
-        let source = current.id().clone();
         let (dst, new_id, through) =
             tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-                let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
+                let src = binding.path();
+                let history = binding.open().map_err(|err| err.to_string())?;
                 let before = Seq(target_seq.0.saturating_sub(1));
                 let through = history
                     .settled_signatures(before)
@@ -675,12 +674,9 @@ impl TuiHost for Host<'_> {
                     .last()
                     .map_or(Seq(0), |(rev, _)| *rev);
                 let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                if cut.session != source {
-                    return Err("Fork source changed; reopen the session".into());
-                }
                 let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
                 let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), &cut)
+                SqliteJournal::fork_journal(src, &dst, new_id.clone(), &cut)
                     .map_err(|err| err.to_string())?;
                 Ok((dst, new_id, through))
             })
@@ -694,11 +690,10 @@ impl TuiHost for Host<'_> {
         current: &TreeSource,
     ) -> std::result::Result<Vec<PickerRow<TreeTarget>>, String> {
         let dir = self.setup.home.sessions();
-        let source = current.path.clone();
-        let session = current.session.clone();
+        let source = current.clone();
         tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-            let here = lineage_journal(&source, |_, _| true)
-                .filter(|journal| journal.session == session)
+            let history = source.open().map_err(|err| err.to_string())?;
+            let here = lineage_journal(source.path(), history, |_, _| true)
                 .ok_or_else(|| "Current journal changed; reopen the session".to_string())?;
             let current_sigs: BTreeSet<[u8; 32]> = here.sigs.iter().map(|(_, sig)| *sig).collect();
             let head_sig = here
@@ -767,7 +762,10 @@ impl TuiHost for Host<'_> {
                 if path == here.path {
                     continue;
                 }
-                let Some(journal) = lineage_journal(&path, |header, lineage| {
+                let Ok(history) = SqliteHistory::open(&path) else {
+                    continue;
+                };
+                let Some(journal) = lineage_journal(&path, history, |header, lineage| {
                     lineage.root == here.lineage.root
                         || (lineage.legacy
                             && here.lineage.legacy
@@ -835,23 +833,19 @@ impl TuiHost for Host<'_> {
     }
 
     async fn clone_session(&self, current: &Session) -> std::result::Result<Session, String> {
-        let src = current
-            .history_path()
-            .ok_or_else(|| "Cloning requires a saved session".to_string())?
-            .to_path_buf();
+        let binding = current
+            .history_binding()
+            .ok_or_else(|| "Cloning requires a saved session".to_string())?;
         let dir = self.setup.home.sessions();
-        let source = current.id().clone();
         let (dst, new_id, through) =
             tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-                let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
+                let src = binding.path();
+                let history = binding.open().map_err(|err| err.to_string())?;
                 let through = history.rev().map_err(|err| err.to_string())?;
                 let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                if cut.session != source {
-                    return Err("Clone source changed; reopen the session".into());
-                }
                 let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
                 let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), &cut)
+                SqliteJournal::fork_journal(src, &dst, new_id.clone(), &cut)
                     .map_err(|err| err.to_string())?;
                 Ok((dst, new_id, through))
             })
@@ -876,9 +870,9 @@ struct LineageJournal {
 /// skipped by callers rather than failing the whole listing.
 fn lineage_journal(
     path: &std::path::Path,
+    history: SqliteHistory,
     related: impl FnOnce(&SessionHeader, &Lineage) -> bool,
 ) -> Option<LineageJournal> {
-    let history = SqliteHistory::open(path).ok()?;
     let header = history.header().ok()?;
     let lineage = history.lineage().ok()?;
     if !related(&header, &lineage) {

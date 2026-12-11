@@ -83,7 +83,36 @@ pub struct SqliteJournal {
     lose_ack: bool,
 }
 
+/// Detached identity, without a connection or writer lease.
+#[derive(Clone)]
+pub struct HistoryBinding {
+    path: PathBuf,
+    session: SessionId,
+    #[cfg(unix)]
+    inode: permissions::unix::Inode,
+}
+
+impl HistoryBinding {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn open(&self) -> Result<SqliteHistory, JournalError> {
+        SqliteHistory::open_bound(&self.path, Some(self))
+    }
+}
+
 impl SqliteJournal {
+    pub fn history_binding(&self) -> Option<HistoryBinding> {
+        let lease = self._lease.as_ref()?;
+        Some(HistoryBinding {
+            path: lease.path().to_owned(),
+            session: self.head.session.clone(),
+            #[cfg(unix)]
+            inode: lease.inode(),
+        })
+    }
+
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
         let path = new_path(path.as_ref())?;
         let (lease, _) = Lease::open(path, permissions::Open::New)?;

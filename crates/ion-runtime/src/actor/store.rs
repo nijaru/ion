@@ -4,6 +4,7 @@ use std::{
     thread,
 };
 
+use ion_core::sqlite::HistoryBinding;
 use ion_core::{
     ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
     Record, Seq, SessionId, SqliteJournal, TurnId,
@@ -29,13 +30,14 @@ impl JournalStore {
         create: bool,
         workspace: Option<&str>,
         visit: impl FnMut(Record),
-    ) -> Result<(Self, PathBuf), RuntimeError> {
+    ) -> Result<(Self, HistoryBinding), RuntimeError> {
         let db = if create {
             SqliteJournal::open_or_create_visit(path, id(), workspace, visit)?
         } else {
             SqliteJournal::open_existing_visit(path, visit)?
         };
-        Ok((Self::Sqlite(db), path.canonicalize()?))
+        let binding = db.history_binding().ok_or(ion_core::JournalError::Fenced)?;
+        Ok((Self::Sqlite(db), binding))
     }
 
     pub(super) fn journal(&self) -> &dyn Journal {
@@ -80,7 +82,7 @@ impl Store {
         path: Option<(PathBuf, bool)>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<String>,
-    ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
+    ) -> Result<(Self, Option<HistoryBinding>), RuntimeError> {
         let capture_limit = if path.is_some() {
             DISK_CAPTURE
         } else {
@@ -92,8 +94,8 @@ impl Store {
             .name("ion-store".into())
             .spawn(
                 move || match Owner::open(path, notices, workspace.as_deref()) {
-                    Ok((mut owner, path)) => {
-                        if ready.send(Ok(path)).is_ok() {
+                    Ok((mut owner, binding)) => {
+                        if ready.send(Ok(binding)).is_ok() {
                             while let Some(job) = rx.blocking_recv() {
                                 job(&mut owner);
                             }
@@ -104,14 +106,14 @@ impl Store {
                     }
                 },
             )?;
-        let path = open.await.map_err(|_| RuntimeError::Closed)??;
+        let binding = open.await.map_err(|_| RuntimeError::Closed)??;
         Ok((
             Self {
                 tx,
                 thread,
                 capture_limit,
             },
-            path,
+            binding,
         ))
     }
 
@@ -197,13 +199,13 @@ impl Owner {
         path: Option<(PathBuf, bool)>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<&str>,
-    ) -> Result<(Self, Option<PathBuf>), RuntimeError> {
+    ) -> Result<(Self, Option<HistoryBinding>), RuntimeError> {
         let mut index = Index::default();
-        let (db, path) = match path {
+        let (db, binding) = match path {
             Some((path, create)) => {
-                let (db, path) =
+                let (db, binding) =
                     JournalStore::open(&path, create, workspace, |rec| index.apply(&rec))?;
-                (db, Some(path))
+                (db, Some(binding))
             }
             None => (JournalStore::memory(), None),
         };
@@ -217,7 +219,7 @@ impl Owner {
                 turn: head.active.as_ref().map(|a| a.turn),
                 live: LiveTail::default(),
             },
-            path,
+            binding,
         ))
     }
 

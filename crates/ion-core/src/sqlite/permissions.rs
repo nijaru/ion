@@ -101,6 +101,11 @@ impl Lease {
         Ok((Self { path, file }, created))
     }
 
+    #[cfg(unix)]
+    pub(super) fn inode(&self) -> unix::Inode {
+        self.file.inode
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.path
     }

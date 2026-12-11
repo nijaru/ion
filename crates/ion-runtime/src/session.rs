@@ -126,7 +126,7 @@ pub struct Session {
     pub(crate) catalog: crate::CatalogHandle,
     pub(crate) id: SessionId,
     pub(crate) notices: broadcast::WeakSender<Notice>,
-    pub(crate) path: Option<PathBuf>,
+    pub(crate) history: Option<ion_core::sqlite::HistoryBinding>,
     pub(crate) task: JoinHandle<Result<CloseReport, RuntimeError>>,
 }
 
@@ -413,7 +413,12 @@ impl Session {
     }
 
     pub fn history_path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.history.as_ref().map(|h| h.path())
+    }
+
+    /// Safe to move into blocking reads without retaining the session.
+    pub fn history_binding(&self) -> Option<ion_core::sqlite::HistoryBinding> {
+        self.history.clone()
     }
 
     pub async fn name(&self) -> Result<Option<String>, RuntimeError> {
@@ -430,10 +435,10 @@ impl Session {
     }
 
     pub fn history(&self) -> Result<SqliteHistory, RuntimeError> {
-        let path = self.path.as_ref().ok_or_else(|| {
+        let binding = self.history.as_ref().ok_or_else(|| {
             RuntimeError::InvalidConfig("history requires a file-backed session".into())
         })?;
-        Ok(SqliteHistory::open(path)?)
+        Ok(binding.open()?)
     }
 
     /// Reads captured bytes through detached history for saved sessions.
@@ -443,9 +448,9 @@ impl Session {
         offset: u64,
         len: usize,
     ) -> Result<Vec<u8>, RuntimeError> {
-        if let Some(path) = self.path.clone() {
+        if let Some(binding) = self.history_binding() {
             return tokio::task::spawn_blocking(move || {
-                Ok(SqliteHistory::open(path)?.artifact_slice(&id, offset, len)?)
+                Ok(binding.open()?.artifact_slice(&id, offset, len)?)
             })
             .await
             .map_err(join_error)?;

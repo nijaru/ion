@@ -351,12 +351,8 @@ mod local {
             if tree_load.as_ref().map(|(id, _)| *id) != tree_request {
                 tree_load = None;
                 if let Some(id) = tree_request {
-                    match session.history_path() {
-                        Some(path) => {
-                            let source = crate::TreeSource {
-                                path: path.to_path_buf(),
-                                session: session.id().clone(),
-                            };
+                    match session.history_binding() {
+                        Some(source) => {
                             tree_load = Some((
                                 id,
                                 Box::pin(async move { host.tree_points(&source).await }),
