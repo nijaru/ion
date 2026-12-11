@@ -327,10 +327,6 @@ fn landlock(root: &Path) -> std::io::Result<()> {
     let result = (|| {
         add_beneath(fd, Path::new("/"), fs_read_exec(abi))?;
         add_beneath(fd, root, fs_mask(abi))?;
-        let tmp = Path::new("/tmp");
-        if tmp.exists() {
-            add_beneath(fd, tmp, fs_mask(abi))?;
-        }
         if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, fd, 0u32) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
