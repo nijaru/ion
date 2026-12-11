@@ -3,11 +3,12 @@ use std::sync::Arc;
 use ion_coding::{
     ChildEnv,
     config::{Config, Route},
-    mcp::McpManager,
+    mcp::{McpConfig, McpManager},
 };
 use ion_runtime::{RestoreTools, RuntimeError, Session, ToolCatalog, ToolError, ToolUpdate};
 
 use super::{Host, credential_names};
+use crate::setup::profile::Options;
 
 pub(super) struct Replacement {
     pub(super) env: ChildEnv,
@@ -51,6 +52,63 @@ impl Host<'_> {
         Ok(())
     }
 
+    pub(super) async fn reload_resources(&self, session: &Session) -> Result<(), String> {
+        let settings = session.settings().await.map_err(|err| err.to_string())?;
+        let mut setup = self.setup.clone();
+        let cfg = setup.home.load().map_err(|err| err.to_string())?;
+        let route = self
+            .route_in(&cfg, &settings.model.provider.0, &settings.model.model.0)
+            .ok_or_else(|| "Current model route is unavailable; choose /model".to_owned())?;
+        setup.env = self.child_env(&cfg, Some(&route));
+        setup.cfg = Arc::new(cfg);
+        setup.opts = Options::from(self.cli);
+        setup.opts.effort = settings.effort;
+        if settings.effort.is_some_and(|effort| !route.supported_efforts().contains(&effort)) {
+            return Err("Current thinking level is unsupported; choose /thinking first".into());
+        }
+        setup.client = super::build_provider(&setup.home, &route).map_err(|err| err.to_string())?;
+        if !setup.client.available() {
+            return Err("Current model is unavailable; run /login or choose /model".into());
+        }
+        setup.model = settings.model;
+        setup.opts.prepare(
+            &setup.cfg.compaction,
+            route.effective_context_window(),
+            setup.summarizer(false),
+        ).map_err(|err| err.to_string())?;
+        setup.mcp_cfg = self.load_mcp().map_err(|err| err.to_string())?;
+        let mcp = setup.mcp();
+        let next = Replacement { env: setup.env.clone(), mcp: mcp.clone() };
+        let cfg = setup.cfg.clone();
+        let cwd = settings.cwd;
+        let prepared = tokio::task::spawn_blocking(move || setup.runtime(cwd, mcp.as_ref()))
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|out| out.map_err(|err| err.to_string()));
+        let out = match prepared {
+            Ok(rt) => session.reload_profile(rt.profile().clone()).await.map_err(|err| err.to_string()),
+            Err(err) => Err(err),
+        };
+        if out.is_ok() {
+            self.prefs.set(super::prefs(&cfg));
+        }
+        let retired = self.retire(Some(next), out.is_ok()).await;
+        match (out, retired) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Err(err)) => Err(format!("Reloaded; could not retire old MCP resources: {err}")),
+            (Err(err), Ok(())) => Err(err),
+            (Err(err), Err(cleanup)) => Err(format!("{err}; could not close unused MCP resources: {cleanup}")),
+        }
+    }
+
+    pub(super) fn load_mcp(&self) -> Result<McpConfig, ion_coding::mcp::McpConfigError> {
+        if self.cli.read_only || self.cli.tuning.no_tools {
+            Ok(McpConfig::default())
+        } else {
+            McpConfig::load(&self.setup.home)
+        }
+    }
+
     pub(super) fn child_env(&self, cfg: &Config, route: Option<&Route>) -> ChildEnv {
         let mut scope = self.scope.borrow_mut();
         // An edit doesn't remove the old credential's value from the parent environment.
@@ -76,6 +134,7 @@ impl Host<'_> {
             return Ok((update, None));
         }
         setup.env = env.clone();
+        setup.mcp_cfg = self.load_mcp().map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?;
         let mcp = setup.mcp();
         let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);

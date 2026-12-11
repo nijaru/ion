@@ -111,7 +111,9 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   Explicit invocation tool selections and read-only/no-tools restrictions
   take precedence over the saved setting. The toggle preserves unrelated
   tool selections. Set `"default_tools": ["+subagent"]` in `config.json`
-  to persist that preference. Saved allowlists replace the stock tools; signed
+  to persist that preference. Use `/reload` while idle to reload saved
+  configuration, instructions, skills, and MCP definitions without changing
+  the session's model or working directory. Saved allowlists replace the stock tools; signed
   deltas modify them. CLI allowlists replace saved defaults and CLI deltas
   modify them. `--exclude-tools` removes built-ins by name.
   `--read-only` starts with `read,grep,find,ls,compact` and rejects subagents and

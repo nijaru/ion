@@ -134,6 +134,19 @@ async fn change(
                 app.status = Some("Session name saved".into());
             }
         }
+        Action::Reload => {
+            let result = host.reload(session).await;
+            let mut prefs = host.ui_prefs();
+            let settings = session.settings().await.map_err(notice)?;
+            prefs.auto_compact = settings.auto_compact;
+            prefs.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+            app.apply_ui_prefs(prefs);
+            app.footer.meta = host.model_meta(&settings.model);
+            app.footer.settings = Some(settings);
+            app.invalidate_resources();
+            result?;
+            app.status = Some("Reloaded configuration and resources".into());
+        }
         Action::SetSubagents(enabled) => {
             let result = host.set_subagents(session, enabled).await;
             app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");

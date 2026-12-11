@@ -44,18 +44,22 @@ pub struct Host<'a> {
     discovered: Mutex<discover::Cache>,
 }
 
+fn prefs(cfg: &super::Config) -> UiPrefs {
+    UiPrefs {
+        group_tools: cfg.ui.group_tools,
+        inline_diffs: cfg.ui.inline_diffs,
+        show_tokens: cfg.ui.show_tokens,
+        show_cache_hit: cfg.ui.show_cache_hit,
+        show_thinking: cfg.ui.show_thinking,
+        auto_compact: cfg.compaction.enabled,
+        subagents: false,
+    }
+}
+
 impl<'a> Host<'a> {
     pub fn new(setup: &'a Setup, scope: &'a RefCell<ToolScope>, cli: &'a Cli) -> Self {
         let cfg = &setup.cfg;
-        let prefs = UiPrefs {
-            group_tools: cfg.ui.group_tools,
-            inline_diffs: cfg.ui.inline_diffs,
-            show_tokens: cfg.ui.show_tokens,
-            show_cache_hit: cfg.ui.show_cache_hit,
-            show_thinking: cfg.ui.show_thinking,
-            auto_compact: cfg.compaction.enabled,
-            subagents: false,
-        };
+        let prefs = prefs(cfg);
         Self {
             setup,
             scope,
@@ -227,6 +231,7 @@ impl<'a> Host<'a> {
             .prepare_compaction(&setup.cfg.compaction, window, setup.summarizer(true))?;
         let changed = setup.env != self.scope.borrow().env;
         let mcp = if changed {
+            setup.mcp_cfg = self.load_mcp()?;
             setup.mcp()
         } else {
             self.scope.borrow().mcp()
@@ -424,6 +429,10 @@ impl TuiHost for Host<'_> {
         auth::logout_provider(&self.setup.home, provider)
             .await
             .map_err(|err| err.to_string())
+    }
+
+    async fn reload(&self, session: &Session) -> std::result::Result<(), String> {
+        self.reload_resources(session).await
     }
 
     fn ui_prefs(&self) -> UiPrefs {

@@ -356,6 +356,11 @@ impl Session {
         .await
     }
 
+    /// Replace a root session's idle runtime configuration without rebinding its model or cwd.
+    pub async fn reload_profile(&self, profile: Arc<RuntimeProfile>) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::ReloadProfile { profile, tx }).await
+    }
+
     /// Change an explicitly chosen tool at an idle boundary, preserving other registrations.
     pub async fn set_tool_enabled(
         &self,

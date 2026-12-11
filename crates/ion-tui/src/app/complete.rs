@@ -298,6 +298,11 @@ impl TuiApp {
         self.scheduler.immediate();
     }
 
+    pub(super) fn invalidate_resources(&mut self) {
+        self.complete.cwd = None;
+        self.update_complete();
+    }
+
     pub(super) fn update_complete(&mut self) {
         let cwd = self.footer.settings.as_ref().map(|s| s.cwd.as_path());
         let c = &mut self.complete;

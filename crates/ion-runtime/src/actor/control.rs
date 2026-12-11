@@ -253,16 +253,51 @@ impl SessionActor {
                 };
                 reply(tx, out)?;
             }
+            Command::ReloadProfile { profile, tx } => {
+                let out = async {
+                    self.idle().await?;
+                    if self.depth != 0 || self.stop_hook.is_some() {
+                        return Err(RuntimeError::InvalidConfig(
+                            "profile reload requires an idle root session".into(),
+                        ));
+                    }
+                    profile.validate()?;
+                    if profile.model != self.profile.model || profile.cwd != self.profile.cwd {
+                        return Err(RuntimeError::InvalidConfig(
+                            "reload must preserve the session's model and workspace".into(),
+                        ));
+                    }
+                    self.catalog.stage(profile.tools.clone());
+                    self.profile = profile;
+                    self.activate();
+                    self.anchor = None;
+                    self.sent = None;
+                    self.images_unsupported = None;
+                    self.hint = Default::default();
+                    Ok(())
+                };
+                reply(tx, out.await)?;
+            }
             Command::SetToolEnabled { tool, enabled, tx } => {
                 let out = async {
                     self.idle().await?;
+                    if self.depth != 0 || self.stop_hook.is_some() {
+                        return Err(RuntimeError::InvalidConfig(
+                            "tool changes require an idle root session".into(),
+                        ));
+                    }
                     self.activate();
-                    let catalog = if enabled {
-                        self.profile.tools.with_tool(tool)?
+                    let mut profile = self.profile.as_ref().clone();
+                    profile.tools = if enabled {
+                        profile.tools.with_tool(tool)?
                     } else {
-                        self.profile.tools.without_tool(&tool.spec().name)
+                        profile.tools.without_tool(&tool.spec().name)
                     };
-                    self.catalog.stage(catalog);
+                    let next = tokio::task::spawn_blocking(move || profile.refresh_workspace_prompt())
+                        .await
+                        .map_err(join_error)??;
+                    self.catalog.stage(next.tools.clone());
+                    self.profile = Arc::new(next);
                     self.activate();
                     Ok(())
                 };

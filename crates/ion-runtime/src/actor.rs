@@ -155,6 +155,10 @@ pub(crate) enum Command {
         tools: Option<crate::ToolUpdate>,
         tx: Reply<()>,
     },
+    ReloadProfile {
+        profile: Arc<RuntimeProfile>,
+        tx: Reply<()>,
+    },
     SetToolEnabled {
         tool: Arc<dyn crate::Tool>,
         enabled: bool,

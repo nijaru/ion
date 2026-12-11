@@ -86,6 +86,10 @@ impl RuntimeProfile {
 
     pub fn with_cwd(mut self, cwd: impl AsRef<Path>) -> Result<Self, RuntimeError> {
         self.cwd = canonical_cwd(cwd.as_ref())?;
+        self.refresh_workspace_prompt()
+    }
+
+    pub(crate) fn refresh_workspace_prompt(mut self) -> Result<Self, RuntimeError> {
         if let Some(prompt) = &mut self.workspace_prompt {
             prompt.text = (prompt.load)(&self.cwd, &self.tools)?;
         }

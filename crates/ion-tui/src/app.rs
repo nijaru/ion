@@ -77,6 +77,7 @@ pub enum Action {
     SetSubagents(bool),
     SessionInfo,
     SessionName(String),
+    Reload,
     New,
     Switch(SessionTarget),
     Fork(ForkTarget),

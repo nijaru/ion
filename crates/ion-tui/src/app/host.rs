@@ -219,6 +219,10 @@ pub trait TuiHost {
         Err("Logout is unavailable".into())
     }
 
+    async fn reload(&self, _session: &Session) -> Result<(), String> {
+        Err("Resource reload is unavailable".into())
+    }
+
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs::default()
     }

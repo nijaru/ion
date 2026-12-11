@@ -45,6 +45,7 @@ enum Kind {
     Skills,
     SessionInfo,
     Name,
+    Reload,
     Copy,
     Help,
     Exit,
@@ -103,6 +104,7 @@ impl Command {
             "Show, set, or clear the session name",
             true,
         ),
+        Self::new(Kind::Reload, "/reload", "Reload configuration, instructions, skills, and MCP", false),
         Self::new(Kind::Copy, "/copy", "Copy latest assistant text", false),
         Self::new(
             Kind::Skills,
@@ -382,6 +384,13 @@ impl TuiApp {
             }
             Kind::SessionInfo => Action::SessionInfo,
             Kind::Name => Action::SessionName(args.into()),
+            Kind::Reload => {
+                if self.busy() {
+                    self.status = Some("Reload when the session is idle".into());
+                    return;
+                }
+                Action::Reload
+            }
             Kind::Copy => {
                 self.copy_answer();
                 return;
