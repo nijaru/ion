@@ -150,6 +150,7 @@ impl Setup {
         let tools = self.tools(mcp)?;
         let mut builder = RuntimeProfile::builder(self.client.clone(), self.model.clone())
             .cwd(&cwd)
+            .identify_model(true)
             .tools(tools)
             .compaction(opts.compaction.clone());
         if let Some(level) = opts.effort {

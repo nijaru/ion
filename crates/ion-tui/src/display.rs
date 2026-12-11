@@ -20,6 +20,17 @@ pub(crate) fn glyph(g: &str, w: u16, col: usize) -> (&str, usize) {
 }
 
 pub(crate) fn width(s: &str, w: u16) -> usize {
+    // Framed transcript lines are commonly ASCII plus single-cell box glyphs.
+    // Restrict the shortcut to ranges without combining or joiner behavior.
+    if s.is_ascii() && s.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return s.len();
+    }
+    if let Some(n) = s.chars().try_fold(0usize, |n, c| match c {
+        ' '..='~' | '\u{2500}'..='\u{259f}' => Some(n + 1),
+        _ => None,
+    }) {
+        return n;
+    }
     s.graphemes(true).fold(0, |col, g| col + glyph(g, w, col).1)
 }
 

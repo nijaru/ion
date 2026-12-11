@@ -61,6 +61,7 @@ pub struct RuntimeProfile {
     pub model: ModelRef,
     pub system: Vec<String>,
     workspace_prompt: Option<WorkspacePrompt>,
+    identify_model: bool,
     pub effort: Option<Effort>,
     pub max_output: u32,
     pub context: ContextConfig,
@@ -176,10 +177,26 @@ impl RuntimeProfile {
         }
     }
 
+    pub(crate) fn model_context(&self, model: &ModelRef) -> Option<String> {
+        self.identify_model.then(|| {
+            let id = serde_json::json!(model.model.0)
+                .to_string()
+                .replace('<', "\\u003c");
+            let provider = serde_json::json!(model.provider.0)
+                .to_string()
+                .replace('<', "\\u003c");
+            format!("<model>\nYou are powered by the model {id} (provider: {provider}).\n</model>")
+        })
+    }
+
     pub(crate) fn request(&self, id: &SessionId, messages: Vec<Message>) -> Request {
         Request {
             model: self.model.clone(),
-            system: self.system().map(str::to_owned).collect(),
+            system: self
+                .system()
+                .map(str::to_owned)
+                .chain(self.model_context(&self.model))
+                .collect(),
             messages,
             tools: self.tools.specs().cloned().collect(),
             max_output: self.max_output,
@@ -207,6 +224,7 @@ impl RuntimeProfileBuilder {
                 model,
                 system: Vec::new(),
                 workspace_prompt: None,
+                identify_model: false,
                 effort: None,
                 max_output: 16_384,
                 compaction: CompactionPolicy::default(),
@@ -231,6 +249,12 @@ impl RuntimeProfileBuilder {
 
     pub fn system(mut self, system: Vec<String>) -> Self {
         self.profile.system = system;
+        self
+    }
+
+    /// Add the selected model's identity to each model-facing request.
+    pub fn identify_model(mut self, enabled: bool) -> Self {
+        self.profile.identify_model = enabled;
         self
     }
 
@@ -373,6 +397,22 @@ mod tests {
             Policy::default(),
         );
         assert_eq!(a.authority(), b.authority());
+    }
+
+    #[test]
+    fn model_context_tracks_the_request_route_without_changing_sdk_defaults() {
+        let mut p = profile(vec!["custom".into()], Policy::default());
+        let id = SessionId("s".into());
+        assert_eq!(p.request(&id, vec![]).system, ["custom"]);
+        let authority = p.authority();
+        p.identify_model = true;
+        assert_eq!(p.authority(), authority);
+        assert!(p.request(&id, vec![]).system[1].contains("\\"m\\""));
+        p.model.model = ModelId("other".into());
+        let req = p.request(&id, vec![]);
+        assert_eq!(req.system[0], "custom");
+        assert!(req.system[1].contains("\\"other\\""));
+        assert!(!req.system[1].contains("\\"m\\""));
     }
 
     #[test]
