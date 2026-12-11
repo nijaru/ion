@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::{Config, Route};
+use super::{Config, PROVIDERS, Route, catalog_models};
 
 impl Config {
     pub fn route(&self, provider: &str, model: &str) -> Option<&Route> {
@@ -16,6 +16,18 @@ impl Config {
             .iter()
             .chain(&self.routes)
             .filter(move |r| seen.insert((&r.provider, &r.model)))
+    }
+
+    /// Saved routes take precedence over the built-in catalog.
+    pub fn catalog(&self) -> impl Iterator<Item = Route> + '_ {
+        self.routes()
+            .cloned()
+            .chain(PROVIDERS.iter().flat_map(move |p| {
+                catalog_models(p.id)
+                    .iter()
+                    .filter(move |(model, _)| self.route(p.id, model).is_none())
+                    .map(move |(model, _)| p.route(*model))
+            }))
     }
 
     pub fn select_route(&mut self, route: Route) {

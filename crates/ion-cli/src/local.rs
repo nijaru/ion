@@ -1,12 +1,12 @@
 use std::{
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use ion_coding::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
     config::{
-        CompactionSettings, Credential, DoctorReport, IonHome, PROVIDERS, Provider, Route,
+        CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route,
         UiSettings,
     },
 };
@@ -27,12 +27,14 @@ struct Model<'a, T> {
 struct Models<'a> {
     providers: Vec<Model<'a, Provider>>,
     routes: Vec<Model<'a, Route>>,
+    models: Vec<Model<'a, Route>>,
     codex_auth: AuthStatus,
 }
 
 pub fn models(json: bool) -> Result<()> {
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
+    let catalog: Vec<_> = cfg.catalog().collect();
     let list = Models {
         providers: PROVIDERS
             .iter()
@@ -45,6 +47,15 @@ pub fn models(json: bool) -> Result<()> {
             .collect::<Result<_>>()?,
         routes: cfg
             .routes()
+            .map(|r| {
+                Ok(Model {
+                    item: r,
+                    credential: home.route_credential(r)?,
+                })
+            })
+            .collect::<Result<_>>()?,
+        models: catalog
+            .iter()
             .map(|r| {
                 Ok(Model {
                     item: r,
@@ -66,7 +77,7 @@ pub fn models(json: bool) -> Result<()> {
             };
             writeln!(out, "{} ({kind}, {:?})  {auth}", p.item.id, p.item.wire)?;
         }
-        for r in list.routes {
+        for r in list.models {
             writeln!(
                 out,
                 "{}/{} ({:?})  {}",
@@ -170,10 +181,51 @@ pub fn config(json: bool) -> Result<()> {
     Ok(out.flush()?)
 }
 
-pub fn doctor(json: bool) -> Result<bool> {
+#[derive(Serialize)]
+struct DoctorReport {
+    active: Option<DoctorRoute>,
+    credential: Option<Credential>,
+    route_error: Option<String>,
+    codex_auth: AuthStatus,
+    session_dir: PathBuf,
+    session_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DoctorRoute {
+    provider: String,
+    model: String,
+}
+
+pub fn doctor(model: Option<&str>, json: bool) -> Result<bool> {
     let home = IonHome::resolve()?;
-    let report = home.doctor();
-    let compaction = home.load().ok().map(|cfg| cfg.compaction);
+    let cfg = home.load();
+    let mut active = None;
+    let mut credential = None;
+    let route_error = (|| -> Result<()> {
+        let cfg = cfg
+            .as_ref()
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        let route = setup::select(cfg, model)?;
+        active = Some(DoctorRoute {
+            provider: route.provider.clone(),
+            model: route.model.clone(),
+        });
+        credential = home.route_credential(&route)?;
+        setup::build_provider(&home, &route)?;
+        Ok(())
+    })()
+    .err()
+    .map(|err| err.to_string());
+    let report = DoctorReport {
+        active,
+        credential,
+        route_error,
+        codex_auth: AuthStore::new(home.clone()).status(),
+        session_dir: home.sessions(),
+        session_error: home.check_session_dir().err().map(|err| err.to_string()),
+    };
+    let compaction = cfg.ok().map(|cfg| cfg.compaction);
     let mut out = io::stdout().lock();
     if json {
         #[derive(Serialize)]
@@ -192,6 +244,7 @@ pub fn doctor(json: bool) -> Result<bool> {
             },
         )?;
     } else {
+        writeln!(out, "Offline headless preflight (no provider request)")?;
         doctor_text(&mut out, &report)?;
         writeln!(out, "execution policy: {}", Policy::default())?;
         if let Some(cfg) = compaction {
@@ -203,7 +256,7 @@ pub fn doctor(json: bool) -> Result<bool> {
         }
     }
     out.flush()?;
-    Ok(report.ok())
+    Ok(report.route_error.is_none() && report.session_error.is_none())
 }
 
 fn enabled(on: bool) -> &'static str {
@@ -217,7 +270,11 @@ fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
             "Active route {}/{}  {}",
             route.provider,
             route.model,
-            route_source(route, report.credential.as_ref(), &report.codex_auth)
+            if route.provider == CODEX_PROVIDER_ID {
+                report.codex_auth.label()
+            } else {
+                source(report.credential.as_ref())
+            }
         )?;
     }
     writeln!(
@@ -231,7 +288,7 @@ fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
     write!(out, "Sessions {}", report.session_dir.display())?;
     match &report.session_error {
         Some(err) => writeln!(out, "  {err}"),
-        None => writeln!(out, "  ready"),
+        None => writeln!(out, "  writable"),
     }
 }
 

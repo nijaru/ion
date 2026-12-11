@@ -32,7 +32,7 @@ impl From<&Cli> for Options {
         Self {
             tuning: cli.tuning.clone(),
             read_only: cli.read_only,
-            effort: cli.tuning.thinking.map(Into::into),
+            effort: cli.tuning.thinking.and_then(crate::args::Thinking::effort),
             code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
             json: cli.json,

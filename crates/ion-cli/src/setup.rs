@@ -153,9 +153,18 @@ impl Setup {
             .and_then(|m| select(&cfg, Some(&reopen::route_id(m))).ok());
         let route = selected.as_ref().map(|(r, _)| r).or(missing.as_ref());
         let route_window = route.and_then(Route::effective_context_window);
-        opts.effort = opts
-            .effort
-            .or(route.and_then(Route::supported_default_effort));
+        if opts.tuning.thinking.is_none() {
+            opts.effort = route.and_then(Route::supported_default_effort);
+        }
+        if let Some((route, level)) = route.zip(opts.effort)
+            && !route.supported_efforts().contains(&level)
+        {
+            return Err(input(format!(
+                "Thinking level {} is unsupported by this model",
+                level.label()
+            ))
+            .into());
+        }
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
         let mcp_cfg = if opts.read_only || opts.tuning.no_tools {
@@ -443,7 +452,7 @@ fn credential_names<'a>(
         .filter_map(|r| r.api_key_env.clone())
 }
 
-fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {
+pub(crate) fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {
     let mut ep = home.resolve_endpoint(route)?;
     if ep.wire == WireFormat::CodexResponses {
         if let Some(url) = codex_endpoint_override()? {
@@ -531,10 +540,13 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
     })
 }
 
-fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
+pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
     let Some(spec) = model else {
         return Ok(cfg.active.clone().ok_or(ConfigError::NoRoute)?);
     };
+    if !spec.contains('/') {
+        return select_model(cfg, spec);
+    }
     let (provider, model) = spec
         .split_once('/')
         .filter(|(provider, model)| !provider.is_empty() && !model.is_empty())
@@ -546,6 +558,35 @@ fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
         return Ok(p.route(model));
     }
     Err(input(format!("unknown route {spec}; configure it with ion use")).into())
+}
+
+fn select_model(cfg: &Config, spec: &str) -> Result<Route> {
+    let query = spec.to_lowercase();
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
+    for route in cfg.catalog() {
+        let model = route.model.to_lowercase();
+        if model == query {
+            exact.push(route);
+        } else if !query.is_empty() && model.contains(&query) {
+            partial.push(route);
+        }
+    }
+    let mut matches = if exact.is_empty() { partial } else { exact };
+    if matches.len() == 1 {
+        return Ok(matches.remove(0));
+    }
+    let mut ids: Vec<_> = matches
+        .iter()
+        .map(|r| format!("{}/{}", r.provider, r.model))
+        .collect();
+    ids.sort();
+    Err(input(if ids.is_empty() {
+        format!("unknown model {spec}; run ion models or ion use")
+    } else {
+        format!("ambiguous model {spec}; choose {}", ids.join(", "))
+    })
+    .into())
 }
 
 pub fn input(msg: impl Into<String>) -> io::Error {

@@ -14,9 +14,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::{
-    auth::{
-        AuthError, AuthStatus, AuthStore, CODEX_ENDPOINT, CODEX_PROVIDER_ID, valid_provider_id,
-    },
+    auth::{AuthError, CODEX_ENDPOINT, CODEX_PROVIDER_ID, valid_provider_id},
     file::{nofollow, read_regular},
 };
 
@@ -53,6 +51,7 @@ pub struct IonHome(PathBuf);
 
 /// USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pricing {
     pub input: f64,
     pub output: f64,
@@ -63,6 +62,7 @@ pub struct Pricing {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Route {
     pub provider: String,
     pub model: String,
@@ -79,7 +79,7 @@ pub struct Route {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub active: Option<Route>,
     pub routes: Vec<Route>,
@@ -91,14 +91,14 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorktreeSettings {
     pub enabled: bool,
     pub dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct UiSettings {
     pub group_tools: bool,
     pub inline_diffs: bool,
@@ -120,7 +120,7 @@ impl Default for UiSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CompactionSettings {
     pub enabled: bool,
     pub hints: bool,
@@ -141,16 +141,6 @@ impl Default for CompactionSettings {
             model: None,
         }
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct DoctorReport {
-    pub active: Option<Route>,
-    pub credential: Option<Credential>,
-    pub route_error: Option<String>,
-    pub codex_auth: AuthStatus,
-    pub session_dir: PathBuf,
-    pub session_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -298,12 +288,6 @@ impl Route {
     }
 }
 
-impl DoctorReport {
-    pub fn ok(&self) -> bool {
-        self.route_error.is_none() && self.session_error.is_none()
-    }
-}
-
 impl IonHome {
     pub fn new(path: PathBuf) -> Self {
         Self(path)
@@ -371,41 +355,10 @@ impl IonHome {
         Ok(())
     }
 
-    pub fn doctor(&self) -> DoctorReport {
-        let codex_auth = AuthStore::new(self.clone()).status();
-        let mut active = None;
-        let mut credential = None;
-        let route_error = (|| -> Result<(), ConfigError> {
-            let route = self.load()?.active.ok_or(ConfigError::NoRoute)?;
-            let route = active.insert(route);
-            credential = self.route_credential(route)?;
-            self.resolve_endpoint(route)?;
-            if route.provider == CODEX_PROVIDER_ID && !codex_auth.is_usable() {
-                return Err(ConfigError::Route(codex_auth.label()));
-            }
-            Ok(())
-        })()
-        .err()
-        .map(|err| err.to_string());
-        let session_dir = self.sessions();
-        // A fresh home has no sessions directory yet; creating it (as
-        // save/open would) keeps the probe about writability, not about
-        // a missing parent leaking a raw temp-path IO error.
-        if !session_dir.exists() {
-            let _ = ion_core::sqlite::create_private_dir_all(&session_dir);
-        }
-        let session_error = tempfile::NamedTempFile::new_in(&session_dir)
-            .and_then(tempfile::NamedTempFile::close)
-            .err()
-            .map(|err| err.to_string());
-        DoctorReport {
-            active,
-            credential,
-            route_error,
-            codex_auth,
-            session_dir,
-            session_error,
-        }
+    pub fn check_session_dir(&self) -> io::Result<()> {
+        let dir = self.sessions();
+        ion_core::sqlite::create_private_dir_all(&dir)?;
+        tempfile::NamedTempFile::new_in(dir)?.close()
     }
 }
 

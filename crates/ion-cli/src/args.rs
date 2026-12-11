@@ -173,7 +173,9 @@ impl Cli {
                 (self.cwd.is_some(), "--cwd"),
                 (self.no_instructions, "--no-instructions"),
             ]) {
-                if set && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
+                if set
+                    && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
+                    && !(flag == "--model" && matches!(self.cmd, Some(Command::Doctor)))
                 {
                     return Err(Cli::command().error(
                         ErrorKind::ArgumentConflict,
@@ -274,6 +276,8 @@ impl Tuning {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Thinking {
+    Off,
+    Minimal,
     Low,
     Medium,
     High,
@@ -281,13 +285,17 @@ pub enum Thinking {
     XHigh,
 }
 
-impl From<Thinking> for ion_wire::Effort {
-    fn from(level: Thinking) -> Self {
-        match level {
-            Thinking::Low => Self::Low,
-            Thinking::Medium => Self::Medium,
-            Thinking::High => Self::High,
-            Thinking::XHigh => Self::XHigh,
+impl Thinking {
+    pub fn effort(self) -> Option<ion_wire::Effort> {
+        use ion_wire::Effort;
+
+        match self {
+            Self::Off => None,
+            Self::Minimal => Some(Effort::Minimal),
+            Self::Low => Some(Effort::Low),
+            Self::Medium => Some(Effort::Medium),
+            Self::High => Some(Effort::High),
+            Self::XHigh => Some(Effort::XHigh),
         }
     }
 }

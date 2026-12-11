@@ -6,8 +6,11 @@ Ion is an unreleased v0 Rust agent engine and coding application. One sans-I/O t
 
 Build with `cargo build --locked --bin ion`. Run `ion` in a terminal to
 sign in and pick a model, or configure a route explicitly with `ion use`.
-`ion models` lists providers and routes; `ion doctor` checks credentials,
-session storage, and compaction settings.
+`ion models` lists providers, saved routes, and the built-in model catalog.
+`ion doctor` checks the headless route and credentials locally, probes session
+directory writability, and reports the execution policy and compaction settings.
+Use `ion doctor --model PROVIDER/MODEL` to check an override without sending a
+provider request or changing the active route.
 
 ```sh
 ion
@@ -34,7 +37,8 @@ To switch models, type `/model provider/model` or a unique model ID from
 the current catalog. Partial, ambiguous, and unavailable names open the picker.
 `Ctrl+P` cycles available routes. An accepted TUI switch also sets the
 default for future launches; use `--model PROVIDER/MODEL` for a one-launch
-override. If two local endpoints advertise the same provider/model ID,
+override. Unqualified model names or unique substrings also work on the CLI;
+ambiguous names require a qualified route. If two local endpoints advertise the same provider/model ID,
 configure the intended endpoint with `ion use` before selecting it.
 
 Reopening a settled session uses its last explicit model selection or model
@@ -95,8 +99,9 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   `--code-mode` can call only the tools available in that session.
   `--no-tools` disables all model-callable tools, including Code Mode,
   subagents, MCP, and the compact tool.
-- `--thinking` (alias `--effort`) accepts `low`, `medium`, `high`, or
-  `xhigh`. `--max-steps` limits model steps per turn, `--max-output`
+- `--thinking` (alias `--effort`) accepts `off`, `minimal`, `low`, `medium`,
+  `high`, or `xhigh`, subject to the model capabilities. `off` omits the
+  reasoning-effort request rather than guaranteeing the provider does no reasoning. `--max-steps` limits model steps per turn, `--max-output`
   limits output tokens per request, and `--timeout` caps print mode in
   seconds.
 - `--compaction-hints` exposes the compact tool and enables context-pressure

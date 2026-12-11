@@ -27,7 +27,6 @@ use crate::{Result, args::Cli, auth};
 
 use super::{
     Setup, ToolScope, build_provider, credential_names, discover, input, model_ref,
-    profile::Options,
     reopen::{Saved, route_id},
 };
 
@@ -215,9 +214,10 @@ impl<'a> Host<'a> {
         setup.opts.effort = if setup.model == settings.model {
             settings.effort
         } else {
-            Options::from(self.cli)
-                .effort
-                .or(route.as_ref().and_then(Route::supported_default_effort))
+            match self.cli.tuning.thinking {
+                Some(level) => level.effort(),
+                None => route.as_ref().and_then(Route::supported_default_effort),
+            }
         };
         setup.env = self.child_env(&cfg, route.as_ref());
         setup.cfg = Arc::new(cfg);
