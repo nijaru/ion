@@ -85,7 +85,8 @@ impl Listed {
             if let Ok(Some(name)) = history.name() {
                 label = format!("{name} · {label}");
             }
-            if let Ok(Some(preview)) = history.prompt_preview(&self.target.id, self.target.rev, 100) {
+            if let Ok(Some(preview)) = history.prompt_preview(&self.target.id, self.target.rev, 100)
+            {
                 label.push_str(" · ");
                 label.push_str(&preview);
             }

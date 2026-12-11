@@ -97,7 +97,12 @@ impl Command {
             "Show session identity, model, usage, and recovery state",
             false,
         ),
-        Self::new(Kind::Name, "/name", "Show, set, or clear the session name", true),
+        Self::new(
+            Kind::Name,
+            "/name",
+            "Show, set, or clear the session name",
+            true,
+        ),
         Self::new(Kind::Copy, "/copy", "Copy latest assistant text", false),
         Self::new(
             Kind::Skills,

@@ -351,7 +351,10 @@ impl SessionActor {
                 reply(tx, self.store.call(|s| s.name()).await)?;
             }
             Command::SetName { name, tx } => {
-                reply(tx, self.store.call(move |s| s.set_name(name.as_deref())).await)?;
+                reply(
+                    tx,
+                    self.store.call(move |s| s.set_name(name.as_deref())).await,
+                )?;
             }
             Command::Status { tx } => {
                 let (working, compacting) = (self.has_active_worker(), self.compacting);

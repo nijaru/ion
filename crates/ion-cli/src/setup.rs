@@ -3,8 +3,8 @@ mod profile;
 mod reopen;
 mod startup;
 mod terminal;
-pub use terminal::Host;
 pub(crate) use reopen::resolve_arg as resolve_session_arg;
+pub use terminal::Host;
 
 use std::{
     cell::RefCell,
@@ -119,9 +119,10 @@ impl Setup {
                 }
                 _ => None,
             };
-            if expected.as_ref().is_some_and(|id| {
-                saved.as_ref().is_none_or(|saved| &saved.at.0 != id)
-            }) {
+            if expected
+                .as_ref()
+                .is_some_and(|id| saved.as_ref().is_none_or(|saved| &saved.at.0 != id))
+            {
                 return Err(input("Session changed during ID lookup; retry").into());
             }
             let mode = if interactive {
@@ -137,7 +138,8 @@ impl Setup {
             } else {
                 startup::Mode::Headless
             };
-            let mut setup = Self::load(home, model.as_deref(), opts, mode, continuation, saved, wt)?;
+            let mut setup =
+                Self::load(home, model.as_deref(), opts, mode, continuation, saved, wt)?;
             setup.session_path = session;
             Ok(setup)
         })

@@ -176,7 +176,10 @@ pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf,
     match matches.len() {
         0 => Err(input(format!("No saved session matches {query}")).into()),
         1 => Ok(matches.pop()),
-        _ => Err(input(format!("Ambiguous session ID {query}; use a unique full ID or path")).into()),
+        _ => Err(input(format!(
+            "Ambiguous session ID {query}; use a unique full ID or path"
+        ))
+        .into()),
     }
 }
 

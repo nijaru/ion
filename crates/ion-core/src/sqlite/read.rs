@@ -58,7 +58,9 @@ pub(super) fn name(db: &Connection) -> Result<Option<String>, JournalError> {
         return Ok(None);
     }
     let name: Option<String> = db
-        .query_row("SELECT name FROM session_name WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT name FROM session_name WHERE id = 1", [], |row| {
+            row.get(0)
+        })
         .optional()
         .map_err(sqlite)?;
     if name.as_ref().is_some_and(|name| {
