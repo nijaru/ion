@@ -113,11 +113,13 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   reasoning-effort request rather than guaranteeing the provider does no
   reasoning. `--max-steps` limits model steps per turn, `--max-output` limits
   output tokens per request, and `--timeout` caps print mode in seconds.
-- `--compaction-hints` exposes the compact tool and enables context-pressure
-  reminders when compaction is enabled. Hints default to off. Use
-  `--no-compaction-hints` to override a saved preference, `--no-compaction`
-  to disable compaction, and `--compaction-model PROVIDER/MODEL` or
-  `--context-window TOKENS` to tune it.
+- Automatic compaction is enabled by default. Opt into agent-directed
+  compaction without injecting context-pressure reminders with
+  `--tools +compact --no-compaction-hints`. `--compaction-hints` enables both
+  the tool and throttled reminders; hints default to off. Disable hints as
+  well as excluding the tool to prevent its exposure. Use `--no-compaction`
+  to disable automatic compaction and the model-facing compact tool, and
+  `--compaction-model PROVIDER/MODEL` or `--context-window TOKENS` to tune it.
 - Use `--session PATH` to choose a journal, `--no-session` for memory
   only, and `ion -p --recover-turn --session PATH` to recover an interrupted
   turn. `ion -p --json` emits JSONL with a final settlement and committed

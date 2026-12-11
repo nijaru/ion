@@ -287,6 +287,14 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &["--tools", "read,subagent", "--exclude-tools", "subagent"],
             &["read"],
         ),
+        (
+            &["--tools", "+compact"],
+            &["bash", "compact", "edit", "read", "write"],
+        ),
+        (
+            &["--read-only", "--tools", "+compact"],
+            &["compact", "find", "grep", "ls", "read"],
+        ),
         (&["--no-tools"], &[]),
         (
             &["--compaction-hints", "--code-mode"],

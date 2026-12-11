@@ -9,7 +9,7 @@ use ion_coding::{
     RouteResolver, SubagentTool, ToolSelection, code_mode::CodeExecTool,
     config::CompactionSettings, mcp::McpManager, prompt::WorkspacePrompt, select_tools,
 };
-use ion_runtime::{CompactionPolicy, Runtime, RuntimeError};
+use ion_runtime::{CompactTool, CompactionPolicy, Runtime, RuntimeError};
 
 use super::{Setup, input};
 use crate::args::{Cli, Tuning};
@@ -119,6 +119,10 @@ impl Setup {
     ) -> Result<Vec<Arc<dyn ion_runtime::Tool>>, RuntimeError> {
         let opts = &self.opts;
         let t = &opts.tuning;
+        let mut optional = vec![self.subagent()];
+        if opts.compaction.enabled {
+            optional.push(Arc::new(CompactTool));
+        }
         let mut tools = select_tools(
             self.env.clone(),
             ToolSelection {
@@ -127,7 +131,7 @@ impl Setup {
                 no_tools: t.no_tools,
                 read_only: opts.read_only,
             },
-            vec![self.subagent()],
+            optional,
         )?;
         if let Some(mcp) = mcp {
             tools = mcp.tools_with_discovery(tools);

@@ -188,10 +188,10 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
     )]));
     let rt = Runtime::builder(script.clone(), model())
         .compaction(CompactionPolicy {
-            hints: true,
             summarizer: Some((summarizer.clone(), model())),
             ..CompactionPolicy::default()
         })
+        .tools(vec![Arc::new(CompactTool)])
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();

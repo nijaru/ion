@@ -55,7 +55,7 @@ pub fn select_tools(
                 .ok_or_else(|| ToolError::InvalidArgs(format!("tool unavailable: {name}")))?;
             if op == b'-' {
                 selected.retain(|tool| tool.spec().name != name);
-            } else if opts.read_only && !crate::READ_ONLY.contains(&name) {
+            } else if opts.read_only && name != "compact" && !crate::READ_ONLY.contains(&name) {
                 return Err(ToolError::InvalidArgs(format!(
                     "tool unavailable in read-only mode: {name}"
                 )));
