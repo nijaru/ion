@@ -404,10 +404,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &["bash", "compact", "edit", "read", "write"],
         ),
         (&["--tools", "read"], &["read"]),
-        (
-            &["--read-only"],
-            &["compact", "find", "grep", "ls", "read"],
-        ),
+        (&["--read-only"], &["compact", "find", "grep", "ls", "read"]),
     ] {
         let mut args = vec!["-p", "test", "--no-session"];
         args.extend_from_slice(extra);
