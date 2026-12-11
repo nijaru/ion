@@ -76,15 +76,18 @@ impl SqliteJournal {
         // forks still under our lease are reclaimed, anything else is
         // preserved for inspection.
         if copied.is_err() && publishing {
-            let state = SqliteHistory::open(&dst).ok().and_then(|history| {
+            // Reconciliation errors are attached, not swallowed: the
+            // operator needs to know whether the destination was merely
+            // pending or unreadable.
+            let dest_err = copied.as_ref().unwrap_err();
+            let state = SqliteHistory::open(&dst).and_then(|history| {
                 history
                     .snapshot()
                     .and_then(|snap| read::fork_state(&snap, &session, cut))
-                    .ok()
             });
             match state {
-                Some(read::ForkState::Published(head)) => return Ok(head),
-                Some(read::ForkState::Pending)
+                Ok(read::ForkState::Published(head)) => return Ok(head),
+                Ok(read::ForkState::Pending)
                     if dest
                         ._lease
                         .as_ref()
@@ -93,7 +96,12 @@ impl SqliteJournal {
                     drop(dest);
                     unlink_fork(&dst);
                 }
-                _ => {}
+                Ok(_) => {}
+                Err(err) => {
+                    return Err(JournalError::Storage(format!(
+                        "fork publication failed: {dest_err}; destination reconciliation also failed: {err}"
+                    )));
+                }
             }
             return copied;
         }

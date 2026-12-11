@@ -257,7 +257,9 @@ impl Owner {
                     | Entry::ModelAborted { .. } => self.live = LiveTail::default(),
                     _ => {}
                 }
-                let _ = self.notices.send(Notice::Committed(rec.clone()));
+                if self.notices.receiver_count() != 0 {
+                    let _ = self.notices.send(Notice::Committed(rec.clone()));
+                }
                 records.push(rec);
             }
         }

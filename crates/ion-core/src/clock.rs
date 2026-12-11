@@ -26,18 +26,6 @@ impl FakeClock {
             wall: AtomicU64::new(wall.0),
         }
     }
-
-    pub fn advance_mono(&self, ms: u64) {
-        let _ = self
-            .mono
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
-                Some(now.saturating_add(ms))
-            });
-    }
-
-    pub fn set_wall(&self, wall: WallMs) {
-        self.wall.store(wall.0, Ordering::Relaxed);
-    }
 }
 
 impl Clock for FakeClock {

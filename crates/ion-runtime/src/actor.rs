@@ -426,6 +426,13 @@ impl SessionActor {
     }
 
     async fn wait(&self, turn: TurnId) -> Result<Settlement, RuntimeError> {
+        // The settled watch is reset on every turn start, so a matching
+        // summary held here cannot be stale; skip the journal rescan.
+        if let Some(Ok(sum)) = self.settled.borrow().as_ref()
+            && sum.turn == turn
+        {
+            return Ok(watch::channel(Some(Ok(sum.clone()))).1);
+        }
         if let Some(out) = self.store.call(move |s| s.summary(turn)).await? {
             return Ok(watch::channel(Some(Ok(out))).1);
         }
