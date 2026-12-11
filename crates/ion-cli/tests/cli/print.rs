@@ -274,10 +274,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     for (extra, names) in [
         (&[][..], &["bash", "edit", "read", "write"][..]),
         (&["--read-only"][..], &["find", "grep", "ls", "read"][..]),
-        (
-            &["-t", "+grep,-bash"],
-            &["edit", "grep", "read", "write"],
-        ),
+        (&["-t", "+grep,-bash"], &["edit", "grep", "read", "write"]),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
             &["ls", "read"],
@@ -293,14 +290,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         (&["--no-tools"], &[]),
         (
             &["--compaction-hints", "--code-mode"],
-            &[
-                "bash",
-                "code_exec",
-                "compact",
-                "edit",
-                "read",
-                "write",
-            ],
+            &["bash", "code_exec", "compact", "edit", "read", "write"],
         ),
     ] {
         let mut args = vec![
