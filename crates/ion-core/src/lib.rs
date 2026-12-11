@@ -19,9 +19,9 @@ pub use ids::{
     ArtifactId, ArtifactRef, AttemptId, OccurrenceId, RequestKey, Seq, SessionId, TurnId,
 };
 pub use journal::{
-    ActiveTurnSummary, AdmissionKind, CommitOutcome, CommitPlan, Entry, Journal, JournalError,
-    JournalHead, KeyReceipt, MemJournal, OperatorCall, PendingIntent, PromptOrigin, QueuedCall,
-    Record, ReplayPolicy, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
+    ActiveTurnSummary, CommitOutcome, CommitPlan, Entry, Journal, JournalError, JournalHead,
+    KeyReceipt, MemJournal, OperatorCall, PendingIntent, PromptOrigin, QueuedCall, Record,
+    ReplayPolicy, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
 };
 pub use machine::{
     Authority, DispatchedCall, Effect, Event, MachineError, RecoveryProof, RejectedCall, Step,

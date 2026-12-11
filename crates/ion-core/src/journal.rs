@@ -250,7 +250,7 @@ pub enum CommitOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum AdmissionKind {
+pub(crate) enum AdmissionKind {
     Start,
     Steer(TurnId),
 }

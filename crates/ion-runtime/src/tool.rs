@@ -165,10 +165,6 @@ impl ToolContext {
         self.scope.as_ref().map(|scope| &scope.profile().tools)
     }
 
-    pub fn effects(&self) -> Option<&crate::EffectTracker> {
-        self.scope.as_ref().map(crate::actor::Scope::tracker)
-    }
-
     pub async fn spawn_blocking<T: Send + 'static>(
         &self,
         run: impl FnOnce() -> Result<T, ToolError> + Send + 'static,

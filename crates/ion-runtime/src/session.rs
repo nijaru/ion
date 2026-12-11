@@ -4,8 +4,7 @@ use std::{
 };
 
 use ion_core::{
-    Authority, Clock, ContextConfig, LiveTail, Record, RecoveryProof, RequestKey, Seq, SessionId,
-    SqliteHistory, TurnId,
+    Authority, LiveTail, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
@@ -15,8 +14,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Admission, CloseMode, CloseReport, HookPipeline, InterruptReport, ModelProvider, Notice,
-    Observer, RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog, TurnSummary,
+    Admission, CloseMode, CloseReport, InterruptReport, ModelProvider, Notice, Observer,
+    RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog, TurnSummary,
     actor::{Command, Control, Reply, SessionActor, Settlement, join_error},
 };
 

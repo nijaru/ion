@@ -204,14 +204,14 @@ impl Scope {
         args: Value,
     ) -> Result<ToolOutput, ToolError> {
         let call_id = format!("{}/{}/{idx}", self.occ.seq.0, self.occ.idx);
-        let call = PreToolCall {
-            turn: self.turn,
+        let call = PreToolCall::new(
+            self.turn,
             idx,
-            call_id: call_id.clone(),
-            parent: Some(self.occ),
-            tool: tool.clone(),
+            call_id.clone(),
+            Some(self.occ),
+            tool.clone(),
             args,
-        };
+        );
         let args = work::authorize(
             &self.profile,
             call,

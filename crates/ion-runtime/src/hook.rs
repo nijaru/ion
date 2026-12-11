@@ -27,6 +27,26 @@ pub struct PreToolCall {
     pub args: Value,
 }
 
+impl PreToolCall {
+    pub(crate) fn new(
+        turn: TurnId,
+        idx: u16,
+        call_id: String,
+        parent: Option<OccurrenceId>,
+        tool: String,
+        args: Value,
+    ) -> Self {
+        Self {
+            turn,
+            idx,
+            call_id,
+            parent,
+            tool,
+            args,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PostToolCall {
     pub turn: TurnId,
@@ -87,7 +107,7 @@ impl HookPipeline {
         Self(hooks.into())
     }
 
-    pub async fn pre_model(&self, req: &Request) -> Result<(), HookError> {
+    pub(crate) async fn pre_model(&self, req: &Request) -> Result<(), HookError> {
         for hook in self.0.iter() {
             hook.pre_model(req).await?;
         }
@@ -140,7 +160,7 @@ impl HookPipeline {
         Ok(call.args)
     }
 
-    pub async fn post_tool(&self, call: &PostToolCall) -> Result<(), HookError> {
+    pub(crate) async fn post_tool(&self, call: &PostToolCall) -> Result<(), HookError> {
         let mut err = Ok(());
         for hook in self.0.iter() {
             err = err.and(hook.post_tool(call).await);
@@ -148,7 +168,7 @@ impl HookPipeline {
         err
     }
 
-    pub async fn on_stop(&self, turn: TurnId) -> Result<(), HookError> {
+    pub(crate) async fn on_stop(&self, turn: TurnId) -> Result<(), HookError> {
         let mut err = Ok(());
         for hook in self.0.iter() {
             err = err.and(hook.on_stop(turn).await);

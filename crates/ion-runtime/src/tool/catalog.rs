@@ -43,7 +43,7 @@ impl CatalogHandle {
     }
 
     /// Returns the tools callable in this attempt, excluding staged changes.
-    pub fn specs(&self) -> Vec<ToolSpec> {
+    pub(crate) fn specs(&self) -> Vec<ToolSpec> {
         self.active
             .lock()
             .unwrap_or_else(|err| err.into_inner())

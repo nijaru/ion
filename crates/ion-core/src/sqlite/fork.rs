@@ -75,11 +75,12 @@ impl SqliteJournal {
         // destination itself. Published forks report success, pending
         // forks still under our lease are reclaimed, anything else is
         // preserved for inspection.
-        if copied.is_err() && publishing {
+        if let Err(dest_err) = &copied
+            && publishing
+        {
             // Reconciliation errors are attached, not swallowed: the
             // operator needs to know whether the destination was merely
             // pending or unreadable.
-            let dest_err = copied.as_ref().unwrap_err();
             let state = SqliteHistory::open(&dst).and_then(|history| {
                 history
                     .snapshot()

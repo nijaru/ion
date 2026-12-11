@@ -377,7 +377,6 @@ async fn keyed_retry_reports_active_then_settled_receipt_status() {
     let key = RequestKey("k-status".into());
     let a = s.submit_keyed(key.clone(), input("begin")).await.unwrap();
     assert!(matches!(a, Admission::Started(_)));
-    assert_eq!(a.status(), ReceiptStatus::Active);
 
     let b = s.submit_keyed(key.clone(), input("begin")).await.unwrap();
     assert!(matches!(&b, Admission::Existing { status, .. } if *status == ReceiptStatus::Active));

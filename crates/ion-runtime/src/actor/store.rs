@@ -156,6 +156,22 @@ impl Port {
         .await
     }
 
+    /// Fire-and-forget live publish for streaming tails: dropping on a
+    /// full channel is fine (the next publish supersedes), and commits
+    /// on the store thread are never queued behind ephemera.
+    pub(super) fn try_live(&self, turn: TurnId, tail: LiveTail) -> Result<(), RuntimeError> {
+        let tx = self.retain().ok_or(RuntimeError::Closed)?;
+        let job: Job = Box::new(move |s| {
+            if s.turn == Some(turn) {
+                s.set_live(tail);
+            }
+        });
+        match tx.try_send(job) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(RuntimeError::Closed),
+        }
+    }
+
     pub(super) fn retain(&self) -> Option<Lease> {
         self.tx.upgrade()
     }

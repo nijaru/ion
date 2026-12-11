@@ -63,7 +63,7 @@ pub(super) async fn run<T>(
             () = sleep_until(next) => {}
         }
         let tail = rx.borrow_and_update().clone();
-        if port.live(turn, tail).await.is_err() {
+        if port.try_live(turn, tail).is_err() {
             return jobs.await;
         }
         next = Instant::now() + Duration::from_millis(100);

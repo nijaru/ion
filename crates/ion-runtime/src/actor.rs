@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionStatus};
 pub(crate) use progress::Progress;
 pub(crate) use scope::{EFFECT, Scope};
-pub use scope::{EffectGuard, EffectTracker};
+pub(crate) use scope::EffectTracker;
 use store::Store;
 
 const COMMANDS: usize = 64;
@@ -56,15 +56,6 @@ impl Admission {
         match self {
             Self::Started(turn) => *turn,
             Self::Existing { receipt, .. } => receipt.turn,
-        }
-    }
-
-    /// `Started` is active by definition; `Existing` carries the status
-    /// resolved when the duplicate was admitted.
-    pub fn status(&self) -> ReceiptStatus {
-        match self {
-            Self::Started(_) => ReceiptStatus::Active,
-            Self::Existing { status, .. } => status.clone(),
         }
     }
 }

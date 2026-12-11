@@ -135,8 +135,7 @@ async fn stream(
 
 async fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), WireError> {
     if let Some((port, turn)) = sink {
-        port.live(turn, live.clone())
-            .await
+        port.try_live(turn, live.clone())
             .map_err(|err| WireError::Transport(err.to_string()))?;
     }
     Ok(())
@@ -163,14 +162,7 @@ pub(super) async fn prepare(
         for (i, (id, name, args, replay)) in calls.enumerate() {
             let idx =
                 u16::try_from(i).map_err(|_| WireError::Protocol("tool batch too large".into()))?;
-            let call = PreToolCall {
-                turn,
-                idx,
-                call_id: id.clone(),
-                parent: None,
-                tool: name.clone(),
-                args: args.clone(),
-            };
+            let call = PreToolCall::new(turn, idx, id.clone(), None, name.clone(), args.clone());
             match authorize(p, call, cancel, ToolArgs::Fresh).await {
                 Err(ToolError::Cancelled) => {
                     return Err(WireError::Transport("model work cancelled".into()));
@@ -313,14 +305,14 @@ async fn tool(
         let args = if approved {
             args
         } else {
-            let check = PreToolCall {
+            let check = PreToolCall::new(
                 turn,
-                idx: call.occ.idx,
-                call_id: call.call_id.clone(),
-                parent: None,
-                tool: call.tool.clone(),
+                call.occ.idx,
+                call.call_id.clone(),
+                None,
+                call.tool.clone(),
                 args,
-            };
+            );
             let mode = if call.operator {
                 ToolArgs::Operator
             } else {

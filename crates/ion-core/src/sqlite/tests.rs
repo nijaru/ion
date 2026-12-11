@@ -1,7 +1,8 @@
 use ion_wire::{ContentPart, Message, ModelId, ModelRef, ProviderId, Role};
 
 use super::*;
-use crate::{AdmissionKind, Authority, Event, MachineError, TurnId, TurnMachine, WallMs};
+use crate::journal::AdmissionKind;
+use crate::{Authority, Event, MachineError, TurnId, TurnMachine, WallMs};
 
 #[test]
 fn reopen_after_lost_sqlite_acknowledgment() {

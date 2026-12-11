@@ -12,10 +12,8 @@ mod provider;
 mod session;
 mod tool;
 
-pub use actor::{
-    Admission, CloseMode, CloseReport, EffectGuard, EffectTracker, InterruptReport, ReceiptStatus,
-    TurnSummary,
-};
+pub(crate) use actor::EffectTracker;
+pub use actor::{Admission, CloseMode, CloseReport, InterruptReport, ReceiptStatus, TurnSummary};
 pub use clock::SystemClock;
 pub use compact_tool::CompactTool;
 pub use error::{HookError, RuntimeError, ToolError};
