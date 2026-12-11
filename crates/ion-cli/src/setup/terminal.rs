@@ -111,7 +111,9 @@ impl<'a> Host<'a> {
         let window = route.and_then(Route::effective_context_window);
         let s = self.setup;
         let cfg = s.home.load().ok();
-        let compaction = cfg.as_ref().map_or(&s.cfg.compaction, |cfg| &cfg.compaction);
+        let compaction = cfg
+            .as_ref()
+            .map_or(&s.cfg.compaction, |cfg| &cfg.compaction);
         ModelMeta {
             context_window: s.opts.context_window(compaction, window),
             default_effort: route.and_then(Route::supported_default_effort),

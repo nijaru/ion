@@ -122,7 +122,8 @@ async fn version_models_and_use() {
     assert_eq!(report["subagents"], false);
     assert_eq!(report["agent_compaction"], true);
     let report = decode(&success(
-        cli.run(&["config", "set", "agent-compaction", "off", "--json"]).await,
+        cli.run(&["config", "set", "agent-compaction", "off", "--json"])
+            .await,
     ));
     assert_eq!(report["agent_compaction"], false);
     assert_eq!(report["compaction"]["enabled"], true);

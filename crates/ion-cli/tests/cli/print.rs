@@ -391,7 +391,8 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     }
 
     let report = decode(&success(
-        cli.run(&["config", "set", "subagents", "on", "--json"]).await,
+        cli.run(&["config", "set", "subagents", "on", "--json"])
+            .await,
     ));
     assert_eq!(report["subagents"], true);
     assert_eq!(report["default_tools"], json!(["+subagent"]));

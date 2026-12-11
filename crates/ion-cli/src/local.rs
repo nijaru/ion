@@ -179,7 +179,11 @@ pub fn config(args: ConfigArgs, json: bool) -> Result<()> {
         )?;
         let c = report.compaction;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
-        writeln!(out, "Agent compaction: {}", enabled(report.agent_compaction))?;
+        writeln!(
+            out,
+            "Agent compaction: {}",
+            enabled(report.agent_compaction)
+        )?;
         writeln!(out, "Auto-compaction: {}", enabled(c.enabled))?;
         writeln!(out, "  Hints: {}", enabled(c.hints))?;
         writeln!(
@@ -298,12 +302,24 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
             writeln!(out, "Name: {name}")?;
         }
         if let Some(workspace) = state.workspace {
-            writeln!(out, "Workspace: {}", crate::terminal_text::Filter::default().strip(&workspace))?;
+            writeln!(
+                out,
+                "Workspace: {}",
+                crate::terminal_text::Filter::default().strip(&workspace)
+            )?;
         }
         if let Some(model) = state.model {
             writeln!(out, "Model: {}/{}", model.provider.0, model.model.0)?;
         }
-        writeln!(out, "State: {}", if head.active.is_some() { "unfinished turn" } else { "settled" })?;
+        writeln!(
+            out,
+            "State: {}",
+            if head.active.is_some() {
+                "unfinished turn"
+            } else {
+                "settled"
+            }
+        )?;
     }
     let mut seq = Seq(0);
     while seq < head.rev {
