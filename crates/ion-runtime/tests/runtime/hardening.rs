@@ -210,7 +210,7 @@ async fn fn_tool_reports_the_serde_argument_error() {
 }
 
 #[tokio::test]
-async fn exhausted_batch_still_reports_a_bounded_tool_error() {
+async fn batch_shares_bound_each_tool_output() {
     let script = Arc::new(ScriptedProvider::new([
         calls(vec![
             call("a", "image", json!({})),
@@ -222,16 +222,15 @@ async fn exhausted_batch_still_reports_a_bounded_tool_error() {
         Ok(ToolOutput {
             images: vec![ImageData {
                 media_type: "image/png".into(),
-                data_b64: "A".repeat(2 * ctx.byte_budget - "image/png".len()),
+                data_b64: "A".repeat(ctx.byte_budget / 2),
             }],
             ..ToolOutput::default()
         })
     });
-    let fail = fn_tool(spec("fail"), |_: Value, ctx: ToolContext| async move {
-        assert!(ctx.byte_budget <= 1);
+    let fail = fn_tool(spec("fail"), |_: Value, _| async move {
         Err(ToolError::Failed(format!(
             "actionable failure {}",
-            "🦀".repeat(500)
+            "\u{1f980}".repeat(50_000)
         )))
     });
     let s = Runtime::builder(script.clone(), model())
@@ -248,14 +247,32 @@ async fn exhausted_batch_still_reports_a_bounded_tool_error() {
         .unwrap();
     assert_eq!(s.prompt("run tools").await.unwrap().text, "done");
     let req = &script.requests()[1];
-    assert!(
-        matches!(&req.messages[2].parts[..], [ContentPart::ToolResult { images, is_error: false, .. }]
-        if images[0].data_b64.len() > 60_000)
-    );
-    assert!(
-        matches!(&req.messages[3].parts[..], [ContentPart::ToolResult { text, is_error: true, .. }]
-        if text.contains("actionable failure") && (500..=512).contains(&text.len()))
-    );
+    let results: Vec<_> = req
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.parts)
+        .filter_map(|part| match part {
+            ContentPart::ToolResult {
+                call_id,
+                text,
+                images,
+                is_error,
+                ..
+            } => Some((call_id.as_str(), text, images, *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2);
+    let (id, _, images, is_error) = results[0];
+    assert_eq!(id, "a");
+    assert!(!is_error);
+    assert_eq!(images.len(), 1);
+    assert!(images[0].data_b64.len() <= 65_536);
+    let (id, text, _, is_error) = results[1];
+    assert_eq!(id, "b");
+    assert!(is_error);
+    assert!(text.starts_with("actionable failure"));
+    assert!(text.len() < 100_000);
     s.close().await.unwrap();
 }
 

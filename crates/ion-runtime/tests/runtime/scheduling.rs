@@ -41,6 +41,22 @@ impl Tool for Record {
     }
 }
 
+struct Boom;
+
+impl Tool for Boom {
+    fn spec(&self) -> ToolSpec {
+        spec("boom")
+    }
+
+    fn parallel(&self) -> bool {
+        true
+    }
+
+    fn execute(&self, _: Value, _: ToolContext) -> ToolFuture<'_> {
+        Box::pin(async { panic!("boom") })
+    }
+}
+
 #[tokio::test]
 async fn parallel_batches_stop_at_a_serial_call() {
     let (entered, mut rx) = mpsc::unbounded_channel();
@@ -144,6 +160,66 @@ async fn parallel_results_commit_before_an_earlier_tool_finishes() {
         })
         .collect();
     assert_eq!(ids, ["a", "b"]);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn panicking_parallel_tool_keeps_sibling_observation() {
+    let (entered, mut rx) = mpsc::unbounded_channel();
+    let release = Arc::new(Semaphore::new(0));
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("x", "boom", json!({})),
+            call("y", "slow", json!({})),
+        ]),
+        say("done"),
+    ]));
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(Boom),
+        Arc::new(Record {
+            name: "slow",
+            entered,
+            release: release.clone(),
+        }),
+    ];
+    let s = Runtime::builder(p.clone(), model())
+        .tools(tools)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let turn = s.submit(super::input("batch")).await.unwrap().turn();
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+    // The panic commits as this call's observation while the sibling is
+    // still gated: it must not fail the actor or discard the batch.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if s.page(ion_runtime::Seq(0), 100).await.unwrap().iter().any(|r| {
+                matches!(&r.entry, ion_runtime::Entry::ToolResult { tool, status, .. } if tool == "boom" && *status != ion_runtime::ToolStatus::Ok)
+            }) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.add_permits(1);
+    s.wait(turn).await.unwrap();
+    let reqs = p.requests();
+    let ids: Vec<_> = reqs[1]
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.parts)
+        .filter_map(|part| match part {
+            ion_runtime::ContentPart::ToolResult { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["x", "y"]);
     s.close().await.unwrap();
 }
 

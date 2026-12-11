@@ -232,9 +232,9 @@ impl SessionActor {
         if let Some(err) = err {
             return Err(err);
         }
-        if done.panic {
-            return Err(std::io::Error::other("tool panicked").into());
-        }
+        // A panicked tool is an ordinary Unknown observation: its effects
+        // were joined in run_scoped, so committing it preserves sibling
+        // outcomes instead of failing the actor mid-batch.
         self.image_room = self.image_room.saturating_sub(work::image_bytes(&done.out));
         self.observe(call, done).await
     }
@@ -282,7 +282,6 @@ impl SessionActor {
                         ..ToolOutput::default()
                     },
                     cleanup: None,
-                    panic: false,
                     compact: None,
                 },
             )
@@ -303,13 +302,10 @@ impl SessionActor {
             let n = self.calls.iter().take_while(|call| parallel(call)).count();
             calls.extend(self.calls.drain(..n));
         }
-        // Reserve each concurrent call's share before dispatch. Completion
-        // order must not determine which tool's output fits in the context.
-        let (room, image_room) = if calls.len() > 1 {
-            (self.budget / slots, self.image_room / slots)
-        } else {
-            (self.budget, self.image_room)
-        };
+        // Reserve each queued call's share before dispatch, grouped or
+        // serial: completion order must not determine which tool's output
+        // fits in the context.
+        let (room, image_room) = (self.budget / slots, self.image_room / slots);
         let image_room = image_room.min(room);
         let active_tools = calls
             .iter()

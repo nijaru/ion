@@ -138,7 +138,8 @@ fn schema_diagnostics_exclude_argument_values_and_fingerprints_are_canonical() {
 
 #[tokio::test]
 async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
-    use ion_runtime::{RecoveryProof, ReplayPolicy, RuntimeError, TurnOutcome};
+    use ion_core::{Event, Journal, SessionId, SqliteJournal, TurnMachine, WallMs};
+    use ion_runtime::{RecoveryProof, ReplayPolicy, TurnOutcome};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Deny;
@@ -157,6 +158,7 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("session.db");
     let count = Arc::new(AtomicUsize::new(0));
+    let lost_count = Arc::new(AtomicUsize::new(0));
     let denied: Arc<dyn Tool> = Arc::new(
         fn_tool(spec(json!({"type":"object"})), {
             let count = count.clone();
@@ -172,29 +174,31 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
             name: "lost".into(),
             ..spec(json!({"type":"object"}))
         },
-        |_: Value, _| async { panic!("simulated execution owner loss") },
+        {
+            let lost_count = lost_count.clone();
+            move |_: Value, _| {
+                lost_count.fetch_add(1, Ordering::Relaxed);
+                async { Ok(ToolOutput::default()) }
+            }
+        },
     ));
     let tools = vec![lost, denied];
+    let hooks = || HookPipeline::new(vec![Arc::new(Deny) as Arc<dyn Hook>]);
+
+    // Phase 1: a hook-denied call is observed as an error without ever
+    // creating a tool intent, so nothing about it can be replayed later.
     let rt = Runtime::builder(
-        ScriptedProvider::new([calls(vec![
-            call("a", "lost", json!({})),
-            call("b", "typed", json!({})),
-        ])]),
+        ScriptedProvider::new([calls(vec![call("b", "typed", json!({}))]), say("done")]),
         model(),
     )
     .tools(tools.clone())
-    .hooks(HookPipeline::new(vec![Arc::new(Deny)]))
+    .hooks(hooks())
     .build()
     .unwrap();
-
     let s = rt.open_or_create(&path).await.unwrap();
-    let h = s.history().unwrap();
     let turn = s.submit(super::input("run")).await.unwrap().turn();
-    assert!(matches!(s.close().await, Err(RuntimeError::Io(_))));
-    let cut = h.unfinished_turn().unwrap().unwrap();
-    assert_eq!(cut.pending_intents.len(), 1);
-    assert_eq!(cut.pending_intents.values().next().unwrap().call_id, "a");
-    let records = h.page(Seq(0), 32).unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Completed);
+    let records = s.history().unwrap().page(Seq(0), 32).unwrap();
     assert!(records.iter().any(|rec| matches!(&rec.entry,
         Entry::ToolResult {call_id, status: ToolStatus::Error, model_view, ..}
         if call_id == "b" && model_view == "denied"
@@ -202,29 +206,78 @@ async fn denied_idempotent_call_has_no_intent_to_replay_after_loss() {
     assert!(!records.iter().any(|rec| matches!(&rec.entry,
         Entry::ToolIntent {call_id, ..} if call_id == "b"
     )));
-
-    let rt = Runtime::builder(ScriptedProvider::new([say("Recovered.")]), model())
-        .tools(tools)
-        .hooks(HookPipeline::new(vec![Arc::new(Deny)]))
-        .build()
-        .unwrap();
-    let s = rt.open_existing(&path).await.unwrap();
-    assert_eq!(
-        s.resume(
-            RecoveryProof::CustodyLost {
-                session_id: s.id().clone(),
-                turn,
-                generation: cut.generation,
-            },
-            Default::default()
-        )
-        .await
-        .unwrap(),
-        Some(turn)
-    );
-    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Completed);
     assert_eq!(count.load(Ordering::Relaxed), 0);
     s.close().await.unwrap();
+    drop(rt);
+
+    // Phase 2: the owner dies after committing an intent for another call.
+    // Recovery resolves that intent as Unknown without replaying anything.
+    {
+        let loss_path = dir.path().join("loss.db");
+        let mut db = SqliteJournal::open_new(&loss_path, SessionId("loss".into())).unwrap();
+        let rt2 = Runtime::builder(ScriptedProvider::new([say("Recovered.")]), model())
+            .tools(tools.clone())
+            .hooks(hooks())
+            .build()
+            .unwrap();
+        let start = TurnMachine::step(
+            &db.head().unwrap(),
+            None,
+            Event::Submit {
+                key: None,
+                input: super::input("run once"),
+                authority: rt2.profile().authority(),
+                wall_ms: WallMs(1),
+            },
+        )
+        .unwrap();
+        db.commit(start.plan.unwrap()).unwrap();
+        let t = db.head().unwrap().active.unwrap();
+        let ev = Event::ModelDone {
+            turn: t.turn,
+            attempt: t.in_flight_attempt.unwrap(),
+            rejected: Vec::new(),
+            wall_ms: WallMs(2),
+            resp: calls(vec![call("a", "lost", json!({}))]),
+        };
+        let step = TurnMachine::step(&db.head().unwrap(), None, ev).unwrap();
+        db.commit(step.plan.unwrap()).unwrap();
+        tools[0]
+            .execute(
+                json!({}),
+                ion_runtime::ToolContext::new(dir.path().into(), Default::default(), 1024),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lost_count.load(Ordering::Relaxed), 1);
+        drop(db);
+
+        let s = rt2.open_existing(&loss_path).await.unwrap();
+        let h = s.history().unwrap();
+        let cut = h.unfinished_turn().unwrap().unwrap();
+        assert_eq!(cut.pending_intents.len(), 1);
+        assert_eq!(cut.pending_intents.values().next().unwrap().call_id, "a");
+        assert_eq!(
+            s.resume(
+                RecoveryProof::CustodyLost {
+                    session_id: s.id().clone(),
+                    turn: t.turn,
+                    generation: cut.generation,
+                },
+                Default::default()
+            )
+            .await
+            .unwrap(),
+            Some(t.turn)
+        );
+        assert_eq!(
+            s.wait(t.turn).await.unwrap().outcome,
+            TurnOutcome::Completed
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        assert_eq!(lost_count.load(Ordering::Relaxed), 1);
+        s.close().await.unwrap();
+    }
 }
 
 struct Reentrant {

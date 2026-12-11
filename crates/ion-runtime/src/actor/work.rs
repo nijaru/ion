@@ -39,7 +39,6 @@ pub(super) struct ToolDone {
     pub status: ToolStatus,
     pub out: ToolOutput,
     pub cleanup: Option<String>,
-    pub panic: bool,
     pub compact: Option<crate::compact_tool::CompactRequest>,
 }
 
@@ -256,11 +255,7 @@ pub(super) async fn run_scoped(
         Some(scope) => super::EFFECT.scope(scope, run).await,
         None => run.await,
     };
-    let mut done = out.unwrap_or_else(|_| {
-        let mut done = failed(ToolError::Cleanup("tool panicked".into()));
-        done.panic = true;
-        done
-    });
+    let mut done = out.unwrap_or_else(|_| failed(ToolError::Cleanup("tool panicked".into())));
     let stopped = cancel.is_cancelled();
     cancel.cancel();
     if let Some(tracker) = tracker {
@@ -348,7 +343,6 @@ async fn tool(
             },
             out,
             cleanup: None,
-            panic: false,
             compact: None,
         },
         Err(err) => failed(err),
@@ -383,7 +377,6 @@ fn failed(err: ToolError) -> ToolDone {
             ..ToolOutput::default()
         },
         cleanup: matches!(err, ToolError::Cleanup(_)).then(|| err.to_string()),
-        panic: false,
         compact: None,
     }
 }
