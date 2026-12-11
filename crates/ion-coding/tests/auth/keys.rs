@@ -125,12 +125,12 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
         cfg.resolve_endpoint(&route).unwrap().api_key.as_deref(),
         Some(KEY)
     );
-    let report = cfg.doctor();
-    assert!(report.ok());
-    assert!(report.credential.as_ref().unwrap().saved);
+    let saved = cfg.route_credential(&route).unwrap().unwrap();
+    assert!(saved.saved);
+    assert!(cfg.check_session_dir().is_ok());
     for text in [
-        format!("{c:?} {report:?}"),
-        serde_json::to_string(&report).unwrap(),
+        format!("{c:?} {saved:?}"),
+        serde_json::to_string(&saved).unwrap(),
     ] {
         assert!(!text.contains(KEY) && !text.contains(ENV_KEY));
     }
@@ -147,11 +147,5 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
             cfg.resolve_endpoint(&route),
             Err(ConfigError::Auth(AuthError::UnsafeStorage(_)))
         ));
-        assert!(
-            cfg.doctor()
-                .route_error
-                .unwrap()
-                .contains("unsafe auth storage")
-        );
     }
 }

@@ -360,6 +360,10 @@ impl TuiHost for Host<'_> {
         rows
     }
 
+    fn execution_summary(&self) -> Option<&str> {
+        Some("unsandboxed host (tool restrictions and worktrees are not sandboxes)")
+    }
+
     fn cycle_models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
         let cfg = self.setup.home.load().map_err(|err| err.to_string())?;
         let scope = if self.cli.models.is_empty() {

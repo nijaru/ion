@@ -105,21 +105,21 @@ async fn settings_change_live_auto_compaction_but_not_cli_overrides() {
         }
         let mut tty = Pty::open(&mut cmd);
         tty.ready().await;
-        tty.send("/stats\r").await;
+        tty.send("/session\r").await;
         tty.until(if locked {
             "Auto-compaction off"
         } else {
             "Auto-compaction on"
         })
         .await;
-        tty.send("/settings\r").await;
+        tty.send("\x1b[27u/settings\r").await;
         tty.until("Settings (").await;
         tty.send("Auto-compaction").await;
         tty.until("Automatically compact near context limit").await;
-        tty.send("\r\x1b[27u\x1b[27u/stats\r").await;
+        tty.send("\r\x1b[27u\x1b[27u/session\r").await;
         tty.until("Auto-compaction off").await;
         assert_eq!(home.load().unwrap().compaction.enabled, locked);
-        tty.send("/quit\r").await;
+        tty.send("\x1b[27u/quit\r").await;
         tty.done().await;
     }
 }

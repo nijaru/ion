@@ -190,6 +190,10 @@ pub trait TuiHost {
         Vec::new()
     }
 
+    fn execution_summary(&self) -> Option<&str> {
+        None
+    }
+
     fn cycle_models(&self) -> Result<Vec<PickerRow<String>>, String> {
         Ok(self.models())
     }

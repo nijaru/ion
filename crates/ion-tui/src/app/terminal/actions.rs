@@ -116,7 +116,7 @@ async fn change(
     };
     match action {
         Action::Model(id) => select_model(session, host, app, &id).await?,
-        Action::SessionInfo => session_info(session, app).await?,
+        Action::SessionInfo => session_info(session, host, app).await?,
         Action::Think(effort) => {
             let settings = session.settings().await.map_err(notice)?;
             if !host.model_meta(&settings.model).supports(effort) {
@@ -185,7 +185,11 @@ async fn change(
     Ok(None)
 }
 
-async fn session_info(session: &Session, app: &mut TuiApp) -> Result<(), String> {
+async fn session_info(
+    session: &Session,
+    host: &impl TuiHost,
+    app: &mut TuiApp,
+) -> Result<(), String> {
     use crate::app::commands::{Choice, MenuKind};
 
     let settings = session.settings().await.map_err(notice)?;
@@ -195,6 +199,8 @@ async fn session_info(session: &Session, app: &mut TuiApp) -> Result<(), String>
         .map_or_else(|| "in memory".into(), |p| p.display().to_string());
     let state = if status.passive {
         "paused — /recover"
+    } else if status.compacting {
+        "compacting"
     } else if status.active_turn.is_some() {
         "active"
     } else {
@@ -209,8 +215,10 @@ async fn session_info(session: &Session, app: &mut TuiApp) -> Result<(), String>
             settings.model.provider.0, settings.model.model.0
         ),
         format!("State: {state} · Revision {}", status.rev.0),
-        "Execution: unsandboxed host (tool restrictions are not a sandbox)".into(),
     ];
+    if let Some(summary) = host.execution_summary() {
+        rows.push(format!("Execution: {summary}"));
+    }
     rows.extend(app.footer.stats(&app.usage).split(" · ").map(str::to_owned));
     app.open_menu(
         MenuKind::SessionInfo,

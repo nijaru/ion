@@ -54,13 +54,8 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     let mut app = TuiApp::new(120, 24);
     app.footer = Footer::read(&s, &Host, false).await.unwrap();
     let mut obs = s.observe();
-    let stats = |app: &mut TuiApp| {
-        app.composer.insert("/stats");
-        key(app, Key::Enter);
-        assert_eq!(app.next_action(), None);
-        app.status.clone().unwrap()
-    };
-    assert_eq!(stats(&mut app), "Context 0/262k (0%) · Auto-compaction on");
+    let stats = |app: &TuiApp| app.footer.stats(&app.usage);
+    assert_eq!(stats(&app), "Context 0/262k (0%) · Auto-compaction on");
     let line = |app: &TuiApp| {
         app.footer
             .lines(120, 24, &app.usage, app.status_options, false, 0)[0]
@@ -97,7 +92,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
             "{}",
             line(&app)
         );
-        assert_eq!(stats(&mut app), summary);
+        assert_eq!(stats(&app), summary);
     }
     app.status_options = StatusOptions {
         show_tokens: true,
@@ -138,7 +133,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         line(&app)
     );
     assert_eq!(
-        stats(&mut app),
+        stats(&app),
         format!(
             "Context {}/262k ({pct:.0}%) · Tokens ↑4.2k ↓750 · Cost $0.013 · Auto-compaction on",
             super::super::usage::count(estimate)
@@ -154,10 +149,10 @@ fn settings_menu_toggles_status_options_independently_in_place() {
     let mut app = TuiApp::new(80, 24);
     let mut out = ShadowDiff::new(Vec::new());
     let now = std::time::Instant::now();
-    app.composer.insert("/stat");
+    app.composer.insert("/sess");
     app.update_complete();
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.take().trim_end(), "/stats");
+    assert_eq!(app.composer.take().trim_end(), "/session");
     app.update_complete();
 
     app.composer.insert("/settings");
