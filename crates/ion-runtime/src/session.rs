@@ -356,6 +356,16 @@ impl Session {
         .await
     }
 
+    /// Change an explicitly chosen tool at an idle boundary, preserving other registrations.
+    pub async fn set_tool_enabled(
+        &self,
+        tool: Arc<dyn Tool>,
+        enabled: bool,
+    ) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetToolEnabled { tool, enabled, tx })
+            .await
+    }
+
     pub async fn set_auto_compact(&self, enabled: bool) -> Result<(), RuntimeError> {
         self.ask(|tx| Command::SetAutoCompact { enabled, tx }).await
     }

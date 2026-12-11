@@ -253,6 +253,21 @@ impl SessionActor {
                 };
                 reply(tx, out)?;
             }
+            Command::SetToolEnabled { tool, enabled, tx } => {
+                let out = async {
+                    self.idle().await?;
+                    self.activate();
+                    let catalog = if enabled {
+                        self.profile.tools.with_tool(tool)?
+                    } else {
+                        self.profile.tools.without_tool(&tool.spec().name)
+                    };
+                    self.catalog.stage(catalog);
+                    self.activate();
+                    Ok(())
+                };
+                reply(tx, out.await)?;
+            }
             Command::SetAutoCompact { enabled, tx } => {
                 Arc::make_mut(&mut self.profile).compaction.enabled = enabled;
                 reply(tx, Ok(()))?;

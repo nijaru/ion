@@ -117,6 +117,12 @@ async fn change(
     match action {
         Action::Model(id) => select_model(session, host, app, &id).await?,
         Action::SessionInfo => session_info(session, host, app).await?,
+        Action::SetSubagents(enabled) => {
+            let result = host.set_subagents(session, enabled).await;
+            app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+            result?;
+            app.status = Some(if enabled { "Subagents enabled" } else { "Subagents disabled" }.into());
+        }
         Action::Think(effort) => {
             let settings = session.settings().await.map_err(notice)?;
             if !host.model_meta(&settings.model).supports(effort) {

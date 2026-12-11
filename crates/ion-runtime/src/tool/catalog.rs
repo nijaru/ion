@@ -299,6 +299,12 @@ impl ToolCatalog {
         Ok(Self(Arc::new(next)))
     }
 
+    pub(crate) fn without_tool(&self, name: &str) -> Self {
+        let mut next = self.clone();
+        Arc::make_mut(&mut next.0).remove(name);
+        next
+    }
+
     pub fn authority(&self, model: ModelRef) -> Authority {
         self.scoped_authority(model, self.implementation_hash())
     }

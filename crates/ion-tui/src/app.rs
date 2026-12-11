@@ -74,6 +74,7 @@ pub enum Action {
     EditDraft,
     Think(Option<Effort>),
     SaveUiPrefs(UiPrefs),
+    SetSubagents(bool),
     SessionInfo,
     New,
     Switch(SessionTarget),
@@ -115,6 +116,7 @@ pub struct TuiApp {
     tool_display: ToolDisplay,
     status_options: StatusOptions,
     auto_compact: bool,
+    subagents: bool,
     pending_row: Option<inline::PendingRow>,
     live_rows: LiveRows,
     observed: Cursor,
@@ -140,6 +142,7 @@ pub struct TuiApp {
     startup_notice: Option<String>,
     literal_draft: Option<String>,
     auto_compact_locked: bool,
+    subagents_locked: bool,
     footer: footer::Footer,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
@@ -176,6 +179,7 @@ impl TuiApp {
             tool_display: ToolDisplay::default(),
             status_options: StatusOptions::default(),
             auto_compact: UiPrefs::default().auto_compact,
+            subagents: false,
             pending_row: None,
             live_rows: LiveRows::default(),
             observed: Cursor::default(),
@@ -201,6 +205,7 @@ impl TuiApp {
             startup_notice: None,
             literal_draft: None,
             auto_compact_locked: false,
+            subagents_locked: true,
             footer: footer::Footer::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
@@ -226,6 +231,7 @@ impl TuiApp {
             show_cache_hit: self.status_options.show_cache_hit,
             show_thinking: self.thinking,
             auto_compact: self.auto_compact,
+            subagents: self.subagents,
         }
     }
 
@@ -246,6 +252,7 @@ impl TuiApp {
         };
         self.thinking = prefs.show_thinking;
         self.auto_compact = prefs.auto_compact;
+        self.subagents = prefs.subagents;
         self.scheduler.immediate();
     }
 

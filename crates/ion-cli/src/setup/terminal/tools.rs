@@ -15,6 +15,38 @@ pub(super) struct Replacement {
 }
 
 impl Host<'_> {
+    pub(super) async fn change_subagents(
+        &self,
+        session: &Session,
+        enabled: bool,
+    ) -> Result<(), String> {
+        use ion_tui::TuiHost;
+
+        if self.subagents_locked() {
+            return Err("Subagents are fixed by invocation options".into());
+        }
+        let mut setup = self.setup.clone();
+        setup.cfg = Arc::new(setup.home.load().map_err(|err| err.to_string())?);
+        let tool = setup.subagent();
+        let previous = session.catalog().iter_specs().any(|s| s.name == "subagent");
+        session
+            .set_tool_enabled(tool.clone(), enabled)
+            .await
+            .map_err(|err| err.to_string())?;
+        let saved = setup.home.update_config::<_, ion_coding::config::ConfigError>(|cfg| {
+            cfg.set_subagents(enabled);
+            Ok(())
+        });
+        if let Err(err) = saved {
+            let restored = session.set_tool_enabled(tool, previous).await;
+            return Err(match restored {
+                Ok(()) => err.to_string(),
+                Err(restore) => format!("{err}; could not restore previous tool selection: {restore}"),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn child_env(&self, cfg: &Config, route: Option<&Route>) -> ChildEnv {
         let mut scope = self.scope.borrow_mut();
         // An edit doesn't remove the old credential's value from the parent environment.

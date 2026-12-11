@@ -54,6 +54,7 @@ impl<'a> Host<'a> {
             show_cache_hit: cfg.ui.show_cache_hit,
             show_thinking: cfg.ui.show_thinking,
             auto_compact: cfg.compaction.enabled,
+            subagents: false,
         };
         Self {
             setup,
@@ -431,6 +432,28 @@ impl TuiHost for Host<'_> {
 
     fn auto_compact_locked(&self) -> bool {
         self.cli.tuning.no_compaction
+    }
+
+    fn subagents_locked(&self) -> bool {
+        let t = &self.cli.tuning;
+        self.cli.read_only
+            || t.no_tools
+            || t.tools.as_deref().is_some_and(|raw| {
+                let mut names = raw.split(',').map(str::trim).filter(|n| !n.is_empty());
+                !names.clone().any(|n| n.starts_with(['+', '-']))
+                    || names.any(|n| matches!(n, "subagent" | "+subagent" | "-subagent"))
+            })
+            || t.exclude_tools.as_deref().is_some_and(|raw| {
+                raw.split(',').any(|n| n.trim() == "subagent")
+            })
+    }
+
+    async fn set_subagents(
+        &self,
+        session: &Session,
+        enabled: bool,
+    ) -> std::result::Result<(), String> {
+        self.change_subagents(session, enabled).await
     }
 
     fn save_ui_prefs(&self, prefs: UiPrefs) -> std::result::Result<(), String> {

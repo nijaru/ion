@@ -92,6 +92,34 @@ pub struct Config {
     pub worktree: WorktreeSettings,
 }
 
+impl Config {
+    /// Edit the saved preset without losing unrelated selections.
+    pub fn set_subagents(&mut self, enabled: bool) {
+        let mut names: Vec<String> = self
+            .default_tools
+            .iter()
+            .flat_map(|raw| raw.split(','))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let delta = self.default_tools.is_empty()
+            || names.iter().any(|name| name.starts_with(['+', '-']));
+        names.retain(|name| !matches!(name.as_str(), "subagent" | "+subagent" | "-subagent"));
+        if enabled {
+            names.push(if delta { "+subagent" } else { "subagent" }.into());
+        } else if !delta && names.is_empty() {
+            // An empty stored list means the stock preset. Preserve an explicitly empty
+            // allowlist when removing its only tool.
+            names = ["-read", "-write", "-edit", "-bash", "-compact"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        }
+        self.default_tools = names;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorktreeSettings {

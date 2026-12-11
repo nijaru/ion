@@ -113,6 +113,7 @@ pub struct UiPrefs {
     pub show_cache_hit: bool,
     pub show_thinking: bool,
     pub auto_compact: bool,
+    pub subagents: bool,
 }
 
 impl Default for UiPrefs {
@@ -124,6 +125,7 @@ impl Default for UiPrefs {
             show_cache_hit: false,
             show_thinking: false,
             auto_compact: true,
+            subagents: false,
         }
     }
 }
@@ -223,6 +225,14 @@ pub trait TuiHost {
 
     fn auto_compact_locked(&self) -> bool {
         false
+    }
+
+    fn subagents_locked(&self) -> bool {
+        true
+    }
+
+    async fn set_subagents(&self, _session: &Session, _enabled: bool) -> Result<(), String> {
+        Err("Subagent configuration is unavailable".into())
     }
 
     fn save_ui_prefs(&self, _prefs: UiPrefs) -> Result<(), String> {

@@ -134,7 +134,6 @@ impl Setup {
         wt: WorktreeOpts,
     ) -> Result<Self> {
         let cfg = home.load()?;
-        opts.defaults = (!cfg.default_tools.is_empty()).then(|| cfg.default_tools.join(","));
         let wt = WorktreeOpts {
             enabled: wt.enabled || cfg.worktree.enabled,
             dir: wt.dir.or_else(|| cfg.worktree.dir.clone()),

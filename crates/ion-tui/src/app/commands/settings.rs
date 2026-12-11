@@ -11,10 +11,11 @@ pub(in crate::app) enum Setting {
     CacheHit,
     ShowThinking,
     AutoCompact,
+    Subagents,
 }
 
 impl Setting {
-    const ALL: [(Self, &'static str, &'static str); 6] = [
+    const ALL: [(Self, &'static str, &'static str); 7] = [
         (
             Self::GroupTools,
             "Tool grouping",
@@ -45,6 +46,11 @@ impl Setting {
             "Auto-compaction",
             "Automatically compact near context limit",
         ),
+        (
+            Self::Subagents,
+            "Subagents",
+            "Allow delegation to child sessions (change while idle)",
+        ),
     ];
 
     fn flag(self, prefs: &mut UiPrefs) -> &mut bool {
@@ -55,6 +61,7 @@ impl Setting {
             Self::CacheHit => &mut prefs.show_cache_hit,
             Self::ShowThinking => &mut prefs.show_thinking,
             Self::AutoCompact => &mut prefs.auto_compact,
+            Self::Subagents => &mut prefs.subagents,
         }
     }
 
@@ -74,7 +81,11 @@ impl TuiApp {
             .map(|(setting, label, _)| PickerRow {
                 id: Choice::Setting(setting),
                 label: label.into(),
-                available: setting != Setting::AutoCompact || !self.auto_compact_locked,
+                available: match setting {
+                    Setting::AutoCompact => !self.auto_compact_locked,
+                    Setting::Subagents => !self.subagents_locked,
+                    _ => true,
+                },
             })
             .collect();
         self.status = None;
@@ -84,6 +95,16 @@ impl TuiApp {
     pub(in crate::app) fn toggle_setting(&mut self, setting: Setting) {
         if setting == Setting::AutoCompact && self.auto_compact_locked {
             self.status = Some("Auto-compaction disabled by --no-compaction".into());
+            return;
+        }
+        if setting == Setting::Subagents {
+            if self.subagents_locked {
+                self.status = Some("Subagents are fixed by the host or invocation options".into());
+            } else if self.busy() {
+                self.status = Some("Change subagents when the session is idle".into());
+            } else {
+                self.actions.push_back(Action::SetSubagents(!self.subagents));
+            }
             return;
         }
         let mut prefs = self.ui_prefs();

@@ -103,7 +103,10 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 
 - `--tools` selects built-ins with a comma-separated allowlist or signed
   deltas. The default is `read,write,edit,bash,compact`; opt into delegation with
-  `--tools +subagent`. Set `"default_tools": ["+subagent"]` in `config.json`
+  `--tools +subagent` or toggle **Subagents** in `/settings` while idle.
+  Explicit invocation tool selections and read-only/no-tools restrictions
+  take precedence over the saved setting. The toggle preserves unrelated
+  tool selections. Set `"default_tools": ["+subagent"]` in `config.json`
   to persist that preference. Saved allowlists replace the stock tools; signed
   deltas modify them. CLI allowlists replace saved defaults and CLI deltas
   modify them. `--exclude-tools` removes built-ins by name.

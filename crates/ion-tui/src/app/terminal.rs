@@ -168,6 +168,8 @@ mod local {
         app.footer = Footer::read(session, host, multi_provider(host)).await?;
         app.update_complete();
         app.auto_compact_locked = host.auto_compact_locked();
+        app.subagents_locked = host.subagents_locked();
+        app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
         if let Some(s) = &app.footer.settings {
             app.auto_compact = s.auto_compact;
             if status.passive && !s.model_available && app.startup_notice.is_none() {
