@@ -54,10 +54,7 @@ impl MemJournal {
     }
 
     pub fn artifact(&self, id: &ArtifactId) -> Option<&[u8]> {
-        self.artifacts
-            .blobs
-            .iter()
-            .find_map(|(key, raw)| (key == id).then_some(raw.as_ref()))
+        self.artifacts.blobs.get(id).map(|raw| raw.as_ref())
     }
 
     pub fn new(session: SessionId) -> Self {
@@ -204,7 +201,9 @@ impl Journal for MemJournal {
 
 #[derive(Clone, Default)]
 struct Artifacts {
-    blobs: VecDeque<(ArtifactId, Box<[u8]>)>,
+    // Keyed lookup for reads/writes; `order` is the FIFO eviction queue.
+    blobs: HashMap<ArtifactId, Box<[u8]>>,
+    order: VecDeque<ArtifactId>,
     bytes: usize,
 }
 
@@ -213,11 +212,13 @@ impl Artifacts {
         // Charge metadata even for empty captures.
         let n = raw.len() + 1024;
         while self.bytes + n > ARTIFACT_BUDGET
-            && let Some((_, raw)) = self.blobs.pop_front()
+            && let Some(old) = self.order.pop_front()
         {
-            self.bytes -= raw.len() + 1024;
+            let evicted = self.blobs.remove(&old).unwrap_or_default();
+            self.bytes -= evicted.len() + 1024;
         }
         self.bytes += n;
-        self.blobs.push_back((id, raw));
+        self.order.push_back(id.clone());
+        self.blobs.insert(id, raw);
     }
 }

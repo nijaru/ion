@@ -461,7 +461,7 @@ pub(super) fn page(db: &Connection, after: Seq, limit: usize) -> Result<Vec<Reco
     };
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let mut stmt = db
-        .prepare("SELECT seq, body FROM entries WHERE seq > ?1 ORDER BY seq LIMIT ?2")
+        .prepare_cached("SELECT seq, body FROM entries WHERE seq > ?1 ORDER BY seq LIMIT ?2")
         .map_err(sqlite)?;
     read_records(stmt.query(params![after, limit]).map_err(sqlite)?)
 }

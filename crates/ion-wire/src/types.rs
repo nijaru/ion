@@ -1,5 +1,3 @@
-use std::io::{self, Write};
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -351,38 +349,12 @@ fn hash_params(req: &Request) -> Sha256 {
 
 fn frame(hash: &mut Sha256, mut val: Value) {
     val.sort_all_objects();
-    let mut len = ByteCounter(0);
-    serde_json::to_writer(&mut len, &val)
-        .unwrap_or_else(|err| unreachable!("JSON value could not be counted: {err}"));
-    hash.update(len.0.to_be_bytes());
-    serde_json::to_writer(HashWriter(hash), &val)
-        .unwrap_or_else(|err| unreachable!("JSON value could not be hashed: {err}"));
-}
-
-struct ByteCounter(u64);
-
-impl Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.len() as u64;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct HashWriter<'a>(&'a mut Sha256);
-
-impl Write for HashWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    // Serialize once: the length prefix and the hashed bytes must agree,
+    // and prefix hashing runs over the full conversation per request.
+    let bytes = serde_json::to_vec(&val)
+        .unwrap_or_else(|err| unreachable!("JSON value could not be serialized: {err}"));
+    hash.update((bytes.len() as u64).to_be_bytes());
+    hash.update(&bytes);
 }
 
 #[cfg(test)]
