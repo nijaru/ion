@@ -140,3 +140,36 @@ fn hard_links_are_rejected_for_writers_and_history() {
         );
     }
 }
+
+#[test]
+fn reopen_rejects_missing_or_corrupt_artifact_chunks() {
+    for corrupt in [true, false] {
+        let db = Db::new();
+        let path = db.0.join("session.db");
+        let mut j = db.create();
+        let attempt = model(&run(&mut j, submit("start")));
+        let step = run(&mut j, batch(attempt, 1));
+        let key = ArtifactId("output".into());
+        let bytes: Vec<_> = (0..140_000usize).map(|i| (i % 251) as u8).collect();
+        let span = j.write_artifact(key.clone(), &bytes, true).unwrap();
+        let next = run(&mut j, observe(&calls(&step)[0], "done", Some(span)));
+        finish(&mut j, model(&next));
+        drop(j);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        if corrupt {
+            conn.execute(
+                "UPDATE artifact_chunks SET data = zeroblob(length(data)) WHERE chunk_idx = 1",
+                [],
+            )
+            .unwrap();
+        } else {
+            conn.execute("DELETE FROM artifact_chunks WHERE chunk_idx = 1", [])
+                .unwrap();
+        }
+        drop(conn);
+        assert!(
+            SqliteJournal::open_existing(&path).is_err(),
+            "corrupt={corrupt}"
+        );
+    }
+}

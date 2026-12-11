@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -591,6 +592,7 @@ pub(super) fn verified_cut(
         return Err(storage("invalid fork provenance"));
     }
     let mut head = JournalHead::empty(meta.session);
+    let mut spans: HashSet<ArtifactId> = HashSet::new();
     let mut stmt = db
         .prepare("SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq")
         .map_err(sqlite)?;
@@ -623,11 +625,17 @@ pub(super) fn verified_cut(
             artifact: Some(span),
             ..
         } = &rec.entry
-            && artifact::metadata(db, &span.id)?.as_ref() != Some(span)
         {
-            return Err(storage(
-                "journal references a missing or mismatched artifact",
-            ));
+            if artifact::metadata(db, &span.id)?.as_ref() != Some(span) {
+                return Err(storage(
+                    "journal references a missing or mismatched artifact",
+                ));
+            }
+            // Chunk content is part of custody: verify each distinct span
+            // once (index, length, and digest) rather than trusting metadata.
+            if spans.insert(span.id.clone()) {
+                artifact::verify(db, span)?;
+            }
         }
         apply_entry(&mut head, &rec, |seq| boundary(db, seq))?;
         if rec.seq == inherited && head.active.is_some() {
