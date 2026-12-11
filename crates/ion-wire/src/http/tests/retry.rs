@@ -417,7 +417,7 @@ fn schedules_exponential_backoff_and_honors_server_delay() {
             .send(
                 &mut |url, body| {
                     assert_eq!(url.as_str(), "http://127.0.0.1/");
-                    assert_eq!(body, json!({"input":"same request"}));
+                    assert_eq!(body.as_ref(), br#"{"input":"same request"}"#);
                     let hint = delays[sent.len()];
                     sent.push(start.elapsed().as_millis());
                     std::future::ready(Err(match hint {
@@ -429,7 +429,7 @@ fn schedules_exponential_backoff_and_honors_server_delay() {
                     }))
                 },
                 Url::parse("http://127.0.0.1/").unwrap(),
-                json!({"input":"same request"}),
+                bytes::Bytes::from_static(br#"{"input":"same request"}"#),
             )
             .await;
         assert_eq!(sent.len(), 8);

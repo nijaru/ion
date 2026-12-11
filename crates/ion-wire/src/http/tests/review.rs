@@ -245,8 +245,9 @@ fn synthetic_responses_cover_retry_boundaries_without_sockets() {
                 url,
                 first_body,
                 HttpRetryConfig::default(),
+                WireFormat::Responses,
                 |_, body| {
-                    bodies.push(body);
+                    bodies.push(serde_json::from_slice::<Value>(&body).unwrap());
                     let (code, reply) = replies.next().expect("unexpected extra attempt");
                     synthetic_response(code, reply)
                 },
@@ -296,6 +297,7 @@ fn synthetic_unsupported_images_do_not_retry() {
                 Url::parse("http://127.0.0.1").unwrap(),
                 json!({}),
                 HttpRetryConfig::default(),
+                WireFormat::Responses,
                 |_, _| {
                     n += 1;
                     assert_eq!(n, 1);
@@ -381,23 +383,30 @@ fn http_200_stream_errors_redact_the_key() {
             let req = stateful_request(None);
             let body = responses::encode_request(&req).unwrap();
             let url = Url::parse("https://example.com/v1/responses").unwrap();
-            let rx = exchange::stream(&req, url, body, HttpRetryConfig::default(), |_, _| {
-                let resp = ::http::Response::builder()
-                    .status(200)
-                    .body(format!("data: {error}\n\n"))
-                    .unwrap();
-                std::future::ready(Ok(Incoming::new(
-                    resp.into(),
-                    WireFormat::Responses,
-                    ProviderId("openai".into()),
-                    "model",
-                    Secrets::new(&Endpoint {
-                        api_key: Some(key.into()),
-                        ..endpoint("https://example.com", WireFormat::Responses)
-                    }),
-                    Duration::from_secs(1),
-                )))
-            })
+            let rx = exchange::stream(
+                &req,
+                url,
+                body,
+                HttpRetryConfig::default(),
+                WireFormat::Responses,
+                |_, _| {
+                    let resp = ::http::Response::builder()
+                        .status(200)
+                        .body(format!("data: {error}\n\n"))
+                        .unwrap();
+                    std::future::ready(Ok(Incoming::new(
+                        resp.into(),
+                        WireFormat::Responses,
+                        ProviderId("openai".into()),
+                        "model",
+                        Secrets::new(&Endpoint {
+                            api_key: Some(key.into()),
+                            ..endpoint("https://example.com", WireFormat::Responses)
+                        }),
+                        Duration::from_secs(1),
+                    )))
+                },
+            )
             .await
             .unwrap();
             pin_mut!(rx);

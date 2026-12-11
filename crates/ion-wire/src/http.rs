@@ -267,7 +267,7 @@ impl HttpClient {
         };
         let client = self.clone();
         let model = req.model.clone();
-        exchange::stream(req, url, body, self.retry, move |url, body| {
+        exchange::stream(req, url, body, self.retry, self.wire, move |url, body| {
             let client = client.clone();
             let model = model.clone();
             let headers = headers.clone();
@@ -307,19 +307,18 @@ impl HttpClient {
     async fn send(
         &self,
         url: Url,
-        mut body: serde_json::Value,
+        body: bytes::Bytes,
         model: &crate::ModelRef,
         headers: HeaderMap,
         secrets: Secrets,
     ) -> Result<Incoming, WireError> {
-        // Responses-compatible proxies need not support OpenAI's cache key.
-        if self.wire == WireFormat::Responses
-            && !(url.scheme() == "https" && url.host_str() == Some("api.openai.com"))
-            && let Some(body) = body.as_object_mut()
-        {
-            body.remove("prompt_cache_key");
-        }
-        let req = self.client.post(url).headers(headers).json(&body);
+        let req = self
+            .client
+            .post(url)
+            .headers(headers)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+
         let resp = tokio::time::timeout(self.timeouts.headers, req.send())
             .await
             .map_err(|_| WireError::Transport("provider response headers timed out".into()))?

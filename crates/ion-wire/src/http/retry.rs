@@ -1,6 +1,6 @@
 use std::{future::Future, time::Duration};
 
-use serde_json::Value;
+use bytes::Bytes;
 use url::Url;
 
 use super::Incoming;
@@ -35,10 +35,10 @@ impl Retries {
         &mut self,
         send: &mut F,
         url: Url,
-        body: Value,
+        body: Bytes,
     ) -> Result<Incoming, WireError>
     where
-        F: FnMut(Url, Value) -> Fut,
+        F: FnMut(Url, Bytes) -> Fut,
         Fut: Future<Output = Result<Incoming, WireError>>,
     {
         loop {
