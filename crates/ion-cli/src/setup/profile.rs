@@ -134,7 +134,8 @@ impl Setup {
             },
             vec![self.subagent()],
         )?;
-        if !opts.read_only && !t.no_tools
+        if !opts.read_only
+            && !t.no_tools
             && let Some(enabled) = opts.subagents
         {
             tools.retain(|tool| tool.spec().name != "subagent");
