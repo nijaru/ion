@@ -200,8 +200,12 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         .await
         .unwrap();
     let history = s.history().unwrap();
-    let out = s.prompt("Verify the public API.").await.unwrap();
+    let turn = s.submit(input("Verify the public API.")).await.unwrap().turn();
+    let out = s.wait(turn).await.unwrap();
     assert_eq!(out.text, "Compacting context...");
+    let final_turn = s.wait_task(turn).await.unwrap();
+    assert_eq!(final_turn.text, "finished work");
+    assert!(final_turn.rev > out.rev);
     s.close().await.unwrap();
 
     let req = script.requests();

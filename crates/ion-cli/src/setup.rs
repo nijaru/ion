@@ -580,8 +580,12 @@ pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
             return unique_model(spec, qualified);
         }
         // A known provider prefix is an explicit route, not a fuzzy model search.
-        if PROVIDERS.iter().any(|p| p.id.eq_ignore_ascii_case(provider))
-            || cfg.routes().any(|r| r.provider.eq_ignore_ascii_case(provider))
+        if PROVIDERS
+            .iter()
+            .any(|p| p.id.eq_ignore_ascii_case(provider))
+            || cfg
+                .routes()
+                .any(|r| r.provider.eq_ignore_ascii_case(provider))
         {
             return qualified_route(cfg, provider, model);
         }

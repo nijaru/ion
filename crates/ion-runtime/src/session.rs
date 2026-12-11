@@ -4,7 +4,8 @@ use std::{
 };
 
 use ion_core::{
-    Authority, LiveTail, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
+    Authority, Entry, LiveTail, PromptOrigin, Record, RecoveryProof, RequestKey, Seq, SessionId,
+    SqliteHistory, TurnId, TurnOutcome,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
@@ -130,13 +131,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// Run a user task, including an agent-requested continuation after compaction.
+    /// The returned summary identifies the final physical turn, with that turn's usage.
     pub async fn prompt(&self, text: impl Into<String>) -> Result<TurnSummary, RuntimeError> {
         let input = Message {
             role: Role::User,
             parts: vec![ContentPart::Text(text.into())],
         };
         let adm = self.submit(input).await?;
-        self.wait(adm.turn()).await
+        self.wait_task(adm.turn()).await
     }
 
     pub async fn submit(&self, input: Message) -> Result<Admission, RuntimeError> {
@@ -182,8 +185,56 @@ impl Session {
         .await
     }
 
+    /// Wait for a specific journal turn, not any subsequent continuation.
     pub async fn wait(&self, turn: TurnId) -> Result<TurnSummary, RuntimeError> {
         settle(self.ask(|tx| Command::Wait { turn, tx }).await?).await
+    }
+
+    /// Wait for the task starting at this turn, returning the final physical settlement.
+    pub async fn wait_task(&self, turn: TurnId) -> Result<TurnSummary, RuntimeError> {
+        let mut end = self.wait(turn).await?;
+        while let Some(next) = self.next_continuation(&end).await? {
+            end = self.wait(next).await?;
+        }
+        Ok(end)
+    }
+
+    /// Resolve the next committed continuation, even if it already settled.
+    /// Observe before reading status so compaction completion cannot be missed.
+    pub async fn next_continuation(
+        &self,
+        end: &TurnSummary,
+    ) -> Result<Option<TurnId>, RuntimeError> {
+        if end.outcome != TurnOutcome::Completed {
+            return Ok(None);
+        }
+        let mut obs = self.observe();
+        let mut rev = end.rev;
+        loop {
+            let status = self.status_detail().await?;
+            while rev < status.rev {
+                let records = self.page(rev, 8).await?;
+                if records.first().is_none_or(|rec| rec.seq > status.rev) {
+                    return Err(std::io::Error::other("committed continuation records unavailable").into());
+                }
+                for rec in records.into_iter().take_while(|rec| rec.seq <= status.rev) {
+                    rev = rec.seq;
+                    match rec.entry {
+                        Entry::TurnStarted { turn, origin, .. } => {
+                            return Ok((origin == PromptOrigin::Continuation
+                                && end.turn.0.checked_add(1) == Some(turn.0))
+                            .then_some(turn));
+                        }
+                        Entry::OperatorStarted { .. } => return Ok(None),
+                        _ => {}
+                    }
+                }
+            }
+            if !status.compacting {
+                return Ok(None);
+            }
+            obs.recv().await.ok_or_else(|| self.closed())?;
+        }
     }
 
     pub async fn interrupt(&self) -> Result<InterruptReport, RuntimeError> {

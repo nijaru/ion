@@ -202,20 +202,42 @@ async fn model_selection_accepts_literal_slashes_without_rebinding_saved_routes(
                 .await,
         );
     }
-    for spec in ["vendor/model", "VENDOR/MODEL", "LOCAL/VENDOR/MODEL", "vendor"] {
+    for spec in [
+        "vendor/model",
+        "VENDOR/MODEL",
+        "LOCAL/VENDOR/MODEL",
+        "vendor",
+    ] {
         let (_, req) = capture(&cli, &sock, &["--model", spec, "-p", "fixture"], "").await;
         assert_eq!(req["model"], "vendor/model");
     }
     success(
-        cli.run(&["use", "vendor", "model", "--wire", "chat", "--endpoint", &url])
-            .await,
+        cli.run(&[
+            "use",
+            "vendor",
+            "model",
+            "--wire",
+            "chat",
+            "--endpoint",
+            &url,
+        ])
+        .await,
     );
-    let (_, req) = capture(&cli, &sock, &["--model", "vendor/model", "-p", "qualified"], "").await;
+    let (_, req) = capture(
+        &cli,
+        &sock,
+        &["--model", "vendor/model", "-p", "qualified"],
+        "",
+    )
+    .await;
     assert_eq!(req["model"], "model");
     let path = cli.home().join("config.json");
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
     cfg["active"] = Value::Null;
-    cfg["routes"].as_array_mut().unwrap().retain(|r| r["provider"] != "vendor");
+    cfg["routes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|r| r["provider"] != "vendor");
     fs::write(path, cfg.to_string()).unwrap();
     let out = cli.run(&["-c", "-p", "must not rebind"]).await;
     assert!(!out.status.success());

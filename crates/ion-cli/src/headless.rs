@@ -226,7 +226,7 @@ async fn drive(
                 break end;
             }
             let Some(next) =
-                await_continuation(session, &mut obs, out, stop.as_mut(), interrupted).await?
+                await_continuation(session, &end, out, stop.as_mut(), interrupted).await?
             else {
                 break end;
             };
@@ -255,46 +255,25 @@ async fn drive(
 
 async fn await_continuation(
     session: &Session,
-    obs: &mut Observer,
+    end: &TurnSummary,
     out: &mut Output<impl AsyncWrite + Unpin>,
     mut stop: Pin<&mut impl Future<Output = Stop>>,
     interrupted: &mut Option<Stop>,
 ) -> Result<Option<TurnId>> {
-    loop {
-        let st = session.status_detail().await?;
-        if let Some(turn) = st.active_turn {
-            return Ok(Some(turn));
-        }
-        if !st.compacting {
+    let next = tokio::select! {
+        biased;
+        reason = stop.as_mut() => {
+            *interrupted = Some(reason);
+            session.interrupt().await?;
             return Ok(None);
         }
-        tokio::select! {
-            biased;
-            reason = stop.as_mut() => {
-                *interrupted = Some(reason);
-                session.interrupt().await?;
-                return Ok(None);
-            }
-            note = obs.recv() => match note {
-                Some(Notice::Committed(rec)) => {
-                    let started = match rec.entry {
-                        Entry::TurnStarted { turn, .. } => Some(turn),
-                        _ => None,
-                    };
-                    out.record(&rec).await?;
-                    if let Some(turn) = started {
-                        return Ok(Some(turn));
-                    }
-                }
-                Some(Notice::Lagged { dropped }) => {
-                    out.event(Event::Lagged { dropped }).await?;
-                }
-                Some(_) => {}
-                None => return Ok(None),
-            },
-            () = tokio::time::sleep(Duration::from_millis(25)) => {}
-        }
+        res = session.next_continuation(end) => res?,
+    };
+    if next.is_none() {
+        // A compaction without continuation may commit after the turn settled.
+        replay(session, end.turn, out).await?;
     }
+    Ok(next)
 }
 
 async fn notices(

@@ -430,7 +430,7 @@ impl Scope {
                                 turn,
                                 generation,
                             }, signal.clone()).await?;
-                            child.wait(turn).await?;
+                            child.wait_task(turn).await?;
                         }
                     }
                     child.prompt(spec.prompt).await

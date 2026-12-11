@@ -335,6 +335,7 @@ impl Owner {
             Entry::TurnEnded { outcome, .. } => {
                 summary = Some(TurnSummary {
                     turn,
+                    rev: rec.seq,
                     outcome: outcome.clone(),
                     text: std::mem::take(&mut text),
                     usage: total,

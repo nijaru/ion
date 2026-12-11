@@ -42,7 +42,7 @@ pub(super) enum Mode {
 
 pub(super) struct Compacted {
     mode: Mode,
-    summary: Result<Entry, WireError>,
+    summary: Result<Option<Entry>, WireError>,
     fallback: Option<Entry>,
 }
 
@@ -223,9 +223,26 @@ impl SessionActor {
             instructions.push_str(CONTINUATION);
         }
         let instructions = (!instructions.is_empty()).then_some(instructions);
-        self.start_manual(resume, instructions, self.root.child_token())
-            .await
-            .map(|_| ())
+        let started = self
+            .start_manual(resume, instructions, self.root.child_token())
+            .await?;
+        if !started && resume && !self.root.is_cancelled() {
+            // A requested continuation still owes the unfinished task a response,
+            // even if no prefix is eligible for compaction.
+            self.cancel = Some(self.root.child_token());
+            self.compacting = true;
+            self.publish(Notice::Compacting(true));
+            self.work = Some(Work {
+                join: tokio::spawn(async {
+                    Done::Compacted(Box::new(Compacted {
+                        mode: Mode::Manual { resume: true },
+                        summary: Ok(None),
+                        fallback: None,
+                    }))
+                }),
+            });
+        }
+        Ok(())
     }
 
     pub(super) async fn compact(
@@ -327,7 +344,7 @@ impl SessionActor {
         let id = self.id.0.clone();
         self.work = Some(Work {
             join: tokio::spawn(async move {
-                let summary = summarize(&p, plan, id, &cancel).await;
+                let summary = summarize(&p, plan, id, &cancel).await.map(Some);
                 Done::Compacted(Box::new(Compacted {
                     mode,
                     summary,
@@ -341,7 +358,7 @@ impl SessionActor {
     pub(super) async fn finish_compaction(&mut self, out: Compacted) -> Result<(), RuntimeError> {
         let cancelled = self.token()?.is_cancelled();
         let (summary, err) = match out.summary {
-            Ok(entry) => (Some(entry), None),
+            Ok(entry) => (entry, None),
             Err(err) => (None, Some(err)),
         };
         let overflow = match out.mode {

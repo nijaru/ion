@@ -63,6 +63,7 @@ impl Admission {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnSummary {
     pub turn: TurnId,
+    pub rev: Seq,
     pub outcome: TurnOutcome,
     pub text: String,
     pub usage: Usage,

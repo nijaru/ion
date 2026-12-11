@@ -42,7 +42,10 @@ pub(super) async fn run(
             match stopped.map_err(Fault::runtime).and_then(|report| {
                 crate::settled(report.cleanup_errors).map_err(Fault::runtime)
             }) {
-                Ok(()) => res,
+                Ok(()) => match res {
+                    Ok(Ok(_)) => Ok(stop(TurnOutcome::Stopped)),
+                    other => other,
+                },
                 Err(err) => Ok(Err(err)),
             }
         }
@@ -53,31 +56,39 @@ async fn stream(
     bound: &Bound,
     tx: &Sender,
     mut obs: Observer,
-    turn: TurnId,
+    mut turn: TurnId,
     mut updates: Updates,
 ) -> Result<Result<Value, Fault>, ProtoError> {
+    let session = &bound.opened.session;
     loop {
-        match obs.recv().await {
-            // ACP v1 chunks are append-only, so publish committed assistant output rather than
-            // speculative live text that a retry could invalidate.
-            Some(Notice::Committed(rec)) => updates.record(tx, &bound.id, &rec, false).await?,
-            Some(Notice::TurnSettled { turn: ended, .. }) if ended == turn => break,
-            Some(Notice::Lagged { .. })
-                if replay(bound, tx, &mut updates, false).await? == Some(turn) =>
-            {
-                break;
+        let wait = session.wait(turn);
+        tokio::pin!(wait);
+        let end = loop {
+            tokio::select! {
+                res = &mut wait => break res,
+                note = obs.recv() => match note {
+                    // ACP v1 chunks are append-only: publish only committed output.
+                    Some(Notice::Committed(rec)) => updates.record(tx, &bound.id, &rec, false).await?,
+                    Some(Notice::Lagged { .. }) => {
+                        replay(bound, tx, &mut updates, false).await?;
+                    }
+                    None => break wait.await,
+                    _ => {}
+                }
             }
-            None => break,
-            _ => {}
+        };
+        let end = match end {
+            Ok(end) => end,
+            Err(err) => return Ok(Err(Fault::runtime(err))),
+        };
+        // Settlement can win the race with the last committed update.
+        replay(bound, tx, &mut updates, false).await?;
+        match session.next_continuation(&end).await {
+            Ok(Some(next)) => turn = next,
+            Ok(None) => return Ok(stop(end.outcome)),
+            Err(err) => return Ok(Err(Fault::runtime(err))),
         }
     }
-    Ok(bound
-        .opened
-        .session
-        .wait(turn)
-        .await
-        .map_err(Fault::runtime)
-        .and_then(|out| stop(out.outcome)))
 }
 
 fn stop(outcome: TurnOutcome) -> Result<Value, Fault> {
