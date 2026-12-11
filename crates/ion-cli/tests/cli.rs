@@ -126,7 +126,10 @@ async fn version_models_and_use() {
     let models = success(cli.run(&["models"]).await);
     assert!(models.contains("OPENAI_API_KEY (missing)"));
     let out = success(
-        run(cli.cmd(["models", "--json"]).env("OPENAI_API_KEY", "fixture-secret-value")).await,
+        run(cli
+            .cmd(["models", "--json"])
+            .env("OPENAI_API_KEY", "fixture-secret-value"))
+        .await,
     );
     assert!(out.contains("OPENAI_API_KEY"));
     assert!(!out.contains("fixture-secret-value"));

@@ -184,8 +184,7 @@ impl Cli {
                 (self.cwd.is_some(), "--cwd"),
                 (self.no_instructions, "--no-instructions"),
             ]) {
-                if set
-                    && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
+                if set && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
                 {
                     return Err(Cli::command().error(
                         ErrorKind::ArgumentConflict,
