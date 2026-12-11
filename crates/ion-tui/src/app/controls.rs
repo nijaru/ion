@@ -124,6 +124,7 @@ impl TuiApp {
                             | Action::SaveUiPrefs(_)
                             | Action::SetSubagents(_)
                             | Action::SessionInfo
+                            | Action::SessionName(_)
                             | Action::FindModel(_)
                             | Action::Model(_)
                             | Action::CycleModel { .. }

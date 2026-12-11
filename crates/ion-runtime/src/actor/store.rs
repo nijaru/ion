@@ -225,6 +225,22 @@ impl Owner {
         self.db.journal()
     }
 
+    pub(super) fn name(&self) -> Result<Option<String>, RuntimeError> {
+        match &self.db {
+            JournalStore::Sqlite(db) => Ok(db.name()?),
+            JournalStore::Mem(_) => Ok(None),
+        }
+    }
+
+    pub(super) fn set_name(&mut self, name: Option<&str>) -> Result<(), RuntimeError> {
+        match &mut self.db {
+            JournalStore::Sqlite(db) => Ok(db.set_name(name)?),
+            JournalStore::Mem(_) => Err(RuntimeError::InvalidConfig(
+                "session names require a saved session".into(),
+            )),
+        }
+    }
+
     pub(super) fn reopen_state(&self) -> Result<ion_core::sqlite::ReopenState, RuntimeError> {
         match &self.db {
             JournalStore::Sqlite(db) => Ok(db.reopen_state()?),

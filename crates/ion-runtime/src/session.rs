@@ -411,6 +411,14 @@ impl Session {
         self.path.as_deref()
     }
 
+    pub async fn name(&self) -> Result<Option<String>, RuntimeError> {
+        self.ask(|tx| Command::Name { tx }).await
+    }
+
+    pub async fn set_name(&self, name: Option<String>) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetName { name, tx }).await
+    }
+
     /// Reads the startup binding from the journal held by this session's writer lease.
     pub async fn reopen_state(&self) -> Result<ion_core::sqlite::ReopenState, RuntimeError> {
         self.ask(|tx| Command::ReopenState { tx }).await

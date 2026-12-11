@@ -81,11 +81,14 @@ impl Listed {
             .collect();
         let age = age(now, self.modified);
         let mut label = format!("{short} · {age}");
-        if let Ok(Some(preview)) = SqliteHistory::open(&self.target.path)
-            .and_then(|h| h.prompt_preview(&self.target.id, self.target.rev, 100))
-        {
-            label.push_str(" · ");
-            label.push_str(&preview);
+        if let Ok(history) = SqliteHistory::open(&self.target.path) {
+            if let Ok(Some(name)) = history.name() {
+                label = format!("{name} · {label}");
+            }
+            if let Ok(Some(preview)) = history.prompt_preview(&self.target.id, self.target.rev, 100) {
+                label.push_str(" · ");
+                label.push_str(&preview);
+            }
         }
         if self.all
             && let Some(workspace) = &self.target.workspace

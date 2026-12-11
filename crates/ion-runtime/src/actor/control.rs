@@ -347,6 +347,12 @@ impl SessionActor {
             Command::ReopenState { tx } => {
                 reply(tx, self.store.call(|s| s.reopen_state()).await)?;
             }
+            Command::Name { tx } => {
+                reply(tx, self.store.call(|s| s.name()).await)?;
+            }
+            Command::SetName { name, tx } => {
+                reply(tx, self.store.call(move |s| s.set_name(name.as_deref())).await)?;
+            }
             Command::Status { tx } => {
                 let (working, compacting) = (self.has_active_worker(), self.compacting);
                 let out = self

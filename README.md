@@ -31,7 +31,8 @@ In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
 shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
 `Ctrl+C` clears the draft; press it twice quickly to quit.
-Use `/session` to inspect session identity, state, model, and usage, and
+Use `/name <name>` to name a saved session (`/name --clear` removes its name);
+names are searchable in `/resume`. Use `/session` to inspect session identity, state, model, and usage, and
 `/copy` to request copying the latest committed assistant text through OSC 52.
 
 To switch models, type `/model provider/model` or a unique model ID from

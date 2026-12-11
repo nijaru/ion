@@ -246,6 +246,43 @@ impl SqliteJournal {
         read::visit_turn_output(&self.db, turn, visit)
     }
 
+    pub fn name(&self) -> Result<Option<String>, JournalError> {
+        self.writable()?;
+        read::name(&self.db)
+    }
+
+    /// Presentation metadata, independent of the immutable history and fork cut.
+    pub fn set_name(&mut self, name: Option<&str>) -> Result<(), JournalError> {
+        self.writable()?;
+        let name = name.map(str::trim);
+        if name.is_some_and(|name| {
+            name.is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control)
+        }) {
+            return Err(storage("session name must be 1–128 non-control characters"));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_name (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                name TEXT NOT NULL
+            );",
+        )
+        .map_err(sqlite)?;
+        match name {
+            Some(name) => tx.execute(
+                "INSERT INTO session_name (id, name) VALUES (1, ?1)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+                params![name],
+            ),
+            None => tx.execute("DELETE FROM session_name WHERE id = 1", []),
+        }
+        .map_err(sqlite)?;
+        finish(&mut self.fenced, tx.commit())
+    }
+
     pub fn reopen_state(&self) -> Result<ReopenState, JournalError> {
         self.writable()?;
         read::reopen_state(&self.db, self.head.clone())

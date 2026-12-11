@@ -76,6 +76,7 @@ pub enum Action {
     SaveUiPrefs(UiPrefs),
     SetSubagents(bool),
     SessionInfo,
+    SessionName(String),
     New,
     Switch(SessionTarget),
     Fork(ForkTarget),

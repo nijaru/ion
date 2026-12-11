@@ -46,6 +46,29 @@ pub struct ReopenState {
     pub model: Option<ion_wire::ModelRef>,
 }
 
+pub(super) fn name(db: &Connection) -> Result<Option<String>, JournalError> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'session_name')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sqlite)?;
+    if !exists {
+        return Ok(None);
+    }
+    let name: Option<String> = db
+        .query_row("SELECT name FROM session_name WHERE id = 1", [], |row| row.get(0))
+        .optional()
+        .map_err(sqlite)?;
+    if name.as_ref().is_some_and(|name| {
+        name.trim().is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control)
+    }) {
+        return Err(storage("invalid session name"));
+    }
+    Ok(name)
+}
+
 pub struct SqliteHistory {
     db: Connection,
     #[cfg(unix)]
@@ -76,6 +99,11 @@ impl SqliteHistory {
             #[cfg(unix)]
             _reader: reader,
         })
+    }
+
+    pub fn name(&self) -> Result<Option<String>, JournalError> {
+        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        name(&tx)
     }
 
     pub fn rev(&self) -> Result<Seq, JournalError> {

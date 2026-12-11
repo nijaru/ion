@@ -120,6 +120,13 @@ pub(crate) enum Command {
     ReopenState {
         tx: Reply<ion_core::sqlite::ReopenState>,
     },
+    Name {
+        tx: Reply<Option<String>>,
+    },
+    SetName {
+        name: Option<String>,
+        tx: Reply<()>,
+    },
     Status {
         tx: Reply<SessionStatus>,
     },

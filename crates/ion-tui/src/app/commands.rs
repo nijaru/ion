@@ -44,6 +44,7 @@ enum Kind {
     Compact,
     Skills,
     SessionInfo,
+    Name,
     Copy,
     Help,
     Exit,
@@ -96,6 +97,7 @@ impl Command {
             "Show session identity, model, usage, and recovery state",
             false,
         ),
+        Self::new(Kind::Name, "/name", "Show, set, or clear the session name", true),
         Self::new(Kind::Copy, "/copy", "Copy latest assistant text", false),
         Self::new(
             Kind::Skills,
@@ -374,6 +376,7 @@ impl TuiApp {
                 return;
             }
             Kind::SessionInfo => Action::SessionInfo,
+            Kind::Name => Action::SessionName(args.into()),
             Kind::Copy => {
                 self.copy_answer();
                 return;

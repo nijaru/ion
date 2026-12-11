@@ -229,10 +229,13 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
     let db = SqliteHistory::open(path)?;
     let head = db.head()?;
     let turns = head.next_turn.0.saturating_sub(1);
+    let name = db.name()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     if json {
         out.write_all(b"{\"session\":")?;
         serde_json::to_writer(&mut out, &head.session)?;
+        out.write_all(b",\"name\":")?;
+        serde_json::to_writer(&mut out, &name)?;
         write!(
             out,
             ",\"rev\":{},\"turns\":{turns},\"entries\":[",
@@ -244,6 +247,9 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
             "Session {}  rev {}  turns {turns}",
             head.session.0, head.rev.0
         )?;
+        if let Some(name) = name {
+            writeln!(out, "Name: {name}")?;
+        }
     }
     let mut seq = Seq(0);
     while seq < head.rev {

@@ -117,6 +117,23 @@ async fn change(
     match action {
         Action::Model(id) => select_model(session, host, app, &id).await?,
         Action::SessionInfo => session_info(session, host, app).await?,
+        Action::SessionName(name) => {
+            if name.is_empty() {
+                app.status = Some(
+                    session
+                        .name()
+                        .await
+                        .map_err(notice)?
+                        .map_or_else(|| "Session is unnamed".into(), |n| format!("Session: {n}")),
+                );
+            } else {
+                session
+                    .set_name((name != "--clear").then_some(name))
+                    .await
+                    .map_err(notice)?;
+                app.status = Some("Session name saved".into());
+            }
+        }
         Action::SetSubagents(enabled) => {
             let result = host.set_subagents(session, enabled).await;
             app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
@@ -229,6 +246,9 @@ async fn session_info(
         ),
         format!("State: {state} · Revision {}", status.rev.0),
     ];
+    if let Some(name) = session.name().await.map_err(notice)? {
+        rows.insert(0, format!("Name: {name}"));
+    }
     if let Some(summary) = host.execution_summary() {
         rows.push(format!("Execution: {summary}"));
     }
