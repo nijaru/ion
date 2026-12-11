@@ -1,6 +1,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use ion_runtime::{ReplayPolicy, Tool, ToolContext, ToolError, ToolFuture, ToolOutput, fn_tool};
+use ion_runtime::{
+    Policy, ReplayPolicy, Tool, ToolContext, ToolError, ToolFuture, ToolOutput, fn_tool,
+};
 use ion_wire::ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -211,6 +213,12 @@ impl McpManager {
 }
 
 impl Tool for RemoteTool {
+    // Stdio servers spawn through the sandbox launch seam (enforce or
+    // hard-refuse); http servers execute nothing locally.
+    fn supports_policy(&self, _: &Policy) -> bool {
+        true
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: self.tool.ion_name.clone(),

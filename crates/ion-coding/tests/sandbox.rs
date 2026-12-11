@@ -105,6 +105,79 @@ mod seatbelt {
             .unwrap();
         assert!(sealed.is_error);
     }
+
+    #[tokio::test]
+    async fn seatbelt_policy_runs_bash_through_dispatch() {
+        use ion_runtime::{
+            ContentPart, ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProvider,
+            StopReason,
+        };
+        use std::sync::Arc;
+
+        let dir = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let target = outside.path().join("canary.txt");
+        let call = |id: &str, command: String| ContentPart::ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            args: json!({"command": command}),
+            replay: None,
+        };
+        let script = Arc::new(ScriptedProvider::new([
+            Response {
+                parts: vec![
+                    call("a", "echo hi > inside.txt".into()),
+                    call("b", format!("echo hi > {}", target.display())),
+                ],
+                stop: StopReason::ToolUse,
+                usage: None,
+                response_id: None,
+            },
+            Response {
+                parts: vec![ContentPart::Text("done".into())],
+                stop: StopReason::EndTurn,
+                usage: None,
+                response_id: None,
+            },
+        ]));
+        let s = Runtime::builder(
+            script.clone(),
+            ModelRef {
+                provider: ProviderId("script".into()),
+                model: ModelId("test".into()),
+            },
+        )
+        .cwd(dir.path())
+        .policy(policy(HostPermissions::Seatbelt))
+        .tools(vec![Arc::new(bash(dir.path())) as Arc<dyn Tool>])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+        assert_eq!(s.prompt("run").await.unwrap().text, "done");
+        // Dispatch admitted bash under the Seatbelt policy; the OS
+        // sandbox, not the policy gate, shapes the outcomes.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("inside.txt")).unwrap(),
+            "hi\n"
+        );
+        assert!(!target.exists());
+        let reqs = script.requests();
+        let results: Vec<_> = reqs[1]
+            .messages
+            .iter()
+            .flat_map(|msg| &msg.parts)
+            .filter_map(|part| match part {
+                ContentPart::ToolResult {
+                    call_id, is_error, ..
+                } => Some((call_id.as_str(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [("a", false), ("b", true)]);
+        s.close().await.unwrap();
+    }
 }
 
 #[cfg(not(target_vendor = "apple"))]

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 #[cfg(not(unix))]
 use ion_runtime::ToolOutput;
-use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture};
+use ion_runtime::{Policy, Tool, ToolContext, ToolError, ToolFuture};
 
 use super::{args, path, spec};
 
@@ -42,6 +42,12 @@ struct Args {
 }
 
 impl Tool for BashTool {
+    // Every spawn goes through the sandbox launch seam, which enforces
+    // the requested policy or hard-refuses; never a silent downgrade.
+    fn supports_policy(&self, _: &Policy) -> bool {
+        true
+    }
+
     fn execution_identity(&self) -> String {
         let mut id = crate::root_identity("ion-coding:bash:v1", &self.root);
         if let Some(hash) = self.env.fingerprint() {
