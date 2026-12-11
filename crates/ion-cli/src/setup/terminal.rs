@@ -261,9 +261,14 @@ impl<'a> Host<'a> {
                 return Err(err.into());
             }
             let mut scope = self.scope.borrow_mut();
+            scope.mcp_cfg = setup.mcp_cfg;
             scope.env = setup.env;
             scope.mcp = mcp;
         }
+        self.scope
+            .borrow_mut()
+            .defaults
+            .clone_from(&setup.cfg.default_tools);
         Ok(next)
     }
 }

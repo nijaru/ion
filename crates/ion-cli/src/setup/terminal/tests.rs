@@ -15,6 +15,96 @@ use ion_wire::{ContentPart, Effort, Response, StopReason, http::WireFormat};
 use super::*;
 use crate::setup::profile::Options;
 
+#[tokio::test]
+async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let route = Route {
+        provider: "local".into(),
+        model: "first".into(),
+        wire: WireFormat::ChatCompletions,
+        endpoint: "http://127.0.0.1:8000/v1".into(),
+        api_key_env: None,
+        chat_token_field: None,
+        context_window: None,
+        pricing: None,
+        default_effort: None,
+    };
+    let alt = Route {
+        model: "second".into(),
+        ..route.clone()
+    };
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.active = Some(route.clone());
+        cfg.routes = vec![route.clone(), alt.clone()];
+        cfg.default_tools = vec!["read".into()];
+        Ok(())
+    })
+    .unwrap();
+    let cli = Cli::try_parse_from(["ion", "--tools", "+grep,-subagent"]).unwrap();
+    let setup = Setup::load(
+        home,
+        None,
+        Options::from(&cli),
+        super::super::startup::Mode::Terminal,
+        None,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    let scope = RefCell::new(ToolScope::new(&setup));
+    let host = Host::new(&setup, &scope, &cli);
+    let session = setup
+        .open_at(Some(dir.path().to_owned()), true, None, None, None)
+        .await
+        .unwrap();
+    let names = || {
+        session
+            .catalog()
+            .iter_specs()
+            .map(|s| s.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(), ["grep", "read"]);
+    host.set_subagents(&session, true).await.unwrap();
+    assert_eq!(
+        setup.home.load().unwrap().default_tools,
+        ["read", "subagent"]
+    );
+    let edit = |tool: &str, key: &str| {
+        setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                cfg.default_tools = vec![tool.into()];
+                cfg.routes.push(Route {
+                    model: key.into(),
+                    api_key_env: Some(key.into()),
+                    ..route.clone()
+                });
+                Ok(())
+            })
+            .unwrap();
+    };
+    edit("find", "ION_TEST_FIRST_KEY");
+    host.switch_model(&session, "local/second").await.unwrap();
+    assert_eq!(names(), ["grep", "read", "subagent"]);
+    host.reload(&session).await.unwrap();
+    assert_eq!(names(), ["find", "grep", "subagent"]);
+    host.set_subagents(&session, false).await.unwrap();
+    edit("bash", "ION_TEST_SECOND_KEY");
+    fs::write(setup.home.path().join("mcp.json"), "{").unwrap();
+    assert!(host.reload(&session).await.is_err());
+    host.reload_model(
+        &session,
+        (Arc::new(ScriptedProvider::new([])), model_ref(alt)),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(names(), ["find", "grep"]);
+    session.close().await.unwrap();
+}
+
 #[test]
 fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
     let dir = tempfile::tempdir().unwrap();

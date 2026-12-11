@@ -81,6 +81,7 @@ impl Host<'_> {
             mcp: mcp.clone(),
         };
         let cfg = setup.cfg.clone();
+        let mcp_cfg = setup.mcp_cfg.clone();
         let cwd = settings.cwd;
         let prepared = tokio::task::spawn_blocking(move || setup.runtime(cwd, mcp.as_ref()))
             .await
@@ -95,6 +96,9 @@ impl Host<'_> {
         };
         if out.is_ok() {
             self.prefs.set(super::prefs(&cfg));
+            let mut scope = self.scope.borrow_mut();
+            scope.defaults.clone_from(&cfg.default_tools);
+            scope.mcp_cfg = mcp_cfg;
         }
         let retired = self.retire(Some(next), out.is_ok()).await;
         match (out, retired) {
@@ -127,16 +131,16 @@ impl Host<'_> {
     pub(super) fn prepare_tools(
         &self,
         session: &Session,
-        cfg: Config,
+        mut cfg: Config,
         route: Option<&Route>,
     ) -> Result<(Option<ToolUpdate>, Option<Replacement>), RuntimeError> {
         let env = self.child_env(&cfg, route);
         let mut setup = self.setup.clone();
-        setup.cfg = Arc::new(cfg);
-        // Model switches preserve the current selection even if a launch flag differed.
-        setup.opts.subagents = Some(session.catalog().iter_specs().any(|s| s.name == "subagent"));
-        if env == self.scope.borrow().env {
-            let update = if session.catalog().iter_specs().any(|s| s.name == "subagent") {
+        let scope = self.scope.borrow();
+        let subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+        if env == scope.env {
+            let update = if subagents {
+                setup.cfg = Arc::new(cfg);
                 Some(ToolUpdate::Overlay(ToolCatalog::new([setup.subagent()])?))
             } else {
                 None
@@ -144,9 +148,11 @@ impl Host<'_> {
             return Ok((update, None));
         }
         setup.env = env.clone();
-        setup.mcp_cfg = self
-            .load_mcp()
-            .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?;
+        // A credential change rebuilds child processes, not the user's tool selection.
+        cfg.default_tools.clone_from(&scope.defaults);
+        setup.cfg = Arc::new(cfg);
+        setup.opts.subagents = Some(subagents);
+        setup.mcp_cfg = scope.mcp_cfg.clone();
         let mcp = setup.mcp();
         let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);
