@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use ion_coding::config::IonHome;
 use ion_core::{Seq, SessionId, SqliteHistory, sqlite::ReopenState};
@@ -121,6 +124,59 @@ impl Continuation {
             (cwd, None, None)
         };
         Ok(Self { cwd, path, saved })
+    }
+}
+
+/// A path is still a path, except for an explicit id: selector or a bare UUID fragment.
+/// The latter must refer to an existing journal; it can never create a file.
+pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf, SessionId)>> {
+    let Some(raw) = arg.to_str() else {
+        return Ok(None);
+    };
+    let query = if let Some(id) = raw.strip_prefix("id:") {
+        id
+    } else if !arg.try_exists()?
+        && raw.len() >= 8
+        && raw.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    {
+        raw
+    } else {
+        return Ok(None);
+    };
+    if query.is_empty() {
+        return Err(input("provide a session ID").into());
+    }
+    let dir = home.sessions();
+    let files = match dir.canonicalize().and_then(fs::read_dir) {
+        Ok(files) => files,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(input(format!("No saved session matches {query}")).into());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
+    for file in files {
+        let file = file?;
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
+            continue;
+        }
+        let Ok(hdr) = SqliteHistory::open(&path).and_then(|h| h.header()) else {
+            continue;
+        };
+        let id = &hdr.session.0;
+        if id == query {
+            exact.push((path, hdr.session));
+        } else if query.len() >= 8 && (id.starts_with(query) || id.ends_with(query)) {
+            partial.push((path, hdr.session));
+        }
+    }
+    let mut matches = if exact.is_empty() { partial } else { exact };
+    match matches.len() {
+        0 => Err(input(format!("No saved session matches {query}")).into()),
+        1 => Ok(matches.pop()),
+        _ => Err(input(format!("Ambiguous session ID {query}; use a unique full ID or path")).into()),
     }
 }
 

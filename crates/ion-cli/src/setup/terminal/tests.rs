@@ -231,6 +231,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         notice: None,
         continuation: None,
         saved: None,
+        session_path: None,
         wt: crate::setup::WorktreeOpts::default(),
         worktree: crate::setup::WorktreeSlot::default(),
     };

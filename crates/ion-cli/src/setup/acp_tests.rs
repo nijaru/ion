@@ -94,6 +94,7 @@ for line in sys.stdin:
         notice: None,
         continuation: None,
         saved: None,
+        session_path: None,
         wt: crate::setup::WorktreeOpts::default(),
         worktree: crate::setup::WorktreeSlot::default(),
         mcp_cfg: McpConfig::from_json(

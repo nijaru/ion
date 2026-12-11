@@ -31,7 +31,10 @@ In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
 shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
 `Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
 `Ctrl+C` clears the draft; press it twice quickly to quit.
-Use `/name <name>` to name a saved session (`/name --clear` removes its name);
+Reopen by full ID or an unambiguous prefix/suffix (at least eight characters)
+with `ion --session ID`; `ion inspect ID` also works. Use `id:ID` to select
+an ID explicitly, or `./filename` to create a path that resembles an ID.
+Duplicate IDs require a journal path. Use `/name <name>` to name a saved session (`/name --clear` removes its name);
 names are searchable in `/resume`. Use `/session` to inspect session identity, state, model, and usage, and
 `/copy` to request copying the latest committed assistant text through OSC 52.
 

@@ -226,8 +226,16 @@ pub(crate) fn credential_label(c: &Credential) -> String {
 }
 
 pub fn inspect(path: &Path, json: bool) -> Result<()> {
-    let db = SqliteHistory::open(path)?;
+    let resolved = if path.try_exists()? {
+        None
+    } else {
+        setup::resolve_session_arg(&IonHome::resolve()?, path)?
+    };
+    let db = SqliteHistory::open(resolved.as_ref().map_or(path, |(p, _)| p.as_path()))?;
     let head = db.head()?;
+    if resolved.as_ref().is_some_and(|(_, id)| id != &head.session) {
+        return Err(io::Error::other("session changed during ID lookup; retry").into());
+    }
     let turns = head.next_turn.0.saturating_sub(1);
     let name = db.name()?;
     let mut out = io::BufWriter::new(io::stdout().lock());

@@ -10,8 +10,8 @@ pub struct Cli {
     /// Set the working directory for instructions and coding tools.
     #[arg(long, global = true, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
-    /// Open or create this journal for print mode, RPC, or the terminal.
-    #[arg(long, global = true, value_name = "PATH")]
+    /// Open or create a journal path, or reopen an existing session by ID.
+    #[arg(long, global = true, value_name = "PATH_OR_ID")]
     pub session: Option<PathBuf>,
     /// Keep the session in memory.
     #[arg(long, global = true, conflicts_with = "session")]
@@ -315,8 +315,11 @@ pub enum Command {
     Rpc,
     /// Serve ACP v1 over stdio, or connect to an ACP agent.
     Acp(AcpArgs),
-    /// Read a saved session.
-    Inspect { path: PathBuf },
+    /// Read a saved session by journal path or ID.
+    Inspect {
+        #[arg(value_name = "PATH_OR_ID")]
+        path: PathBuf,
+    },
     /// List provider defaults and saved routes.
     Models,
     /// Save a route and make it active.

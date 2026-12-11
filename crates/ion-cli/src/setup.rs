@@ -4,6 +4,7 @@ mod reopen;
 mod startup;
 mod terminal;
 pub use terminal::Host;
+pub(crate) use reopen::resolve_arg as resolve_session_arg;
 
 use std::{
     cell::RefCell,
@@ -63,6 +64,7 @@ pub struct Setup {
     notice: Option<String>,
     continuation: Option<reopen::Continuation>,
     saved: Option<reopen::Saved>,
+    session_path: Option<PathBuf>,
     wt: WorktreeOpts,
     worktree: WorktreeSlot,
 }
@@ -102,10 +104,26 @@ impl Setup {
             let continuation = continuing
                 .then(|| reopen::Continuation::find(&home, cwd))
                 .transpose()?;
+            let resolved = session
+                .as_deref()
+                .map(|arg| resolve_session_arg(&home, arg))
+                .transpose()?
+                .flatten();
+            let (session, expected) = match resolved {
+                Some((path, id)) => (Some(path), Some(id)),
+                None => (session, None),
+            };
             let saved = match session.as_deref() {
-                Some(path) if recovering || path.try_exists()? => Some(reopen::Saved::read(path)?),
+                Some(path) if expected.is_some() || recovering || path.try_exists()? => {
+                    Some(reopen::Saved::read(path)?)
+                }
                 _ => None,
             };
+            if expected.as_ref().is_some_and(|id| {
+                saved.as_ref().is_none_or(|saved| &saved.at.0 != id)
+            }) {
+                return Err(input("Session changed during ID lookup; retry").into());
+            }
             let mode = if interactive {
                 startup::Mode::Terminal
             } else if recovering
@@ -119,7 +137,9 @@ impl Setup {
             } else {
                 startup::Mode::Headless
             };
-            Self::load(home, model.as_deref(), opts, mode, continuation, saved, wt)
+            let mut setup = Self::load(home, model.as_deref(), opts, mode, continuation, saved, wt)?;
+            setup.session_path = session;
+            Ok(setup)
         })
         .await?
     }
@@ -187,6 +207,7 @@ impl Setup {
             notice,
             continuation,
             saved,
+            session_path: None,
             wt,
             worktree: WorktreeSlot::default(),
         };
@@ -248,7 +269,7 @@ impl Setup {
         self.open_at(
             cwd,
             cli.no_session,
-            cli.session.clone(),
+            self.session_path.clone().or_else(|| cli.session.clone()),
             self.saved.as_ref(),
             mcp,
         )
