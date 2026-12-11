@@ -293,9 +293,10 @@ impl SessionActor {
                     } else {
                         profile.tools.without_tool(&tool.spec().name)
                     };
-                    let next = tokio::task::spawn_blocking(move || profile.refresh_workspace_prompt())
-                        .await
-                        .map_err(join_error)??;
+                    let next =
+                        tokio::task::spawn_blocking(move || profile.refresh_workspace_prompt())
+                            .await
+                            .map_err(join_error)??;
                     self.catalog.stage(next.tools.clone());
                     self.profile = Arc::new(next);
                     self.activate();

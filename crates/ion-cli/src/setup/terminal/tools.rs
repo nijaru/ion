@@ -63,7 +63,10 @@ impl Host<'_> {
         setup.cfg = Arc::new(cfg);
         setup.opts = Options::from(self.cli);
         setup.opts.effort = settings.effort;
-        if settings.effort.is_some_and(|effort| !route.supported_efforts().contains(&effort)) {
+        if settings
+            .effort
+            .is_some_and(|effort| !route.supported_efforts().contains(&effort))
+        {
             return Err("Current thinking level is unsupported; choose /thinking first".into());
         }
         setup.client = super::build_provider(&setup.home, &route).map_err(|err| err.to_string())?;
@@ -71,14 +74,20 @@ impl Host<'_> {
             return Err("Current model is unavailable; run /login or choose /model".into());
         }
         setup.model = settings.model;
-        setup.opts.prepare(
-            &setup.cfg.compaction,
-            route.effective_context_window(),
-            setup.summarizer(false),
-        ).map_err(|err| err.to_string())?;
+        setup
+            .opts
+            .prepare(
+                &setup.cfg.compaction,
+                route.effective_context_window(),
+                setup.summarizer(false),
+            )
+            .map_err(|err| err.to_string())?;
         setup.mcp_cfg = self.load_mcp().map_err(|err| err.to_string())?;
         let mcp = setup.mcp();
-        let next = Replacement { env: setup.env.clone(), mcp: mcp.clone() };
+        let next = Replacement {
+            env: setup.env.clone(),
+            mcp: mcp.clone(),
+        };
         let cfg = setup.cfg.clone();
         let cwd = settings.cwd;
         let prepared = tokio::task::spawn_blocking(move || setup.runtime(cwd, mcp.as_ref()))
@@ -86,7 +95,10 @@ impl Host<'_> {
             .map_err(|err| err.to_string())
             .and_then(|out| out.map_err(|err| err.to_string()));
         let out = match prepared {
-            Ok(rt) => session.reload_profile(rt.profile().clone()).await.map_err(|err| err.to_string()),
+            Ok(rt) => session
+                .reload_profile(rt.profile().clone())
+                .await
+                .map_err(|err| err.to_string()),
             Err(err) => Err(err),
         };
         if out.is_ok() {
@@ -95,9 +107,13 @@ impl Host<'_> {
         let retired = self.retire(Some(next), out.is_ok()).await;
         match (out, retired) {
             (Ok(()), Ok(())) => Ok(()),
-            (Ok(()), Err(err)) => Err(format!("Reloaded; could not retire old MCP resources: {err}")),
+            (Ok(()), Err(err)) => Err(format!(
+                "Reloaded; could not retire old MCP resources: {err}"
+            )),
             (Err(err), Ok(())) => Err(err),
-            (Err(err), Err(cleanup)) => Err(format!("{err}; could not close unused MCP resources: {cleanup}")),
+            (Err(err), Err(cleanup)) => Err(format!(
+                "{err}; could not close unused MCP resources: {cleanup}"
+            )),
         }
     }
 
@@ -134,7 +150,9 @@ impl Host<'_> {
             return Ok((update, None));
         }
         setup.env = env.clone();
-        setup.mcp_cfg = self.load_mcp().map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?;
+        setup.mcp_cfg = self
+            .load_mcp()
+            .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?;
         let mcp = setup.mcp();
         let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);

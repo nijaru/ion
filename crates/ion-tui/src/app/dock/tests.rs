@@ -37,7 +37,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
     app.run_command("/settings");
     let rows = render(&mut app);
-    assert!(rows.iter().any(|s| s.contains("Settings (1/6)")));
+    assert!(rows.iter().any(|s| s.contains("Settings (1/7)")));
     assert!(
         rows.iter()
             .any(|s| s.contains("Tool grouping") && s.trim_end().ends_with("on"))

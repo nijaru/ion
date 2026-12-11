@@ -104,7 +104,12 @@ impl Command {
             "Show, set, or clear the session name",
             true,
         ),
-        Self::new(Kind::Reload, "/reload", "Reload configuration, instructions, skills, and MCP", false),
+        Self::new(
+            Kind::Reload,
+            "/reload",
+            "Reload configuration, instructions, skills, and MCP",
+            false,
+        ),
         Self::new(Kind::Copy, "/copy", "Copy latest assistant text", false),
         Self::new(
             Kind::Skills,
