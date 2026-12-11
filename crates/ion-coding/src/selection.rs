@@ -6,6 +6,7 @@ use crate::{ChildEnv, base_tools_with_env, read_only_tools};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToolSelection<'a> {
+    pub defaults: Option<&'a str>,
     pub tools: Option<&'a str>,
     pub exclude_tools: Option<&'a str>,
     pub no_tools: bool,
@@ -30,39 +31,14 @@ pub fn select_tools(
     let mut available = read_only;
     available.extend(base.into_iter().filter(|tool| tool.spec().name != "read"));
     available.extend(optional);
+    if !opts.read_only
+        && opts.tools.is_none_or(signed)
+        && let Some(raw) = opts.defaults
+    {
+        apply(&mut selected, &available, raw, false)?;
+    }
     if let Some(raw) = opts.tools {
-        let names: Vec<_> = names(raw).collect();
-        let delta = names.iter().any(|s| s.starts_with(['+', '-']));
-        if !delta {
-            selected.clear();
-        }
-        for name in names {
-            let (op, name) = if delta {
-                match name.as_bytes() {
-                    [op @ (b'+' | b'-'), ..] => (*op, &name[1..]),
-                    _ => {
-                        return Err(ToolError::InvalidArgs(
-                            "tool selection must use an allowlist or signed deltas".into(),
-                        ));
-                    }
-                }
-            } else {
-                (b'+', name)
-            };
-            let tool = available
-                .iter()
-                .find(|tool| tool.spec().name == name)
-                .ok_or_else(|| ToolError::InvalidArgs(format!("tool unavailable: {name}")))?;
-            if op == b'-' {
-                selected.retain(|tool| tool.spec().name != name);
-            } else if opts.read_only && name != "compact" && !crate::READ_ONLY.contains(&name) {
-                return Err(ToolError::InvalidArgs(format!(
-                    "tool unavailable in read-only mode: {name}"
-                )));
-            } else if !selected.iter().any(|tool| tool.spec().name == name) {
-                selected.push(tool.clone());
-            }
-        }
+        apply(&mut selected, &available, raw, opts.read_only)?;
     }
     if let Some(raw) = opts.exclude_tools {
         for name in names(raw) {
@@ -73,6 +49,51 @@ pub fn select_tools(
         }
     }
     Ok(selected)
+}
+
+fn signed(raw: &str) -> bool {
+    names(raw).any(|s| s.starts_with(['+', '-']))
+}
+
+fn apply(
+    selected: &mut Vec<Arc<dyn Tool>>,
+    available: &[Arc<dyn Tool>],
+    raw: &str,
+    read_only: bool,
+) -> Result<(), ToolError> {
+    let names: Vec<_> = names(raw).collect();
+    let delta = names.iter().any(|s| s.starts_with(['+', '-']));
+    if !delta {
+        selected.clear();
+    }
+    for name in names {
+        let (op, name) = if delta {
+            match name.as_bytes() {
+                [op @ (b'+' | b'-'), ..] => (*op, &name[1..]),
+                _ => {
+                    return Err(ToolError::InvalidArgs(
+                        "tool selection must use an allowlist or signed deltas".into(),
+                    ));
+                }
+            }
+        } else {
+            (b'+', name)
+        };
+        let tool = available
+            .iter()
+            .find(|tool| tool.spec().name == name)
+            .ok_or_else(|| ToolError::InvalidArgs(format!("tool unavailable: {name}")))?;
+        if op == b'-' {
+            selected.retain(|tool| tool.spec().name != name);
+        } else if read_only && name != "compact" && !crate::READ_ONLY.contains(&name) {
+            return Err(ToolError::InvalidArgs(format!(
+                "tool unavailable in read-only mode: {name}"
+            )));
+        } else if !selected.iter().any(|tool| tool.spec().name == name) {
+            selected.push(tool.clone());
+        }
+    }
+    Ok(())
 }
 
 fn names(raw: &str) -> impl Iterator<Item = &str> {

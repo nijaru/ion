@@ -107,6 +107,7 @@ pub fn config(json: bool) -> Result<()> {
         compaction: CompactionSettings,
         ui: UiSettings,
         enabled_models: &'a [String],
+        default_tools: &'a [String],
     }
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
@@ -129,6 +130,7 @@ pub fn config(json: bool) -> Result<()> {
         },
         ui: cfg.ui,
         enabled_models: &cfg.enabled_models,
+        default_tools: &cfg.default_tools,
     };
     let mut out = io::stdout().lock();
     if json {
@@ -171,6 +173,15 @@ pub fn config(json: bool) -> Result<()> {
                 "all available".into()
             } else {
                 report.enabled_models.join(", ")
+            }
+        )?;
+        writeln!(
+            out,
+            "Default tools: {}",
+            if report.default_tools.is_empty() {
+                "stock".into()
+            } else {
+                report.default_tools.join(", ")
             }
         )?;
         writeln!(out, "UI:")?;

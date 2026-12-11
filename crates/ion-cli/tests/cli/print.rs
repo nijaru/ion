@@ -380,6 +380,22 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             assert!(!system.contains("<tools>"));
         }
     }
+
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["default_tools"] = json!(["+subagent"]);
+    fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    for (extra, names) in [
+        (&[][..], &["bash", "edit", "read", "subagent", "write"][..]),
+        (&["--tools", "-subagent"], &["bash", "edit", "read", "write"]),
+        (&["--tools", "read"], &["read"]),
+        (&["--read-only"], &["find", "grep", "ls", "read"]),
+    ] {
+        let mut args = vec!["-p", "test", "--no-session"];
+        args.extend_from_slice(extra);
+        let (_, req) = capture(&cli, &sock, &args, "").await;
+        assert_eq!(tools(&req), names);
+    }
 }
 
 #[tokio::test]

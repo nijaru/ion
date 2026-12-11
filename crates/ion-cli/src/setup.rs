@@ -134,6 +134,7 @@ impl Setup {
         wt: WorktreeOpts,
     ) -> Result<Self> {
         let cfg = home.load()?;
+        opts.defaults = (!cfg.default_tools.is_empty()).then(|| cfg.default_tools.join(","));
         let wt = WorktreeOpts {
             enabled: wt.enabled || cfg.worktree.enabled,
             dir: wt.dir.or_else(|| cfg.worktree.dir.clone()),
@@ -150,7 +151,7 @@ impl Setup {
         } = startup::resolve(&home, &cfg, model, binding, mode)?;
         let missing = unavailable
             .as_ref()
-            .and_then(|m| select(&cfg, Some(&reopen::route_id(m))).ok());
+            .and_then(|m| qualified_route(&cfg, &m.provider.0, &m.model.0).ok());
         let route = selected.as_ref().map(|(r, _)| r).or(missing.as_ref());
         let route_window = route.and_then(Route::effective_context_window);
         if opts.tuning.thinking.is_none() {

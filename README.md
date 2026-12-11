@@ -103,9 +103,12 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 
 - `--tools` selects built-ins with a comma-separated allowlist or signed
   deltas. The default is `read,write,edit,bash`; opt into delegation with
-  `--tools +subagent`. `--exclude-tools` removes built-ins by name.
+  `--tools +subagent`. Set `"default_tools": ["+subagent"]` in `config.json`
+  to persist that preference. Saved allowlists replace the stock tools; signed
+  deltas modify them. CLI allowlists replace saved defaults and CLI deltas
+  modify them. `--exclude-tools` removes built-ins by name.
   `--read-only` starts with `read,grep,find,ls` and rejects subagents and
-  write/shell tools; it omits MCP. Explicit
+  write/shell tools; it ignores saved defaults and omits MCP. Explicit
   `--code-mode` can call only the tools available in that session.
   `--no-tools` disables all model-callable tools, including Code Mode,
   subagents, MCP, and the compact tool. A paused turn from an older build

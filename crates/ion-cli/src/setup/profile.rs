@@ -20,6 +20,7 @@ const PROMPT_LIMIT: u64 = 256 * 1024;
 pub(super) struct Options {
     pub(super) tuning: Tuning,
     pub(super) read_only: bool,
+    pub(super) defaults: Option<String>,
     pub(super) effort: Option<ion_wire::Effort>,
     code_mode: bool,
     no_instructions: bool,
@@ -32,6 +33,7 @@ impl From<&Cli> for Options {
         Self {
             tuning: cli.tuning.clone(),
             read_only: cli.read_only,
+            defaults: None,
             effort: cli.tuning.thinking.and_then(crate::args::Thinking::effort),
             code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
@@ -126,6 +128,7 @@ impl Setup {
         let mut tools = select_tools(
             self.env.clone(),
             ToolSelection {
+                defaults: opts.defaults.as_deref(),
                 tools: t.tools.as_deref(),
                 exclude_tools: t.exclude_tools.as_deref(),
                 no_tools: t.no_tools,
