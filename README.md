@@ -111,8 +111,8 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   Launch flags set the initial selection; the interactive toggle changes only
   subagent availability and saves the preference. Read-only and no-tools
   sessions cannot enable delegation. The change takes effect while idle;
-  changing the tool declarations may cause a provider cache miss. Use `ion config set subagents on` or `off` outside
-  the TUI; `ion config` shows the saved state. The setting is stored in
+  changing the tool declarations may cause a provider cache miss.
+  `ion config` shows the saved state. The setting is stored in
   `default_tools`, so it works with existing allowlists and deltas. Use `/reload` while idle to reload saved
   configuration, instructions, skills, and MCP definitions without changing
   the session's model or working directory. Saved allowlists replace the stock tools; signed
@@ -133,10 +133,7 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 - Automatic compaction and the agent-directed compact tool are enabled by
   default. Context usage reminders are independently opt-in with
   `--compaction-hints`; suppress them with `--no-compaction-hints`.
-  Use `ion config set agent-compaction off` to persistently disable the
-  model-facing tool, or `--tools -compact` for one invocation. Set
-  `auto-compaction` and `compaction-hints` independently with
-  `ion config set <key> on|off`. Use
+  Use `--tools -compact` to keep automatic compaction without the tool, or
   `--no-compaction` to disable both and suppress reminders. Tune automatic
   compaction with `--compaction-model PROVIDER/MODEL` or `--context-window TOKENS`.
   The compact tool is called directly, not through Code Mode. SDK callers

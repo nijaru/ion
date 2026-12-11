@@ -10,11 +10,7 @@ use ion_coding::{
 use ion_core::{Seq, SqliteHistory};
 use serde::Serialize;
 
-use crate::{
-    Result,
-    args::{ConfigArgs, ConfigCommand, ConfigKey, RouteArgs, Toggle},
-    setup,
-};
+use crate::{Result, args::RouteArgs, setup};
 
 #[derive(Serialize)]
 struct Model<'a, T> {
@@ -102,7 +98,7 @@ pub fn activate(args: RouteArgs, context_window: Option<u64>, json: bool) -> Res
     Ok(out.flush()?)
 }
 
-pub fn config(args: ConfigArgs, json: bool) -> Result<()> {
+pub fn config(json: bool) -> Result<()> {
     #[derive(Serialize)]
     struct Report<'a> {
         path: &'a Path,
@@ -116,19 +112,6 @@ pub fn config(args: ConfigArgs, json: bool) -> Result<()> {
         agent_compaction: bool,
     }
     let home = IonHome::resolve()?;
-    if let Some(ConfigCommand::Set { key, value }) = args.cmd {
-        let on = matches!(value, Toggle::On);
-        home.update_config::<_, ion_coding::config::ConfigError>(|cfg| {
-            match key {
-                ConfigKey::Subagents => cfg.set_subagents(on),
-                ConfigKey::AgentCompaction => cfg.set_agent_compaction(on),
-                ConfigKey::AutoCompaction => cfg.compaction.enabled = on,
-                ConfigKey::CompactionHints => cfg.compaction.hints = on,
-                ConfigKey::Fullscreen => cfg.ui.fullscreen = on,
-            }
-            Ok(())
-        })?;
-    }
     let cfg = home.load()?;
     let path = home.path().join("config.json");
     let defaults = cfg.default_tools.join(",");

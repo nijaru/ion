@@ -168,7 +168,7 @@ impl Cli {
                 Command::Inspect { .. }
                     | Command::Models
                     | Command::Use(_)
-                    | Command::Config(_)
+                    | Command::Config
                     | Command::Login(_)
                     | Command::Logout(_)
             )
@@ -324,44 +324,12 @@ pub enum Command {
     Models,
     /// Save a route and make it active.
     Use(RouteArgs),
-    /// Show or change saved configuration without exposing credentials.
-    Config(ConfigArgs),
+    /// Show saved configuration without exposing credentials.
+    Config,
     /// Sign in to a provider or save an API key.
     Login(LoginArgs),
     /// Remove stored credentials from auth.json.
     Logout(LogoutArgs),
-}
-
-#[derive(Args)]
-pub struct ConfigArgs {
-    #[command(subcommand)]
-    pub cmd: Option<ConfigCommand>,
-}
-
-#[derive(Subcommand)]
-pub enum ConfigCommand {
-    /// Change a saved preference for future sessions.
-    Set {
-        #[arg(value_enum)]
-        key: ConfigKey,
-        #[arg(value_enum)]
-        value: Toggle,
-    },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub enum ConfigKey {
-    Subagents,
-    AgentCompaction,
-    AutoCompaction,
-    CompactionHints,
-    Fullscreen,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub enum Toggle {
-    On,
-    Off,
 }
 
 #[derive(Args)]

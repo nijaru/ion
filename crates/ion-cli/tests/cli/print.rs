@@ -391,12 +391,12 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         }
     }
 
-    let report = decode(&success(
-        cli.run(&["config", "set", "subagents", "on", "--json"])
-            .await,
-    ));
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["default_tools"] = json!(["+subagent"]);
+    fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
     assert_eq!(report["subagents"], true);
-    assert_eq!(report["default_tools"], json!(["+subagent"]));
     for (extra, names) in [
         (
             &[][..],
