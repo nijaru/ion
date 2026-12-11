@@ -215,7 +215,10 @@ impl Session {
             while rev < status.rev {
                 let records = self.page(rev, 8).await?;
                 if records.first().is_none_or(|rec| rec.seq > status.rev) {
-                    return Err(std::io::Error::other("committed continuation records unavailable").into());
+                    return Err(std::io::Error::other(
+                        "committed continuation records unavailable",
+                    )
+                    .into());
                 }
                 for rec in records.into_iter().take_while(|rec| rec.seq <= status.rev) {
                     rev = rec.seq;
