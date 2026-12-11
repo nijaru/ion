@@ -84,9 +84,11 @@ async fn passive_steer_and_wait_return_passive_turn() {
 async fn open_validates_mutated_profile_before_creating_a_journal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.db");
-    let profile = RuntimeProfile::builder(ScriptedProvider::default(), model())
+    let profile = (**Runtime::builder(ScriptedProvider::default(), model())
         .build()
-        .unwrap();
+        .unwrap()
+        .profile())
+    .clone();
     for change in [
         (|p: &mut RuntimeProfile| p.max_steps = 0) as fn(&mut RuntimeProfile),
         |p| p.max_output = 0,

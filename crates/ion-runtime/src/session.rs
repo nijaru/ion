@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Admission, CloseMode, CloseReport, HookPipeline, InterruptReport, ModelProvider, Notice,
-    Observer, RuntimeError, RuntimeProfile, RuntimeProfileBuilder, Tool, ToolCatalog, TurnSummary,
+    Observer, RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog, TurnSummary,
     actor::{Command, Control, Reply, SessionActor, Settlement, join_error},
 };
 
@@ -27,7 +27,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn builder(provider: impl ModelProvider + 'static, model: ModelRef) -> RuntimeBuilder {
-        RuntimeBuilder(RuntimeProfile::builder(provider, model))
+        RuntimeBuilder::new(provider, model)
     }
 
     pub fn new(profile: RuntimeProfile) -> Self {
@@ -55,78 +55,6 @@ impl Runtime {
 
     pub async fn open_existing(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
         SessionActor::open(self.profile.clone(), Some((path.as_ref().into(), false))).await
-    }
-}
-
-pub struct RuntimeBuilder(RuntimeProfileBuilder);
-
-impl RuntimeBuilder {
-    pub fn system(self, system: Vec<String>) -> Self {
-        Self(self.0.system(system))
-    }
-
-    pub fn effort(self, effort: Effort) -> Self {
-        Self(self.0.effort(effort))
-    }
-
-    pub fn max_output(self, max_output: u32) -> Self {
-        Self(self.0.max_output(max_output))
-    }
-
-    pub fn context(self, context: ContextConfig) -> Self {
-        Self(self.0.context(context))
-    }
-
-    pub fn compaction(self, policy: crate::CompactionPolicy) -> Self {
-        Self(self.0.compaction(policy))
-    }
-
-    pub fn compaction_hints(self, hints: bool) -> Self {
-        Self(self.0.compaction_hints(hints))
-    }
-
-    pub fn context_window(self, tokens: u64) -> Self {
-        Self(self.0.context_window(tokens))
-    }
-
-    pub fn retry(self, policy: crate::RetryPolicy) -> Self {
-        Self(self.0.retry(policy))
-    }
-
-    pub fn tools(self, tools: Vec<Arc<dyn Tool>>) -> Self {
-        Self(self.0.tools(tools))
-    }
-
-    pub fn tool_catalog(self, tools: ToolCatalog) -> Self {
-        Self(self.0.tool_catalog(tools))
-    }
-
-    pub fn hooks(self, hooks: HookPipeline) -> Self {
-        Self(self.0.hooks(hooks))
-    }
-
-    pub fn cwd(self, cwd: impl Into<PathBuf>) -> Self {
-        Self(self.0.cwd(cwd))
-    }
-
-    pub fn clock(self, clock: impl Clock + 'static) -> Self {
-        Self(self.0.clock(clock))
-    }
-
-    pub fn max_steps(self, max: u64) -> Self {
-        Self(self.0.max_steps(max))
-    }
-
-    pub fn approval(self, approval: impl crate::Approval + 'static) -> Self {
-        Self(self.0.approval(approval))
-    }
-
-    pub fn policy(self, policy: crate::Policy) -> Self {
-        Self(self.0.policy(policy))
-    }
-
-    pub fn build(self) -> Result<Runtime, RuntimeError> {
-        Ok(Runtime::new(self.0.build()?))
     }
 }
 

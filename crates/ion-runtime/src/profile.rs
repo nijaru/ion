@@ -78,13 +78,6 @@ pub struct RuntimeProfile {
 }
 
 impl RuntimeProfile {
-    pub fn builder(
-        provider: impl ModelProvider + 'static,
-        model: ModelRef,
-    ) -> RuntimeProfileBuilder {
-        RuntimeProfileBuilder::new(provider, model)
-    }
-
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
@@ -218,13 +211,13 @@ impl RuntimeProfile {
     }
 }
 
-pub struct RuntimeProfileBuilder {
+pub struct RuntimeBuilder {
     profile: RuntimeProfile,
     tools: Option<Vec<Arc<dyn Tool>>>,
 }
 
-impl RuntimeProfileBuilder {
-    fn new(provider: impl ModelProvider + 'static, model: ModelRef) -> Self {
+impl RuntimeBuilder {
+    pub(crate) fn new(provider: impl ModelProvider + 'static, model: ModelRef) -> Self {
         Self {
             profile: RuntimeProfile {
                 provider: Arc::new(provider),
@@ -305,12 +298,6 @@ impl RuntimeProfileBuilder {
         self
     }
 
-    pub fn tool_catalog(mut self, tools: ToolCatalog) -> Self {
-        self.tools = None;
-        self.profile.tools = tools;
-        self
-    }
-
     pub fn hooks(mut self, hooks: HookPipeline) -> Self {
         self.profile.hooks = hooks;
         self
@@ -341,17 +328,17 @@ impl RuntimeProfileBuilder {
         self
     }
 
-    pub fn build(mut self) -> Result<RuntimeProfile, RuntimeError> {
+    pub fn build(mut self) -> Result<crate::Runtime, RuntimeError> {
         let p = &mut self.profile;
         p.validate()?;
         p.cwd = canonical_cwd(&p.cwd)?;
-        if let Some(tools) = self.tools {
+        if let Some(tools) = self.tools.take() {
             p.tools = ToolCatalog::new(tools)?;
         }
         if p.compaction.hints && p.compaction.enabled {
             p.tools = p.tools.with_tool(Arc::new(crate::CompactTool))?;
         }
-        Ok(self.profile)
+        Ok(crate::Runtime::new(self.profile))
     }
 }
 
@@ -378,7 +365,7 @@ mod tests {
     use ion_wire::{ModelId, ProviderId};
 
     fn profile(system: Vec<String>, policy: Policy) -> RuntimeProfile {
-        RuntimeProfile::builder(
+        let rt = RuntimeBuilder::new(
             ScriptedProvider::default(),
             ModelRef {
                 provider: ProviderId("p".into()),
@@ -388,7 +375,8 @@ mod tests {
         .system(system)
         .policy(policy)
         .build()
-        .unwrap()
+        .unwrap();
+        (**rt.profile()).clone()
     }
 
     /// Instruction prose is context provenance, never authority: changing

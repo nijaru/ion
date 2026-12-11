@@ -34,11 +34,11 @@ pub use ion_wire::{
 };
 pub use observer::{Notice, Observer};
 pub use policy::{HostPermissions, Policy};
-pub use profile::{CompactionPolicy, RetryPolicy, RuntimeProfile, RuntimeProfileBuilder};
+pub use profile::{CompactionPolicy, RetryPolicy, RuntimeBuilder, RuntimeProfile};
 pub use provider::{EventStream, HttpProvider, ModelProvider, ScriptedProvider, StreamFuture};
 pub use session::{
-    CompactOutcome, Compaction, RestoreTools, RestoredTools, Runtime, RuntimeBuilder, Session,
-    SessionSettings, SessionStatus, ToolUpdate,
+    CompactOutcome, Compaction, RestoreTools, RestoredTools, Runtime, Session, SessionSettings,
+    SessionStatus, ToolUpdate,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{

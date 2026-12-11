@@ -9,7 +9,7 @@ use ion_coding::{
     RouteResolver, SubagentTool, ToolSelection, code_mode::CodeExecTool,
     config::CompactionSettings, mcp::McpManager, prompt::WorkspacePrompt, select_tools,
 };
-use ion_runtime::{CompactionPolicy, Runtime, RuntimeError, RuntimeProfile};
+use ion_runtime::{CompactionPolicy, Runtime, RuntimeError};
 
 use super::{Setup, input};
 use crate::args::{Cli, Tuning};
@@ -148,7 +148,7 @@ impl Setup {
         let opts = &self.opts;
         let t = &opts.tuning;
         let tools = self.tools(mcp)?;
-        let mut builder = RuntimeProfile::builder(self.client.clone(), self.model.clone())
+        let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
             .cwd(&cwd)
             .identify_model(true)
             .tools(tools)
@@ -164,18 +164,23 @@ impl Setup {
         }
         let prompt = self.workspace_prompt();
         let json = opts.json;
-        let profile = builder.build()?.with_workspace_prompt(move |cwd, tools| {
-            let (text, warnings) = prompt.render(cwd, tools)?;
-            if !json {
-                for warn in warnings {
-                    eprintln!(
-                        "ion: warning: {}",
-                        crate::terminal_text::Filter::default().strip(&warn)
-                    );
+        let profile = builder
+            .build()?
+            .profile()
+            .as_ref()
+            .clone()
+            .with_workspace_prompt(move |cwd, tools| {
+                let (text, warnings) = prompt.render(cwd, tools)?;
+                if !json {
+                    for warn in warnings {
+                        eprintln!(
+                            "ion: warning: {}",
+                            crate::terminal_text::Filter::default().strip(&warn)
+                        );
+                    }
                 }
-            }
-            Ok(text)
-        })?;
+                Ok(text)
+            })?;
         let rt = Runtime::new(profile);
         Ok(match mcp {
             Some(mcp) => rt.with_tool_restorer(mcp.clone()),
