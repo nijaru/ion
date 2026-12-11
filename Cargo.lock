@@ -1086,6 +1086,7 @@ dependencies = [
  "ion-core",
  "ion-runtime",
  "ion-wire",
+ "libc",
  "memchr",
  "monty",
  "monty-types",

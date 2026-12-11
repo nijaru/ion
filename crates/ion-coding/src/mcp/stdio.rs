@@ -66,6 +66,8 @@ impl Stdio {
         }
         #[cfg(unix)]
         cmd.as_std_mut().process_group(0);
+        #[cfg(unix)]
+        launch.apply(cmd.as_std_mut());
         let mut child = cmd
             .spawn()
             .map_err(|_| Fault::Message("could not start MCP subprocess"))?;

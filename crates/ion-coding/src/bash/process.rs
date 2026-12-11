@@ -283,6 +283,7 @@ fn spawn(command: &str, cwd: &Path, env: &ChildEnv, policy: &Policy) -> Result<C
             .kill_on_drop(true);
         env.apply(cmd.as_std_mut());
         cmd.as_std_mut().process_group(0);
+        launch.apply(cmd.as_std_mut());
         match cmd.spawn() {
             Err(err)
                 if matches!(

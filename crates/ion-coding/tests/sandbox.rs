@@ -139,3 +139,57 @@ async fn unimplemented_landlock_hard_refuses_instead_of_downgrading() {
         "{err}"
     );
 }
+
+#[cfg(target_os = "linux")]
+mod landlock {
+    use super::*;
+
+    #[tokio::test]
+    async fn writes_inside_the_granted_root_succeed() {
+        let dir = tempdir().unwrap();
+        let out = bash(dir.path())
+            .execute(
+                json!({"command": "echo hi > inside.txt"}),
+                ctx(dir.path(), policy(HostPermissions::LandlockSeccomp)),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.model_view);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("inside.txt")).unwrap(),
+            "hi\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn writes_outside_the_granted_root_are_denied() {
+        let grant = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let target = outside.path().join("canary.txt");
+        let out = bash(grant.path())
+            .execute(
+                json!({"command": format!("echo hi > {}", target.display())}),
+                ctx(grant.path(), policy(HostPermissions::LandlockSeccomp)),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn network_is_refused_under_landlock() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempdir().unwrap();
+        let probe = format!("exec 3<>/dev/tcp/127.0.0.1/{port}");
+        let sealed = bash(dir.path())
+            .execute(
+                json!({"command": probe}),
+                ctx(dir.path(), policy(HostPermissions::LandlockSeccomp)),
+            )
+            .await
+            .unwrap();
+        assert!(sealed.is_error);
+    }
+}
