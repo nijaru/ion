@@ -191,6 +191,37 @@ async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_overri
     );
 }
 
+#[tokio::test]
+async fn model_selection_accepts_literal_slashes_without_rebinding_saved_routes() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    for (provider, model) in [("local", "vendor/model"), ("peer", "other")] {
+        success(
+            cli.run(&["use", provider, model, "--wire", "chat", "--endpoint", &url])
+                .await,
+        );
+    }
+    for spec in ["vendor/model", "VENDOR/MODEL", "LOCAL/VENDOR/MODEL", "vendor"] {
+        let (_, req) = capture(&cli, &sock, &["--model", spec, "-p", "fixture"], "").await;
+        assert_eq!(req["model"], "vendor/model");
+    }
+    success(
+        cli.run(&["use", "vendor", "model", "--wire", "chat", "--endpoint", &url])
+            .await,
+    );
+    let (_, req) = capture(&cli, &sock, &["--model", "vendor/model", "-p", "qualified"], "").await;
+    assert_eq!(req["model"], "model");
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["active"] = Value::Null;
+    cfg["routes"].as_array_mut().unwrap().retain(|r| r["provider"] != "vendor");
+    fs::write(path, cfg.to_string()).unwrap();
+    let out = cli.run(&["-c", "-p", "must not rebind"]).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown route vendor/model"));
+}
+
 fn msgs(req: &Value) -> &[Value] {
     req["messages"].as_array().unwrap()
 }

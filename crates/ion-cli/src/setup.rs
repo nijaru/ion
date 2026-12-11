@@ -15,7 +15,7 @@ use std::{
 use ion_coding::{
     ChildEnv, RouteResolver,
     auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
-    config::{Config, ConfigError, IonHome, Provider, Route},
+    config::{Config, ConfigError, IonHome, PROVIDERS, Provider, Route},
     mcp::{McpConfig, McpManager},
     worktree::Worktree,
 };
@@ -544,39 +544,64 @@ pub fn set_route(home: &IonHome, args: RouteArgs, context_window: Option<u64>) -
     })
 }
 
+fn qualified_route(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
+    if provider.is_empty() || model.is_empty() {
+        return Err(input("model route must be PROVIDER/MODEL").into());
+    }
+    cfg.route(provider, model)
+        .cloned()
+        .or_else(|| Provider::find(provider).map(|p| p.route(model)))
+        .ok_or_else(|| {
+            input(format!(
+                "unknown route {provider}/{model}; configure it with ion use"
+            ))
+            .into()
+        })
+}
+
 pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
     let Some(spec) = model else {
         return Ok(cfg.active.clone().ok_or(ConfigError::NoRoute)?);
     };
-    if !spec.contains('/') {
-        return select_model(cfg, spec);
+    if let Some((provider, model)) = spec.split_once('/') {
+        if provider.is_empty() || model.is_empty() {
+            return Err(input("--model must be PROVIDER/MODEL or a model ID").into());
+        }
+        if let Some(route) = cfg.route(provider, model) {
+            return Ok(route.clone());
+        }
+        let qualified: Vec<_> = cfg
+            .catalog()
+            .filter(|r| {
+                r.provider.eq_ignore_ascii_case(provider) && r.model.eq_ignore_ascii_case(model)
+            })
+            .collect();
+        if !qualified.is_empty() {
+            return unique_model(spec, qualified);
+        }
+        // A known provider prefix is an explicit route, not a fuzzy model search.
+        if PROVIDERS.iter().any(|p| p.id.eq_ignore_ascii_case(provider))
+            || cfg.routes().any(|r| r.provider.eq_ignore_ascii_case(provider))
+        {
+            return qualified_route(cfg, provider, model);
+        }
     }
-    let (provider, model) = spec
-        .split_once('/')
-        .filter(|(provider, model)| !provider.is_empty() && !model.is_empty())
-        .ok_or_else(|| input("--model must be PROVIDER/MODEL"))?;
-    if let Some(route) = cfg.route(provider, model) {
-        return Ok(route.clone());
-    }
-    if let Some(p) = Provider::find(provider) {
-        return Ok(p.route(model));
-    }
-    Err(input(format!("unknown route {spec}; configure it with ion use")).into())
-}
 
-fn select_model(cfg: &Config, spec: &str) -> Result<Route> {
-    let query = spec.to_lowercase();
+    let query = spec.to_ascii_lowercase();
     let mut exact = Vec::new();
     let mut partial = Vec::new();
     for route in cfg.catalog() {
-        let model = route.model.to_lowercase();
+        let model = route.model.to_ascii_lowercase();
         if model == query {
             exact.push(route);
-        } else if !query.is_empty() && model.contains(&query) {
+        } else if !spec.contains('/') && !query.is_empty() && model.contains(&query) {
             partial.push(route);
         }
     }
-    let mut matches = if exact.is_empty() { partial } else { exact };
+    unique_model(spec, if exact.is_empty() { partial } else { exact })
+}
+
+fn unique_model(spec: &str, mut matches: Vec<Route>) -> Result<Route> {
     if matches.len() == 1 {
         return Ok(matches.remove(0));
     }
@@ -585,7 +610,9 @@ fn select_model(cfg: &Config, spec: &str) -> Result<Route> {
         .map(|r| format!("{}/{}", r.provider, r.model))
         .collect();
     ids.sort();
-    Err(input(if ids.is_empty() {
+    Err(input(if ids.is_empty() && spec.contains('/') {
+        format!("unknown route {spec}; configure it with ion use")
+    } else if ids.is_empty() {
         format!("unknown model {spec}; run ion models or ion use")
     } else {
         format!("ambiguous model {spec}; choose {}", ids.join(", "))

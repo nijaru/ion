@@ -8,7 +8,7 @@ use ion_runtime::ModelProvider;
 use ion_wire::{ModelRef, WireError};
 
 use super::{
-    build_provider, model_ref,
+    build_provider, model_ref, qualified_route,
     reopen::{Binding, route_id},
     select,
 };
@@ -35,8 +35,13 @@ pub(super) fn resolve(
     mode: Mode,
 ) -> Result<Selection> {
     let binding = binding.filter(|b| b.wins(model));
-    let saved_id = binding.map(|b| route_id(b.model()));
-    let route = select(cfg, saved_id.as_deref().or(model));
+    let route = match binding {
+        Some(binding) => {
+            let saved = binding.model();
+            qualified_route(cfg, &saved.provider.0, &saved.model.0)
+        }
+        None => select(cfg, model),
+    };
     let unavailable = binding
         .map(|b| b.model().clone())
         .or_else(|| route.as_ref().ok().cloned().map(model_ref));
@@ -71,7 +76,7 @@ pub(super) fn resolve(
             notice: Some(match binding {
                 Binding::Required(_) => paused_notice(model),
                 Binding::Previous(_) => format!(
-                    "Saved model {} unavailable; run /login or /model",
+                    "Saved model {} unavailable; run /login or /model: {err}",
                     route_id(model)
                 ),
             }),
@@ -83,7 +88,7 @@ pub(super) fn resolve(
             selected: None,
             unavailable: Some(model_ref(route.clone())),
             notice: Some(format!(
-                "Active route {}/{} unavailable; run /login or /model",
+                "Active route {}/{} unavailable; run /login or /model: {err}",
                 route.provider, route.model
             )),
         });

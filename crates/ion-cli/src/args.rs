@@ -54,12 +54,12 @@ pub struct Cli {
     pub timeout: Option<u64>,
     #[command(flatten)]
     pub tuning: Tuning,
-    /// Select a route for this invocation.
+    /// Select a qualified route, unique model ID, or substring for this invocation.
     #[arg(
         id = "route_override",
         long = "model",
         global = true,
-        value_name = "PROVIDER/MODEL"
+        value_name = "MODEL"
     )]
     pub model: Option<String>,
     /// Start the terminal in fullscreen mode.
