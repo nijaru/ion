@@ -293,6 +293,7 @@ pub(super) async fn select_model(
         .set_price(settings.model.clone(), selected.meta.pricing);
     app.footer.settings = Some(settings);
     app.footer.meta = selected.meta;
+    app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
     app.footer.multi_provider = multi_provider(host);
     app.usage.last = None;
     let errors = [

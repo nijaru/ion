@@ -558,15 +558,8 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
         .await;
     }
     let hdr = SqliteHistory::open(&old).unwrap().header().unwrap();
-    let short: String = hdr
-        .session
-        .0
-        .rsplit('-')
-        .next()
-        .unwrap()
-        .chars()
-        .take(8)
-        .collect();
+    let id = &hdr.session.0;
+    let short = &id[id.char_indices().rev().nth(7).map_or(0, |(i, _)| i)..];
 
     let mut tty = Pty::open(&mut cli.cmd(["-r"]));
     tty.ready().await;
@@ -575,7 +568,7 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
     let frame =
         String::from_utf8_lossy(&tty.take_until("older-fifty marker alpha").await).to_string();
     assert!(frame.contains("1/1)"), "{frame}");
-    assert!(frame.contains(&short), "{frame}");
+    assert!(frame.contains(short), "{frame}");
     tty.send("\r").await;
     let history =
         String::from_utf8_lossy(&tty.take_until("old session settled reply").await).to_string();
