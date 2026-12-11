@@ -73,7 +73,8 @@ pub(in crate::setup) fn recent(
 impl Listed {
     pub(super) fn row(self, now: SystemTime) -> PickerRow<SessionTarget> {
         let session = &self.target.id.0;
-        let short: String = session.chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect();
+        let mut chars = session.char_indices().rev();
+        let short = &session[chars.nth(7).map_or(0, |(i, _)| i)..];
         let age = age(now, self.modified);
         let mut label = format!("{short} · {age}");
         if let Ok(history) = SqliteHistory::open(&self.target.path) {

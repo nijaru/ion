@@ -259,13 +259,15 @@ pub(crate) fn credential_label(c: &Credential) -> String {
 }
 
 pub fn inspect(path: &Path, json: bool) -> Result<()> {
-    let resolved = if path.try_exists()? {
-        None
-    } else {
+    let explicit = path.to_str().is_some_and(|p| p.starts_with("id:"));
+    let resolved = if explicit || !path.try_exists()? {
         setup::resolve_session_arg(&IonHome::resolve()?, path)?
+    } else {
+        None
     };
     let db = SqliteHistory::open(resolved.as_ref().map_or(path, |(p, _)| p.as_path()))?;
-    let head = db.head()?;
+    let state = db.reopen_state()?;
+    let head = state.head;
     if resolved.as_ref().is_some_and(|(_, id)| id != &head.session) {
         return Err(io::Error::other("session changed during ID lookup; retry").into());
     }
@@ -277,6 +279,10 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
         serde_json::to_writer(&mut out, &head.session)?;
         out.write_all(b",\"name\":")?;
         serde_json::to_writer(&mut out, &name)?;
+        out.write_all(b",\"workspace\":")?;
+        serde_json::to_writer(&mut out, &state.workspace)?;
+        out.write_all(b",\"model\":")?;
+        serde_json::to_writer(&mut out, &state.model)?;
         write!(
             out,
             ",\"rev\":{},\"turns\":{turns},\"entries\":[",
@@ -291,6 +297,13 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
         if let Some(name) = name {
             writeln!(out, "Name: {name}")?;
         }
+        if let Some(workspace) = state.workspace {
+            writeln!(out, "Workspace: {}", crate::terminal_text::Filter::default().strip(&workspace))?;
+        }
+        if let Some(model) = state.model {
+            writeln!(out, "Model: {}/{}", model.provider.0, model.model.0)?;
+        }
+        writeln!(out, "State: {}", if head.active.is_some() { "unfinished turn" } else { "settled" })?;
     }
     let mut seq = Seq(0);
     while seq < head.rev {
