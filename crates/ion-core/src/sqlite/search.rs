@@ -53,7 +53,6 @@ pub(super) fn run(
     let query = q.text.to_ascii_lowercase();
     let mut scanned = 0;
     let mut after = q.after;
-    let mut last: Option<Seq> = None;
     loop {
         let batch = history.page(after, BATCH)?;
         if batch.is_empty() {
@@ -65,12 +64,9 @@ pub(super) fn run(
         }
         for rec in batch {
             if q.cancel.load(Ordering::Relaxed) || scanned >= q.budget || hits.len() >= MAX_HITS {
-                // `last` is the last fully scanned record and `after` the
-                // exclusive start of this batch; `page(next)` resumes at the
-                // first unscanned record, so nothing is skipped or repeated.
                 return Ok(SearchPage {
                     hits,
-                    next: Some(last.unwrap_or(q.after)),
+                    next: Some(after),
                     complete: false,
                 });
             }
@@ -80,9 +76,8 @@ pub(super) fn run(
             if contains(&text, query.as_bytes()) {
                 hits.push(rec.seq);
             }
-            last = Some(rec.seq);
+            after = rec.seq;
         }
-        after = last.map_or(after, |seq| Seq(seq.0.saturating_add(1)));
     }
 }
 
@@ -220,6 +215,24 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let page = h.search(&query("", Seq(0), PAGE_BUDGET, &cancel)).unwrap();
         assert!(page.complete && page.hits.is_empty());
+    }
+
+    #[test]
+    fn scan_visits_every_record_across_sql_batches() {
+        let rows: Vec<_> = (1..=2 * BATCH as u64 + 1)
+            .map(|seq| (seq, "match"))
+            .collect();
+        let (_t, path) = fixture(&rows);
+        let h = SqliteHistory::open(&path).unwrap();
+        let cancel = AtomicBool::new(false);
+        let page = h
+            .search(&query("match", Seq(0), PAGE_BUDGET, &cancel))
+            .unwrap();
+        assert!(page.complete);
+        assert_eq!(
+            page.hits,
+            rows.iter().map(|&(seq, _)| Seq(seq)).collect::<Vec<_>>()
+        );
     }
 
     #[test]
