@@ -443,9 +443,9 @@ impl TuiHost for Host<'_> {
                 !names.clone().any(|n| n.starts_with(['+', '-']))
                     || names.any(|n| matches!(n, "subagent" | "+subagent" | "-subagent"))
             })
-            || t.exclude_tools.as_deref().is_some_and(|raw| {
-                raw.split(',').any(|n| n.trim() == "subagent")
-            })
+            || t.exclude_tools
+                .as_deref()
+                .is_some_and(|raw| raw.split(',').any(|n| n.trim() == "subagent"))
     }
 
     async fn set_subagents(

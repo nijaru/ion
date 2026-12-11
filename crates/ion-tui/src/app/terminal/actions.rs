@@ -121,7 +121,14 @@ async fn change(
             let result = host.set_subagents(session, enabled).await;
             app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
             result?;
-            app.status = Some(if enabled { "Subagents enabled" } else { "Subagents disabled" }.into());
+            app.status = Some(
+                if enabled {
+                    "Subagents enabled"
+                } else {
+                    "Subagents disabled"
+                }
+                .into(),
+            );
         }
         Action::Think(effort) => {
             let settings = session.settings().await.map_err(notice)?;

@@ -33,15 +33,19 @@ impl Host<'_> {
             .set_tool_enabled(tool.clone(), enabled)
             .await
             .map_err(|err| err.to_string())?;
-        let saved = setup.home.update_config::<_, ion_coding::config::ConfigError>(|cfg| {
-            cfg.set_subagents(enabled);
-            Ok(())
-        });
+        let saved = setup
+            .home
+            .update_config::<_, ion_coding::config::ConfigError>(|cfg| {
+                cfg.set_subagents(enabled);
+                Ok(())
+            });
         if let Err(err) = saved {
             let restored = session.set_tool_enabled(tool, previous).await;
             return Err(match restored {
                 Ok(()) => err.to_string(),
-                Err(restore) => format!("{err}; could not restore previous tool selection: {restore}"),
+                Err(restore) => {
+                    format!("{err}; could not restore previous tool selection: {restore}")
+                }
             });
         }
         Ok(())

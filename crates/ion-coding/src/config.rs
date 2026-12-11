@@ -103,8 +103,8 @@ impl Config {
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect();
-        let delta = self.default_tools.is_empty()
-            || names.iter().any(|name| name.starts_with(['+', '-']));
+        let delta =
+            self.default_tools.is_empty() || names.iter().any(|name| name.starts_with(['+', '-']));
         names.retain(|name| !matches!(name.as_str(), "subagent" | "+subagent" | "-subagent"));
         if enabled {
             names.push(if delta { "+subagent" } else { "subagent" }.into());

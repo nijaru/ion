@@ -103,7 +103,8 @@ impl TuiApp {
             } else if self.busy() {
                 self.status = Some("Change subagents when the session is idle".into());
             } else {
-                self.actions.push_back(Action::SetSubagents(!self.subagents));
+                self.actions
+                    .push_back(Action::SetSubagents(!self.subagents));
             }
             return;
         }
