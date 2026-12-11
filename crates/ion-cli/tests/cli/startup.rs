@@ -95,29 +95,6 @@ async fn timeout_covers_waiting_for_stdin_before_session_creation() {
 }
 
 #[tokio::test]
-async fn doctor_reports_default_and_configured_compaction() {
-    let cli = Cli::new();
-    cli.use_local("http://127.0.0.1:1/v1").await;
-    let txt = success(cli.run(&["doctor"]).await);
-    assert!(txt.contains("auto compaction: enabled"));
-    assert!(txt.contains("compaction hints: disabled"));
-    let path = cli.home().join("config.json");
-    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
-    cfg["compaction"] =
-        json!({"enabled":false,"hints":true,"model":"local/test","context_window":12000});
-    fs::write(path, cfg.to_string()).unwrap();
-    let txt = success(cli.run(&["doctor"]).await);
-    assert!(txt.contains("auto compaction: disabled"));
-    assert!(txt.contains("compaction hints: enabled"));
-    assert!(txt.contains("compaction model: local/test"));
-    let out = decode(&success(cli.run(&["doctor", "--json"]).await));
-    assert_eq!(out["compaction"]["enabled"], false);
-    assert_eq!(out["compaction"]["hints"], true);
-    assert_eq!(out["compaction"]["model"], "local/test");
-    assert_eq!(out["compaction"]["context_window"], 12000);
-}
-
-#[tokio::test]
 async fn config_shows_defaults_and_saved_settings_without_credentials() {
     let cli = Cli::new();
     let path = cli.home().join("config.json");

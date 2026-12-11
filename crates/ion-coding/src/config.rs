@@ -357,12 +357,6 @@ impl IonHome {
             .map_err(|err| at(&self.0, err))?;
         Ok(())
     }
-
-    pub fn check_session_dir(&self) -> io::Result<()> {
-        let dir = self.sessions();
-        ion_core::sqlite::create_private_dir_all(&dir)?;
-        tempfile::NamedTempFile::new_in(dir)?.close()
-    }
 }
 
 fn config_lock(path: &Path) -> io::Result<File> {

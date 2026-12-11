@@ -459,7 +459,7 @@ async fn model_picker_limits_catalogs_to_credentialed_providers() {
     tty.ready().await;
     tty.send("/model explicit-codex\r").await;
     tty.until("openai-codex/explicit-codex").await;
-    tty.until("check /login or run ion doctor").await;
+    tty.until("check /login or route configuration").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
     tty.until("No matches").await;

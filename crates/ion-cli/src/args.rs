@@ -154,7 +154,7 @@ impl Cli {
                 ))
         {
             return Err(conflict(
-                "--json applies to print mode, ACP connect, inspect, models, use, config, and doctor",
+                "--json applies to print mode, ACP connect, inspect, models, use, and config",
             ));
         }
         if self.session.is_some() && matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: None }))) {
@@ -169,7 +169,6 @@ impl Cli {
                     | Command::Models
                     | Command::Use(_)
                     | Command::Config
-                    | Command::Doctor
                     | Command::Login(_)
                     | Command::Logout(_)
             )
@@ -187,7 +186,6 @@ impl Cli {
             ]) {
                 if set
                     && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
-                    && !(flag == "--model" && matches!(self.cmd, Some(Command::Doctor)))
                 {
                     return Err(Cli::command().error(
                         ErrorKind::ArgumentConflict,
@@ -326,8 +324,6 @@ pub enum Command {
     Use(RouteArgs),
     /// Show effective configuration without credentials.
     Config,
-    /// Check configuration, credentials, and session storage offline.
-    Doctor,
     /// Sign in to a provider or save an API key.
     Login(LoginArgs),
     /// Remove stored credentials from auth.json.

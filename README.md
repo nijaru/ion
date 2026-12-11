@@ -7,10 +7,9 @@ Ion is an unreleased v0 Rust agent engine and coding application. One sans-I/O t
 Build with `cargo build --locked --bin ion`. Run `ion` in a terminal to
 sign in and pick a model, or configure a route explicitly with `ion use`.
 `ion models` lists providers, saved routes, and the built-in model catalog.
-`ion doctor` checks the headless route and credentials locally, probes session
-directory writability, and reports the execution policy and compaction settings.
-Use `ion doctor --model PROVIDER/MODEL` to check an override without sending a
-provider request or changing the active route.
+`ion config` shows saved configuration without credentials. Startup reports
+invalid routes or missing credentials directly. The CLI runs on the host
+without an OS sandbox; tool restrictions and worktrees are not sandboxes.
 
 ```sh
 ion

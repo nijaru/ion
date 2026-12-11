@@ -94,13 +94,11 @@ async fn piped_anthropic_key_works_offline_and_against_loopback() {
         );
     }
     checked(cli.run(&["use", "anthropic", "test"]).await);
-    for cmd in ["models", "doctor"] {
-        assert!(checked(cli.run(&[cmd]).await).contains("saved in auth.json"));
-        assert!(
-            checked(run(cli.cmd([cmd]).env("ANTHROPIC_API_KEY", API_KEY)).await)
-                .contains("ANTHROPIC_API_KEY (set)")
-        );
-    }
+    assert!(checked(cli.run(&["models"]).await).contains("saved in auth.json"));
+    assert!(
+        checked(run(cli.cmd(["models"]).env("ANTHROPIC_API_KEY", API_KEY)).await)
+            .contains("ANTHROPIC_API_KEY (set)")
+    );
     login_device(&cli).await;
     let before = decode(&fs::read_to_string(&path).unwrap());
 

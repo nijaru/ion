@@ -8,14 +8,14 @@ async fn rejects_mode_flags_across_subcommand_boundary() {
         &["--no-session", "-p", "fix", "--session", "wrong.db"],
         &["-p", "fix", "--fullscreen"],
         &["--print", "rpc"],
-        &["doctor", "--read-only"],
-        &["doctor", "--code-mode"],
+        &["config", "--read-only"],
+        &["config", "--code-mode"],
         &["--code-mode", "models"],
         &["inspect", "missing.db", "--code-mode"],
         &["use", "openai", "test", "--code-mode"],
         &["--session", "wrong.db", "inspect", "missing.db"],
         &["models", "--no-session"],
-        &["--resume", "doctor"],
+        &["--resume", "config"],
         &["-r", "--no-session"],
         &["--resume", "-p", "fix"],
         &["--resume", "--session", "wrong.db"],
@@ -121,20 +121,18 @@ async fn code_mode_flag_is_accepted_by_stdio_protocols() {
 }
 
 #[tokio::test]
-async fn doctor_rejects_the_same_bad_header_and_model_as_startup() {
+async fn startup_rejects_invalid_api_key_header_and_model() {
     let cli = Cli::new();
     success(cli.run(&["use", "openai", "fixture"]).await);
-    for args in [&["doctor", "--json"][..], &["--no-session", "-p", "fix"]] {
-        let out = run(cli.cmd(args).env("OPENAI_API_KEY", "secret\r\ninjected")).await;
-        assert!(!out.status.success());
-        let msg = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
-        );
-        assert!(msg.contains("invalid API key header"));
-        assert!(!msg.contains("secret"));
-    }
+    let out = run(cli
+        .cmd(["--no-session", "-p", "fix"])
+        .env("OPENAI_API_KEY", "secret\r\ninjected"))
+    .await;
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(msg.contains("invalid API key header"));
+    assert!(!msg.contains("secret"));
 
     assert!(
         !cli.run(&["use", "google", "invalid/model"])
@@ -147,15 +145,13 @@ async fn doctor_rejects_the_same_bad_header_and_model_as_startup() {
     let mut cfg = decode(&fs::read_to_string(&path).unwrap());
     cfg["active"]["model"] = json!("invalid/model");
     fs::write(path, cfg.to_string()).unwrap();
-    let out = cli.run(&["doctor", "--json"]).await;
+    let out = run(cli
+        .cmd(["--no-session", "-p", "fix"])
+        .env("GEMINI_API_KEY", "fixture-key"))
+    .await;
     assert!(!out.status.success());
-    let report = decode(&String::from_utf8(out.stdout).unwrap());
-    assert!(
-        report["route_error"]
-            .as_str()
-            .unwrap()
-            .contains("invalid Gemini model ID")
-    );
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid Gemini model ID"));
 }
 
 #[tokio::test]

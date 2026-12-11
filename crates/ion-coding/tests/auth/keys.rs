@@ -127,7 +127,6 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
     );
     let saved = cfg.route_credential(&route).unwrap().unwrap();
     assert!(saved.saved);
-    assert!(cfg.check_session_dir().is_ok());
     for text in [
         format!("{c:?} {saved:?}"),
         serde_json::to_string(&saved).unwrap(),

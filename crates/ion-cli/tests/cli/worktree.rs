@@ -164,7 +164,7 @@ async fn worktree_config_enables_isolation_without_flag() {
 async fn worktree_flags_rejected_for_local_commands_and_reopen() {
     let cli = Cli::new();
     for args in [
-        &["doctor", "--worktree"][..],
+        &["config", "--worktree"][..],
         &["models", "--worktree-dir", "x"],
         &["--resume", "--worktree"],
         &["-c", "--worktree", "-p", "go"],

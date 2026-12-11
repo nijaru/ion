@@ -1,6 +1,6 @@
 use std::{
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use ion_coding::{
@@ -8,7 +8,6 @@ use ion_coding::{
     config::{CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, UiSettings},
 };
 use ion_core::{Seq, SqliteHistory};
-use ion_runtime::Policy;
 use serde::Serialize;
 
 use crate::{Result, args::RouteArgs, setup};
@@ -190,115 +189,8 @@ pub fn config(json: bool) -> Result<()> {
     Ok(out.flush()?)
 }
 
-#[derive(Serialize)]
-struct DoctorReport {
-    active: Option<DoctorRoute>,
-    credential: Option<Credential>,
-    route_error: Option<String>,
-    codex_auth: AuthStatus,
-    session_dir: PathBuf,
-    session_error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct DoctorRoute {
-    provider: String,
-    model: String,
-}
-
-pub fn doctor(model: Option<&str>, json: bool) -> Result<bool> {
-    let home = IonHome::resolve()?;
-    let cfg = home.load();
-    let mut active = None;
-    let mut credential = None;
-    let route_error = (|| -> Result<()> {
-        let cfg = cfg
-            .as_ref()
-            .map_err(|err| io::Error::other(err.to_string()))?;
-        let route = setup::select(cfg, model)?;
-        active = Some(DoctorRoute {
-            provider: route.provider.clone(),
-            model: route.model.clone(),
-        });
-        credential = home.route_credential(&route)?;
-        setup::build_provider(&home, &route)?;
-        Ok(())
-    })()
-    .err()
-    .map(|err| err.to_string());
-    let report = DoctorReport {
-        active,
-        credential,
-        route_error,
-        codex_auth: AuthStore::new(home.clone()).status(),
-        session_dir: home.sessions(),
-        session_error: home.check_session_dir().err().map(|err| err.to_string()),
-    };
-    let compaction = cfg.ok().map(|cfg| cfg.compaction);
-    let mut out = io::stdout().lock();
-    if json {
-        #[derive(Serialize)]
-        struct Report<'a> {
-            #[serde(flatten)]
-            report: &'a DoctorReport,
-            compaction: Option<&'a CompactionSettings>,
-            execution_policy: String,
-        }
-        line(
-            &mut out,
-            &Report {
-                report: &report,
-                compaction: compaction.as_ref(),
-                execution_policy: format!("{:?}", Policy::default().permissions),
-            },
-        )?;
-    } else {
-        writeln!(out, "Offline headless preflight (no provider request)")?;
-        doctor_text(&mut out, &report)?;
-        writeln!(out, "execution policy: {}", Policy::default())?;
-        if let Some(cfg) = compaction {
-            writeln!(out, "auto compaction: {}", enabled(cfg.enabled))?;
-            writeln!(out, "compaction hints: {}", enabled(cfg.hints))?;
-            if let Some(model) = cfg.model {
-                writeln!(out, "compaction model: {model}")?;
-            }
-        }
-    }
-    out.flush()?;
-    Ok(report.route_error.is_none() && report.session_error.is_none())
-}
-
 fn enabled(on: bool) -> &'static str {
     if on { "enabled" } else { "disabled" }
-}
-
-fn doctor_text(out: &mut impl Write, report: &DoctorReport) -> io::Result<()> {
-    if let Some(route) = &report.active {
-        writeln!(
-            out,
-            "Active route {}/{}  {}",
-            route.provider,
-            route.model,
-            if route.provider == CODEX_PROVIDER_ID {
-                report.codex_auth.label()
-            } else {
-                source(report.credential.as_ref())
-            }
-        )?;
-    }
-    writeln!(
-        out,
-        "openai-codex subscription: {}",
-        report.codex_auth.label()
-    )?;
-    if let Some(err) = &report.route_error {
-        writeln!(out, "Route error: {err}")?;
-    }
-    write!(out, "Sessions {}", report.session_dir.display())?;
-    match &report.session_error {
-        Some(err) => writeln!(out, "  {err}"),
-        None => writeln!(out, "  writable"),
-    }
 }
 
 fn route_source(route: &Route, credential: Option<&Credential>, codex: &AuthStatus) -> String {

@@ -106,7 +106,7 @@ fn decode(s: &str) -> Value {
 }
 
 #[tokio::test]
-async fn version_models_use_and_doctor() {
+async fn version_models_and_use() {
     let cli = Cli::new();
     assert_eq!(
         success(cli.run(&["--version"]).await).trim(),
@@ -116,29 +116,20 @@ async fn version_models_use_and_doctor() {
     for id in ["openai", "openai-codex", "anthropic", "google"] {
         assert!(models.contains(id));
     }
-    assert!(!cli.run(&["doctor"]).await.status.success());
-
     cli.use_local("http://127.0.0.1:8080/v1").await;
-    let report = decode(&success(cli.run(&["doctor", "--json"]).await));
-    assert_eq!(report["active"]["provider"], "local");
-    assert!(report["credential"].is_null());
-    assert!(report["session_error"].is_null());
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(report["active"], "local/test");
     let models = decode(&success(cli.run(&["--json", "models"]).await));
     assert_eq!(models["routes"][0]["model"], "test");
 
     success(cli.run(&["use", "openai", "test"]).await);
-    let out = cli.run(&["doctor"]).await;
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8(out.stdout)
-            .unwrap()
-            .contains("OPENAI_API_KEY (missing)")
+    let models = success(cli.run(&["models"]).await);
+    assert!(models.contains("OPENAI_API_KEY (missing)"));
+    let out = success(
+        run(cli.cmd(["models", "--json"]).env("OPENAI_API_KEY", "fixture-secret-value")).await,
     );
-    for args in [&["doctor", "--json"][..], &["models", "--json"][..]] {
-        let out = success(run(cli.cmd(args).env("OPENAI_API_KEY", "fixture-secret-value")).await);
-        assert!(out.contains("OPENAI_API_KEY"));
-        assert!(!out.contains("fixture-secret-value"));
-    }
+    assert!(out.contains("OPENAI_API_KEY"));
+    assert!(!out.contains("fixture-secret-value"));
 }
 
 #[tokio::test]

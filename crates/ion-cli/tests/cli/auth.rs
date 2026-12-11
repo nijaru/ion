@@ -299,32 +299,7 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
     assert_eq!(doc["codex_auth"]["status"], "ready");
     assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
 
-    let out = run(cli
-        .cmd(["doctor", "--json"])
-        .env("ION_OAUTH_ISSUER", &issuer)
-        .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex")))
-    .await;
-    let doc = decode(&checked(out));
-    assert_eq!(doc["codex_auth"]["status"], "ready");
-    assert_eq!(doc["codex_auth"]["detail"]["account_id"], "cli-account");
-    assert!(doc["route_error"].is_null());
-
-    for var in ["ION_OAUTH_ISSUER", "ION_CODEX_ENDPOINT"] {
-        let out = run(cli
-            .cmd(["doctor", "--json"])
-            .env(var, "https://invalid.example"))
-        .await;
-        assert!(!out.status.success());
-        let text = String::from_utf8(out.stdout).unwrap();
-        redacted(&text);
-        let doc = decode(&text);
-        assert_eq!(doc["codex_auth"]["status"], "ready");
-        let err = doc["route_error"].as_str().unwrap();
-        assert!(err.contains(var) && err.contains("loopback"));
-        assert!(!err.contains("https://invalid.example"));
-    }
     assert!(checked(cli.run(&["models"]).await).contains("(subscription, CodexResponses)  ready"));
-    assert!(checked(cli.run(&["doctor"]).await).contains("openai-codex subscription: ready"));
     let mut cmd = cli.cmd(["--no-session", "-p", "hello", "--no-tools"]);
     cmd.env("ION_OAUTH_ISSUER", &issuer)
         .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex"))
@@ -365,18 +340,14 @@ async fn login_refresh_device_relogin_offline_reports_and_logout() {
         "Already signed out of openai-codex"
     );
     assert_eq!(fs::read(&config).unwrap(), saved);
-    let out = cli.run(&["doctor", "--json"]).await;
-    assert!(!out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    redacted(&text);
-    let doc = decode(&text);
+    let doc = decode(&checked(cli.run(&["models", "--json"]).await));
     assert_eq!(doc["codex_auth"]["status"], "signed_out");
-    assert!(
-        doc["route_error"]
-            .as_str()
-            .unwrap()
-            .contains("run ion login")
-    );
+    let out = cli.run(&["--no-session", "-p", "hello"]).await;
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    redacted(&err);
+    assert!(err.contains("run ion login"));
 }
 
 #[cfg(unix)]

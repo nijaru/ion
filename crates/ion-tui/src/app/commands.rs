@@ -200,7 +200,7 @@ impl Menu {
         let row = self.picker.selected()?;
         match row.id {
             Choice::Model(_) if !row.available => {
-                Some("Unavailable: check /login or run ion doctor")
+                Some("Unavailable: check /login or route configuration")
             }
             Choice::Setting(setting) => Some(setting.description()),
             _ => None,
