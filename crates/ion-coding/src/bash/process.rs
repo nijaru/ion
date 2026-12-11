@@ -8,11 +8,7 @@ use std::{
     time::Duration,
 };
 
-use nix::{
-    errno::Errno,
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use nix::unistd::Pid;
 use tokio::{
     io::AsyncReadExt,
     process::{Child, Command},
@@ -24,7 +20,7 @@ use ion_runtime::{Policy, ToolContext, ToolError, ToolOutput};
 use super::{super::CAP, capture::Capture};
 use crate::{
     ChildEnv,
-    process_watch::{Exit, Watch},
+    process_watch::{Exit, Group, Watch},
     sandbox,
 };
 
@@ -92,6 +88,7 @@ pub(super) async fn run(
     let mut drain: Option<Drain> = None;
     let mut drained = true;
     let mut cleanup = None;
+    let mut kill = Ok(());
     let mut poll = tokio::time::interval(Duration::from_millis(10));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while reaped.is_none() || out_open || err_open {
@@ -99,8 +96,8 @@ pub(super) async fn run(
             biased;
             () = ctx.cancel.cancelled(), if reason.is_none() && reaped.is_none() => {
                 reason = Some("Command cancelled.".to_owned());
-                cleanup = group.kill().err();
-                if cleanup.is_some() {
+                kill = group.kill();
+                if kill.is_err() {
                     let _ = child.start_kill();
                 }
             }
@@ -118,22 +115,29 @@ pub(super) async fn run(
                         Exit::Running
                     }
                 };
-                if exit.exited() || cleanup.is_some() {
+                if exit.exited() || cleanup.is_some() || kill.is_err() {
                     if exit.reaped() {
                         group.0 = None;
                     }
-                    let err = group.kill_after_exit(exit.exited()).err();
-                    group.0 = None;
-                    if err.is_some() || !exit.exited() {
+                    if kill.is_ok() {
+                        kill = group.kill();
+                    }
+                    if kill.is_err() || !exit.exited() {
                         let _ = child.start_kill();
                     }
-                    cleanup = cleanup.or(err);
-                    reaped = Some(child.wait().await);
+                    let waited = child.wait().await;
+                    if waited.is_ok() {
+                        kill = group.reaped(kill);
+                    } else {
+                        group.0 = None;
+                    }
+                    cleanup = cleanup.or_else(|| kill.err().map(|err| err.to_string()));
+                    reaped = Some(waited);
                     drain = Some(Drain::new());
                 } else if expired {
                     reason = Some(format!("Command timed out after {}s.", timeout.map_or(0.0, |t| t.as_secs_f64())));
-                    cleanup = group.kill().err();
-                    if cleanup.is_some() {
+                    kill = group.kill();
+                    if kill.is_err() {
                         let _ = child.start_kill();
                     }
                 }
@@ -236,32 +240,6 @@ async fn at(t: Option<Instant>) {
         Some(t) if Instant::now() < t => sleep_until(t).await,
         Some(_) => {}
         None => pending().await,
-    }
-}
-
-struct Group(Option<Pid>);
-
-impl Group {
-    fn kill(&mut self) -> Result<(), String> {
-        self.kill_after_exit(false)
-    }
-
-    fn kill_after_exit(&mut self, exited: bool) -> Result<(), String> {
-        if let Some(pid) = self.0 {
-            match killpg(pid, Signal::SIGKILL) {
-                Ok(()) | Err(Errno::ESRCH) => self.0 = None,
-                // Darwin reports EPERM when the group contains only its zombie leader.
-                Err(Errno::EPERM) if cfg!(target_vendor = "apple") && exited => self.0 = None,
-                Err(err) => return Err(err.to_string()),
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = self.kill();
     }
 }
 

@@ -1,6 +1,43 @@
 use nix::{errno::Errno, unistd::Pid};
 use tokio::process::Child;
 
+pub(crate) struct Group(pub(crate) Option<Pid>);
+
+impl Group {
+    pub(crate) fn kill(&mut self) -> Result<(), Errno> {
+        use nix::sys::signal::{Signal, killpg};
+        if let Some(pid) = self.0 {
+            match killpg(pid, Signal::SIGKILL) {
+                Ok(()) | Err(Errno::ESRCH) => {}
+                Err(err) => return Err(err),
+            }
+            self.0 = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reaped(&mut self, kill: Result<(), Errno>) -> Result<(), Errno> {
+        // Never signal this numeric group again once the leader's PID can be reused.
+        let pid = self.0.take();
+        // Darwin can deny SIGKILL to a group containing only a zombie. After
+        // wait, a signal-zero probe can confirm that no members remain.
+        if cfg!(target_vendor = "apple")
+            && kill == Err(Errno::EPERM)
+            && let Some(pid) = pid
+            && nix::sys::signal::killpg(pid, None) == Err(Errno::ESRCH)
+        {
+            return Ok(());
+        }
+        kill
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = self.kill();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Exit {
     Running,

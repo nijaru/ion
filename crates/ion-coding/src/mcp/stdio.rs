@@ -25,6 +25,8 @@ use super::{
     config,
 };
 use crate::ChildEnv;
+#[cfg(unix)]
+use crate::process_watch::Group;
 
 pub(super) struct Stdio {
     #[cfg(unix)]
@@ -303,49 +305,6 @@ pub(super) fn environment(cfg: &config::Stdio, env: &ChildEnv) -> Vec<(String, O
     inherited
         .chain(cfg.env.iter().map(|(key, val)| (key.clone(), val.into())))
         .collect()
-}
-
-#[cfg(unix)]
-struct Group(Option<nix::unistd::Pid>);
-
-#[cfg(unix)]
-impl Group {
-    fn kill(&mut self) -> Result<(), nix::errno::Errno> {
-        use nix::{
-            errno::Errno,
-            sys::signal::{Signal, killpg},
-        };
-        if let Some(pid) = self.0 {
-            match killpg(pid, Signal::SIGKILL) {
-                Ok(()) | Err(Errno::ESRCH) => {}
-                Err(err) => return Err(err),
-            }
-            self.0 = None;
-        }
-        Ok(())
-    }
-
-    fn reaped(&mut self, kill: Result<(), nix::errno::Errno>) -> Result<(), nix::errno::Errno> {
-        // Never signal this numeric group again once the leader's PID can be reused.
-        let pid = self.0.take();
-        // Darwin can deny SIGKILL to a group containing only a zombie. After
-        // wait, a signal-zero probe can confirm that no members remain.
-        if cfg!(target_vendor = "apple")
-            && kill == Err(nix::errno::Errno::EPERM)
-            && let Some(pid) = pid
-            && nix::sys::signal::killpg(pid, None) == Err(nix::errno::Errno::ESRCH)
-        {
-            return Ok(());
-        }
-        kill
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = self.kill();
-    }
 }
 
 #[cfg(all(
