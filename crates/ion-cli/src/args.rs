@@ -199,7 +199,7 @@ impl Cli {
 
 #[derive(Args, Clone, Default)]
 pub struct Tuning {
-    /// Built-in tool allowlist or signed deltas, separated by commas.
+    /// Built-in tool allowlist or signed deltas (e.g. +subagent), comma-separated.
     #[arg(
         short,
         long,

@@ -15,6 +15,7 @@ pub struct ToolSelection<'a> {
 pub fn select_tools(
     env: ChildEnv,
     opts: ToolSelection<'_>,
+    optional: Vec<Arc<dyn Tool>>,
 ) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
     if opts.no_tools {
         return Ok(Vec::new());
@@ -28,6 +29,7 @@ pub fn select_tools(
     };
     let mut available = read_only;
     available.extend(base.into_iter().filter(|tool| tool.spec().name != "read"));
+    available.extend(optional);
     if let Some(raw) = opts.tools {
         let names: Vec<_> = names(raw).collect();
         let delta = names.iter().any(|s| s.starts_with(['+', '-']));

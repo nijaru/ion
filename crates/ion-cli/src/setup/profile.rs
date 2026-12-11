@@ -109,9 +109,8 @@ impl Setup {
         }
     }
 
-    pub(super) fn subagent(&self) -> Option<Arc<dyn ion_runtime::Tool>> {
-        (!self.opts.read_only && !self.opts.tuning.no_tools)
-            .then(|| Arc::new(SubagentTool::with_resolver(self.resolver())) as _)
+    pub(super) fn subagent(&self) -> Arc<dyn ion_runtime::Tool> {
+        Arc::new(SubagentTool::with_resolver(self.resolver()))
     }
 
     pub(super) fn tools(
@@ -128,8 +127,8 @@ impl Setup {
                 no_tools: t.no_tools,
                 read_only: opts.read_only,
             },
+            vec![self.subagent()],
         )?;
-        tools.extend(self.subagent());
         if let Some(mcp) = mcp {
             tools = mcp.tools_with_discovery(tools);
         }

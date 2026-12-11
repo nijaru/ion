@@ -137,7 +137,7 @@ fn selection_preserves_default_and_read_only_authority() {
         ["read", "write", "edit", "bash"]
     );
     assert_eq!(names(read_only_tools()), ["read", "grep", "find", "ls"]);
-    let select = |opts| select_tools(ChildEnv::default(), opts).map(names);
+    let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
     assert_eq!(
         select(ToolSelection {
             tools: Some("ls, read,grep,ls"),

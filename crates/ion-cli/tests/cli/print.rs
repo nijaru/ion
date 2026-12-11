@@ -272,14 +272,23 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     for (extra, names) in [
+        (&[][..], &["bash", "edit", "read", "write"][..]),
         (&["--read-only"][..], &["find", "grep", "ls", "read"][..]),
         (
             &["-t", "+grep,-bash"],
-            &["edit", "grep", "read", "subagent", "write"],
+            &["edit", "grep", "read", "write"],
         ),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
-            &["ls", "read", "subagent"],
+            &["ls", "read"],
+        ),
+        (
+            &["--tools", "+subagent"],
+            &["bash", "edit", "read", "subagent", "write"],
+        ),
+        (
+            &["--tools", "read,subagent", "--exclude-tools", "subagent"],
+            &["read"],
         ),
         (&["--no-tools"], &[]),
         (
@@ -290,7 +299,6 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
                 "compact",
                 "edit",
                 "read",
-                "subagent",
                 "write",
             ],
         ),

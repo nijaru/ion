@@ -193,7 +193,14 @@ out["output"]
         );
     });
     let out = run(cli
-        .cmd(["-p", "use the MCP tool", "--no-session", "--code-mode"])
+        .cmd([
+            "-p",
+            "use the MCP tool",
+            "--no-session",
+            "--code-mode",
+            "--tools",
+            "+subagent",
+        ])
         .env("ION_FIXTURE_CREDENTIAL", "fixture-secret"))
     .await;
     assert_eq!(success(out), "done\n");

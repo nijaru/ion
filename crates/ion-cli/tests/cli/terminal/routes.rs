@@ -66,7 +66,7 @@ async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
     let cli = Cli::new();
     let save_routes = |addr| save(&cli, vec![route("parent", addr), route("child", addr)]);
     save_routes(old.local_addr().unwrap());
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+subagent"]));
     tty.ready().await;
     save_routes(new.local_addr().unwrap());
     tty.send("/model local/parent\r").await;

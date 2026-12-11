@@ -100,11 +100,14 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 `--append-system-prompt` accept literal text or a regular file path.
 
 - `--tools` selects built-ins with a comma-separated allowlist or signed
-  deltas. `--exclude-tools` removes built-ins by name. `--read-only` starts
-  with `read,grep,find,ls` and omits subagents and MCP. Explicit
+  deltas. The default is `read,write,edit,bash`; opt into delegation with
+  `--tools +subagent`. `--exclude-tools` removes built-ins by name.
+  `--read-only` starts with `read,grep,find,ls` and rejects subagents and
+  write/shell tools; it omits MCP. Explicit
   `--code-mode` can call only the tools available in that session.
   `--no-tools` disables all model-callable tools, including Code Mode,
-  subagents, MCP, and the compact tool.
+  subagents, MCP, and the compact tool. A paused turn from an older build
+  may require `--tools +subagent` to restore its original tool authority.
 - `--thinking` (alias `--effort`) accepts `off`, `minimal`, `low`, `medium`,
   `high`, or `xhigh`, subject to the model capabilities. `off` omits the
   reasoning-effort request rather than guaranteeing the provider does no

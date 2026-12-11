@@ -32,11 +32,12 @@ impl Host<'_> {
         let mut setup = self.setup.clone();
         setup.cfg = Arc::new(cfg);
         if env == self.scope.borrow().env {
-            let update = setup
-                .subagent()
-                .map(|tool| ToolCatalog::new([tool]))
-                .transpose()?;
-            return Ok((update.map(ToolUpdate::Overlay), None));
+            let update = if session.catalog().iter_specs().any(|s| s.name == "subagent") {
+                Some(ToolUpdate::Overlay(ToolCatalog::new([setup.subagent()])?))
+            } else {
+                None
+            };
+            return Ok((update, None));
         }
         setup.env = env.clone();
         let mcp = setup.mcp();
