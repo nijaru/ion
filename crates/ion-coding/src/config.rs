@@ -388,6 +388,12 @@ impl IonHome {
         .err()
         .map(|err| err.to_string());
         let session_dir = self.sessions();
+        // A fresh home has no sessions directory yet; creating it (as
+        // save/open would) keeps the probe about writability, not about
+        // a missing parent leaking a raw temp-path IO error.
+        if !session_dir.exists() {
+            let _ = ion_core::sqlite::create_private_dir_all(&session_dir);
+        }
         let session_error = tempfile::NamedTempFile::new_in(&session_dir)
             .and_then(tempfile::NamedTempFile::close)
             .err()
