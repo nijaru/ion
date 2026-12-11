@@ -460,6 +460,7 @@ fn wait_page(app: &mut TuiApp) {
         .wait();
 }
 
+#[test]
 fn idle_scheduler_finishes_pages_and_resumes_after_append() {
     use crate::ShadowDiff;
     use ion_core::{SqliteHistory, SqliteJournal};
@@ -515,6 +516,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         assert!(app.render(now, &mut out).unwrap().is_none());
     }
 }
+
 fn filler(marker: &str) -> String {
     let mut text = String::new();
     if !marker.is_empty() {
