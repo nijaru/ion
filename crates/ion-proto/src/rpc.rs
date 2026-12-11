@@ -155,7 +155,6 @@ enum End<'a> {
 
 const MAX_PENDING: usize = 128;
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
-const CONTROL_RESERVE: usize = 2;
 
 type InFlight<'a> = futures_util::stream::FuturesUnordered<
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize, ProtoError>> + Send + 'a>>,
@@ -197,9 +196,15 @@ async fn commands<'a>(
                     Err(err) => return Err(err.into()),
                 };
                 if !matches!(&req, Ok(Request { cmd: Command::Close { .. }, .. })) {
+                    // Interrupt is the escape hatch: admit it regardless of
+                    // pending count/bytes. Its future dispatches before
+                    // sending, so the stop lands even when nothing else can
+                    // make wire progress.
                     let urgent = matches!(&req, Ok(Request { cmd: Command::Interrupt, .. }));
-                    let limit = MAX_PENDING + if urgent { CONTROL_RESERVE } else { 0 };
-                    if in_flight.len() >= limit || pending.saturating_add(bytes) > MAX_PENDING_BYTES {
+                    if !urgent
+                        && (in_flight.len() >= MAX_PENDING
+                            || pending.saturating_add(bytes) > MAX_PENDING_BYTES)
+                    {
                         return Err(ProtoError::Backpressure);
                     }
                     pending += bytes;
