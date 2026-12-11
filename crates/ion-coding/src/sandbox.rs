@@ -359,12 +359,12 @@ fn add_beneath(ruleset: libc::c_int, path: &Path, allowed: u64) -> std::io::Resu
         allowed_access_fs: allowed,
         parent_fd: parent,
     };
-    // LANDLOCK_RULE_PATH_BENEATH = 0.
+    // LANDLOCK_RULE_PATH_BENEATH = 1.
     let rc = unsafe {
         libc::syscall(
             libc::SYS_landlock_add_rule,
             ruleset,
-            0u32,
+            1u32,
             &attr as *const PathBeneath,
             0u32,
         )
