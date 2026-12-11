@@ -607,6 +607,21 @@ pub(super) fn fork_state(
         return Err(storage("fork destination session does not match"));
     }
     if format == super::FORK_PENDING {
+        let pristine: bool = db
+            .query_row(
+                "SELECT last_turn = 0 AND last_activity_ms IS NULL AND root_workspace IS NULL
+                AND NOT EXISTS (SELECT 1 FROM fork_origin)
+                AND NOT EXISTS (SELECT 1 FROM entries)
+                AND NOT EXISTS (SELECT 1 FROM artifacts)
+                AND NOT EXISTS (SELECT 1 FROM artifact_chunks)
+             FROM meta WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite)?;
+        if !pristine {
+            return Err(storage("pending fork contains unexpected data"));
+        }
         return Ok(ForkState::Pending);
     }
     if format != FORMAT {

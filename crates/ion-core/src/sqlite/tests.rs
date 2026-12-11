@@ -619,8 +619,57 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
         Some("/root")
     );
 
-    // Publication reconciliation distinguishes published, pending, and
-    // ambiguous destinations.
+    let failed = dir.join("failed.db");
+    let err =
+        SqliteJournal::fork_with_commit(&src, &failed, SessionId("failed".into()), &cut, |tx| {
+            tx.execute_batch(
+                "PRAGMA defer_foreign_keys = ON;
+                 INSERT INTO artifact_chunks VALUES ('missing', 0, x'00');",
+            )
+            .unwrap();
+            let err = tx.commit().unwrap_err();
+            assert_eq!(
+                err.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            );
+            Err(err)
+        })
+        .unwrap_err();
+    assert!(matches!(err, JournalError::CommitUncertain(_)));
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        assert!(!dir.join(format!("failed.db{suffix}")).exists());
+    }
+
+    let unknown = dir.join("unknown.db");
+    let err =
+        SqliteJournal::fork_with_commit(&src, &unknown, SessionId("unknown".into()), &cut, |tx| {
+            tx.execute("UPDATE meta SET format_version = 0", [])
+                .unwrap();
+            tx.commit().unwrap();
+            Err(rusqlite::Error::InvalidQuery)
+        })
+        .unwrap_err();
+    assert!(matches!(err, JournalError::Storage(_)));
+    assert!(unknown.exists());
+    assert!(SqliteHistory::open(&unknown).is_err());
+
+    let lost = dir.join("lost.db");
+    let head = SqliteJournal::fork_with_commit(&src, &lost, SessionId("lost".into()), &cut, |tx| {
+        tx.commit().unwrap();
+        Err(rusqlite::Error::InvalidQuery)
+    })
+    .unwrap();
+    assert_eq!(head.rev, cut.through);
+    assert_eq!(
+        SqliteJournal::open_existing(&lost)
+            .unwrap()
+            .head()
+            .unwrap()
+            .rev,
+        head.rev
+    );
+
+    // A pending marker alone cannot authorize deletion of a populated fork.
     let fork_id = SessionId("fork".into());
     let dst_conn = Connection::open(&dst).unwrap();
     assert!(matches!(
@@ -630,10 +679,8 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
     dst_conn
         .execute("UPDATE meta SET format_version = 0 WHERE id = 1", [])
         .unwrap();
-    assert!(matches!(
-        read::fork_state(&dst_conn, &fork_id, &cut).unwrap(),
-        read::ForkState::Pending
-    ));
+    assert!(SqliteHistory::open(&dst).is_err());
+    assert!(read::fork_state(&dst_conn, &fork_id, &cut).is_err());
     dst_conn
         .execute("UPDATE meta SET format_version = 4 WHERE id = 1", [])
         .unwrap();

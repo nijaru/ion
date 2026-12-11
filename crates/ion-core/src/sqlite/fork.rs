@@ -17,6 +17,16 @@ impl SqliteJournal {
         session: SessionId,
         cut: &ForkCut,
     ) -> Result<JournalHead, JournalError> {
+        Self::fork_with_commit(src, dst, session, cut, |tx| tx.commit())
+    }
+
+    pub(super) fn fork_with_commit(
+        src: &Path,
+        dst: &Path,
+        session: SessionId,
+        cut: &ForkCut,
+        commit: impl FnOnce(rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
+    ) -> Result<JournalHead, JournalError> {
         let through = cut.through;
         if session == cut.session || session == cut.root {
             return Err(storage("fork requires a new session identity"));
@@ -31,10 +41,9 @@ impl SqliteJournal {
         // so tampering cannot be laundered into a clean child.
         read::verified_through(&source, through)?;
         let dst = new_path(dst)?;
-        let (lease, _) = Lease::open(dst.clone(), permissions::Open::New)?;
+        let (lease, _) = Lease::open(dst, permissions::Open::New)?;
         // A crash before the copy commits must not publish an empty session.
         let mut dest = Self::create(lease, session.clone(), true, FORK_PENDING, None)?;
-        let mut publishing = false;
         let copied = (|| -> Result<JournalHead, JournalError> {
             let tx = dest.db.transaction().map_err(sqlite)?;
             let head = copy_prefix(&source, &tx, session.clone(), through)?;
@@ -65,62 +74,61 @@ impl SqliteJournal {
             .map_err(sqlite)?;
             // Validate the destination while publication can still roll back.
             let verified = read::verified_cut(&tx, |_| {})?;
-            publishing = true;
-            finish(&mut dest.fenced, tx.commit())?;
+            finish(&mut dest.fenced, commit(tx))?;
             dest.writable()?;
             Ok(verified)
         })();
-        // After a publication attempt, a lost acknowledgment is not
-        // evidence that the commit failed: reconcile against the
-        // destination itself. Published forks report success, pending
-        // forks still under our lease are reclaimed, anything else is
-        // preserved for inspection.
-        if let Err(dest_err) = &copied
-            && publishing
-        {
-            // Reconciliation errors are attached, not swallowed: the
-            // operator needs to know whether the destination was merely
-            // pending or unreadable.
-            let state = SqliteHistory::open(&dst).and_then(|history| {
-                history
-                    .snapshot()
-                    .and_then(|snap| read::fork_state(&snap, &session, cut))
-            });
-            match state {
-                Ok(read::ForkState::Published(head)) => return Ok(head),
-                Ok(read::ForkState::Pending)
-                    if dest
-                        ._lease
-                        .as_ref()
-                        .is_some_and(|lease| lease.verify_lease().is_ok()) =>
-                {
-                    drop(dest);
-                    unlink_fork(&dst);
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    return Err(JournalError::Storage(format!(
-                        "fork publication failed: {dest_err}; destination reconciliation also failed: {err}"
-                    )));
-                }
-            }
-            return copied;
+        match copied {
+            Ok(head) => Ok(head),
+            Err(err) => match dest.reconcile(&session, cut) {
+                Ok(read::ForkState::Published(head)) => Ok(head),
+                Ok(read::ForkState::Pending) => Err(err),
+                Err(other) => Err(storage(format!(
+                    "fork failed: {err}; destination reconciliation also failed: {other}"
+                ))),
+            },
         }
-        if copied.is_err() && !publishing && dest.writable().is_ok() {
-            // Never unlink a replacement path after relinquishing the lease.
-            unlink_fork(&dst);
+    }
+
+    fn reconcile(
+        mut self,
+        session: &SessionId,
+        cut: &ForkCut,
+    ) -> Result<read::ForkState, JournalError> {
+        // A fenced writer may inspect committed state, never its own uncommitted copy.
+        let lease = self._lease.as_ref().ok_or(JournalError::Fenced)?;
+        lease.verify_lease()?;
+        permissions::verify_db(&self.db)?;
+        if !self.db.is_autocommit() {
+            return Err(storage("fork transaction still active"));
         }
-        copied
+        let tx = self.db.transaction().map_err(sqlite)?;
+        let state = read::fork_state(&tx, session, cut)?;
+        tx.rollback().map_err(sqlite)?;
+        permissions::verify_db(&self.db)?;
+        lease.verify_lease()?;
+        if matches!(state, read::ForkState::Pending) {
+            // Close SQLite before removing sidecars, but keep the leased inode
+            // in place until no further cleanup can touch a successor's files.
+            self.db.close().map_err(|(_, err)| sqlite(err))?;
+            unlink_fork(lease)?;
+        }
+        Ok(state)
     }
 }
 
-fn unlink_fork(dst: &Path) {
-    let base = dst.as_os_str().to_os_string();
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut path = base.clone();
+fn unlink_fork(lease: &Lease) -> Result<(), JournalError> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        lease.verify_lease()?;
+        let mut path = lease.path().as_os_str().to_os_string();
         path.push(suffix);
-        let _ = fs::remove_file(Path::new(&path));
+        match fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(storage(err)),
+            _ => {}
+        }
     }
+    lease.verify_lease()?;
+    fs::remove_file(lease.path()).map_err(storage)
 }
 
 fn copy_prefix(
