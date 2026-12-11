@@ -608,7 +608,7 @@ fn fold(
     let mut head = JournalHead::empty(meta.session);
     let mut spans: HashSet<ArtifactId> = HashSet::new();
     let mut stmt = db
-        .prepare(&match through {
+        .prepare(match through {
             Some(_) => "SELECT seq, body, kind, turn, req_key, input_hash FROM entries WHERE seq <= ?1 ORDER BY seq",
             None => "SELECT seq, body, kind, turn, req_key, input_hash FROM entries ORDER BY seq",
         })
