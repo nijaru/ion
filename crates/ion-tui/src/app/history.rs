@@ -44,6 +44,7 @@ pub(super) struct Search {
     full: Option<Full>,
     live: Vec<Hit>,
     selected: usize,
+    restore: Option<Hit>,
     scanned: Option<Committed>,
     live_dirty: bool,
     live_lead: bool,
@@ -145,6 +146,7 @@ impl Search {
     fn query_changed(&mut self) {
         self.scanned = None;
         self.full = None;
+        self.restore = None;
         self.steps = 0;
         self.jump = true;
         self.live_changed();
@@ -223,6 +225,9 @@ impl TuiApp {
         };
         let reset = search.scanned != Some(stamp);
         if reset {
+            if !search.jump && search.restore.is_none() {
+                search.restore = old;
+            }
             search.next = 0;
             search.committed.clear();
             search.full = None;
@@ -294,10 +299,28 @@ impl TuiApp {
             search.live_dirty = false;
             search.live_lead = lead;
         }
-        if search.jump && search.preview_pending {
+        if (search.jump || search.restore.is_some()) && search.preview_pending {
             return;
         }
-        if jump && (!search.committed.is_empty() || !search.live.is_empty()) {
+        if let Some(hit) = search.restore {
+            let hits = || {
+                search
+                    .committed
+                    .iter()
+                    .chain(search.full_hits())
+                    .chain(&search.live)
+            };
+            let index = hits().position(|h| *h == hit).or_else(|| {
+                let id = hit.item()?;
+                hits().position(|h| h.item() == Some(id))
+            });
+            if index.is_none() && search.full.as_ref().is_some_and(|f| !f.done) {
+                return;
+            }
+            search.restore = None;
+            search.selected =
+                index.unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
+        } else if jump && (!search.committed.is_empty() || !search.live.is_empty()) {
             search.selected = self.viewport.nearest_hit(
                 items,
                 live.iter().map(|rows| rows.len()).sum(),
@@ -392,6 +415,7 @@ impl TuiApp {
                 if search.jump {
                     search.steps += by;
                 } else if search.len() != 0 {
+                    search.restore = None;
                     let n = search.len();
                     search.selected = (search.selected + if by < 0 { n - 1 } else { 1 }) % n;
                     if let Some(hit) = search.hit() {

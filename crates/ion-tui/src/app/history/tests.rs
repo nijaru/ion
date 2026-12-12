@@ -594,6 +594,25 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
 }
 
 #[test]
+fn resize_preserves_a_match_beyond_the_first_scan_batch() {
+    let mut app = TuiApp::new(80, 8);
+    for i in 1..=40 {
+        tool(
+            &mut app,
+            i,
+            "read",
+            if i == 40 { "late needle" } else { "other" }.into(),
+        );
+    }
+    keys(&mut app, b"\x0f\x1b[102;6uneedle");
+    finish_previews(&mut app);
+    assert!(highlighted(&mut app).contains("needle"));
+    app.resize(62, 8);
+    finish_previews(&mut app);
+    assert!(highlighted(&mut app).contains("needle"));
+}
+
+#[test]
 fn query_edit_mid_scan_reflects_only_the_new_query() {
     use ion_core::SqliteHistory;
 
