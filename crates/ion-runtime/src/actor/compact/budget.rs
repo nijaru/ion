@@ -1,66 +1,97 @@
-use ion_core::{AttemptId, Entry, Record, Seq, project_pruned};
-use ion_wire::Message;
+use std::borrow::Cow;
 
-use crate::RuntimeProfile;
+use ion_core::{AttemptId, ContextConfig, Entry, MachineError, Record, Seq, project_pruned};
+use ion_wire::{Message, ModelContext, ReplaySource};
 
-// A provider overflow can occur below our estimate of its window. Retrying must
-// shrink the rejected request, not just fit the configured limit.
-pub(super) fn limit(
-    records: &[Record],
-    p: &RuntimeProfile,
-    envelope: usize,
-    overflow: bool,
-) -> usize {
-    let limit = p
-        .context
-        .max_input_bytes
-        .saturating_sub(p.context.reply_reserve_bytes);
-    if !overflow {
-        return limit;
-    }
-    let rejected = ion_core::context::estimate_with_recent(
-        records,
-        &p.replay_source(),
-        p.context.keep_recent_turns,
-        envelope,
-    );
-    limit.min(rejected.saturating_sub(1))
+use super::context::attempt_context;
+use crate::{RuntimeError, actor::store::Owner};
+
+pub(super) struct Budget<'a> {
+    pub records: Cow<'a, [Record]>,
+    pub source: ReplaySource,
+    pub limit: usize,
+    pub checkpoint: usize,
+    pub rev: Seq,
+    cfg: &'a ContextConfig,
+    overflow: Option<AttemptId>,
 }
 
-pub(super) fn fits(
-    records: &[Record],
-    p: &RuntimeProfile,
-    envelope: usize,
-    rev: Seq,
-    entry: &Entry,
-    limit: usize,
-    overflow: Option<AttemptId>,
-) -> bool {
-    let Some(seq) = rev.0.checked_add(1) else {
-        return false;
-    };
-    let Entry::Compaction {
-        covered_through, ..
-    } = entry
-    else {
-        return false;
-    };
-    let keep = records.partition_point(|r| r.seq <= *covered_through);
-    let mut records = records[keep..].to_vec();
-    records.push(Record {
-        seq: Seq(seq),
-        entry: entry.clone(),
-    });
-    let target = p.replay_source();
-    ion_core::context::estimate_with_recent(
-        &records,
-        &target,
-        p.context.keep_recent_turns,
-        envelope,
-    ) <= limit
-        || overflow
-            .and_then(|attempt| project_pruned(&records, attempt, &target, &p.context, envelope))
-            .is_some_and(|(_, out)| out.estimated_bytes <= limit)
+impl<'a> Budget<'a> {
+    pub fn new(
+        s: &'a Owner,
+        desired: ModelContext,
+        cfg: &'a ContextConfig,
+        overflow: Option<AttemptId>,
+    ) -> Result<Self, RuntimeError> {
+        let (head, mut env) = s.envelope(desired)?;
+        let mut limit = cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes);
+        let records = if overflow.is_some() {
+            let active = head.active.ok_or(MachineError::NoActiveTurn)?;
+            attempt_context(s.context(), active.last_attempt_input_rev)
+        } else {
+            Cow::Borrowed(s.context())
+        };
+        // Compare the rejected request (with its full history) to a fresh
+        // checkpoint. A retry must shrink even if the original fit locally.
+        let current = env.bytes();
+        if overflow.is_some() {
+            let size = ion_core::context::estimate_with_recent(
+                &records,
+                &env.source,
+                cfg.keep_recent_turns,
+                current,
+            );
+            limit = limit.min(size.saturating_sub(1));
+        }
+        let checkpoint = if let Some(history) = &mut env.req.tool_history
+            && !history.is_empty()
+        {
+            history.clear();
+            env.bytes()
+        } else {
+            current
+        };
+        Ok(Self {
+            records,
+            cfg,
+            overflow,
+            source: env.source,
+            limit,
+            checkpoint,
+            rev: head.rev,
+        })
+    }
+
+    pub fn fits(&self, entry: &Entry) -> bool {
+        let Some(seq) = self.rev.0.checked_add(1) else {
+            return false;
+        };
+        let Entry::Compaction {
+            covered_through, ..
+        } = entry
+        else {
+            return false;
+        };
+        let keep = self.records.partition_point(|r| r.seq <= *covered_through);
+        let mut records = self.records[keep..].to_vec();
+        records.push(Record {
+            seq: Seq(seq),
+            entry: entry.clone(),
+        });
+        let target = &self.source;
+        ion_core::context::estimate_with_recent(
+            &records,
+            target,
+            self.cfg.keep_recent_turns,
+            self.checkpoint,
+        ) <= self.limit
+            || self
+                .overflow
+                .and_then(|attempt| {
+                    project_pruned(&records, attempt, target, self.cfg, self.checkpoint)
+                })
+                .is_some_and(|(_, out)| out.estimated_bytes <= self.limit)
+    }
 }
 
 pub(super) fn recent_turns(records: &[Record], limit: u64) -> usize {

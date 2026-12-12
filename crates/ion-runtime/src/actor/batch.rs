@@ -13,8 +13,8 @@ use super::{
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use ion_core::{
-    ActiveTool, DispatchedCall, Event, LiveTail, MachineError, PromptOrigin, SessionId, ToolStatus,
-    TurnId, batch_allowance,
+    ActiveTool, DispatchedCall, Event, LiveTail, MachineError, PromptOrigin, ToolStatus, TurnId,
+    batch_allowance,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -38,14 +38,16 @@ impl Room {
         }
     }
 
-    pub async fn estimate(
-        port: &Port,
-        p: Arc<RuntimeProfile>,
-        id: &SessionId,
-    ) -> Result<Self, RuntimeError> {
-        let envelope = p.envelope(id);
+    pub async fn estimate(port: &Port, p: Arc<RuntimeProfile>) -> Result<Self, RuntimeError> {
+        let desired = p.model_context();
         port.call(move |s| {
-            let bytes = s.estimate_request_bytes(&p, envelope);
+            let (_, env) = s.envelope(desired)?;
+            let bytes = ion_core::context::estimate_with_recent(
+                s.context(),
+                &env.source,
+                p.context.keep_recent_turns,
+                env.bytes(),
+            );
             Ok(Self::new(
                 p.context
                     .max_input_bytes
@@ -105,7 +107,7 @@ impl SessionActor {
         let room = match approved {
             Some(approval) => approval.room(),
             None if operator => Room::new(work::CAP),
-            None => Room::estimate(&self.store.port(), self.profile.clone(), &self.id).await?,
+            None => Room::estimate(&self.store.port(), self.profile.clone()).await?,
         };
         self.batch = Some(Batch {
             calls: calls.into(),

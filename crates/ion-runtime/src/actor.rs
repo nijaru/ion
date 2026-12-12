@@ -4,6 +4,7 @@ mod batch;
 mod compact;
 mod control;
 mod drive;
+mod envelope;
 mod hints;
 mod images;
 mod progress;

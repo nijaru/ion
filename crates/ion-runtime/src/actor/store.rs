@@ -4,6 +4,7 @@ use std::{
     thread,
 };
 
+use super::envelope::{Envelope, Timeline};
 use ion_core::sqlite::HistoryBinding;
 use ion_core::{
     ArtifactId, ArtifactRef, CommitOutcome, CommitPlan, Entry, Journal, LiveTail, MemJournal,
@@ -367,38 +368,20 @@ impl Owner {
         Ok(summary)
     }
 
-    pub(super) fn tool_history(
+    pub(super) fn envelope(
         &self,
-        ctx: &ion_wire::ModelContext,
-        change: Option<&ion_wire::ContextChange>,
-    ) -> Vec<ion_wire::ToolPeriod> {
-        let periods = &self.index.periods;
-        if periods.is_empty() || change.is_some_and(ion_wire::ContextChange::resets_declarations) {
-            return Vec::new();
-        }
-        // Current availability is already represented by the request catalog.
-        let periods = match periods.split_last() {
-            Some(((_, names), rest)) if *names == ctx.disabled => rest,
-            _ => periods.as_slice(),
-        };
-        ion_core::context::tool_history(&self.index.context, &ctx.source, periods)
+        desired: ion_wire::ModelContext,
+    ) -> Result<(ion_core::JournalHead, Envelope), RuntimeError> {
+        let head = self.journal().head()?;
+        let env = self
+            .index
+            .timeline
+            .project(&head, self.context(), desired)?;
+        Ok((head, env))
     }
 
     pub(super) fn context(&self) -> &[Record] {
         &self.index.context
-    }
-
-    pub(super) fn estimate_request_bytes(
-        &self,
-        p: &crate::RuntimeProfile,
-        envelope: usize,
-    ) -> usize {
-        ion_core::context::estimate_with_recent(
-            &self.index.context,
-            &p.replay_source(),
-            p.context.keep_recent_turns,
-            envelope,
-        )
     }
 
     pub(super) fn memory_artifact(
@@ -472,50 +455,17 @@ struct Index {
     context: Vec<Record>,
     compacted_at: Option<Seq>,
     local_operator: bool,
-    disabled: Option<Vec<String>>,
-    periods: Vec<(Seq, Vec<String>)>,
+    timeline: Timeline,
 }
 
 impl Index {
     fn apply(&mut self, rec: &Record) {
+        self.timeline.apply(rec);
         match &rec.entry {
             Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
-            Entry::ModelContext {
-                change: Some(change),
-                ..
-            } => {
-                use ion_wire::ContextChange;
-                if change.resets_declarations() {
-                    self.periods.clear();
-                }
-                match change.as_ref() {
-                    ContextChange::Checkpoint(ctx) => {
-                        self.disabled = ctx.inline_tools.then(|| ctx.disabled.clone());
-                    }
-                    ContextChange::Update { disabled, .. } => {
-                        if let Some(names) = &mut self.disabled {
-                            names.clone_from(disabled);
-                        }
-                    }
-                }
-            }
-            // Only a committed answer anchors an availability window in replay.
-            Entry::AssistantCommitted { .. } => {
-                if let Some(names) = &self.disabled {
-                    if let Some((end, last)) = self.periods.last_mut()
-                        && last == names
-                    {
-                        *end = rec.seq;
-                    } else {
-                        self.periods.push((rec.seq, names.clone()));
-                    }
-                }
-            }
             Entry::Compaction {
                 covered_through, ..
             } => {
-                self.periods.clear();
-                self.disabled = None;
                 // A compaction can leave recent turns that precede its own record.
                 let n = self
                     .context

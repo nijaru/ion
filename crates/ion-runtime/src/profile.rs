@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use ion_core::{Authority, Clock, ContextConfig, SessionId};
+use ion_core::{Authority, Clock, ContextConfig};
 use ion_wire::{Effort, ModelContext, ModelRef, ReplaySource};
 
 use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog};
@@ -182,7 +182,7 @@ impl RuntimeProfile {
         Ok(())
     }
 
-    pub(crate) fn replay_source(&self) -> ReplaySource {
+    fn replay_source(&self) -> ReplaySource {
         ReplaySource {
             model: self.model.clone(),
             api: self.provider.wire_format(),
@@ -245,15 +245,6 @@ impl RuntimeProfile {
             effort: self.effort,
         }
     }
-
-    pub(crate) fn envelope(&self, id: &SessionId) -> usize {
-        envelope_bytes(&self.model_context().request(id.0.clone(), Vec::new()))
-    }
-}
-
-pub(crate) fn envelope_bytes(req: &ion_wire::Request) -> usize {
-    debug_assert!(req.messages.is_empty());
-    serde_json::to_vec(req).map_or(usize::MAX, |buf| buf.len() - 2)
 }
 
 pub struct RuntimeBuilder {

@@ -23,6 +23,15 @@ pub(super) enum Mode {
     },
 }
 
+impl Mode {
+    fn overflow(&self) -> Option<AttemptId> {
+        match self {
+            Self::Overflow(_, attempt, _) => Some(*attempt),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Dispatch {
     turn: TurnId,
     attempt: AttemptId,
@@ -52,7 +61,6 @@ impl SessionActor {
         Context {
             port: self.store.port(),
             profile: &self.profile,
-            id: &self.id,
         }
     }
 
@@ -61,14 +69,15 @@ impl SessionActor {
             return Ok(None);
         }
         let p = self.profile.clone();
-        let envelope = p.envelope(&self.id);
+        let desired = p.model_context();
         self.store
             .call(move |s| {
                 if s.context().is_empty() {
                     return Ok(None);
                 }
+                let (_, env) = s.envelope(desired)?;
                 Ok(Some(
-                    estimate_context_tokens(s.context(), &p.replay_source(), &p.context, envelope)
+                    estimate_context_tokens(s.context(), &env.source, &p.context, env.bytes())
                         .tokens,
                 ))
             })
@@ -293,10 +302,7 @@ impl SessionActor {
             Ok(entry) => (entry, None),
             Err(err) => (None, Some(err)),
         };
-        let overflow = match out.mode {
-            Mode::Overflow(_, attempt, _) => Some(attempt),
-            _ => None,
-        };
+        let overflow = out.mode.overflow();
         let saved = if cancelled {
             None
         } else {

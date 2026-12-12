@@ -1,10 +1,13 @@
 use super::{
     Mode,
-    budget::{self, fits, recent_turns},
+    budget::{Budget, recent_turns},
 };
-use crate::{CompactOutcome, RuntimeError, RuntimeProfile, actor::store::Port};
+use crate::{
+    CompactOutcome, RuntimeError, RuntimeProfile,
+    actor::{envelope::Envelope, store::Port},
+};
 use ion_core::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, Record, Seq, SessionId,
+    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, Record, Seq,
     context::project_with_usage, plan_compaction, prepare_compaction_prefix, project_pruned,
     project_with_envelope,
 };
@@ -14,7 +17,6 @@ use std::{borrow::Cow, sync::Arc};
 pub(super) struct Context<'a> {
     pub port: Port,
     pub profile: &'a Arc<RuntimeProfile>,
-    pub id: &'a SessionId,
 }
 
 pub(super) struct Projection {
@@ -34,20 +36,16 @@ impl Context<'_> {
     ) -> Result<Option<Projection>, RuntimeError> {
         let cfg = self.profile.clone();
         let desired = cfg.model_context();
-        let id = self.id.0.clone();
         self.port
             .call(move |s| {
-                let head = s.journal().head()?;
+                let (head, env) = s.envelope(desired)?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
-                let (context, change) = desired
-                    .reconcile(head.model_context.as_deref())
-                    .ok_or_else(|| {
-                        RuntimeError::InvalidConfig("inconsistent model context".into())
-                    })?;
-                let source = context.source.clone();
-                let history = s.tool_history(&context, change.as_ref());
-                let mut req = context.request(id, history);
-                let envelope = crate::profile::envelope_bytes(&req);
+                let envelope = env.bytes();
+                let Envelope {
+                    source,
+                    mut req,
+                    change,
+                } = env;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
                 let (out, tokens) = if let Some(attempt) = prune {
                     let Some((entry, out)) =
@@ -103,26 +101,17 @@ impl Context<'_> {
         instructions: Option<String>,
     ) -> Result<Option<(CompactionPlan, Option<Entry>)>, RuntimeError> {
         let cfg = self.profile.clone();
-        let envelope = cfg.envelope(self.id);
+        let desired = cfg.model_context();
         let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel(..));
-        let overflow = matches!(mode, Mode::Overflow(..));
+        let overflow = mode.overflow();
         self.port
             .call(move |s| {
-                let snapshot = if overflow {
-                    let active = s
-                        .journal()
-                        .head()?
-                        .active
-                        .ok_or(MachineError::NoActiveTurn)?;
-                    attempt_context(s.context(), active.last_attempt_input_rev)
-                } else {
-                    Cow::Borrowed(s.context())
-                };
-                let records = snapshot.as_ref();
+                let budget = Budget::new(s, desired, &cfg.context, overflow)?;
+                let records = &budget.records;
                 let mut context = cfg.context.clone();
-                if overflow {
-                    context.max_input_bytes = budget::limit(records, &cfg, envelope, true)
-                        .saturating_add(context.reply_reserve_bytes);
+                if overflow.is_some() {
+                    context.max_input_bytes =
+                        budget.limit.saturating_add(context.reply_reserve_bytes);
                 }
                 if forced {
                     context.keep_recent_turns = 0;
@@ -140,7 +129,8 @@ impl Context<'_> {
                 else {
                     return Ok(None);
                 };
-                let fallback = plan_compaction(records, &cfg.replay_source(), &context, envelope);
+                let fallback =
+                    plan_compaction(records, &budget.source, &context, budget.checkpoint);
                 Ok(Some((plan, fallback)))
             })
             .await
@@ -153,26 +143,16 @@ impl Context<'_> {
         overflow: Option<AttemptId>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let p = self.profile.clone();
-        let envelope = p.envelope(self.id);
+        let desired = p.model_context();
         self.port
             .call(move |s| {
-                let head = s.journal().head()?;
-                let rev = head.rev;
-                let records = match overflow {
-                    Some(_) => attempt_context(
-                        s.context(),
-                        head.active
-                            .ok_or(MachineError::NoActiveTurn)?
-                            .last_attempt_input_rev,
-                    ),
-                    None => Cow::Borrowed(s.context()),
-                };
-                let limit = budget::limit(&records, &p, envelope, overflow.is_some());
+                let budget = Budget::new(s, desired, &p.context, overflow)?;
+                let rev = budget.rev;
                 let item = summary
                     .map(|e| (e, CompactOutcome::Compacted))
                     .into_iter()
                     .chain(fallback.map(|e| (e, CompactOutcome::LocalFallback)))
-                    .find(|(entry, _)| fits(&records, &p, envelope, rev, entry, limit, overflow));
+                    .find(|(entry, _)| budget.fits(entry));
                 let Some((entry, outcome)) = item else {
                     return Ok(None);
                 };
@@ -186,7 +166,7 @@ impl Context<'_> {
     }
 }
 
-fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
+pub(super) fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
     let included = |rec: &Record| {
         rec.seq <= rev
             || matches!(

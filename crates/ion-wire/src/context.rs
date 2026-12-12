@@ -34,12 +34,12 @@ pub enum ContextChange {
 impl ModelContext {
     /// Project from the last committed envelope plus exactly the edit to be journaled.
     /// A new route starts a checkpoint, never a replay of the previous route's tools.
-    pub fn reconcile(&self, previous: Option<&Self>) -> Option<(Self, Option<ContextChange>)> {
+    pub fn reconcile(self, previous: Option<&Self>) -> Option<(Self, Option<ContextChange>)> {
         let Some(change) = self.change(previous) else {
-            return Some((previous?.clone(), None));
+            return Some((self, None));
         };
         let next = change.apply(previous)?;
-        (next == *self).then_some((next, Some(change)))
+        (next == self).then_some((next, Some(change)))
     }
 
     fn change(&self, previous: Option<&Self>) -> Option<ContextChange> {
@@ -193,14 +193,14 @@ mod tests {
         let mut desired = old.clone();
         desired.system.clear();
         desired.effort = None;
-        let (next, change) = desired.reconcile(Some(&old)).unwrap();
+        let (next, change) = desired.clone().reconcile(Some(&old)).unwrap();
         let body = serde_json::to_string(&change.unwrap()).unwrap();
         assert!(!body.contains("unique schema marker"));
         let delta: ContextChange = serde_json::from_str(&body).unwrap();
         assert_eq!(delta.apply(Some(&old)).unwrap(), next);
         assert!(delta.apply(Some(&next)).is_none());
         assert_eq!(next, desired);
-        assert!(desired.reconcile(Some(&next)).unwrap().1.is_none());
+        assert!(desired.clone().reconcile(Some(&next)).unwrap().1.is_none());
         desired.source.scope = Some(ReplayScope::new("changed", None));
         assert!(matches!(
             desired.reconcile(Some(&next)).unwrap().1,

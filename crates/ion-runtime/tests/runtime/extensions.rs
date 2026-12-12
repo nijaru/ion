@@ -52,13 +52,12 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
             self.0.stream(req)
         }
     }
-    let p = Arc::new(Claude(ScriptedProvider::new([
-        super::say("one"),
-        super::say("two"),
-        super::say("three"),
-        super::say("four"),
-        super::say("five"),
-    ])));
+    let p = Arc::new(Claude(ScriptedProvider::new(
+        ["one", "two", "three", "four", "five"].map(|text| ion_wire::Response {
+            usage: None,
+            ..say(text)
+        }),
+    )));
     let tool = unit("optional");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("inline.db");
@@ -66,6 +65,7 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
         .tools(vec![unit("regular")])
         .reserve_tool(tool.spec())
         .compaction(CompactionPolicy {
+            context_window: Some(100_000),
             summarizer: Some((
                 Arc::new(ScriptedProvider::new([super::say("summary")])),
                 super::model(),
@@ -84,6 +84,17 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
     s.prompt("unchanged").await.unwrap();
     s.set_tool_enabled(tool.clone(), false).await.unwrap();
     s.prompt("off again").await.unwrap();
+    // With no provider usage, settings should size the same envelope as dispatch.
+    let mut projected = p.0.requests().pop().unwrap();
+    projected.messages.push(ion_wire::Message {
+        role: ion_wire::Role::Assistant,
+        parts: say("four").parts,
+    });
+    let bytes = serde_json::to_vec(&projected).unwrap().len() as u64;
+    assert_eq!(
+        s.settings().await.unwrap().context_tokens,
+        Some((bytes * 2).div_ceil(7))
+    );
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
     s.prompt("after cut").await.unwrap();
     s.close().await.unwrap();
