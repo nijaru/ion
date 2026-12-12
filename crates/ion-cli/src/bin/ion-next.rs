@@ -107,14 +107,21 @@ async fn run(args: Args) -> Result<()> {
         Some(path) => Agent::saved(&runtime, path).await?,
         None => Agent::memory(&runtime).await?,
     };
-    let result = if interactive {
-        ion_tui::run_agent(&mut agent).await.map_err(Into::into)
-    } else {
-        tokio::select! {
-            biased;
-            stop = shutdown() => {stop?; Err("interrupted".into())},
-            out = print(&mut agent,args.prompt,args.key,args.json,args.recover_turn) => out,
+    if interactive {
+        let session = agent.into_session().map_err(|_| "agent already running")?;
+        let result = ion_tui::run_terminal_with_mode(&session, ion_tui::Mode::Fullscreen).await;
+        let report = session
+            .close_with(ion_runtime::CloseMode::StopAndJoin)
+            .await?;
+        if !report.cleanup_errors.is_empty() {
+            return Err(report.cleanup_errors.join("\n").into());
         }
+        return Ok(result?);
+    }
+    let result = tokio::select! {
+        biased;
+        stop = shutdown() => {stop?; Err("interrupted".into())},
+        out = print(&mut agent,args.prompt,args.key,args.json,args.recover_turn) => out,
     };
     agent.close().await?;
     result
@@ -175,9 +182,12 @@ async fn print(
     }
     match end {
         Outcome::Existing(r) => {
+            // A physical receipt may be complete while its continuation is paused.
+            let paused = agent.recovery().await?.is_some();
             line(
                 &mut out,
-                json!({"type":"existing","turn":r.turn,"seq":r.seq,"outcome":r.ended}),
+                json!({"type":"existing","turn":r.turn,"seq":r.seq,"outcome":r.ended,
+                    "session_needs_recovery":paused}),
             )
             .await?
         }

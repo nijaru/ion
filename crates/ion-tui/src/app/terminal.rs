@@ -8,11 +8,6 @@ mod tty;
 pub use tty::{ConsoleInput, ConsoleOutput};
 
 #[cfg(any(unix, windows))]
-mod agent;
-#[cfg(any(unix, windows))]
-pub use agent::run_agent;
-
-#[cfg(any(unix, windows))]
 mod replay;
 
 #[cfg(any(unix, windows))]
@@ -67,15 +62,20 @@ mod local {
     mod commands;
     use commands::{completed, execute, open_status, stop};
 
-    pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
-        let mut signal = Shutdown::new()?;
-        let mut tty = Terminal::open()?;
+    fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, TuiApp)> {
+        let signal = Shutdown::new()?;
+        let tty = Terminal::open()?;
         let (w, h) = tty.size();
         let mut app = TuiApp::new(w, h);
         app.set_mode(mode);
         let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
         out.set_inline_origin(tty.initial_cursor());
         out.probe_geometry(Terminal::probe);
+        Ok((signal, tty, out, app))
+    }
+
+    pub async fn run_terminal_with_mode(session: &Session, mode: Mode) -> Result<(), TuiError> {
+        let (mut signal, mut tty, mut out, mut app) = open(mode)?;
         drive(
             session,
             &(),
@@ -95,16 +95,9 @@ mod local {
         host: &impl TuiHost,
         start: TerminalStart,
     ) -> Result<(), TuiError> {
-        let mut signal = Shutdown::new()?;
-        let mut tty = Terminal::open()?;
-        let (w, h) = tty.size();
-        let mut app = TuiApp::new(w, h);
+        let (mut signal, mut tty, mut out, mut app) = open(mode)?;
         app.apply_ui_prefs(host.ui_prefs());
         app.startup_notice = start.notice;
-        app.set_mode(mode);
-        let mut out = ShadowDiff::with_modes(tty.output()?, tty.modes());
-        out.set_inline_origin(tty.initial_cursor());
-        out.probe_geometry(Terminal::probe);
         let mut events = VecDeque::new();
         if let Some(text) = start.prompt {
             if start.hold_prompt
@@ -202,6 +195,10 @@ mod local {
             app.usage
                 .set_price(s.model.clone(), app.footer.meta.pricing);
         }
+        let mut task = status
+            .active_turn
+            .filter(|_| !status.passive)
+            .map(|turn| Box::pin(session.wait_task(turn)));
         let mut replay = Some(Box::pin(replay::read(
             session,
             replay::Snapshot::new(app, status),
@@ -271,7 +268,10 @@ mod local {
             {
                 drained &= !tty.input_pending();
             }
+            // Physical settlement can precede a continuation, summary, or stop hook.
+            // Keep control and steering responsive while the actor joins the task.
             if command.is_none()
+                && (task.is_none() || app.actions.front().is_some_and(|a| !a.admits()))
                 && let Some(action) = app.next_action()
             {
                 // Host actions may await while newer keystrokes accumulate.
@@ -439,8 +439,20 @@ mod local {
                         // Compaction can acquire the runtime between settlement and admission.
                         open_status(session, app).await?;
                     }
+                    if action.admits() && let Ok(Some(turn)) = &res {
+                        task = Some(Box::pin(session.wait_task(*turn)));
+                    }
                     completed(app, action, res)?;
                     app.update_complete();
+                }
+                end = async {
+                    match &mut task {
+                        Some(wait) => wait.await,
+                        None => pending().await,
+                    }
+                }, if app.active.is_none() && command.is_none() => {
+                    task = None;
+                    commands::joined(app, end)?;
                 }
                 out = async {
                     match &mut compact {

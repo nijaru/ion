@@ -9,8 +9,6 @@ pub mod picker;
 pub mod screen;
 pub mod view;
 
-#[cfg(any(unix, windows))]
-pub use app::run_agent;
 pub use app::{
     Action, ForkTarget, Intent, Mode, ModelMeta, ModelPricing, ModelRoute, ModelSwitch,
     SessionRows, SessionTarget, SkillCommand, StatusOptions, TerminalStart, TreeSource, TreeTarget,

@@ -44,8 +44,7 @@ async fn next_keeps_draft_during_stream_and_restores_terminal() {
     let cli = Cli::new();
     let mut cmd = super::next::cmd(&cli, &sock);
     let mut tty = Pty::open(&mut cmd);
-    tty.reply_cursor().await;
-    tty.until("Enter sends").await;
+    tty.ready().await;
     tty.send("hello\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
@@ -85,13 +84,11 @@ async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
     };
     let cli = Cli::new();
     let mut tty = Pty::open(&mut super::next::cmd(&cli, &sock));
-    tty.reply_cursor().await;
-    tty.until("Enter sends").await;
+    tty.ready().await;
     tty.send("first\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     read_request(&mut conn).await;
     tty.send("correction\r").await;
-    tty.until("Correction").await;
     tty.send("later\x1b\r").await;
     tty.until("queued").await;
     respond(&mut conn, &super::next::done("initial")).await;
@@ -124,6 +121,34 @@ async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "retained"
+    );
+    tty.until("final").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn next_restores_follow_up_on_output_limit_instead_of_dispatching_it() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut super::next::cmd(&cli, &sock));
+    tty.ready().await;
+    tty.send("first\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    read_request(&mut conn).await;
+    tty.send("later\x1b\r").await;
+    tty.until("queued").await;
+    let mut events = super::next::done("partial");
+    events[1]["choices"][0]["finish_reason"] = json!("length");
+    respond(&mut conn, &events).await;
+    tty.until("restored").await;
+    tty.send(" revised\r").await;
+    let req = timeout(WAIT, request(&sock, &super::next::done("final")))
+        .await
+        .unwrap();
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "later revised"
     );
     tty.until("final").await;
     tty.send("/quit\r").await;

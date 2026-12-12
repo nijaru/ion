@@ -33,8 +33,6 @@ pub use host::{
     SkillCommand, StatusOptions, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
     unavailable_route,
 };
-#[cfg(any(unix, windows))]
-pub use terminal::run_agent;
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
 pub use terminal::{TerminalStart, run_terminal, run_terminal_with_host, run_terminal_with_mode};
@@ -313,11 +311,16 @@ impl TuiApp {
                 self.live(turn, rev, tail);
             }
             Notice::Live { .. } => {}
-            Notice::TurnSettled { turn, .. } => {
+            Notice::TurnSettled {
+                turn, continuation, ..
+            } => {
                 if self.observed.turn == Some(turn) {
                     self.observed.turn = None;
                 }
                 self.settle(turn);
+                if let Some(next) = continuation {
+                    self.activate(next);
+                }
             }
             Notice::Compacting(active) => self.set_compacting(active),
             Notice::ContextTokens(tokens) => {

@@ -78,6 +78,7 @@ async fn next_writes_once_and_returns_a_durable_receipt_on_retry() {
     let retry = decode(&success(run(cmd(&cli, &sock).args(args)).await));
     assert_eq!(retry["type"], "existing");
     assert_eq!(retry["outcome"], "Completed");
+    assert_eq!(retry["session_needs_recovery"], false);
     assert_eq!(
         fs::read_to_string(cli.path().join("a.txt")).unwrap(),
         "user change"
@@ -90,8 +91,17 @@ async fn next_only_recovers_an_interrupted_summary_when_explicitly_requested() {
         return;
     };
     let cli = Cli::new();
+    let args = [
+        "--session",
+        "cut.db",
+        "--key",
+        "task",
+        "--json",
+        "finish work",
+    ];
     let mut child = cmd(&cli, &sock)
-        .args(["--session", "cut.db", "finish work"])
+        .args(args)
+        .stdout(Stdio::null())
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -113,6 +123,11 @@ async fn next_only_recovers_an_interrupted_summary_when_explicitly_requested() {
     })
     .await
     .unwrap();
+    let retry = decode(&success(run(cmd(&cli, &sock).args(args)).await));
+    assert_eq!(retry["type"], "existing");
+    assert_eq!(retry["turn"], 1);
+    assert_eq!(retry["outcome"], "Completed");
+    assert_eq!(retry["session_needs_recovery"], true);
     let refused = run(cmd(&cli, &sock).args(["--session", "cut.db", "new work"])).await;
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("paused"));

@@ -89,6 +89,32 @@ pub(super) async fn execute(
     (action, res)
 }
 
+pub(super) fn joined(
+    app: &mut TuiApp,
+    end: Result<ion_runtime::TurnSummary, RuntimeError>,
+) -> Result<(), TuiError> {
+    let warning = match end {
+        Ok(end) if end.outcome == ion_core::TurnOutcome::Completed => return Ok(()),
+        Ok(_) => None,
+        Err(err @ RuntimeError::Tool(ToolError::Cleanup(_))) => Some(err.to_string()),
+        Err(err) => return Err(err.into()),
+    };
+    if !app.follow_ups.is_empty() {
+        app.dequeue();
+    }
+    if let Some(warning) = warning {
+        let status = app.status.get_or_insert_with(String::new);
+        if !status.contains(&warning) {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str(&warning);
+        }
+    }
+    app.scheduler.immediate();
+    Ok(())
+}
+
 pub(super) fn completed(
     app: &mut TuiApp,
     action: Action,

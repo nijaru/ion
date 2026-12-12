@@ -360,6 +360,29 @@ fn stopping_restores_all_followups_with_the_original_draft() {
 }
 
 #[test]
+fn cleanup_failure_keeps_the_restored_draft_editable() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("later".into(), true);
+    app.key(crate::Key::Escape);
+    let action = app.next_action().unwrap();
+    app.settle(TurnId(1));
+    let err = RuntimeError::Tool(ion_runtime::ToolError::Cleanup("hook failed".into()));
+    completed(&mut app, action, Err(err.clone())).unwrap();
+    commands::joined(&mut app, Err(err)).unwrap();
+    assert_eq!(
+        app.status
+            .as_deref()
+            .unwrap()
+            .matches("hook failed")
+            .count(),
+        1
+    );
+    app.key(crate::Key::Char('!'));
+    assert_eq!(app.composer.text(), "later!");
+}
+
+#[test]
 fn followups_wait_for_turn_and_compaction_to_finish() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
@@ -382,6 +405,29 @@ fn followups_wait_for_turn_and_compaction_to_finish() {
         Some(Action::Submit {
             intent: Intent::FollowUp,
             text: "next".into()
+        })
+    );
+}
+
+#[test]
+fn continuation_keeps_the_queue_and_redirects_new_steering() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("later".into(), true);
+    app.notice(Notice::TurnSettled {
+        turn: TurnId(1),
+        continuation: Some(TurnId(2)),
+        rev: ion_core::Seq(5),
+        outcome: ion_core::TurnOutcome::Completed,
+    })
+    .unwrap();
+    assert_eq!(app.next_action(), None);
+    app.queue_prompt("correction".into(), false);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Steer(TurnId(2)),
+            text: "correction".into()
         })
     );
 }
