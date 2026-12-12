@@ -78,6 +78,58 @@ async fn next_keeps_draft_during_stream_and_restores_terminal() {
     assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
 }
 
+#[tokio::test]
+async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
+    let Some(sock) = listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut super::next::cmd(&cli, &sock));
+    tty.reply_cursor().await;
+    tty.until("Enter sends").await;
+    tty.send("first\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    read_request(&mut conn).await;
+    tty.send("correction\r").await;
+    tty.until("Correction").await;
+    tty.send("later\x1b\r").await;
+    tty.until("queued").await;
+    respond(&mut conn, &super::next::done("initial")).await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "correction"
+    );
+    assert!(
+        !req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["content"] == "later")
+    );
+    respond(&mut conn, &super::next::done("corrected")).await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "later"
+    );
+    tty.send("retained\x1b\r\x1b").await;
+    tty.until("restored").await;
+    tty.send("\r").await;
+    let req = timeout(WAIT, request(&sock, &super::next::done("final")))
+        .await
+        .unwrap();
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "retained"
+    );
+    tty.until("final").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
 struct Pty {
     child: Child,
     master: File,

@@ -1,10 +1,11 @@
 use std::{
     collections::VecDeque,
+    pin::Pin,
     time::{Duration, Instant},
 };
 
 use ion_core::{Seq, Transcript, TurnOutcome};
-use ion_runtime::{Agent, Input, Notice, Outcome, RecoveryProof};
+use ion_runtime::{Agent, Input, Notice, Outcome, RecoveryProof, RuntimeError};
 
 use super::tty::{Shutdown, Terminal};
 use crate::{
@@ -12,8 +13,16 @@ use crate::{
     WriteStatus, screen::geometry, view::LiveRows,
 };
 
+struct Steering {
+    text: String,
+    ack: Pin<Box<dyn Future<Output = Result<(), RuntimeError>> + Send>>,
+}
+
 #[derive(Default)]
 struct Screen {
+    steering: Option<Steering>,
+    follow_up: Option<String>,
+    stopping: bool,
     transcript: Transcript,
     viewport: Viewport,
     live: LiveRows,
@@ -28,6 +37,7 @@ impl Screen {
         match event {
             TermEvent::Key(Key::Ctrl('c') | Key::Escape) if agent.running() => {
                 agent.stop();
+                self.stopping = true;
                 self.status = "Stopping…".into();
             }
             TermEvent::Key(Key::Ctrl('c')) if self.draft.text().is_empty() => return Ok(false),
@@ -36,7 +46,7 @@ impl Screen {
             TermEvent::Key(Key::PageUp) => self.scroll(-10),
             TermEvent::Key(Key::PageDown) => self.scroll(10),
             TermEvent::MouseWheel(by) => self.scroll(by.into()),
-            TermEvent::Key(Key::Enter) => {
+            TermEvent::Key(key @ (Key::Enter | Key::AltEnter)) => {
                 let text = self.draft.text().trim();
                 if text.is_empty() {
                     return Ok(true);
@@ -44,8 +54,30 @@ impl Screen {
                 if !self.draft.literal() && text == "/quit" {
                     return Ok(false);
                 }
+                if self.stopping {
+                    self.status = "Stopping · draft kept".into();
+                    return Ok(true);
+                }
+                if self.steering.is_some() {
+                    self.status = "Sending correction · draft kept".into();
+                    return Ok(true);
+                }
                 if agent.running() {
-                    self.status = "Busy · draft kept · Esc stops".into();
+                    if key == Key::AltEnter {
+                        if self.follow_up.is_none() {
+                            self.follow_up = Some(self.draft.take());
+                            self.status = "Follow-up queued · Esc stops".into();
+                        } else {
+                            self.status = "Follow-up already queued · draft kept".into();
+                        }
+                    } else if let Some(turn) = agent.active_turn() {
+                        let text = self.draft.take();
+                        let ack = Box::pin(agent.steer(turn, None, &text));
+                        self.steering = Some(Steering { text, ack });
+                        self.status = "Sending correction…".into();
+                    } else {
+                        self.status = "Task changing · draft kept".into();
+                    }
                     return Ok(true);
                 }
                 let input = if let Some(proof) = &self.recovery {
@@ -64,7 +96,7 @@ impl Screen {
                     let _ = self.draft.remember_prompt(sent);
                 }
                 self.viewport.follow();
-                self.status = "Working · Esc stops".into();
+                self.status = "Working · Enter steers · Alt+Enter queues · Esc stops".into();
             }
             TermEvent::Paste(text) => self.draft.paste(&text),
             TermEvent::PasteTooLarge | TermEvent::PasteAborted => {
@@ -76,6 +108,54 @@ impl Screen {
             _ => {}
         }
         Ok(true)
+    }
+
+    fn steered(&mut self, result: Result<(), RuntimeError>) -> Result<(), TuiError> {
+        if let Some(s) = self.steering.take() {
+            match result {
+                Ok(()) => {
+                    let _ = self.draft.remember_prompt(s.text);
+                    self.status = "Correction committed · Esc stops".into();
+                }
+                Err(RuntimeError::Machine(_) | RuntimeError::PassiveTurn(_)) => {
+                    self.draft.prepend(s.text);
+                    self.draft.protect_prompt();
+                    self.status = "Correction not sent · draft restored".into();
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+
+        Ok(())
+    }
+
+    fn settled(&mut self, agent: &mut Agent, end: Outcome) -> Result<(), TuiError> {
+        let completed = !self.stopping
+            && matches!(&end,Outcome::Finished(end) if end.outcome == TurnOutcome::Completed);
+        self.stopping = false;
+        self.status = match end {
+            Outcome::Finished(end) => match end.outcome {
+                TurnOutcome::Completed => "Done · Enter sends · /quit".into(),
+                TurnOutcome::Stopped => "Stopped".into(),
+                TurnOutcome::MaxTokens => "Output limit reached".into(),
+                TurnOutcome::Failed(err) => err,
+            },
+            Outcome::Existing(_) => "Already submitted".into(),
+        };
+        self.recovery = None;
+        if let Some(text) = self.follow_up.take() {
+            if completed {
+                agent.start(Input::text(&text))?;
+                let _ = self.draft.remember_prompt(text);
+                self.status = "Working on follow-up · Esc stops".into();
+            } else {
+                self.draft.prepend(text);
+                self.draft.protect_prompt();
+                self.status.push_str(" · follow-up restored");
+            }
+        }
+
+        Ok(())
     }
 
     fn scroll(&mut self, by: isize) {
@@ -177,17 +257,17 @@ pub async fn run_agent(agent: &mut Agent) -> Result<(), TuiError> {
                     dirty = false;
                 }
             }
-            end = agent.join(), if agent.running() => {
-                ui.status = match end? {
-                    Outcome::Finished(end) => match end.outcome {
-                        TurnOutcome::Completed => "Done · Enter sends · /quit".into(),
-                        TurnOutcome::Stopped => "Stopped".into(),
-                        TurnOutcome::MaxTokens => "Output limit reached".into(),
-                        TurnOutcome::Failed(err) => err,
-                    },
-                    Outcome::Existing(_) => "Already submitted".into(),
-                };
-                ui.recovery = None;
+            result = async {
+                match &mut ui.steering {
+                    Some(s) => s.ack.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                ui.steered(result)?;
+                dirty = true;
+            }
+            end = agent.join(), if agent.running() && ui.steering.is_none() => {
+                ui.settled(agent,end?)?;
                 dirty = true;
             }
             note = feed.next() => {

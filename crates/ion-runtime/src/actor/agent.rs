@@ -5,10 +5,13 @@ use std::{path::PathBuf, sync::Arc};
 
 use ion_core::{
     CommitOutcome, Effect, Event, KeyReceipt, MachineError, RecoveryProof, RequestKey, Step,
-    TurnMachine,
+    TurnId, TurnMachine,
 };
 use ion_wire::{ContentPart, Message, Role};
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -106,6 +109,7 @@ impl Feed {
 }
 
 struct Task {
+    active: watch::Receiver<Option<TurnId>>,
     stop: CancellationToken,
     join: JoinHandle<Result<Outcome, RuntimeError>>,
 }
@@ -213,7 +217,9 @@ impl Agent {
         // while an effect can still complete or its observation is outstanding.
         let lease = port.retain().ok_or(RuntimeError::Closed)?;
         let stop = CancellationToken::new();
+        let (active, target) = watch::channel(None);
         let driver = Driver {
+            active,
             path: self.path.clone(),
             port,
             profile: self.profile.clone(),
@@ -222,14 +228,77 @@ impl Agent {
         };
         let join = tokio::spawn(async move {
             let _lease = lease;
+            // A failed driver can leave a passive turn with the same ID.
+            // Revoke outstanding steering futures even before the owner joins.
+            let _revoke = driver.stop.clone().drop_guard();
             driver.run(input).await
         });
-        self.task = Some(Task { stop, join });
+        self.task = Some(Task {
+            active: target,
+            stop,
+            join,
+        });
         Ok(())
     }
 
     pub fn running(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// A target for steering, not evidence that the task has settled.
+    pub fn active_turn(&self) -> Option<TurnId> {
+        let task = self.task.as_ref()?;
+        if task.stop.is_cancelled() || task.join.is_finished() {
+            return None;
+        }
+        *task.active.borrow()
+    }
+
+    /// Targets the observed physical turn, never a later prompt or continuation.
+    /// Keep the key if the caller may abandon the acknowledgement.
+    pub fn steer(
+        &self,
+        turn: TurnId,
+        key: Option<RequestKey>,
+        text: &str,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send + use<> {
+        let port = self.store.port();
+        let target = self
+            .task
+            .as_ref()
+            .filter(|_| self.active_turn() == Some(turn))
+            .map(|t| t.stop.clone());
+        let clock = self.profile.clock.clone();
+        let input = Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text(text.into())],
+        };
+        async move {
+            port.call(move |s| {
+                let head = s.journal().head()?;
+                let receipt = key
+                    .as_ref()
+                    .map(|key| s.journal().lookup_key(key))
+                    .transpose()?
+                    .flatten();
+                let ev = Event::Steer {
+                    turn,
+                    key,
+                    input,
+                    wall_ms: clock.now_wall(),
+                };
+                let step = TurnMachine::step(&head, receipt.as_ref(), ev)?;
+                if receipt.is_some() {
+                    return Ok(());
+                }
+                if target.is_none_or(|stop| stop.is_cancelled()) {
+                    return Err(RuntimeError::PassiveTurn(turn));
+                }
+                commit(s, step)?;
+                Ok(())
+            })
+            .await
+        }
     }
 
     pub fn stop(&self) {
@@ -269,6 +338,7 @@ impl Agent {
 }
 
 struct Driver {
+    active: watch::Sender<Option<TurnId>>,
     path: Option<PathBuf>,
     port: Port,
     profile: Arc<RuntimeProfile>,
@@ -279,6 +349,7 @@ struct Driver {
 impl Driver {
     async fn run(&self, input: Input) -> Result<Outcome, RuntimeError> {
         let p = self.profile.clone();
+        let active = self.active.clone();
         let start = self
             .port
             .call(move |s| {
@@ -330,7 +401,9 @@ impl Driver {
                     return Err(ion_wire::WireError::Auth("No model available".into()).into());
                 }
                 let step = TurnMachine::step(&head, None, ev)?;
-                Ok(Ok((head.session, turn, commit(s, step)?)))
+                let effects = commit(s, step)?;
+                active.send_replace(Some(turn));
+                Ok(Ok((head.session, turn, effects)))
             })
             .await?;
         match start {

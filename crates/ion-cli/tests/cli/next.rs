@@ -20,7 +20,7 @@ fn tool(name: &str, args: Value) -> [Value; 2] {
         json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
     ]
 }
-fn done(text: &str) -> [Value; 2] {
+pub(super) fn done(text: &str) -> [Value; 2] {
     [
         json!({"choices":[{"index":0,"delta":{"content":text}}]}),
         json!({"choices":[{"index":0,"finish_reason":"stop"}]}),

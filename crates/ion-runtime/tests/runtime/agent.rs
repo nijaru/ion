@@ -63,6 +63,59 @@ async fn both_drivers_send_the_same_tool_history_and_can_exchange_a_journal() {
 }
 
 #[tokio::test]
+async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_next_turn() {
+    use futures_util::stream;
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let first: EventStream = Box::pin(stream::once(async {
+        entered.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(StreamEvent::Done(say("initial")))
+    }));
+    let done =
+        |text: &str| -> EventStream { Box::pin(stream::iter([Ok(StreamEvent::Done(say(text)))])) };
+    let script = Arc::new(ScriptedProvider::from_streams([
+        Ok(first),
+        Ok(done("updated")),
+        Ok(done("second")),
+    ]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let mut agent = Agent::memory(&rt).await.unwrap();
+    agent.start(Input::text("first")).unwrap();
+    timeout(Duration::from_secs(3), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let turn = agent.active_turn().unwrap();
+    let key = || Some(RequestKey("steer".into()));
+    let late = agent.steer(turn, None, "too late");
+    agent.steer(turn, key(), "update").await.unwrap();
+    agent.steer(turn, key(), "update").await.unwrap();
+    assert!(matches!(
+        agent.steer(turn, key(), "different").await,
+        Err(RuntimeError::Machine(MachineError::KeyConflict(_)))
+    ));
+    release.send(()).unwrap();
+    let Outcome::Finished(end) = agent.join().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(end.text, "initialupdated");
+    agent.start(Input::text("another")).unwrap();
+    assert!(late.await.is_err());
+    agent.join().await.unwrap();
+    agent.steer(turn, key(), "update").await.unwrap();
+    let rows = agent.page(Seq(0), 64).await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row.entry, Entry::SteerAdmitted { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(script.requests().len(), 3);
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lagged_feed_catches_up_once_without_retaining_writer_or_stopping_work() {
     let rt = Runtime::builder(ScriptedProvider::new((0..72).map(|_| say("ok"))), model())
         .build()

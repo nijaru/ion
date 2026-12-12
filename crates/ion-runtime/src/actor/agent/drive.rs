@@ -49,6 +49,7 @@ impl Driver {
                 } => {
                     retried = false;
                     turn = next;
+                    self.active.send_replace(Some(next));
                     (
                         AttemptId(1),
                         Some(compact::continuation_instructions(instructions)),
@@ -58,6 +59,7 @@ impl Driver {
                     instructions,
                     continuation: None,
                 } => {
+                    self.active.send_replace(None);
                     self.compact(&ctx, Mode::Manual, instructions).await?;
                     continue;
                 }
