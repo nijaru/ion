@@ -385,6 +385,31 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
 }
 
 #[test]
+fn recent_window_counts_only_replayable_settled_messages() {
+    use ion_core::context::recent_turns;
+    let mut j = MemJournal::new(sid());
+    for turn in 1..=3 {
+        let a = model(&run(&mut j, submit("short")));
+        let mut parts = vec![ContentPart::Text("answer".into())];
+        if turn == 3 {
+            let mut private = reasoning();
+            if let ContentPart::Reasoning { text, .. } = &mut private {
+                *text = "x".repeat(3000);
+            }
+            parts.insert(0, private);
+        }
+        run(
+            &mut j,
+            done_for(TurnId(turn), a, StopReason::EndTurn, parts),
+        );
+    }
+    run(&mut j, submit(&"active".repeat(1000)));
+    let records = j.all_records().unwrap();
+    assert_eq!(recent_turns(&records, &route("provider"), 500), 1);
+    assert_eq!(recent_turns(&records, &route("foreign"), 500), 2);
+}
+
+#[test]
 fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     let provider = route("provider");
     let cfg = projection::config(4000);

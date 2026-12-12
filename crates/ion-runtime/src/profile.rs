@@ -21,6 +21,14 @@ pub struct CompactionPolicy {
     pub summarizer: Option<(Arc<dyn ModelProvider>, ModelRef)>,
 }
 
+impl CompactionPolicy {
+    pub(crate) fn input_tokens(&self) -> Option<u64> {
+        // Small local windows can be smaller than the default reserve.
+        self.context_window
+            .map(|win| win - self.reserve_tokens.min(win / 4))
+    }
+}
+
 impl Default for CompactionPolicy {
     fn default() -> Self {
         Self {

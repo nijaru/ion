@@ -4,7 +4,7 @@ mod usage;
 pub use compact::{
     CompactionPlan, plan_compaction, prepare_compaction_prefix, select_compaction_cut,
 };
-pub use usage::{ContextUsage, estimate_context_tokens};
+pub use usage::{ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};

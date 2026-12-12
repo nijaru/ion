@@ -1,15 +1,12 @@
-use super::{
-    Mode,
-    budget::{Budget, recent_turns},
-};
+use super::{Mode, budget::Budget};
 use crate::{
     CompactOutcome, RuntimeError, RuntimeProfile,
     actor::{envelope::Envelope, store::Port},
 };
 use ion_core::{
     AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, Record, Seq,
-    context::project_with_usage, plan_compaction, prepare_compaction_prefix, project_pruned,
-    project_with_envelope,
+    context::{project_with_usage, recent_turns},
+    plan_compaction, prepare_compaction_prefix, project_pruned, project_with_envelope,
 };
 use ion_wire::{ContextChange, ReplaySource, Request};
 use std::{borrow::Cow, sync::Arc};
@@ -70,15 +67,11 @@ impl Context<'_> {
                         None,
                     )
                 };
-                let over_tokens =
-                    cfg.compaction
-                        .context_window
-                        .zip(tokens)
-                        .is_some_and(|(win, n)| {
-                            // Small local windows may be smaller than the default reserve.
-                            let reserve = cfg.compaction.reserve_tokens.min(win / 4);
-                            n > win.saturating_sub(reserve)
-                        });
+                let over_tokens = cfg
+                    .compaction
+                    .input_tokens()
+                    .zip(tokens)
+                    .is_some_and(|(limit, n)| n > limit);
                 let compact = cfg.compaction.enabled
                     && !a.compaction_scheduled()
                     && (out.needs_compaction || over_tokens);
@@ -107,23 +100,18 @@ impl Context<'_> {
         let overflow = mode.overflow();
         self.port
             .call(move |s| {
-                let budget = Budget::new(s, desired, &cfg.context, overflow)?;
+                let budget = Budget::new(s, desired, &cfg, overflow)?;
                 let records = &budget.records;
                 let mut context = cfg.context.clone();
-                if overflow.is_some() {
-                    context.max_input_bytes =
-                        budget.limit.saturating_add(context.reply_reserve_bytes);
-                }
+                context.max_input_bytes = budget.limit.saturating_add(context.reply_reserve_bytes);
                 if forced {
                     context.keep_recent_turns = 0;
-                } else if let Some(window) = cfg.compaction.context_window {
-                    let reserve = cfg.compaction.reserve_tokens.min(window / 4);
-                    let keep = cfg
-                        .compaction
-                        .keep_recent_tokens
-                        .min(window.saturating_sub(reserve) / 2);
+                } else if let Some(limit) = cfg.compaction.input_tokens() {
+                    let keep = cfg.compaction.keep_recent_tokens.min(limit / 2);
                     context.keep_recent_turns =
-                        context.keep_recent_turns.max(recent_turns(records, keep));
+                        context
+                            .keep_recent_turns
+                            .max(recent_turns(records, &budget.source, keep));
                 }
                 let Some(plan) =
                     prepare_compaction_prefix(records, &context, instructions.as_deref())
@@ -147,7 +135,7 @@ impl Context<'_> {
         let desired = p.model_context();
         self.port
             .call(move |s| {
-                let budget = Budget::new(s, desired, &p.context, overflow)?;
+                let budget = Budget::new(s, desired, &p, overflow)?;
                 let rev = budget.rev;
                 let item = summary
                     .map(|e| (e, CompactOutcome::Compacted))

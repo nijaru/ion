@@ -632,7 +632,7 @@ async fn compaction_uses_the_cli_context_window_and_summary_route() {
             "--model",
             "local/test",
             "--context-window",
-            "1",
+            "100000",
             "--compaction-model",
             "local/summary",
             "--no-compaction-hints",
@@ -641,8 +641,12 @@ async fn compaction_uses_the_cli_context_window_and_summary_route() {
             args.push("--no-compaction");
         }
         let server = async {
-            for _ in 0..3 {
-                let req = request(&sock, &answer("settled", "stop")).await;
+            for i in 0..3 {
+                let mut reply = answer("settled", "stop").to_vec();
+                if i == 2 {
+                    reply.push(usage(90_000, 1, 0, 0));
+                }
+                let req = request(&sock, &reply).await;
                 assert_eq!(req["model"], "test");
                 assert_eq!(tools(&req).contains(&"compact"), !disabled);
             }
@@ -655,6 +659,10 @@ async fn compaction_uses_the_cli_context_window_and_summary_route() {
             let req = request(&sock, &answer("done", "stop")).await;
             assert_eq!(req["model"], "test");
             assert_eq!(msgs(&req).last().unwrap()["content"], "delta");
+            assert_eq!(
+                req["messages"].to_string().contains("retained alpha"),
+                !disabled
+            );
         };
         let (out, ()) = timeout(WAIT, async {
             tokio::join!(invoke(&cli, &args, ""), server)

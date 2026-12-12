@@ -142,9 +142,12 @@ pub fn plan_compaction(
 }
 
 pub fn select_compaction_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {
+    select_cut(uncovered(records), keep_recent_turns)
+}
+
+pub(super) fn uncovered(records: &[Record]) -> &[Record] {
     let covered = previous(records).map_or(Seq(0), |(seq, _, _)| seq);
-    let after = records.partition_point(|rec| rec.seq <= covered);
-    select_cut(&records[after..], keep_recent_turns)
+    &records[records.partition_point(|rec| rec.seq <= covered)..]
 }
 
 fn previous(records: &[Record]) -> Option<(Seq, &str, &[String])> {

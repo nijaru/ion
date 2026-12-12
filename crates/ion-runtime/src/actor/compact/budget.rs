@@ -1,10 +1,10 @@
 use std::borrow::Cow;
 
 use ion_core::{AttemptId, ContextConfig, Entry, MachineError, Record, Seq, project_pruned};
-use ion_wire::{Message, ModelContext, ReplaySource};
+use ion_wire::{ModelContext, ReplaySource};
 
 use super::context::attempt_context;
-use crate::{RuntimeError, actor::store::Owner};
+use crate::{RuntimeError, RuntimeProfile, actor::store::Owner};
 
 pub(super) struct Budget<'a> {
     pub records: Cow<'a, [Record]>,
@@ -20,11 +20,17 @@ impl<'a> Budget<'a> {
     pub fn new(
         s: &'a Owner,
         desired: ModelContext,
-        cfg: &'a ContextConfig,
+        profile: &'a RuntimeProfile,
         overflow: Option<AttemptId>,
     ) -> Result<Self, RuntimeError> {
         let (head, mut env) = s.envelope(desired)?;
+        let cfg = &profile.context;
         let mut limit = cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes);
+        // A checkpoint invalidates reported usage. Its entire projection must
+        // fit the same estimate that will govern the next request.
+        if let Some(tokens) = profile.compaction.input_tokens() {
+            limit = limit.min(ion_core::context::bytes_for_tokens(tokens));
+        }
         let records = if overflow.is_some() {
             let active = head.active.ok_or(MachineError::NoActiveTurn)?;
             attempt_context(s.context(), active.last_attempt_input_rev)
@@ -89,51 +95,4 @@ impl<'a> Budget<'a> {
                 })
                 .is_some_and(|(_, out)| out.estimated_bytes <= self.limit)
     }
-}
-
-pub(super) fn recent_turns(records: &[Record], limit: u64) -> usize {
-    if limit == 0 {
-        return 0;
-    }
-    let settled = records
-        .iter()
-        .filter(|rec| matches!(rec.entry, Entry::TurnEnded { .. }))
-        .count();
-    let Some(end) = records
-        .iter()
-        .rposition(|rec| matches!(rec.entry, Entry::TurnEnded { .. }))
-    else {
-        return 0;
-    };
-    let mut n = 0;
-    let mut bytes = 0u128;
-    for rec in records[..=end].iter().rev() {
-        match &rec.entry {
-            Entry::TurnEnded { .. } => n += 1,
-            Entry::TurnStarted { input, .. } => {
-                bytes += message_bytes(input);
-                if (bytes * 2).div_ceil(7) >= u128::from(limit) {
-                    break;
-                }
-            }
-            Entry::SteerAdmitted { input, .. } | Entry::AssistantCommitted { msg: input, .. } => {
-                bytes += message_bytes(input)
-            }
-            Entry::ToolResult {
-                model_view, images, ..
-            } => {
-                bytes += model_view.len() as u128;
-                bytes += images
-                    .iter()
-                    .map(|img| img.data_b64.len() as u128)
-                    .sum::<u128>();
-            }
-            _ => {}
-        }
-    }
-    n.min(settled.saturating_sub(1))
-}
-
-fn message_bytes(msg: &Message) -> u128 {
-    serde_json::to_vec(msg).map_or(0, |buf| buf.len() as u128)
 }

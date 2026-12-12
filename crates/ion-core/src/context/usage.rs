@@ -1,6 +1,6 @@
 use ion_wire::{ReplaySource, StopReason, Usage};
 
-use crate::{Record, Seq};
+use crate::{Entry, Record, Seq};
 
 use super::{ContextConfig, Projection, latest_compaction, project, size};
 
@@ -52,7 +52,41 @@ pub(super) fn estimate(
     }
 }
 
-pub(super) fn tokens_for_bytes(bytes: usize) -> u64 {
+/// Largest request that fits the local estimate after a context reset.
+pub fn bytes_for_tokens(tokens: u64) -> usize {
+    (u128::from(tokens) * 7 / 2)
+        .try_into()
+        .unwrap_or(usize::MAX)
+}
+
+/// Keep whole settled turns up to the target, leaving at least one for the summary.
+/// Count the projected messages, not private reasoning or hidden operator output.
+pub fn recent_turns(records: &[Record], target: &ReplaySource, limit: u64) -> usize {
+    if limit == 0 {
+        return 0;
+    }
+    let records = super::compact::uncovered(records);
+    let mut bytes = 1usize;
+    let mut kept = 0usize;
+    // The first reverse split is the unfinished tail, not a settled turn.
+    for turn in records
+        .rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }))
+        .skip(1)
+    {
+        let view = project(turn, Some(target), 0, None, None);
+        if view.messages.is_empty() {
+            continue;
+        }
+        if tokens_for_bytes(bytes) >= limit && kept != 0 {
+            return kept;
+        }
+        bytes = bytes.saturating_add(size(&view.messages).saturating_sub(1));
+        kept += 1;
+    }
+    kept.saturating_sub(1)
+}
+
+fn tokens_for_bytes(bytes: usize) -> u64 {
     ((bytes as u128 * 2).div_ceil(7))
         .try_into()
         .unwrap_or(u64::MAX)

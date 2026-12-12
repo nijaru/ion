@@ -179,6 +179,45 @@ async fn usage_belongs_to_the_measured_context_across_reopen_and_fork() {
 }
 
 #[tokio::test]
+async fn automatic_summary_must_leave_room_for_the_retained_request() {
+    let mut first = say("first answer");
+    first.usage = Some(Usage {
+        input: 900,
+        ..Usage::default()
+    });
+    let script = Arc::new(ScriptedProvider::new([first, say("done")]));
+    let summary = "x".repeat(2300);
+    let summaries = Arc::new(ScriptedProvider::new([say(&summary)]));
+    let rt = Runtime::builder(script.clone(), model())
+        .context(ContextConfig {
+            max_input_bytes: 32_000,
+            reply_reserve_bytes: 100,
+            keep_recent_turns: 0,
+        })
+        .compaction(CompactionPolicy {
+            context_window: Some(1000),
+            keep_recent_tokens: 0,
+            summarizer: Some((summaries.clone(), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("original constraint").await.unwrap();
+    let active = "active ".repeat(100);
+    s.prompt(&active).await.unwrap();
+    assert_eq!(summaries.requests().len(), 1);
+    let req = &script.requests()[1];
+    assert_eq!(req.messages.last(), Some(&input(&active)));
+    let bytes = serde_json::to_vec(req).unwrap().len();
+    assert!((bytes * 2).div_ceil(7) <= 750, "{bytes}");
+    assert!(s.page(Seq(0), 32).await.unwrap().iter().any(|r| matches!(
+        &r.entry, Entry::Compaction { summary, .. } if summary.contains("original constraint")
+    )));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_active_request() {
     let mut first = say("verified output");
     first.usage = Some(Usage {
