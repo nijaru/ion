@@ -39,8 +39,7 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
             ));
         }
     }
-    changes.sort_by_key(|(n, _)| *n);
-    if let Some((last, _)) = changes.last()
+    if let Some(last) = changes.iter().map(|(n, _)| n).max()
         && *last > 0
         && *last
             > req

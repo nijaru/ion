@@ -251,13 +251,20 @@ impl RuntimeProfile {
                 tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             }
         }
+        let inline_settings = matches!(
+            source.api,
+            Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic)
+        ) && source.scope.is_some()
+            && self.provider.supports_inline_settings(&self.model.model.0);
         ModelContext {
-            inline_settings: matches!(
-                source.api,
-                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic)
-            ) && source.scope.is_some()
-                && self.provider.supports_inline_settings(&self.model.model.0),
-            inline_tools: masked && source.api == Some(ion_wire::WireFormat::Anthropic),
+            inline_settings,
+            inline_tools: match source.api {
+                Some(ion_wire::WireFormat::Anthropic) => masked,
+                Some(ion_wire::WireFormat::Responses) => {
+                    inline_settings && self.provider.supports_tool_mask(&self.model.model.0)
+                }
+                _ => false,
+            },
             validated_tools: masked && source.api == Some(ion_wire::WireFormat::Gemini),
             source,
             system,

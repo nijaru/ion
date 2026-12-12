@@ -222,6 +222,33 @@ fn completed_items_round_trip_only_for_their_source_route() {
             items[8],
             json!({"type":"configuration_update","reasoning":{"effort":"high"}})
         );
+        changed.tools.push(ToolSpec {
+            name: "search".into(),
+            description: "Find".into(),
+            schema: json!({"type":"object"}),
+        });
+        changed.continuation = Some(Continuation {
+            scope: None,
+            response_id: "old".into(),
+            prefix_hash: prefix_hash(&changed),
+            prefix_len: changed.messages.len(),
+            stateful: true,
+        });
+        changed.tool_history = Some(vec![crate::ToolPeriod {
+            through: 1,
+            added: vec!["search".into()],
+            ..Default::default()
+        }]);
+        let dynamic = encode_request(&changed).unwrap();
+        assert!(dynamic.get("previous_response_id").is_none());
+        let input = array(&dynamic["input"]);
+        assert_eq!(&input[..7], &items[..7]);
+        assert_eq!(input[7]["type"], "additional_tools");
+        assert_eq!(input[7]["tools"][0]["strict"], false);
+        assert_eq!(&input[8..], &items[7..]);
+        changed.tool_history.as_mut().unwrap()[0].through = 2;
+        assert!(encode_request(&changed).is_err());
+        changed.tool_history = None;
         changed.settings_history.as_mut().unwrap().systems[0].0 = 2;
         assert_ne!(prefix_hash(&changed), hash);
         assert!(encode_request(&changed).is_err());

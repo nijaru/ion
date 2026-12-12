@@ -120,20 +120,9 @@ fn declarations(
     let mut current: Vec<_> = req.inactive_tools.iter().map(|t| t.name.clone()).collect();
     current.sort_unstable();
     let mut disabled = &current;
-    let invalid = || WireError::InvalidRequest("invalid inline tool history".into());
     let mut offers = Vec::new();
     let mut end = usize::MAX;
     for period in req.tool_history.iter().flatten().rev() {
-        if period.through == 0
-            || period.through >= end
-            || period.added.windows(2).any(|w| w[0] >= w[1])
-            || period.previous.windows(2).any(|w| w[0].name >= w[1].name)
-            || period.disabled.windows(2).any(|w| w[0] >= w[1])
-        {
-            return Err(invalid());
-        }
-        end = period.through;
-        let blocks = &mut changes.entry(end).or_default().blocks;
         // Only names touched by the delta can change visibility or schema.
         let affected: BTreeMap<_, _> = period
             .added
@@ -151,20 +140,15 @@ fn declarations(
                 )
             })
             .collect();
-        for name in &period.added {
-            specs.remove(name.as_str()).ok_or_else(invalid)?;
-        }
-        for t in &period.previous {
-            if period.added.binary_search(&t.name).is_ok() || specs.insert(&t.name, t) == Some(t) {
-                return Err(invalid());
-            }
-        }
+        period.rewind(&mut specs, end)?;
+        end = period.through;
+        let blocks = &mut changes.entry(end).or_default().blocks;
         let mut added = Vec::new();
         for (name, next) in affected {
-            let mut previous = specs.get(name.as_str()).copied();
-            if period.disabled.binary_search(name).is_ok() {
-                previous.take().ok_or_else(invalid)?;
-            }
+            let previous = specs
+                .get(name.as_str())
+                .copied()
+                .filter(|_| period.disabled.binary_search(name).is_err());
             if previous != next {
                 if let Some(t) = next {
                     added.push(t);

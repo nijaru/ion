@@ -41,6 +41,40 @@ fn periods<'a, T>(
     Ok(starts.zip(values))
 }
 
+impl crate::ToolPeriod {
+    fn rewind<'a>(
+        &'a self,
+        specs: &mut std::collections::BTreeMap<&'a str, &'a crate::ToolSpec>,
+        end: usize,
+    ) -> Result<(), WireError> {
+        let invalid = || WireError::InvalidRequest("invalid inline tool history".into());
+        if self.through == 0
+            || self.through >= end
+            || self.added.windows(2).any(|w| w[0] >= w[1])
+            || self.previous.windows(2).any(|w| w[0].name >= w[1].name)
+            || self.disabled.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(invalid());
+        }
+        for name in &self.added {
+            specs.remove(name.as_str()).ok_or_else(invalid)?;
+        }
+        for t in &self.previous {
+            if self.added.binary_search(&t.name).is_ok() || specs.insert(&t.name, t) == Some(t) {
+                return Err(invalid());
+            }
+        }
+        if self
+            .disabled
+            .iter()
+            .any(|name| !specs.contains_key(name.as_str()))
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
 fn declarations(req: &crate::Request) -> Result<Vec<&crate::ToolSpec>, WireError> {
     let mut tools: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
     tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));

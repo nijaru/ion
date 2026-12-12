@@ -110,7 +110,7 @@ impl Track<Arc<Loadout>> {
     }
 
     fn tools(&self, records: &[Record], ctx: &ModelContext) -> Vec<ToolPeriod> {
-        if self.periods.is_empty() {
+        if self.periods.is_empty() || !ctx.projects_tool_history() {
             return vec![];
         }
         let mut next: BTreeMap<_, _> = ctx

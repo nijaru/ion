@@ -30,6 +30,25 @@ fn endpoint(url: &str, wire: WireFormat) -> Endpoint {
 }
 
 #[test]
+fn responses_tool_items_require_a_qualified_native_route() {
+    let native =
+        HttpClient::new(endpoint("https://api.openai.com/v1", WireFormat::Responses)).unwrap();
+    let mut req = request("openai");
+    req.model.model.0 = "gpt-6.2-sol".into();
+    req.settings_history = Some(Default::default());
+    req.tool_history = Some(vec![]);
+    let auth = RequestAuth::default();
+    assert!(native.transport_headers(&req, &auth).is_ok());
+    let proxy =
+        HttpClient::new(endpoint("https://proxy.example/v1", WireFormat::Responses)).unwrap();
+    assert!(proxy.transport_headers(&req, &auth).is_err());
+    req.model.model.0 = "gpt-6.2-sol-custom".into();
+    assert!(native.transport_headers(&req, &auth).is_err());
+    req.settings_history = None;
+    assert!(native.transport_headers(&req, &auth).is_err());
+}
+
+#[test]
 fn anthropic_betas_follow_independent_route_capabilities() {
     let client = |url| HttpClient::new(endpoint(url, WireFormat::Anthropic)).unwrap();
     let native = client("https://api.anthropic.com/v1");

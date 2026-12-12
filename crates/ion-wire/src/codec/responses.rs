@@ -1,5 +1,7 @@
 mod complete;
 mod settings;
+mod tools;
+pub(crate) use tools::retain_additions;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -47,20 +49,11 @@ pub fn encode_codex_request(req: &Request) -> Value {
 }
 
 fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
-    let mut out = if req.inactive_tools.is_empty() {
-        body(req, &req.tools)
-    } else {
-        let mut out = body(req, super::declarations(req)?);
-        out["tool_choice"] = if req.tools.is_empty() {
-            json!("none")
-        } else {
-            json!({"type":"allowed_tools", "mode":"auto", "tools":req.tools.iter()
-                .map(|t| json!({"type":"function", "name":t.name})).collect::<Vec<_>>()})
-        };
-        out
-    };
+    let mut changes = Vec::new();
+    let mut out = tools::encode(req, &mut changes)?;
     out["max_output_tokens"] = json!(req.max_output);
-    let changes = settings::encode(req, &mut out)?;
+    changes.extend(settings::encode(req, &mut out)?);
+    changes.sort_by_key(|(through, _)| *through);
     if req.effort.is_some() || reasoning_model(&req.model.model.0) || reasoning_history(req) {
         out["include"] = json!(["reasoning.encrypted_content"]);
     }
@@ -94,14 +87,7 @@ fn body<'a>(req: &Request, tools: impl IntoIterator<Item = &'a crate::ToolSpec>)
     }
     let mut tools = tools.into_iter().peekable();
     if tools.peek().is_some() {
-        out["tools"] = json!(
-            tools
-                .map(|t| json!({
-                    "type": "function", "name": t.name, "description": t.description,
-                    "parameters": t.schema, "strict": false
-                }))
-                .collect::<Vec<_>>()
-        );
+        out["tools"] = Value::Array(tools.map(tools::definition).collect());
     }
     out
 }

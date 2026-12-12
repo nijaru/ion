@@ -20,6 +20,8 @@ pub trait ModelProvider: Send + Sync {
     }
 
     /// Opt in only for routes enforcing native tool availability changes.
+    /// On Responses, opting into both native settings and masks also enables
+    /// developer-role additional_tools items for unmasked loadouts.
     fn supports_tool_mask(&self, _model: &str) -> bool {
         false
     }

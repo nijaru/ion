@@ -340,7 +340,9 @@ impl HttpClient {
         let masked =
             !req.inactive_tools.is_empty() || req.tool_history.is_some() || req.validated_tools;
         if masked && !self.supports_tool_mask(&req.model.model.0)
-            || req.tool_history.is_some() && self.wire != WireFormat::Anthropic
+            || req.tool_history.is_some()
+                && !(self.wire == WireFormat::Anthropic
+                    || self.wire == WireFormat::Responses && req.settings_history.is_some())
             || req.validated_tools && self.wire != WireFormat::Gemini
         {
             return Err(invalid("this route cannot mask tool declarations"));
