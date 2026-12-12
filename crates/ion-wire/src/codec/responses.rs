@@ -1,7 +1,6 @@
 mod complete;
 mod settings;
 mod tools;
-pub(crate) use tools::retain_additions;
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -101,13 +101,7 @@ impl ModelContext {
             .filter(|t| self.disabled.binary_search(&t.name).is_err())
     }
 
-    pub fn projects_tool_history(&self) -> bool {
-        self.inline_tools
-            && (self.source.api != Some(crate::WireFormat::Responses) || self.disabled.is_empty())
-    }
-
-    pub fn request(mut self, session_id: String, mut history: Vec<crate::ToolPeriod>) -> Request {
-        let project = self.projects_tool_history();
+    pub fn request(mut self, session_id: String, history: Vec<crate::ToolPeriod>) -> Request {
         if !self.nested.is_empty() {
             self.tools
                 .retain(|t| self.nested.binary_search(&t.name).is_err());
@@ -119,11 +113,6 @@ impl ModelContext {
                 .into_iter()
                 .partition(|t| self.disabled.binary_search(&t.name).is_err())
         };
-        if !project {
-            history.clear();
-        } else if self.source.api == Some(crate::WireFormat::Responses) && !history.is_empty() {
-            crate::codec::responses::retain_additions(&mut history, &tools);
-        }
         let mut req = Request {
             model: self.source.model,
             system: self.system,

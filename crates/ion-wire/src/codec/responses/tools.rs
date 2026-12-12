@@ -2,47 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::{Request, Role, ToolPeriod, ToolSpec, WireError};
-
-/// An inline item cannot remove a tool or redefine a top-level name. Start a
-/// fresh declaration prefix there, or when a mask needs top-level definitions.
-/// Trim before sizing and hashing, not just when encoding the HTTP body.
-pub(crate) fn retain_additions(history: &mut Vec<ToolPeriod>, tools: &[ToolSpec]) {
-    let mut names: BTreeSet<_> = tools.iter().map(|t| t.name.as_str()).collect();
-    let mut start = 0;
-    for (i, period) in history.iter().enumerate().rev() {
-        if period
-            .previous
-            .iter()
-            .any(|t| !names.contains(t.name.as_str()))
-        {
-            start = i + 1;
-            break;
-        }
-        for name in &period.added {
-            names.remove(name.as_str());
-        }
-        if !period.disabled.is_empty() {
-            start = i;
-            break;
-        }
-    }
-    let mut inline = BTreeSet::new();
-    for (i, period) in history.iter().enumerate().skip(start) {
-        if period
-            .previous
-            .iter()
-            .any(|t| !inline.contains(t.name.as_str()))
-        {
-            start = i + 1;
-            inline.clear();
-        } else {
-            inline.extend(period.added.iter().map(String::as_str));
-        }
-    }
-    history.drain(..start);
-    history.retain(|p| !p.added.is_empty() || !p.previous.is_empty());
-}
+use crate::{Request, Role, ToolSpec, WireError};
 
 pub(super) fn definition(t: &ToolSpec) -> Value {
     json!({"type":"function","name":t.name,"description":t.description,

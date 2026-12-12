@@ -2,7 +2,7 @@ use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 use ion_core::{Entry, JournalHead, Record, Seq};
 use ion_wire::{ContextChange, ModelContext, ReplaySource, Request};
-use ion_wire::{ToolPeriod, ToolSpec};
+use ion_wire::{ToolPeriod, ToolSpec, WireFormat};
 
 use crate::RuntimeError;
 
@@ -58,7 +58,7 @@ impl<T: Clone + Eq> Track<T> {
 pub(super) struct Timeline(Option<Checkpoint>);
 
 struct Checkpoint {
-    tools: Option<Track<Loadout>>,
+    tools: Option<Tools>,
     settings: Option<Settings>,
     source: ReplaySource,
     start: Seq,
@@ -83,7 +83,19 @@ impl Checkpoint {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+enum Delta {
+    Unchanged,
+    Reset,
+    Append(ToolPeriod),
+}
+
+struct Tools {
+    last: Loadout,
+    pending: Option<Loadout>,
+    history: Vec<ToolPeriod>,
+}
+
+#[derive(Clone)]
 struct Loadout {
     specs: BTreeMap<String, Arc<ToolSpec>>,
     nested: Vec<String>,
@@ -100,7 +112,7 @@ impl Loadout {
     }
 }
 
-impl Track<Loadout> {
+impl Tools {
     fn update(
         &mut self,
         removed: &[String],
@@ -108,11 +120,7 @@ impl Track<Loadout> {
         nested: &[String],
         disabled: &[String],
     ) {
-        let prior = self
-            .pending
-            .as_ref()
-            .or_else(|| self.periods.last().map(|(_, v)| v));
-        let Some(prior) = prior else { return };
+        let prior = self.pending.as_ref().unwrap_or(&self.last);
         if removed.is_empty()
             && declared.is_empty()
             && prior.nested == nested
@@ -120,7 +128,7 @@ impl Track<Loadout> {
         {
             return;
         }
-        let mut value = prior.clone();
+        let value = self.pending.get_or_insert_with(|| self.last.clone());
         for name in removed {
             value.specs.remove(name);
         }
@@ -131,53 +139,110 @@ impl Track<Loadout> {
         }
         value.disabled = disabled.to_vec();
         value.nested = nested.to_vec();
-        self.pending = Some(value);
     }
 
-    fn tools(&self, offset: usize, ctx: &ModelContext) -> Vec<ToolPeriod> {
-        if self.periods.is_empty() || !ctx.projects_tool_history() {
-            return vec![];
+    fn delta(
+        &self,
+        through: usize,
+        api: Option<WireFormat>,
+        next: BTreeMap<&str, &ToolSpec>,
+        disabled: &[String],
+    ) -> Delta {
+        let responses = api == Some(WireFormat::Responses);
+        if responses && !disabled.is_empty() {
+            return Delta::Reset;
         }
-        let mut next: BTreeMap<_, _> = ctx
-            .tools
-            .iter()
-            .filter(|t| !ctx.is_nested(&t.name))
-            .map(|t| (t.name.as_str(), t))
-            .collect();
-        let mut disabled = &ctx.disabled;
-        let mut history = Vec::new();
-        // Anthropic needs a real, initially active tool. Once anchored, the
-        // timeline can remove every tool and subsequently offer them again.
-        let mut past = self.periods.as_slice();
-        if ctx.source.api == Some(ion_wire::WireFormat::Anthropic) {
-            while let [(_, v), rest @ ..] = past
-                && v.specs.len() == v.nested.len() + v.disabled.len()
-            {
-                past = rest;
+        let last = &self.last;
+        // Anthropic needs an active initial declaration, but a later update
+        // may remove every tool without discarding the original prefix.
+        if through == 0
+            || (api == Some(WireFormat::Anthropic)
+                && self.history.is_empty()
+                && last.specs.len() == last.nested.len() + last.disabled.len())
+        {
+            return Delta::Unchanged;
+        }
+        let mut previous = Vec::new();
+        for (name, spec) in &last.specs {
+            if last.nested.binary_search(name).is_ok() {
+                continue;
             }
-        }
-        for (through, value) in past.iter().rev() {
-            let old = value.direct();
-            if old != next || disabled != &value.disabled {
-                history.push(ToolPeriod {
-                    through: offset + through,
-                    disabled: value.disabled.clone(),
-                    added: next
-                        .keys()
-                        .filter(|name| !old.contains_key(**name))
-                        .map(|name| name.to_string())
-                        .collect(),
-                    previous: old
+            let new = next.get(name.as_str()).copied();
+            if new == Some(spec.as_ref()) {
+                continue;
+            }
+            // Responses can replace only names introduced inline, never
+            // remove a name or redefine a top-level declaration.
+            if responses
+                && (new.is_none()
+                    || !self
+                        .history
                         .iter()
-                        .filter(|(name, spec)| next.get(**name) != Some(*spec))
-                        .map(|(_, spec)| (*spec).clone())
-                        .collect(),
-                });
+                        .any(|p| p.added.binary_search(name).is_ok()))
+            {
+                return Delta::Reset;
             }
-            next = old;
-            disabled = &value.disabled;
+            previous.push((**spec).clone());
         }
-        history.reverse();
+        let added: Vec<_> = next
+            .values()
+            .filter(|t| {
+                !last.specs.contains_key(&t.name) || last.nested.binary_search(&t.name).is_ok()
+            })
+            .map(|t| t.name.clone())
+            .collect();
+        if previous.is_empty() && added.is_empty() && (responses || disabled == last.disabled) {
+            return Delta::Unchanged;
+        }
+        Delta::Append(ToolPeriod {
+            through,
+            disabled: last.disabled.clone(),
+            added,
+            previous,
+        })
+    }
+
+    fn answer(&mut self, through: usize, api: Option<WireFormat>) {
+        let Some(next) = self.pending.take() else {
+            return;
+        };
+        match self.delta(through, api, next.direct(), &next.disabled) {
+            Delta::Unchanged => {}
+            Delta::Reset => self.history.clear(),
+            Delta::Append(period) => self.history.push(period),
+        }
+        self.last = next;
+    }
+
+    fn project(
+        &self,
+        ctx: &ModelContext,
+        changed: bool,
+        through: usize,
+        offset: usize,
+    ) -> Vec<ToolPeriod> {
+        let mut append = None;
+        if through > 0 && (changed || self.pending.is_some()) {
+            let next = ctx
+                .tools
+                .iter()
+                .filter(|t| !ctx.is_nested(&t.name))
+                .map(|t| (t.name.as_str(), t))
+                .collect();
+            match self.delta(through, ctx.source.api, next, &ctx.disabled) {
+                Delta::Unchanged => {}
+                Delta::Reset => return vec![],
+                Delta::Append(period) => append = Some(period),
+            }
+        }
+        let mut history = Vec::with_capacity(self.history.len() + usize::from(append.is_some()));
+        history.extend_from_slice(&self.history);
+        history.extend(append);
+        if offset != 0 {
+            for period in &mut history {
+                period.through += offset;
+            }
+        }
         history
     }
 }
@@ -200,8 +265,8 @@ impl Timeline {
                         start: rec.seq,
                         count: 0,
                         offset: OnceCell::new(),
-                        tools: ctx.inline_tools.then(|| {
-                            Track::new(Loadout {
+                        tools: ctx.inline_tools.then(|| Tools {
+                            last: Loadout {
                                 specs: ctx
                                     .tools
                                     .iter()
@@ -209,7 +274,9 @@ impl Timeline {
                                     .collect(),
                                 nested: ctx.nested.clone(),
                                 disabled: ctx.disabled.clone(),
-                            })
+                            },
+                            pending: None,
+                            history: Vec::new(),
                         }),
                         settings: ctx.inline_settings.then(|| Settings {
                             systems: Track::new(ctx.system.clone()),
@@ -243,10 +310,10 @@ impl Timeline {
                 if !ion_core::context::projects_answer(msg, &active.source) {
                     return;
                 }
-                active.count += 1;
-                if let Some(track) = &mut active.tools {
-                    track.answer(active.count);
+                if let Some(tools) = &mut active.tools {
+                    tools.answer(active.count, active.source.api);
                 }
+                active.count += 1;
                 if let Some(settings) = &mut active.settings {
                     settings.systems.answer(active.count);
                     settings.efforts.answer(active.count);
@@ -271,13 +338,12 @@ impl Timeline {
             .0
             .as_ref()
             .filter(|_| !matches!(change, Some(ContextChange::Checkpoint(_))));
-        let tools = active
-            .and_then(|a| {
-                let track = a.tools.as_ref()?;
-                (change.is_some() || track.pending.is_some() || track.periods.len() > 1)
-                    .then(|| track.tools(a.offset(records), &ctx))
-            })
-            .unwrap_or_default();
+        let tools = match active {
+            Some(a) if let Some(tools) = &a.tools => {
+                tools.project(&ctx, change.is_some(), a.count, a.offset(records))
+            }
+            _ => Vec::new(),
+        };
         let mut req = ctx.request(head.session.0.clone(), tools);
         if let Some(active) = active
             && let Some(Settings { systems, efforts }) = &active.settings
