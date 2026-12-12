@@ -8,6 +8,11 @@ mod tty;
 pub use tty::{ConsoleInput, ConsoleOutput};
 
 #[cfg(any(unix, windows))]
+mod agent;
+#[cfg(any(unix, windows))]
+pub use agent::run_agent;
+
+#[cfg(any(unix, windows))]
 mod replay;
 
 #[cfg(any(unix, windows))]

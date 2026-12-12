@@ -33,6 +33,8 @@ pub use host::{
     SkillCommand, StatusOptions, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
     unavailable_route,
 };
+#[cfg(any(unix, windows))]
+pub use terminal::run_agent;
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
 pub use terminal::{TerminalStart, run_terminal, run_terminal_with_host, run_terminal_with_mode};

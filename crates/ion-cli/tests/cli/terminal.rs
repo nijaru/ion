@@ -36,6 +36,48 @@ mod shell;
 #[path = "terminal/skills.rs"]
 mod skills;
 
+#[tokio::test]
+async fn next_keeps_draft_during_stream_and_restores_terminal() {
+    let Some(sock) = listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    let mut cmd = super::next::cmd(&cli, &sock);
+    let mut tty = Pty::open(&mut cmd);
+    tty.reply_cursor().await;
+    tty.until("Enter sends").await;
+    tty.send("hello\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "hello"
+    );
+    tty.send("still editing").await;
+    tty.until("editing").await;
+    respond(
+        &mut conn,
+        &[
+            json!({"choices":[{"index":0,"delta":{"content":"first reply"}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+        ],
+    )
+    .await;
+    tty.until("reply").await;
+    tty.send("\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "still editing"
+    );
+    tty.send("\x1b").await;
+    tty.until("Turn stopped").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+}
+
 struct Pty {
     child: Child,
     master: File,

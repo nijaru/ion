@@ -7,6 +7,8 @@ use tokio::{
 
 use super::*;
 
+#[path = "next.rs"]
+mod next;
 #[path = "print.rs"]
 mod print;
 
