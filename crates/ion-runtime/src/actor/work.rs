@@ -66,7 +66,20 @@ pub(super) struct ToolDone {
     pub compact: Option<ion_core::CompactRequest>,
 }
 
-pub(super) fn check_window(p: &RuntimeProfile, resp: Response) -> Result<Response, WireError> {
+pub(super) async fn attempt(
+    p: &RuntimeProfile,
+    req: Request,
+    port: &Port,
+    turn: TurnId,
+    cancel: &CancellationToken,
+) -> Result<Model, WireError> {
+    // Bind preflight to the declarations actually sent, not a second projection
+    // after the provider returns or a lookup in a newly staged catalog.
+    let direct = p
+        .tools
+        .toolbox()
+        .map(|_| req.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
+    let resp = model(p, p.provider.as_ref(), req, Some((port, turn)), cancel).await?;
     if p.compaction
         .context_window
         .is_some_and(|n| ion_wire::is_silent_overflow(&resp, n))
@@ -75,7 +88,7 @@ pub(super) fn check_window(p: &RuntimeProfile, resp: Response) -> Result<Respons
             "provider usage exceeded the context window".into(),
         ))
     } else {
-        Ok(resp)
+        prepare(resp, p, turn, cancel, direct.as_deref()).await
     }
 }
 
@@ -185,15 +198,17 @@ async fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), W
     Ok(())
 }
 
-pub(super) async fn prepare(
+async fn prepare(
     mut resp: Response,
     p: &RuntimeProfile,
     turn: TurnId,
     cancel: &CancellationToken,
+    direct: Option<&[String]>,
 ) -> Result<Model, WireError> {
-    ion_core::validate_tool_batch(&resp.parts).map_err(|err| WireError::Protocol(err.into()))?;
     let mut rejected = Vec::new();
-    if matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse) {
+    if !cancel.is_cancelled() && matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse) {
+        ion_core::validate_tool_batch(&resp.parts)
+            .map_err(|err| WireError::Protocol(err.into()))?;
         let calls = resp.parts.iter_mut().filter_map(|part| match part {
             ContentPart::ToolCall {
                 id,
@@ -206,6 +221,13 @@ pub(super) async fn prepare(
         for (i, (id, name, args, replay)) in calls.enumerate() {
             let idx =
                 u16::try_from(i).map_err(|_| WireError::Protocol("tool batch too large".into()))?;
+            if direct.is_some_and(|names| names.binary_search(name).is_err()) {
+                rejected.push(RejectedCall {
+                    idx,
+                    reason: "tool not declared for direct calls".into(),
+                });
+                continue;
+            }
             let call = PreToolCall::new(turn, idx, id.clone(), None, name.clone(), args.clone());
             match authorize(p, call, cancel, ToolArgs::Fresh).await {
                 Err(ToolError::Cancelled) => {

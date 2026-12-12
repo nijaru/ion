@@ -118,7 +118,7 @@ impl Setup {
     pub(super) fn tools(
         &self,
         mcp: Option<&Arc<McpManager>>,
-    ) -> Result<Vec<Arc<dyn ion_runtime::Tool>>, RuntimeError> {
+    ) -> Result<ion_runtime::ToolCatalog, RuntimeError> {
         let opts = &self.opts;
         let t = &opts.tuning;
         let defaults = self.cfg.default_tools.join(",");
@@ -152,7 +152,17 @@ impl Setup {
         if opts.code_mode {
             tools.push(Arc::new(CodeExecTool::default()));
         }
-        Ok(tools)
+        let catalog = ion_runtime::ToolCatalog::new(tools)?;
+        if mcp.is_some() || self.reserve_subagent() {
+            catalog.with_toolbox(mcp.map(|_| "mcp__"))
+        } else {
+            Ok(catalog)
+        }
+    }
+
+    fn reserve_subagent(&self) -> bool {
+        let t = &self.opts.tuning;
+        !self.opts.read_only && !t.no_tools && t.tools.is_none() && t.exclude_tools.is_none()
     }
 
     pub(super) fn runtime(
@@ -167,9 +177,9 @@ impl Setup {
         let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
             .cwd(&cwd)
             .identify_model(true)
-            .tools(tools)
+            .catalog(tools)
             .compaction(opts.compaction.clone());
-        if !opts.read_only && !t.no_tools && t.tools.is_none() && t.exclude_tools.is_none() {
+        if self.reserve_subagent() {
             builder = builder.reserve_tool(self.subagent().spec());
         }
         if let Some(level) = opts.effort {

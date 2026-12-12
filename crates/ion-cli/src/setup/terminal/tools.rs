@@ -156,7 +156,7 @@ impl Host<'_> {
         let mcp = setup.mcp();
         let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);
-        let update = ToolUpdate::Replace(ToolCatalog::new(tools)?, restorer);
+        let update = ToolUpdate::Replace(tools, restorer);
         Ok((Some(update), Some(Replacement { env, mcp })))
     }
 

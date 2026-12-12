@@ -1,5 +1,5 @@
 use ion_core::{AttemptId, CommitPlan, Effect, Entry, LiveTail, MachineError, TurnId};
-use ion_wire::{ContentPart, Response, StopReason, WireError};
+use ion_wire::WireError;
 use std::time::Duration;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -36,8 +36,7 @@ impl Approved {
 
 pub(super) enum Done {
     Authorized(Box<super::compact::Dispatch>),
-    Model(TurnId, AttemptId, bool, Room, Result<Response, WireError>),
-    Prepared(TurnId, AttemptId, Room, Result<Model, WireError>),
+    Model(TurnId, AttemptId, bool, Room, Result<Model, WireError>),
     Compacted(Box<super::compact::Compacted>),
     Restored(super::recovery::Recovery, super::recovery::Restored),
     Tool(Box<Result<(Call, ToolDone), MachineError>>),
@@ -184,7 +183,6 @@ impl SessionActor {
                     self.store.port().live(turn, LiveTail::default()).await?;
                     return self.request_model(turn, attempt, false).await;
                 }
-                let out = out.and_then(|resp| work::check_window(&self.profile, resp));
                 if let Err(err @ WireError::ContextOverflow(_)) = &out
                     && self.profile.compaction.enabled
                     && !self.overflow_retried
@@ -200,40 +198,7 @@ impl SessionActor {
                         return Ok(());
                     }
                 }
-                match out {
-                    Ok(resp)
-                        if !cancel.is_cancelled()
-                            && matches!(resp.stop, StopReason::EndTurn | StopReason::ToolUse)
-                            && resp
-                                .parts
-                                .iter()
-                                .any(|part| matches!(part, ContentPart::ToolCall { .. })) =>
-                    {
-                        let p = self.profile.clone();
-                        self.work = Work::Model(tokio::spawn(async move {
-                            Done::Prepared(
-                                turn,
-                                attempt,
-                                room,
-                                work::prepare(resp, &p, turn, &cancel).await,
-                            )
-                        }));
-                    }
-                    out => {
-                        self.finish_model(
-                            turn,
-                            attempt,
-                            out.map(|response| Model {
-                                response,
-                                rejected: Vec::new(),
-                            }),
-                        )
-                        .await?
-                    }
-                }
-            }
-            Done::Prepared(turn, attempt, room, out) => {
-                let approved = out.is_ok().then_some(Approved(room));
+                let approved = (out.is_ok() && !cancel.is_cancelled()).then_some(Approved(room));
                 let ev = work::model_event(&self.profile, turn, attempt, out);
                 self.advance(ev, approved).await?;
             }

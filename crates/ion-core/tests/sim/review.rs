@@ -131,6 +131,59 @@ fn filtered_or_other_terminal_responses_never_dispatch_tools() {
 }
 
 #[test]
+fn nested_only_authority_cannot_plan_or_commit_a_direct_call() {
+    let mut j = MemJournal::new(sid());
+    let tool = ion_wire::ToolSpec {
+        name: "tool".into(),
+        description: String::new(),
+        schema: json!({"type":"object"}),
+    };
+    let authority = auth_with("model", tool.schema_hash().unwrap(), ReplayPolicy::Unsafe);
+    let attempt = model(&run(
+        &mut j,
+        Event::Submit {
+            key: None,
+            input: msg("start"),
+            authority,
+            wall_ms: WallMs(100),
+        },
+    ));
+    let ctx = ion_wire::ModelContext {
+        source: route("provider"),
+        system: vec![],
+        nested: vec![tool.name.clone()],
+        tools: vec![tool],
+        disabled: vec![],
+        inline_tools: false,
+        validated_tools: false,
+        effort: None,
+        max_output: 512,
+    };
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![Entry::ModelContext {
+            turn: TurnId(1),
+            attempt,
+            change: Some(Box::new(ion_wire::ContextChange::Checkpoint(ctx))),
+        }],
+    })
+    .unwrap();
+    let mut direct = j.head().unwrap();
+    direct.model_context = None;
+    let mut forged = TurnMachine::step(&direct, None, batch(attempt, 1))
+        .unwrap()
+        .plan
+        .unwrap();
+    assert!(j.commit(forged.clone()).is_err());
+    forged.entries.truncate(1);
+    assert!(j.commit(forged).is_err());
+    assert!(matches!(
+        plan(&j, batch(attempt, 1)),
+        Err(MachineError::InvalidEvent(_))
+    ));
+}
+
+#[test]
 fn undeclared_tool_rejects_the_entire_batch() {
     let mut j = MemJournal::new(sid());
     let attempt = model(&run(&mut j, submit("start")));

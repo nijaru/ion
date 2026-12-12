@@ -221,7 +221,7 @@ impl SessionActor {
                 attempt,
                 sent_images,
                 room,
-                work::model(&p, p.provider.as_ref(), req, Some((&port, turn)), &cancel).await,
+                work::attempt(&p, req, &port, turn, &cancel).await,
             )
         }));
         Ok(())

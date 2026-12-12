@@ -110,8 +110,11 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   `--tools +subagent` or toggle **Subagents** in `/settings` while idle.
   Launch flags set the initial selection; the interactive toggle changes only
   subagent availability and saves the preference. Read-only and no-tools
-  sessions cannot enable delegation. The change takes effect while idle;
-  changing the tool declarations may cause a provider cache miss.
+  sessions cannot enable delegation. With the default loadout, Ion uses
+  native tool controls where supported. Otherwise the model can use a
+  stable `toolbox` function to list, inspect, and run enabled optional tools,
+  including activated MCP tools. File and shell tools stay direct. Explicit
+  `--tools` and `--exclude-tools` selections keep built-ins direct.
   `ion config` shows the saved state. The setting is stored in
   `default_tools`, so it works with existing allowlists and deltas. Use `/reload` while idle to reload saved
   configuration, instructions, skills, and MCP definitions without changing

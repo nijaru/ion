@@ -33,6 +33,8 @@ mod retry;
 mod scheduling;
 #[path = "runtime/terminal.rs"]
 mod terminal;
+#[path = "runtime/toolbox.rs"]
+mod toolbox;
 
 use ion_runtime::{
     ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason, Usage,

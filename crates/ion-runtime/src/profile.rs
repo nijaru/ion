@@ -214,23 +214,32 @@ impl RuntimeProfile {
         }
     }
 
+    fn native_mask(&self, source: &ReplaySource) -> bool {
+        !self.reserved.is_empty()
+            && source.scope.is_some()
+            && match source.api {
+                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic) => true,
+                Some(ion_wire::WireFormat::Gemini) => self
+                    .tools
+                    .specs()
+                    .chain(self.reserved.values())
+                    .all(ion_wire::codec::gemini::maskable),
+                _ => false,
+            }
+            && self.provider.supports_tool_mask(&self.model.model.0)
+    }
+
     pub(crate) fn model_context(&self) -> ModelContext {
         let mut system = self.system().map(str::to_owned).collect();
         self.identify(&self.model, &mut system);
         let source = self.replay_source();
         let mut tools: Vec<_> = self.tools.specs().cloned().collect();
         let mut disabled = Vec::new();
-        let masked = !self.reserved.is_empty()
-            && source.scope.is_some()
-            && match source.api {
-                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic) => true,
-                Some(ion_wire::WireFormat::Gemini) => tools
-                    .iter()
-                    .chain(self.reserved.values())
-                    .all(ion_wire::codec::gemini::maskable),
-                _ => false,
-            }
-            && self.provider.supports_tool_mask(&self.model.model.0);
+        let masked = self.native_mask(&source);
+        let nested = self
+            .tools
+            .toolbox()
+            .map_or_else(Vec::new, |t| t.nested(self, masked));
         if masked {
             for spec in self.reserved.values() {
                 if self.tools.spec(&spec.name).is_none() {
@@ -248,6 +257,7 @@ impl RuntimeProfile {
             source,
             system,
             tools,
+            nested,
             disabled,
             max_output: self.max_output,
             effort: self.effort,
@@ -343,6 +353,12 @@ impl RuntimeBuilder {
     pub fn reserve_tool(mut self, mut spec: ion_wire::ToolSpec) -> Self {
         spec.schema.sort_all_objects();
         self.profile.reserved.insert(spec.name.clone(), spec);
+        self
+    }
+
+    pub fn catalog(mut self, catalog: ToolCatalog) -> Self {
+        self.tools = None;
+        self.profile.tools = catalog;
         self
     }
 

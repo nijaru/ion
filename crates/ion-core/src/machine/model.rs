@@ -50,7 +50,7 @@ pub(super) fn done(
                     Err(reason)
                 } else {
                     Ok(active
-                        .policy(&call.tool)
+                        .direct_policy(head.model_context.as_deref(), &call.tool)
                         .ok_or_else(|| invalid("undeclared tool"))?)
                 };
                 Ok((call, disposition))

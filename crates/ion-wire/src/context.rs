@@ -9,6 +9,9 @@ pub struct ModelContext {
     pub tools: Vec<ToolSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled: Vec<String>,
+    /// Active for nested calls, but not declared as top-level functions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inline_tools: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -28,6 +31,8 @@ pub enum ContextChange {
         declared: Vec<ToolSpec>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         disabled: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nested: Vec<String>,
         effort: Option<Effort>,
         max_output: u32,
     },
@@ -72,9 +77,16 @@ impl ModelContext {
             removed,
             declared,
             disabled: self.disabled.clone(),
+            nested: self.nested.clone(),
             effort: self.effort,
             max_output: self.max_output,
         })
+    }
+
+    pub fn is_nested(&self, name: &str) -> bool {
+        self.nested
+            .binary_search_by(|s| s.as_str().cmp(name))
+            .is_ok()
     }
 
     pub fn active_tools(&self) -> impl Iterator<Item = &ToolSpec> {
@@ -83,7 +95,11 @@ impl ModelContext {
             .filter(|t| self.disabled.binary_search(&t.name).is_err())
     }
 
-    pub fn request(self, session_id: String, history: Vec<crate::ToolPeriod>) -> Request {
+    pub fn request(mut self, session_id: String, history: Vec<crate::ToolPeriod>) -> Request {
+        if !self.nested.is_empty() {
+            self.tools
+                .retain(|t| self.nested.binary_search(&t.name).is_err());
+        }
         let (tools, inactive_tools) = if self.disabled.is_empty() {
             (self.tools, Vec::new())
         } else {
@@ -132,6 +148,7 @@ impl ContextChange {
                 removed,
                 declared,
                 disabled,
+                nested,
                 effort,
                 max_output,
             } => {
@@ -145,6 +162,7 @@ impl ContextChange {
                 ctx.tools.extend_from_slice(declared);
                 ctx.tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
                 ctx.disabled.clone_from(disabled);
+                ctx.nested.clone_from(nested);
                 ctx.effort = *effort;
                 ctx.max_output = *max_output;
                 (ctx.change(previous).as_ref() == Some(self)).then_some(ctx)
@@ -159,6 +177,10 @@ impl ContextChange {
             };
         if !native && (next.inline_tools || next.validated_tools || !next.disabled.is_empty())
             || !next.tools.windows(2).all(|w| w[0].name < w[1].name)
+            || !next.nested.windows(2).all(|w| w[0] < w[1])
+            || next.nested.iter().any(|name| {
+                find(&next.tools, name).is_none() || next.disabled.binary_search(name).is_ok()
+            })
             || !next.disabled.windows(2).all(|w| w[0] < w[1])
             || next
                 .disabled
@@ -194,6 +216,7 @@ mod tests {
                 schema: serde_json::json!({"type":"object"}),
             }],
             disabled: vec![],
+            nested: vec![],
             inline_tools: false,
             validated_tools: false,
             max_output: 100,

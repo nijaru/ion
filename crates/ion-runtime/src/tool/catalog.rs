@@ -12,6 +12,7 @@ use jsonschema::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::toolbox::Toolbox;
 use crate::{RuntimeError, Tool, ToolError, actor::EffectTracker};
 
 #[derive(Default)]
@@ -215,7 +216,7 @@ impl CatalogHandle {
                         continue;
                     }
                     if self.ceiling.is_none() && spec.name == *name {
-                        Some(Registered::new(tool, spec, old.identity.clone())?)
+                        Some(Arc::new(Registered::new(tool, spec, old.identity.clone())?))
                     } else {
                         None
                     }
@@ -262,6 +263,7 @@ struct Registered {
     fp: ToolFingerprint,
     identity: String,
     validator: Validator,
+    toolbox: Option<Toolbox>,
 }
 
 impl Registered {
@@ -269,7 +271,7 @@ impl Registered {
         tool: Arc<dyn Tool>,
         mut spec: ToolSpec,
         identity: String,
-    ) -> Result<Arc<Self>, RuntimeError> {
+    ) -> Result<Self, RuntimeError> {
         spec.schema.sort_all_objects();
         let fp = ToolFingerprint {
             name: spec.name.clone(),
@@ -280,13 +282,14 @@ impl Registered {
         };
         let validator = jsonschema::validator_for(&spec.schema)
             .map_err(|err| RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name)))?;
-        Ok(Arc::new(Self {
+        Ok(Self {
+            toolbox: None,
             tool,
             spec,
             fp,
             identity,
             validator,
-        }))
+        })
     }
 }
 
@@ -305,9 +308,28 @@ impl ToolCatalog {
                 )));
             };
             let identity = tool.execution_identity();
-            slot.insert(Registered::new(tool, spec, identity)?);
+            slot.insert(Arc::new(Registered::new(tool, spec, identity)?));
         }
         Ok(Self(Arc::new(entries)))
+    }
+
+    /// Offer reserved tools and an optional dynamic namespace through one
+    /// stable function on routes without native tool controls.
+    pub fn with_toolbox(mut self, prefix: Option<&'static str>) -> Result<Self, RuntimeError> {
+        if prefix == Some("") || self.spec("toolbox").is_some() {
+            return Err(RuntimeError::InvalidConfig(
+                "invalid toolbox prefix or duplicate toolbox".into(),
+            ));
+        }
+        let tool = Toolbox { prefix };
+        let mut entry = Registered::new(Arc::new(tool), tool.spec(), tool.execution_identity())?;
+        entry.toolbox = Some(tool);
+        Arc::make_mut(&mut self.0).insert(entry.spec.name.clone(), Arc::new(entry));
+        Ok(self)
+    }
+
+    pub(crate) fn toolbox(&self) -> Option<Toolbox> {
+        self.0.get("toolbox")?.toolbox
     }
 
     pub(crate) fn subset(&self, names: Vec<String>) -> Result<Self, RuntimeError> {

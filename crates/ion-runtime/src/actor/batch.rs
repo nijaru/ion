@@ -183,7 +183,14 @@ impl SessionActor {
             .enumerate()
             .map(|(i, call)| {
                 let (call, args) = describe(call, active.is_operator());
-                let mut ctx = self.tool_context(&call, turn, compact, cancel.child_token(), budget);
+                let mut ctx = self.tool_context(
+                    &call,
+                    turn,
+                    compact,
+                    cancel.child_token(),
+                    budget,
+                    head.model_context.clone(),
+                );
                 ctx.progress = Progress::new(&tx, i);
                 let p = self.profile.clone();
                 async move {
@@ -231,6 +238,7 @@ impl SessionActor {
         compact: bool,
         cancel: CancellationToken,
         budget: usize,
+        context: Option<Arc<ion_wire::ModelContext>>,
     ) -> ToolContext {
         let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
         ctx.policy = self.profile.policy.clone();
@@ -240,6 +248,7 @@ impl SessionActor {
         let port = self.store.port();
         let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
         ctx.scope = Some(super::Scope {
+            context,
             port,
             profile: self.profile.clone(),
             catalog: self

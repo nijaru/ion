@@ -53,11 +53,11 @@ pub(crate) fn validate_cut(head: &JournalHead) -> Result<(), JournalError> {
                 "recovery must resolve or redispatch every pending intent",
             ));
         }
-        if active
-            .unstarted_calls
-            .values()
-            .any(|call| active.policy(&call.tool).is_none())
-        {
+        if active.unstarted_calls.values().any(|call| {
+            active
+                .direct_policy(head.model_context.as_deref(), &call.tool)
+                .is_none()
+        }) {
             return Err(transition(
                 "undeclared tool must be rejected in the assistant commit",
             ));
@@ -311,13 +311,7 @@ pub(crate) fn apply_entry(
                     generation,
                     ..
                 } => {
-                    let policy = active.policy(tool).map(|p| {
-                        if active.is_operator() {
-                            ReplayPolicy::Unsafe
-                        } else {
-                            p
-                        }
-                    });
+                    let policy = active.direct_policy(head.model_context.as_deref(), tool);
                     if active.stopping
                         || *generation != active.generation
                         || policy != Some(*replay)
@@ -486,6 +480,21 @@ impl ActiveTurnSummary {
             ) => true,
             (TurnOutcome::Failed(_) | TurnOutcome::MaxTokens, None) => self.model_aborted,
             _ => false,
+        }
+    }
+
+    pub(crate) fn direct_policy(
+        &self,
+        context: Option<&ion_wire::ModelContext>,
+        name: &str,
+    ) -> Option<ReplayPolicy> {
+        let replay = self.policy(name)?;
+        if self.is_operator() {
+            Some(ReplayPolicy::Unsafe)
+        } else if context.is_some_and(|c| c.is_nested(name)) {
+            None
+        } else {
+            Some(replay)
         }
     }
 

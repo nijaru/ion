@@ -17,7 +17,7 @@ async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
     tty.ready().await;
     tty.send("run fixture\r").await;
     mcp::activate(&sock).await;
-    let req = extensions::call(&sock, mcp::ECHO, json!({})).await;
+    let req = extensions::call(&sock, "toolbox", json!({"name":mcp::ECHO,"args":{}})).await;
     assert_eq!(req["model"], "a");
     let pid = mcp::entered(&cli, "call").await;
     let mut b = route("b", addr);

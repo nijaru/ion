@@ -1,4 +1,5 @@
 mod catalog;
+mod toolbox;
 
 pub use catalog::{CatalogHandle, ToolCatalog};
 

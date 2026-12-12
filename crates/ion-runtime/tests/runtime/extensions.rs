@@ -65,7 +65,12 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
     ));
     let optional = unit("optional");
     let rt = Runtime::builder(p.clone(), model())
-        .tools(vec![unit("regular")])
+        .catalog(
+            ToolCatalog::new([unit("regular")])
+                .unwrap()
+                .with_toolbox(None)
+                .unwrap(),
+        )
         .reserve_tool(optional.spec())
         .build()
         .unwrap();
@@ -93,6 +98,7 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
             .collect();
     assert_eq!(bodies.len(), 4);
     let declarations = &bodies[0]["tools"][0]["functionDeclarations"];
+    assert_eq!(declarations.as_array().unwrap().len(), 2);
     assert_eq!(declarations[0]["name"], "optional");
     assert_eq!(declarations[1]["name"], "regular");
     for (i, body) in bodies.iter().enumerate() {

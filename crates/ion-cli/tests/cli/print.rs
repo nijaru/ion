@@ -325,7 +325,10 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
     for (extra, names) in [
-        (&[][..], &["bash", "compact", "edit", "read", "write"][..]),
+        (
+            &[][..],
+            &["bash", "compact", "edit", "read", "toolbox", "write"][..],
+        ),
         (
             &["--read-only"][..],
             &["compact", "find", "grep", "ls", "read"][..],
@@ -355,12 +358,23 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
             &["compact", "find", "grep", "ls", "read"],
         ),
         (&["--no-tools"], &[]),
-        (&["--no-compaction"], &["bash", "edit", "read", "write"]),
+        (
+            &["--no-compaction"],
+            &["bash", "edit", "read", "toolbox", "write"],
+        ),
         (&["--tools", "-compact"], &["bash", "edit", "read", "write"]),
         (&["--compaction-hints", "--tools", "read"], &["read"]),
         (
             &["--compaction-hints", "--code-mode"],
-            &["bash", "code_exec", "compact", "edit", "read", "write"],
+            &[
+                "bash",
+                "code_exec",
+                "compact",
+                "edit",
+                "read",
+                "toolbox",
+                "write",
+            ],
         ),
     ] {
         let mut args = vec![
@@ -382,7 +396,10 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         assert!(system.contains("expert coding assistant"));
         assert!(system.contains("<model>"));
         assert!(system.contains(req["model"].as_str().unwrap()));
-        for name in names.iter().filter(|&&name| name != "subagent") {
+        for name in names
+            .iter()
+            .filter(|&&name| !matches!(name, "subagent" | "toolbox"))
+        {
             assert!(system.contains(&format!("- {name}:")));
         }
         assert!(!system.contains("- subagent:"));
@@ -400,7 +417,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     for (extra, names) in [
         (
             &[][..],
-            &["bash", "compact", "edit", "read", "subagent", "write"][..],
+            &["bash", "compact", "edit", "read", "toolbox", "write"][..],
         ),
         (
             &["--tools", "-subagent"],

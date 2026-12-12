@@ -174,6 +174,7 @@ for line in sys.stdin:
             assert!(base.contains(&name), "{base:?}");
         }
         assert!(!base.contains(&ECHO));
+        let initial = req["tools"].clone();
         let req = call(&sock, "mcp_activate", json!({"tools":[ECHO]})).await;
         assert_eq!(names(&req), base);
         let code = r#"
@@ -184,9 +185,15 @@ assert out["ok"]
 out["output"]
 "#;
         let req = call(&sock, "code_exec", json!({"code":code})).await;
-        let active = names(&req);
-        assert!(active.contains(&ECHO));
-        assert!(base.iter().all(|name| active.contains(name)));
+        assert_eq!(req["tools"], initial);
+        let req = call(&sock, "toolbox", json!({"name":ECHO,"args":{}})).await;
+        assert_eq!(req["tools"], initial);
+        assert!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("nested MCP fixture")
+        );
         let req = finish(&sock).await;
         assert!(
             req["messages"].as_array().unwrap().last().unwrap()["content"]
