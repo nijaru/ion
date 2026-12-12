@@ -145,7 +145,7 @@ impl<'a> Gate<'a> {
 }
 
 enum Link {
-    Stdio(Stdio),
+    Stdio(Box<Stdio>),
     Http(Http),
 }
 
@@ -170,7 +170,10 @@ impl Client {
                 for val in env.iter().filter_map(|(_, val)| val.to_str()) {
                     secrets.add(val);
                 }
-                (Link::Stdio(Stdio::new(cfg, &env, policy)?), secrets)
+                (
+                    Link::Stdio(Box::new(Stdio::new(cfg, &env, policy)?)),
+                    secrets,
+                )
             }
             config::Server::Http(cfg) => {
                 let (link, secrets) = Http::new(cfg)?;
