@@ -316,12 +316,12 @@ fn responses_replays_full_input_if_retained_ids_would_change() {
     let mut req = request("openai");
     req.messages
         .push(msg(Role::Assistant, vec![call("call_bad id")]));
+    req.store_responses = true;
     req.continuation = Some(Continuation {
         scope: None,
         response_id: "retained".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
-        stateful: true,
     });
     req.messages
         .push(msg(Role::Tool, vec![result("call_bad id", "ok", vec![])]));

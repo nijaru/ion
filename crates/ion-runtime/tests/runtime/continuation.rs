@@ -38,6 +38,10 @@ impl Scoped {
 }
 
 impl ModelProvider for Scoped {
+    fn store_responses(&self) -> bool {
+        true
+    }
+
     fn stream(&self, req: Request) -> StreamFuture<'_> {
         self.inner.stream(req)
     }
@@ -356,7 +360,7 @@ async fn second_turn_carries_previous_response_id_and_verified_prefix() {
         .expect("continuation attached");
     assert_eq!(c.response_id, "resp_1");
     assert_eq!(c.scope, Some(scope));
-    assert!(c.stateful);
+    assert!(reqs.iter().all(|r| r.store_responses));
     let mut held = reqs[0].clone();
     held.messages.push(Message {
         role: Role::Assistant,
@@ -444,7 +448,18 @@ async fn scope_and_model_switches_drop_continuation() {
 }
 
 #[tokio::test]
-async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
+async fn responses_default_to_full_stateless_replay() {
+    let seen = responses_exchange(false).await;
+    assert_eq!(seen.len(), 3);
+    for (body, len) in seen.iter().zip([1, 3, 5]) {
+        assert_eq!(body["store"], false);
+        assert!(body.get("previous_response_id").is_none());
+        assert_eq!(body["input"].as_array().unwrap().len(), len);
+    }
+    assert_eq!(seen[1]["input"][2]["type"], "function_call_output");
+}
+
+async fn responses_exchange(store: bool) -> Vec<Value> {
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
@@ -524,7 +539,13 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
             })
         },
     );
-    let rt = Runtime::builder(HttpProvider::new(ep).unwrap(), model())
+    let provider = HttpProvider::new(ep).unwrap();
+    let provider = if store {
+        provider.with_response_storage()
+    } else {
+        provider
+    };
+    let rt = Runtime::builder(provider, model())
         .tools(vec![Arc::new(probe)])
         .retry(RetryPolicy {
             initial_delay: Duration::ZERO,
@@ -536,8 +557,16 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
     s.prompt("one").await.unwrap();
     let out = s.prompt("two").await.unwrap();
     assert_eq!(out.outcome, TurnOutcome::Completed);
-    let seen = seen.lock().unwrap().clone();
+    s.close().await.unwrap();
+    server.abort();
+    seen.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
+    let seen = responses_exchange(true).await;
     assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(seen.iter().all(|body| body["store"] == true));
     assert!(seen[0].get("previous_response_id").is_none());
     assert_eq!(seen[1]["previous_response_id"], "resp_1");
     assert_eq!(seen[1]["input"].as_array().unwrap().len(), 1, "{}", seen[1]);
@@ -553,8 +582,6 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
     assert_eq!(full[2], seen[1]["input"][0]);
     assert_eq!(full[3]["role"], "assistant");
     assert_eq!(full[4], seen[2]["input"][0]);
-    s.close().await.unwrap();
-    server.abort();
 }
 
 #[tokio::test]
@@ -731,6 +758,9 @@ async fn stop_during_model_dispatch_leaves_no_continuation_anchor() {
         }
         fn wire_format(&self) -> Option<WireFormat> {
             Some(WireFormat::Responses)
+        }
+        fn store_responses(&self) -> bool {
+            true
         }
         fn replay_scope(&self) -> Option<ReplayScope> {
             Some(self.scope)

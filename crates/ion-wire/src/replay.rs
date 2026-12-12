@@ -90,6 +90,9 @@ impl crate::Request {
         }
         let mut req = self.clone();
         req.continuation = None;
+        if stale {
+            req.store_responses = false;
+        }
         if foreign {
             req.messages.retain_mut(|m| {
                 let empty = m.parts.is_empty();

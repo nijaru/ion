@@ -226,7 +226,6 @@ pub struct Continuation {
     pub prefix_hash: [u8; 32],
     /// Number of messages already held by the server, including its reply.
     pub prefix_len: usize,
-    pub stateful: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +268,9 @@ pub struct Request {
     pub settings_history: Option<SettingsHistory>,
     pub max_output: u32,
     pub effort: Option<Effort>,
+    /// Explicit per-request permission, never inherited from a saved ID.
+    #[serde(skip)]
+    pub store_responses: bool,
     pub continuation: Option<Continuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -374,8 +376,7 @@ impl ResponsePrefix {
     ) -> Self {
         let mut hash = hash_params(req);
         let previous = previous.filter(|c| {
-            c.stateful
-                && !c.response_id.is_empty()
+            !c.response_id.is_empty()
                 && c.scope == Some(scope)
                 && c.prefix_len <= req.messages.len()
         });
@@ -400,7 +401,6 @@ impl ResponsePrefix {
             response_id,
             prefix_hash: self.hash.finalize().into(),
             prefix_len: self.len + 1,
-            stateful: true,
         }
     }
 }
@@ -546,7 +546,6 @@ mod tests {
             response_id: "r".into(),
             prefix_hash: hash,
             prefix_len: req.messages.len(),
-            stateful: true,
         });
         assert_eq!(prefix_hash(&req), hash);
         req.max_output += 1;

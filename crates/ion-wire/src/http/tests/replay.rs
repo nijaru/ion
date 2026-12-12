@@ -297,12 +297,12 @@ fn http_scopes_native_items_and_stateful_prefixes_independently() {
     req.messages.pop();
     let url = format!("http://{}", a.local_addr().unwrap());
     let client = HttpClient::new(endpoint(&url, WireFormat::Responses)).unwrap();
+    req.store_responses = true;
     req.continuation = Some(Continuation {
         scope: client.replay_scope(None),
         response_id: "previous".into(),
         prefix_len: req.messages.len(),
         prefix_hash: prefix_hash(&req),
-        stateful: true,
     });
     for (sock, same) in [(&a, true), (&b, false)] {
         let (body, _) = send(sock, &req, json!([]));

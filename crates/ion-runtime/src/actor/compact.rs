@@ -145,7 +145,8 @@ impl SessionActor {
         );
         let scope = source
             .scope
-            .filter(|_| source.api == Some(WireFormat::Responses));
+            .filter(|_| source.api == Some(WireFormat::Responses) && p.provider.store_responses());
+        req.store_responses = scope.is_some();
         let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
             false
@@ -400,6 +401,7 @@ pub(super) async fn summarize(
         tool_history: None,
         settings_history: None,
         validated_tools: false,
+        store_responses: false,
         continuation: None,
         session_id: Some(id),
     };

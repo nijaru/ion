@@ -58,18 +58,17 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     }
     let ids = Ids::new(&req.messages, IdFormat::Responses);
     let mut start = 0;
-    if let Some(c) = continuation.filter(|c| c.stateful) {
-        out["store"] = json!(true);
-        if !c.response_id.is_empty()
-            && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash)
-            // The preceding response can contain provider-generated IDs the server retained verbatim.
-            && ids.preserves(&req.messages[..c.prefix_len])
-            && req.messages[..c.prefix_len].iter().flat_map(|msg| &msg.parts)
-                .all(|part| part.replay_matches(&req.model, Some(WireFormat::Responses)))
-        {
-            out["previous_response_id"] = json!(c.response_id);
-            start = c.prefix_len;
-        }
+    out["store"] = json!(req.store_responses);
+    if let Some(c) = continuation.filter(|_| req.store_responses)
+        && !c.response_id.is_empty()
+        && prefix_hash_of(req, c.prefix_len) == Some(c.prefix_hash)
+        // The server retained provider-generated IDs verbatim.
+        && ids.preserves(&req.messages[..c.prefix_len])
+        && req.messages[..c.prefix_len].iter().flat_map(|msg| &msg.parts)
+            .all(|part| part.replay_matches(&req.model, Some(WireFormat::Responses)))
+    {
+        out["previous_response_id"] = json!(c.response_id);
+        start = c.prefix_len;
     }
     out["input"] = json!(input(req, WireFormat::Responses, start, &ids, changes));
     Ok(out)

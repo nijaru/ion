@@ -34,6 +34,7 @@ fn request() -> Request {
         tool_history: None,
         settings_history: None,
         validated_tools: false,
+        store_responses: false,
         continuation: None,
         session_id: None,
     }

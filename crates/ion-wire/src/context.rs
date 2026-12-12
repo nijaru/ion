@@ -121,6 +121,7 @@ impl ModelContext {
             effort: self.effort,
             max_output: self.max_output,
             messages: Vec::new(),
+            store_responses: false,
             continuation: None,
             session_id: Some(session_id),
         };

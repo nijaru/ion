@@ -29,12 +29,12 @@ fn encodes_controls_and_exact_suffix() {
         schema: json!({"type":"object"}),
     });
     let hash = prefix_hash(&req);
+    req.store_responses = true;
     req.continuation = Some(Continuation {
         scope: None,
         response_id: "resp_0".into(),
         prefix_hash: hash,
         prefix_len: req.messages.len(),
-        stateful: true,
     });
     let val = encode_request(&req).unwrap();
     assert_eq!(val["previous_response_id"], "resp_0");
@@ -89,12 +89,12 @@ fn codex_replays_full_input_without_server_state() {
         }],
     });
     let full = encode_request(&req).unwrap();
+    req.store_responses = true;
     req.continuation = Some(Continuation {
         scope: None,
         response_id: "prior".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
-        stateful: true,
     });
     assert!(
         encode_request(&req)
@@ -227,12 +227,12 @@ fn completed_items_round_trip_only_for_their_source_route() {
             description: "Find".into(),
             schema: json!({"type":"object"}),
         });
+        changed.store_responses = true;
         changed.continuation = Some(Continuation {
             scope: None,
             response_id: "old".into(),
             prefix_hash: prefix_hash(&changed),
             prefix_len: changed.messages.len(),
-            stateful: true,
         });
         changed.tool_history = Some(vec![crate::ToolPeriod {
             through: 1,
@@ -577,12 +577,12 @@ fn token_limit_keeps_only_public_text() {
 fn stateless_and_out_of_range_continuations_keep_full_input() {
     use crate::prefix_hash_of;
     let mut req = fixture::request("openai");
+    req.store_responses = false;
     req.continuation = Some(Continuation {
         scope: None,
         response_id: "prior".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
-        stateful: false,
     });
     let out = encode_request(&req).unwrap();
     assert_eq!(out["store"], false);
@@ -591,7 +591,7 @@ fn stateless_and_out_of_range_continuations_keep_full_input() {
     assert_eq!(prefix_hash_of(&req, usize::MAX), None);
     if let Some(c) = &mut req.continuation {
         c.prefix_len += 1;
-        c.stateful = true;
+        req.store_responses = true;
     }
     let out = encode_request(&req).unwrap();
     assert!(out.get("previous_response_id").is_none());

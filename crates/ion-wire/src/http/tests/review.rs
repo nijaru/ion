@@ -15,12 +15,12 @@ fn reply(status: &str, body: &str) -> String {
 
 fn stateful_request(scope: Option<crate::ReplayScope>) -> Request {
     let mut req = request("openai");
+    req.store_responses = true;
     req.continuation = Some(Continuation {
         scope,
         response_id: "previous".into(),
         prefix_hash: prefix_hash(&req),
         prefix_len: req.messages.len(),
-        stateful: true,
     });
     req.messages.push(Message {
         role: crate::Role::User,
@@ -112,7 +112,7 @@ fn stale_continuations_retry_with_full_input_for_http_and_early_sse_errors() {
         assert_eq!(bodies[0]["store"], true);
         assert_eq!(bodies[0]["input"].as_array().unwrap().len(), 1);
         assert!(bodies[1].get("previous_response_id").is_none());
-        assert_eq!(bodies[1]["store"], false);
+        assert_eq!(bodies[1]["store"], true);
         assert_eq!(bodies[1]["input"].as_array().unwrap().len(), 2);
     }
 }
@@ -275,7 +275,7 @@ fn synthetic_responses_cover_retry_boundaries_without_sockets() {
         if let Some(full) = bodies.get(1) {
             assert!(full.get("previous_response_id").is_none());
             assert_eq!(full["input"].as_array().unwrap().len(), 2);
-            assert_eq!(full["store"], false);
+            assert_eq!(full["store"], true);
         }
     }
 }

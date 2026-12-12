@@ -14,6 +14,11 @@ pub type StreamFuture<'a> =
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
+    /// Allow remote Responses storage and continuation on a known replay scope.
+    fn store_responses(&self) -> bool {
+        false
+    }
+
     /// Native instruction updates, with per-message effort where supported.
     fn supports_inline_settings(&self, _model: &str) -> bool {
         false
@@ -50,6 +55,10 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
         (**self).stream(req)
     }
 
+    fn store_responses(&self) -> bool {
+        (**self).store_responses()
+    }
+
     fn wire_format(&self) -> Option<WireFormat> {
         (**self).wire_format()
     }
@@ -79,6 +88,7 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
 pub struct HttpProvider {
     client: HttpClient,
     route: String,
+    store_responses: bool,
 }
 
 impl HttpProvider {
@@ -122,11 +132,29 @@ impl HttpProvider {
             max_retries: 0,
             ..HttpRetryConfig::default()
         });
-        Self { client, route }
+        Self {
+            client,
+            route,
+            store_responses: false,
+        }
+    }
+
+    /// Opt in to provider-side retention for Responses continuation. This
+    /// includes the first request and full replays after an expired ID.
+    pub fn with_response_storage(mut self) -> Self {
+        if !self.store_responses && self.client.route().1 == WireFormat::Responses {
+            self.store_responses = true;
+            self.route.push_str(":store");
+        }
+        self
     }
 }
 
 impl ModelProvider for HttpProvider {
+    fn store_responses(&self) -> bool {
+        self.store_responses
+    }
+
     fn supports_inline_settings(&self, model: &str) -> bool {
         self.client.supports_inline_settings(model)
     }
@@ -147,7 +175,8 @@ impl ModelProvider for HttpProvider {
         &self.route
     }
 
-    fn stream(&self, req: Request) -> StreamFuture<'_> {
+    fn stream(&self, mut req: Request) -> StreamFuture<'_> {
+        req.store_responses &= self.store_responses;
         Box::pin(async move { Ok(Box::pin(self.client.stream(&req).await?) as EventStream) })
     }
 }

@@ -30,12 +30,12 @@ fn serve(sock: TcpListener, replies: Vec<String>) -> (String, thread::JoinHandle
 fn retries_transients_and_falls_back_with_full_input() {
     let mut req = request("openai");
     req.session_id = Some("session-a".into());
+    req.store_responses = true;
     req.continuation = Some(crate::Continuation {
         scope: None,
         response_id: "expired".into(),
         prefix_hash: crate::prefix_hash(&req),
         prefix_len: req.messages.len(),
-        stateful: true,
     });
     req.messages.push(crate::Message {
         role: crate::Role::User,
@@ -97,12 +97,12 @@ fn retries_transients_and_falls_back_with_full_input() {
 fn fallback_401_is_not_a_pre_stream_rejection() {
     let Some(sock) = listener() else { return };
     let mut req = request("openai");
+    req.store_responses = true;
     req.continuation = Some(crate::Continuation {
         scope: None,
         response_id: "expired".into(),
         prefix_hash: crate::prefix_hash(&req),
         prefix_len: req.messages.len(),
-        stateful: true,
     });
     let (url, join) = serve(
         sock,
