@@ -2,6 +2,10 @@
 #![allow(clippy::unwrap_used)]
 
 #[cfg(unix)]
+#[path = "../../../tests/support/pty.rs"]
+mod pty;
+
+#[cfg(unix)]
 #[path = "cli/acp_connect.rs"]
 mod acp_connect;
 #[path = "cli/auth.rs"]

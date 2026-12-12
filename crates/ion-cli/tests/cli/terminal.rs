@@ -7,10 +7,8 @@ use std::{
 use ion_coding::config::{Config, ConfigError, IonHome, Route};
 use ion_wire::{Effort, http::WireFormat};
 use rustix::{
-    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
-    io::{FdFlags, fcntl_setfd},
-    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
-    termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
+    termios::{LocalModes, tcgetattr},
 };
 
 use super::*;
@@ -169,30 +167,8 @@ impl Pty {
     }
 
     fn with_stdin(cmd: &mut Command, stdin: Option<Stdio>) -> Self {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+        let (master, slave) = crate::pty::pair(100, 30).unwrap();
         fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let path = ptsname(&master, Vec::new()).unwrap();
-        let slave = File::from(
-            open(
-                path,
-                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .unwrap(),
-        );
-        tcsetwinsize(
-            &slave,
-            Winsize {
-                ws_col: 100,
-                ws_row: 30,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            },
-        )
-        .unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let child = cmd
             .stdin(stdin.unwrap_or_else(|| slave.try_clone().unwrap().into()))
@@ -202,7 +178,7 @@ impl Pty {
             .unwrap();
         Self {
             child,
-            master: master.into(),
+            master,
             slave,
             saved,
             buf: Vec::new(),

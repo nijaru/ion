@@ -165,7 +165,7 @@ async fn tty_prompt(piped: bool) {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let pty = match openpty(&size, None) {
+    let pty = match crate::pty::allocate(|| openpty(&size, None)) {
         Ok(pty) => pty,
         Err(Errno::EPERM | Errno::EACCES) if std::env::var_os("CI").is_none() => {
             eprintln!("PTY unavailable");
@@ -330,7 +330,7 @@ async fn tty_warns_when_saved_session_workspace_differs() {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let pty = openpty(&size, None).unwrap();
+    let pty = crate::pty::allocate(|| openpty(&size, None)).unwrap();
     let mut master = fs::File::from(pty.master);
     fcntl(&master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
     let mut child = cli

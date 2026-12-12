@@ -1,6 +1,9 @@
 #![cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../../tests/support/pty.rs"]
+mod pty;
+
 use std::{
     collections::VecDeque,
     fs::File,
@@ -20,12 +23,7 @@ use ion_wire::{
     ContentPart, ModelId, ModelRef, ProviderId, Request, Response, StopReason, StreamEvent,
     WireError,
 };
-use rustix::{
-    fs::{Mode as Perms, OFlags, open},
-    io::{FdFlags, fcntl_getfd, fcntl_setfd},
-    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
-    termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize},
-};
+use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
 #[path = "terminal/resize.rs"]
 mod resize;
@@ -245,29 +243,7 @@ struct Pty {
 
 impl Pty {
     fn open(scenario: &str) -> Self {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        fcntl_setfd(&master, fcntl_getfd(&master).unwrap() | FdFlags::CLOEXEC).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let path = ptsname(&master, Vec::new()).unwrap();
-        let slave = File::from(
-            open(
-                path,
-                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
-                Perms::empty(),
-            )
-            .unwrap(),
-        );
-        tcsetwinsize(
-            &slave,
-            Winsize {
-                ws_col: 100,
-                ws_row: 24,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            },
-        )
-        .unwrap();
+        let (master, slave) = crate::pty::pair(100, 24).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "fixture", "--nocapture"])
@@ -277,7 +253,6 @@ impl Pty {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let master = File::from(master);
         let mut reader = master.try_clone().unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {

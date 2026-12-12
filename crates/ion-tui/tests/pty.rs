@@ -1,6 +1,9 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../../tests/support/pty.rs"]
+mod pty;
+
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
@@ -17,8 +20,6 @@ use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason}
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode as Perms, OFlags, fcntl_getfl, fcntl_setfl, open},
-    io::{FdFlags, fcntl_getfd, fcntl_setfd},
-    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
     termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize, ttyname},
 };
 use tokio::signal::unix::{SignalKind, signal};
@@ -135,30 +136,8 @@ struct Pty {
 
 impl Pty {
     fn open(case: &str, w: u16, h: u16) -> Self {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        fcntl_setfd(&master, fcntl_getfd(&master).unwrap() | FdFlags::CLOEXEC).unwrap();
+        let (master, slave) = crate::pty::pair(w, h).unwrap();
         fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let path = ptsname(&master, Vec::new()).unwrap();
-        let slave = File::from(
-            open(
-                path,
-                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
-                Perms::empty(),
-            )
-            .unwrap(),
-        );
-        tcsetwinsize(
-            &slave,
-            Winsize {
-                ws_col: w,
-                ws_row: h,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            },
-        )
-        .unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "fixture", "--nocapture"])
@@ -179,7 +158,7 @@ impl Pty {
         });
         Self {
             child,
-            master: master.into(),
+            master,
             slave,
             saved,
             err,
