@@ -160,6 +160,11 @@ fn declarations(
         offers.push((end, added));
         disabled = &period.disabled;
     }
+    if specs.len() == disabled.len() {
+        return Err(WireError::InvalidRequest(
+            "inline tools require an active initial declaration".into(),
+        ));
+    }
     let mut tools: Vec<_> = specs
         .values()
         .map(|t| {

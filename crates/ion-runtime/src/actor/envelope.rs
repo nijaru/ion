@@ -122,6 +122,16 @@ impl Track<Arc<Loadout>> {
         let mut disabled = &ctx.disabled;
         let past = ion_core::context::answer_periods(records, &ctx.source, &self.periods);
         let mut history = Vec::new();
+        // Anthropic needs a real, initially active tool. Once anchored, the
+        // timeline can remove every tool and subsequently offer them again.
+        let mut past = past.as_slice();
+        if ctx.source.api == Some(ion_wire::WireFormat::Anthropic) {
+            while let [(_, v), rest @ ..] = past
+                && v.specs.len() == v.nested.len() + v.disabled.len()
+            {
+                past = rest;
+            }
+        }
         for (through, value) in past.iter().rev() {
             let old = value.direct();
             if old != next || disabled != &value.disabled {

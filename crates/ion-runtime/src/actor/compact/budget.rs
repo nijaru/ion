@@ -43,16 +43,11 @@ impl<'a> Budget<'a> {
             );
             limit = limit.min(size.saturating_sub(1));
         }
-        let mut changed = false;
-        if let Some(history) = &mut env.req.tool_history {
-            changed = !history.is_empty();
-            history.clear();
-        }
-        if let Some(history) = &mut env.req.settings_history {
-            changed |= !history.systems.is_empty() || !history.efforts.is_empty();
-            *history = Default::default();
-        }
-        let checkpoint = if changed { env.bytes() } else { current };
+        let checkpoint = if env.req.reset_history(env.source.api) {
+            env.bytes()
+        } else {
+            current
+        };
         Ok(Self {
             records,
             cfg,

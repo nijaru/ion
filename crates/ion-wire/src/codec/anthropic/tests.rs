@@ -124,6 +124,12 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
         disabled: vec!["one".into()],
         ..Default::default()
     }]);
+    assert!(encode_request(&req).is_err());
+    req.tools.push(ToolSpec {
+        name: "two".into(),
+        description: "Two".into(),
+        schema: json!({"type":"object"}),
+    });
     let inline = encode_request(&req).unwrap();
     assert_eq!(
         inline["messages"].as_array().unwrap()[..3],
@@ -158,6 +164,7 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     );
     req.tool_history.as_mut().unwrap()[0].disabled = vec!["missing".into()];
     assert!(encode_request(&req).is_err());
+    req.tools.pop();
     req.tool_history = Some(vec![]);
     let active = encode_request(&req).unwrap();
     assert_eq!(active["tools"][1]["defer_loading"], true);
@@ -258,6 +265,11 @@ fn disabled_replacements_are_defined_only_when_offered() {
     ]);
     tool.description = "updated".into();
     req.tools.push(tool);
+    req.tools.push(ToolSpec {
+        name: "read".into(),
+        description: "Read".into(),
+        schema: json!({"type":"object"}),
+    });
     let body = encode_request(&req).unwrap();
     assert_eq!(body["tools"][0]["description"], "original");
     assert_eq!(body["tools"][0]["defer_loading"], true);

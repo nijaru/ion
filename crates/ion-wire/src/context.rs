@@ -124,7 +124,7 @@ impl ModelContext {
         } else if self.source.api == Some(crate::WireFormat::Responses) && !history.is_empty() {
             crate::codec::responses::retain_additions(&mut history, &tools);
         }
-        Request {
+        let mut req = Request {
             model: self.source.model,
             system: self.system,
             tools,
@@ -137,7 +137,36 @@ impl ModelContext {
             messages: Vec::new(),
             continuation: None,
             session_id: Some(session_id),
+        };
+        req.anchor_tools(self.source.api);
+        req
+    }
+}
+
+impl Request {
+    fn anchor_tools(&mut self, api: Option<crate::WireFormat>) {
+        if api == Some(crate::WireFormat::Anthropic)
+            && self.tools.is_empty()
+            && self.tool_history.as_ref().is_some_and(Vec::is_empty)
+        {
+            self.inactive_tools.clear();
+            self.tool_history = None;
         }
+    }
+
+    /// Reset an unsent envelope for post-compaction sizing.
+    pub fn reset_history(&mut self, api: Option<crate::WireFormat>) -> bool {
+        let mut changed = false;
+        if let Some(history) = &mut self.tool_history {
+            changed = !history.is_empty();
+            history.clear();
+            self.anchor_tools(api);
+        }
+        if let Some(history) = &mut self.settings_history {
+            changed |= !history.systems.is_empty() || !history.efforts.is_empty();
+            *history = Default::default();
+        }
+        changed
     }
 }
 

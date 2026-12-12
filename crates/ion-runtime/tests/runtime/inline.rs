@@ -282,6 +282,62 @@ async fn responses_append_discovery_and_replacement_then_rebase_on_removal() {
 }
 
 #[tokio::test]
+async fn anthropic_waits_for_an_active_declaration_to_anchor_updates() {
+    for reserved in [false, true] {
+        let p = Arc::new(Masked(
+            WireFormat::Anthropic,
+            ScriptedProvider::new(["empty", "first", "second", "none", "again"].map(say)),
+        ));
+        let mut builder = Runtime::builder(p.clone(), model());
+        if reserved {
+            builder = builder.reserve_tool(unit("first").spec());
+        }
+        let s = builder.build().unwrap().open_memory().await.unwrap();
+        s.prompt("empty").await.unwrap();
+        s.catalog().extend(vec![unit("first")]).unwrap();
+        s.prompt("first").await.unwrap();
+        s.catalog().extend(vec![unit("second")]).unwrap();
+        s.prompt("second").await.unwrap();
+        s.stage_tools(ToolCatalog::new([]).unwrap());
+        s.prompt("none").await.unwrap();
+        s.catalog().extend(vec![unit("first")]).unwrap();
+        s.prompt("again").await.unwrap();
+        s.close().await.unwrap();
+        let reqs = p.1.requests();
+        let bodies: Vec<_> = reqs
+            .iter()
+            .map(|r| ion_wire::codec::anthropic::encode_request(r).unwrap())
+            .collect();
+        assert!(bodies[0].get("tools").is_none());
+        assert!(reqs[0].tool_history.is_none());
+        let mut fresh = reqs[3].clone();
+        fresh.messages.clear();
+        assert!(fresh.reset_history(Some(WireFormat::Anthropic)));
+        assert!(fresh.tool_history.is_none() && fresh.inactive_tools.is_empty());
+        assert_eq!(bodies[1]["tools"][0]["name"], "first");
+        assert_eq!(bodies[1]["tools"][1]["defer_loading"], true);
+        for b in &bodies[2..] {
+            assert_eq!(b["tools"], bodies[1]["tools"]);
+        }
+        assert_eq!(
+            bodies[2]["messages"][5]["content"][0]["tool"]["definition"]["name"],
+            "second"
+        );
+        assert_eq!(
+            bodies[3]["messages"][8]["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            bodies[4]["messages"][11]["content"][0]["tool"],
+            json!({"type":"tool_reference","name":"first"})
+        );
+    }
+}
+
+#[tokio::test]
 async fn anthropic_replays_dynamic_definitions_without_restoring_authority() {
     use ion_runtime::{ToolOutput, fn_tool};
     use ion_wire::codec::anthropic::encode_request;

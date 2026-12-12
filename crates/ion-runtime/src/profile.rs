@@ -217,7 +217,7 @@ impl RuntimeProfile {
     fn native_mask(&self, source: &ReplaySource) -> Option<ion_wire::WireFormat> {
         use ion_wire::WireFormat::*;
         let api = source.api?;
-        if self.reserved.is_empty()
+        if (api != Anthropic && self.reserved.is_empty())
             || source.scope.is_none()
             || !self.provider.supports_tool_mask(&self.model.model.0)
         {
