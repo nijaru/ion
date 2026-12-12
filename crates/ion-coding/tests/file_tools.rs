@@ -3,7 +3,9 @@
 use std::{fs, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ion_coding::{EditTool, ReadTool, WriteTool, paths};
+#[cfg(unix)]
+use ion_coding::WriteTool;
+use ion_coding::{EditTool, ReadTool, paths};
 use ion_runtime::{CancellationToken, Tool, ToolCatalog, ToolContext};
 use serde_json::json;
 

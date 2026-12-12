@@ -1,6 +1,6 @@
 use std::{
     fs::{self, Metadata},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 

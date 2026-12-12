@@ -4,35 +4,20 @@ pub(super) mod unix;
 use crate::{JournalError, journal::storage};
 
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
 };
 
-fn private_file() -> OpenOptions {
-    let mut opts = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts
-}
-
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
-    let mut dir = DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        dir.mode(0o700);
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new().mode(0o700).create(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
     }
-    dir.create(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    #[cfg(not(unix))]
+    fs::create_dir(path)
 }
 
 pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
@@ -53,16 +38,6 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
         res => res,
     }
-}
-
-fn db_file() -> OpenOptions {
-    let mut opts = private_file();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    opts
 }
 
 pub(super) enum Open {
@@ -87,7 +62,7 @@ impl Lease {
         let (file, created) = {
             let mut name = path.as_os_str().to_os_string();
             name.push(".lock");
-            let file = private_file()
+            let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
@@ -120,7 +95,13 @@ impl Lease {
 }
 
 fn open_db(path: &Path, mode: Open) -> Result<(File, bool), JournalError> {
-    let mut opts = db_file();
+    let mut opts = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     opts.read(true).write(true);
     match mode {
         Open::New => Ok((opts.create_new(true).open(path).map_err(storage)?, true)),
