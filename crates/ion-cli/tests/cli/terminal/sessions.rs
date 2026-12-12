@@ -690,21 +690,16 @@ async fn fork_clone_and_tree_switch_branches() {
     // Tree back to the point before "two": no journal ends there, so a new
     // fork is created from the shared prefix and the prompt is the draft.
     fork_open_tree(&mut tty).await;
-    tty.send("two").await;
+    // The unfiltered tree already contains these labels. Wait for the
+    // filtered selection to be painted before accepting it.
+    tty.send("TWO").await;
+    tty.until("TWO").await;
     tty.until("· two").await;
+    tty.until("\x1b[?2026l").await;
     let before_tree = db_count(&home.sessions());
-    timeout(WAIT, async {
-        loop {
-            tty.send("\r").await;
-            if db_count(&home.sessions()) > before_tree {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
-    tty.until("first-answer").await;
+    tty.send("\r").await;
+    tty.until("Navigated session tree").await;
+    assert_eq!(db_count(&home.sessions()), before_tree + 1);
     tty.send("\r").await;
     let (mut conn, req) = request(&sock).await;
     let msgs = req["messages"].to_string();
@@ -718,35 +713,13 @@ async fn fork_clone_and_tree_switch_branches() {
     // Tree forward to the fork-branch tip: a journal already ends there,
     // so navigation reuses it instead of creating another file.
     fork_open_tree(&mut tty).await;
-    tty.send("branch tip").await;
+    tty.send("BRANCH TIP").await;
+    tty.until("BRANCH TIP").await;
     tty.until("(branch tip)").await;
+    tty.until("\x1b[?2026l").await;
     let before_tip = db_count(&home.sessions());
-    tty.buf.clear();
-    timeout(WAIT, async {
-        loop {
-            tty.send("\r").await;
-            let start = std::time::Instant::now();
-            let mut seen = false;
-            while start.elapsed() < std::time::Duration::from_millis(300) {
-                let mut chunk = [0u8; 8192];
-                match std::io::Read::read(&mut tty.master, &mut chunk) {
-                    Ok(n) if n > 0 => tty.buf.extend_from_slice(&chunk[..n]),
-                    _ => {}
-                }
-                if tty.buf.windows(13).any(|w| w == b"forked-answer") {
-                    seen = true;
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            if seen {
-                break;
-            }
-            tty.buf.clear();
-        }
-    })
-    .await
-    .unwrap();
+    tty.send("\r").await;
+    tty.until("Navigated to the branch tip").await;
     assert_eq!(db_count(&home.sessions()), before_tip);
     tty.send("three\r").await;
     let (mut conn, req) = request(&sock).await;
