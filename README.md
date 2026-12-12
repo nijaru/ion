@@ -111,9 +111,10 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   Launch flags set the initial selection; the interactive toggle changes only
   subagent availability and saves the preference. Read-only and no-tools
   sessions cannot enable delegation. With the default loadout, Ion uses
-  native tool controls where supported. Otherwise the model can use a
-  stable `toolbox` function to list, inspect, and run enabled optional tools,
-  including activated MCP tools. File and shell tools stay direct. Explicit
+  native tool controls where supported. The model can list, inspect, and
+  run other enabled tools through `toolbox`. On OpenAI Responses and Gemini,
+  activated MCP tools use `toolbox` even when subagents use native controls.
+  File and shell tools stay direct. Explicit
   `--tools` and `--exclude-tools` selections keep built-ins direct.
   `ion config` shows the saved state. The setting is stored in
   `default_tools`, so it works with existing allowlists and deltas. Use `/reload` while idle to reload saved

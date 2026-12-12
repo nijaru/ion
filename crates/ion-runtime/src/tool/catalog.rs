@@ -313,8 +313,8 @@ impl ToolCatalog {
         Ok(Self(Arc::new(entries)))
     }
 
-    /// Offer reserved tools and an optional dynamic namespace through one
-    /// stable function on routes without native tool controls.
+    /// Offer reserved tools and a dynamic namespace through one stable function.
+    /// Native masks can cover reservations even when the namespace stays nested.
     pub fn with_toolbox(mut self, prefix: Option<&'static str>) -> Result<Self, RuntimeError> {
         if prefix == Some("") || self.spec("toolbox").is_some() {
             return Err(RuntimeError::InvalidConfig(

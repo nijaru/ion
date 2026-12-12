@@ -1,4 +1,4 @@
-use ion_wire::ToolSpec;
+use ion_wire::{ToolSpec, WireFormat};
 use serde_json::{Value, json};
 
 use crate::{RuntimeProfile, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
@@ -14,13 +14,26 @@ impl Toolbox {
             && (p.reserved.contains_key(name) || self.prefix.is_some_and(|s| name.starts_with(s)))
     }
 
-    pub(crate) fn nested(self, p: &RuntimeProfile, native: bool) -> Vec<String> {
-        if native || (p.reserved.is_empty() && self.prefix.is_none()) {
+    pub(crate) fn dynamic(self, p: &RuntimeProfile, name: &str) -> bool {
+        self.accepts(p, name) && !p.reserved.contains_key(name)
+    }
+
+    pub(crate) fn nested(self, p: &RuntimeProfile, mask: Option<WireFormat>) -> Vec<String> {
+        // A native allowlist covers reservations, not changes to the namespace.
+        if mask == Some(WireFormat::Anthropic)
+            || (self.prefix.is_none() && (mask.is_some() || p.reserved.is_empty()))
+        {
             return vec!["toolbox".into()];
         }
         p.tools
             .specs()
-            .filter(|s| self.accepts(p, &s.name))
+            .filter(|s| {
+                if mask.is_some() {
+                    self.dynamic(p, &s.name)
+                } else {
+                    self.accepts(p, &s.name)
+                }
+            })
             .map(|s| s.name.clone())
             .collect()
     }

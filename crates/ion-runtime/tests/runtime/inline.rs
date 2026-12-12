@@ -30,6 +30,74 @@ impl ModelProvider for Masked {
 }
 
 #[tokio::test]
+async fn native_masks_keep_dynamic_names_in_the_toolbox() {
+    for api in [WireFormat::Responses, WireFormat::Gemini] {
+        let p = Arc::new(Masked(
+            api,
+            ScriptedProvider::new([
+                say("before"),
+                calls(vec![
+                    call("direct", "mcp__lookup", json!({})),
+                    call("nested", "toolbox", json!({"name":"mcp__lookup","args":{}})),
+                ]),
+                say("after"),
+                calls(vec![call("reserved", "optional", json!({}))]),
+                say("enabled"),
+            ]),
+        ));
+        let mut target = model();
+        if api == WireFormat::Responses {
+            target.model.0 = "gpt-6.2-sol".into();
+        }
+        let optional = unit("optional");
+        let catalog = ToolCatalog::new([unit("read")])
+            .unwrap()
+            .with_toolbox(Some("mcp__"))
+            .unwrap();
+        let rt = Runtime::builder(p.clone(), target)
+            .catalog(catalog)
+            .reserve_tool(optional.spec())
+            .build()
+            .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        s.prompt("before").await.unwrap();
+        // A nested name outside Gemini's declaration limits must not disable VALIDATED.
+        let long = format!("mcp__{}", "a".repeat(64));
+        s.catalog()
+            .extend(vec![unit("mcp__lookup"), unit(&long)])
+            .unwrap();
+        s.prompt("after").await.unwrap();
+        s.set_tool_enabled(optional, true).await.unwrap();
+        s.prompt("enable").await.unwrap();
+        let records = s.page(Seq(0), 128).await.unwrap();
+        s.close().await.unwrap();
+        let reqs = p.1.requests();
+        assert_eq!(reqs.len(), 5);
+        let encode = match api {
+            WireFormat::Gemini => ion_wire::codec::gemini::encode_request,
+            _ => ion_wire::codec::responses::encode_request,
+        };
+        assert_eq!(reqs[1].inactive_tools, [unit("optional").spec()]);
+        assert_eq!(reqs[1].validated_tools, api == WireFormat::Gemini);
+        let baseline = encode(&reqs[0]).unwrap();
+        for req in &reqs {
+            assert_eq!(encode(req).unwrap()["tools"], baseline["tools"]);
+        }
+        assert!(records.iter().any(
+            |r| matches!(&r.entry, Entry::ChildToolIntent { tool, .. } if tool == "mcp__lookup")
+        ));
+        let direct: Vec<_> = records
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::ToolIntent { tool, .. } => Some(tool.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(direct, ["toolbox", "optional"]);
+    }
+}
+
+#[tokio::test]
 async fn gemini_toggles_only_the_allowlist_across_reopen() {
     let p = Arc::new(Masked(
         WireFormat::Gemini,

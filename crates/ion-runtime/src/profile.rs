@@ -214,19 +214,28 @@ impl RuntimeProfile {
         }
     }
 
-    fn native_mask(&self, source: &ReplaySource) -> bool {
-        !self.reserved.is_empty()
-            && source.scope.is_some()
-            && match source.api {
-                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic) => true,
-                Some(ion_wire::WireFormat::Gemini) => self
-                    .tools
+    fn native_mask(&self, source: &ReplaySource) -> Option<ion_wire::WireFormat> {
+        use ion_wire::WireFormat::*;
+        let api = source.api?;
+        if self.reserved.is_empty()
+            || source.scope.is_none()
+            || !self.provider.supports_tool_mask(&self.model.model.0)
+        {
+            return None;
+        }
+        match api {
+            Responses | Anthropic => Some(api),
+            Gemini => {
+                let toolbox = self.tools.toolbox();
+                self.tools
                     .specs()
+                    .filter(|s| !toolbox.is_some_and(|t| t.dynamic(self, &s.name)))
                     .chain(self.reserved.values())
-                    .all(ion_wire::codec::gemini::maskable),
-                _ => false,
+                    .all(ion_wire::codec::gemini::maskable)
+                    .then_some(api)
             }
-            && self.provider.supports_tool_mask(&self.model.model.0)
+            _ => None,
+        }
     }
 
     pub(crate) fn model_context(&self) -> ModelContext {
@@ -235,12 +244,12 @@ impl RuntimeProfile {
         let source = self.replay_source();
         let mut tools: Vec<_> = self.tools.specs().cloned().collect();
         let mut disabled = Vec::new();
-        let masked = self.native_mask(&source);
+        let mask = self.native_mask(&source);
         let nested = self
             .tools
             .toolbox()
-            .map_or_else(Vec::new, |t| t.nested(self, masked));
-        if masked {
+            .map_or_else(Vec::new, |t| t.nested(self, mask));
+        if mask.is_some() {
             for spec in self.reserved.values() {
                 if self.tools.spec(&spec.name).is_none() {
                     tools.push(spec.clone());
@@ -259,13 +268,13 @@ impl RuntimeProfile {
         ModelContext {
             inline_settings,
             inline_tools: match source.api {
-                Some(ion_wire::WireFormat::Anthropic) => masked,
+                Some(ion_wire::WireFormat::Anthropic) => mask.is_some(),
                 Some(ion_wire::WireFormat::Responses) => {
                     inline_settings && self.provider.supports_tool_mask(&self.model.model.0)
                 }
                 _ => false,
             },
-            validated_tools: masked && source.api == Some(ion_wire::WireFormat::Gemini),
+            validated_tools: mask == Some(ion_wire::WireFormat::Gemini),
             source,
             system,
             tools,
