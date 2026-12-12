@@ -1,23 +1,20 @@
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
 use ion_core::{
-    ActiveTool, AttemptId, CommitPlan, DispatchedCall, Effect, Event, LiveTail, MachineError,
-    PromptOrigin, SessionId, ToolStatus, TurnId, batch_allowance, plan_compaction,
-    prepare_compaction_prefix, project_with_envelope,
+    AttemptId, CommitPlan, DispatchedCall, Effect, Event, LiveTail, MachineError, SessionId,
+    TurnId, plan_compaction, prepare_compaction_prefix, project_with_envelope,
 };
 use ion_wire::WireError;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::Driver;
 use crate::{
-    CatalogHandle, Notice, RuntimeError, ToolContext, ToolError, TurnSummary,
+    CatalogHandle, Notice, RuntimeError, ToolError, TurnSummary,
     actor::{
-        EffectTracker, Progress, Scope, compact, drive::describe, progress,
-        scope::MAX_ACTIVE_CHILDREN, work,
+        batch::{Batch, Room},
+        compact,
+        scope::MAX_ACTIVE_CHILDREN,
+        work,
     },
 };
 
@@ -54,51 +51,7 @@ impl Driver {
                     effects.extend(self.advance(ev).await?);
                 }
                 Effect::RunTools { turn, calls, .. } => {
-                    let p = self.profile.clone();
-                    let envelope = p.envelope(&id);
-                    let bytes = self
-                        .port
-                        .call(move |s| Ok(s.estimate_request_bytes(&p, envelope)))
-                        .await?;
-                    let cfg = &self.profile.context;
-                    let mut remaining = cfg
-                        .max_input_bytes
-                        .saturating_sub(cfg.reply_reserve_bytes)
-                        .saturating_sub(bytes);
-                    let mut images = crate::TOOL_IMAGE_BYTES;
-                    let mut calls = calls.into_iter();
-                    while let Some(call) = calls.next() {
-                        let budget = batch_allowance(remaining, calls.len() + 1, work::CAP);
-                        let (call, mut done) = self.tool(&id, turn, call, budget, approved).await?;
-                        if let Some(err) = done.cleanup.take() {
-                            cleanup.push(err);
-                        }
-                        let n = done.admit_images(images);
-                        images -= n;
-                        work::bound(&mut done.out, budget.saturating_sub(n));
-                        remaining = remaining.saturating_sub(work::view_bytes(&done.out));
-                        let out = done.out;
-                        let complete = done.status != ToolStatus::Unknown && !out.raw_truncated;
-                        let artifact = self
-                            .port
-                            .call(move |s| s.seal(out.raw, out.capture, complete))
-                            .await?;
-                        effects.extend(
-                            self.advance(Event::ToolObserved {
-                                generation: call.generation,
-                                occ: call.occ,
-                                call_id: call.call_id,
-                                tool: call.tool,
-                                status: done.status,
-                                model_view: out.model_view,
-                                artifact,
-                                images: out.images,
-                                compact: done.compact,
-                                wall_ms: self.profile.clock.now_wall(),
-                            })
-                            .await?,
-                        );
-                    }
+                    effects.extend(self.tools(&id, turn, calls, approved, &mut cleanup).await?);
                     approved = false;
                 }
                 Effect::Compact {
@@ -151,7 +104,7 @@ impl Driver {
         tokio::pin!(work);
         tokio::select! {
             biased;
-            () = self.stop.cancelled() => {
+            () = self.stop.cancelled(), if !cancel.is_cancelled() => {
                 let stopped = self.advance(Event::StopRequested {wall_ms:self.profile.clock.now_wall()}).await;
                 cancel.cancel();
                 let out = work.await;
@@ -207,76 +160,65 @@ impl Driver {
         .await
     }
 
-    async fn tool(
+    async fn tools(
         &self,
         id: &SessionId,
         turn: TurnId,
-        call: DispatchedCall,
-        budget: usize,
+        calls: Vec<DispatchedCall>,
         approved: bool,
-    ) -> Result<(work::Call, work::ToolDone), RuntimeError> {
-        let (call, args) = describe(call, false);
-        if self.stop.is_cancelled() {
-            self.advance(Event::StopRequested {
-                wall_ms: self.profile.clock.now_wall(),
-            })
-            .await?;
-            return Ok((call, work::ToolDone::skipped()));
-        }
-        let p = &self.profile;
-        let cancel = CancellationToken::new();
-        let mut ctx = ToolContext::new(p.cwd.clone(), cancel.clone(), budget);
-        ctx.policy = p.policy.clone();
-        if call.tool == "compact"
-            && self
+        cleanup: &mut Vec<String>,
+    ) -> Result<Vec<Effect>, RuntimeError> {
+        let mut queue = VecDeque::from(calls);
+        let mut room = Room::estimate(&self.port, self.profile.clone(), id).await?;
+        let batch = Batch {
+            port: self.port.clone(),
+            id: id.clone(),
+            path: self.path.clone(),
+            profile: self.profile.clone(),
+            catalog: CatalogHandle::restricted(self.profile.tools.clone()),
+            children: Arc::new(Semaphore::new(MAX_ACTIVE_CHILDREN)),
+            depth: 0,
+            terminal: watch::channel(None).0,
+        };
+        let mut effects = Vec::new();
+        while !queue.is_empty() {
+            let active = self
                 .port
                 .call(|s| {
-                    let a = s
-                        .journal()
+                    Ok(s.journal()
                         .head()?
                         .active
-                        .ok_or(MachineError::NoActiveTurn)?;
-                    Ok(a.prompt == Some(PromptOrigin::User) && !a.compaction_scheduled())
+                        .ok_or(MachineError::NoActiveTurn)?)
                 })
-                .await?
-        {
-            ctx.compact = Some(Arc::default());
+                .await?;
+            let cancel = CancellationToken::new();
+            let mut group = batch
+                .group(&mut queue, &active, &room, cancel.clone(), approved)
+                .await?;
+            let result = async {
+                while !group.finished() {
+                    let (call, done) = self.joined(&cancel, group.next()).await??;
+                    if let Some(err) = batch.terminal.borrow().clone() {
+                        return Err(err);
+                    }
+                    if group.finished() {
+                        self.port.live(turn, LiveTail::default()).await?;
+                    }
+                    let ev = room
+                        .observe(&self.port, &self.profile, call, done, cleanup)
+                        .await?;
+                    effects.extend(self.advance(ev).await?);
+                }
+                Ok::<_, RuntimeError>(())
+            }
+            .await;
+            if let Err(err) = result {
+                cancel.cancel();
+                group.drain().await;
+                return Err(err);
+            }
         }
-        let terminal = watch::channel(None).0;
-        ctx.scope = Some(Scope {
-            tracker: EffectTracker::new(self.port.clone(), cancel.clone()),
-            port: self.port.clone(),
-            profile: p.clone(),
-            catalog: CatalogHandle::restricted(p.tools.clone()),
-            path: self.path.clone(),
-            session: id.clone(),
-            children: Arc::new(Semaphore::new(MAX_ACTIVE_CHILDREN)),
-            session_depth: 0,
-            tool_depth: 0,
-            turn,
-            generation: call.generation,
-            occ: call.occ,
-            cancel: cancel.clone(),
-            calls: Arc::default(),
-            budget: Arc::new(Mutex::new(budget)),
-            terminal: terminal.clone(),
-        });
-        let live = LiveTail {
-            active_tools: vec![ActiveTool::new(call.tool.clone())],
-            ..Default::default()
-        };
-        self.port.live(turn, live.clone()).await?;
-        let (tx, rx) = watch::channel(live);
-        ctx.progress = Progress::new(&tx, 0);
-        let job = work::run_scoped(p.clone(), &call, args, turn, ctx, approved);
-        let done = self
-            .joined(&cancel, progress::run(job, rx, self.port.clone(), turn))
-            .await?;
-        if let Some(err) = terminal.borrow().clone() {
-            return Err(err);
-        }
-        self.port.live(turn, LiveTail::default()).await?;
-        Ok((call, done))
+        Ok(effects)
     }
 
     async fn compact(

@@ -48,7 +48,7 @@ pub enum Outcome {
 }
 
 /// Experimental, single-owner alternative to Session for fixed tool catalogs.
-/// Tasks execute tools serially. Only explicit compaction is supported.
+/// Adjacent parallel-safe tools overlap. Only explicit compaction is supported.
 /// Use join for settlement; a turn end in a feed may have a continuation.
 pub struct Agent {
     store: Store,

@@ -58,6 +58,109 @@ impl Tool for Boom {
 }
 
 #[tokio::test]
+async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
+    use ion_runtime::{Agent, Entry, Input, Notice, Outcome, Seq, ToolStatus, TurnOutcome};
+
+    for stop in [false, true] {
+        let (entered, mut rx) = mpsc::unbounded_channel();
+        let names = ["left", "right", "serial", "after"];
+        let gates = names.map(|_| Arc::new(Semaphore::new(0)));
+        let tools = names
+            .iter()
+            .zip(&gates)
+            .map(|(&name, release)| {
+                Arc::new(Record {
+                    name,
+                    entered: entered.clone(),
+                    release: release.clone(),
+                }) as Arc<dyn Tool>
+            })
+            .collect();
+        let script = Arc::new(ScriptedProvider::new([
+            calls(names.map(|n| call(n, n, json!({}))).into()),
+            say("done"),
+        ]));
+        let runtime = Runtime::builder(script.clone(), model())
+            .tools(tools)
+            .build()
+            .unwrap();
+        let mut agent = Agent::memory(&runtime).await.unwrap();
+        let mut feed = agent.follow(Seq(0));
+        agent.start(Input::text("batch")).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut pair = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+            pair.sort();
+            assert_eq!(pair, ["left", "right"]);
+            gates[1].add_permits(1);
+            loop {
+                if let Notice::Committed(row) = feed.next().await.unwrap()
+                    && let Entry::ToolResult { tool, .. } = row.entry
+                {
+                    assert_eq!(tool, "right");
+                    break;
+                }
+            }
+            assert!(rx.try_recv().is_err());
+            if stop {
+                agent.stop();
+                loop {
+                    if let Notice::Committed(row) = feed.next().await.unwrap()
+                        && matches!(row.entry, Entry::TurnStopRequested { .. })
+                    {
+                        break;
+                    }
+                }
+            }
+            gates[0].add_permits(1);
+            if !stop {
+                for i in 2..4 {
+                    assert_eq!(rx.recv().await, Some(names[i]));
+                    assert!(rx.try_recv().is_err());
+                    gates[i].add_permits(1);
+                }
+            }
+            let Outcome::Finished(end) = agent.join().await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                end.outcome,
+                if stop {
+                    TurnOutcome::Stopped
+                } else {
+                    TurnOutcome::Completed
+                }
+            );
+        })
+        .await
+        .unwrap();
+        let rows = agent.page(Seq(0), 64).await.unwrap();
+        let results: Vec<_> = rows
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::ToolResult { tool, status, .. } => Some((tool.as_str(), status)),
+                _ => None,
+            })
+            .collect();
+        let tail = if stop {
+            &ToolStatus::Skipped
+        } else {
+            &ToolStatus::Ok
+        };
+        assert_eq!(
+            results,
+            [
+                ("right", &ToolStatus::Ok),
+                ("left", &ToolStatus::Ok),
+                ("serial", tail),
+                ("after", tail)
+            ]
+        );
+        assert_eq!(script.requests().len(), if stop { 1 } else { 2 });
+        agent.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn parallel_batches_stop_at_a_serial_call() {
     let (entered, mut rx) = mpsc::unbounded_channel();
     let release = Arc::new(Semaphore::new(0));

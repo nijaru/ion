@@ -148,12 +148,12 @@ impl SessionActor {
         if let Some(n) = tokens.filter(|_| window.is_some()) {
             self.publish(Notice::ContextTokens(n));
         }
-        self.budget = p
-            .context
-            .max_input_bytes
-            .saturating_sub(p.context.reply_reserve_bytes)
-            .saturating_sub(out.estimated_bytes);
-        self.image_room = crate::TOOL_IMAGE_BYTES;
+        self.room = super::batch::Room::new(
+            p.context
+                .max_input_bytes
+                .saturating_sub(p.context.reply_reserve_bytes)
+                .saturating_sub(out.estimated_bytes),
+        );
         let mut req = p.request(&self.id, out.messages);
         self.sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
@@ -235,15 +235,6 @@ impl SessionActor {
         started
     }
 
-    pub(super) fn summarizer_available(&self) -> bool {
-        self.profile
-            .compaction
-            .summarizer
-            .as_ref()
-            .map_or(&self.profile.provider, |(client, _)| client)
-            .available()
-    }
-
     pub(super) async fn start_compaction(
         &mut self,
         mode: Mode,
@@ -254,7 +245,7 @@ impl SessionActor {
         let envelope = cfg.envelope(&self.id);
         let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel(..));
         let overflow = matches!(mode, Mode::Overflow(..));
-        if !self.summarizer_available() {
+        if !self.profile.summarizer_available() {
             return if matches!(mode, Mode::Manual) {
                 Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
             } else {

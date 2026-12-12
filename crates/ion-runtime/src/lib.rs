@@ -12,7 +12,6 @@ mod provider;
 mod session;
 mod tool;
 
-pub(crate) use actor::EffectTracker;
 pub use actor::{
     Admission, Agent, CloseMode, CloseReport, Feed, Input, InterruptReport, Outcome, ReceiptStatus,
     TurnSummary,

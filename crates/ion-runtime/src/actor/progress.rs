@@ -1,4 +1,4 @@
-use std::{future::Future, pin::pin, time::Duration};
+use std::time::Duration;
 
 use ion_core::{LiveTail, TurnId};
 use tokio::{
@@ -39,34 +39,33 @@ impl Progress {
     }
 }
 
-pub(super) async fn run<T>(
-    jobs: impl Future<Output = T>,
-    mut rx: watch::Receiver<LiveTail>,
-    port: Port,
-    turn: TurnId,
-) -> T {
-    let mut jobs = pin!(jobs);
-    let mut next = Instant::now();
-    loop {
-        tokio::select! {
-            biased;
-            out = &mut jobs => return out,
-            change = rx.changed() => {
-                if change.is_err() {
-                    return jobs.await;
+pub(super) struct Updates {
+    pub rx: watch::Receiver<LiveTail>,
+    pub next: Instant,
+    pub port: Port,
+    pub turn: TurnId,
+}
+
+impl Updates {
+    pub async fn until<T>(&mut self, job: impl Future<Output = T>) -> T {
+        tokio::pin!(job);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut job => return result,
+                change = async {
+                    if self.next > Instant::now() { sleep_until(self.next).await; }
+                    self.rx.changed().await
+                } => {
+                    if change.is_err() { return job.await; }
                 }
             }
+            let tail = self.rx.borrow_and_update().clone();
+            if self.port.try_live(self.turn, tail).is_err() {
+                return job.await;
+            }
+            self.next = Instant::now() + Duration::from_millis(100);
         }
-        tokio::select! {
-            biased;
-            out = &mut jobs => return out,
-            () = sleep_until(next) => {}
-        }
-        let tail = rx.borrow_and_update().clone();
-        if port.try_live(turn, tail).is_err() {
-            return jobs.await;
-        }
-        next = Instant::now() + Duration::from_millis(100);
     }
 }
 

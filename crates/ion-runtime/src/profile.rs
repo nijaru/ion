@@ -80,6 +80,14 @@ pub struct RuntimeProfile {
 }
 
 impl RuntimeProfile {
+    pub(crate) fn summarizer_available(&self) -> bool {
+        self.compaction
+            .summarizer
+            .as_ref()
+            .map_or(&self.provider, |(client, _)| client)
+            .available()
+    }
+
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }

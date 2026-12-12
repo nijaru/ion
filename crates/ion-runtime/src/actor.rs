@@ -1,5 +1,6 @@
 mod agent;
 pub use agent::{Agent, Feed, Input, Outcome};
+mod batch;
 mod compact;
 mod continuation;
 mod control;
@@ -216,8 +217,7 @@ pub(crate) struct SessionActor {
     tool_results: Option<mpsc::Receiver<(work::Call, work::ToolDone)>>,
     calls: VecDeque<DispatchedCall>,
     approved: bool,
-    budget: usize,
-    image_room: usize,
+    room: batch::Room,
     interrupts: Vec<Reply<InterruptReport>>,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
@@ -282,8 +282,7 @@ impl SessionActor {
             tool_results: None,
             calls: VecDeque::new(),
             approved: false,
-            budget: 0,
-            image_room: crate::TOOL_IMAGE_BYTES,
+            room: batch::Room::new(0),
             interrupts: Vec::new(),
             cleanup_start: 0,
             stop_hook: None,

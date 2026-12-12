@@ -1,25 +1,16 @@
-use futures_util::{StreamExt, stream::FuturesUnordered};
-use ion_core::{
-    ActiveTool, AttemptId, CommitPlan, DispatchedCall, Effect, Entry, Event, LiveTail,
-    MachineError, ToolStatus, TurnId, batch_allowance,
-};
+use ion_core::{AttemptId, CommitPlan, Effect, Entry, Event, LiveTail, MachineError, TurnId};
 use ion_wire::{ContentPart, Response, StopReason, WireError};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
+use std::time::Duration;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::{EffectTracker, RuntimeError, ToolContext, ToolOutput};
-
 use super::{
-    Progress, SessionActor,
+    SessionActor,
+    batch::{Batch, Room, describe},
     compact::Mode,
-    progress,
     work::{self, CAP, Call, Model, ToolDone},
 };
+use crate::RuntimeError;
 
 pub(super) struct Work {
     pub join: JoinHandle<Done>,
@@ -29,7 +20,7 @@ pub(super) enum Done {
     Model(TurnId, AttemptId, Result<Response, WireError>),
     Prepared(TurnId, AttemptId, Result<Model, WireError>),
     Compacted(Box<super::compact::Compacted>),
-    Tools(Vec<(Call, ToolDone)>),
+    Tools(Box<Result<(Call, ToolDone), MachineError>>),
 }
 
 impl SessionActor {
@@ -91,19 +82,10 @@ impl SessionActor {
                 self.cancel.get_or_insert_with(|| self.root.child_token());
                 self.calls = calls.into();
                 if operator {
-                    self.budget = CAP;
+                    self.room = Room::new(CAP);
                 } else if !self.approved {
-                    let cfg = &self.profile.context;
-                    let p = self.profile.clone();
-                    let envelope = p.envelope(&self.id);
-                    let bytes = self
-                        .store
-                        .call(move |s| Ok(s.estimate_request_bytes(&p, envelope)))
-                        .await?;
-                    self.budget = cfg
-                        .max_input_bytes
-                        .saturating_sub(cfg.reply_reserve_bytes)
-                        .saturating_sub(bytes);
+                    self.room =
+                        Room::estimate(&self.store.port(), self.profile.clone(), &self.id).await?;
                 }
             }
             Effect::CancelActive { turn } => {
@@ -190,8 +172,13 @@ impl SessionActor {
                 }
             }
             Done::Compacted(out) => self.finish_compaction(*out).await?,
-            Done::Tools(tools) => {
-                self.tool_results = None;
+            Done::Tools(last) => {
+                // A send can become ready between polling the receiver and the join.
+                if let Some(mut results) = self.tool_results.take() {
+                    while let Ok((call, done)) = results.try_recv() {
+                        self.complete_tool(call, done).await?;
+                    }
+                }
                 let err = self.terminal.borrow().clone();
                 if let Some(err) = err {
                     return Err(err);
@@ -202,9 +189,8 @@ impl SessionActor {
                         Ok(())
                     })
                     .await?;
-                for (call, done) in tools {
-                    self.complete_tool(call, done).await?;
-                }
+                let (call, done) = (*last)?;
+                self.complete_tool(call, done).await?;
             }
         }
         Ok(())
@@ -222,8 +208,21 @@ impl SessionActor {
         // A panicked tool is an ordinary Unknown observation: its effects
         // were joined in run_scoped, so committing it preserves sibling
         // outcomes instead of failing the actor mid-batch.
-        self.image_room = self.image_room.saturating_sub(work::image_bytes(&done.out));
-        self.observe(call, done).await
+        let ev = self
+            .room
+            .observe(
+                &self.store.port(),
+                &self.profile,
+                call,
+                done,
+                &mut self.report.cleanup_errors,
+            )
+            .await?;
+        self.advance(ev).await?;
+        if self.calls.is_empty() {
+            self.approved = false;
+        }
+        Ok(())
     }
 
     pub(super) async fn finish_model(
@@ -252,170 +251,43 @@ impl SessionActor {
     }
 
     pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
-        let slots = self.calls.len();
-        let Some(first) = self.calls.pop_front() else {
-            return Ok(());
-        };
         let head = self.head().await?;
         let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-        let turn = a.turn;
         if a.stopping {
-            self.observe(describe(first, a.is_operator()).0, ToolDone::skipped())
-                .await?;
+            if let Some(first) = self.calls.pop_front() {
+                self.complete_tool(describe(first, a.is_operator()).0, ToolDone::skipped())
+                    .await?;
+            }
             return Ok(());
         }
+        let batch = Batch {
+            port: self.store.port(),
+            id: self.id.clone(),
+            path: self.path.clone(),
+            profile: self.profile.clone(),
+            catalog: self.catalog.clone(),
+            children: self.children.clone(),
+            depth: self.depth,
+            terminal: self.terminal.clone(),
+        };
         let cancel = self.token()?;
-        let budget = batch_allowance(self.budget, slots, CAP);
-        let parallel = |call: &DispatchedCall| {
-            self.profile
-                .tools
-                .get(&call.tool)
-                .is_some_and(crate::Tool::parallel)
-        };
-        let group = parallel(&first);
-        let mut calls = vec![first];
-        if group {
-            let n = self.calls.iter().take_while(|call| parallel(call)).count();
-            calls.extend(self.calls.drain(..n));
-        }
-        // Reserve each queued call's share before dispatch, grouped or
-        // serial: completion order must not determine which tool's output
-        // fits in the context.
-        let (room, image_room) = (self.budget / slots, self.image_room / slots);
-        let image_room = image_room.min(room);
-        let active_tools = calls
-            .iter()
-            .map(|call| {
-                let label = ion_core::transcript::tool_target(&call.tool, &call.args).map_or_else(
-                    || call.tool.clone(),
-                    |target| format!("{}: {target}", call.tool),
-                );
-                ActiveTool::new(label)
-            })
-            .collect();
-        let live = LiveTail {
-            active_tools,
-            ..LiveTail::default()
-        };
-        let port = self.store.port();
-        port.live(turn, live.clone()).await?;
-        let (tx, rx) = tokio::sync::watch::channel(live);
-        let mut jobs: FuturesUnordered<_> = calls
-            .into_iter()
-            .enumerate()
-            .map(|(i, call)| {
-                let (call, args) = describe(call, a.is_operator());
-                let mut ctx = self.tool_context(&call, a, cancel.child_token(), budget);
-                ctx.progress = Progress::new(&tx, i);
-                let p = self.profile.clone();
-                let approved = self.approved;
-                async move {
-                    let mut done = work::run_scoped(p, &call, args, turn, ctx, approved).await;
-                    let n = done.admit_images(image_room);
-                    work::bound(&mut done.out, room.saturating_sub(n));
-                    (call, done)
-                }
-            })
-            .collect();
+        let mut group = batch
+            .group(&mut self.calls, a, &self.room, cancel, self.approved)
+            .await?;
         let (results, recv) = mpsc::channel(1);
         self.tool_results = Some(recv);
         self.work = Some(Work {
             join: tokio::spawn(async move {
-                let run = async move {
-                    // Each observation is independent. The final result
-                    // follows the worker join, before the next model dispatch.
-                    while let Some(result) = jobs.next().await {
-                        if jobs.is_empty() {
-                            return vec![result];
+                loop {
+                    match group.next().await {
+                        Ok(result) if !group.finished() => {
+                            let _ = results.send(result).await;
                         }
-                        // A failed actor drops the receiver, but we still join
-                        // every effect before releasing custody.
-                        let _ = results.send(result).await;
+                        last => return Done::Tools(Box::new(last)),
                     }
-                    Vec::new()
-                };
-                Done::Tools(progress::run(run, rx, port, turn).await)
+                }
             }),
         });
-        Ok(())
-    }
-
-    fn tool_context(
-        &self,
-        call: &Call,
-        active: &ion_core::ActiveTurnSummary,
-        cancel: CancellationToken,
-        budget: usize,
-    ) -> ToolContext {
-        let mut ctx = ToolContext::new(self.profile.cwd.clone(), cancel, budget);
-        ctx.policy = self.profile.policy.clone();
-        if active.prompt == Some(ion_core::PromptOrigin::User)
-            && self.summarizer_available()
-            && !active.compaction_scheduled()
-            && call.tool == "compact"
-        {
-            ctx.compact = Some(Arc::default());
-        }
-        let port = self.store.port();
-        ctx.scope = Some(super::Scope {
-            tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
-            port,
-            profile: self.profile.clone(),
-            catalog: self.catalog.with_active(self.profile.tools.clone()),
-            path: self.path.clone(),
-            session: self.id.clone(),
-            children: self.children.clone(),
-            session_depth: self.depth,
-            tool_depth: 0,
-            turn: active.turn,
-            generation: call.generation,
-            occ: call.occ,
-            cancel: ctx.cancel.clone(),
-            calls: Arc::default(),
-            budget: Arc::new(Mutex::new(budget)),
-            terminal: self.terminal.clone(),
-        });
-        ctx
-    }
-
-    async fn observe(&mut self, call: Call, done: ToolDone) -> Result<(), RuntimeError> {
-        if let Some(err) = done.cleanup {
-            self.report.cleanup_errors.push(err);
-        }
-        self.budget = self.budget.saturating_sub(work::view_bytes(&done.out));
-        let ToolOutput {
-            model_view,
-            raw,
-            capture,
-            raw_truncated,
-            images,
-            ..
-        } = done.out;
-        let complete = done.status != ToolStatus::Unknown && !raw_truncated;
-        let artifact = if raw.is_some() || capture.is_some() {
-            self.store
-                .call(move |s| s.seal(raw, capture, complete))
-                .await?
-        } else {
-            None
-        };
-
-        self.advance(Event::ToolObserved {
-            generation: call.generation,
-            occ: call.occ,
-            call_id: call.call_id,
-            tool: call.tool,
-            compact: done.compact,
-            status: done.status,
-            model_view,
-            artifact,
-            images,
-            wall_ms: self.profile.clock.now_wall(),
-        })
-        .await?;
-        if self.calls.is_empty() {
-            self.approved = false;
-        }
         Ok(())
     }
 
@@ -424,17 +296,4 @@ impl SessionActor {
             .clone()
             .ok_or_else(|| MachineError::NoActiveTurn.into())
     }
-}
-
-pub(super) fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
-    (
-        Call {
-            generation: call.generation,
-            occ: call.occ,
-            call_id: call.call_id,
-            tool: call.tool,
-            operator,
-        },
-        call.args,
-    )
 }
