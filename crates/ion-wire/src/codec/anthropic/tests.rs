@@ -134,6 +134,27 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
             "type":"tool_addition","tool":{"type":"tool_reference","name":"one"}
         })
     );
+    let mut changed = req.clone();
+    changed.settings_history = Some(crate::SettingsHistory {
+        systems: vec![(1, req.system.clone())],
+        efforts: vec![],
+    });
+    changed.system = vec!["reloaded".into()];
+    let combined = encode_request(&changed).unwrap();
+    assert_eq!(
+        combined["messages"].as_array().unwrap()[..3],
+        val["messages"].as_array().unwrap()[..]
+    );
+    assert_eq!(
+        combined["messages"][3]["content"][0],
+        inline["messages"][3]["content"][0]
+    );
+    assert!(
+        combined["messages"][3]["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("reloaded")
+    );
     req.tool_history.as_mut().unwrap()[0].disabled = vec!["missing".into()];
     assert!(encode_request(&req).is_err());
     req.tool_history = Some(vec![]);
@@ -204,6 +225,32 @@ fn rejects_malformed_duplicate_and_unclosed_calls() {
         Err(WireError::TruncatedStream(_))
     ));
     assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+}
+
+#[test]
+fn effort_markers_require_a_supported_model_and_valid_history() {
+    let mut req = fixture::request("anthropic");
+    req.messages.push(Message {
+        role: Role::Assistant,
+        parts: vec![ContentPart::Text("answer".into())],
+    });
+    req.messages.push(req.messages[0].clone());
+    req.settings_history = Some(crate::SettingsHistory {
+        efforts: vec![(1, Some(Effort::Low))],
+        systems: vec![(1, vec!["before".into()])],
+    });
+    req.model.model.0 = "claude-opus-4-8".into();
+    let body = encode_request(&req).unwrap();
+    assert_eq!(body["system"][0]["text"], "before");
+    assert_eq!(body["output_config"]["effort"], "high");
+    assert_eq!(body["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(body["messages"][3]["role"], "system");
+    req.model.model.0 = "claude-opus-5".into();
+    let body = encode_request(&req).unwrap();
+    assert_eq!(body["output_config"]["effort"], "low");
+    assert_eq!(body["messages"][4]["output_config"]["effort"], "high");
+    req.settings_history.as_mut().unwrap().efforts[0].0 = 2;
+    assert!(encode_request(&req).is_err());
 }
 
 #[test]

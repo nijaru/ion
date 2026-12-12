@@ -48,7 +48,7 @@ impl<'a> Budget<'a> {
             changed = !history.is_empty();
             history.clear();
         }
-        if let Some(history) = &mut env.req.response_history {
+        if let Some(history) = &mut env.req.settings_history {
             changed |= !history.systems.is_empty() || !history.efforts.is_empty();
             *history = Default::default();
         }

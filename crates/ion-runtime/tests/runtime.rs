@@ -23,6 +23,8 @@ mod hardening;
 mod hooks;
 #[path = "runtime/images.rs"]
 mod images;
+#[path = "runtime/inline.rs"]
+mod inline;
 #[path = "runtime/operator.rs"]
 mod operator;
 #[path = "runtime/recovery.rs"]

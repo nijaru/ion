@@ -1,0 +1,252 @@
+use std::sync::Arc;
+
+use ion_runtime::{
+    CompactOutcome, CompactionPolicy, Entry, ModelProvider, Request, Runtime, ScriptedProvider,
+    Seq, StreamFuture, ToolCatalog, ToolStatus, WireFormat,
+};
+use serde_json::json;
+use tempfile::tempdir;
+
+use super::{call, calls, extensions::unit, model, say};
+
+struct Masked(WireFormat, ScriptedProvider);
+
+impl ModelProvider for Masked {
+    fn wire_format(&self) -> Option<WireFormat> {
+        Some(self.0)
+    }
+    fn supports_inline_settings(&self, model: &str) -> bool {
+        model == "claude-opus-5-5"
+    }
+    fn supports_tool_mask(&self, _: &str) -> bool {
+        true
+    }
+    fn replay_scope(&self) -> Option<ion_wire::ReplayScope> {
+        Some(ion_wire::ReplayScope::new("native", None))
+    }
+    fn stream(&self, req: Request) -> StreamFuture<'_> {
+        self.1.stream(req)
+    }
+}
+
+#[tokio::test]
+async fn gemini_toggles_only_the_allowlist_across_reopen() {
+    let p = Arc::new(Masked(
+        WireFormat::Gemini,
+        ScriptedProvider::new([
+            say("off"),
+            say("on"),
+            calls(vec![call("stale", "optional", json!({}))]),
+            say("denied"),
+        ]),
+    ));
+    let optional = unit("optional");
+    let rt = Runtime::builder(p.clone(), model())
+        .catalog(
+            ToolCatalog::new([unit("regular")])
+                .unwrap()
+                .with_toolbox(None)
+                .unwrap(),
+        )
+        .reserve_tool(optional.spec())
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("gemini.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("off").await.unwrap();
+    s.set_tool_enabled(optional, true).await.unwrap();
+    s.prompt("on").await.unwrap();
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.prompt("off again").await.unwrap();
+    let records = s.page(Seq(0), 64).await.unwrap();
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { call_id, status: ToolStatus::Error, .. } if call_id == "stale")));
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(r.entry, Entry::ToolIntent { .. }))
+    );
+    s.close().await.unwrap();
+    let bodies: Vec<_> =
+        p.1.requests()
+            .iter()
+            .map(|r| ion_wire::codec::gemini::encode_request(r).unwrap())
+            .collect();
+    assert_eq!(bodies.len(), 4);
+    let declarations = &bodies[0]["tools"][0]["functionDeclarations"];
+    assert_eq!(declarations.as_array().unwrap().len(), 2);
+    assert_eq!(declarations[0]["name"], "optional");
+    assert_eq!(declarations[1]["name"], "regular");
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(body["tools"], bodies[0]["tools"]);
+        let allowed = if i == 1 {
+            vec!["optional", "regular"]
+        } else {
+            vec!["regular"]
+        };
+        assert_eq!(
+            body["toolConfig"]["functionCallingConfig"],
+            json!({"mode":"VALIDATED","allowedFunctionNames":allowed})
+        );
+    }
+}
+
+#[tokio::test]
+async fn anthropic_replays_combined_settings_and_tool_changes() {
+    use ion_wire::{Effort, codec::anthropic::encode_request};
+    let p = Arc::new(Masked(
+        WireFormat::Anthropic,
+        ScriptedProvider::new(["one", "two", "three", "four", "five"].map(say)),
+    ));
+    let mut target = model();
+    target.model.0 = "claude-opus-5-5".into();
+    let tool = unit("optional");
+    let rt = Runtime::builder(p.clone(), target)
+        .system(vec!["initial".into()])
+        .effort(Effort::Low)
+        .tools(vec![unit("read")])
+        .reserve_tool(tool.spec())
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("first").await.unwrap();
+    let mut next = (**rt.profile()).clone();
+    next.system = vec!["new rules".into()];
+    next.effort = Some(Effort::High);
+    let rt = Runtime::new(next);
+    s.reload_profile(rt.profile().clone()).await.unwrap();
+    s.set_tool_enabled(tool.clone(), true).await.unwrap();
+    s.prompt("second").await.unwrap();
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.set_tool_enabled(tool, true).await.unwrap();
+    s.prompt("third").await.unwrap();
+    s.set_effort(Some(Effort::Low)).await.unwrap();
+    s.prompt("fourth").await.unwrap();
+    s.set_effort(None).await.unwrap();
+    s.prompt("default").await.unwrap();
+    s.close().await.unwrap();
+
+    let bodies: Vec<_> =
+        p.1.requests()
+            .iter()
+            .map(|r| encode_request(r).unwrap())
+            .collect();
+    assert_eq!(bodies.len(), 5);
+    for body in &bodies[..4] {
+        assert_eq!(body["system"][0]["text"], "initial");
+        assert_eq!(body["output_config"]["effort"], "low");
+        assert_eq!(body["tools"], bodies[0]["tools"]);
+    }
+    let messages = |i: usize| bodies[i]["messages"].as_array().unwrap().as_slice();
+    assert!(messages(1).starts_with(messages(0)));
+    let section = messages(1);
+    assert_eq!(section[2]["role"], "user");
+    assert_eq!(section[3]["role"], "system");
+    assert_eq!(section[3]["content"][0]["type"], "tool_addition");
+    assert!(
+        section[3]["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("new rules")
+    );
+    assert_eq!(
+        section[4],
+        json!({"role":"system","content":[],"output_config":{"effort":"high"}})
+    );
+    assert_eq!(&messages(2)[3..5], &section[3..5]);
+    assert_eq!(messages(2)[5]["role"], "assistant");
+    assert_eq!(messages(2).len(), 7);
+    assert_eq!(
+        messages(3).last().unwrap()["output_config"]["effort"],
+        "low"
+    );
+    assert_eq!(bodies[4]["system"][0]["text"], "new rules");
+    assert!(bodies[4].get("output_config").is_none());
+    assert!(messages(4).iter().all(|m| m.get("output_config").is_none()));
+}
+
+#[tokio::test]
+async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
+    let p = Arc::new(Masked(
+        WireFormat::Anthropic,
+        ScriptedProvider::new(["one", "two", "three", "four", "five"].map(|text| {
+            ion_wire::Response {
+                usage: None,
+                ..say(text)
+            }
+        })),
+    ));
+    let tool = unit("optional");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline.db");
+    let rt = Runtime::builder(p.clone(), super::model())
+        .tools(vec![unit("regular")])
+        .reserve_tool(tool.spec())
+        .compaction(CompactionPolicy {
+            context_window: Some(100_000),
+            summarizer: Some((
+                Arc::new(ScriptedProvider::new([super::say("summary")])),
+                super::model(),
+            )),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("off").await.unwrap();
+    s.set_tool_enabled(tool.clone(), true).await.unwrap();
+    s.prompt("on").await.unwrap();
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.set_tool_enabled(tool.clone(), true).await.unwrap();
+    s.prompt("unchanged").await.unwrap();
+    s.set_tool_enabled(tool.clone(), false).await.unwrap();
+    s.prompt("off again").await.unwrap();
+    // With no provider usage, settings should size the same envelope as dispatch.
+    let mut projected = p.1.requests().pop().unwrap();
+    projected.messages.push(ion_wire::Message {
+        role: ion_wire::Role::Assistant,
+        parts: say("four").parts,
+    });
+    let bytes = serde_json::to_vec(&projected).unwrap().len() as u64;
+    assert_eq!(
+        s.settings().await.unwrap().context_tokens,
+        Some((bytes * 2).div_ceil(7))
+    );
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.prompt("after cut").await.unwrap();
+    s.close().await.unwrap();
+    let reqs = p.1.requests();
+    let bodies: Vec<_> = reqs
+        .iter()
+        .map(|r| ion_wire::codec::anthropic::encode_request(r).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies[0]["tools"][0]["defer_loading"], true);
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(body["tools"], bodies[0]["tools"]);
+        let msgs = body["messages"].as_array().unwrap();
+        let changes: Vec<_> = msgs
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["role"] == "system")
+            .map(|(j, m)| {
+                assert_eq!(msgs[j - 1]["role"], "user");
+                assert_eq!(
+                    m["content"][0]["tool"],
+                    json!({"type":"tool_reference","name":"optional"})
+                );
+                (j, m["content"][0]["type"].as_str().unwrap())
+            })
+            .collect();
+        match i {
+            1 | 2 => assert_eq!(changes, [(3, "tool_addition")]),
+            3 => assert_eq!(changes, [(3, "tool_addition"), (8, "tool_removal")]),
+            _ => assert!(changes.is_empty()),
+        }
+    }
+}

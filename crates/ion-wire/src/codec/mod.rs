@@ -25,6 +25,22 @@ use crate::{
     WireFormat,
 };
 
+/// Rebase inclusive end ordinals to the boundaries where settings take effect.
+/// The first value is the request baseline, the last is the current setting.
+fn periods<'a, T>(
+    past: &'a [(usize, T)],
+    current: &'a T,
+) -> Result<impl Iterator<Item = (usize, &'a T)>, WireError> {
+    if past.first().is_some_and(|p| p.0 == 0) || past.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err(WireError::InvalidRequest(
+            "unordered settings history".into(),
+        ));
+    }
+    let starts = std::iter::once(0).chain(past.iter().map(|(end, _)| *end));
+    let values = past.iter().map(|(_, value)| value).chain([current]);
+    Ok(starts.zip(values))
+}
+
 fn declarations(req: &crate::Request) -> Result<Vec<&crate::ToolSpec>, WireError> {
     let mut tools: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
     tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -234,7 +250,7 @@ pub(crate) mod tests {
             effort: Some(Effort::High),
             inactive_tools: Vec::new(),
             tool_history: None,
-            response_history: None,
+            settings_history: None,
             validated_tools: false,
             continuation: None,
             session_id: None,

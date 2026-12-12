@@ -58,7 +58,8 @@ impl ModelContext {
                 && p.validated_tools == self.validated_tools
                 && p.inline_settings == self.inline_settings
                 // Omission restores the provider default, not a named effort.
-                && !(self.inline_settings && p.effort.is_some() && self.effort.is_none())
+                && !(self.inline_settings && p.effort.is_some() != self.effort.is_some()
+                    && (self.effort.is_none() || self.source.api == Some(crate::WireFormat::Anthropic)))
         }) else {
             return Some(ContextChange::Checkpoint(self.clone()));
         };
@@ -118,7 +119,7 @@ impl ModelContext {
             tools,
             inactive_tools,
             tool_history: self.inline_tools.then_some(history),
-            response_history: self.inline_settings.then(Default::default),
+            settings_history: self.inline_settings.then(Default::default),
             validated_tools: self.validated_tools,
             effort: self.effort,
             max_output: self.max_output,
@@ -176,14 +177,20 @@ impl ContextChange {
         }?;
         let native = next.source.scope.is_some()
             && match next.source.api {
-                Some(crate::WireFormat::Anthropic) => next.inline_tools && !next.validated_tools,
-                Some(crate::WireFormat::Gemini) => next.validated_tools && !next.inline_tools,
+                Some(crate::WireFormat::Anthropic) => {
+                    !next.validated_tools && (next.inline_tools || next.disabled.is_empty())
+                }
+                Some(crate::WireFormat::Gemini) => {
+                    next.validated_tools && !next.inline_tools && !next.inline_settings
+                }
                 Some(crate::WireFormat::Responses) => !next.inline_tools && !next.validated_tools,
                 _ => false,
             };
-        if next.inline_settings
-            && (!native || next.source.api != Some(crate::WireFormat::Responses))
-            || !native && (next.inline_tools || next.validated_tools || !next.disabled.is_empty())
+        if !native
+            && (next.inline_settings
+                || next.inline_tools
+                || next.validated_tools
+                || !next.disabled.is_empty())
             || !next.tools.windows(2).all(|w| w[0].name < w[1].name)
             || !next.nested.windows(2).all(|w| w[0] < w[1])
             || next.nested.iter().any(|name| {

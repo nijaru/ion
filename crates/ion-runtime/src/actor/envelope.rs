@@ -17,7 +17,7 @@ impl Envelope {
 }
 
 // An attempted change only earns a replay boundary with a committed answer.
-pub(super) struct Track<T> {
+struct Track<T> {
     pending: Option<T>,
     periods: Vec<(Seq, T)>,
 }
@@ -50,14 +50,14 @@ impl<T: Clone + Eq> Track<T> {
 }
 
 #[derive(Default)]
-pub(super) enum Timeline {
-    #[default]
-    Plain,
-    Tools(Track<Vec<String>>),
-    Settings {
-        systems: Track<Vec<String>>,
-        efforts: Track<Option<ion_wire::Effort>>,
-    },
+pub(super) struct Timeline {
+    tools: Option<Track<Vec<String>>>,
+    settings: Option<Settings>,
+}
+
+struct Settings {
+    systems: Track<Vec<String>>,
+    efforts: Track<Option<ion_wire::Effort>>,
 }
 
 impl Timeline {
@@ -68,47 +68,42 @@ impl Timeline {
                 ..
             } => match change.as_ref() {
                 ContextChange::Checkpoint(ctx) => {
-                    *self = if ctx.inline_tools {
-                        Self::Tools(Track::new(ctx.disabled.clone()))
-                    } else if ctx.inline_settings {
-                        Self::Settings {
-                            systems: Track::new(ctx.system.clone()),
-                            efforts: Track::new(ctx.effort),
-                        }
-                    } else {
-                        Self::Plain
-                    };
+                    self.tools = ctx.inline_tools.then(|| Track::new(ctx.disabled.clone()));
+                    self.settings = ctx.inline_settings.then(|| Settings {
+                        systems: Track::new(ctx.system.clone()),
+                        efforts: Track::new(ctx.effort),
+                    });
                 }
                 ContextChange::Update {
                     disabled,
                     system,
                     effort,
                     ..
-                } => match self {
-                    Self::Tools(track) => {
+                } => {
+                    if let Some(track) = &mut self.tools {
                         if change.resets_declarations() {
                             track.periods.clear();
                         }
                         track.pending = Some(disabled.clone());
                     }
-                    Self::Settings { systems, efforts } => {
+                    if let Some(settings) = &mut self.settings {
                         if let Some(system) = system {
-                            systems.pending = Some(system.clone());
+                            settings.systems.pending = Some(system.clone());
                         }
-                        efforts.pending = Some(*effort);
+                        settings.efforts.pending = Some(*effort);
                     }
-                    Self::Plain => {}
-                },
-            },
-            Entry::AssistantCommitted { .. } => match self {
-                Self::Tools(track) => track.answer(rec.seq),
-                Self::Settings { systems, efforts } => {
-                    systems.answer(rec.seq);
-                    efforts.answer(rec.seq);
                 }
-                Self::Plain => {}
             },
-            Entry::Compaction { .. } => *self = Self::Plain,
+            Entry::AssistantCommitted { .. } => {
+                if let Some(track) = &mut self.tools {
+                    track.answer(rec.seq);
+                }
+                if let Some(settings) = &mut self.settings {
+                    settings.systems.answer(rec.seq);
+                    settings.efforts.answer(rec.seq);
+                }
+            }
+            Entry::Compaction { .. } => *self = Self::default(),
             _ => {}
         }
     }
@@ -123,8 +118,8 @@ impl Timeline {
             .reconcile(head.model_context.as_deref())
             .ok_or_else(|| RuntimeError::InvalidConfig("inconsistent model context".into()))?;
         let source = ctx.source.clone();
-        let tools = match self {
-            Self::Tools(track)
+        let tools = match &self.tools {
+            Some(track)
                 if !change
                     .as_ref()
                     .is_some_and(ContextChange::resets_declarations) =>
@@ -138,8 +133,8 @@ impl Timeline {
             _ => Vec::new(),
         };
         let mut req = ctx.request(head.session.0.clone(), tools);
-        if let (Self::Settings { systems, efforts }, Some(history)) =
-            (self, &mut req.response_history)
+        if let (Some(Settings { systems, efforts }), Some(history)) =
+            (&self.settings, &mut req.settings_history)
             && !matches!(change, Some(ContextChange::Checkpoint(_)))
         {
             history.systems = systems.history(records, &source, &req.system);

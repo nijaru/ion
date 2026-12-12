@@ -14,8 +14,8 @@ pub type StreamFuture<'a> =
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
-    /// Native Responses developer messages and persistent effort updates.
-    fn supports_response_updates(&self, _model: &str) -> bool {
+    /// Native instruction updates, with per-message effort where supported.
+    fn supports_inline_settings(&self, _model: &str) -> bool {
         false
     }
 
@@ -60,8 +60,8 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
         (**self).execution_identity()
     }
 
-    fn supports_response_updates(&self, model: &str) -> bool {
-        (**self).supports_response_updates(model)
+    fn supports_inline_settings(&self, model: &str) -> bool {
+        (**self).supports_inline_settings(model)
     }
 
     fn supports_tool_mask(&self, model: &str) -> bool {
@@ -125,8 +125,8 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
-    fn supports_response_updates(&self, model: &str) -> bool {
-        self.client.supports_response_updates(model)
+    fn supports_inline_settings(&self, model: &str) -> bool {
+        self.client.supports_inline_settings(model)
     }
 
     fn supports_tool_mask(&self, model: &str) -> bool {
@@ -265,12 +265,12 @@ mod tests {
             })
             .unwrap();
             assert_eq!(
-                p.supports_response_updates("gpt-6.2-astra"),
+                p.supports_inline_settings("gpt-6.2-astra"),
                 wire == WireFormat::Responses && expected,
                 "{base}"
             );
-            assert!(!p.supports_response_updates("gpt-6.2-astra-custom"));
-            assert!(!p.supports_response_updates("gpt-5.5"));
+            assert!(!p.supports_inline_settings("gpt-6.2-astra-custom"));
+            assert!(!p.supports_inline_settings("gpt-5.5"));
             if wire == WireFormat::Gemini {
                 assert_eq!(
                     p.supports_tool_mask("gemini-4-hydrogen"),
@@ -288,6 +288,9 @@ mod tests {
             }
             assert_eq!(p.supports_tool_mask("claude-opus-4-8"), expected, "{base}");
             if wire == WireFormat::Anthropic {
+                assert_eq!(p.supports_inline_settings("claude-opus-5-5"), expected);
+                assert_eq!(p.supports_inline_settings("claude-opus-4-8"), expected);
+                assert!(!p.supports_inline_settings("claude-opus-5-5-custom"));
                 assert!(!p.supports_tool_mask("claude-sonnet-5"));
                 assert!(!p.supports_tool_mask("claude-opus-4-8-other"));
             }

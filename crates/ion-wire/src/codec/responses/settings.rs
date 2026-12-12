@@ -5,7 +5,7 @@ use crate::{Request, Role, WireError};
 use super::reasoning;
 
 pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value)>, WireError> {
-    let Some(history) = &req.response_history else {
+    let Some(history) = &req.settings_history else {
         if !req.system.is_empty() {
             out["instructions"] = json!(req.system.join("\n\n"));
         }
@@ -15,16 +15,7 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
         return Ok(Vec::new());
     };
     let mut changes = Vec::new();
-    let mut through = 0;
-    for (end, system) in history
-        .systems
-        .iter()
-        .map(|(n, s)| (*n, s))
-        .chain([(usize::MAX, &req.system)])
-    {
-        if end <= through {
-            return Err(invalid());
-        }
+    for (through, system) in crate::codec::periods(&history.systems, &req.system)? {
         let text = system.join("\n\n");
         if through > 0 {
             let text = format!(
@@ -34,18 +25,8 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
         } else if !text.is_empty() {
             changes.push((0, json!({"role":"developer","content":text})));
         }
-        through = end;
     }
-    through = 0;
-    for (end, effort) in history
-        .efforts
-        .iter()
-        .copied()
-        .chain([(usize::MAX, req.effort)])
-    {
-        if end <= through {
-            return Err(invalid());
-        }
+    for (through, &effort) in crate::codec::periods(&history.efforts, &req.effort)? {
         if through == 0 {
             if let Some(e) = effort {
                 out["reasoning"] = reasoning(e);
@@ -57,7 +38,6 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
                 json!({"type":"configuration_update","reasoning":{"effort":e.label()}}),
             ));
         }
-        through = end;
     }
     changes.sort_by_key(|(n, _)| *n);
     if let Some((last, _)) = changes.last()

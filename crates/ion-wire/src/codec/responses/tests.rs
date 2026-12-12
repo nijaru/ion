@@ -206,7 +206,7 @@ fn completed_items_round_trip_only_for_their_source_route() {
                 is_error: false,
             }],
         });
-        changed.response_history = Some(crate::ResponseHistory {
+        changed.settings_history = Some(crate::SettingsHistory {
             systems: vec![(1, vec!["old".into()])],
             efforts: vec![(1, Some(Effort::Low))],
         });
@@ -222,7 +222,7 @@ fn completed_items_round_trip_only_for_their_source_route() {
             items[8],
             json!({"type":"configuration_update","reasoning":{"effort":"high"}})
         );
-        changed.response_history.as_mut().unwrap().systems[0].0 = 2;
+        changed.settings_history.as_mut().unwrap().systems[0].0 = 2;
         assert_ne!(prefix_hash(&changed), hash);
         assert!(encode_request(&changed).is_err());
     }

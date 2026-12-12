@@ -30,6 +30,40 @@ fn endpoint(url: &str, wire: WireFormat) -> Endpoint {
 }
 
 #[test]
+fn anthropic_betas_follow_independent_route_capabilities() {
+    let client = |url| HttpClient::new(endpoint(url, WireFormat::Anthropic)).unwrap();
+    let native = client("https://api.anthropic.com/v1");
+    let mut req = request("anthropic");
+    req.model.model.0 = "claude-opus-5-5".into();
+    req.settings_history = Some(Default::default());
+    let betas = |req: &Request| {
+        let (headers, _) = native
+            .transport_headers(req, &RequestAuth::default())
+            .unwrap();
+        headers
+            .get_all("anthropic-beta")
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let effort = "mid-conversation-output-config-2026-07-01";
+    let tools = "inline-tools-2026-09-15";
+    assert_eq!(betas(&req), [effort]);
+    req.tool_history = Some(vec![]);
+    assert_eq!(betas(&req), [tools, effort]);
+    assert!(
+        client("https://proxy.example/v1")
+            .transport_headers(&req, &RequestAuth::default())
+            .is_err()
+    );
+    req.model.model.0 = "claude-opus-4-8".into();
+    assert_eq!(betas(&req), [tools]);
+    req.model.model.0 = "claude-opus-5-5".into();
+    req.effort = None;
+    assert_eq!(betas(&req), [tools]);
+}
+
+#[test]
 fn validates_urls_and_auth_for_each_format() {
     for base in [
         "http://evil.test",

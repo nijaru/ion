@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::{
@@ -10,22 +12,26 @@ use crate::{
 };
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
-    let mut sys: Vec<_> = req
-        .system
+    let system = req
+        .settings_history
+        .as_ref()
+        .and_then(|h| h.systems.first())
+        .map_or(&req.system, |(_, s)| s);
+    let mut sys: Vec<_> = system
         .iter()
         .filter(|s| !s.is_empty())
         .map(|s| text(s))
         .collect();
     let ids = Ids::new(&req.messages, IdFormat::Messages);
-    let mut msgs: Vec<(&str, Vec<Value>)> = Vec::new();
+    let mut msgs = Vec::new();
+    let mut user = Vec::new();
     let mut media = Vec::new();
     let mut current: Vec<_> = req.inactive_tools.iter().map(|t| t.name.clone()).collect();
     current.sort_unstable();
     let history = req.tool_history.as_deref().unwrap_or_default();
     let initial = history.first().map_or(&current, |p| &p.disabled);
     let tools = declarations(req, initial, history)?;
-    let mut offered = initial;
-    let mut periods = history.iter().peekable();
+    let mut changes = changes(req, history, &current)?;
     let mut answers = 0;
     for msg in &req.messages {
         if msg.role == Role::System {
@@ -38,10 +44,8 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             );
             continue;
         }
-        if msg.role != Role::Tool
-            && let Some((_, prev)) = msgs.last_mut()
-        {
-            prev.append(&mut media);
+        if msg.role != Role::Tool {
+            user.append(&mut media);
         }
         let parts: Vec<_> = msg
             .parts
@@ -49,54 +53,43 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             .filter_map(|part| encode_part(part, msg.role, req, &ids, &mut media))
             .collect();
         if msg.role == Role::Assistant {
-            answers += 1;
             if !parts.is_empty() {
-                let disabled = periods.peek().map_or(&current, |p| &p.disabled);
-                change_tools(&mut msgs, offered, disabled)?;
-                offered = disabled;
+                boundary(&mut msgs, &mut user, &mut changes, answers)?;
+                msgs.push(json!({"role":"assistant","content":parts}));
             }
-            if periods.next_if(|p| p.through == answers).is_some()
-                && periods.peek().is_some_and(|p| p.through <= answers)
-            {
-                return Err(WireError::InvalidRequest("unordered tool history".into()));
-            }
-        }
-        if parts.is_empty() {
-            continue;
-        }
-        if msg.role == Role::Assistant {
-            msgs.push(("assistant", parts));
-        } else if let Some(("user", prev)) = msgs.last_mut() {
-            prev.extend(parts);
+            answers += 1;
         } else {
-            msgs.push(("user", parts));
+            user.extend(parts);
         }
     }
-    if let Some((_, parts)) = msgs.last_mut() {
-        parts.append(&mut media);
-    }
-    if periods.next().is_some() {
+    user.append(&mut media);
+    boundary(&mut msgs, &mut user, &mut changes, answers)?;
+    if !changes.is_empty() {
         return Err(WireError::InvalidRequest(
-            "tool history exceeds conversation".into(),
+            "inline history exceeds conversation".into(),
         ));
     }
-    change_tools(&mut msgs, offered, &current)?;
-    for (_, parts) in msgs
+    for msg in msgs
         .iter_mut()
         .rev()
-        .filter(|(role, _)| *role == "user")
+        .filter(|m| m["role"] == "user")
         .take(2)
     {
-        if let Some(block) = parts.last_mut() {
+        if let Some(block) = msg["content"]
+            .as_array_mut()
+            .and_then(|parts| parts.last_mut())
+        {
             cache(block);
         }
     }
-    let msgs: Vec<_> = msgs
-        .into_iter()
-        .map(|(role, content)| json!({"role":role,"content":content}))
-        .collect();
     let mut out = json!({"model":req.model.model.0,"max_tokens":req.max_output,"stream":true,"messages":msgs});
-    if let Some(level) = req.effort
+    let initial_effort = req
+        .settings_history
+        .as_ref()
+        .filter(|_| inline_effort(req))
+        .and_then(|h| h.efforts.first())
+        .map_or(req.effort, |(_, e)| *e);
+    if let Some(level) = initial_effort
         && let Some(level) = adaptive_effort(&req.model.model.0, level)
     {
         out["thinking"] = json!({"type":"adaptive"});
@@ -158,26 +151,107 @@ fn declarations(
     Ok(tools)
 }
 
-fn change_tools(
-    msgs: &mut Vec<(&str, Vec<Value>)>,
-    old: &[String],
-    new: &[String],
-) -> Result<(), WireError> {
-    if old == new {
-        return Ok(());
-    }
-    if !matches!(msgs.last(), Some(("user", _))) {
-        return Err(WireError::InvalidRequest(
-            "inline tool change requires user input or tool results".into(),
-        ));
-    }
-    let mut blocks = Vec::new();
-    for (kind, names, except) in [("tool_removal", new, old), ("tool_addition", old, new)] {
-        for name in names.iter().filter(|name| !except.contains(name)) {
-            blocks.push(json!({"type":kind,"tool":{"type":"tool_reference","name":name}}));
+pub(crate) fn inline_effort(req: &Request) -> bool {
+    req.settings_history.is_some()
+        && req.effort.is_some()
+        && matches!(
+            req.model.model.0.as_str(),
+            "claude-opus-5"
+                | "claude-opus-5-5"
+                | "claude-sonnet-5-5"
+                | "claude-haiku-5-5"
+                | "claude-fable-5-1"
+                | "claude-fable-5-2"
+                | "claude-mythos-5-1"
+                | "claude-mythos-5-2"
+        )
+}
+
+#[derive(Default)]
+struct Change {
+    blocks: Vec<Value>,
+    effort: Option<&'static str>,
+}
+
+fn changes(
+    req: &Request,
+    tools: &[crate::ToolPeriod],
+    current: &[String],
+) -> Result<BTreeMap<usize, Change>, WireError> {
+    let mut changes = BTreeMap::<usize, Change>::new();
+    let invalid = || WireError::InvalidRequest("invalid inline history".into());
+    let mut last = 0;
+    for (i, period) in tools.iter().enumerate() {
+        if period.through <= last {
+            return Err(invalid());
+        }
+        last = period.through;
+        let blocks = &mut changes.entry(last).or_default().blocks;
+        let old = period.disabled.as_slice();
+        let new = tools.get(i + 1).map_or(current, |p| p.disabled.as_slice());
+        for (kind, names, except) in [("tool_removal", new, old), ("tool_addition", old, new)] {
+            for name in names.iter().filter(|name| !except.contains(name)) {
+                blocks.push(json!({"type":kind,"tool":{"type":"tool_reference","name":name}}));
+            }
         }
     }
-    msgs.push(("system", blocks));
+    if let Some(history) = &req.settings_history {
+        for (through, next) in crate::codec::periods(&history.systems, &req.system)?.skip(1) {
+            changes
+                .entry(through)
+                .or_default()
+                .blocks
+                .push(text(&format!(
+                    "Replace the previous system instructions in full with the following:\n\n{}",
+                    next.join("\n\n")
+                )));
+        }
+        if inline_effort(req) {
+            for (through, &next) in crate::codec::periods(&history.efforts, &req.effort)? {
+                let level = adaptive_effort(&req.model.model.0, next.ok_or_else(invalid)?)
+                    .ok_or_else(invalid)?;
+                if through != 0 {
+                    changes.entry(through).or_default().effort = Some(level);
+                }
+            }
+        }
+    }
+    Ok(changes)
+}
+
+fn boundary(
+    msgs: &mut Vec<Value>,
+    user: &mut Vec<Value>,
+    changes: &mut BTreeMap<usize, Change>,
+    answers: usize,
+) -> Result<(), WireError> {
+    if !user.is_empty() {
+        msgs.push(json!({"role":"user","content":std::mem::take(user)}));
+    }
+    // Empty assistant messages have no wire representation. Delay their
+    // updates to the next actual answer, never splitting a tool-result batch.
+    while changes
+        .first_key_value()
+        .is_some_and(|(end, _)| *end <= answers)
+    {
+        let Some((_, change)) = changes.pop_first() else {
+            break;
+        };
+        if !change.blocks.is_empty() {
+            if !msgs
+                .last()
+                .is_some_and(|m| m["role"] == "user" || m["role"] == "system")
+            {
+                return Err(WireError::InvalidRequest(
+                    "inline change requires user input or tool results".into(),
+                ));
+            }
+            msgs.push(json!({"role":"system","content":change.blocks}));
+        }
+        if let Some(level) = change.effort {
+            msgs.push(json!({"role":"system","content":[],"output_config":{"effort":level}}));
+        }
+    }
     Ok(())
 }
 

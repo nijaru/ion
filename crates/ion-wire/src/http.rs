@@ -87,7 +87,10 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    pub fn supports_response_updates(&self, model: &str) -> bool {
+    pub fn supports_inline_settings(&self, model: &str) -> bool {
+        if self.wire == WireFormat::Anthropic {
+            return self.supports_tool_mask(model);
+        }
         self.wire == WireFormat::Responses
             && self.resource.as_str() == "https://api.openai.com/v1/responses"
             && matches!(
@@ -283,31 +286,7 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
-        if req.response_history.is_some() && !self.supports_response_updates(&req.model.model.0) {
-            return Err(invalid("this route cannot apply inline Responses settings"));
-        }
-        let masked =
-            !req.inactive_tools.is_empty() || req.tool_history.is_some() || req.validated_tools;
-        if masked && !self.supports_tool_mask(&req.model.model.0)
-            || req.tool_history.is_some() && self.wire != WireFormat::Anthropic
-            || req.validated_tools && self.wire != WireFormat::Gemini
-        {
-            return Err(invalid("this route cannot mask tool declarations"));
-        }
-        let (mut headers, secrets) = self.request_headers(auth)?;
-        if masked && self.wire == WireFormat::Anthropic {
-            headers.append(
-                "anthropic-beta",
-                HeaderValue::from_static("inline-tools-2026-09-15"),
-            );
-        }
-        if self.wire == WireFormat::CodexResponses
-            && let Some(id) = &req.session_id
-        {
-            let id = HeaderValue::from_str(id).map_err(|_| invalid("invalid session ID header"))?;
-            headers.insert("session-id", id.clone());
-            headers.insert("x-client-request-id", id);
-        }
+        let (headers, secrets) = self.transport_headers(req, auth)?;
         let source = crate::ReplaySource {
             model: req.model.clone(),
             api: Some(self.wire),
@@ -348,6 +327,48 @@ impl HttpClient {
                 })
                 .boxed()
         })
+    }
+
+    fn transport_headers(
+        &self,
+        req: &Request,
+        auth: &RequestAuth,
+    ) -> Result<(HeaderMap, Secrets), WireError> {
+        if req.settings_history.is_some() && !self.supports_inline_settings(&req.model.model.0) {
+            return Err(invalid("this route cannot apply inline settings"));
+        }
+        let masked =
+            !req.inactive_tools.is_empty() || req.tool_history.is_some() || req.validated_tools;
+        if masked && !self.supports_tool_mask(&req.model.model.0)
+            || req.tool_history.is_some() && self.wire != WireFormat::Anthropic
+            || req.validated_tools && self.wire != WireFormat::Gemini
+        {
+            return Err(invalid("this route cannot mask tool declarations"));
+        }
+        let (mut headers, secrets) = self.request_headers(auth)?;
+        if self.wire == WireFormat::Anthropic {
+            if masked {
+                headers.append(
+                    "anthropic-beta",
+                    HeaderValue::from_static("inline-tools-2026-09-15"),
+                );
+            }
+            if anthropic::inline_effort(req) {
+                headers.append(
+                    "anthropic-beta",
+                    HeaderValue::from_static("mid-conversation-output-config-2026-07-01"),
+                );
+            }
+        }
+        if self.wire == WireFormat::CodexResponses
+            && let Some(id) = &req.session_id
+        {
+            let id = HeaderValue::from_str(id).map_err(|_| invalid("invalid session ID header"))?;
+            headers.insert("session-id", id.clone());
+            headers.insert("x-client-request-id", id);
+        }
+
+        Ok((headers, secrets))
     }
 
     fn request_headers(&self, auth: &RequestAuth) -> Result<(HeaderMap, Secrets), WireError> {

@@ -50,7 +50,7 @@ impl ModelProvider for Scoped {
         Some(*self.scope.lock().unwrap())
     }
 
-    fn supports_response_updates(&self, model: &str) -> bool {
+    fn supports_inline_settings(&self, model: &str) -> bool {
         model == "gpt-6.2-sol"
     }
 
