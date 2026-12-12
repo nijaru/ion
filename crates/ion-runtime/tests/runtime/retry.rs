@@ -244,6 +244,65 @@ async fn overflow_does_not_install_an_oversized_summary_on_disk() {
 }
 
 #[tokio::test]
+async fn task_retries_the_same_attempt_once_without_replaying_a_tool() {
+    let response = calls(vec![call("once", "echo", json!({}))]);
+    let script = Arc::new(ScriptedProvider::from_events([
+        vec![Ok(StreamEvent::Done(say("first")))],
+        vec![Ok(StreamEvent::Done(response))],
+        vec![Err(overflow())],
+        vec![Ok(StreamEvent::Done(say("recovered")))],
+    ]));
+    let summaries = Arc::new(ScriptedProvider::new([say("summary")]));
+    let tool = fn_tool(
+        ToolSpec {
+            name: "echo".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        |_: Value, _| async {
+            Ok(ToolOutput {
+                model_view: "observed".into(),
+                ..Default::default()
+            })
+        },
+    );
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .max_steps(2)
+        .compaction(CompactionPolicy {
+            summarizer: Some((summaries.clone(), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let mut agent = Agent::memory(&rt).await.unwrap();
+    agent.prompt("settled").await.unwrap();
+    assert_eq!(agent.prompt("tool").await.unwrap().text, "recovered");
+    let rows = agent.page(Seq(0), 64).await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row.entry, Entry::ToolResult { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row.entry, Entry::Compaction { .. }))
+    );
+    assert_eq!(summaries.requests().len(), 1);
+    let requests = script.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[3]
+            .messages
+            .iter()
+            .flat_map(|msg| &msg.parts)
+            .any(|part| matches!(part,ContentPart::ToolResult {call_id,..} if call_id=="once"))
+    );
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn overflow_retries_once_and_resets_for_the_next_turn() {
     let script = Arc::new(ScriptedProvider::from_streams([
         done("first"),
@@ -607,6 +666,12 @@ async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
 
 #[tokio::test]
 async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
+    for task in [false, true] {
+        stop_summarizing(task).await;
+    }
+}
+
+async fn stop_summarizing(task: bool) {
     let (tx, rx) = oneshot::channel();
     let summary: EventStream = Box::pin(stream::once(async {
         tx.send(()).unwrap();
@@ -619,7 +684,7 @@ async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
         ..Usage::default()
     });
     let script = Arc::new(ScriptedProvider::new([prior, say("unexpected")]));
-    let s = Runtime::builder(script.clone(), model())
+    let rt = Runtime::builder(script.clone(), model())
         .context(ContextConfig {
             max_input_bytes: 32_000,
             reply_reserve_bytes: 100,
@@ -631,10 +696,34 @@ async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
             ..CompactionPolicy::default()
         })
         .build()
-        .unwrap()
-        .open_memory()
+        .unwrap();
+    if task {
+        let mut agent = Agent::memory(&rt).await.unwrap();
+        agent.prompt("first task").await.unwrap();
+        agent.start(Input::text("next task")).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            rx.await.unwrap();
+            agent.stop();
+            let Outcome::Finished(end) = agent.join().await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(end.outcome, TurnOutcome::Stopped);
+        })
         .await
         .unwrap();
+        assert_eq!(script.requests().len(), 1);
+        assert!(
+            !agent
+                .page(Seq(0), 64)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r.entry, Entry::Compaction { .. }))
+        );
+        agent.close().await.unwrap();
+        return;
+    }
+    let s = rt.open_memory().await.unwrap();
     s.prompt("first task").await.unwrap();
     let turn = s.submit(input("next task")).await.unwrap().turn();
     tokio::time::timeout(Duration::from_secs(2), async {

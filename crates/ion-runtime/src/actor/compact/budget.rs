@@ -27,7 +27,7 @@ pub(super) fn limit(
     limit.min(rejected.saturating_sub(1))
 }
 
-pub(in crate::actor) fn fits(
+pub(super) fn fits(
     records: &[Record],
     p: &RuntimeProfile,
     envelope: usize,

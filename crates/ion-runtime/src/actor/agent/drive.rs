@@ -1,6 +1,6 @@
 use ion_core::{
-    AttemptId, CommitPlan, DispatchedCall, Effect, Event, LiveTail, MachineError, SessionId,
-    TurnId, plan_compaction, prepare_compaction_prefix, project_with_envelope,
+    AttemptId, DispatchedCall, Effect, Event, LiveTail, MachineError, ProjectedContext, SessionId,
+    TurnId,
 };
 use ion_wire::WireError;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -12,7 +12,7 @@ use crate::{
     CatalogHandle, Notice, RuntimeError, ToolError, TurnSummary,
     actor::{
         batch::{Batch, Room},
-        compact,
+        compact::{self, Context, Mode},
         scope::MAX_ACTIVE_CHILDREN,
         work,
     },
@@ -23,54 +23,59 @@ impl Driver {
         &self,
         id: SessionId,
         mut turn: TurnId,
-        mut effects: Vec<Effect>,
+        effects: Vec<Effect>,
     ) -> Result<TurnSummary, RuntimeError> {
         let mut cleanup = Vec::new();
         let mut approved = false;
-        while let Some(effect) = effects.pop() {
-            match effect {
-                Effect::CallModel { turn, attempt } => {
-                    let result = self.model(&id, turn, attempt).await?;
-                    let wall_ms = self.profile.clock.now_wall();
-                    approved = result.is_ok();
-                    let ev = match result {
-                        Ok(m) => Event::ModelDone {
-                            turn,
-                            attempt,
-                            resp: m.response,
-                            rejected: m.rejected,
-                            wall_ms,
-                        },
-                        Err(err) => Event::ModelFailed {
-                            turn,
-                            attempt,
-                            err,
-                            wall_ms,
-                        },
-                    };
-                    effects.extend(self.advance(ev).await?);
+        let mut retried = false;
+        let ctx = Context {
+            port: self.port.clone(),
+            profile: &self.profile,
+            id: &id,
+        };
+        let mut effects = VecDeque::from(effects);
+        while let Some(effect) = effects.pop_front() {
+            let (attempt, instructions) = match effect {
+                Effect::CallModel {
+                    turn: current,
+                    attempt,
+                } => {
+                    turn = current;
+                    (attempt, None)
+                }
+                Effect::Compact {
+                    instructions,
+                    continuation: Some(next),
+                } => {
+                    retried = false;
+                    turn = next;
+                    (
+                        AttemptId(1),
+                        Some(compact::continuation_instructions(instructions)),
+                    )
+                }
+                Effect::Compact {
+                    instructions,
+                    continuation: None,
+                } => {
+                    self.compact(&ctx, Mode::Manual, instructions).await?;
+                    continue;
                 }
                 Effect::RunTools { turn, calls, .. } => {
                     effects.extend(self.tools(&id, turn, calls, approved, &mut cleanup).await?);
                     approved = false;
-                }
-                Effect::Compact {
-                    instructions,
-                    continuation,
-                } => {
-                    self.compact(&id, instructions).await?;
-                    if let Some(next) = continuation {
-                        turn = next;
-                        effects.push(Effect::CallModel {
-                            turn,
-                            attempt: AttemptId(1),
-                        });
-                    }
+                    continue;
                 }
                 Effect::CancelActive { .. } => {
                     return Err(MachineError::InvalidEvent("stop outside effect".into()).into());
                 }
-            }
+            };
+            let result = self
+                .model(&ctx, turn, attempt, instructions, &mut retried)
+                .await?;
+            approved = result.is_ok();
+            let ev = work::model_event(&self.profile, turn, attempt, result);
+            effects.extend(self.advance(ev).await?);
         }
         let end = self
             .port
@@ -117,35 +122,63 @@ impl Driver {
 
     async fn model(
         &self,
-        id: &SessionId,
+        ctx: &Context<'_>,
         turn: TurnId,
         attempt: AttemptId,
+        instructions: Option<String>,
+        retried: &mut bool,
     ) -> Result<Result<work::Model, WireError>, RuntimeError> {
-        let p = self.profile.clone();
-        let envelope = p.envelope(id);
-        let ctx = self
-            .port
-            .call(move |s| {
-                let a = s
-                    .journal()
-                    .head()?
-                    .active
-                    .ok_or(MachineError::NoActiveTurn)?;
-                let records = compact::attempt_context(s.context(), a.last_attempt_input_rev);
-                Ok(project_with_envelope(
-                    &records,
-                    &p.replay_source(),
-                    &p.context,
-                    envelope,
-                ))
+        if attempt.0 > self.profile.max_steps {
+            return Ok(Err(WireError::InvalidRequest(
+                "turn step limit reached".into(),
+            )));
+        }
+        let mut projection = ctx.project().await?;
+        *retried |= projection.pruned;
+        if (instructions.is_some() || projection.compact)
+            && !self.stop.is_cancelled()
+            && self
+                .compact(ctx, Mode::BeforeModel(turn, attempt), instructions)
+                .await?
+        {
+            projection = ctx.project().await?;
+        }
+        let out = self.request(ctx.id, turn, projection.out).await?;
+        let Err(err @ WireError::ContextOverflow(_)) = out else {
+            return Ok(out);
+        };
+        if *retried || !self.profile.compaction.enabled || self.stop.is_cancelled() {
+            return Ok(Err(err));
+        }
+        *retried = true;
+        self.port.live(turn, LiveTail::default()).await?;
+        let saved = self
+            .compact(ctx, Mode::Overflow(turn, attempt, err.clone()), None)
+            .await?;
+        if self.stop.is_cancelled() {
+            self.advance(Event::StopRequested {
+                wall_ms: self.profile.clock.now_wall(),
             })
             .await?;
+            return Ok(Err(err));
+        }
+        let next = match ctx.prune(attempt).await? {
+            Some(out) => out,
+            None if saved => ctx.project().await?.out,
+            None => return Ok(Err(err)),
+        };
+        self.request(ctx.id, turn, next).await
+    }
+
+    async fn request(
+        &self,
+        id: &SessionId,
+        turn: TurnId,
+        ctx: ProjectedContext,
+    ) -> Result<Result<work::Model, WireError>, RuntimeError> {
         let cancel = CancellationToken::new();
         let p = &self.profile;
         self.joined(&cancel, async {
-            if attempt.0 > p.max_steps {
-                return Err(WireError::InvalidRequest("turn step limit reached".into()));
-            }
             let req = p.request(id, ctx.messages);
             let resp = work::model(
                 p,
@@ -223,58 +256,40 @@ impl Driver {
 
     async fn compact(
         &self,
-        id: &SessionId,
+        ctx: &Context<'_>,
+        mode: Mode,
         instructions: Option<String>,
-    ) -> Result<(), RuntimeError> {
-        let p = self.profile.clone();
-        let envelope = p.envelope(id);
-        let plan = self
-            .port
-            .call(move |s| {
-                let mut cfg = p.context.clone();
-                cfg.keep_recent_turns = 0;
-                let records = s.context();
-                Ok(
-                    prepare_compaction_prefix(records, &cfg, instructions.as_deref()).map(|plan| {
-                        (
-                            plan,
-                            plan_compaction(records, &p.replay_source(), &cfg, envelope),
-                        )
-                    }),
-                )
-            })
-            .await?;
-        let Some((plan, fallback)) = plan else {
-            return Ok(());
+    ) -> Result<bool, RuntimeError> {
+        if self.stop.is_cancelled() || !self.profile.summarizer_available() {
+            return Ok(false);
+        }
+        let Some((plan, fallback)) = ctx.plan(&mode, instructions).await? else {
+            return Ok(false);
         };
         let _ = self.notices.send(Notice::Compacting(true));
-        let p = self.profile.clone();
-        let summary = compact::summarize(&p, plan, id.0.clone(), &self.stop)
-            .await
-            .ok();
-        if self.stop.is_cancelled() {
-            let _ = self.notices.send(Notice::Compacting(false));
-            return Ok(());
+        let result = async {
+            let cancel = CancellationToken::new();
+            let token = if matches!(mode, Mode::Manual) {
+                &self.stop
+            } else {
+                &cancel
+            };
+            let job = compact::summarize(&self.profile, plan, ctx.id.0.clone(), token);
+            let summary = if matches!(mode, Mode::Manual) {
+                job.await
+            } else {
+                self.joined(&cancel, job).await?
+            };
+            if self.stop.is_cancelled() {
+                return Ok(false);
+            }
+            let overflow = match mode {
+                Mode::Overflow(_, attempt, _) => Some(attempt),
+                _ => None,
+            };
+            Ok(ctx.save(summary.ok(), fallback, overflow).await?.is_some())
         }
-        let result =
-            self.port
-                .call(move |s| {
-                    let rev = s.journal().head()?.rev;
-                    let limit = p
-                        .context
-                        .max_input_bytes
-                        .saturating_sub(p.context.reply_reserve_bytes);
-                    if let Some(entry) = summary.into_iter().chain(fallback).find(|entry| {
-                        compact::fits(s.context(), &p, envelope, rev, entry, limit, None)
-                    }) {
-                        s.commit(CommitPlan {
-                            expected_rev: rev,
-                            entries: vec![entry],
-                        })?;
-                    }
-                    Ok(())
-                })
-                .await;
+        .await;
         let _ = self.notices.send(Notice::Compacting(false));
         result
     }

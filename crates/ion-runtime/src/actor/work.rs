@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures_util::{FutureExt, StreamExt};
-use ion_core::{LiveTail, RejectedCall, ToolStatus, TurnId};
+use ion_core::{AttemptId, Event, LiveTail, RejectedCall, ToolStatus, TurnId};
 use ion_wire::{ContentPart, ReplaySource, Request, Response, StopReason, StreamEvent, WireError};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,30 @@ const DIAGNOSTIC_BYTES: usize = 512;
 pub(super) struct Model {
     pub response: Response,
     pub rejected: Vec<RejectedCall>,
+}
+
+pub(super) fn model_event(
+    p: &RuntimeProfile,
+    turn: TurnId,
+    attempt: AttemptId,
+    out: Result<Model, WireError>,
+) -> Event {
+    let wall_ms = p.clock.now_wall();
+    match out {
+        Ok(model) => Event::ModelDone {
+            turn,
+            attempt,
+            resp: model.response,
+            rejected: model.rejected,
+            wall_ms,
+        },
+        Err(err) => Event::ModelFailed {
+            turn,
+            attempt,
+            err,
+            wall_ms,
+        },
+    }
 }
 
 pub(super) struct Call {

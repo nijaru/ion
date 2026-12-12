@@ -1,4 +1,4 @@
-use ion_core::{AttemptId, CommitPlan, Effect, Entry, Event, LiveTail, MachineError, TurnId};
+use ion_core::{AttemptId, CommitPlan, Effect, Entry, LiveTail, MachineError, TurnId};
 use ion_wire::{ContentPart, Response, StopReason, WireError};
 use std::time::Duration;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
@@ -231,23 +231,8 @@ impl SessionActor {
         attempt: AttemptId,
         out: Result<Model, WireError>,
     ) -> Result<(), RuntimeError> {
-        let wall_ms = self.profile.clock.now_wall();
-        let ev = match out {
-            Ok(model) => Event::ModelDone {
-                turn,
-                attempt,
-                resp: model.response,
-                rejected: model.rejected,
-                wall_ms,
-            },
-            Err(err) => Event::ModelFailed {
-                turn,
-                attempt,
-                err,
-                wall_ms,
-            },
-        };
-        self.advance(ev).await
+        self.advance(work::model_event(&self.profile, turn, attempt, out))
+            .await
     }
 
     pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {

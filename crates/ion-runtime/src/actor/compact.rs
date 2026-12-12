@@ -1,13 +1,9 @@
 mod budget;
+mod context;
 
-pub(super) use budget::fits;
-use budget::recent_turns;
-use std::borrow::Cow;
-
+pub(super) use context::Context;
 use ion_core::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, ProjectedContext, Record, Seq,
-    TurnId, context::project_with_usage, estimate_context_tokens, plan_compaction,
-    prepare_compaction_prefix, project_pruned, project_with_envelope,
+    AttemptId, CompactionPlan, Entry, ProjectedContext, TurnId, estimate_context_tokens,
 };
 use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError, WireFormat};
 use tokio_util::sync::CancellationToken;
@@ -32,7 +28,24 @@ pub(super) struct Compacted {
     fallback: Option<Entry>,
 }
 
+pub(super) fn continuation_instructions(instructions: Option<String>) -> String {
+    let mut instructions = instructions.unwrap_or_default();
+    if !instructions.is_empty() {
+        instructions.push_str("\n\n");
+    }
+    instructions.push_str(CONTINUATION);
+    instructions
+}
+
 impl SessionActor {
+    fn context(&self) -> Context<'_> {
+        Context {
+            port: self.store.port(),
+            profile: &self.profile,
+            id: &self.id,
+        }
+    }
+
     pub(super) async fn context_tokens(&self) -> Result<Option<u64>, RuntimeError> {
         if self.profile.compaction.context_window.is_none() {
             return Ok(None);
@@ -58,48 +71,17 @@ impl SessionActor {
         attempt: AttemptId,
         proactive: bool,
     ) -> Result<(), RuntimeError> {
-        let p = self.profile.clone();
-        let cfg = p.clone();
-        let envelope = cfg.envelope(&self.id);
-        let (out, tokens, pruned, scheduled) = self
-            .store
-            .call(move |s| {
-                let head = s.journal().head()?;
-                let a = head.active.ok_or(MachineError::NoActiveTurn)?;
-                let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let target = cfg.replay_source();
-                let (out, tokens) =
-                    if cfg.compaction.context_window.is_some() || cfg.compaction.hints {
-                        let (out, usage) =
-                            project_with_usage(&records, &target, &cfg.context, envelope);
-                        (out, Some(usage.tokens))
-                    } else {
-                        (
-                            project_with_envelope(&records, &target, &cfg.context, envelope),
-                            None,
-                        )
-                    };
-                Ok((out, tokens, a.context_pruned, a.compaction_scheduled()))
-            })
-            .await?;
-        self.overflow_retried |= pruned;
-        let window = p.compaction.context_window;
-        let over_tokens = window.zip(tokens).is_some_and(|(win, n)| {
-            // Keep small local context windows usable even when default reserve_tokens exceeds win.
-            let reserve = p.compaction.reserve_tokens.min(win / 4);
-            n > win.saturating_sub(reserve)
-        });
+        let ctx = self.context().project().await?;
+        self.overflow_retried |= ctx.pruned;
         if proactive
-            && p.compaction.enabled
-            && !scheduled
-            && (out.needs_compaction || over_tokens)
+            && ctx.compact
             && self
                 .start_compaction(Mode::BeforeModel(turn, attempt), None)
                 .await?
         {
             return Ok(());
         }
-        self.send_request(turn, attempt, out, tokens)
+        self.send_request(turn, attempt, ctx.out, ctx.tokens)
     }
 
     pub(super) async fn retry_pruned(
@@ -107,27 +89,7 @@ impl SessionActor {
         turn: TurnId,
         attempt: AttemptId,
     ) -> Result<bool, RuntimeError> {
-        let p = self.profile.clone();
-        let envelope = p.envelope(&self.id);
-        let out = self
-            .store
-            .call(move |s| {
-                let head = s.journal().head()?;
-                let a = head.active.ok_or(MachineError::NoActiveTurn)?;
-                let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let Some((entry, out)) =
-                    project_pruned(&records, attempt, &p.replay_source(), &p.context, envelope)
-                else {
-                    return Ok(None);
-                };
-                s.commit(CommitPlan {
-                    expected_rev: head.rev,
-                    entries: vec![entry],
-                })?;
-                Ok(Some(out))
-            })
-            .await?;
-        let Some(out) = out else {
+        let Some(out) = self.context().prune(attempt).await? else {
             return Ok(false);
         };
         // Reported usage belongs to the original prefix, not the pruned request.
@@ -207,11 +169,7 @@ impl SessionActor {
         };
         self.cancel = Some(self.root.child_token());
         self.activate_for_request(turn, AttemptId(1)).await?;
-        let mut instructions = instructions.unwrap_or_default();
-        if !instructions.is_empty() {
-            instructions.push_str("\n\n");
-        }
-        instructions.push_str(CONTINUATION);
+        let instructions = continuation_instructions(instructions);
         if !self
             .start_compaction(Mode::BeforeModel(turn, AttemptId(1)), Some(instructions))
             .await?
@@ -241,10 +199,7 @@ impl SessionActor {
         instructions: Option<String>,
     ) -> Result<bool, RuntimeError> {
         let p = self.profile.clone();
-        let cfg = p.clone();
-        let envelope = cfg.envelope(&self.id);
-        let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel(..));
-        let overflow = matches!(mode, Mode::Overflow(..));
+
         if !self.profile.summarizer_available() {
             return if matches!(mode, Mode::Manual) {
                 Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
@@ -253,46 +208,7 @@ impl SessionActor {
             };
         }
         let cancel = self.token()?;
-        let plan = self
-            .store
-            .call(move |s| {
-                let snapshot = if overflow {
-                    let active = s
-                        .journal()
-                        .head()?
-                        .active
-                        .ok_or(MachineError::NoActiveTurn)?;
-                    attempt_context(s.context(), active.last_attempt_input_rev)
-                } else {
-                    Cow::Borrowed(s.context())
-                };
-                let records = snapshot.as_ref();
-                let mut context = cfg.context.clone();
-                if overflow {
-                    context.max_input_bytes = budget::limit(records, &cfg, envelope, true)
-                        .saturating_add(context.reply_reserve_bytes);
-                }
-                if forced {
-                    context.keep_recent_turns = 0;
-                } else if let Some(window) = cfg.compaction.context_window {
-                    let reserve = cfg.compaction.reserve_tokens.min(window / 4);
-                    let keep = cfg
-                        .compaction
-                        .keep_recent_tokens
-                        .min(window.saturating_sub(reserve) / 2);
-                    context.keep_recent_turns =
-                        context.keep_recent_turns.max(recent_turns(records, keep));
-                }
-                let Some(plan) =
-                    prepare_compaction_prefix(records, &context, instructions.as_deref())
-                else {
-                    return Ok(None);
-                };
-                let fallback = plan_compaction(records, &cfg.replay_source(), &context, envelope);
-                Ok(Some((plan, fallback)))
-            })
-            .await?;
-        let Some((plan, fallback)) = plan else {
+        let Some((plan, fallback)) = self.context().plan(&mode, instructions).await? else {
             return Ok(false);
         };
         self.compacting = true;
@@ -376,38 +292,7 @@ impl SessionActor {
         fallback: Option<Entry>,
         overflow: Option<AttemptId>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
-        let p = self.profile.clone();
-        let envelope = p.envelope(&self.id);
-        let saved = self
-            .store
-            .call(move |s| {
-                let head = s.journal().head()?;
-                let rev = head.rev;
-                let records = match overflow {
-                    Some(_) => attempt_context(
-                        s.context(),
-                        head.active
-                            .ok_or(MachineError::NoActiveTurn)?
-                            .last_attempt_input_rev,
-                    ),
-                    None => Cow::Borrowed(s.context()),
-                };
-                let limit = budget::limit(&records, &p, envelope, overflow.is_some());
-                let item = summary
-                    .map(|e| (e, CompactOutcome::Compacted))
-                    .into_iter()
-                    .chain(fallback.map(|e| (e, CompactOutcome::LocalFallback)))
-                    .find(|(entry, _)| fits(&records, &p, envelope, rev, entry, limit, overflow));
-                let Some((entry, outcome)) = item else {
-                    return Ok(None);
-                };
-                s.commit(CommitPlan {
-                    expected_rev: rev,
-                    entries: vec![entry],
-                })?;
-                Ok(Some(outcome))
-            })
-            .await?;
+        let saved = self.context().save(summary, fallback, overflow).await?;
         if saved.is_some() {
             self.hint = Default::default();
             if let Some(n) = self.context_tokens().await? {
@@ -415,30 +300,6 @@ impl SessionActor {
             }
         }
         Ok(saved)
-    }
-}
-
-pub(super) fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
-    let included = |rec: &Record| {
-        rec.seq <= rev
-            || matches!(
-                rec.entry,
-                Entry::Compaction { .. }
-                    | Entry::AuthorityUpdated { .. }
-                    | Entry::ContextPruned { .. }
-            )
-    };
-    if records.last().is_none_or(|rec| rec.seq <= rev) || records.iter().all(included) {
-        Cow::Borrowed(records)
-    } else {
-        // The journal's input revision stays frozen across attempts to deliver the same request.
-        Cow::Owned(
-            records
-                .iter()
-                .filter(|rec| included(rec))
-                .cloned()
-                .collect(),
-        )
     }
 }
 

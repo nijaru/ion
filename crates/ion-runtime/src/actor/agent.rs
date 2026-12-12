@@ -48,7 +48,7 @@ pub enum Outcome {
 }
 
 /// Experimental, single-owner alternative to Session for fixed tool catalogs.
-/// Adjacent parallel-safe tools overlap. Only explicit compaction is supported.
+/// Adjacent parallel-safe tools overlap. Context overflow gets one recovery per turn.
 /// Use join for settlement; a turn end in a feed may have a continuation.
 pub struct Agent {
     store: Store,
