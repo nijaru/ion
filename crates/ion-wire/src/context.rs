@@ -57,9 +57,6 @@ impl ModelContext {
                 && p.inline_tools == self.inline_tools
                 && p.validated_tools == self.validated_tools
                 && p.inline_settings == self.inline_settings
-                // Omission restores the provider default, not a named effort.
-                && !(self.inline_settings && p.effort.is_some() != self.effort.is_some()
-                    && (self.effort.is_none() || self.source.api == Some(crate::WireFormat::Anthropic)))
         }) else {
             return Some(ContextChange::Checkpoint(self.clone()));
         };

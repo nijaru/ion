@@ -99,6 +99,75 @@ async fn unanswered_removal_does_not_reset_committed_tool_history() {
 }
 
 #[tokio::test]
+async fn default_effort_only_resets_effort_after_an_answer() {
+    use ion_wire::{Effort, StreamEvent, WireError};
+    let p = Arc::new(Masked(
+        WireFormat::Responses,
+        ScriptedProvider::from_events([
+            vec![Ok(StreamEvent::Done(say("first")))],
+            vec![Ok(StreamEvent::Done(say("added")))],
+            vec![Err(WireError::InvalidRequest("rejected".into()))],
+            vec![Ok(StreamEvent::Done(say("restored")))],
+            vec![Ok(StreamEvent::Done(say("default")))],
+            vec![Ok(StreamEvent::Done(say("later")))],
+        ]),
+    ));
+    let mut target = model();
+    target.model.0 = "gpt-6.2-sol".into();
+    let rt = Runtime::builder(p.clone(), target)
+        .tools(vec![unit("read")])
+        .effort(Effort::Low)
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("effort.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("start").await.unwrap();
+    s.catalog().extend(vec![unit("lookup")]).unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("add").await.unwrap();
+    s.set_effort(None).await.unwrap();
+    assert!(matches!(
+        s.prompt("reset").await.unwrap().outcome,
+        ion_runtime::TurnOutcome::Failed(_)
+    ));
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.catalog().extend(vec![unit("lookup")]).unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("restore").await.unwrap();
+    s.set_effort(None).await.unwrap();
+    s.prompt("default").await.unwrap();
+    s.set_effort(Some(Effort::Low)).await.unwrap();
+    s.prompt("later").await.unwrap();
+    s.close().await.unwrap();
+
+    let reqs = p.1.requests();
+    let bodies: Vec<_> = reqs.iter().map(|r| encode_request(r).unwrap()).collect();
+    for body in &bodies[1..] {
+        assert_eq!(body["tools"], bodies[0]["tools"]);
+        assert_eq!(body["input"][2]["type"], "additional_tools");
+    }
+    assert_eq!(bodies[3]["reasoning"]["effort"], "low");
+    assert_eq!(bodies[3]["input"][3]["reasoning"]["effort"], "high");
+    for i in [2, 4, 5] {
+        assert!(bodies[i].get("reasoning").is_none());
+        let updates: Vec<_> = bodies[i]["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "configuration_update")
+            .map(|item| item["reasoning"]["effort"].as_str().unwrap())
+            .collect();
+        if i == 5 {
+            assert_eq!(updates, ["low"]);
+        } else {
+            assert!(updates.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn append_discovery_and_replacement_then_rebase_on_removal() {
     let p = Arc::new(Masked(
         WireFormat::Responses,

@@ -314,7 +314,7 @@ async fn anthropic_replays_combined_settings_and_tool_changes() {
     use ion_wire::{Effort, codec::anthropic::encode_request};
     let p = Arc::new(Masked(
         WireFormat::Anthropic,
-        ScriptedProvider::new(["one", "two", "three", "four", "five"].map(say)),
+        ScriptedProvider::new(["one", "two", "three", "four", "five", "six"].map(say)),
     ));
     let mut target = model();
     target.model.0 = "claude-opus-5-5".into();
@@ -345,6 +345,8 @@ async fn anthropic_replays_combined_settings_and_tool_changes() {
     s.prompt("fourth").await.unwrap();
     s.set_effort(None).await.unwrap();
     s.prompt("default").await.unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("adaptive").await.unwrap();
     s.close().await.unwrap();
 
     let bodies: Vec<_> =
@@ -352,7 +354,7 @@ async fn anthropic_replays_combined_settings_and_tool_changes() {
             .iter()
             .map(|r| encode_request(r).unwrap())
             .collect();
-    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies.len(), 6);
     for body in &bodies[..4] {
         assert_eq!(body["system"][0]["text"], "initial");
         assert_eq!(body["output_config"]["effort"], "low");
@@ -381,9 +383,14 @@ async fn anthropic_replays_combined_settings_and_tool_changes() {
         messages(3).last().unwrap()["output_config"]["effort"],
         "low"
     );
-    assert_eq!(bodies[4]["system"][0]["text"], "new rules");
+    for i in [4, 5] {
+        assert_eq!(bodies[i]["system"], bodies[0]["system"]);
+        assert_eq!(bodies[i]["tools"], bodies[0]["tools"]);
+        assert_eq!(messages(i)[3], section[3]);
+        assert!(messages(i).iter().all(|m| m.get("output_config").is_none()));
+    }
     assert!(bodies[4].get("output_config").is_none());
-    assert!(messages(4).iter().all(|m| m.get("output_config").is_none()));
+    assert_eq!(bodies[5]["output_config"]["effort"], "high");
 }
 
 #[tokio::test]

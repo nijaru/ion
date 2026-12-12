@@ -54,6 +54,17 @@ impl<T: Clone + Eq> Track<T> {
     }
 }
 
+impl Track<Option<ion_wire::Effort>> {
+    // Neither API can restore the default inline. Anthropic also requires
+    // adaptive thinking to be enabled at the start of the request.
+    fn needs_reset(&self, api: Option<WireFormat>, next: Option<ion_wire::Effort>) -> bool {
+        self.periods.last().is_some_and(|(_, last)| {
+            last.is_some() != next.is_some()
+                && (next.is_none() || api == Some(WireFormat::Anthropic))
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Timeline(Option<Checkpoint>);
 
@@ -316,7 +327,13 @@ impl Timeline {
                 active.count += 1;
                 if let Some(settings) = &mut active.settings {
                     settings.systems.answer(active.count);
-                    settings.efforts.answer(active.count);
+                    let efforts = &mut settings.efforts;
+                    if let Some(next) = efforts.pending
+                        && efforts.needs_reset(active.source.api, next)
+                    {
+                        efforts.periods.clear();
+                    }
+                    efforts.answer(active.count);
                 }
             }
             Entry::Compaction { .. } => *self = Self::default(),
@@ -351,7 +368,9 @@ impl Timeline {
         {
             let offset = active.offset(records);
             history.systems = systems.history(offset, &req.system);
-            history.efforts = efforts.history(offset, &req.effort);
+            if !efforts.needs_reset(active.source.api, req.effort) {
+                history.efforts = efforts.history(offset, &req.effort);
+            }
         }
         Ok(Envelope {
             source,
