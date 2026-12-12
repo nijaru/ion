@@ -141,6 +141,7 @@ pub struct Session {
     pub(crate) active: watch::Receiver<Option<TurnId>>,
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
+    pub(crate) interrupt: std::sync::Mutex<Option<Settlement<InterruptReport>>>,
     pub(crate) error: watch::Receiver<Option<RuntimeError>>,
     pub(crate) catalog: crate::CatalogHandle,
     pub(crate) id: SessionId,
@@ -218,16 +219,38 @@ impl Session {
     }
 
     async fn wait_for(&self, turn: TurnId, task: bool) -> Result<TurnSummary, RuntimeError> {
-        settle(self.ask(|tx| Command::Wait { turn, task, tx }).await?).await
+        self.settle(self.ask(|tx| Command::Wait { turn, task, tx }).await?)
+            .await
     }
 
+    /// The first poll requests a stop or joins one already in progress.
+    /// Dropping a waiter does not withdraw the request or cancel cleanup.
     pub async fn interrupt(&self) -> Result<InterruptReport, RuntimeError> {
-        let (tx, rx) = oneshot::channel();
-        self.control
-            .send(Control::Interrupt(tx))
-            .await
-            .map_err(|_| self.closed())?;
-        rx.await.map_err(|_| self.closed())?
+        let rx = {
+            // Join before enqueueing: a blocked send could otherwise stop a
+            // later task when its caller is next polled.
+            let mut slot = self.interrupt.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rx) = &*slot
+                && rx.borrow().is_none()
+            {
+                rx.clone()
+            } else {
+                let (tx, rx) = watch::channel(None);
+                // At most one interrupt is outstanding; close consumes Session.
+                self.control
+                    .try_send(Control::Interrupt(tx))
+                    .map_err(|err| match err {
+                        mpsc::error::TrySendError::Closed(_) => self.closed(),
+                        mpsc::error::TrySendError::Full(_) => ion_core::MachineError::InvalidEvent(
+                            "interrupt control slot already occupied".into(),
+                        )
+                        .into(),
+                    })?;
+                *slot = Some(rx.clone());
+                rx
+            }
+        };
+        self.settle(rx).await
     }
 
     /// Cancel prevents recovery admission; after admission, use `interrupt` to stop the turn.
@@ -483,13 +506,12 @@ impl Session {
         self.tx.send(make(tx)).await.map_err(|_| self.closed())?;
         rx.await.map_err(|_| self.closed())?
     }
-}
-
-async fn settle(mut rx: Settlement) -> Result<TurnSummary, RuntimeError> {
-    loop {
-        if let Some(out) = rx.borrow_and_update().as_ref() {
-            return out.as_deref().cloned().map_err(Clone::clone);
+    async fn settle<T: Clone>(&self, mut rx: Settlement<T>) -> Result<T, RuntimeError> {
+        loop {
+            if let Some(out) = rx.borrow_and_update().as_ref() {
+                return out.as_deref().cloned().map_err(Clone::clone);
+            }
+            rx.changed().await.map_err(|_| self.closed())?;
         }
-        rx.changed().await.map_err(|_| RuntimeError::Closed)?;
     }
 }

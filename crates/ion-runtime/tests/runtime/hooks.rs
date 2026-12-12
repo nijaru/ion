@@ -413,6 +413,49 @@ async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
 }
 
 #[tokio::test]
+async fn concurrent_interrupts_join_one_stop_and_cannot_spill_into_the_next_turn() {
+    use ion_runtime::{EventStream, HookError, TurnId, TurnOutcome};
+
+    struct Warn;
+    impl Hook for Warn {
+        fn on_stop(&self, turn: TurnId) -> HookFuture<'_> {
+            Box::pin(async move { Err(HookError(format!("stop {}", turn.0))) })
+        }
+    }
+    let provider = ScriptedProvider::from_streams(
+        (0..2).map(|_| Ok(Box::pin(futures_util::stream::pending()) as EventStream)),
+    );
+    let s = Runtime::builder(provider, model())
+        .hooks(HookPipeline::new(vec![Arc::new(Warn)]))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+
+    let first = s.submit(super::input("one")).await.unwrap().turn();
+    // Poll more callers than the control queue can hold, without yielding
+    // to the actor. Abandon the initiating waiter and delay the rest.
+    let mut stops: Vec<_> = (0..128).map(|_| Box::pin(s.interrupt())).collect();
+    for stop in &mut stops {
+        assert!(futures_util::poll!(stop).is_pending());
+    }
+    drop(stops.remove(0));
+    let report = stops.remove(0).await.unwrap();
+    assert_eq!(report.cleanup_errors, [format!("stop {}", first.0)]);
+    let second = s.submit(super::input("two")).await.unwrap().turn();
+    // A delayed send here would stop turn two.
+    for stop in stops {
+        assert_eq!(stop.await.unwrap(), report);
+    }
+    assert_eq!(s.wait(first).await.unwrap().outcome, TurnOutcome::Stopped);
+    let report = s.interrupt().await.unwrap();
+    assert_eq!(report.cleanup_errors, [format!("stop {}", second.0)]);
+    assert!(s.interrupt().await.unwrap().cleanup_errors.is_empty());
+    assert_eq!(s.close().await.unwrap().cleanup_errors.len(), 2);
+}
+
+#[tokio::test]
 async fn stop_hook_timeout_is_reported_on_interrupt() {
     use ion_runtime::EventStream;
     use std::{future::pending, time::Duration};

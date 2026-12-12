@@ -16,13 +16,10 @@ impl SessionActor {
         loop {
             if self.cancel.is_none() && self.work.idle() && self.stop_hook.is_none() {
                 self.finish_task()?;
-                if !self.interrupts.is_empty() {
-                    let report = InterruptReport {
+                if self.interrupt.is_some() {
+                    self.finish_interrupt(Ok(InterruptReport {
                         cleanup_errors: self.report.cleanup_errors[self.cleanup_start..].to_vec(),
-                    };
-                    for tx in self.interrupts.drain(..) {
-                        let _ = tx.send(Ok(report.clone()));
-                    }
+                    }));
                 }
                 if closing.is_some() {
                     return Ok(());
@@ -43,15 +40,20 @@ impl SessionActor {
                         Some(Control::Close(CloseMode::StopAndJoin)) | None => {
                             closing = Some(CloseMode::StopAndJoin);
                             rx.close();
-                            if self.cancel.is_some() || self.work.restoring() {
+                            if self.interrupt.is_none() && (self.cancel.is_some() || self.work.restoring()) {
                                 self.stop().await?;
                             }
                         }
-                        Some(Control::Interrupt(tx)) => match self.stop().await {
-                            Ok(true) => self.interrupts.push(tx),
-                            Ok(false) => { let _ = tx.send(Ok(InterruptReport::default())); }
-                            Err(err) => reply(tx, Err(err))?,
-                        },
+                        Some(Control::Interrupt(tx)) => {
+                            self.interrupt = Some(tx);
+                            let stopped = self.stop().await;
+                            super::check_commit(&stopped)?;
+                            match stopped {
+                                Ok(true) => {}
+                                Ok(false) => self.finish_interrupt(Ok(InterruptReport::default())),
+                                Err(err) => self.finish_interrupt(Err(err)),
+                            }
+                        }
                     }
                 }
                 out = async {
@@ -73,6 +75,12 @@ impl SessionActor {
                 }
                 Some(cmd) = rx.recv(), if closing.is_none() => self.handle(cmd).await?,
             }
+        }
+    }
+
+    fn finish_interrupt(&mut self, result: Result<InterruptReport, RuntimeError>) {
+        if let Some(tx) = self.interrupt.take() {
+            tx.send_replace(Some(result.map(Arc::new)));
         }
     }
 

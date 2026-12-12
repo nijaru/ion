@@ -92,8 +92,9 @@ pub struct InterruptReport {
 }
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
-type ResultSlot = Option<Result<Arc<TurnSummary>, RuntimeError>>;
-pub(crate) type Settlement = watch::Receiver<ResultSlot>;
+type ResultSlot<T = TurnSummary> = Option<Result<Arc<T>, RuntimeError>>;
+pub(crate) type Settlement<T = TurnSummary> = watch::Receiver<ResultSlot<T>>;
+type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
 
 pub(crate) enum Command {
     Input {
@@ -194,7 +195,7 @@ pub(crate) enum Command {
 }
 
 pub(crate) enum Control {
-    Interrupt(Reply<InterruptReport>),
+    Interrupt(StopReply),
     Close(CloseMode),
 }
 
@@ -215,7 +216,7 @@ pub(crate) struct SessionActor {
     cancel: Option<CancellationToken>,
     work: drive::Work,
     batch: Option<batch::Batch>,
-    interrupts: Vec<Reply<InterruptReport>>,
+    interrupt: Option<StopReply>,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
@@ -253,7 +254,9 @@ impl SessionActor {
         let (active, target) = watch::channel(None);
         let port = store.port();
         let weak = notices.downgrade();
-        let (control, urgent) = mpsc::channel(COMMANDS);
+        // Interrupts coalesce before enqueue. Close consumes the session and
+        // can escalate an outstanding drain to stop-and-join.
+        let (control, urgent) = mpsc::channel(1);
         let (terminal, error) = watch::channel(None);
         let catalog = if depth == 0 {
             CatalogHandle::new(profile.tools.clone())
@@ -277,7 +280,7 @@ impl SessionActor {
             cancel: None,
             work: drive::Work::Idle,
             batch: None,
-            interrupts: Vec::new(),
+            interrupt: None,
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
@@ -293,6 +296,7 @@ impl SessionActor {
             active: target,
             tx,
             control,
+            interrupt: Default::default(),
             error,
             catalog,
             id,
@@ -326,8 +330,8 @@ impl SessionActor {
             if let Some(task) = self.task.take() {
                 task.finish(Err(err.clone()));
             }
-            for tx in self.interrupts {
-                let _ = tx.send(Err(err.clone()));
+            if let Some(tx) = self.interrupt {
+                tx.send_replace(Some(Err(err.clone())));
             }
             let _ = self.store.close().await;
             return Err(err);
@@ -577,14 +581,18 @@ impl SessionActor {
 }
 
 fn reply<T>(tx: Reply<T>, out: Result<T, RuntimeError>) -> Result<(), RuntimeError> {
-    let fatal = match &out {
+    let status = check_commit(&out);
+    let _ = tx.send(out);
+    status
+}
+
+fn check_commit<T>(out: &Result<T, RuntimeError>) -> Result<(), RuntimeError> {
+    match out {
         Err(
             err @ RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced),
-        ) => Some(err.clone()),
-        _ => None,
-    };
-    let _ = tx.send(out);
-    fatal.map_or(Ok(()), Err)
+        ) => Err(err.clone()),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn join_error(err: tokio::task::JoinError) -> RuntimeError {
