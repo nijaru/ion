@@ -60,6 +60,71 @@ impl ModelProvider for Scoped {
 }
 
 #[tokio::test]
+async fn filtered_replies_cannot_assign_settings_to_a_previous_route() {
+    let mut target = model();
+    target.model = ModelId("gpt-6.2-sol".into());
+    let old = ReplayScope::new("old", None);
+    let hidden = Response {
+        parts: vec![ContentPart::Reasoning {
+            text: "not replayable on the new route".into(),
+            sig: None,
+            source: Some(ion_wire::ReplaySource {
+                scope: Some(old),
+                model: target.clone(),
+                api: Some(WireFormat::Responses),
+            }),
+        }],
+        ..say("")
+    };
+    let p = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::new([
+            say("public"),
+            hidden,
+            say("visible"),
+            say("final"),
+        ])),
+        scope: Mutex::new(old),
+    });
+    let rt = Runtime::builder(p.clone(), target)
+        .effort(Effort::Low)
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("filtered.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("first").await.unwrap();
+    *p.scope.lock().unwrap() = ReplayScope::new("new", None);
+    s.prompt("second").await.unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("third").await.unwrap();
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.prompt("fourth").await.unwrap();
+    s.close().await.unwrap();
+    let reqs = p.requests();
+    assert_eq!(
+        reqs[2]
+            .messages
+            .iter()
+            .filter(|m| m.role == ion_wire::Role::Assistant)
+            .count(),
+        1
+    );
+    assert!(
+        reqs[2]
+            .settings_history
+            .as_ref()
+            .unwrap()
+            .efforts
+            .is_empty()
+    );
+    assert_eq!(
+        reqs[3].settings_history.as_ref().unwrap().efforts,
+        [(2, Some(Effort::High))]
+    );
+}
+
+#[tokio::test]
 async fn responses_replay_reloads_and_effort_before_the_original_follow_up() {
     use ion_wire::codec::responses::encode_request;
 

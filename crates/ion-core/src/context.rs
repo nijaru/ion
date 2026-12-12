@@ -497,29 +497,9 @@ enum View<'a> {
     },
 }
 
-/// Map journal cuts to the assistant ordinals that survive replay filtering.
-pub fn answer_periods<T: Clone>(
-    records: &[Record],
-    target: &ReplaySource,
-    periods: &[(Seq, T)],
-) -> Vec<(usize, T)> {
-    let mut history = Vec::with_capacity(periods.len());
-    let mut rows = records.iter().peekable();
-    let mut through = 0;
-    for (end, value) in periods {
-        let start = through;
-        while let Some(rec) = rows.next_if(|r| r.seq <= *end) {
-            if let Entry::AssistantCommitted { msg, .. } = &rec.entry
-                && (msg.parts.is_empty() || MessageView::parts(msg, Some(target)).next().is_some())
-            {
-                through += 1;
-            }
-        }
-        if through > start {
-            history.push((through, value.clone()));
-        }
-    }
-    history
+/// Whether a committed assistant message earns a position in this replay.
+pub fn projects_answer(msg: &Message, target: &ReplaySource) -> bool {
+    msg.parts.is_empty() || MessageView::parts(msg, Some(target)).next().is_some()
 }
 
 impl<'a> MessageView<'a> {
