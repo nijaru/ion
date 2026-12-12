@@ -276,9 +276,9 @@ impl Scope {
             occ,
             call_id,
             tool,
-            operator: false,
+            admission: work::Admission::Approved,
         };
-        let mut done = work::run_scoped(self.profile.clone(), &call, args, turn, ctx, true).await;
+        let mut done = work::run_scoped(self.profile.clone(), &call, args, turn, ctx).await;
         {
             let mut room = self.budget.lock().unwrap_or_else(|err| err.into_inner());
             let n = done.admit_images((*room).min(crate::TOOL_IMAGE_BYTES));

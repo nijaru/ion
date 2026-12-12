@@ -99,6 +99,69 @@ async fn a_snapshot_cannot_recover_a_later_generation_of_the_same_turn() {
     assert!(script.requests().is_empty());
 }
 
+fn commit_intent(db: &mut SqliteJournal) {
+    let head = db.head().unwrap();
+    let active = head.active.as_ref().unwrap();
+    let cut = TurnMachine::step(
+        &head,
+        None,
+        Event::ModelDone {
+            turn: active.turn,
+            attempt: active.in_flight_attempt.unwrap(),
+            resp: calls(vec![call("1", "effect", json!({}))]),
+            rejected: vec![],
+            wall_ms: WallMs(2),
+        },
+    )
+    .unwrap();
+    db.commit(cut.plan.unwrap()).unwrap();
+    assert_eq!(db.head().unwrap().active.unwrap().pending_intents.len(), 1);
+}
+
+#[tokio::test]
+async fn refusing_a_retry_does_not_resolve_the_previous_effect() {
+    use ion_runtime::{
+        Entry, Hook, HookDecision, HookFuture, HookPipeline, PreToolCall, Seq, ToolStatus,
+    };
+    struct Deny;
+    impl Hook for Deny {
+        fn pre_tool<'a>(&'a self, _: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
+            Box::pin(async { Ok(HookDecision::Deny("retry denied".into())) })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retry.db");
+    let tool = fn_tool(
+        ToolSpec {
+            name: "effect".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        |_: Value, _| async { panic!("retry was denied") },
+    )
+    .with_replay(ReplayPolicy::Idempotent);
+    let script = Arc::new(ScriptedProvider::new([say("checked")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .hooks(HookPipeline::new(vec![Arc::new(Deny)]))
+        .build()
+        .unwrap();
+    let mut db = interrupted(&rt, &path);
+    commit_intent(&mut db);
+    drop(db);
+    let s = rt.open_existing(&path).await.unwrap();
+    let proof = s.status_detail().await.unwrap().recovery().unwrap();
+    let turn = s.resume(proof, Default::default()).await.unwrap().unwrap();
+    s.wait(turn).await.unwrap();
+    assert!(s.page(Seq(0), 32).await.unwrap().iter().any(|r| matches!(
+        &r.entry, Entry::ToolResult { status: ToolStatus::Unknown, model_view, .. } if model_view.contains("retry denied")
+    )));
+    assert!(script.requests()[0].messages.iter().flat_map(|m| &m.parts).any(|p| matches!(
+        p, ion_runtime::ContentPart::ToolResult { text, .. } if text.contains("verify before retrying")
+    )));
+    s.close().await.unwrap();
+}
+
 async fn cancel_during_restore(interrupt: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("paused.db");
@@ -128,22 +191,7 @@ async fn cancel_during_restore(interrupt: bool) {
         .with_tool_restorer(gated.clone());
     let mut db = interrupted(&rt, &path);
     if interrupt {
-        let head = db.head().unwrap();
-        let active = head.active.as_ref().unwrap();
-        let cut = TurnMachine::step(
-            &head,
-            None,
-            Event::ModelDone {
-                turn: active.turn,
-                attempt: active.in_flight_attempt.unwrap(),
-                resp: calls(vec![call("1", "effect", json!({}))]),
-                rejected: vec![],
-                wall_ms: WallMs(2),
-            },
-        )
-        .unwrap();
-        db.commit(cut.plan.unwrap()).unwrap();
-        assert_eq!(db.head().unwrap().active.unwrap().pending_intents.len(), 1);
+        commit_intent(&mut db);
     }
     drop(db);
     let s = rt.open_existing(&path).await.unwrap();

@@ -56,7 +56,28 @@ pub(super) struct Call {
     pub occ: ion_core::OccurrenceId,
     pub call_id: String,
     pub tool: String,
-    pub operator: bool,
+    pub admission: Admission,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admission {
+    Approved,
+    Operator,
+    Recorded,
+    Retry,
+}
+
+impl Call {
+    pub(super) fn not_started(&self, err: ToolError) -> ToolDone {
+        // Not running a retry tells us nothing about the original effect.
+        if self.admission == Admission::Retry {
+            failed(ToolError::Unknown(format!("Retry not run: {err}")))
+        } else if matches!(err, ToolError::Cancelled) {
+            ToolDone::skipped()
+        } else {
+            failed(err)
+        }
+    }
 }
 
 pub(super) struct ToolDone {
@@ -301,14 +322,12 @@ pub(super) async fn run_scoped(
     args: serde_json::Value,
     turn: TurnId,
     ctx: ToolContext,
-    approved: bool,
 ) -> ToolDone {
     let cancel = ctx.cancel.clone();
     let scope = ctx.scope.clone();
     let compact = ctx.compact.clone();
     let tracker = scope.as_ref().map(|s| s.tracker.clone());
-    let run =
-        std::panic::AssertUnwindSafe(tool(&p, call, args, turn, ctx, approved)).catch_unwind();
+    let run = std::panic::AssertUnwindSafe(tool(&p, call, args, turn, ctx)).catch_unwind();
     let out = match scope {
         Some(scope) => super::EFFECT.scope(scope, run).await,
         None => run.await,
@@ -354,10 +373,9 @@ async fn tool(
     args: serde_json::Value,
     turn: TurnId,
     ctx: ToolContext,
-    approved: bool,
 ) -> ToolDone {
     let budget = ctx.byte_budget;
-    let run = async {
+    let prepare = async {
         let tool = p
             .tools
             .get(&call.tool)
@@ -368,7 +386,7 @@ async fn tool(
                 call.tool
             )));
         }
-        let args = if approved {
+        let args = if call.admission == Admission::Approved {
             args
         } else {
             let check = PreToolCall::new(
@@ -379,7 +397,7 @@ async fn tool(
                 call.tool.clone(),
                 args,
             );
-            let mode = if call.operator {
+            let mode = if call.admission == Admission::Operator {
                 ToolArgs::Operator
             } else {
                 ToolArgs::Replay
@@ -389,21 +407,24 @@ async fn tool(
         if ctx.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        tool.execute(args, ctx).await
+        Ok((tool, args))
     };
 
-    let mut done = match run.await {
-        Ok(out) => ToolDone {
-            status: if out.is_error {
-                ToolStatus::Error
-            } else {
-                ToolStatus::Ok
+    let mut done = match prepare.await {
+        Err(err) => call.not_started(err),
+        Ok((tool, args)) => match tool.execute(args, ctx).await {
+            Ok(out) => ToolDone {
+                status: if out.is_error {
+                    ToolStatus::Error
+                } else {
+                    ToolStatus::Ok
+                },
+                out,
+                cleanup: None,
+                compact: None,
             },
-            out,
-            cleanup: None,
-            compact: None,
+            Err(err) => failed(err),
         },
-        Err(err) => failed(err),
     };
     let limit = crate::capture_limit();
     if let Some(raw) = &mut done.out.raw
@@ -444,7 +465,7 @@ pub(super) fn view_bytes(out: &ToolOutput) -> usize {
 }
 
 impl ToolDone {
-    pub(super) fn skipped() -> Self {
+    fn skipped() -> Self {
         Self {
             status: ToolStatus::Skipped,
             out: ToolOutput {

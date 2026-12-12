@@ -64,6 +64,8 @@ pub struct DispatchedCall {
     pub tool: String,
     pub args: Value,
     pub replay: ReplayPolicy,
+    /// A previous owner committed this intent without recording its outcome.
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

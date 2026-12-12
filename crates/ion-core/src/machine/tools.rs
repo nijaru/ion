@@ -105,7 +105,10 @@ pub(super) fn resume(
                 tool: p.tool.clone(),
                 args: p.args.clone(),
             };
-            calls.push(dispatch(&mut step, turn, generation, call, p.replay));
+            calls.push(DispatchedCall {
+                retry: true,
+                ..dispatch(&mut step, turn, generation, call, p.replay)
+            });
         }
     }
     if active.stopping {
@@ -300,6 +303,7 @@ pub(super) fn dispatch(
         tool,
         args,
         replay,
+        retry: false,
     }
 }
 

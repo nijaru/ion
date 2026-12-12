@@ -134,6 +134,39 @@ async fn operator_wait_does_not_return_the_previous_turn() {
     s.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn stopping_during_operator_authorization_records_no_execution() {
+    struct Pause(Notify);
+    impl Hook for Pause {
+        fn pre_tool<'a>(&'a self, _: &'a PreToolCall) -> HookFuture<'a, ion_runtime::HookDecision> {
+            self.0.notify_one();
+            Box::pin(std::future::pending())
+        }
+    }
+    let gate = Arc::new(Pause(Notify::new()));
+    let tool = fn_tool(spec(), |_: Value, _| async { panic!("never approved") });
+    let rt = Runtime::builder(Offline, model())
+        .tools(vec![Arc::new(tool)])
+        .hooks(HookPipeline::new(vec![gate.clone()]))
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let turn = s.run_tool(call()).await.unwrap().turn();
+    timeout(Duration::from_secs(5), gate.0.notified())
+        .await
+        .unwrap();
+    s.interrupt().await.unwrap();
+    assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    assert!(s.page(Seq(0), 16).await.unwrap().iter().any(|r| matches!(
+        r.entry,
+        Entry::ToolResult {
+            status: ToolStatus::Skipped,
+            ..
+        }
+    )));
+    s.close().await.unwrap();
+}
+
 struct Rewrite;
 impl Hook for Rewrite {
     fn normalize_tool<'a>(&'a self, _: &'a PreToolCall) -> HookFuture<'a, Option<Value>> {

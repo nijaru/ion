@@ -8,7 +8,7 @@ use super::{
     drive::{Approved, Done, Work},
     progress,
     store::Port,
-    work::{self, Call, ToolDone},
+    work::{self, Admission, Call, ToolDone},
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct Batch {
     calls: VecDeque<DispatchedCall>,
-    approved: bool,
+    admission: Admission,
     pub room: Room,
 }
 
@@ -103,15 +103,17 @@ impl SessionActor {
     ) -> Result<(), RuntimeError> {
         // Only the exact step that passed preflight can spend that approval.
         // Restored calls and operator commands must recheck before dispatch.
-        let checked = approved.is_some();
-        let room = match approved {
-            Some(approval) => approval.room(),
-            None if operator => Room::new(work::CAP),
-            None => Room::estimate(&self.store.port(), self.profile.clone()).await?,
+        let (admission, room) = match approved {
+            Some(approval) => (Admission::Approved, approval.room()),
+            None if operator => (Admission::Operator, Room::new(work::CAP)),
+            None => (
+                Admission::Recorded,
+                Room::estimate(&self.store.port(), self.profile.clone()).await?,
+            ),
         };
         self.batch = Some(Batch {
             calls: calls.into(),
-            approved: checked,
+            admission,
             room,
         });
         Ok(())
@@ -131,12 +133,12 @@ impl SessionActor {
             .calls
             .pop_front()
             .ok_or_else(|| MachineError::InvalidEvent("empty tool group".into()))?;
+        let admission = batch.admission;
         if active.stopping {
-            return self
-                .complete_tool(describe(first, active.is_operator()).0, ToolDone::skipped())
-                .await;
+            let (call, _) = describe(first, admission);
+            let done = call.not_started(crate::ToolError::Cancelled);
+            return self.complete_tool(call, done).await;
         }
-        let approved = batch.approved;
         let parallel = |call: &DispatchedCall| {
             self.profile
                 .tools
@@ -182,7 +184,7 @@ impl SessionActor {
             .into_iter()
             .enumerate()
             .map(|(i, call)| {
-                let (call, args) = describe(call, active.is_operator());
+                let (call, args) = describe(call, admission);
                 let mut ctx = self.tool_context(
                     &call,
                     turn,
@@ -195,9 +197,9 @@ impl SessionActor {
                 let p = self.profile.clone();
                 async move {
                     let mut done = if ctx.cancel.is_cancelled() {
-                        ToolDone::skipped()
+                        call.not_started(crate::ToolError::Cancelled)
                     } else {
-                        work::run_scoped(p, &call, args, turn, ctx, approved).await
+                        work::run_scoped(p, &call, args, turn, ctx).await
                     };
                     let n = done.admit_images(images);
                     work::bound(&mut done.out, bytes.saturating_sub(n));
@@ -272,14 +274,18 @@ impl SessionActor {
     }
 }
 
-fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
+fn describe(call: DispatchedCall, admission: Admission) -> (Call, serde_json::Value) {
     (
         Call {
             generation: call.generation,
             occ: call.occ,
             call_id: call.call_id,
             tool: call.tool,
-            operator,
+            admission: if call.retry {
+                Admission::Retry
+            } else {
+                admission
+            },
         },
         call.args,
     )
