@@ -499,7 +499,11 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         let mut pages = 0;
         for _ in 0..64 {
             let search = app.search.as_ref().unwrap();
-            if let Some(full) = &search.full {
+            // An append can take multiple preview frames. Until they finish,
+            // the full scan's done flag still refers to the previous revision.
+            if !search.preview_pending
+                && let Some(full) = &search.full
+            {
                 if full.done {
                     break;
                 }
