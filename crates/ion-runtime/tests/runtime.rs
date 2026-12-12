@@ -1,6 +1,8 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "runtime/agent.rs"]
+mod agent;
 #[path = "runtime/child.rs"]
 mod child;
 #[path = "runtime/compaction.rs"]

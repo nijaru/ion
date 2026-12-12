@@ -134,20 +134,7 @@ impl SessionActor {
                     self.store.port().live(turn, LiveTail::default()).await?;
                     return self.request_model(turn, attempt, false).await;
                 }
-                let out = match out {
-                    Ok(resp)
-                        if self
-                            .profile
-                            .compaction
-                            .context_window
-                            .is_some_and(|n| ion_wire::is_silent_overflow(&resp, n)) =>
-                    {
-                        Err(WireError::ContextOverflow(
-                            "provider usage exceeded the context window".into(),
-                        ))
-                    }
-                    out => out,
-                };
+                let out = out.and_then(|resp| work::check_window(&self.profile, resp));
                 if let Err(err @ WireError::ContextOverflow(_)) = &out
                     && self.profile.compaction.enabled
                     && !self.overflow_retried
@@ -273,19 +260,8 @@ impl SessionActor {
         let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
         let turn = a.turn;
         if a.stopping {
-            self.observe(
-                describe(first, a.is_operator()).0,
-                ToolDone {
-                    status: ToolStatus::Skipped,
-                    out: ToolOutput {
-                        model_view: "Tool skipped because the turn was stopped.".into(),
-                        ..ToolOutput::default()
-                    },
-                    cleanup: None,
-                    compact: None,
-                },
-            )
-            .await?;
+            self.observe(describe(first, a.is_operator()).0, ToolDone::skipped())
+                .await?;
             return Ok(());
         }
         let cancel = self.token()?;
@@ -450,7 +426,7 @@ impl SessionActor {
     }
 }
 
-fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
+pub(super) fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
     (
         Call {
             generation: call.generation,

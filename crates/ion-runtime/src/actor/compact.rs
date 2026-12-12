@@ -1,6 +1,7 @@
 mod budget;
 
-use budget::{fits, recent_turns};
+pub(super) use budget::fits;
+use budget::recent_turns;
 use std::borrow::Cow;
 
 use ion_core::{
@@ -426,7 +427,7 @@ impl SessionActor {
     }
 }
 
-fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
+pub(super) fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
     let included = |rec: &Record| {
         rec.seq <= rev
             || matches!(
@@ -450,7 +451,7 @@ fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
     }
 }
 
-async fn summarize(
+pub(super) async fn summarize(
     p: &RuntimeProfile,
     plan: CompactionPlan,
     id: String,

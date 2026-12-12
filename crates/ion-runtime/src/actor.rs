@@ -1,3 +1,5 @@
+mod agent;
+pub use agent::{Agent, Feed, Input, Outcome};
 mod compact;
 mod continuation;
 mod control;

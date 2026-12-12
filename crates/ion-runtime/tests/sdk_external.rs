@@ -151,6 +151,13 @@ async fn tier2() -> Result<(), RuntimeError> {
 async fn main() -> Result<(), RuntimeError> {
     tier1().await?;
     tier2().await?;
+    let rt = Runtime::builder(ScriptedProvider::new([reply("done")]), model()).build()?;
+    let mut agent = ion_runtime::Agent::memory(&rt).await?;
+    let mut feed = agent.follow(ion_runtime::Seq(0));
+    agent.start(ion_runtime::Input::text("run"))?;
+    let _event = feed.next().await?;
+    let _outcome = agent.join().await?;
+    agent.close().await?;
     Ok(())
 }
 "#;

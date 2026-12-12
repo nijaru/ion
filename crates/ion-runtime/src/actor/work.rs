@@ -42,6 +42,19 @@ pub(super) struct ToolDone {
     pub compact: Option<ion_core::CompactRequest>,
 }
 
+pub(super) fn check_window(p: &RuntimeProfile, resp: Response) -> Result<Response, WireError> {
+    if p.compaction
+        .context_window
+        .is_some_and(|n| ion_wire::is_silent_overflow(&resp, n))
+    {
+        Err(WireError::ContextOverflow(
+            "provider usage exceeded the context window".into(),
+        ))
+    } else {
+        Ok(resp)
+    }
+}
+
 pub(super) async fn model(
     p: &RuntimeProfile,
     provider: &dyn ModelProvider,
@@ -378,6 +391,18 @@ pub(super) fn view_bytes(out: &ToolOutput) -> usize {
 }
 
 impl ToolDone {
+    pub(super) fn skipped() -> Self {
+        Self {
+            status: ToolStatus::Skipped,
+            out: ToolOutput {
+                model_view: "Tool skipped because the turn was stopped.".into(),
+                ..ToolOutput::default()
+            },
+            cleanup: None,
+            compact: None,
+        }
+    }
+
     pub(super) fn admit_images(&mut self, room: usize) -> usize {
         let n = image_bytes(&self.out);
         if n <= room {
