@@ -364,6 +364,50 @@ impl Approval for Approve {
 }
 
 #[tokio::test]
+async fn nested_intent_uses_the_registered_replay_policy() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Inner(AtomicBool);
+    impl Tool for Inner {
+        fn spec(&self) -> ToolSpec {
+            spec("inner")
+        }
+        fn replay(&self) -> ReplayPolicy {
+            if self.0.swap(true, Ordering::Relaxed) {
+                ReplayPolicy::Idempotent
+            } else {
+                ReplayPolicy::Unsafe
+            }
+        }
+        fn execute(&self, _: Value, _: ToolContext) -> ion_runtime::ToolFuture<'_> {
+            Box::pin(async { Ok(ToolOutput::default()) })
+        }
+    }
+    let outer = fn_tool(spec("outer"), |_: Value, ctx: ToolContext| async move {
+        ctx.invoke_tool("inner", json!({})).await
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([calls(vec![call("1", "outer", json!({}))]), say("done")]),
+        model(),
+    )
+    .tools(vec![
+        Arc::new(outer),
+        Arc::new(Inner(AtomicBool::new(false))),
+    ])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("run").await.unwrap();
+    assert!(s.page(Seq(0), 64).await.unwrap().iter().any(|r| matches!(
+        r.entry,
+        Entry::ChildToolIntent {
+            replay: ReplayPolicy::Unsafe,
+            ..
+        }
+    )));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn nested_call_uses_frozen_schema_final_authorization_and_committed_custody() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("session.db");

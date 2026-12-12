@@ -225,9 +225,8 @@ impl Scope {
         let replay = self
             .profile
             .tools
-            .get(&tool)
-            .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?
-            .replay();
+            .replay(&tool)
+            .ok_or_else(|| ToolError::InvalidArgs("unknown tool".into()))?;
         let turn = self.turn;
         let generation = self.generation;
         let parent = self.occ;

@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ion_core::{Authority, ToolFingerprint};
+use ion_core::{Authority, ReplayPolicy, ToolFingerprint};
 use ion_wire::{ModelRef, ToolSpec};
 use jsonschema::{
     Validator,
@@ -120,6 +120,15 @@ impl CatalogHandle {
         })
     }
 
+    fn current(&self, staged: Option<&ToolCatalog>) -> ToolCatalog {
+        staged.cloned().unwrap_or_else(|| {
+            self.active
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone()
+        })
+    }
+
     fn extend_checked(
         &self,
         tools: Vec<Arc<dyn Tool>>,
@@ -127,9 +136,7 @@ impl CatalogHandle {
     ) -> Result<Vec<String>, RuntimeError> {
         let tools = ToolCatalog::new(tools)?;
         let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        let active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = staged.as_deref().unwrap_or(&active).0.as_ref().clone();
-        drop(active);
+        let mut next = self.current(staged.as_deref()).0.as_ref().clone();
         let mut accepted = Vec::new();
         for (name, entry) in tools.0.iter() {
             let entry = if let Some(ceiling) = &self.ceiling {
@@ -168,39 +175,57 @@ impl CatalogHandle {
         identity_prefix: &str,
         mut lookup: impl FnMut(&str) -> Option<Arc<dyn Tool>>,
     ) -> Result<(), RuntimeError> {
-        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        let active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = staged.as_deref().unwrap_or(&active).0.as_ref().clone();
-        drop(active);
-        let mut remove = Vec::new();
-        let mut update = Vec::new();
-        for (name, old) in next
+        let snapshot = {
+            let staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
+            self.current(staged.as_deref())
+        };
+        // Host callbacks can stage more tools. Never hold the catalog locks
+        // over lookup, metadata collection or schema compilation.
+        let mut changes = Vec::new();
+        for (name, old) in snapshot
+            .0
             .iter()
             .filter(|(_, old)| old.identity.starts_with(identity_prefix))
         {
-            let Some(tool) = lookup(name).filter(|tool| tool.execution_identity() == old.identity)
-            else {
-                remove.push(name.clone());
-                continue;
+            let replacement = match lookup(name) {
+                Some(tool) if tool.execution_identity() == old.identity => {
+                    let spec = tool.spec();
+                    if spec == old.spec {
+                        continue;
+                    }
+                    if self.ceiling.is_none() && spec.name == *name {
+                        Some(Registered::new(tool, spec, old.identity.clone())?)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
             };
-            let spec = tool.spec();
-            if self.ceiling.is_none() && spec.name == *name && spec != old.spec {
-                update.push(tool);
-            } else if spec != old.spec {
-                remove.push(name.clone());
+            changes.push((old, replacement));
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
+        let current = self.current(staged.as_deref());
+        let mut next = None;
+        for (old, replacement) in &changes {
+            let name = &old.spec.name;
+            if !current
+                .0
+                .get(name)
+                .is_some_and(|entry| Arc::ptr_eq(old, entry))
+            {
+                continue;
+            }
+            let entries = next.get_or_insert_with(|| current.0.as_ref().clone());
+            if let Some(entry) = replacement {
+                entries.insert(name.clone(), entry.clone());
+            } else {
+                entries.remove(name);
             }
         }
-        if !remove.is_empty() || !update.is_empty() {
-            for name in remove {
-                next.remove(&name);
-            }
-            let update = ToolCatalog::new(update)?;
-            next.extend(
-                update
-                    .0
-                    .iter()
-                    .map(|(name, entry)| (name.clone(), entry.clone())),
-            );
+        if let Some(next) = next {
             *staged = Some(Arc::new(ToolCatalog(Arc::new(next))));
         }
         Ok(())
@@ -218,11 +243,37 @@ struct Registered {
     validator: Validator,
 }
 
+impl Registered {
+    fn new(
+        tool: Arc<dyn Tool>,
+        mut spec: ToolSpec,
+        identity: String,
+    ) -> Result<Arc<Self>, RuntimeError> {
+        spec.schema.sort_all_objects();
+        let fp = ToolFingerprint {
+            name: spec.name.clone(),
+            schema_hash: spec
+                .schema_hash()
+                .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?,
+            replay: tool.replay(),
+        };
+        let validator = jsonschema::validator_for(&spec.schema)
+            .map_err(|err| RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name)))?;
+        Ok(Arc::new(Self {
+            tool,
+            spec,
+            fp,
+            identity,
+            validator,
+        }))
+    }
+}
+
 impl ToolCatalog {
     pub fn new(tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> Result<Self, RuntimeError> {
         let mut entries = BTreeMap::new();
         for tool in tools {
-            let mut spec = tool.spec();
+            let spec = tool.spec();
             if spec.name.is_empty() {
                 return Err(RuntimeError::InvalidConfig("empty tool name".into()));
             }
@@ -232,24 +283,8 @@ impl ToolCatalog {
                     spec.name
                 )));
             };
-            spec.schema.sort_all_objects();
-            let fp = ToolFingerprint {
-                name: spec.name.clone(),
-                schema_hash: spec
-                    .schema_hash()
-                    .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?,
-                replay: tool.replay(),
-            };
-            let validator = jsonschema::validator_for(&spec.schema).map_err(|err| {
-                RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name))
-            })?;
-            slot.insert(Arc::new(Registered {
-                identity: tool.execution_identity(),
-                tool,
-                spec,
-                fp,
-                validator,
-            }));
+            let identity = tool.execution_identity();
+            slot.insert(Registered::new(tool, spec, identity)?);
         }
         Ok(Self(Arc::new(entries)))
     }
@@ -331,6 +366,10 @@ impl ToolCatalog {
         self.0.get(name).map(|e| &e.spec)
     }
 
+    pub(crate) fn replay(&self, name: &str) -> Option<ReplayPolicy> {
+        self.0.get(name).map(|e| e.fp.replay)
+    }
+
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.0.get(name).map(|e| e.tool.as_ref())
     }
@@ -366,6 +405,40 @@ impl ToolCatalog {
             ToolError::InvalidArgs(format!("{path:.160}: {want:.160}"))
         })
     }
+}
+
+#[test]
+fn refresh_keeps_concurrent_replacements_and_retires_unchanged_entries() {
+    let tool = |name: &str, description: &str| -> Arc<dyn Tool> {
+        let spec = ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            schema: serde_json::json!({"type":"object"}),
+        };
+        Arc::new(
+            crate::fn_tool(spec, |_: Value, _| async {
+                Ok(crate::ToolOutput::default())
+            })
+            .with_execution_identity("remote"),
+        )
+    };
+    let initial = ToolCatalog::new([tool("a", "old"), tool("b", "old")]).unwrap();
+    let catalog = CatalogHandle::new(initial);
+    catalog
+        .reconcile("remote", |name| {
+            assert!(catalog.staged.try_lock().is_ok());
+            if name == "a" {
+                catalog
+                    .extend(vec![tool("a", "new"), tool("c", "added")])
+                    .unwrap();
+            }
+            None
+        })
+        .unwrap();
+    let next = catalog.staged().unwrap();
+    assert_eq!(next.spec("a").unwrap().description, "new");
+    assert!(next.spec("b").is_none());
+    assert!(next.spec("c").is_some());
 }
 
 #[test]
