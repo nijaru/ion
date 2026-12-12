@@ -122,6 +122,7 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     req.tool_history = Some(vec![crate::ToolPeriod {
         through: 1,
         disabled: vec!["one".into()],
+        ..Default::default()
     }]);
     let inline = encode_request(&req).unwrap();
     assert_eq!(
@@ -164,6 +165,7 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     req.tool_history = Some(vec![crate::ToolPeriod {
         through: 1,
         disabled: vec![],
+        ..Default::default()
     }]);
     let disabled = encode_request(&req).unwrap();
     assert_eq!(active["tools"], disabled["tools"]);
@@ -225,6 +227,48 @@ fn rejects_malformed_duplicate_and_unclosed_calls() {
         Err(WireError::TruncatedStream(_))
     ));
     assert!(matches!(dec.finish(), Err(WireError::TruncatedStream(_))));
+}
+
+#[test]
+fn disabled_replacements_are_defined_only_when_offered() {
+    let mut req = fixture::request("anthropic");
+    for _ in 0..2 {
+        req.messages.push(Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text("ok".into())],
+        });
+        req.messages.push(req.messages[0].clone());
+    }
+    let mut tool = ToolSpec {
+        name: "lookup".into(),
+        description: "original".into(),
+        schema: json!({"type":"object"}),
+    };
+    let hidden = |through| crate::ToolPeriod {
+        through,
+        disabled: vec!["lookup".into()],
+        ..Default::default()
+    };
+    req.tool_history = Some(vec![
+        crate::ToolPeriod {
+            previous: vec![tool.clone()],
+            ..hidden(1)
+        },
+        hidden(2),
+    ]);
+    tool.description = "updated".into();
+    req.tools.push(tool);
+    let body = encode_request(&req).unwrap();
+    assert_eq!(body["tools"][0]["description"], "original");
+    assert_eq!(body["tools"][0]["defer_loading"], true);
+    assert_eq!(body["messages"].as_array().unwrap().len(), 6);
+    let offer = &body["messages"][5]["content"][0]["tool"];
+    assert_eq!(offer["type"], "tool_definition");
+    assert_eq!(offer["definition"]["description"], "updated");
+    req.tool_history.as_mut().unwrap()[0]
+        .added
+        .push("lookup".into());
+    assert!(encode_request(&req).is_err());
 }
 
 #[test]

@@ -1,5 +1,8 @@
+use std::{collections::BTreeMap, sync::Arc};
+
 use ion_core::{Entry, JournalHead, Record, Seq};
 use ion_wire::{ContextChange, ModelContext, ReplaySource, Request};
+use ion_wire::{ToolPeriod, ToolSpec};
 
 use crate::RuntimeError;
 
@@ -51,8 +54,98 @@ impl<T: Clone + Eq> Track<T> {
 
 #[derive(Default)]
 pub(super) struct Timeline {
-    tools: Option<Track<Vec<String>>>,
+    tools: Option<Track<Arc<Loadout>>>,
     settings: Option<Settings>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Loadout {
+    specs: BTreeMap<String, Arc<ToolSpec>>,
+    nested: Vec<String>,
+    disabled: Vec<String>,
+}
+
+impl Loadout {
+    fn direct(&self) -> BTreeMap<&str, &ToolSpec> {
+        self.specs
+            .iter()
+            .filter(|(name, _)| self.nested.binary_search(name).is_err())
+            .map(|(name, spec)| (name.as_str(), spec.as_ref()))
+            .collect()
+    }
+}
+
+impl Track<Arc<Loadout>> {
+    fn update(
+        &mut self,
+        removed: &[String],
+        declared: &[ToolSpec],
+        nested: &[String],
+        disabled: &[String],
+    ) {
+        let prior = self
+            .pending
+            .as_ref()
+            .or_else(|| self.periods.last().map(|(_, v)| v));
+        let Some(prior) = prior else { return };
+        if removed.is_empty()
+            && declared.is_empty()
+            && prior.nested == nested
+            && prior.disabled == disabled
+        {
+            return;
+        }
+        let mut value = (**prior).clone();
+        for name in removed {
+            value.specs.remove(name);
+        }
+        for spec in declared {
+            value
+                .specs
+                .insert(spec.name.clone(), Arc::new(spec.clone()));
+        }
+        value.disabled = disabled.to_vec();
+        value.nested = nested.to_vec();
+        self.pending = Some(Arc::new(value));
+    }
+
+    fn tools(&self, records: &[Record], ctx: &ModelContext) -> Vec<ToolPeriod> {
+        if self.periods.is_empty() {
+            return vec![];
+        }
+        let mut next: BTreeMap<_, _> = ctx
+            .tools
+            .iter()
+            .filter(|t| !ctx.is_nested(&t.name))
+            .map(|t| (t.name.as_str(), t))
+            .collect();
+        let mut disabled = &ctx.disabled;
+        let past = ion_core::context::answer_periods(records, &ctx.source, &self.periods);
+        let mut history = Vec::new();
+        for (through, value) in past.iter().rev() {
+            let old = value.direct();
+            if old != next || disabled != &value.disabled {
+                history.push(ToolPeriod {
+                    through: *through,
+                    disabled: value.disabled.clone(),
+                    added: next
+                        .keys()
+                        .filter(|name| !old.contains_key(**name))
+                        .map(|name| name.to_string())
+                        .collect(),
+                    previous: old
+                        .iter()
+                        .filter(|(name, spec)| next.get(**name) != Some(*spec))
+                        .map(|(_, spec)| (*spec).clone())
+                        .collect(),
+                });
+            }
+            next = old;
+            disabled = &value.disabled;
+        }
+        history.reverse();
+        history
+    }
 }
 
 struct Settings {
@@ -68,7 +161,17 @@ impl Timeline {
                 ..
             } => match change.as_ref() {
                 ContextChange::Checkpoint(ctx) => {
-                    self.tools = ctx.inline_tools.then(|| Track::new(ctx.disabled.clone()));
+                    self.tools = ctx.inline_tools.then(|| {
+                        Track::new(Arc::new(Loadout {
+                            specs: ctx
+                                .tools
+                                .iter()
+                                .map(|t| (t.name.clone(), Arc::new(t.clone())))
+                                .collect(),
+                            nested: ctx.nested.clone(),
+                            disabled: ctx.disabled.clone(),
+                        }))
+                    });
                     self.settings = ctx.inline_settings.then(|| Settings {
                         systems: Track::new(ctx.system.clone()),
                         efforts: Track::new(ctx.effort),
@@ -76,15 +179,15 @@ impl Timeline {
                 }
                 ContextChange::Update {
                     disabled,
+                    removed,
+                    declared,
+                    nested,
                     system,
                     effort,
                     ..
                 } => {
                     if let Some(track) = &mut self.tools {
-                        if change.resets_declarations() {
-                            track.periods.clear();
-                        }
-                        track.pending = Some(disabled.clone());
+                        track.update(removed, declared, nested, disabled);
                     }
                     if let Some(settings) = &mut self.settings {
                         if let Some(system) = system {
@@ -118,24 +221,20 @@ impl Timeline {
             .reconcile(head.model_context.as_deref())
             .ok_or_else(|| RuntimeError::InvalidConfig("inconsistent model context".into()))?;
         let source = ctx.source.clone();
+        let checkpoint = matches!(change, Some(ContextChange::Checkpoint(_)));
         let tools = match &self.tools {
             Some(track)
-                if !change
-                    .as_ref()
-                    .is_some_and(ContextChange::resets_declarations) =>
+                if !checkpoint
+                    && (change.is_some() || track.pending.is_some() || track.periods.len() > 1) =>
             {
-                track
-                    .history(records, &source, &ctx.disabled)
-                    .into_iter()
-                    .map(|(through, disabled)| ion_wire::ToolPeriod { through, disabled })
-                    .collect()
+                track.tools(records, &ctx)
             }
             _ => Vec::new(),
         };
         let mut req = ctx.request(head.session.0.clone(), tools);
         if let (Some(Settings { systems, efforts }), Some(history)) =
             (&self.settings, &mut req.settings_history)
-            && !matches!(change, Some(ContextChange::Checkpoint(_)))
+            && !checkpoint
         {
             history.systems = systems.history(records, &source, &req.system);
             history.efforts = efforts.history(records, &source, &req.effort);

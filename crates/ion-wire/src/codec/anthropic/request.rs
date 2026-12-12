@@ -26,12 +26,9 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let mut msgs = Vec::new();
     let mut user = Vec::new();
     let mut media = Vec::new();
-    let mut current: Vec<_> = req.inactive_tools.iter().map(|t| t.name.clone()).collect();
-    current.sort_unstable();
-    let history = req.tool_history.as_deref().unwrap_or_default();
-    let initial = history.first().map_or(&current, |p| &p.disabled);
-    let tools = declarations(req, initial, history)?;
-    let mut changes = changes(req, history, &current)?;
+    let mut changes = BTreeMap::new();
+    let tools = declarations(req, &mut changes)?;
+    settings(req, &mut changes)?;
     let mut answers = 0;
     for msg in &req.messages {
         if msg.role == Role::System {
@@ -105,50 +102,121 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     Ok(out)
 }
 
+fn definition(t: &crate::ToolSpec) -> Value {
+    json!({"name":t.name,"description":t.description,"input_schema":t.schema})
+}
+
 fn declarations(
     req: &Request,
-    initial: &[String],
-    history: &[crate::ToolPeriod],
+    changes: &mut BTreeMap<usize, Change>,
 ) -> Result<Vec<Value>, WireError> {
-    let specs = if req.tool_history.is_some() || !req.inactive_tools.is_empty() {
-        crate::codec::declarations(req)?
-    } else {
-        req.tools.iter().collect()
-    };
-    if history.iter().any(|p| {
-        p.disabled.windows(2).any(|w| w[0] >= w[1])
-            || p.disabled
-                .iter()
-                .any(|name| specs.binary_search_by(|t| t.name.cmp(name)).is_err())
-    }) {
-        return Err(WireError::InvalidRequest(
-            "invalid inline tool reference".into(),
-        ));
+    if req.tool_history.is_none() && req.inactive_tools.is_empty() {
+        return Ok(req.tools.iter().map(definition).collect());
+    }
+    let mut specs: BTreeMap<_, _> = crate::codec::declarations(req)?
+        .into_iter()
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    let mut current: Vec<_> = req.inactive_tools.iter().map(|t| t.name.clone()).collect();
+    current.sort_unstable();
+    let mut disabled = &current;
+    let invalid = || WireError::InvalidRequest("invalid inline tool history".into());
+    let mut offers = Vec::new();
+    let mut end = usize::MAX;
+    for period in req.tool_history.iter().flatten().rev() {
+        if period.through == 0
+            || period.through >= end
+            || period.added.windows(2).any(|w| w[0] >= w[1])
+            || period.previous.windows(2).any(|w| w[0].name >= w[1].name)
+            || period.disabled.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(invalid());
+        }
+        end = period.through;
+        let blocks = &mut changes.entry(end).or_default().blocks;
+        // Only names touched by the delta can change visibility or schema.
+        let affected: BTreeMap<_, _> = period
+            .added
+            .iter()
+            .chain(period.previous.iter().map(|t| &t.name))
+            .chain(disabled)
+            .chain(&period.disabled)
+            .map(|name| {
+                (
+                    name,
+                    specs
+                        .get(name.as_str())
+                        .copied()
+                        .filter(|_| disabled.binary_search(name).is_err()),
+                )
+            })
+            .collect();
+        for name in &period.added {
+            specs.remove(name.as_str()).ok_or_else(invalid)?;
+        }
+        for t in &period.previous {
+            if period.added.binary_search(&t.name).is_ok() || specs.insert(&t.name, t) == Some(t) {
+                return Err(invalid());
+            }
+        }
+        let mut added = Vec::new();
+        for (name, next) in affected {
+            let mut previous = specs.get(name.as_str()).copied();
+            if period.disabled.binary_search(name).is_ok() {
+                previous.take().ok_or_else(invalid)?;
+            }
+            if previous != next {
+                if let Some(t) = next {
+                    added.push(t);
+                } else {
+                    blocks.push(removal(name));
+                }
+            }
+        }
+        offers.push((end, added));
+        disabled = &period.disabled;
     }
     let mut tools: Vec<_> = specs
-        .iter()
+        .values()
         .map(|t| {
-            let mut tool =
-                json!({"name":t.name,"description":t.description,"input_schema":t.schema});
-            if initial.contains(&t.name) {
+            let mut tool = definition(t);
+            if disabled.contains(&t.name) {
                 tool["defer_loading"] = json!(true);
             }
             tool
         })
         .collect();
-    if req.tool_history.is_some() && initial.is_empty() && !tools.is_empty() {
+    if req.tool_history.is_some() && disabled.is_empty() && !tools.is_empty() {
         // Without a deferred declaration Anthropic adds hidden scaffolding
         // only on the first change, invalidating the earlier prefix.
         let mut n = 0;
         let mut name = "__ion_deferred".to_owned();
-        while specs.binary_search_by(|t| t.name.cmp(&name)).is_ok() {
+        while specs.contains_key(name.as_str()) {
             n += 1;
             name = format!("__ion_deferred_{n}");
         }
         tools.push(json!({"name":name, "defer_loading":true,
             "input_schema":{"type":"object","properties":{}}}));
     }
+    // A replacement while disabled was never sent. Only reference a schema
+    // that was actually declared in the prefix, not the latest local one.
+    for (through, added) in offers.into_iter().rev() {
+        let blocks = &mut changes.entry(through).or_default().blocks;
+        for t in added {
+            let name = t.name.as_str();
+            let tool = if specs.insert(name, t) == Some(t) {
+                json!({"type":"tool_reference","name":name})
+            } else {
+                json!({"type":"tool_definition","definition":definition(t)})
+            };
+            blocks.push(json!({"type":"tool_addition","tool":tool}));
+        }
+    }
     Ok(tools)
+}
+
+fn removal(name: &str) -> Value {
+    json!({"type":"tool_removal","tool":{"type":"tool_reference","name":name}})
 }
 
 pub(crate) fn inline_effort(req: &Request) -> bool {
@@ -173,28 +241,8 @@ struct Change {
     effort: Option<&'static str>,
 }
 
-fn changes(
-    req: &Request,
-    tools: &[crate::ToolPeriod],
-    current: &[String],
-) -> Result<BTreeMap<usize, Change>, WireError> {
-    let mut changes = BTreeMap::<usize, Change>::new();
+fn settings(req: &Request, changes: &mut BTreeMap<usize, Change>) -> Result<(), WireError> {
     let invalid = || WireError::InvalidRequest("invalid inline history".into());
-    let mut last = 0;
-    for (i, period) in tools.iter().enumerate() {
-        if period.through <= last {
-            return Err(invalid());
-        }
-        last = period.through;
-        let blocks = &mut changes.entry(last).or_default().blocks;
-        let old = period.disabled.as_slice();
-        let new = tools.get(i + 1).map_or(current, |p| p.disabled.as_slice());
-        for (kind, names, except) in [("tool_removal", new, old), ("tool_addition", old, new)] {
-            for name in names.iter().filter(|name| !except.contains(name)) {
-                blocks.push(json!({"type":kind,"tool":{"type":"tool_reference","name":name}}));
-            }
-        }
-    }
     if let Some(history) = &req.settings_history {
         for (through, next) in crate::codec::periods(&history.systems, &req.system)?.skip(1) {
             changes
@@ -216,7 +264,7 @@ fn changes(
             }
         }
     }
-    Ok(changes)
+    Ok(())
 }
 
 fn boundary(

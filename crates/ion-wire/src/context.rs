@@ -138,15 +138,6 @@ fn find<'a>(tools: &'a [ToolSpec], name: &str) -> Option<&'a ToolSpec> {
 }
 
 impl ContextChange {
-    pub fn resets_declarations(&self) -> bool {
-        match self {
-            Self::Checkpoint(_) => true,
-            Self::Update {
-                removed, declared, ..
-            } => !removed.is_empty() || !declared.is_empty(),
-        }
-    }
-
     pub fn apply(&self, previous: Option<&ModelContext>) -> Option<ModelContext> {
         let next = match self {
             Self::Checkpoint(ctx) => Some(ctx.clone()),

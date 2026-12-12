@@ -229,11 +229,16 @@ pub struct Continuation {
     pub stateful: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPeriod {
     /// Number of projected assistant messages through the end of this period.
     pub through: usize,
     pub disabled: Vec<String>,
+    /// Rewind from the next period without repeating unchanged schemas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<ToolSpec>,
 }
 
 /// Previous settings through each projected assistant ordinal. The request

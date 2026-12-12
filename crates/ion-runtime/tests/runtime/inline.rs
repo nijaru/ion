@@ -93,6 +93,96 @@ async fn gemini_toggles_only_the_allowlist_across_reopen() {
 }
 
 #[tokio::test]
+async fn anthropic_replays_dynamic_definitions_without_restoring_authority() {
+    use ion_runtime::{ToolOutput, fn_tool};
+    use ion_wire::codec::anthropic::encode_request;
+
+    let p = Arc::new(Masked(
+        WireFormat::Anthropic,
+        ScriptedProvider::new([
+            say("one"),
+            say("two"),
+            say("three"),
+            calls(vec![call("stale", "mcp__lookup", json!({}))]),
+            say("denied"),
+        ]),
+    ));
+    let catalog = || {
+        ToolCatalog::new([unit("read")])
+            .unwrap()
+            .with_toolbox(Some("mcp__"))
+            .unwrap()
+    };
+    let rt = Runtime::builder(p.clone(), model())
+        .catalog(catalog())
+        .reserve_tool(unit("optional").spec())
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("dynamic.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("start").await.unwrap();
+    s.catalog().extend(vec![unit("mcp__lookup")]).unwrap();
+    s.prompt("discovered").await.unwrap();
+    let mut spec = super::extensions::spec("mcp__lookup");
+    spec.schema =
+        json!({"type":"object","required":["query"],"properties":{"query":{"type":"string"}}});
+    let updated = Arc::new(fn_tool(spec, |_: serde_json::Value, _| async {
+        Ok(ToolOutput::default())
+    }));
+    s.stage_tools(
+        ToolCatalog::new([unit("read"), updated])
+            .unwrap()
+            .with_toolbox(Some("mcp__"))
+            .unwrap(),
+    );
+    s.prompt("redefined").await.unwrap();
+    s.close().await.unwrap();
+
+    let s = rt.open_existing(&path).await.unwrap();
+    s.prompt("removed").await.unwrap();
+    let records = s.page(Seq(0), 64).await.unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(r.entry, Entry::ToolIntent { .. }))
+    );
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { call_id, status: ToolStatus::Error, .. } if call_id == "stale")));
+    s.close().await.unwrap();
+
+    let reqs = p.1.requests();
+    let bodies: Vec<_> = reqs.iter().map(|r| encode_request(r).unwrap()).collect();
+    assert_eq!(bodies.len(), 5);
+    for body in &bodies {
+        assert_eq!(body["tools"], bodies[0]["tools"]);
+        assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+    }
+    let messages = &bodies[4]["messages"];
+    for (i, at) in [(1, 3), (2, 6), (3, 9)] {
+        assert_eq!(messages[at], bodies[i]["messages"][at]);
+        assert_eq!(messages[at]["role"], "system");
+    }
+    let first = &messages[3]["content"][0];
+    assert_eq!(first["type"], "tool_addition");
+    assert_eq!(first["tool"]["type"], "tool_definition");
+    assert_eq!(first["tool"]["definition"]["name"], "mcp__lookup");
+    assert!(
+        first["tool"]["definition"]["input_schema"]
+            .get("required")
+            .is_none()
+    );
+    assert_eq!(messages[6]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        messages[6]["content"][0]["tool"]["definition"]["input_schema"]["required"],
+        json!(["query"])
+    );
+    assert_eq!(
+        messages[9]["content"][0],
+        json!({"type":"tool_removal","tool":{"type":"tool_reference","name":"mcp__lookup"}})
+    );
+}
+
+#[tokio::test]
 async fn anthropic_replays_combined_settings_and_tool_changes() {
     use ion_wire::{Effort, codec::anthropic::encode_request};
     let p = Arc::new(Masked(
