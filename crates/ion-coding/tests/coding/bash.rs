@@ -260,6 +260,38 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
 }
 
 #[tokio::test]
+async fn bash_preserves_the_end_of_a_single_long_diagnostic() {
+    let dir = tempdir().unwrap();
+    let bash = BashTool::default();
+    for cap in [512, 80] {
+        let out = bash
+            .execute(
+                json!({
+                    "command":"printf '%4096sFINAL ERROR\\n' '' >&2; exit 1"
+                }),
+                ctx(dir.path(), cap),
+            )
+            .await
+            .unwrap();
+        let view = &out.model_view;
+        if let Some(path) = spill(view) {
+            assert!(
+                std::fs::read_to_string(path)
+                    .unwrap()
+                    .ends_with("FINAL ERROR\n")
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(out.is_error && view.len() <= cap);
+        assert!(view.ends_with("FINAL ERROR\n"), "{view}");
+        assert!(
+            view.contains("tail of line 1") || view.contains("[Truncated]"),
+            "{view}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn bash_truncated_failures_preserve_diagnostics_once() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();

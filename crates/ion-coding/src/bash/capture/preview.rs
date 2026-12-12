@@ -166,54 +166,67 @@ impl Preview {
             let last = self.last_err.as_ref().filter(|last| last.n != first.n);
             let budget = room / 3;
             let half = if last.is_some() { budget / 2 } else { budget };
-            if diagnostic(&mut diagnostics, first, half, false) {
+            // Leave a long final diagnostic in the tail instead of replacing it
+            // with a prefix that drops the actual error at the end of the line.
+            if (first.n != self.total || first.text.len() <= half)
+                && diagnostic(&mut diagnostics, first, half, false)
+            {
                 ids[0] = first.n;
             }
             let left = budget - diagnostics.len();
             if let Some(last) = last
+                && (last.n != self.total || last.text.len() <= left)
                 && diagnostic(&mut diagnostics, last, left, true)
             {
                 ids[1] = last.n;
             }
         }
         let room = room - diagnostics.len();
+        // A spill path shouldn't consume the last useful bytes of the error.
+        let allowance = room.saturating_sub(16);
+        let marker = if complete {
+            "[Truncated]\n"
+        } else {
+            "[Partial output]\n"
+        };
+        let mut note = if marker.len() < room {
+            marker.to_owned()
+        } else {
+            String::new()
+        };
         let mut used_path = false;
-        let mut note = String::new();
-        let mut reserved = 0;
+        let mut detail = None;
+        let mut n = room - note.len();
         if let Some(path) = spill {
             let kind = if complete {
                 "Full output"
             } else {
                 "Partial output"
             };
-            for style in 0..2 {
-                let limit = if cap == crate::CAP {
-                    "50.0KB".to_owned()
-                } else {
-                    format!("{cap} byte")
-                };
-                let placeholder = match style {
-                    0 => format!(
-                        "[Showing lines {0}-{0} of {0} ({limit} limit). {kind}: {path}]\n",
-                        self.total
-                    ),
-                    _ => format!("[{kind}: {path}]\n"),
-                };
-                if placeholder.len() < room {
-                    reserved = placeholder.len();
-                    note = placeholder;
-                    used_path = true;
-                    break;
+            let location = format!("{kind}: {path}]\n");
+            if location.len() < allowance {
+                note = format!("[{location}");
+                used_path = true;
+                n = room - note.len();
+                // Promoted diagnostics need not form a contiguous line range.
+                if diagnostics.is_empty() {
+                    let limit = if cap == crate::CAP {
+                        "50.0KB".to_owned()
+                    } else {
+                        format!("{cap} byte")
+                    };
+                    let rest = format!(" of {} ({limit} limit). {location}", self.total);
+                    let range = format!("[Showing lines {0}-{0}", self.total);
+                    let tail = format!("[Showing tail of line {}", self.total);
+                    let reserved = range.len().max(tail.len()) + rest.len();
+                    if reserved <= allowance {
+                        n = room - reserved;
+                        detail = Some(rest);
+                    }
                 }
             }
         }
-
-        const PARTIAL: &str = "[Partial output]\n";
-        if !complete && !used_path && PARTIAL.len() < room {
-            note.push_str(PARTIAL);
-            reserved = PARTIAL.len();
-        }
-        let mut n = room - reserved;
+        let mut partial = false;
         let mut suffix = Vec::new();
         let rows = LINES - ids.iter().filter(|&&id| id != 0).count();
         for row in self
@@ -228,6 +241,7 @@ impl Preview {
                 if suffix.is_empty() {
                     let i = row.text.ceil_char_boundary(row.text.len() - n);
                     if i < row.text.len() {
+                        partial = true;
                         suffix.push((row.n, &row.text[i..]));
                     }
                 }
@@ -236,15 +250,14 @@ impl Preview {
             suffix.push((row.n, row.text.as_str()));
             n -= row.text.len();
         }
-        if note.starts_with("[Showing") {
-            let first = suffix.last().map_or_else(
-                || ids.into_iter().find(|&id| id != 0).unwrap_or(0),
-                |row| row.0,
-            );
-            let last = suffix
-                .first()
-                .map_or_else(|| ids.into_iter().max().unwrap_or(0), |row| row.0);
-            note = note_for(&note, first, last);
+        if let Some(rest) = detail
+            && let Some(&(first, _)) = suffix.last()
+        {
+            note = if partial {
+                format!("[Showing tail of line {first}{rest}")
+            } else {
+                format!("[Showing lines {first}-{}{rest}", self.total)
+            };
         }
         out.push_str(&note);
         out.push_str(&diagnostics);
@@ -276,13 +289,6 @@ fn diagnostic(out: &mut String, row: &Row, cap: usize, tail: bool) -> bool {
     out.push_str(s);
     out.push('\n');
     true
-}
-
-fn note_for(note: &str, first: usize, last: usize) -> String {
-    note.split_once(" of ").map_or_else(
-        || note.to_owned(),
-        |(_, rest)| format!("[Showing lines {first}-{last} of {rest}"),
-    )
 }
 
 impl Rows {
