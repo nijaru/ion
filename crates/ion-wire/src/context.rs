@@ -9,6 +9,8 @@ pub struct ModelContext {
     pub tools: Vec<ToolSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline_tools: bool,
     pub effort: Option<Effort>,
     pub max_output: u32,
 }
@@ -41,7 +43,9 @@ impl ModelContext {
     }
 
     fn change(&self, previous: Option<&Self>) -> Option<ContextChange> {
-        let Some(old) = previous.filter(|p| p.source == self.source) else {
+        let Some(old) =
+            previous.filter(|p| p.source == self.source && p.inline_tools == self.inline_tools)
+        else {
             return Some(ContextChange::Checkpoint(self.clone()));
         };
         if old == self {
@@ -75,7 +79,7 @@ impl ModelContext {
             .filter(|t| self.disabled.binary_search(&t.name).is_err())
     }
 
-    pub fn request(self, session_id: String) -> Request {
+    pub fn request(self, session_id: String, history: Vec<crate::ToolPeriod>) -> Request {
         let (tools, inactive_tools) = if self.disabled.is_empty() {
             (self.tools, Vec::new())
         } else {
@@ -88,6 +92,7 @@ impl ModelContext {
             system: self.system,
             tools,
             inactive_tools,
+            tool_history: self.inline_tools.then_some(history),
             effort: self.effort,
             max_output: self.max_output,
             messages: Vec::new(),
@@ -105,6 +110,15 @@ fn find<'a>(tools: &'a [ToolSpec], name: &str) -> Option<&'a ToolSpec> {
 }
 
 impl ContextChange {
+    pub fn resets_declarations(&self) -> bool {
+        match self {
+            Self::Checkpoint(_) => true,
+            Self::Update {
+                removed, declared, ..
+            } => !removed.is_empty() || !declared.is_empty(),
+        }
+    }
+
     pub fn apply(&self, previous: Option<&ModelContext>) -> Option<ModelContext> {
         let next = match self {
             Self::Checkpoint(ctx) => Some(ctx.clone()),
@@ -131,9 +145,11 @@ impl ContextChange {
                 (ctx.change(previous).as_ref() == Some(self)).then_some(ctx)
             }
         }?;
-        if !next.disabled.is_empty()
-            && (next.source.api != Some(crate::WireFormat::Responses)
-                || next.source.scope.is_none())
+        let scoped = next.source.scope.is_some();
+        if next.inline_tools && (!scoped || next.source.api != Some(crate::WireFormat::Anthropic))
+            || !next.disabled.is_empty()
+                && !next.inline_tools
+                && (!scoped || next.source.api != Some(crate::WireFormat::Responses))
             || !next.tools.windows(2).all(|w| w[0].name < w[1].name)
             || !next.disabled.windows(2).all(|w| w[0] < w[1])
             || next
@@ -170,6 +186,7 @@ mod tests {
                 schema: serde_json::json!({"type":"object"}),
             }],
             disabled: vec![],
+            inline_tools: false,
             max_output: 100,
             effort: Some(Effort::High),
         };

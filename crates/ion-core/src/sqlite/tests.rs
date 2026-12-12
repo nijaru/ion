@@ -422,6 +422,7 @@ fn context_codec_is_published_atomically_without_changing_legacy_layouts() {
             tools: vec![],
             effort: None,
             disabled: vec![],
+            inline_tools: false,
             max_output: 512,
         };
         let plan = CommitPlan {

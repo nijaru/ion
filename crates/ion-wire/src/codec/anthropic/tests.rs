@@ -119,6 +119,39 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
         "image/png"
     );
     assert_eq!(val["tools"][0]["input_schema"]["type"], "object");
+    req.tool_history = Some(vec![crate::ToolPeriod {
+        through: 1,
+        disabled: vec!["one".into()],
+    }]);
+    let inline = encode_request(&req).unwrap();
+    assert_eq!(
+        inline["messages"].as_array().unwrap()[..3],
+        val["messages"].as_array().unwrap()[..]
+    );
+    assert_eq!(
+        inline["messages"][3]["content"][0],
+        json!({
+            "type":"tool_addition","tool":{"type":"tool_reference","name":"one"}
+        })
+    );
+    req.tool_history.as_mut().unwrap()[0].disabled = vec!["missing".into()];
+    assert!(encode_request(&req).is_err());
+    req.tool_history = Some(vec![]);
+    let active = encode_request(&req).unwrap();
+    assert_eq!(active["tools"][1]["defer_loading"], true);
+    req.inactive_tools = std::mem::take(&mut req.tools);
+    req.tool_history = Some(vec![crate::ToolPeriod {
+        through: 1,
+        disabled: vec![],
+    }]);
+    let disabled = encode_request(&req).unwrap();
+    assert_eq!(active["tools"], disabled["tools"]);
+    assert_eq!(
+        disabled["messages"][3]["content"][0]["type"],
+        "tool_removal"
+    );
+    req.tool_history = None;
+    req.tools = std::mem::take(&mut req.inactive_tools);
     req.model.model.0 = "other-model".into();
     let val = encode_request(&req).unwrap();
     assert_eq!(

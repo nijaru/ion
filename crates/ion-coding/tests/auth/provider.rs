@@ -31,6 +31,7 @@ fn request() -> Request {
         max_output: 100,
         effort: None,
         inactive_tools: Vec::new(),
+        tool_history: None,
         continuation: None,
         session_id: None,
     }

@@ -497,9 +497,44 @@ enum View<'a> {
     },
 }
 
+/// Map journal cuts to the assistant ordinals that survive replay filtering.
+pub fn tool_history(
+    records: &[Record],
+    target: &ReplaySource,
+    periods: &[(Seq, Vec<String>)],
+) -> Vec<ion_wire::ToolPeriod> {
+    let mut history = Vec::with_capacity(periods.len());
+    let mut rows = records.iter().peekable();
+    let mut through = 0;
+    for (end, disabled) in periods {
+        let start = through;
+        while let Some(rec) = rows.next_if(|r| r.seq <= *end) {
+            if let Entry::AssistantCommitted { msg, .. } = &rec.entry
+                && (msg.parts.is_empty() || MessageView::parts(msg, Some(target)).next().is_some())
+            {
+                through += 1;
+            }
+        }
+        if through > start {
+            history.push(ion_wire::ToolPeriod {
+                through,
+                disabled: disabled.clone(),
+            });
+        }
+    }
+    history
+}
+
 impl<'a> MessageView<'a> {
     fn for_target(msg: &'a Message, target: Option<&ReplaySource>) -> Self {
-        let parts = msg.parts.iter().filter_map(|part| {
+        Self {
+            role: msg.role,
+            parts: Self::parts(msg, target).collect(),
+        }
+    }
+
+    fn parts(msg: &'a Message, target: Option<&ReplaySource>) -> impl Iterator<Item = Part<'a>> {
+        msg.parts.iter().filter_map(move |part| {
             let replay = msg.role == Role::Assistant && target.is_some_and(|t| t.accepts(part));
             Some(match part {
                 ContentPart::Reasoning { .. } if !replay => return None,
@@ -514,11 +549,7 @@ impl<'a> MessageView<'a> {
                 } if !replay => Part::View(View::ToolCall { id, name, args }),
                 _ => Part::Borrowed(part),
             })
-        });
-        Self {
-            role: msg.role,
-            parts: parts.collect(),
-        }
+        })
     }
 
     fn into_owned(self) -> Message {

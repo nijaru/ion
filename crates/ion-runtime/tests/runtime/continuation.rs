@@ -50,7 +50,7 @@ impl ModelProvider for Scoped {
         Some(*self.scope.lock().unwrap())
     }
 
-    fn supports_tool_mask(&self) -> bool {
+    fn supports_tool_mask(&self, _: &str) -> bool {
         true
     }
 }

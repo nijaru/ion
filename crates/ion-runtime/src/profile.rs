@@ -217,10 +217,14 @@ impl RuntimeProfile {
         let source = self.replay_source();
         let mut tools: Vec<_> = self.tools.specs().cloned().collect();
         let mut disabled = Vec::new();
-        if source.api == Some(ion_wire::WireFormat::Responses)
+        let masked = !self.reserved.is_empty()
+            && matches!(
+                source.api,
+                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic)
+            )
             && source.scope.is_some()
-            && self.provider.supports_tool_mask()
-        {
+            && self.provider.supports_tool_mask(&self.model.model.0);
+        if masked {
             for spec in self.reserved.values() {
                 if self.tools.spec(&spec.name).is_none() {
                     tools.push(spec.clone());
@@ -232,6 +236,7 @@ impl RuntimeProfile {
             }
         }
         ModelContext {
+            inline_tools: masked && source.api == Some(ion_wire::WireFormat::Anthropic),
             source,
             system,
             tools,
@@ -242,7 +247,7 @@ impl RuntimeProfile {
     }
 
     pub(crate) fn envelope(&self, id: &SessionId) -> usize {
-        envelope_bytes(&self.model_context().request(id.0.clone()))
+        envelope_bytes(&self.model_context().request(id.0.clone(), Vec::new()))
     }
 }
 

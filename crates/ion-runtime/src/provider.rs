@@ -14,8 +14,8 @@ pub type StreamFuture<'a> =
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
-    /// Opt in only when the transport enforces Responses allowed_tools.
-    fn supports_tool_mask(&self) -> bool {
+    /// Opt in only for routes enforcing native tool availability changes.
+    fn supports_tool_mask(&self, _model: &str) -> bool {
         false
     }
 
@@ -55,8 +55,8 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
         (**self).execution_identity()
     }
 
-    fn supports_tool_mask(&self) -> bool {
-        (**self).supports_tool_mask()
+    fn supports_tool_mask(&self, model: &str) -> bool {
+        (**self).supports_tool_mask(model)
     }
 
     fn available(&self) -> bool {
@@ -116,8 +116,8 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
-    fn supports_tool_mask(&self) -> bool {
-        self.client.supports_tool_mask()
+    fn supports_tool_mask(&self, model: &str) -> bool {
+        self.client.supports_tool_mask(model)
     }
 
     fn wire_format(&self) -> Option<WireFormat> {
@@ -209,7 +209,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_native_responses_supports_tool_masks() {
+    fn native_tool_changes_require_a_qualified_route() {
         for (base, wire, expected) in [
             ("https://api.openai.com", WireFormat::Responses, true),
             ("https://api.openai.com/v1/", WireFormat::Responses, true),
@@ -224,6 +224,13 @@ mod tests {
                 false,
             ),
             ("http://127.0.0.1:8080/v1", WireFormat::Responses, false),
+            ("https://api.anthropic.com", WireFormat::Anthropic, true),
+            (
+                "https://api.anthropic.com/v1?route=test",
+                WireFormat::Anthropic,
+                false,
+            ),
+            ("https://example.test/v1", WireFormat::Anthropic, false),
         ] {
             let p = HttpProvider::new(Endpoint {
                 wire,
@@ -233,7 +240,11 @@ mod tests {
                 chat_token_field: None,
             })
             .unwrap();
-            assert_eq!(p.supports_tool_mask(), expected, "{base}");
+            assert_eq!(p.supports_tool_mask("claude-opus-4-8"), expected, "{base}");
+            if wire == WireFormat::Anthropic {
+                assert!(!p.supports_tool_mask("claude-sonnet-5"));
+                assert!(!p.supports_tool_mask("claude-opus-4-8-other"));
+            }
         }
     }
 

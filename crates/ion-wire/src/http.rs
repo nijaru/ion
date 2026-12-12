@@ -87,9 +87,25 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    pub fn supports_tool_mask(&self) -> bool {
-        self.wire == WireFormat::Responses
-            && self.resource.as_str() == "https://api.openai.com/v1/responses"
+    pub fn supports_tool_mask(&self, model: &str) -> bool {
+        match (self.wire, self.resource.as_str()) {
+            (WireFormat::Responses, "https://api.openai.com/v1/responses") => true,
+            (WireFormat::Anthropic, "https://api.anthropic.com/v1/messages") => matches!(
+                model,
+                "claude-opus-4-8"
+                    | "claude-opus-5"
+                    | "claude-opus-5-5"
+                    | "claude-haiku-5-5"
+                    | "claude-sonnet-5-5"
+                    | "claude-fable-5"
+                    | "claude-fable-5-1"
+                    | "claude-fable-5-2"
+                    | "claude-mythos-5"
+                    | "claude-mythos-5-1"
+                    | "claude-mythos-5-2"
+            ),
+            _ => false,
+        }
     }
 
     pub fn route(&self) -> (&Url, WireFormat, Option<&str>) {
@@ -242,10 +258,19 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
-        if !req.inactive_tools.is_empty() && !self.supports_tool_mask() {
+        let masked = !req.inactive_tools.is_empty() || req.tool_history.is_some();
+        if masked && !self.supports_tool_mask(&req.model.model.0)
+            || req.tool_history.is_some() && self.wire != WireFormat::Anthropic
+        {
             return Err(invalid("this route cannot mask tool declarations"));
         }
         let (mut headers, secrets) = self.request_headers(auth)?;
+        if masked && self.wire == WireFormat::Anthropic {
+            headers.append(
+                "anthropic-beta",
+                HeaderValue::from_static("inline-tools-2026-09-15"),
+            );
+        }
         if self.wire == WireFormat::CodexResponses
             && let Some(id) = &req.session_id
         {

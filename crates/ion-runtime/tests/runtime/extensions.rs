@@ -2,9 +2,10 @@ use std::{sync::Arc, time::Duration};
 
 use ion_core::{Event, Journal, MachineError, SqliteJournal, TurnMachine};
 use ion_runtime::{
-    Approval, Entry, Hook, HookDecision, HookFuture, HookPipeline, HttpProvider, PreToolCall,
-    RecoveryProof, ReplayPolicy, Runtime, RuntimeError, ScriptedProvider, Seq, Tool, ToolCatalog,
-    ToolContext, ToolError, ToolOutput, ToolSpec, ToolStatus, TurnOutcome, WallMs, fn_tool,
+    Approval, CompactOutcome, CompactionPolicy, Entry, Hook, HookDecision, HookFuture,
+    HookPipeline, HttpProvider, ModelProvider, PreToolCall, RecoveryProof, ReplayPolicy, Request,
+    Runtime, RuntimeError, ScriptedProvider, Seq, StreamFuture, Tool, ToolCatalog, ToolContext,
+    ToolError, ToolOutput, ToolSpec, ToolStatus, TurnOutcome, WallMs, WireFormat, fn_tool,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -32,6 +33,89 @@ pub(super) async fn started(signal: &Semaphore) {
         .unwrap()
         .unwrap()
         .forget();
+}
+
+#[tokio::test]
+async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
+    struct Claude(ScriptedProvider);
+    impl ModelProvider for Claude {
+        fn wire_format(&self) -> Option<WireFormat> {
+            Some(WireFormat::Anthropic)
+        }
+        fn supports_tool_mask(&self, _: &str) -> bool {
+            true
+        }
+        fn replay_scope(&self) -> Option<ion_wire::ReplayScope> {
+            Some(ion_wire::ReplayScope::new("inline", None))
+        }
+        fn stream(&self, req: Request) -> StreamFuture<'_> {
+            self.0.stream(req)
+        }
+    }
+    let p = Arc::new(Claude(ScriptedProvider::new([
+        super::say("one"),
+        super::say("two"),
+        super::say("three"),
+        super::say("four"),
+        super::say("five"),
+    ])));
+    let tool = unit("optional");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline.db");
+    let rt = Runtime::builder(p.clone(), super::model())
+        .tools(vec![unit("regular")])
+        .reserve_tool(tool.spec())
+        .compaction(CompactionPolicy {
+            summarizer: Some((
+                Arc::new(ScriptedProvider::new([super::say("summary")])),
+                super::model(),
+            )),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("off").await.unwrap();
+    s.set_tool_enabled(tool.clone(), true).await.unwrap();
+    s.prompt("on").await.unwrap();
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.set_tool_enabled(tool.clone(), true).await.unwrap();
+    s.prompt("unchanged").await.unwrap();
+    s.set_tool_enabled(tool.clone(), false).await.unwrap();
+    s.prompt("off again").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.prompt("after cut").await.unwrap();
+    s.close().await.unwrap();
+    let reqs = p.0.requests();
+    let bodies: Vec<_> = reqs
+        .iter()
+        .map(|r| ion_wire::codec::anthropic::encode_request(r).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies[0]["tools"][0]["defer_loading"], true);
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(body["tools"], bodies[0]["tools"]);
+        let msgs = body["messages"].as_array().unwrap();
+        let changes: Vec<_> = msgs
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m["role"] == "system")
+            .map(|(j, m)| {
+                assert_eq!(msgs[j - 1]["role"], "user");
+                assert_eq!(
+                    m["content"][0]["tool"],
+                    json!({"type":"tool_reference","name":"optional"})
+                );
+                (j, m["content"][0]["type"].as_str().unwrap())
+            })
+            .collect();
+        match i {
+            1 | 2 => assert_eq!(changes, [(3, "tool_addition")]),
+            3 => assert_eq!(changes, [(3, "tool_addition"), (8, "tool_removal")]),
+            _ => assert!(changes.is_empty()),
+        }
+    }
 }
 
 #[tokio::test]

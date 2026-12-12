@@ -222,6 +222,7 @@ pub(crate) mod tests {
             max_output: 100,
             effort: Some(Effort::High),
             inactive_tools: Vec::new(),
+            tool_history: None,
             continuation: None,
             session_id: None,
         }

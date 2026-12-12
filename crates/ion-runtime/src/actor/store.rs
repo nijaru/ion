@@ -367,6 +367,23 @@ impl Owner {
         Ok(summary)
     }
 
+    pub(super) fn tool_history(
+        &self,
+        ctx: &ion_wire::ModelContext,
+        change: Option<&ion_wire::ContextChange>,
+    ) -> Vec<ion_wire::ToolPeriod> {
+        let periods = &self.index.periods;
+        if periods.is_empty() || change.is_some_and(ion_wire::ContextChange::resets_declarations) {
+            return Vec::new();
+        }
+        // Current availability is already represented by the request catalog.
+        let periods = match periods.split_last() {
+            Some(((_, names), rest)) if *names == ctx.disabled => rest,
+            _ => periods.as_slice(),
+        };
+        ion_core::context::tool_history(&self.index.context, &ctx.source, periods)
+    }
+
     pub(super) fn context(&self) -> &[Record] {
         &self.index.context
     }
@@ -455,15 +472,50 @@ struct Index {
     context: Vec<Record>,
     compacted_at: Option<Seq>,
     local_operator: bool,
+    disabled: Option<Vec<String>>,
+    periods: Vec<(Seq, Vec<String>)>,
 }
 
 impl Index {
     fn apply(&mut self, rec: &Record) {
         match &rec.entry {
             Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
+            Entry::ModelContext {
+                change: Some(change),
+                ..
+            } => {
+                use ion_wire::ContextChange;
+                if change.resets_declarations() {
+                    self.periods.clear();
+                }
+                match change.as_ref() {
+                    ContextChange::Checkpoint(ctx) => {
+                        self.disabled = ctx.inline_tools.then(|| ctx.disabled.clone());
+                    }
+                    ContextChange::Update { disabled, .. } => {
+                        if let Some(names) = &mut self.disabled {
+                            names.clone_from(disabled);
+                        }
+                    }
+                }
+            }
+            // Only a committed answer anchors an availability window in replay.
+            Entry::AssistantCommitted { .. } => {
+                if let Some(names) = &self.disabled {
+                    if let Some((end, last)) = self.periods.last_mut()
+                        && last == names
+                    {
+                        *end = rec.seq;
+                    } else {
+                        self.periods.push((rec.seq, names.clone()));
+                    }
+                }
+            }
             Entry::Compaction {
                 covered_through, ..
             } => {
+                self.periods.clear();
+                self.disabled = None;
                 // A compaction can leave recent turns that precede its own record.
                 let n = self
                     .context

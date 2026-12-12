@@ -45,7 +45,8 @@ impl Context<'_> {
                         RuntimeError::InvalidConfig("inconsistent model context".into())
                     })?;
                 let source = context.source.clone();
-                let mut req = context.request(id);
+                let history = s.tool_history(&context, change.as_ref());
+                let mut req = context.request(id, history);
                 let envelope = crate::profile::envelope_bytes(&req);
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
                 let (out, tokens) = if let Some(attempt) = prune {

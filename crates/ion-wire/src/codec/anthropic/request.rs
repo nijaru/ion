@@ -19,6 +19,14 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let ids = Ids::new(&req.messages, IdFormat::Messages);
     let mut msgs: Vec<(&str, Vec<Value>)> = Vec::new();
     let mut media = Vec::new();
+    let mut current: Vec<_> = req.inactive_tools.iter().map(|t| t.name.clone()).collect();
+    current.sort_unstable();
+    let history = req.tool_history.as_deref().unwrap_or_default();
+    let initial = history.first().map_or(&current, |p| &p.disabled);
+    let tools = declarations(req, initial, history)?;
+    let mut offered = initial;
+    let mut periods = history.iter().peekable();
+    let mut answers = 0;
     for msg in &req.messages {
         if msg.role == Role::System {
             sys.extend(
@@ -40,6 +48,19 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             .iter()
             .filter_map(|part| encode_part(part, msg.role, req, &ids, &mut media))
             .collect();
+        if msg.role == Role::Assistant {
+            answers += 1;
+            if !parts.is_empty() {
+                let disabled = periods.peek().map_or(&current, |p| &p.disabled);
+                change_tools(&mut msgs, offered, disabled)?;
+                offered = disabled;
+            }
+            if periods.next_if(|p| p.through == answers).is_some()
+                && periods.peek().is_some_and(|p| p.through <= answers)
+            {
+                return Err(WireError::InvalidRequest("unordered tool history".into()));
+            }
+        }
         if parts.is_empty() {
             continue;
         }
@@ -54,6 +75,12 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     if let Some((_, parts)) = msgs.last_mut() {
         parts.append(&mut media);
     }
+    if periods.next().is_some() {
+        return Err(WireError::InvalidRequest(
+            "tool history exceeds conversation".into(),
+        ));
+    }
+    change_tools(&mut msgs, offered, &current)?;
     for (_, parts) in msgs
         .iter_mut()
         .rev()
@@ -79,17 +106,80 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         cache(block);
         out["system"] = json!(sys);
     }
-    if !req.tools.is_empty() {
-        out["tools"] = json!(
-            req.tools
-                .iter()
-                .map(|t| json!({
-                    "name":t.name,"description":t.description,"input_schema":t.schema
-                }))
-                .collect::<Vec<_>>()
-        );
+    if !tools.is_empty() {
+        out["tools"] = Value::Array(tools);
     }
     Ok(out)
+}
+
+fn declarations(
+    req: &Request,
+    initial: &[String],
+    history: &[crate::ToolPeriod],
+) -> Result<Vec<Value>, WireError> {
+    let mut specs: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
+    if req.tool_history.is_some() || !req.inactive_tools.is_empty() {
+        specs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        if specs.windows(2).any(|w| w[0].name == w[1].name)
+            || history.iter().any(|p| {
+                p.disabled.windows(2).any(|w| w[0] >= w[1])
+                    || p.disabled
+                        .iter()
+                        .any(|name| specs.binary_search_by(|t| t.name.cmp(name)).is_err())
+            })
+        {
+            return Err(WireError::InvalidRequest(
+                "invalid inline tool reference".into(),
+            ));
+        }
+    }
+    let mut tools: Vec<_> = specs
+        .iter()
+        .map(|t| {
+            let mut tool =
+                json!({"name":t.name,"description":t.description,"input_schema":t.schema});
+            if initial.contains(&t.name) {
+                tool["defer_loading"] = json!(true);
+            }
+            tool
+        })
+        .collect();
+    if req.tool_history.is_some() && initial.is_empty() && !tools.is_empty() {
+        // Without a deferred declaration Anthropic adds hidden scaffolding
+        // only on the first change, invalidating the earlier prefix.
+        let mut n = 0;
+        let mut name = "__ion_deferred".to_owned();
+        while specs.binary_search_by(|t| t.name.cmp(&name)).is_ok() {
+            n += 1;
+            name = format!("__ion_deferred_{n}");
+        }
+        tools.push(json!({"name":name, "defer_loading":true,
+            "input_schema":{"type":"object","properties":{}}}));
+    }
+    Ok(tools)
+}
+
+fn change_tools(
+    msgs: &mut Vec<(&str, Vec<Value>)>,
+    old: &[String],
+    new: &[String],
+) -> Result<(), WireError> {
+    if old == new {
+        return Ok(());
+    }
+    if !matches!(msgs.last(), Some(("user", _))) {
+        return Err(WireError::InvalidRequest(
+            "inline tool change requires user input or tool results".into(),
+        ));
+    }
+    let mut blocks = Vec::new();
+    for (kind, names, except) in [("tool_removal", new, old), ("tool_addition", old, new)] {
+        for name in names.iter().filter(|name| !except.contains(name)) {
+            blocks.push(json!({"type":kind,"tool":{"type":"tool_reference","name":name}}));
+        }
+    }
+    msgs.push(("system", blocks));
+    Ok(())
 }
 
 fn adaptive_effort(model: &str, level: Effort) -> Option<&'static str> {

@@ -230,6 +230,13 @@ pub struct Continuation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPeriod {
+    /// Number of projected assistant messages through the end of this period.
+    pub through: usize,
+    pub disabled: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub model: ModelRef,
     pub system: Vec<String>,
@@ -238,6 +245,10 @@ pub struct Request {
     pub tools: Vec<ToolSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inactive_tools: Vec<ToolSpec>,
+    /// Some from the first request on routes with inline tool changes, even
+    /// before the first change, so the transport can stabilize its prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_history: Option<Vec<ToolPeriod>>,
     pub max_output: u32,
     pub effort: Option<Effort>,
     pub continuation: Option<Continuation>,
@@ -403,6 +414,9 @@ fn hash_params(req: &Request) -> Sha256 {
         &mut hash,
         json!([req.model, req.system, req.tools, req.max_output, req.effort]),
     );
+    if req.tool_history.is_some() {
+        frame(&mut hash, json!({"tool_history":req.tool_history}));
+    }
     if !req.inactive_tools.is_empty() {
         frame(&mut hash, json!({"inactive_tools": req.inactive_tools}));
     }
