@@ -1,5 +1,5 @@
 use super::output::Sender;
-use ion_core::{Entry, TurnId, TurnOutcome};
+use ion_core::{TurnId, TurnOutcome};
 use ion_runtime::{Notice, Observer};
 use ion_wire::Message;
 use serde_json::{Value, json};
@@ -100,20 +100,16 @@ pub(super) async fn replay(
     tx: &Sender,
     updates: &mut Updates,
     history: bool,
-) -> Result<Option<TurnId>, ProtoError> {
+) -> Result<(), ProtoError> {
     let through = bound.opened.session.status().await?.0;
-    let mut ended = None;
     while updates.seq < through {
         let records = bound.opened.session.page(updates.seq, 8).await?;
         if records.is_empty() {
             return Err(ProtoError::HistoryGap(updates.seq.0.saturating_add(1)));
         }
         for rec in records.iter().take_while(|rec| rec.seq <= through) {
-            if let Entry::TurnEnded { turn, .. } = rec.entry {
-                ended = Some(turn);
-            }
             updates.record(tx, &bound.id, rec, history).await?;
         }
     }
-    Ok(ended)
+    Ok(())
 }

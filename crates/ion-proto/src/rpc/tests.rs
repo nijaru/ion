@@ -142,56 +142,32 @@ async fn interrupt_bypasses_saturated_pending_bytes() {
     .unwrap();
     let session = rt.open_memory().await.unwrap();
     {
-        use tokio::io::{AsyncWriteExt, duplex};
-
+        use tokio::io::{AsyncReadExt, duplex};
         let (tx, mut rx) = mpsc::channel(1);
         tx.send(Vec::new()).await.unwrap();
-        let (mut input, peer) = duplex(64 * 1024);
-        let (hold, held) = tokio::sync::oneshot::channel::<()>();
-        let (written, written_rx) = tokio::sync::oneshot::channel::<()>();
-        let writer = tokio::spawn(async move {
-            let big = "x".repeat(4_190_000);
-            for i in 0..4 {
-                let line = serde_json::json!({"id": format!("s{i}"), "cmd": "submit", "text": big})
-                    .to_string()
-                    + "\n";
-                input.write_all(line.as_bytes()).await.unwrap();
-            }
-            let stop =
-                serde_json::json!({"id": "stop", "cmd": "interrupt", "pad": "y".repeat(100_000)})
-                    .to_string()
-                    + "\n";
-            input.write_all(stop.as_bytes()).await.unwrap();
-            let _ = written.send(());
-            // Keep the transport open until the interrupt reply lands:
-            // EOF discards outstanding reply waits by design.
-            let _ = held.await;
-            input.shutdown().await.unwrap();
-        });
-        let mut written_rx = written_rx;
-        let mut reader = BufReader::new(peer);
+        // Saturate the real byte gate, not the model or the journal. The open
+        // tail prevents EOF from discarding replies before we drain them.
+        let mut frame = br#"{"cmd":"status"}"#.to_vec();
+        frame.resize(MAX_LINE_BYTES, b' ');
+        frame.push(b'\n');
+        let mut frames = frame.repeat(MAX_PENDING_BYTES / MAX_LINE_BYTES);
+        frames.extend_from_slice(b"{\"id\":\"stop\",\"cmd\":\"interrupt\"}\n");
+        let (input, peer) = duplex(1);
+        let mut reader = frames.as_slice().chain(BufReader::new(peer));
         let mut cmd = std::pin::pin!(commands(&session, &mut reader, &tx));
-        // Saturate pending bytes before draining anything: submit futures
-        // stay parked on the full reply channel, so their bytes all count
-        // when the interrupt frame reaches the gate.
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            tokio::select! {
-                biased;
-                _end = &mut cmd => panic!("command loop ended before interrupt reply"),
-                _ = &mut written_rx => {}
-            }
-        })
-        .await
-        .unwrap();
-        let stop = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::select! {
+            biased;
+            _ = &mut cmd => panic!("interrupt rejected at the byte limit"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(rx.recv().await, Some(Vec::new()));
+        let stop = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 tokio::select! {
                     biased;
-                    _end = &mut cmd => panic!("command loop ended before interrupt reply"),
+                    _ = &mut cmd => panic!("command loop ended before interrupt reply"),
                     frame = rx.recv() => {
-                        let frame = frame.unwrap();
-                        if frame.is_empty() { continue; }
-                        let reply: Reply = serde_json::from_slice(&frame).unwrap();
+                        let reply: Reply = serde_json::from_slice(&frame.unwrap()).unwrap();
                         if reply.id.as_deref() == Some("stop") {
                             break reply;
                         }
@@ -202,14 +178,8 @@ async fn interrupt_bypasses_saturated_pending_bytes() {
         .await
         .unwrap();
         assert!(matches!(stop.response, Response::Interrupted { .. }));
-        let _ = hold.send(());
-        writer.await.unwrap();
-        assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), &mut cmd)
-                .await
-                .unwrap(),
-            Ok(End::Eof)
-        ));
+        drop(input);
+        assert!(matches!(cmd.await, Ok(End::Eof)));
     }
     session.close().await.unwrap();
 }
