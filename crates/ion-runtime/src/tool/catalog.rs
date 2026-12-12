@@ -12,73 +12,100 @@ use jsonschema::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{RuntimeError, Tool, ToolError};
+use crate::{RuntimeError, Tool, ToolError, actor::EffectTracker};
 
+#[derive(Default)]
+struct State {
+    active: ToolCatalog,
+    staged: Option<Arc<ToolCatalog>>,
+}
+
+impl State {
+    fn current(&self) -> &ToolCatalog {
+        self.staged.as_deref().unwrap_or(&self.active)
+    }
+}
+
+/// Session handles track the active catalog. Tool handles read the frozen
+/// attempt and can only begin writes while their own call is running.
 #[derive(Clone, Default)]
 pub struct CatalogHandle {
-    staged: Arc<Mutex<Option<Arc<ToolCatalog>>>>,
+    state: Arc<Mutex<State>>,
     ceiling: Option<ToolCatalog>,
-    active: Arc<Mutex<ToolCatalog>>,
+    scope: Option<(ToolCatalog, EffectTracker)>,
 }
 
 impl CatalogHandle {
     pub(crate) fn new(active: ToolCatalog) -> Self {
         Self {
-            staged: Arc::default(),
+            state: Arc::new(Mutex::new(State {
+                active,
+                staged: None,
+            })),
             ceiling: None,
-            active: Arc::new(Mutex::new(active)),
+            scope: None,
         }
-    }
-
-    pub(crate) fn with_active(&self, active: ToolCatalog) -> Self {
-        Self {
-            staged: self.staged.clone(),
-            ceiling: self.ceiling.clone(),
-            active: Arc::new(Mutex::new(active)),
-        }
-    }
-
-    pub(crate) fn staged(&self) -> Option<Arc<ToolCatalog>> {
-        self.staged
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
-    }
-
-    pub(crate) fn publish(&self, expected: Option<&Arc<ToolCatalog>>, tools: ToolCatalog) {
-        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        // A caller can re-stage even the same catalog while a commit is in flight.
-        if let (Some(old), Some(current)) = (expected, staged.as_ref())
-            && Arc::ptr_eq(old, current)
-        {
-            *staged = None;
-        }
-        *self.active.lock().unwrap_or_else(|err| err.into_inner()) = tools;
-    }
-
-    /// Returns the tools callable in this attempt, excluding staged changes.
-    pub(crate) fn specs(&self) -> Vec<ToolSpec> {
-        self.active
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .specs()
-            .cloned()
-            .collect()
-    }
-
-    pub fn iter_specs(&self) -> impl ExactSizeIterator<Item = ToolSpec> {
-        self.specs().into_iter()
     }
 
     pub(crate) fn restricted(tools: ToolCatalog) -> Self {
         Self {
-            staged: Arc::default(),
             ceiling: Some(tools.clone()),
-            active: Arc::new(Mutex::new(tools)),
+            ..Self::new(tools)
         }
     }
 
-    pub fn stage(&self, tools: ToolCatalog) {
+    pub(crate) fn scoped(&self, active: ToolCatalog, tracker: EffectTracker) -> Self {
+        Self {
+            state: self.state.clone(),
+            ceiling: self.ceiling.clone(),
+            scope: Some((active, tracker)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn register(&self) -> Result<Option<crate::actor::EffectGuard>, ToolError> {
+        self.scope
+            .as_ref()
+            .map(|(_, tracker)| tracker.register())
+            .transpose()
+    }
+
+    pub(crate) fn staged(&self) -> Option<Arc<ToolCatalog>> {
+        self.lock().staged.clone()
+    }
+
+    pub(crate) fn publish(&self, expected: Option<&Arc<ToolCatalog>>, tools: ToolCatalog) {
+        let mut state = self.lock();
+        // A caller can re-stage even the same catalog while a commit is in flight.
+        if let (Some(old), Some(current)) = (expected, state.staged.as_ref())
+            && Arc::ptr_eq(old, current)
+        {
+            state.staged = None;
+        }
+        let retired = std::mem::replace(&mut state.active, tools);
+        drop(state);
+        drop(retired);
+    }
+
+    /// Returns the tools callable in this attempt, excluding staged changes.
+    pub fn iter_specs(&self) -> impl ExactSizeIterator<Item = ToolSpec> {
+        let active = match &self.scope {
+            Some((tools, _)) => tools.clone(),
+            None => self.lock().active.clone(),
+        };
+        active.specs().cloned().collect::<Vec<_>>().into_iter()
+    }
+
+    pub fn stage(&self, tools: ToolCatalog) -> Result<(), ToolError> {
+        let _guard = self.register()?;
+        self.replace(tools);
+        Ok(())
+    }
+
+    pub(crate) fn replace(&self, tools: ToolCatalog) {
         let tools = match &self.ceiling {
             Some(ceiling) => ToolCatalog(Arc::new(
                 ceiling
@@ -90,7 +117,9 @@ impl CatalogHandle {
             )),
             None => tools,
         };
-        *self.staged.lock().unwrap_or_else(|err| err.into_inner()) = Some(Arc::new(tools));
+        // A tool destructor may itself access the catalog.
+        let retired = self.lock().staged.replace(Arc::new(tools));
+        drop(retired);
     }
 
     /// Merges registrations into this session's staged or current catalog.
@@ -120,23 +149,15 @@ impl CatalogHandle {
         })
     }
 
-    fn current(&self, staged: Option<&ToolCatalog>) -> ToolCatalog {
-        staged.cloned().unwrap_or_else(|| {
-            self.active
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone()
-        })
-    }
-
     fn extend_checked(
         &self,
         tools: Vec<Arc<dyn Tool>>,
         check: impl FnOnce(&BTreeMap<String, Arc<Registered>>) -> Result<(), RuntimeError>,
     ) -> Result<Vec<String>, RuntimeError> {
+        let _guard = self.register()?;
         let tools = ToolCatalog::new(tools)?;
-        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = self.current(staged.as_deref()).0.as_ref().clone();
+        let mut state = self.lock();
+        let mut next = state.current().0.as_ref().clone();
         let mut accepted = Vec::new();
         for (name, entry) in tools.0.iter() {
             let entry = if let Some(ceiling) = &self.ceiling {
@@ -164,7 +185,9 @@ impl CatalogHandle {
         }
         if !accepted.is_empty() {
             check(&next)?;
-            *staged = Some(Arc::new(ToolCatalog(Arc::new(next))));
+            let retired = state.staged.replace(Arc::new(ToolCatalog(Arc::new(next))));
+            drop(state);
+            drop(retired);
         }
         Ok(accepted)
     }
@@ -175,10 +198,8 @@ impl CatalogHandle {
         identity_prefix: &str,
         mut lookup: impl FnMut(&str) -> Option<Arc<dyn Tool>>,
     ) -> Result<(), RuntimeError> {
-        let snapshot = {
-            let staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-            self.current(staged.as_deref())
-        };
+        let _guard = self.register()?;
+        let snapshot = self.lock().current().clone();
         // Host callbacks can stage more tools. Never hold the catalog locks
         // over lookup, metadata collection or schema compilation.
         let mut changes = Vec::new();
@@ -206,8 +227,8 @@ impl CatalogHandle {
         if changes.is_empty() {
             return Ok(());
         }
-        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
-        let current = self.current(staged.as_deref());
+        let mut state = self.lock();
+        let current = state.current();
         let mut next = None;
         for (old, replacement) in &changes {
             let name = &old.spec.name;
@@ -226,7 +247,7 @@ impl CatalogHandle {
             }
         }
         if let Some(next) = next {
-            *staged = Some(Arc::new(ToolCatalog(Arc::new(next))));
+            state.staged = Some(Arc::new(ToolCatalog(Arc::new(next))));
         }
         Ok(())
     }
@@ -426,7 +447,7 @@ fn refresh_keeps_concurrent_replacements_and_retires_unchanged_entries() {
     let catalog = CatalogHandle::new(initial);
     catalog
         .reconcile("remote", |name| {
-            assert!(catalog.staged.try_lock().is_ok());
+            assert!(catalog.state.try_lock().is_ok());
             if name == "a" {
                 catalog
                     .extend(vec![tool("a", "new"), tool("c", "added")])
@@ -445,9 +466,9 @@ fn refresh_keeps_concurrent_replacements_and_retires_unchanged_entries() {
 fn publication_only_consumes_the_stage_it_prepared() {
     let catalog = CatalogHandle::default();
     let tools = ToolCatalog::default();
-    catalog.stage(tools.clone());
+    catalog.stage(tools.clone()).unwrap();
     let prepared = catalog.staged().unwrap();
-    catalog.stage(tools.clone());
+    catalog.stage(tools.clone()).unwrap();
     catalog.publish(Some(&prepared), tools.clone());
     let newer = catalog.staged().unwrap();
     assert!(!Arc::ptr_eq(&prepared, &newer));

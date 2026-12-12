@@ -238,11 +238,14 @@ impl SessionActor {
             ctx.compact = Some(Arc::default());
         }
         let port = self.store.port();
+        let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
         ctx.scope = Some(super::Scope {
-            tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
             port,
             profile: self.profile.clone(),
-            catalog: self.catalog.with_active(self.profile.tools.clone()),
+            catalog: self
+                .catalog
+                .scoped(self.profile.tools.clone(), tracker.clone()),
+            tracker,
             path: self.path.clone(),
             session: self.id.clone(),
             children: self.children.clone(),

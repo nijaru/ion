@@ -350,7 +350,7 @@ impl Session {
     }
 
     pub fn stage_tools(&self, tools: ToolCatalog) {
-        self.catalog.stage(tools);
+        self.catalog.replace(tools);
     }
 
     pub fn catalog(&self) -> &crate::CatalogHandle {

@@ -157,6 +157,7 @@ impl ToolContext {
         }
     }
 
+    /// Clones keep the frozen view, not permission to write after the call ends.
     pub fn catalog(&self) -> Option<&crate::CatalogHandle> {
         self.scope.as_ref().map(crate::actor::Scope::catalog)
     }

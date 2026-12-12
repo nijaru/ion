@@ -173,7 +173,7 @@ async fn stage_tools_keeps_the_current_batch_frozen_and_commits_next_authority()
         move |_: Value, ctx: ToolContext| {
             let tools = discovered.clone();
             async move {
-                ctx.catalog().unwrap().stage(tools);
+                ctx.catalog().unwrap().stage(tools)?;
                 assert!(ctx.invoke_tool("discovered", json!({})).await.is_err());
                 Ok(ToolOutput::default())
             }
@@ -361,6 +361,74 @@ impl Approval for Approve {
     fn approve<'a>(&'a self, call: &'a PreToolCall, why: &'a str) -> HookFuture<'a, bool> {
         Box::pin(async move { Ok(call.args == json!({"n":7}) && why == "confirm inner") })
     }
+}
+
+#[tokio::test]
+async fn catalog_writes_end_with_each_tool_call() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let inner = {
+        let tx = tx.clone();
+        fn_tool(spec("inner"), move |_: Value, ctx: ToolContext| {
+            tx.send(ctx.catalog().unwrap().clone()).unwrap();
+            async { Ok(ToolOutput::default()) }
+        })
+    };
+    let go = Arc::new(tokio::sync::Notify::new());
+    let resume = go.clone();
+    let outer = fn_tool(spec("outer"), move |_: Value, ctx: ToolContext| {
+        let tx = tx.clone();
+        let resume = resume.clone();
+        async move {
+            ctx.invoke_tool("inner", json!({})).await?;
+            tx.send(ctx.catalog().unwrap().clone()).unwrap();
+            resume.notified().await;
+            Ok(ToolOutput::default())
+        }
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            calls(vec![call("1", "outer", json!({}))]),
+            say("done"),
+            say("next"),
+        ]),
+        model(),
+    )
+    .tools(vec![Arc::new(outer), Arc::new(inner)])
+    .build()
+    .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let turn = s.submit(input("run")).await.unwrap().turn();
+    let (inner, outer) = tokio::time::timeout(Duration::from_secs(5), async {
+        (rx.recv().await.unwrap(), rx.recv().await.unwrap())
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        inner.extend(vec![unit("late")]),
+        Err(RuntimeError::Tool(ToolError::Cancelled))
+    ));
+    outer.extend(vec![unit("during")]).unwrap();
+    go.notify_one();
+    s.wait_task(turn).await.unwrap();
+    assert!(matches!(
+        outer.extend(vec![unit("late")]),
+        Err(RuntimeError::Tool(ToolError::Cancelled))
+    ));
+    assert!(matches!(
+        outer.stage(ToolCatalog::default()),
+        Err(ToolError::Cancelled)
+    ));
+    assert!(matches!(
+        outer.reconcile("", |_| panic!("late lookup")),
+        Err(RuntimeError::Tool(ToolError::Cancelled))
+    ));
+    assert!(!outer.iter_specs().any(|t| t.name == "during"));
+    assert!(s.catalog().iter_specs().any(|t| t.name == "during"));
+    s.catalog().extend(vec![unit("owner")]).unwrap();
+    s.prompt("next").await.unwrap();
+    let names = s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>();
+    assert_eq!(names, ["during", "inner", "outer", "owner"]);
+    s.close().await.unwrap();
 }
 
 #[tokio::test]

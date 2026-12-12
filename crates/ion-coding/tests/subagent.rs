@@ -197,7 +197,7 @@ async fn catalog_staging_cannot_expand_child_authority() {
     let search = probe("mcp_search", |_, ctx| async move {
         ctx.catalog()
             .unwrap()
-            .stage(ToolCatalog::new([Arc::new(WriteTool::default()) as Arc<dyn Tool>]).unwrap());
+            .stage(ToolCatalog::new([Arc::new(WriteTool::default()) as Arc<dyn Tool>]).unwrap())?;
         Ok(ToolOutput::default())
     });
     let mut ts = tools();

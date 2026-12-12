@@ -262,6 +262,9 @@ impl Scope {
         let occ = self.custody(result)?;
         self.occ = occ;
         self.tracker = EffectTracker::new(self.port.clone(), self.cancel.clone());
+        self.catalog = self
+            .catalog
+            .scoped(self.profile.tools.clone(), self.tracker.clone());
         ctx.scope = Some(self.clone());
         let call = work::Call {
             generation,

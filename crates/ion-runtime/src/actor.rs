@@ -32,8 +32,8 @@ use crate::{
     CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionStatus, ToolCatalog,
 };
 pub(crate) use progress::Progress;
-pub(crate) use scope::EffectTracker;
 pub(crate) use scope::{EFFECT, Scope};
+pub(crate) use scope::{EffectGuard, EffectTracker};
 use store::Store;
 
 const COMMANDS: usize = 64;
