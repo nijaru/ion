@@ -62,12 +62,12 @@ impl super::TuiApp {
     pub(super) fn sync_status(&mut self, st: &ion_runtime::SessionStatus) {
         self.admission_failed();
         self.set_compacting(st.compacting);
-        if let Some(turn) = st.active_turn {
+        if let Some(turn) = st.active_turn() {
             self.activate(turn);
         } else if let Some(turn) = self.active {
             self.settle(turn);
         }
-        self.operator = st.operator;
-        self.passive = st.passive;
+        self.operator = st.operator();
+        self.passive = st.passive();
     }
 }

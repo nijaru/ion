@@ -316,16 +316,4 @@ impl Session {
             page: Default::default(),
         }
     }
-
-    pub async fn recovery(&self) -> Result<Option<RecoveryProof>, RuntimeError> {
-        let status = self.status_detail().await?;
-        if !status.passive {
-            return Ok(None);
-        }
-        Ok(Some(RecoveryProof::CustodyLost {
-            session_id: self.id().clone(),
-            turn: status.active_turn.ok_or(MachineError::NoActiveTurn)?,
-            generation: status.generation.ok_or(MachineError::NoActiveTurn)?,
-        }))
-    }
 }

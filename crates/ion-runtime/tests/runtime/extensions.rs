@@ -581,19 +581,25 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
         .unwrap();
     let s = rt.open_existing(&path).await.unwrap();
     let status = s.status_detail().await.unwrap();
-    assert!(status.passive);
+    assert!(status.passive());
     let authority = s.passive_authority().await.unwrap().unwrap();
     assert!(authority.tools().iter().any(|tool| tool.name == name));
-    let proof = || RecoveryProof::CustodyLost {
-        session_id: s.id().clone(),
-        turn,
-        generation: status.generation.unwrap(),
-    };
+    let proof = || status.recovery().unwrap();
     assert!(matches!(
         s.resume(proof(), Default::default()).await,
         Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
     ));
     s.stage_tools(ToolCatalog::new([discover, deferred]).unwrap());
+    let stale = RecoveryProof::CustodyLost {
+        session_id: s.id().clone(),
+        turn,
+        generation: status.generation().unwrap() - 1,
+    };
+    assert!(matches!(
+        s.resume(stale, Default::default()).await,
+        Err(RuntimeError::Machine(MachineError::StaleGeneration))
+    ));
+    assert!(!s.catalog().iter_specs().any(|t| t.name == name));
     assert_eq!(
         s.resume(proof(), Default::default()).await.unwrap(),
         Some(turn)

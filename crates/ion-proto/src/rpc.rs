@@ -342,15 +342,13 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             turn,
         } => {
             let status = session.status_detail().await?;
-            let active = status.active_turn.filter(|_| status.passive);
+            let active = status.active_turn().filter(|_| status.passive());
             if turn.is_some() && turn != active {
                 return Err(ProtoError::InvalidRequest(
                     "turn must match the passive turn",
                 ));
             }
-            if !status.passive
-                && let Some(turn) = status.active_turn
-            {
+            if let Some(turn) = status.running_turn() {
                 return Err(RuntimeError::from(MachineError::TurnActive(turn)).into());
             }
             let turn = match active {
@@ -374,10 +372,10 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
             let st = session.status_detail().await?;
             Response::Status {
                 rev: st.rev,
-                active_turn: st.active_turn,
-                passive: st.passive,
+                active_turn: st.active_turn(),
+                passive: st.passive(),
                 compacting: st.compacting,
-                generation: st.generation,
+                generation: st.generation(),
             }
         }
         Command::Entries { .. } | Command::Close { .. } => {

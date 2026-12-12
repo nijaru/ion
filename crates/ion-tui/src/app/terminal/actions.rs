@@ -240,11 +240,11 @@ async fn session_info(
     let path = session
         .history_path()
         .map_or_else(|| "in memory".into(), |p| p.display().to_string());
-    let state = if status.passive {
+    let state = if status.passive() {
         "paused — /recover"
     } else if status.compacting {
         "compacting"
-    } else if status.active_turn.is_some() {
+    } else if status.active_turn().is_some() {
         "active"
     } else {
         "idle"

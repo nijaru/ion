@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use ion_core::{Event, Journal, RecoveryProof, SessionId, SqliteJournal, TurnMachine, WallMs};
+use ion_core::{Event, Journal, MachineError, SessionId, SqliteJournal, TurnMachine, WallMs};
 use ion_runtime::{
     CancellationToken, ReplayPolicy, RestoreTools, RestoredTools, Runtime, RuntimeError,
     ScriptedProvider, ToolOutput, ToolSpec, fn_tool,
@@ -33,6 +33,70 @@ impl RestoreTools for Gated {
             Ok(Vec::new())
         })
     }
+}
+
+fn interrupted(rt: &Runtime, path: &std::path::Path) -> SqliteJournal {
+    let mut db = SqliteJournal::open_new(path, SessionId("paused".into())).unwrap();
+    let cut = TurnMachine::step(
+        &db.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: input("pending"),
+            authority: rt.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    db.commit(cut.plan.unwrap()).unwrap();
+    db
+}
+
+#[tokio::test]
+async fn a_snapshot_cannot_recover_a_later_generation_of_the_same_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("paused.db");
+    let script = Arc::new(ScriptedProvider::new([say("must not request")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .build()
+        .unwrap()
+        .with_tool_restorer(Arc::new(Gated::default()));
+    drop(interrupted(&rt, &path));
+    let s = rt.open_existing(&path).await.unwrap();
+    let snapshot = s.status_detail().await.unwrap();
+    s.close().await.unwrap();
+    {
+        // Lose custody again after committing recovery but before dispatch.
+        let mut db = SqliteJournal::open_existing(&path).unwrap();
+        let cut = TurnMachine::step(
+            &db.head().unwrap(),
+            None,
+            Event::Resume {
+                proof: snapshot.recovery().unwrap(),
+                authority: rt.profile().authority(),
+                wall_ms: WallMs(2),
+            },
+        )
+        .unwrap();
+        db.commit(cut.plan.unwrap()).unwrap();
+    }
+
+    let s = rt.open_existing(&path).await.unwrap();
+    let before = s.status_detail().await.unwrap();
+    assert_eq!(before.active_turn(), snapshot.active_turn());
+    assert_eq!(before.generation(), Some(2));
+    assert!(matches!(
+        timeout(
+            Duration::from_secs(5),
+            s.resume(snapshot.recovery().unwrap(), Default::default())
+        )
+        .await
+        .unwrap(),
+        Err(RuntimeError::Machine(MachineError::StaleGeneration))
+    ));
+    assert_eq!(s.status_detail().await.unwrap(), before);
+    s.close().await.unwrap();
+    assert!(script.requests().is_empty());
 }
 
 async fn cancel_during_restore(interrupt: bool) {
@@ -62,19 +126,7 @@ async fn cancel_during_restore(interrupt: bool) {
         .build()
         .unwrap()
         .with_tool_restorer(gated.clone());
-    let mut db = SqliteJournal::open_new(&path, SessionId("paused".into())).unwrap();
-    let cut = TurnMachine::step(
-        &db.head().unwrap(),
-        None,
-        Event::Submit {
-            key: None,
-            input: input("pending"),
-            authority: rt.profile().authority(),
-            wall_ms: WallMs(1),
-        },
-    )
-    .unwrap();
-    db.commit(cut.plan.unwrap()).unwrap();
+    let mut db = interrupted(&rt, &path);
     if interrupt {
         let head = db.head().unwrap();
         let active = head.active.as_ref().unwrap();
@@ -97,11 +149,7 @@ async fn cancel_during_restore(interrupt: bool) {
     let s = rt.open_existing(&path).await.unwrap();
     let before = s.status_detail().await.unwrap();
     let cancel = CancellationToken::new();
-    let proof = RecoveryProof::CustodyLost {
-        session_id: s.id().clone(),
-        turn: before.active_turn.unwrap(),
-        generation: before.generation.unwrap(),
-    };
+    let proof = before.recovery().unwrap();
     let (out, ()) = timeout(Duration::from_secs(5), async {
         tokio::join!(s.resume(proof, cancel.clone()), async {
             gated.entered.notified().await;

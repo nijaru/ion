@@ -1,4 +1,4 @@
-use ion_core::{JournalError, MachineError, RecoveryProof, TurnId};
+use ion_core::{JournalError, MachineError, TurnId};
 use ion_runtime::{CancellationToken, RuntimeError, Session, ToolError};
 use ion_wire::{ContentPart, Message, Role};
 
@@ -17,28 +17,6 @@ pub(super) async fn open_status(session: &Session, app: &mut TuiApp) -> Result<(
     let st = session.status_detail().await?;
     app.sync_status(&st);
     Ok(())
-}
-
-async fn resume(
-    session: &Session,
-    cancel: CancellationToken,
-) -> Result<Option<TurnId>, RuntimeError> {
-    let st = session.status_detail().await?;
-    match (st.passive, st.active_turn, st.generation) {
-        (true, Some(turn), Some(generation)) => {
-            session
-                .resume(
-                    RecoveryProof::CustodyLost {
-                        session_id: session.id().clone(),
-                        turn,
-                        generation,
-                    },
-                    cancel,
-                )
-                .await
-        }
-        _ => Ok(None),
-    }
 }
 
 pub(super) async fn execute(
@@ -83,7 +61,11 @@ pub(super) async fn execute(
                 )))
             }
         }),
-        Action::Resume => resume(session, cancel).await,
+        Action::Resume => match session.recovery().await {
+            Ok(Some(proof)) => session.resume(proof, cancel).await,
+            Ok(None) => Ok(None),
+            Err(err) => Err(err),
+        },
         _ => Err(RuntimeError::InvalidConfig("invalid session action".into())),
     };
     (action, res)

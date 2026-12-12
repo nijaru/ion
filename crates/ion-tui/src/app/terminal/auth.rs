@@ -55,7 +55,7 @@ pub(super) async fn login<W: Write>(
     let status = session.status_detail().await?;
     if status.compacting
         || app.manual_compact != crate::app::turns::Admission::Idle
-        || (status.active_turn.is_some() && !status.passive)
+        || status.running_turn().is_some()
     {
         app.status = Some("Wait for the current turn to finish before signing in".into());
         return Ok(());
@@ -202,7 +202,7 @@ pub(super) async fn logout(
         let status = session.status_detail().await?;
         if status.compacting
             || app.manual_compact != crate::app::turns::Admission::Idle
-            || (status.active_turn.is_some() && !status.passive)
+            || status.running_turn().is_some()
         {
             app.status = Some("Wait for the current turn to finish before signing out".into());
             return Ok(());

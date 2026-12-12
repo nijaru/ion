@@ -73,12 +73,70 @@ impl Runtime {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStatus {
     pub rev: Seq,
-    pub active_turn: Option<TurnId>,
-    pub operator: bool,
-    pub passive: bool,
     pub compacting: bool,
-    pub generation: Option<u64>,
     pub live: LiveTail,
+    active: Option<Active>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Active {
+    turn: TurnId,
+    generation: u64,
+    operator: bool,
+    lost_custody: Option<SessionId>,
+}
+
+impl SessionStatus {
+    pub(crate) fn from_head(
+        head: ion_core::JournalHead,
+        working: bool,
+        compacting: bool,
+        live: LiveTail,
+    ) -> Self {
+        Self {
+            rev: head.rev,
+            compacting,
+            live,
+            active: head.active.map(|a| Active {
+                turn: a.turn,
+                generation: a.generation,
+                operator: a.is_operator(),
+                lost_custody: (!working).then_some(head.session),
+            }),
+        }
+    }
+
+    pub fn active_turn(&self) -> Option<TurnId> {
+        self.active.as_ref().map(|a| a.turn)
+    }
+
+    pub fn running_turn(&self) -> Option<TurnId> {
+        self.active_turn().filter(|_| !self.passive())
+    }
+
+    pub fn generation(&self) -> Option<u64> {
+        self.active.as_ref().map(|a| a.generation)
+    }
+
+    pub fn operator(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.operator)
+    }
+
+    pub fn passive(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.lost_custody.is_some())
+    }
+
+    /// Bound to this snapshot. Resume rechecks the session, turn and generation.
+    pub fn recovery(&self) -> Option<RecoveryProof> {
+        let a = self.active.as_ref()?;
+        Some(RecoveryProof::CustodyLost {
+            session_id: a.lost_custody.clone()?,
+            turn: a.turn,
+            generation: a.generation,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -253,6 +311,11 @@ impl Session {
         self.settle(rx).await
     }
 
+    /// Inspect unfinished work without restoring tools or starting a turn.
+    pub async fn recovery(&self) -> Result<Option<RecoveryProof>, RuntimeError> {
+        Ok(self.status_detail().await?.recovery())
+    }
+
     /// Cancel prevents recovery admission; after admission, use `interrupt` to stop the turn.
     pub async fn resume(
         &self,
@@ -296,7 +359,7 @@ impl Session {
 
     pub async fn status(&self) -> Result<(Seq, Option<TurnId>), RuntimeError> {
         let status = self.status_detail().await?;
-        Ok((status.rev, status.active_turn))
+        Ok((status.rev, status.active_turn()))
     }
 
     pub async fn status_detail(&self) -> Result<SessionStatus, RuntimeError> {

@@ -70,20 +70,19 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
 
     let offline = Runtime::builder(Offline, model()).build().unwrap();
     let s = offline.open_existing(&path).await.unwrap();
-    assert!(s.status_detail().await.unwrap().passive);
+    let status = s.status_detail().await.unwrap();
+    assert!(status.operator());
+    let proof = status.recovery().unwrap();
+    assert_eq!(
+        proof,
+        RecoveryProof::CustodyLost {
+            session_id,
+            turn: TurnId(1),
+            generation: 1,
+        }
+    );
     assert_eq!(h.rev().unwrap(), rev);
-    let turn = s
-        .resume(
-            RecoveryProof::CustodyLost {
-                session_id,
-                turn: TurnId(1),
-                generation: 1,
-            },
-            Default::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let turn = s.resume(proof, Default::default()).await.unwrap().unwrap();
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Completed);
     assert!(h.unfinished_turn().unwrap().is_none());
     assert!(h.page(rev, 16).unwrap().iter().any(|r| matches!(

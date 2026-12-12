@@ -104,7 +104,7 @@ mod local {
                 || start.pick_session
                 || start.pick_login
                 || !session.settings().await?.model_available
-                || session.status_detail().await?.passive
+                || session.status_detail().await?.passive()
             {
                 app.hold_prompt(&text);
             } else {
@@ -173,7 +173,7 @@ mod local {
         app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
         if let Some(s) = &app.footer.settings {
             app.auto_compact = s.auto_compact;
-            if status.passive && !s.model_available && app.startup_notice.is_none() {
+            if status.passive() && !s.model_available && app.startup_notice.is_none() {
                 app.startup_notice = Some(format!(
                     "Paused turn requires {}/{}; run /login to recover or /new",
                     s.model.provider.0, s.model.model.0
@@ -196,8 +196,7 @@ mod local {
                 .set_price(s.model.clone(), app.footer.meta.pricing);
         }
         let mut task = status
-            .active_turn
-            .filter(|_| !status.passive)
+            .running_turn()
             .map(|turn| Box::pin(session.wait_task(turn)));
         let mut replay = Some(Box::pin(replay::read(
             session,

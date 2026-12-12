@@ -43,9 +43,10 @@ async fn passive_steer_and_wait_return_passive_turn() {
 
     let s = rt.open_existing(&path).await.unwrap();
     let status = s.status_detail().await.unwrap();
-    let turn = status.active_turn.unwrap();
-    assert!(status.passive);
-    assert_eq!(status.generation, Some(1));
+    let turn = status.active_turn().unwrap();
+    assert!(status.passive());
+    assert_eq!(status.running_turn(), None);
+    assert_eq!(status.generation(), Some(1));
     for key in [None, Some(RequestKey("draft".into()))] {
         assert!(matches!(s.steer(turn, key, input("draft")).await,
             Err(RuntimeError::PassiveTurn(t)) if t == turn));
@@ -57,25 +58,32 @@ async fn passive_steer_and_wait_return_passive_turn() {
     ));
     assert_eq!(s.status_detail().await.unwrap(), status);
 
-    let proof = RecoveryProof::CustodyLost {
-        session_id: s.id().clone(),
-        turn,
-        generation: status.generation.unwrap(),
-    };
+    let proof = status.recovery().unwrap();
+    assert_eq!(s.recovery().await.unwrap(), Some(proof.clone()));
+    assert_eq!(
+        proof,
+        RecoveryProof::CustodyLost {
+            session_id: s.id().clone(),
+            turn,
+            generation: 1,
+        }
+    );
     assert_eq!(
         s.resume(proof, Default::default()).await.unwrap(),
         Some(turn)
     );
     let status = s.status_detail().await.unwrap();
-    assert!(!status.passive);
-    assert_eq!(status.active_turn, Some(turn));
-    assert_eq!(status.generation, Some(2));
+    assert!(!status.passive());
+    assert_eq!(status.running_turn(), Some(turn));
+    assert_eq!(status.generation(), Some(2));
+    assert!(status.recovery().is_none());
     tx.send(()).unwrap();
     assert_eq!(s.wait(turn).await.unwrap().text, "resumed");
     let status = s.status_detail().await.unwrap();
-    assert!(!status.passive);
-    assert_eq!(status.active_turn, None);
-    assert_eq!(status.generation, None);
+    assert!(!status.passive());
+    assert_eq!(status.active_turn(), None);
+    assert_eq!(status.generation(), None);
+    assert!(s.recovery().await.unwrap().is_none());
     assert!(s.terminal_error().is_none());
     s.close().await.unwrap();
 }
@@ -429,7 +437,7 @@ async fn passive_keyed_retry_resolves_receipt_without_a_provider() {
     drop(db);
 
     let s = rt.open_existing(&path).await.unwrap();
-    assert!(s.status_detail().await.unwrap().passive);
+    assert!(s.status_detail().await.unwrap().passive());
     // The provider is unavailable, yet the committed key resolves its
     // receipt instead of failing authentication.
     let retry = s.submit_keyed(key.clone(), input("begin")).await.unwrap();

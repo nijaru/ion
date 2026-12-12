@@ -125,6 +125,8 @@ impl SessionActor {
                 None,
             )
         } else {
+            // Activation consumes staged tools before the machine checks the event.
+            proof.check(&head)?;
             self.require_model()?;
             self.activate();
             let mut profile = self.profile.clone();

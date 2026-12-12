@@ -97,9 +97,9 @@ pub(super) fn apply(app: &mut TuiApp, page: Page, host: &impl TuiHost) -> Option
         return Some(page.snapshot);
     }
     let status = page.snapshot.status;
-    app.observed.turn = status.active_turn;
+    app.observed.turn = status.active_turn();
     app.observed.rev = status.rev;
-    if let Some(turn) = status.active_turn {
+    if let Some(turn) = status.active_turn() {
         app.live(turn, status.rev, status.live);
         app.live_dirty = true;
     } else {

@@ -162,27 +162,20 @@ async fn drive(
 ) -> Result<Option<TurnSummary>> {
     let st = session.status_detail().await?;
     out.seq = st.rev;
-    let mut recovery = if st.passive {
-        let (Some(turn), Some(generation)) = (st.active_turn, st.generation) else {
-            return Err(
-                io::Error::other("interrupted session is missing its turn or generation").into(),
-            );
-        };
-        if !resume {
-            return Err(RunError::Passive {
-                turn: turn.0,
-                generation,
-            }
-            .into());
+    let mut recovery = st.recovery();
+    if !resume && let Some(proof) = recovery {
+        let (RecoveryProof::CustodyLost {
+            turn, generation, ..
         }
-        Some(RecoveryProof::CustodyLost {
-            session_id: session.id().clone(),
-            turn,
+        | RecoveryProof::Joined {
+            turn, generation, ..
+        }) = proof;
+        return Err(RunError::Passive {
+            turn: turn.0,
             generation,
-        })
-    } else {
-        None
-    };
+        }
+        .into());
+    }
     let mut prompts = prompts.into_iter().peekable();
     loop {
         if let Some(reason) = crate::ready_stop(stop.as_mut()).await {

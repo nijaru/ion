@@ -18,7 +18,7 @@ pub(super) async fn run(
         Ok(status) => status,
         Err(err) => return Ok(Err(Fault::runtime(err))),
     };
-    if status.passive {
+    if status.passive() {
         return Ok(Err(Fault::runtime(
             "session has an interrupted turn; reopen it in Ion and use /recover, or start a new session",
         )));

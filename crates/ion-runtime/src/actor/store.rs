@@ -320,16 +320,12 @@ impl Owner {
         working: bool,
         compacting: bool,
     ) -> Result<SessionStatus, RuntimeError> {
-        let head = self.journal().head()?;
-        Ok(SessionStatus {
-            rev: self.rev,
-            active_turn: self.turn,
-            operator: head.active.as_ref().is_some_and(|a| a.is_operator()),
-            passive: self.turn.is_some() && !working,
+        Ok(SessionStatus::from_head(
+            self.journal().head()?,
+            working,
             compacting,
-            generation: head.active.as_ref().map(|a| a.generation),
-            live: self.live.clone(),
-        })
+            self.live.clone(),
+        ))
     }
 
     pub(super) fn summary(&self, turn: TurnId) -> Result<Option<TurnSummary>, RuntimeError> {
