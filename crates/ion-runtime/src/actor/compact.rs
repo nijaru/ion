@@ -19,7 +19,10 @@ const CONTINUATION: &str = "Preserve the active user request, verified progress,
 pub(super) enum Mode {
     BeforeModel(TurnId, AttemptId),
     Overflow(TurnId, AttemptId, WireError),
-    Manual,
+    Manual {
+        cancel: CancellationToken,
+        tx: Option<super::Reply<CompactOutcome>>,
+    },
 }
 
 pub(super) struct Compacted {
@@ -110,14 +113,14 @@ impl SessionActor {
         if let Some(n) = tokens.filter(|_| window.is_some()) {
             self.publish(Notice::ContextTokens(n));
         }
-        self.room = super::batch::Room::new(
+        let room = super::batch::Room::new(
             p.context
                 .max_input_bytes
                 .saturating_sub(p.context.reply_reserve_bytes)
                 .saturating_sub(out.estimated_bytes),
         );
         let mut req = p.request(&self.id, out.messages);
-        self.sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
+        let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
             false
         } else {
@@ -146,15 +149,15 @@ impl SessionActor {
             .map(|scope| continuation::sent(&req, scope, p.model.clone()));
         req.continuation = continuation::attach(self.anchor.as_ref(), &req, scope, format);
         let port = self.store.port();
-        self.work = Some(Work {
-            join: tokio::spawn(async move {
-                Done::Model(
-                    turn,
-                    attempt,
-                    work::model(&p, p.provider.as_ref(), req, Some((&port, turn)), &cancel).await,
-                )
-            }),
-        });
+        self.work = Work::Model(tokio::spawn(async move {
+            Done::Model(
+                turn,
+                attempt,
+                sent_images,
+                room,
+                work::model(&p, p.provider.as_ref(), req, Some((&port, turn)), &cancel).await,
+            )
+        }));
         Ok(())
     }
 
@@ -164,10 +167,16 @@ impl SessionActor {
         continuation: Option<TurnId>,
     ) -> Result<(), RuntimeError> {
         let Some(turn) = continuation else {
-            self.compact(instructions, self.root.child_token()).await?;
+            self.start_compaction(
+                Mode::Manual {
+                    cancel: self.root.child_token(),
+                    tx: None,
+                },
+                instructions,
+            )
+            .await?;
             return Ok(());
         };
-        self.cancel = Some(self.root.child_token());
         self.activate_for_request(turn, AttemptId(1)).await?;
         let instructions = continuation_instructions(instructions);
         if !self
@@ -179,51 +188,45 @@ impl SessionActor {
         Ok(())
     }
 
-    pub(super) async fn compact(
-        &mut self,
-        instructions: Option<String>,
-        cancel: CancellationToken,
-    ) -> Result<bool, RuntimeError> {
-        self.cleanup_start = self.report.cleanup_errors.len();
-        self.cancel = Some(cancel);
-        let started = self.start_compaction(Mode::Manual, instructions).await;
-        if !matches!(started, Ok(true)) {
-            self.cancel = None;
-        }
-        started
-    }
-
     pub(super) async fn start_compaction(
         &mut self,
         mode: Mode,
         instructions: Option<String>,
     ) -> Result<bool, RuntimeError> {
-        let p = self.profile.clone();
-
-        if !self.profile.summarizer_available() {
-            return if matches!(mode, Mode::Manual) {
-                Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
-            } else {
-                Ok(false)
-            };
-        }
-        let cancel = self.token()?;
-        let Some((plan, fallback)) = self.context().plan(&mode, instructions).await? else {
+        let plan = if self.profile.summarizer_available() {
+            self.context().plan(&mode, instructions).await
+        } else if matches!(mode, Mode::Manual { .. }) {
+            Err(WireError::Auth("Compaction model unavailable; run /login".into()).into())
+        } else {
             return Ok(false);
         };
-        self.compacting = true;
+        let (plan, fallback) = match plan {
+            Ok(Some(plan)) => plan,
+            out => {
+                if let Mode::Manual { tx: Some(tx), .. } = mode {
+                    reply(tx, out.map(|_| CompactOutcome::NothingToCompact))?;
+                } else {
+                    out?;
+                }
+                return Ok(false);
+            }
+        };
+        if let Mode::Manual { cancel, .. } = &mode {
+            self.cleanup_start = self.report.cleanup_errors.len();
+            self.cancel = Some(cancel.clone());
+        }
+        let cancel = self.token()?;
         self.publish(Notice::Compacting(true));
+        let p = self.profile.clone();
         let id = self.id.0.clone();
-        self.work = Some(Work {
-            join: tokio::spawn(async move {
-                let summary = summarize(&p, plan, id, &cancel).await.map(Some);
-                Done::Compacted(Box::new(Compacted {
-                    mode,
-                    summary,
-                    fallback,
-                }))
-            }),
-        });
+        self.work = Work::Compact(tokio::spawn(async move {
+            let summary = summarize(&p, plan, id, &cancel).await.map(Some);
+            Done::Compacted(Box::new(Compacted {
+                mode,
+                summary,
+                fallback,
+            }))
+        }));
         Ok(true)
     }
 
@@ -243,7 +246,6 @@ impl SessionActor {
             self.commit_compaction(summary, out.fallback, overflow)
                 .await?
         };
-        self.compacting = false;
         self.publish(Notice::Compacting(false));
         match out.mode {
             Mode::BeforeModel(turn, attempt) if cancelled => {
@@ -266,9 +268,9 @@ impl SessionActor {
                 }
                 self.finish_model(turn, attempt, Err(err)).await
             }
-            Mode::Manual => {
+            Mode::Manual { tx, .. } => {
                 self.cancel = None;
-                if let Some(tx) = self.manual_compact.take() {
+                if let Some(tx) = tx {
                     let outcome = match (saved, cancelled, err) {
                         (Some(out), _, _) => Ok(out),
                         (_, true, _) => Ok(CompactOutcome::Cancelled),

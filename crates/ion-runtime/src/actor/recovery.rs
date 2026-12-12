@@ -1,17 +1,19 @@
 use std::sync::Arc;
 
 use ion_core::{Authority, Event, MachineError, RecoveryProof, TurnId, TurnMachine};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{Reply, SessionActor, reply};
+use super::{
+    Reply, SessionActor,
+    drive::{Done, Work},
+    reply,
+};
 use crate::{RuntimeError, Tool, ToolError};
 
-type Restored = Result<Vec<Arc<dyn Tool>>, ToolError>;
+pub(super) type Restored = Result<Vec<Arc<dyn Tool>>, ToolError>;
 
 pub(super) struct Recovery {
-    pub(super) cancel: CancellationToken,
-    pub(super) work: JoinHandle<Restored>,
+    cancel: CancellationToken,
     proof: RecoveryProof,
     tx: Reply<Option<TurnId>>,
 }
@@ -44,7 +46,7 @@ impl SessionActor {
         if cancel.is_cancelled() {
             return reply(tx, Err(RuntimeError::RecoveryCancelled));
         }
-        if self.recovery.is_some() {
+        if self.work.restoring() {
             return reply(tx, Err(RuntimeError::RecoveryInProgress));
         }
         let restore = async {
@@ -60,20 +62,19 @@ impl SessionActor {
                 return Err(MachineError::AuthorityMismatch.into());
             }
             let names = auth.tools().iter().map(|t| t.name.clone()).collect();
-            let cancel = cancel.clone();
-            let work = tokio::spawn(async move { restorer.restore(names, cancel).await });
-            Ok(Some(work))
+            Ok(Some((restorer, names)))
         }
         .await;
         match restore {
-            Ok(Some(work)) => {
+            Ok(Some((restorer, names))) => {
                 self.cleanup_start = self.report.cleanup_errors.len();
-                self.recovery = Some(Recovery {
-                    cancel,
-                    work,
-                    proof,
-                    tx,
-                });
+                self.work = Work::Restore {
+                    cancel: cancel.clone(),
+                    join: tokio::spawn(async move {
+                        let out = restorer.restore(names, cancel.clone()).await;
+                        Done::Restored(Recovery { cancel, proof, tx }, out)
+                    }),
+                };
                 Ok(())
             }
             Ok(None) => reply(tx, self.resume(proof, Vec::new(), &cancel).await),

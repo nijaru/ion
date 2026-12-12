@@ -59,7 +59,26 @@ impl Tool for Boom {
 
 #[tokio::test]
 async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
-    use ion_runtime::{Agent, Entry, Input, Notice, Outcome, Seq, ToolStatus, TurnOutcome};
+    use ion_runtime::{
+        Agent, Entry, Hook, HookFuture, HookPipeline, Input, Notice, Outcome, Seq, ToolStatus,
+        TurnId, TurnOutcome,
+    };
+
+    struct Stop {
+        right: Arc<Semaphore>,
+        observed: Semaphore,
+    }
+
+    impl Hook for Stop {
+        fn on_stop(&self, _: TurnId) -> HookFuture<'_> {
+            Box::pin(async {
+                self.right.add_permits(1);
+                // The actor must still commit intermediate observations during on_stop.
+                self.observed.acquire().await.unwrap().forget();
+                Ok(())
+            })
+        }
+    }
 
     for stop in [false, true] {
         let (entered, mut rx) = mpsc::unbounded_channel();
@@ -80,7 +99,12 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
             calls(names.map(|n| call(n, n, json!({}))).into()),
             say("done"),
         ]));
+        let hook = Arc::new(Stop {
+            right: gates[1].clone(),
+            observed: Semaphore::new(0),
+        });
         let runtime = Runtime::builder(script.clone(), model())
+            .hooks(HookPipeline::new(vec![hook.clone()]))
             .tools(tools)
             .build()
             .unwrap();
@@ -91,7 +115,11 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
             let mut pair = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
             pair.sort();
             assert_eq!(pair, ["left", "right"]);
-            gates[1].add_permits(1);
+            if stop {
+                agent.stop();
+            } else {
+                gates[1].add_permits(1);
+            }
             loop {
                 if let Notice::Committed(row) = feed.next().await.unwrap()
                     && let Entry::ToolResult { tool, .. } = row.entry
@@ -101,16 +129,7 @@ async fn task_commits_parallel_results_before_the_barrier_and_joins_on_stop() {
                 }
             }
             assert!(rx.try_recv().is_err());
-            if stop {
-                agent.stop();
-                loop {
-                    if let Notice::Committed(row) = feed.next().await.unwrap()
-                        && matches!(row.entry, Entry::TurnStopRequested { .. })
-                    {
-                        break;
-                    }
-                }
-            }
+            hook.observed.add_permits(1);
             gates[0].add_permits(1);
             if !stop {
                 for i in 2..4 {

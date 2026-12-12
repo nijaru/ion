@@ -1,8 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 use super::{
     EffectTracker, Progress, SessionActor,
-    drive::{Done, Work},
+    drive::{Approved, Done, Work},
     progress,
     store::Port,
     work::{self, Call, ToolDone},
@@ -15,6 +18,12 @@ use ion_core::{
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
+
+pub(super) struct Batch {
+    calls: VecDeque<DispatchedCall>,
+    approved: bool,
+    pub room: Room,
+}
 
 pub(super) struct Room {
     bytes: usize,
@@ -84,11 +93,39 @@ impl Room {
 }
 
 impl SessionActor {
+    pub(super) async fn start_batch(
+        &mut self,
+        calls: Vec<DispatchedCall>,
+        operator: bool,
+        approved: Option<Approved>,
+    ) -> Result<(), RuntimeError> {
+        // Only the exact step that passed preflight can spend that approval.
+        // Restored calls and operator commands must recheck before dispatch.
+        let checked = approved.is_some();
+        let room = match approved {
+            Some(approval) => approval.room(),
+            None if operator => Room::new(work::CAP),
+            None => Room::estimate(&self.store.port(), self.profile.clone(), &self.id).await?,
+        };
+        self.batch = Some(Batch {
+            calls: calls.into(),
+            approved: checked,
+            room,
+        });
+        Ok(())
+    }
+
+    pub(super) fn has_calls(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| !b.calls.is_empty())
+    }
+
     pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
         let head = self.head().await?;
         let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-        let slots = self.calls.len();
-        let first = self
+        let cancel = self.token()?;
+        let batch = self.batch.as_mut().ok_or(MachineError::NoActiveTurn)?;
+        let slots = batch.calls.len();
+        let first = batch
             .calls
             .pop_front()
             .ok_or_else(|| MachineError::InvalidEvent("empty tool group".into()))?;
@@ -97,8 +134,7 @@ impl SessionActor {
                 .complete_tool(describe(first, active.is_operator()).0, ToolDone::skipped())
                 .await;
         }
-        let cancel = self.token()?;
-        let approved = self.approved;
+        let approved = batch.approved;
         let parallel = |call: &DispatchedCall| {
             self.profile
                 .tools
@@ -106,15 +142,15 @@ impl SessionActor {
                 .is_some_and(crate::Tool::parallel)
         };
         let n = if parallel(&first) {
-            self.calls.iter().take_while(|c| parallel(c)).count()
+            batch.calls.iter().take_while(|c| parallel(c)).count()
         } else {
             0
         };
         let calls: Vec<_> = std::iter::once(first)
-            .chain(self.calls.drain(..n))
+            .chain(batch.calls.drain(..n))
             .collect();
         // Reserve output before dispatch; completion order must not decide what fits.
-        let room = &self.room;
+        let room = &batch.room;
         let budget = batch_allowance(room.bytes, slots, work::CAP);
         let bytes = room.bytes / slots;
         let images = (room.images / slots).min(bytes);
@@ -167,22 +203,22 @@ impl SessionActor {
             next: tokio::time::Instant::now(),
         };
         let (results, recv) = mpsc::channel(1);
-        self.tool_results = Some(recv);
-        self.work = Some(Work {
+        self.work = Work::Tools {
+            results: recv,
             join: tokio::spawn(async move {
                 while let Some(result) = updates.until(jobs.next()).await {
                     // The last observation can advance the machine to another model call.
                     // Deliver it with the join, never while this group still owns work.
                     if jobs.is_empty() {
-                        return Done::Tools(Box::new(Ok(result)));
+                        return Done::Tool(Box::new(Ok(result)));
                     }
                     let _ = results.send(result).await;
                 }
-                Done::Tools(Box::new(Err(MachineError::InvalidEvent(
+                Done::Tool(Box::new(Err(MachineError::InvalidEvent(
                     "empty tool group".into(),
                 ))))
             }),
-        });
+        };
         Ok(())
     }
 

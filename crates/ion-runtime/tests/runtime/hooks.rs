@@ -109,6 +109,7 @@ async fn typed_tool_observes_final_args_and_hook_denial_is_ordered() {
         }
         s.close().await.unwrap();
     }
+    assert_eq!(*gate.seen.lock().unwrap(), [json!({"n":7}), json!({"n":7})]);
     assert_eq!(*deny.seen.lock().unwrap(), [json!({"n":7})]);
     assert!(after.seen.lock().unwrap().is_empty());
 }

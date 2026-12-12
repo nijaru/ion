@@ -15,12 +15,11 @@ mod store;
 pub(crate) use store::Port;
 mod work;
 
-use std::{collections::VecDeque, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use ion_core::{
-    Authority, CommitOutcome, DispatchedCall, Entry, Event, JournalError, KeyReceipt, MachineError,
-    OperatorCall, Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine,
-    TurnOutcome,
+    Authority, CommitOutcome, Entry, Event, JournalError, KeyReceipt, MachineError, OperatorCall,
+    Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
 };
 use ion_wire::{Message, ModelRef, Usage};
 use tokio::{
@@ -214,24 +213,17 @@ pub(crate) struct SessionActor {
     task: Option<settlement::Task>,
     active: watch::Sender<Option<TurnId>>,
     cancel: Option<CancellationToken>,
-    recovery: Option<recovery::Recovery>,
-    work: Option<drive::Work>,
-    tool_results: Option<mpsc::Receiver<(work::Call, work::ToolDone)>>,
-    calls: VecDeque<DispatchedCall>,
-    approved: bool,
-    room: batch::Room,
+    work: drive::Work,
+    batch: Option<batch::Batch>,
     interrupts: Vec<Reply<InterruptReport>>,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
     overflow_retried: bool,
     images_unsupported: Option<ModelRef>,
-    sent_images: bool,
     hint: hints::Hint,
     sent: Option<continuation::Sent>,
     anchor: Option<continuation::Anchor>,
-    compacting: bool,
-    manual_compact: Option<Reply<crate::CompactOutcome>>,
 }
 
 impl SessionActor {
@@ -283,24 +275,17 @@ impl SessionActor {
             task: None,
             active,
             cancel: None,
-            recovery: None,
-            work: None,
-            tool_results: None,
-            calls: VecDeque::new(),
-            approved: false,
-            room: batch::Room::new(0),
+            work: drive::Work::Idle,
+            batch: None,
             interrupts: Vec::new(),
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
             overflow_retried: false,
             images_unsupported: None,
-            sent_images: false,
             hint: hints::Hint::default(),
             sent: None,
             anchor: None,
-            compacting: false,
-            manual_compact: None,
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
@@ -330,15 +315,7 @@ impl SessionActor {
             if let Some(cancel) = &self.cancel {
                 cancel.cancel();
             }
-            if let Some(job) = self.recovery.take() {
-                job.cancel.cancel();
-                let _ = job.work.await;
-            }
-            // Unblock result delivery before joining owned work on failure.
-            self.tool_results = None;
-            if let Some(work) = self.work.take() {
-                let _ = work.join.await;
-            }
+            self.work.shutdown().await;
             if let Some(job) = self.stop_hook.take() {
                 job.abort();
                 let _ = job.await;
@@ -396,7 +373,7 @@ impl SessionActor {
                     if !self.profile.provider.available() {
                         return Err(ion_wire::WireError::Auth("No model available".into()).into());
                     }
-                    if !self.compacting && head.active.is_none() {
+                    if !self.work.compacting() && head.active.is_none() {
                         self.activate();
                         *authority = self.profile.authority();
                     }
@@ -421,7 +398,7 @@ impl SessionActor {
                 status,
             });
         }
-        if self.compacting {
+        if self.work.compacting() {
             return Err(RuntimeError::Compacting);
         }
         match self.apply(step).await? {
@@ -456,8 +433,8 @@ impl SessionActor {
     }
 
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
-        if let Some(job) = &self.recovery {
-            job.cancel.cancel();
+        if let drive::Work::Restore { cancel, .. } = &self.work {
+            cancel.cancel();
             return Ok(true);
         }
         let head = self.head().await?;
@@ -469,9 +446,12 @@ impl SessionActor {
             return Ok(self.stop_hook.is_some());
         };
         self.require_worker(active.turn)?;
-        self.advance(Event::StopRequested {
-            wall_ms: self.profile.clock.now_wall(),
-        })
+        self.advance(
+            Event::StopRequested {
+                wall_ms: self.profile.clock.now_wall(),
+            },
+            None,
+        )
         .await?;
         Ok(true)
     }
@@ -492,7 +472,11 @@ impl SessionActor {
         self.store.call(|s| Ok(s.journal().head()?)).await
     }
 
-    async fn advance(&mut self, ev: Event) -> Result<(), RuntimeError> {
+    async fn advance(
+        &mut self,
+        ev: Event,
+        approved: Option<drive::Approved>,
+    ) -> Result<(), RuntimeError> {
         let (step, out, records) = self
             .store
             .call(move |s| {
@@ -501,13 +485,13 @@ impl SessionActor {
                 Ok((step.effects, out, records))
             })
             .await?;
-        self.applied(step, out, records).await?;
+        self.applied(step, out, records, approved).await?;
         Ok(())
     }
 
     async fn apply(&mut self, step: ion_core::Step) -> Result<Option<KeyReceipt>, RuntimeError> {
         let (out, records) = self.store.call(move |s| s.apply_plan(step.plan)).await?;
-        self.applied(step.effects, out, records).await
+        self.applied(step.effects, out, records, None).await
     }
 
     async fn applied(
@@ -515,6 +499,7 @@ impl SessionActor {
         effects: Vec<ion_core::Effect>,
         out: Option<CommitOutcome>,
         records: Vec<Record>,
+        mut approved: Option<drive::Approved>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
         if let Some(CommitOutcome::Existing(rec)) = out {
             return Ok(Some(rec));
@@ -544,8 +529,7 @@ impl SessionActor {
             }
             if let Entry::TurnEnded { turn, outcome, .. } = rec.entry {
                 self.cancel = None;
-                self.calls.clear();
-                self.approved = false;
+                self.batch = None;
                 let out = self
                     .store
                     .call(move |s| s.summary(turn))
@@ -564,7 +548,7 @@ impl SessionActor {
             }
         }
         for eff in effects {
-            self.effect(eff).await?;
+            self.effect(eff, &mut approved).await?;
         }
         Ok(None)
     }

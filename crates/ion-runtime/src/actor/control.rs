@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ion_core::{Event, MachineError};
 use tokio::sync::mpsc;
 
-use super::{CloseMode, Command, Control, InterruptReport, SessionActor, join_error, reply};
+use super::{CloseMode, Command, Control, InterruptReport, SessionActor, reply};
 use crate::{RuntimeError, ToolUpdate};
 
 impl SessionActor {
@@ -12,10 +12,9 @@ impl SessionActor {
         rx: &mut mpsc::Receiver<Command>,
         urgent: &mut mpsc::Receiver<Control>,
     ) -> Result<(), RuntimeError> {
-        let mut closing = false;
-        let mut stopping = false;
+        let mut closing = None;
         loop {
-            if self.cancel.is_none() && self.recovery.is_none() && self.stop_hook.is_none() {
+            if self.cancel.is_none() && self.work.idle() && self.stop_hook.is_none() {
                 self.finish_task()?;
                 if !self.interrupts.is_empty() {
                     let report = InterruptReport {
@@ -25,20 +24,26 @@ impl SessionActor {
                         let _ = tx.send(Ok(report.clone()));
                     }
                 }
-                if closing {
+                if closing.is_some() {
                     return Ok(());
                 }
             }
+            let hook_running = self.stop_hook.is_some();
             tokio::select! {
                 biased;
-                cmd = urgent.recv(), if !stopping => {
+                cmd = async {
+                    tokio::select! {
+                        biased;
+                        cmd = urgent.recv() => cmd,
+                        () = self.root.cancelled() => None,
+                    }
+                }, if closing != Some(CloseMode::StopAndJoin) => {
                     match cmd {
-                        Some(Control::Close(CloseMode::Drain)) => closing = true,
+                        Some(Control::Close(CloseMode::Drain)) => closing = Some(CloseMode::Drain),
                         Some(Control::Close(CloseMode::StopAndJoin)) | None => {
-                            closing = true;
-                            stopping = true;
+                            closing = Some(CloseMode::StopAndJoin);
                             rx.close();
-                            if self.cancel.is_some() || self.recovery.is_some() {
+                            if self.cancel.is_some() || self.work.restoring() {
                                 self.stop().await?;
                             }
                         }
@@ -47,24 +52,6 @@ impl SessionActor {
                             Ok(false) => { let _ = tx.send(Ok(InterruptReport::default())); }
                             Err(err) => reply(tx, Err(err))?,
                         },
-                    }
-                }
-                () = self.root.cancelled(), if !stopping => {
-                    closing = true;
-                    stopping = true;
-                    rx.close();
-                    if self.cancel.is_some() || self.recovery.is_some() {
-                        self.stop().await?;
-                    }
-                }
-                out = async {
-                    match &mut self.recovery {
-                        Some(job) => (&mut job.work).await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    if let Some(job) = self.recovery.take() {
-                        self.finish_recovery(job, out.map_err(join_error)?).await?;
                     }
                 }
                 out = async {
@@ -80,36 +67,20 @@ impl SessionActor {
                         Err(err) => self.report.cleanup_errors.push(err.to_string()),
                     }
                 }
-                Some((call, done)) = async {
-                    match &mut self.tool_results {
-                        Some(results) => results.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    self.complete_tool(call, done).await?;
-                }
-                out = async {
-                    match &mut self.work {
-                        Some(work) => (&mut work.join).await,
-                        None => std::future::pending().await,
-                    }
-                }, if self.stop_hook.is_none() => {
-                    self.work = None;
-                    self.complete(out.map_err(join_error)?).await?;
-                }
-                () = std::future::ready(()), if self.work.is_none() && self.stop_hook.is_none() && !self.calls.is_empty() => {
+                out = self.work.next(hook_running) => self.complete(out?).await?,
+                () = std::future::ready(()), if self.work.idle() && !hook_running && self.has_calls() => {
                     self.dispatch().await?;
                 }
-                Some(cmd) = rx.recv(), if !closing => self.handle(cmd).await?,
+                Some(cmd) = rx.recv(), if closing.is_none() => self.handle(cmd).await?,
             }
         }
     }
 
     async fn idle(&self) -> Result<(), RuntimeError> {
-        if self.recovery.is_some() {
+        if self.work.restoring() {
             return Err(RuntimeError::RecoveryInProgress);
         }
-        if self.compacting {
+        if self.work.compacting() {
             return Err(RuntimeError::Compacting);
         }
         if let Some(a) = self.head().await?.active {
@@ -241,9 +212,9 @@ impl SessionActor {
                 tools,
                 tx,
             } => {
-                let out = if self.recovery.is_some() {
+                let out = if self.work.restoring() {
                     Err(RuntimeError::RecoveryInProgress)
-                } else if self.compacting {
+                } else if self.work.compacting() {
                     Err(RuntimeError::Compacting)
                 } else if self.has_active_worker() {
                     self.idle().await
@@ -317,13 +288,14 @@ impl SessionActor {
                 if cancel.is_cancelled() {
                     return reply(tx, Ok(crate::CompactOutcome::Cancelled));
                 }
-                let out = match self.idle().await {
-                    Ok(()) => self.compact(instructions, cancel).await,
-                    Err(err) => Err(err),
-                };
-                match out {
-                    Ok(true) => self.manual_compact = Some(tx),
-                    Ok(false) => reply(tx, Ok(crate::CompactOutcome::NothingToCompact))?,
+                match self.idle().await {
+                    Ok(()) => {
+                        let mode = super::compact::Mode::Manual {
+                            cancel,
+                            tx: Some(tx),
+                        };
+                        self.start_compaction(mode, instructions).await?;
+                    }
                     Err(err) => reply(tx, Err(err))?,
                 }
             }
@@ -390,7 +362,7 @@ impl SessionActor {
                 )?;
             }
             Command::Status { tx } => {
-                let (working, compacting) = (self.has_active_worker(), self.compacting);
+                let (working, compacting) = (self.has_active_worker(), self.work.compacting());
                 let out = self
                     .store
                     .call(move |s| s.status(working, compacting))
@@ -398,7 +370,7 @@ impl SessionActor {
                 reply(tx, out)?;
             }
             Command::Observe { tx } => {
-                let (working, compacting) = (self.has_active_worker(), self.compacting);
+                let (working, compacting) = (self.has_active_worker(), self.work.compacting());
                 // Subscribe at the same store cut so buffered snapshots cannot precede status.
                 let out = self
                     .store

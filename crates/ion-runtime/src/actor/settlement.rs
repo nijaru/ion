@@ -35,6 +35,8 @@ impl SessionActor {
             }
             _ => return,
         };
+        // Start and recovery are the only transitions that acquire turn custody.
+        self.cancel = Some(self.root.child_token());
         self.active.send_replace(Some(turn));
         self.settled = watch::channel(None).0;
         self.cleanup_start = self.report.cleanup_errors.len();
