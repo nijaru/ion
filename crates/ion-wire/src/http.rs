@@ -87,6 +87,11 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    pub fn supports_tool_mask(&self) -> bool {
+        self.wire == WireFormat::Responses
+            && self.resource.as_str() == "https://api.openai.com/v1/responses"
+    }
+
     pub fn route(&self) -> (&Url, WireFormat, Option<&str>) {
         (&self.base_url, self.wire, self.chat_token_field.as_deref())
     }
@@ -237,6 +242,9 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
+        if !req.inactive_tools.is_empty() && !self.supports_tool_mask() {
+            return Err(invalid("this route cannot mask tool declarations"));
+        }
         let (mut headers, secrets) = self.request_headers(auth)?;
         if self.wire == WireFormat::CodexResponses
             && let Some(id) = &req.session_id

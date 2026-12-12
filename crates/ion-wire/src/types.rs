@@ -234,7 +234,10 @@ pub struct Request {
     pub model: ModelRef,
     pub system: Vec<String>,
     pub messages: Vec<Message>,
+    /// Callable tools only. Non-native codecs must never advertise inactive declarations.
     pub tools: Vec<ToolSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inactive_tools: Vec<ToolSpec>,
     pub max_output: u32,
     pub effort: Option<Effort>,
     pub continuation: Option<Continuation>,
@@ -400,6 +403,9 @@ fn hash_params(req: &Request) -> Sha256 {
         &mut hash,
         json!([req.model, req.system, req.tools, req.max_output, req.effort]),
     );
+    if !req.inactive_tools.is_empty() {
+        frame(&mut hash, json!({"inactive_tools": req.inactive_tools}));
+    }
     if let Some(id) = &req.session_id {
         frame(&mut hash, json!({"session_id": id}));
     }

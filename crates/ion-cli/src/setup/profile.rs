@@ -169,6 +169,9 @@ impl Setup {
             .identify_model(true)
             .tools(tools)
             .compaction(opts.compaction.clone());
+        if !opts.read_only && !t.no_tools && t.tools.is_none() && t.exclude_tools.is_none() {
+            builder = builder.reserve_tool(self.subagent().spec());
+        }
         if let Some(level) = opts.effort {
             builder = builder.effort(level);
         }

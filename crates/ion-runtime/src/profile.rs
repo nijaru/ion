@@ -70,6 +70,7 @@ pub struct RuntimeProfile {
     pub compaction: CompactionPolicy,
     pub retry: RetryPolicy,
     pub tools: ToolCatalog,
+    pub(crate) reserved: std::collections::BTreeMap<String, ion_wire::ToolSpec>,
     pub(crate) restorer: Option<Arc<dyn crate::RestoreTools>>,
     pub hooks: HookPipeline,
     pub(crate) cwd: PathBuf,
@@ -157,6 +158,11 @@ impl RuntimeProfile {
     }
 
     pub(crate) fn validate(&self) -> Result<(), RuntimeError> {
+        if self.reserved.contains_key("") {
+            return Err(RuntimeError::InvalidConfig(
+                "empty reserved tool name".into(),
+            ));
+        }
         if self.model.model.0.is_empty()
             || self.model.provider.0.is_empty()
             || self.max_output == 0
@@ -208,10 +214,28 @@ impl RuntimeProfile {
     pub(crate) fn model_context(&self) -> ModelContext {
         let mut system = self.system().map(str::to_owned).collect();
         self.identify(&self.model, &mut system);
+        let source = self.replay_source();
+        let mut tools: Vec<_> = self.tools.specs().cloned().collect();
+        let mut disabled = Vec::new();
+        if source.api == Some(ion_wire::WireFormat::Responses)
+            && source.scope.is_some()
+            && self.provider.supports_tool_mask()
+        {
+            for spec in self.reserved.values() {
+                if self.tools.spec(&spec.name).is_none() {
+                    tools.push(spec.clone());
+                    disabled.push(spec.name.clone());
+                }
+            }
+            if !disabled.is_empty() {
+                tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            }
+        }
         ModelContext {
-            source: self.replay_source(),
+            source,
             system,
-            tools: self.tools.specs().cloned().collect(),
+            tools,
+            disabled,
             max_output: self.max_output,
             effort: self.effort,
         }
@@ -251,6 +275,7 @@ impl RuntimeBuilder {
                     keep_recent_turns: 2,
                 },
                 tools: ToolCatalog::default(),
+                reserved: Default::default(),
                 restorer: None,
                 hooks: HookPipeline::default(),
                 cwd: PathBuf::new(),
@@ -306,6 +331,14 @@ impl RuntimeBuilder {
 
     pub fn retry(mut self, policy: RetryPolicy) -> Self {
         self.profile.retry = policy;
+        self
+    }
+
+    /// Keep a root-only declaration stable on routes with native tool masks.
+    /// This never registers an implementation or enables the tool.
+    pub fn reserve_tool(mut self, mut spec: ion_wire::ToolSpec) -> Self {
+        spec.schema.sort_all_objects();
+        self.profile.reserved.insert(spec.name.clone(), spec);
         self
     }
 

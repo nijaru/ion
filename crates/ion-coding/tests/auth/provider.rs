@@ -30,6 +30,7 @@ fn request() -> Request {
         tools: vec![],
         max_output: 100,
         effort: None,
+        inactive_tools: Vec::new(),
         continuation: None,
         session_id: None,
     }

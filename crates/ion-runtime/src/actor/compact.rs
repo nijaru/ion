@@ -81,11 +81,9 @@ impl SessionActor {
         attempt: AttemptId,
         proactive: bool,
     ) -> Result<(), RuntimeError> {
-        let ctx = self
-            .context()
-            .project(None)
-            .await?
-            .expect("only pruning may decline a projection");
+        let ctx = self.context().project(None).await?.ok_or_else(|| {
+            ion_core::MachineError::InvalidEvent("missing model projection".into())
+        })?;
         self.overflow_retried |= ctx.pruned;
         if proactive
             && ctx.compact
@@ -392,6 +390,7 @@ pub(super) async fn summarize(
         tools: Vec::new(),
         max_output: p.max_output.min(4096),
         effort: None,
+        inactive_tools: Vec::new(),
         continuation: None,
         session_id: Some(id),
     };

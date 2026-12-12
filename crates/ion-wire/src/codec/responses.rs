@@ -20,7 +20,7 @@ pub(crate) fn encode_full(req: &Request) -> Result<Value, WireError> {
 }
 
 pub fn encode_codex_request(req: &Request) -> Value {
-    let mut out = body(req);
+    let mut out = body(req, &req.tools);
     let instructions = req
         .system
         .iter()
@@ -46,7 +46,25 @@ pub fn encode_codex_request(req: &Request) -> Value {
 }
 
 fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
-    let mut out = body(req);
+    let mut out = if req.inactive_tools.is_empty() {
+        body(req, &req.tools)
+    } else {
+        let mut tools: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
+        tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        if tools.windows(2).any(|w| w[0].name == w[1].name) {
+            return Err(WireError::InvalidRequest(
+                "duplicate masked tool name".into(),
+            ));
+        }
+        let mut out = body(req, tools);
+        out["tool_choice"] = if req.tools.is_empty() {
+            json!("none")
+        } else {
+            json!({"type":"allowed_tools", "mode":"auto", "tools":req.tools.iter()
+                .map(|t| json!({"type":"function", "name":t.name})).collect::<Vec<_>>()})
+        };
+        out
+    };
     out["max_output_tokens"] = json!(req.max_output);
     if !req.system.is_empty() {
         out["instructions"] = json!(req.system.join("\n\n"));
@@ -80,15 +98,15 @@ fn reasoning(e: Effort) -> Value {
     json!({"effort": effort(e), "summary": "auto"})
 }
 
-fn body(req: &Request) -> Value {
+fn body<'a>(req: &Request, tools: impl IntoIterator<Item = &'a crate::ToolSpec>) -> Value {
     let mut out = json!({"model": req.model.model.0, "store": false, "stream": true});
     if let Some(id) = &req.session_id {
         out["prompt_cache_key"] = json!(id);
     }
-    if !req.tools.is_empty() {
+    let mut tools = tools.into_iter().peekable();
+    if tools.peek().is_some() {
         out["tools"] = json!(
-            req.tools
-                .iter()
+            tools
                 .map(|t| json!({
                     "type": "function", "name": t.name, "description": t.description,
                     "parameters": t.schema, "strict": false

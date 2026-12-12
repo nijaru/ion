@@ -14,6 +14,11 @@ pub type StreamFuture<'a> =
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
+    /// Opt in only when the transport enforces Responses allowed_tools.
+    fn supports_tool_mask(&self) -> bool {
+        false
+    }
+
     fn available(&self) -> bool {
         true
     }
@@ -48,6 +53,10 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
 
     fn execution_identity(&self) -> &str {
         (**self).execution_identity()
+    }
+
+    fn supports_tool_mask(&self) -> bool {
+        (**self).supports_tool_mask()
     }
 
     fn available(&self) -> bool {
@@ -107,6 +116,10 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
+    fn supports_tool_mask(&self) -> bool {
+        self.client.supports_tool_mask()
+    }
+
     fn wire_format(&self) -> Option<WireFormat> {
         Some(self.client.route().1)
     }
@@ -194,6 +207,35 @@ impl ModelProvider for ScriptedProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_native_responses_supports_tool_masks() {
+        for (base, wire, expected) in [
+            ("https://api.openai.com", WireFormat::Responses, true),
+            ("https://api.openai.com/v1/", WireFormat::Responses, true),
+            (
+                "https://api.openai.com/v1",
+                WireFormat::CodexResponses,
+                false,
+            ),
+            (
+                "https://api.openai.com/custom",
+                WireFormat::Responses,
+                false,
+            ),
+            ("http://127.0.0.1:8080/v1", WireFormat::Responses, false),
+        ] {
+            let p = HttpProvider::new(Endpoint {
+                wire,
+                base_url: base.parse().unwrap(),
+                api_key: None,
+                headers: vec![],
+                chat_token_field: None,
+            })
+            .unwrap();
+            assert_eq!(p.supports_tool_mask(), expected, "{base}");
+        }
+    }
 
     #[test]
     fn declared_routing_headers_bind_execution_authority() {

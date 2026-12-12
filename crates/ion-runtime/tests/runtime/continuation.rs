@@ -49,6 +49,128 @@ impl ModelProvider for Scoped {
     fn replay_scope(&self) -> Option<ReplayScope> {
         Some(*self.scope.lock().unwrap())
     }
+
+    fn supports_tool_mask(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn toggling_tools_preserves_declarations_but_not_authority_or_continuation() {
+    let provider = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::new([
+            said("first", "resp_1"),
+            said("second", "resp_2"),
+            calls(vec![call("stale", "optional", json!({}))]),
+            said("denied", "resp_3"),
+            said("last", "resp_4"),
+        ])),
+        scope: Mutex::new(ReplayScope::new("native", None)),
+    });
+    let optional: Arc<dyn Tool> = Arc::new(fn_tool(
+        super::extensions::spec("optional"),
+        |_: Value, _| async { panic!("disabled tool ran") },
+    ));
+    let regular = fn_tool(super::extensions::spec("regular"), |_: Value, _| async {
+        Ok(ToolOutput::default())
+    });
+    let rt = Runtime::builder(provider.clone(), model())
+        .tools(vec![Arc::new(regular)])
+        .reserve_tool(optional.spec())
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("toggles.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("off").await.unwrap();
+    s.set_tool_enabled(optional.clone(), true).await.unwrap();
+    s.prompt("on").await.unwrap();
+    s.set_tool_enabled(optional.clone(), false).await.unwrap();
+    assert_eq!(s.prompt("off again").await.unwrap().text, "denied");
+    let records = s.page(Seq(0), 64).await.unwrap();
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { call_id, status: ToolStatus::Error, .. } if call_id == "stale")));
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(&r.entry, Entry::ToolIntent { .. }))
+    );
+    s.close().await.unwrap();
+    let s = rt.open_existing(&path).await.unwrap();
+    s.set_tool_enabled(optional, true).await.unwrap();
+    s.prompt("on again").await.unwrap();
+    s.close().await.unwrap();
+    let requests = provider.requests();
+    let bodies: Vec<_> = requests
+        .iter()
+        .map(|req| ion_wire::codec::responses::encode_request(req).unwrap())
+        .collect();
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies[0]["tools"][0]["name"], "optional");
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(body["tools"].to_string(), bodies[0]["tools"].to_string());
+        assert_eq!(body["prompt_cache_key"], bodies[0]["prompt_cache_key"]);
+        assert!(body.get("previous_response_id").is_none());
+        if i == 1 || i == 4 {
+            assert!(body.get("tool_choice").is_none());
+        } else {
+            assert_eq!(
+                body["tool_choice"],
+                json!({"type":"allowed_tools","mode":"auto",
+                "tools":[{"type":"function","name":"regular"}]})
+            );
+        }
+    }
+    use ion_core::Journal;
+    let db = ion_core::SqliteJournal::open_existing(&path).unwrap();
+    let mut updates = 0;
+    for record in db.all_records().unwrap() {
+        if let Entry::ModelContext {
+            change: Some(c), ..
+        } = record.entry
+            && let ion_wire::ContextChange::Update {
+                removed, declared, ..
+            } = *c
+        {
+            assert!(removed.is_empty() && declared.is_empty());
+            updates += 1;
+        }
+    }
+    assert_eq!(updates, 3);
+}
+
+#[tokio::test]
+async fn root_reservations_never_enter_a_child_request() {
+    let provider = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::new([
+            calls(vec![call("1", "parent", json!({}))]),
+            say("child"),
+            say("parent"),
+        ])),
+        scope: Mutex::new(ReplayScope::new("native", None)),
+    });
+    let parent = fn_tool(
+        super::extensions::spec("parent"),
+        |_: Value, ctx: ToolContext| async move {
+            ctx.spawn_child(ChildSession {
+                tools: Some(vec![]),
+                ..ChildSession::new("child")
+            })
+            .await
+            .unwrap();
+            Ok(ToolOutput::default())
+        },
+    );
+    let rt = Runtime::builder(provider.clone(), model())
+        .tools(vec![Arc::new(parent)])
+        .reserve_tool(super::extensions::spec("optional"))
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    assert_eq!(s.prompt("delegate").await.unwrap().text, "parent");
+    let reqs = provider.requests();
+    assert_eq!(reqs[0].inactive_tools.len(), 1);
+    assert!(reqs[1].tools.is_empty() && reqs[1].inactive_tools.is_empty());
+    s.close().await.unwrap();
 }
 
 #[tokio::test]

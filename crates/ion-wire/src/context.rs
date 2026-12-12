@@ -7,6 +7,8 @@ pub struct ModelContext {
     pub source: ReplaySource,
     pub system: Vec<String>,
     pub tools: Vec<ToolSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
     pub effort: Option<Effort>,
     pub max_output: u32,
 }
@@ -20,6 +22,8 @@ pub enum ContextChange {
         system: Option<Vec<String>>,
         removed: Vec<String>,
         declared: Vec<ToolSpec>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        disabled: Vec<String>,
         effort: Option<Effort>,
         max_output: u32,
     },
@@ -29,12 +33,11 @@ impl ModelContext {
     /// Project from the last committed envelope plus exactly the edit to be journaled.
     /// A new route starts a checkpoint, never a replay of the previous route's tools.
     pub fn reconcile(&self, previous: Option<&Self>) -> Option<(Self, Option<ContextChange>)> {
-        let change = self.change(previous);
-        let next = match &change {
-            Some(change) => change.apply(previous)?,
-            None => previous?.clone(),
+        let Some(change) = self.change(previous) else {
+            return Some((previous?.clone(), None));
         };
-        (next == *self).then_some((next, change))
+        let next = change.apply(previous)?;
+        (next == *self).then_some((next, Some(change)))
     }
 
     fn change(&self, previous: Option<&Self>) -> Option<ContextChange> {
@@ -60,16 +63,31 @@ impl ModelContext {
             system: (self.system != old.system).then(|| self.system.clone()),
             removed,
             declared,
+            disabled: self.disabled.clone(),
             effort: self.effort,
             max_output: self.max_output,
         })
     }
 
+    pub fn active_tools(&self) -> impl Iterator<Item = &ToolSpec> {
+        self.tools
+            .iter()
+            .filter(|t| self.disabled.binary_search(&t.name).is_err())
+    }
+
     pub fn request(self, session_id: String) -> Request {
+        let (tools, inactive_tools) = if self.disabled.is_empty() {
+            (self.tools, Vec::new())
+        } else {
+            self.tools
+                .into_iter()
+                .partition(|t| self.disabled.binary_search(&t.name).is_err())
+        };
         Request {
             model: self.source.model,
             system: self.system,
-            tools: self.tools,
+            tools,
+            inactive_tools,
             effort: self.effort,
             max_output: self.max_output,
             messages: Vec::new(),
@@ -88,12 +106,13 @@ fn find<'a>(tools: &'a [ToolSpec], name: &str) -> Option<&'a ToolSpec> {
 
 impl ContextChange {
     pub fn apply(&self, previous: Option<&ModelContext>) -> Option<ModelContext> {
-        match self {
+        let next = match self {
             Self::Checkpoint(ctx) => Some(ctx.clone()),
             Self::Update {
                 system,
                 removed,
                 declared,
+                disabled,
                 effort,
                 max_output,
             } => {
@@ -106,11 +125,25 @@ impl ContextChange {
                 });
                 ctx.tools.extend_from_slice(declared);
                 ctx.tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                ctx.disabled.clone_from(disabled);
                 ctx.effort = *effort;
                 ctx.max_output = *max_output;
                 (ctx.change(previous).as_ref() == Some(self)).then_some(ctx)
             }
+        }?;
+        if !next.disabled.is_empty()
+            && (next.source.api != Some(crate::WireFormat::Responses)
+                || next.source.scope.is_none())
+            || !next.tools.windows(2).all(|w| w[0].name < w[1].name)
+            || !next.disabled.windows(2).all(|w| w[0] < w[1])
+            || next
+                .disabled
+                .iter()
+                .any(|name| find(&next.tools, name).is_none())
+        {
+            return None;
         }
+        Some(next)
     }
 }
 
@@ -136,6 +169,7 @@ mod tests {
                 description: "unique schema marker".into(),
                 schema: serde_json::json!({"type":"object"}),
             }],
+            disabled: vec![],
             max_output: 100,
             effort: Some(Effort::High),
         };

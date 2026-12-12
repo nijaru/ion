@@ -345,6 +345,7 @@ impl Scope {
         }
         let mut profile = (*self.profile).clone();
         profile.restorer = None;
+        profile.reserved.clear();
         let narrowed = if let Some(tools) = spec.tools {
             let subset = profile.tools.subset(tools)?;
             let narrowed = subset.specs().len() != profile.tools.specs().len();

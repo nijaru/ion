@@ -256,8 +256,8 @@ pub(crate) fn apply_entry(
                     if active.stopping
                         || active.in_flight_attempt != Some(*attempt)
                         || ctx.source.model != *auth.model()
-                        || ctx.tools.len() != auth.tools().len()
-                        || ctx.tools.iter().zip(auth.tools()).any(|(t, fp)| {
+                        || ctx.active_tools().count() != auth.tools().len()
+                        || ctx.active_tools().zip(auth.tools()).any(|(t, fp)| {
                             t.name != fp.name || t.schema_hash().ok() != Some(fp.schema_hash)
                         })
                         || previous == Some(&ctx)

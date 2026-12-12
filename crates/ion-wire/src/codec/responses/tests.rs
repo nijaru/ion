@@ -3,6 +3,24 @@ use crate::codec::tests as fixture;
 use crate::{Continuation, Message, Role, StopReason, ToolSpec, Usage, prefix_hash};
 
 #[test]
+fn empty_mask_disables_every_call_and_never_leaks_into_codex() {
+    let mut req = fixture::request("openai");
+    let hash = prefix_hash(&req);
+    req.inactive_tools.push(ToolSpec {
+        name: "optional".into(),
+        description: "test".into(),
+        schema: json!({"type":"object"}),
+    });
+    assert_ne!(hash, prefix_hash(&req));
+    let body = encode_request(&req).unwrap();
+    assert_eq!(body["tool_choice"], "none");
+    assert_eq!(body["tools"][0]["name"], "optional");
+    assert!(encode_codex_request(&req).get("tools").is_none());
+    req.tools = req.inactive_tools.clone();
+    assert!(encode_request(&req).is_err());
+}
+
+#[test]
 fn encodes_controls_and_exact_suffix() {
     let mut req = fixture::request("openai");
     req.tools.push(ToolSpec {
