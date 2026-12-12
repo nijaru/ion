@@ -131,6 +131,17 @@ async fn restores_recorded_names_and_checks_remote_configuration_identity() {
         permissions: ion_runtime::HostPermissions::Seatbelt,
         ..Default::default()
     };
+    let restricted = Arc::new(McpManager::with_policy(
+        McpConfig::default(),
+        Default::default(),
+        other.clone(),
+    ));
+    assert!(restricted.supports_policy(&other));
+    assert!(!restricted.supports_policy(&Default::default()));
+    for tool in restricted.discovery_tools() {
+        assert!(tool.supports_policy(&other));
+        assert!(!tool.supports_policy(&Default::default()));
+    }
     assert!(!a.supports_policy(&other));
     for tool in a.discovery_tools().iter().chain(&restored) {
         assert!(tool.supports_policy(&Default::default()));

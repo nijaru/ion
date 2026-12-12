@@ -116,8 +116,12 @@ pub(super) async fn run(
                     }
                 };
                 if exit.exited() || cleanup.is_some() || kill.is_err() {
-                    if exit.reaped() {
-                        group.0 = None;
+                    // A fallback watcher can reap before group cleanup. Probe
+                    // for absence, but never signal a potentially reused PGID.
+                    if exit.reaped() && let Some(pid) = group.0.take()
+                        && nix::sys::signal::killpg(pid, None) != Err(nix::errno::Errno::ESRCH)
+                    {
+                        cleanup = Some("process group exit unconfirmed after reap".into());
                     }
                     if kill.is_ok() {
                         kill = group.kill();
