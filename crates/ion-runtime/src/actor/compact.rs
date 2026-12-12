@@ -1,7 +1,7 @@
 mod budget;
 mod context;
 
-pub(super) use context::Context;
+use context::Context;
 use ion_core::{
     AttemptId, CompactionPlan, Entry, ProjectedContext, TurnId, estimate_context_tokens,
 };
@@ -28,7 +28,7 @@ pub(super) struct Compacted {
     fallback: Option<Entry>,
 }
 
-pub(super) fn continuation_instructions(instructions: Option<String>) -> String {
+fn continuation_instructions(instructions: Option<String>) -> String {
     let mut instructions = instructions.unwrap_or_default();
     if !instructions.is_empty() {
         instructions.push_str("\n\n");

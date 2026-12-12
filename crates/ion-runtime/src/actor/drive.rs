@@ -1,12 +1,12 @@
 use ion_core::{AttemptId, CommitPlan, Effect, Entry, LiveTail, MachineError, TurnId};
 use ion_wire::{ContentPart, Response, StopReason, WireError};
 use std::time::Duration;
-use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     SessionActor,
-    batch::{Batch, Room, describe},
+    batch::Room,
     compact::Mode,
     work::{self, CAP, Call, Model, ToolDone},
 };
@@ -233,47 +233,6 @@ impl SessionActor {
     ) -> Result<(), RuntimeError> {
         self.advance(work::model_event(&self.profile, turn, attempt, out))
             .await
-    }
-
-    pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
-        let head = self.head().await?;
-        let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-        if a.stopping {
-            if let Some(first) = self.calls.pop_front() {
-                self.complete_tool(describe(first, a.is_operator()).0, ToolDone::skipped())
-                    .await?;
-            }
-            return Ok(());
-        }
-        let batch = Batch {
-            port: self.store.port(),
-            id: self.id.clone(),
-            path: self.path.clone(),
-            profile: self.profile.clone(),
-            catalog: self.catalog.clone(),
-            children: self.children.clone(),
-            depth: self.depth,
-            terminal: self.terminal.clone(),
-        };
-        let cancel = self.token()?;
-        let mut group = batch
-            .group(&mut self.calls, a, &self.room, cancel, self.approved)
-            .await?;
-        let (results, recv) = mpsc::channel(1);
-        self.tool_results = Some(recv);
-        self.work = Some(Work {
-            join: tokio::spawn(async move {
-                loop {
-                    match group.next().await {
-                        Ok(result) if !group.finished() => {
-                            let _ = results.send(result).await;
-                        }
-                        last => return Done::Tools(Box::new(last)),
-                    }
-                }
-            }),
-        });
-        Ok(())
     }
 
     pub(super) fn token(&self) -> Result<CancellationToken, RuntimeError> {

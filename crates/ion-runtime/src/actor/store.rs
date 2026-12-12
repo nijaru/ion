@@ -142,7 +142,7 @@ impl Store {
 }
 
 #[derive(Clone)]
-pub(super) struct Port {
+pub(crate) struct Port {
     tx: mpsc::WeakSender<Job>,
     pub(super) capture_limit: usize,
 }

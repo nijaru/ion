@@ -16,6 +16,7 @@ impl SessionActor {
         let mut stopping = false;
         loop {
             if self.cancel.is_none() && self.recovery.is_none() && self.stop_hook.is_none() {
+                self.finish_task()?;
                 if !self.interrupts.is_empty() {
                     let report = InterruptReport {
                         cleanup_errors: self.report.cleanup_errors[self.cleanup_start..].to_vec(),
@@ -326,14 +327,28 @@ impl SessionActor {
                     Err(err) => reply(tx, Err(err))?,
                 }
             }
-            Command::Submit { key, input, tx } => {
-                let ev = Event::Submit {
-                    key: key.clone(),
-                    input,
-                    authority: self.profile.authority(),
-                    wall_ms,
+            Command::Input {
+                target,
+                guard,
+                key,
+                input,
+                tx,
+            } => {
+                let ev = match target {
+                    Some(turn) => Event::Steer {
+                        turn,
+                        key: key.clone(),
+                        input,
+                        wall_ms,
+                    },
+                    None => Event::Submit {
+                        key: key.clone(),
+                        input,
+                        authority: self.profile.authority(),
+                        wall_ms,
+                    },
                 };
-                reply(tx, self.admit(ev, key).await)?;
+                reply(tx, self.admit(ev, key, guard).await)?;
             }
             Command::Operator { call, tx } => {
                 let out = async {
@@ -347,29 +362,17 @@ impl SessionActor {
                             wall_ms,
                         },
                         None,
+                        None,
                     )
                     .await
                 }
                 .await;
                 reply(tx, out)?;
             }
-            Command::Steer {
-                turn,
-                key,
-                input,
-                tx,
-            } => {
-                let ev = Event::Steer {
-                    turn,
-                    key: key.clone(),
-                    input,
-                    wall_ms,
-                };
-                reply(tx, self.admit(ev, key).await)?;
-            }
             Command::Resume { proof, cancel, tx } => self.start_recovery(proof, cancel, tx).await?,
-            Command::Wait { turn, tx } => {
-                reply(tx, self.wait(turn).await)?;
+            Command::Wait { turn, task, tx } => {
+                let result = self.wait(turn, task).await;
+                reply(tx, result)?;
             }
             Command::PassiveAuthority { tx } => {
                 reply(tx, self.passive_authority(None).await)?;

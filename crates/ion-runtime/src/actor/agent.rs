@@ -1,24 +1,11 @@
-//! Experimental single-owner SDK. One joined future per user task, not per effect.
-mod drive;
-
-use std::{path::PathBuf, sync::Arc};
-
-use ion_core::{
-    CommitOutcome, Effect, Event, KeyReceipt, MachineError, RecoveryProof, RequestKey, Step,
-    TurnId, TurnMachine,
-};
+use ion_core::{KeyReceipt, MachineError, RecoveryProof, RequestKey, TurnId};
 use ion_wire::{ContentPart, Message, Role};
-use tokio::{
-    sync::{broadcast, watch},
-    task::JoinHandle,
-};
+use std::{path::PathBuf, sync::Arc};
+use tokio::{sync::oneshot, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    join_error,
-    store::{Owner, Port, Store},
-};
-use crate::{Notice, Observer, Record, Runtime, RuntimeError, RuntimeProfile, Seq, TurnSummary};
+use super::{Admission, Command, SessionActor, join_error, store::Port};
+use crate::{Notice, Observer, Record, Runtime, RuntimeError, Seq, Session, TurnSummary};
 
 pub enum Input {
     Prompt {
@@ -50,14 +37,10 @@ pub enum Outcome {
     Existing(KeyReceipt),
 }
 
-/// Experimental, single-owner alternative to Session for fixed tool catalogs.
-/// Adjacent parallel-safe tools overlap. Context overflow gets one recovery per turn.
-/// Use join for settlement; a turn end in a feed may have a continuation.
+/// Single-owner task interface over the same session used by headless and interactive clients.
+/// Use join for settlement; a physical turn end may have a continuation.
 pub struct Agent {
-    store: Store,
-    path: Option<PathBuf>,
-    profile: Arc<RuntimeProfile>,
-    notices: broadcast::Sender<Notice>,
+    session: Arc<Session>,
     task: Option<Task>,
 }
 
@@ -109,7 +92,6 @@ impl Feed {
 }
 
 struct Task {
-    active: watch::Receiver<Option<TurnId>>,
     stop: CancellationToken,
     join: JoinHandle<Result<Outcome, RuntimeError>>,
 }
@@ -137,72 +119,39 @@ impl Agent {
     }
 
     async fn open(runtime: &Runtime, path: Option<(PathBuf, bool)>) -> Result<Self, RuntimeError> {
-        let profile = runtime.profile().clone();
-        profile.validate()?;
-        if profile.restorer.is_some() {
-            return Err(RuntimeError::InvalidConfig(
-                "Agent requires a fixed tool catalog".into(),
-            ));
-        }
-        let (notices, _) = broadcast::channel(256);
-        let (store, binding) = Store::open(
-            path,
-            notices.clone(),
-            profile.cwd().to_str().map(str::to_owned),
-        )
-        .await?;
-        if binding.is_some() {
-            let workspace = store.call(|s| Ok(s.reopen_state()?.workspace)).await?;
-            if workspace.as_deref().map(std::path::Path::new) != Some(profile.cwd()) {
-                store.close().await?;
+        let session = SessionActor::open(runtime.profile().clone(), path).await?;
+        if session.history_path().is_some() {
+            let workspace = session.reopen_state().await?.workspace;
+            if workspace.as_deref().map(std::path::Path::new) != Some(runtime.profile().cwd()) {
+                session.close().await?;
                 return Err(RuntimeError::InvalidConfig(
                     "saved session belongs to another or unknown workspace".into(),
                 ));
             }
         }
         Ok(Self {
-            store,
-            path: binding.map(|h| h.path().to_owned()),
-            profile,
-            notices,
+            session: Arc::new(session),
             task: None,
         })
     }
 
     pub fn follow(&self, after: Seq) -> Feed {
-        Feed {
-            port: self.store.port(),
-            observer: Observer(self.notices.subscribe()),
-            after,
-            replay: true,
-            page: Default::default(),
-        }
+        self.session.follow(after)
     }
 
     pub async fn revision(&self) -> Result<Seq, RuntimeError> {
-        self.store.call(|s| Ok(s.journal().head()?.rev)).await
+        Ok(self.session.status().await?.0)
     }
 
     pub async fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, RuntimeError> {
-        self.store
-            .call(move |s| Ok(s.journal().records_from(after, limit.min(256))?))
-            .await
+        self.session.page(after, limit.min(256)).await
     }
 
     pub async fn recovery(&self) -> Result<Option<RecoveryProof>, RuntimeError> {
-        if self.task.is_some() {
+        if self.running() {
             return Ok(None);
         }
-        self.store
-            .call(|s| {
-                let head = s.journal().head()?;
-                Ok(head.active.map(|a| RecoveryProof::CustodyLost {
-                    session_id: head.session,
-                    turn: a.turn,
-                    generation: a.generation,
-                }))
-            })
-            .await
+        self.session.recovery().await
     }
 
     /// Schedules a task. Only a committed record or a receipt proves admission.
@@ -212,32 +161,40 @@ impl Agent {
                 "join the previous task first".into(),
             ));
         }
-        let port = self.store.port();
-        // Dropping the SDK owner requests stop but must not release the lease
-        // while an effect can still complete or its observation is outstanding.
-        let lease = port.retain().ok_or(RuntimeError::Closed)?;
+        let session = self.session.clone();
         let stop = CancellationToken::new();
-        let (active, target) = watch::channel(None);
-        let driver = Driver {
-            active,
-            path: self.path.clone(),
-            port,
-            profile: self.profile.clone(),
-            stop: stop.clone(),
-            notices: self.notices.clone(),
-        };
+        let signal = stop.clone();
         let join = tokio::spawn(async move {
-            let _lease = lease;
-            // A failed driver can leave a passive turn with the same ID.
-            // Revoke outstanding steering futures even before the owner joins.
-            let _revoke = driver.stop.clone().drop_guard();
-            driver.run(input).await
+            let turn = match input {
+                Input::Prompt { key, message } => {
+                    let admission = session
+                        .admit(None, key, message, Some(signal.clone()))
+                        .await?;
+                    match admission {
+                        Admission::Existing { receipt, .. } => {
+                            return Ok(Outcome::Existing(receipt));
+                        }
+                        Admission::Started(turn) => turn,
+                    }
+                }
+                Input::Recover(proof) => session
+                    .resume(proof, signal.clone())
+                    .await?
+                    .ok_or(MachineError::NoActiveTurn)?,
+            };
+            let wait = session.wait_task(turn);
+            tokio::pin!(wait);
+            let end = tokio::select! {
+                biased;
+                () = signal.cancelled() => {
+                    session.interrupt().await?;
+                    wait.await?
+                }
+                end = &mut wait => end?,
+            };
+            Ok(Outcome::Finished(end))
         });
-        self.task = Some(Task {
-            active: target,
-            stop,
-            join,
-        });
+        self.task = Some(Task { stop, join });
         Ok(())
     }
 
@@ -251,7 +208,7 @@ impl Agent {
         if task.stop.is_cancelled() || task.join.is_finished() {
             return None;
         }
-        *task.active.borrow()
+        *self.session.active.borrow()
     }
 
     /// Targets the observed physical turn, never a later prompt or continuation.
@@ -262,42 +219,36 @@ impl Agent {
         key: Option<RequestKey>,
         text: &str,
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send + use<> {
-        let port = self.store.port();
-        let target = self
-            .task
-            .as_ref()
-            .filter(|_| self.active_turn() == Some(turn))
-            .map(|t| t.stop.clone());
-        let clock = self.profile.clock.clone();
+        let tx = self.session.tx.downgrade();
+        // An unpolled future must never acquire a target in a later task.
+        // A cancelled guard still permits lookup of an existing receipt.
+        let guard = match &self.task {
+            Some(task) if self.active_turn() == Some(turn) => task.stop.clone(),
+            _ => {
+                let guard = CancellationToken::new();
+                guard.cancel();
+                guard
+            }
+        };
         let input = Message {
             role: Role::User,
             parts: vec![ContentPart::Text(text.into())],
         };
         async move {
-            port.call(move |s| {
-                let head = s.journal().head()?;
-                let receipt = key
-                    .as_ref()
-                    .map(|key| s.journal().lookup_key(key))
-                    .transpose()?
-                    .flatten();
-                let ev = Event::Steer {
-                    turn,
+            let (reply, rx) = oneshot::channel();
+            tx.upgrade()
+                .ok_or(RuntimeError::Closed)?
+                .send(Command::Input {
+                    target: Some(turn),
+                    guard: Some(guard),
                     key,
                     input,
-                    wall_ms: clock.now_wall(),
-                };
-                let step = TurnMachine::step(&head, receipt.as_ref(), ev)?;
-                if receipt.is_some() {
-                    return Ok(());
-                }
-                if target.is_none_or(|stop| stop.is_cancelled()) {
-                    return Err(RuntimeError::PassiveTurn(turn));
-                }
-                commit(s, step)?;
-                Ok(())
-            })
-            .await
+                    tx: reply,
+                })
+                .await
+                .map_err(|_| RuntimeError::Closed)?;
+            rx.await.map_err(|_| RuntimeError::Closed)??;
+            Ok(())
         }
     }
 
@@ -332,99 +283,34 @@ impl Agent {
         } else {
             Ok(())
         };
-        self.store.close().await?;
+        let session = Arc::try_unwrap(self.session).map_err(|_| {
+            RuntimeError::InvalidConfig("task still owns session after join".into())
+        })?;
+        session.close().await?;
         result
     }
 }
 
-struct Driver {
-    active: watch::Sender<Option<TurnId>>,
-    path: Option<PathBuf>,
-    port: Port,
-    profile: Arc<RuntimeProfile>,
-    stop: CancellationToken,
-    notices: broadcast::Sender<Notice>,
-}
-
-impl Driver {
-    async fn run(&self, input: Input) -> Result<Outcome, RuntimeError> {
-        let p = self.profile.clone();
-        let active = self.active.clone();
-        let start = self
-            .port
-            .call(move |s| {
-                let db = s.journal();
-                let head = db.head()?;
-                let wall_ms = p.clock.now_wall();
-                let authority = p.authority();
-                let (turn, ev) = match input {
-                    Input::Prompt { key, message } => {
-                        let receipt = key
-                            .as_ref()
-                            .map(|k| db.lookup_key(k))
-                            .transpose()?
-                            .flatten();
-                        let ev = Event::Submit {
-                            key,
-                            input: message,
-                            authority,
-                            wall_ms,
-                        };
-                        if let Some(rec) = receipt {
-                            TurnMachine::step(&head, Some(&rec), ev)?;
-                            return Ok(Err(rec));
-                        }
-                        if let Some(active) = head.active {
-                            return Err(RuntimeError::PassiveTurn(active.turn));
-                        }
-                        (head.next_turn, ev)
-                    }
-                    Input::Recover(proof) => {
-                        proof.check(&head)?;
-                        let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-                        if active.is_operator() {
-                            return Err(RuntimeError::InvalidConfig(
-                                "operator recovery requires Session".into(),
-                            ));
-                        }
-                        (
-                            active.turn,
-                            Event::Resume {
-                                proof,
-                                authority,
-                                wall_ms,
-                            },
-                        )
-                    }
-                };
-                if !p.provider.available() {
-                    return Err(ion_wire::WireError::Auth("No model available".into()).into());
-                }
-                let step = TurnMachine::step(&head, None, ev)?;
-                let effects = commit(s, step)?;
-                active.send_replace(Some(turn));
-                Ok(Ok((head.session, turn, effects)))
-            })
-            .await?;
-        match start {
-            Err(receipt) => Ok(Outcome::Existing(receipt)),
-            Ok((id, turn, effects)) => self.drive(id, turn, effects).await.map(Outcome::Finished),
+impl Session {
+    pub fn follow(&self, after: Seq) -> Feed {
+        Feed {
+            port: self.port.clone(),
+            observer: self.observe(),
+            after,
+            replay: true,
+            page: Default::default(),
         }
     }
 
-    async fn advance(&self, ev: Event) -> Result<Vec<Effect>, RuntimeError> {
-        self.port
-            .call(move |s| {
-                let step = TurnMachine::step(&s.journal().head()?, None, ev)?;
-                commit(s, step)
-            })
-            .await
+    pub async fn recovery(&self) -> Result<Option<RecoveryProof>, RuntimeError> {
+        let status = self.status_detail().await?;
+        if !status.passive {
+            return Ok(None);
+        }
+        Ok(Some(RecoveryProof::CustodyLost {
+            session_id: self.id().clone(),
+            turn: status.active_turn.ok_or(MachineError::NoActiveTurn)?,
+            generation: status.generation.ok_or(MachineError::NoActiveTurn)?,
+        }))
     }
-}
-
-fn commit(s: &mut Owner, step: Step) -> Result<Vec<Effect>, RuntimeError> {
-    if let (Some(CommitOutcome::Existing(_)), _) = s.apply_plan(step.plan)? {
-        return Err(MachineError::InvalidEvent("unexpected duplicate admission".into()).into());
-    }
-    Ok(step.effects)
 }

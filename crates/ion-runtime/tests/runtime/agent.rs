@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Notify, time::timeout};
 
 #[tokio::test]
-async fn both_drivers_send_the_same_tool_history_and_can_exchange_a_journal() {
+async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
     let script = Arc::new(ScriptedProvider::new(
         (0..2)
             .flat_map(|_| {
@@ -81,12 +81,17 @@ async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_ne
     ]));
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();
     let mut agent = Agent::memory(&rt).await.unwrap();
+    let premature = agent.steer(TurnId(1), None, "not yet");
     agent.start(Input::text("first")).unwrap();
     timeout(Duration::from_secs(3), ready)
         .await
         .unwrap()
         .unwrap();
     let turn = agent.active_turn().unwrap();
+    assert!(matches!(
+        premature.await,
+        Err(RuntimeError::AdmissionCancelled)
+    ));
     let key = || Some(RequestKey("steer".into()));
     let late = agent.steer(turn, None, "too late");
     agent.steer(turn, key(), "update").await.unwrap();
@@ -162,7 +167,32 @@ async fn lagged_feed_catches_up_once_without_retaining_writer_or_stopping_work()
 }
 
 #[tokio::test]
+async fn stop_before_admission_does_not_dispatch_or_consume_a_turn() {
+    let script = Arc::new(ScriptedProvider::new([say("only response")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let mut agent = Agent::memory(&rt).await.unwrap();
+    agent.start(Input::text("cancel")).unwrap();
+    agent.stop();
+    assert!(matches!(
+        agent.join().await,
+        Err(RuntimeError::AdmissionCancelled)
+    ));
+    assert!(script.requests().is_empty());
+    assert_eq!(agent.prompt("first").await.unwrap().turn, TurnId(1));
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_wait_keeps_custody_until_the_stopped_effect_joins() {
+    stop_effect(false).await;
+}
+
+#[tokio::test]
+async fn dropped_owner_holds_the_writer_until_tool_cleanup_finishes() {
+    stop_effect(true).await;
+}
+
+async fn stop_effect(drop_owner: bool) {
     let entered = Arc::new(Notify::new());
     let stopped = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -197,12 +227,30 @@ async fn cancelled_wait_keeps_custody_until_the_stopped_effect_joins() {
         .tools(vec![Arc::new(tool)])
         .build()
         .unwrap();
-    let mut agent = Agent::memory(&rt).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stop.db");
+    let mut agent = Agent::saved(&rt, &path).await.unwrap();
     agent.start(Input::text("hold")).unwrap();
-    timeout(Duration::from_secs(5), async {
+    let mut agent = timeout(Duration::from_secs(5), async {
         tokio::select! {
             end = agent.join() => panic!("early completion: {end:?}"),
             () = entered.notified() => {}
+        }
+        if drop_owner {
+            let mut feed = agent.follow(Seq(0));
+            let steering = agent.steer(agent.active_turn().unwrap(), None, "late");
+            drop(agent);
+            stopped.notified().await;
+            assert!(matches!(
+                rt.open_existing(&path).await,
+                Err(RuntimeError::Journal(JournalError::LeaseHeld))
+            ));
+            release.notify_one();
+            while feed.next().await.is_ok() {}
+            let reopened = Agent::existing(&rt, &path).await.unwrap();
+            assert!(reopened.recovery().await.unwrap().is_none());
+            assert!(matches!(steering.await, Err(RuntimeError::Closed)));
+            return reopened;
         }
         agent.stop();
         stopped.notified().await;
@@ -217,6 +265,7 @@ async fn cancelled_wait_keeps_custody_until_the_stopped_effect_joins() {
             panic!("missing settlement")
         };
         assert_eq!(end.outcome, TurnOutcome::Stopped);
+        agent
     })
     .await
     .unwrap();
@@ -243,13 +292,16 @@ async fn one_join_follows_a_committed_continuation_without_a_synthetic_model_ste
         )]),
         say("summary"),
         say("answer"),
+        say("unrelated"),
     ]));
     let rt = Runtime::builder(script.clone(), model())
         .max_steps(1)
         .tools(vec![Arc::new(CompactTool)])
         .build()
         .unwrap();
-    let mut agent = Agent::memory(&rt).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("continuation.db");
+    let mut agent = Agent::saved(&rt, &path).await.unwrap();
     let keyed = || Input::Prompt {
         key: Some(RequestKey("req".into())),
         message: input("finish"),
@@ -265,5 +317,11 @@ async fn one_join_follows_a_committed_continuation_without_a_synthetic_model_ste
     };
     assert_eq!(receipt.turn, TurnId(1));
     assert_eq!(script.requests().len(), 3);
+    assert_eq!(agent.prompt("next").await.unwrap().text, "unrelated");
     agent.close().await.unwrap();
+
+    let s = rt.open_existing(path).await.unwrap();
+    assert_eq!(s.wait(receipt.turn).await.unwrap().turn, TurnId(1));
+    assert_eq!(s.wait_task(receipt.turn).await.unwrap(), end);
+    s.close().await.unwrap();
 }

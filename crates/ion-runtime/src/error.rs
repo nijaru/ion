@@ -17,6 +17,8 @@ pub enum RuntimeError {
     Hook(#[from] HookError),
     #[error("turn {0:?} is paused after an interruption")]
     PassiveTurn(ion_core::TurnId),
+    #[error("input cancelled before admission")]
+    AdmissionCancelled,
     #[error("recovery cancelled; turn remains paused")]
     RecoveryCancelled,
     #[error("recovery already in progress")]

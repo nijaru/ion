@@ -160,7 +160,6 @@ async fn drive(
     mut stop: Pin<&mut impl Future<Output = Stop>>,
     interrupted: &mut Option<Stop>,
 ) -> Result<Option<TurnSummary>> {
-    let mut obs = session.observe();
     let st = session.status_detail().await?;
     out.seq = st.rev;
     let mut recovery = if st.passive {
@@ -190,7 +189,8 @@ async fn drive(
             *interrupted = Some(reason);
             return Ok(None);
         }
-        let mut turn = if let Some(proof) = recovery.take() {
+        let mut obs = session.observe();
+        let turn = if let Some(proof) = recovery.take() {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
             let mut job = std::pin::pin!(session.resume(proof, cancel.clone()));
@@ -212,25 +212,14 @@ async fn drive(
         } else {
             return Ok(None);
         };
-        let end = loop {
-            tokio::select! {
-                biased;
-                reason = stop.as_mut() => *interrupted = Some(reason),
-                res = notices(session, &mut obs, turn, out) => res?,
-            }
-            if interrupted.is_some() {
+        let end = tokio::select! {
+            biased;
+            reason = stop.as_mut() => {
+                *interrupted = Some(reason);
                 session.interrupt().await?;
+                session.wait_task(turn).await?
             }
-            let end = session.wait(turn).await?;
-            if interrupted.is_some() || end.outcome != TurnOutcome::Completed {
-                break end;
-            }
-            let Some(next) =
-                await_continuation(session, &end, out, stop.as_mut(), interrupted).await?
-            else {
-                break end;
-            };
-            turn = next;
+            res = notices(session, &mut obs, turn, out) => res?,
         };
         if interrupted.is_some()
             || end.outcome != TurnOutcome::Completed
@@ -253,37 +242,24 @@ async fn drive(
     }
 }
 
-async fn await_continuation(
-    session: &Session,
-    end: &TurnSummary,
-    out: &mut Output<impl AsyncWrite + Unpin>,
-    mut stop: Pin<&mut impl Future<Output = Stop>>,
-    interrupted: &mut Option<Stop>,
-) -> Result<Option<TurnId>> {
-    let next = tokio::select! {
-        biased;
-        reason = stop.as_mut() => {
-            *interrupted = Some(reason);
-            session.interrupt().await?;
-            return Ok(None);
-        }
-        res = session.next_continuation(end) => res?,
-    };
-    if next.is_none() {
-        // A compaction without continuation may commit after the turn settled.
-        replay(session, end.turn, out).await?;
-    }
-    Ok(next)
-}
-
 async fn notices(
     session: &Session,
     obs: &mut Observer,
     turn: TurnId,
     out: &mut Output<impl AsyncWrite + Unpin>,
-) -> Result<()> {
+) -> Result<TurnSummary> {
     let mut live = true;
-    while let Some(note) = obs.recv().await {
+    let wait = session.wait_task(turn);
+    tokio::pin!(wait);
+    let end = loop {
+        let note = tokio::select! {
+            biased;
+            end = &mut wait => break end?,
+            note = obs.recv() => match note {
+                Some(note) => note,
+                None => break wait.await?,
+            }
+        };
         match note {
             Notice::Committed(rec) => {
                 out.record(&rec).await?;
@@ -299,25 +275,19 @@ async fn notices(
             Notice::Lagged { dropped } => {
                 live = false;
                 out.event(Event::Lagged { dropped }).await?;
-                if replay(session, turn, out).await? {
-                    break;
-                }
+                replay(session, out).await?;
             }
-            Notice::TurnSettled { turn: ended, .. } if ended == turn => break,
             Notice::Live { .. }
             | Notice::TurnSettled { .. }
             | Notice::Compacting(_)
             | Notice::ContextTokens(_) => {}
         }
-    }
-    Ok(())
+    };
+    replay(session, out).await?;
+    Ok(end)
 }
 
-async fn replay(
-    session: &Session,
-    turn: TurnId,
-    out: &mut Output<impl AsyncWrite + Unpin>,
-) -> Result<bool> {
+async fn replay(session: &Session, out: &mut Output<impl AsyncWrite + Unpin>) -> Result<()> {
     let (rev, _) = session.status().await?;
     while out.seq < rev {
         let page = session.page(out.seq, 8).await?;
@@ -326,12 +296,9 @@ async fn replay(
         }
         for rec in page.iter().take_while(|rec| rec.seq <= rev) {
             out.record(rec).await?;
-            if matches!(rec.entry, Entry::TurnEnded { turn: ended, .. } if ended == turn) {
-                return Ok(true);
-            }
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 #[derive(Serialize)]

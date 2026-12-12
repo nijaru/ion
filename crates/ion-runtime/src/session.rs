@@ -4,8 +4,7 @@ use std::{
 };
 
 use ion_core::{
-    Authority, Entry, LiveTail, PromptOrigin, Record, RecoveryProof, RequestKey, Seq, SessionId,
-    SqliteHistory, TurnId, TurnOutcome,
+    Authority, LiveTail, Record, RecoveryProof, RequestKey, Seq, SessionId, SqliteHistory, TurnId,
 };
 use ion_wire::{ContentPart, Effort, Message, ModelRef, Role};
 use tokio::{
@@ -125,6 +124,8 @@ pub enum ToolUpdate {
 }
 
 pub struct Session {
+    pub(crate) port: crate::actor::Port,
+    pub(crate) active: watch::Receiver<Option<TurnId>>,
     pub(crate) tx: mpsc::Sender<Command>,
     pub(crate) control: mpsc::Sender<Control>,
     pub(crate) error: watch::Receiver<Option<RuntimeError>>,
@@ -148,12 +149,7 @@ impl Session {
     }
 
     pub async fn submit(&self, input: Message) -> Result<Admission, RuntimeError> {
-        self.ask(|tx| Command::Submit {
-            key: None,
-            input,
-            tx,
-        })
-        .await
+        self.admit(None, None, input, None).await
     }
 
     pub async fn submit_keyed(
@@ -161,12 +157,7 @@ impl Session {
         key: RequestKey,
         input: Message,
     ) -> Result<Admission, RuntimeError> {
-        self.ask(|tx| Command::Submit {
-            key: Some(key),
-            input,
-            tx,
-        })
-        .await
+        self.admit(None, Some(key), input, None).await
     }
 
     /// Runs an explicitly selected tool in an idle session without starting a model turn.
@@ -181,8 +172,19 @@ impl Session {
         key: Option<RequestKey>,
         input: Message,
     ) -> Result<Admission, RuntimeError> {
-        self.ask(|tx| Command::Steer {
-            turn,
+        self.admit(Some(turn), key, input, None).await
+    }
+
+    pub(crate) async fn admit(
+        &self,
+        target: Option<TurnId>,
+        key: Option<RequestKey>,
+        input: Message,
+        guard: Option<CancellationToken>,
+    ) -> Result<Admission, RuntimeError> {
+        self.ask(|tx| Command::Input {
+            target,
+            guard,
             key,
             input,
             tx,
@@ -192,57 +194,18 @@ impl Session {
 
     /// Wait for a specific journal turn, not any subsequent continuation.
     pub async fn wait(&self, turn: TurnId) -> Result<TurnSummary, RuntimeError> {
-        settle(self.ask(|tx| Command::Wait { turn, tx }).await?).await
+        self.wait_for(turn, false).await
     }
 
-    /// Wait for the task starting at this turn, returning the final physical settlement.
+    /// Join the task, including automatic continuation, tail compaction, and stop hooks.
+    /// The current task also reports cleanup failures. Older tasks replay journal
+    /// outcomes only; cleanup diagnostics belong to the owning session's close report.
     pub async fn wait_task(&self, turn: TurnId) -> Result<TurnSummary, RuntimeError> {
-        let mut end = self.wait(turn).await?;
-        while let Some(next) = self.next_continuation(&end).await? {
-            end = self.wait(next).await?;
-        }
-        Ok(end)
+        self.wait_for(turn, true).await
     }
 
-    /// Resolve the next committed continuation, even if it already settled.
-    /// Observe before reading status so compaction completion cannot be missed.
-    pub async fn next_continuation(
-        &self,
-        end: &TurnSummary,
-    ) -> Result<Option<TurnId>, RuntimeError> {
-        if end.outcome != TurnOutcome::Completed {
-            return Ok(None);
-        }
-        let mut obs = self.observe();
-        let mut rev = end.rev;
-        loop {
-            let status = self.status_detail().await?;
-            while rev < status.rev {
-                let records = self.page(rev, 8).await?;
-                if records.first().is_none_or(|rec| rec.seq > status.rev) {
-                    return Err(std::io::Error::other(
-                        "committed continuation records unavailable",
-                    )
-                    .into());
-                }
-                for rec in records.into_iter().take_while(|rec| rec.seq <= status.rev) {
-                    rev = rec.seq;
-                    match rec.entry {
-                        Entry::TurnStarted { turn, origin, .. } => {
-                            return Ok((origin == PromptOrigin::Continuation
-                                && end.turn.0.checked_add(1) == Some(turn.0))
-                            .then_some(turn));
-                        }
-                        Entry::OperatorStarted { .. } => return Ok(None),
-                        _ => {}
-                    }
-                }
-            }
-            if !status.compacting {
-                return Ok(None);
-            }
-            obs.recv().await.ok_or_else(|| self.closed())?;
-        }
+    async fn wait_for(&self, turn: TurnId, task: bool) -> Result<TurnSummary, RuntimeError> {
+        settle(self.ask(|tx| Command::Wait { turn, task, tx }).await?).await
     }
 
     pub async fn interrupt(&self) -> Result<InterruptReport, RuntimeError> {
@@ -512,7 +475,7 @@ impl Session {
 async fn settle(mut rx: Settlement) -> Result<TurnSummary, RuntimeError> {
     loop {
         if let Some(out) = rx.borrow_and_update().as_ref() {
-            return out.clone();
+            return out.as_deref().cloned().map_err(Clone::clone);
         }
         rx.changed().await.map_err(|_| RuntimeError::Closed)?;
     }

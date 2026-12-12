@@ -1,0 +1,143 @@
+use super::{ResultSlot, SessionActor, Settlement};
+use crate::{RuntimeError, ToolError};
+use ion_core::{Entry, MachineError, PromptOrigin, TurnId};
+use std::sync::Arc;
+use tokio::sync::watch;
+
+pub(super) struct Task {
+    first: TurnId,
+    last: TurnId,
+    cleanup: usize,
+    joined: watch::Sender<ResultSlot>,
+}
+
+impl Task {
+    pub(super) fn finish(&self, result: Result<Arc<super::TurnSummary>, RuntimeError>) {
+        if self.joined.borrow().is_none() {
+            self.joined.send_replace(Some(result));
+        }
+    }
+}
+
+impl SessionActor {
+    pub(super) fn track(&mut self, entry: &Entry) {
+        let turn = match *entry {
+            Entry::TurnStarted { turn, .. }
+            | Entry::TurnResumed {
+                turn,
+                generation: 2..,
+                ..
+            }
+            | Entry::OperatorStarted { turn, .. } => turn,
+            Entry::TurnEnded { .. } => {
+                self.active.send_replace(None);
+                return;
+            }
+            _ => return,
+        };
+        self.active.send_replace(Some(turn));
+        self.settled = watch::channel(None).0;
+        self.cleanup_start = self.report.cleanup_errors.len();
+        self.overflow_retried = false;
+        if matches!(
+            entry,
+            Entry::TurnStarted {
+                origin: PromptOrigin::Continuation,
+                ..
+            }
+        ) && let Some(task) = &mut self.task
+        {
+            task.last = turn;
+        } else {
+            self.task = Some(Task {
+                first: turn,
+                last: turn,
+                cleanup: self.cleanup_start,
+                joined: watch::channel(None).0,
+            });
+        }
+    }
+
+    // TurnEnded is observable before a final compaction or stop hook joins.
+    // Only the actor's idle boundary can release a logical task waiter.
+    pub(super) fn finish_task(&self) -> Result<(), RuntimeError> {
+        let Some(task) = &self.task else {
+            return Ok(());
+        };
+        if task.joined.borrow().is_some() {
+            return Ok(());
+        }
+        let end = self.settled.borrow();
+        let result = end
+            .as_ref()
+            .ok_or_else(|| MachineError::InvalidEvent("idle task without settlement".into()))?;
+        let errors = &self.report.cleanup_errors[task.cleanup..];
+        task.finish(if errors.is_empty() {
+            result.clone()
+        } else {
+            Err(ToolError::Cleanup(errors.join("; ")).into())
+        });
+        Ok(())
+    }
+
+    pub(super) async fn wait(
+        &self,
+        mut turn: TurnId,
+        logical: bool,
+    ) -> Result<Settlement, RuntimeError> {
+        loop {
+            if logical
+                && let Some(task) = &self.task
+                && (turn == task.first || turn == task.last)
+            {
+                return Ok(task.joined.subscribe());
+            }
+            if !logical
+                && let Some(Ok(sum)) = self.settled.borrow().as_ref()
+                && sum.turn == turn
+            {
+                return Ok(self.settled.subscribe());
+            }
+            // A continuation starts in the very same commit as TurnEnded.
+            // A late waiter never follows an unrelated subsequent admission.
+            let (summary, next) = self
+                .store
+                .call(move |s| {
+                    let summary = s.summary(turn)?;
+                    let next = if logical
+                        && let Some(end) = &summary
+                        && let Some(rec) = s.journal().records_from(end.rev, 1)?.pop()
+                        && let Entry::TurnStarted {
+                            turn: next,
+                            origin: PromptOrigin::Continuation,
+                            ..
+                        } = rec.entry
+                        && turn.0.checked_add(1) == Some(next.0)
+                    {
+                        Some(next)
+                    } else {
+                        None
+                    };
+                    Ok((summary, next))
+                })
+                .await?;
+            if let Some(next) = next {
+                turn = next;
+                continue;
+            }
+            if let Some(out) = summary {
+                return Ok(watch::channel(Some(Ok(Arc::new(out)))).1);
+            }
+            let active = self.head().await?.active.as_ref().map(|a| a.turn);
+            if active == Some(turn) {
+                self.require_worker(turn)?;
+                return Ok(self.settled.subscribe());
+            }
+            return Err(MachineError::StaleTurn {
+                expected: turn,
+                active,
+            }
+            .into());
+        }
+    }
+}

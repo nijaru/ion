@@ -355,6 +355,9 @@ async fn hooks_can_steer_and_interrupt_reports_stop_warning() {
         .unwrap();
     assert_eq!(report.cleanup_errors, ["stop warning"]);
     assert_eq!(s.wait(turn).await.unwrap().outcome, TurnOutcome::Stopped);
+    assert!(matches!(s.wait_task(turn).await,
+        Err(ion_runtime::RuntimeError::Tool(ion_runtime::ToolError::Cleanup(msg))) if msg == "stop warning"
+    ));
     let s = Arc::try_unwrap(s).ok().unwrap();
     assert_eq!(s.close().await.unwrap().cleanup_errors, ["stop warning"]);
 }

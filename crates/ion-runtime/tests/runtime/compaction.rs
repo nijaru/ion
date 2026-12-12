@@ -422,20 +422,49 @@ async fn accepted_steering_supersedes_the_compact_tools_finish_decision() {
 
 #[tokio::test]
 async fn compact_tool_can_finish_without_a_continuation() {
-    let script = Arc::new(ScriptedProvider::new([
-        super::calls(vec![super::call(
-            "schedule",
-            "compact",
-            serde_json::json!({"continue_after_compaction": false}),
-        )]),
-        say("## Progress\nVerified completion."),
+    use futures_util::stream;
+    use std::time::Duration;
+    use tokio::{sync::oneshot, time::timeout};
+    let (entered, ready) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let schedule = super::calls(vec![super::call(
+        "schedule",
+        "compact",
+        serde_json::json!({"continue_after_compaction": false}),
+    )]);
+    let summary: EventStream = Box::pin(stream::once(async {
+        entered.send(()).unwrap();
+        gate.await.unwrap();
+        Ok(StreamEvent::Done(say("## Progress\nVerified completion.")))
+    }));
+    let script = Arc::new(ScriptedProvider::from_streams([
+        Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(schedule))])) as EventStream),
+        Ok(summary),
     ]));
     let rt = Runtime::builder(script.clone(), model())
         .tools(vec![Arc::new(CompactTool)])
         .build()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
-    assert!(s.prompt("finish").await.unwrap().text.is_empty());
+    timeout(Duration::from_secs(5), async {
+        let turn = s.submit(input("finish")).await.unwrap().turn();
+        ready.await.unwrap();
+        let end = s.wait(turn).await.unwrap();
+        assert!(end.text.is_empty());
+        let join = s.wait_task(turn);
+        tokio::pin!(join);
+        // Queue a status request after the wait subscription as an actor barrier.
+        tokio::select! {
+            biased;
+            out = &mut join => panic!("joined during summary: {out:?}"),
+            status = s.status_detail() => assert!(status.unwrap().compacting),
+        }
+        release.send(()).unwrap();
+        assert_eq!(join.await.unwrap(), end);
+        assert!(!s.status_detail().await.unwrap().compacting);
+    })
+    .await
+    .unwrap();
     s.close().await.unwrap();
     let req = script.requests();
     assert_eq!(req.len(), 2);

@@ -10,7 +10,9 @@ mod images;
 mod progress;
 mod recovery;
 mod scope;
+mod settlement;
 mod store;
+pub(crate) use store::Port;
 mod work;
 
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
@@ -91,10 +93,13 @@ pub struct InterruptReport {
 }
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
-pub(crate) type Settlement = watch::Receiver<Option<Result<TurnSummary, RuntimeError>>>;
+type ResultSlot = Option<Result<Arc<TurnSummary>, RuntimeError>>;
+pub(crate) type Settlement = watch::Receiver<ResultSlot>;
 
 pub(crate) enum Command {
-    Submit {
+    Input {
+        target: Option<TurnId>,
+        guard: Option<CancellationToken>,
         key: Option<RequestKey>,
         input: Message,
         tx: Reply<Admission>,
@@ -103,18 +108,13 @@ pub(crate) enum Command {
         call: OperatorCall,
         tx: Reply<Admission>,
     },
-    Steer {
-        turn: TurnId,
-        key: Option<RequestKey>,
-        input: Message,
-        tx: Reply<Admission>,
-    },
     Resume {
         proof: RecoveryProof,
         cancel: CancellationToken,
         tx: Reply<Option<TurnId>>,
     },
     Wait {
+        task: bool,
         turn: TurnId,
         tx: Reply<Settlement>,
     },
@@ -210,7 +210,9 @@ pub(crate) struct SessionActor {
     depth: u8,
     terminal: watch::Sender<Option<RuntimeError>>,
     notices: broadcast::Sender<Notice>,
-    settled: watch::Sender<Option<Result<TurnSummary, RuntimeError>>>,
+    settled: watch::Sender<ResultSlot>,
+    task: Option<settlement::Task>,
+    active: watch::Sender<Option<TurnId>>,
     cancel: Option<CancellationToken>,
     recovery: Option<recovery::Recovery>,
     work: Option<drive::Work>,
@@ -256,6 +258,8 @@ impl SessionActor {
 
         let (tx, rx) = mpsc::channel(COMMANDS);
         let (settled, _) = watch::channel(None);
+        let (active, target) = watch::channel(None);
+        let port = store.port();
         let weak = notices.downgrade();
         let (control, urgent) = mpsc::channel(COMMANDS);
         let (terminal, error) = watch::channel(None);
@@ -276,6 +280,8 @@ impl SessionActor {
             profile,
             notices,
             settled,
+            task: None,
+            active,
             cancel: None,
             recovery: None,
             work: None,
@@ -298,6 +304,8 @@ impl SessionActor {
         };
         let task = tokio::spawn(actor.run(rx, urgent));
         Ok(Session {
+            port,
+            active: target,
             tx,
             control,
             error,
@@ -335,7 +343,12 @@ impl SessionActor {
                 job.abort();
                 let _ = job.await;
             }
-            self.settled.send_replace(Some(Err(err.clone())));
+            if self.settled.borrow().is_none() {
+                self.settled.send_replace(Some(Err(err.clone())));
+            }
+            if let Some(task) = self.task.take() {
+                task.finish(Err(err.clone()));
+            }
             for tx in self.interrupts {
                 let _ = tx.send(Err(err.clone()));
             }
@@ -353,6 +366,7 @@ impl SessionActor {
         &mut self,
         mut ev: Event,
         key: Option<RequestKey>,
+        guard: Option<CancellationToken>,
     ) -> Result<Admission, RuntimeError> {
         let (head, rec) = self
             .store
@@ -369,8 +383,16 @@ impl SessionActor {
         // The journal's receipt is authoritative, even when the original
         // provider or worker is no longer available.
         if rec.is_none() {
+            if guard.is_some_and(|token| token.is_cancelled()) {
+                return Err(RuntimeError::AdmissionCancelled);
+            }
             match &mut ev {
                 Event::Submit { authority, .. } => {
+                    if let Some(active) = &head.active
+                        && !self.has_active_worker()
+                    {
+                        return Err(RuntimeError::PassiveTurn(active.turn));
+                    }
                     if !self.profile.provider.available() {
                         return Err(ion_wire::WireError::Auth("No model available".into()).into());
                     }
@@ -431,30 +453,6 @@ impl SessionActor {
         } else {
             Err(ion_wire::WireError::Auth("Paused model unavailable".into()).into())
         }
-    }
-
-    async fn wait(&self, turn: TurnId) -> Result<Settlement, RuntimeError> {
-        // The settled watch is reset on every turn start, so a matching
-        // summary held here cannot be stale; skip the journal rescan.
-        if let Some(Ok(sum)) = self.settled.borrow().as_ref()
-            && sum.turn == turn
-        {
-            return Ok(watch::channel(Some(Ok(sum.clone()))).1);
-        }
-        if let Some(out) = self.store.call(move |s| s.summary(turn)).await? {
-            return Ok(watch::channel(Some(Ok(out))).1);
-        }
-        let head = self.head().await?;
-        let active = head.active.as_ref().map(|a| a.turn);
-        if active == Some(turn) {
-            self.require_worker(turn)?;
-            return Ok(self.settled.subscribe());
-        }
-        Err(MachineError::StaleTurn {
-            expected: turn,
-            active,
-        }
-        .into())
     }
 
     async fn stop(&mut self) -> Result<bool, RuntimeError> {
@@ -522,14 +520,7 @@ impl SessionActor {
             return Ok(Some(rec));
         }
         for rec in records {
-            if matches!(
-                rec.entry,
-                Entry::TurnStarted { .. } | Entry::OperatorStarted { .. }
-            ) {
-                self.settled = watch::channel(None).0;
-                self.cleanup_start = self.report.cleanup_errors.len();
-                self.overflow_retried = false;
-            }
+            self.track(&rec.entry);
             match &rec.entry {
                 Entry::AssistantCommitted { response_id, .. } => {
                     let id = response_id.clone();
@@ -560,7 +551,7 @@ impl SessionActor {
                     .call(move |s| s.summary(turn))
                     .await?
                     .ok_or_else(|| MachineError::InvalidEvent("missing turn summary".into()))?;
-                self.settled.send_replace(Some(Ok(out)));
+                self.settled.send_replace(Some(Ok(Arc::new(out))));
                 self.publish(Notice::TurnSettled {
                     turn,
                     outcome,

@@ -10,13 +10,13 @@ use ion_core::{
 };
 use std::{borrow::Cow, sync::Arc};
 
-pub(in crate::actor) struct Context<'a> {
+pub(super) struct Context<'a> {
     pub port: Port,
     pub profile: &'a Arc<RuntimeProfile>,
     pub id: &'a SessionId,
 }
 
-pub(in crate::actor) struct Projection {
+pub(super) struct Projection {
     pub out: ProjectedContext,
     pub tokens: Option<u64>,
     pub pruned: bool,

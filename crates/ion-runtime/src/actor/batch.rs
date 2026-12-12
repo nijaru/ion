@@ -1,33 +1,20 @@
-use std::{
-    collections::VecDeque,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use super::{
-    EffectTracker, Progress, progress,
+    EffectTracker, Progress, SessionActor,
+    drive::{Done, Work},
+    progress,
     store::Port,
     work::{self, Call, ToolDone},
 };
-use crate::{CatalogHandle, RuntimeError, RuntimeProfile, ToolContext};
+use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use ion_core::{
-    ActiveTool, ActiveTurnSummary, DispatchedCall, Event, LiveTail, MachineError, PromptOrigin,
-    SessionId, ToolStatus, TurnId, batch_allowance,
+    ActiveTool, DispatchedCall, Event, LiveTail, MachineError, PromptOrigin, SessionId, ToolStatus,
+    TurnId, batch_allowance,
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
-
-pub(super) struct Batch {
-    pub port: Port,
-    pub id: SessionId,
-    pub path: Option<PathBuf>,
-    pub profile: Arc<RuntimeProfile>,
-    pub catalog: CatalogHandle,
-    pub children: Arc<Semaphore>,
-    pub depth: u8,
-    pub terminal: watch::Sender<Option<RuntimeError>>,
-}
 
 pub(super) struct Room {
     bytes: usize,
@@ -96,42 +83,22 @@ impl Room {
     }
 }
 
-pub(super) struct Group<F> {
-    jobs: FuturesUnordered<F>,
-    updates: progress::Updates,
-}
-
-impl<F: Future<Output = (Call, ToolDone)>> Group<F> {
-    pub async fn next(&mut self) -> Result<(Call, ToolDone), MachineError> {
-        self.updates
-            .until(self.jobs.next())
-            .await
-            .ok_or_else(|| MachineError::InvalidEvent("tool group already drained".into()))
-    }
-
-    pub fn finished(&self) -> bool {
-        self.jobs.is_empty()
-    }
-
-    pub async fn drain(&mut self) {
-        while self.jobs.next().await.is_some() {}
-    }
-}
-
-impl Batch {
-    // Reserve output before dispatch; completion order must not decide what fits.
-    pub async fn group(
-        &self,
-        queue: &mut VecDeque<DispatchedCall>,
-        active: &ActiveTurnSummary,
-        room: &Room,
-        cancel: CancellationToken,
-        approved: bool,
-    ) -> Result<Group<impl Future<Output = (Call, ToolDone)> + Send + use<>>, RuntimeError> {
-        let slots = queue.len();
-        let first = queue
+impl SessionActor {
+    pub(super) async fn dispatch(&mut self) -> Result<(), RuntimeError> {
+        let head = self.head().await?;
+        let active = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
+        let slots = self.calls.len();
+        let first = self
+            .calls
             .pop_front()
             .ok_or_else(|| MachineError::InvalidEvent("empty tool group".into()))?;
+        if active.stopping {
+            return self
+                .complete_tool(describe(first, active.is_operator()).0, ToolDone::skipped())
+                .await;
+        }
+        let cancel = self.token()?;
+        let approved = self.approved;
         let parallel = |call: &DispatchedCall| {
             self.profile
                 .tools
@@ -139,11 +106,15 @@ impl Batch {
                 .is_some_and(crate::Tool::parallel)
         };
         let n = if parallel(&first) {
-            queue.iter().take_while(|c| parallel(c)).count()
+            self.calls.iter().take_while(|c| parallel(c)).count()
         } else {
             0
         };
-        let calls: Vec<_> = std::iter::once(first).chain(queue.drain(..n)).collect();
+        let calls: Vec<_> = std::iter::once(first)
+            .chain(self.calls.drain(..n))
+            .collect();
+        // Reserve output before dispatch; completion order must not decide what fits.
+        let room = &self.room;
         let budget = batch_allowance(room.bytes, slots, work::CAP);
         let bytes = room.bytes / slots;
         let images = (room.images / slots).min(bytes);
@@ -166,9 +137,10 @@ impl Batch {
             ..LiveTail::default()
         };
 
-        self.port.live(turn, live.clone()).await?;
+        let port = self.store.port();
+        port.live(turn, live.clone()).await?;
         let (tx, rx) = watch::channel(live);
-        let jobs: FuturesUnordered<_> = calls
+        let mut jobs: FuturesUnordered<_> = calls
             .into_iter()
             .enumerate()
             .map(|(i, call)| {
@@ -188,15 +160,30 @@ impl Batch {
                 }
             })
             .collect();
-        Ok(Group {
-            jobs,
-            updates: progress::Updates {
-                rx,
-                port: self.port.clone(),
-                turn,
-                next: tokio::time::Instant::now(),
-            },
-        })
+        let mut updates = progress::Updates {
+            rx,
+            port,
+            turn,
+            next: tokio::time::Instant::now(),
+        };
+        let (results, recv) = mpsc::channel(1);
+        self.tool_results = Some(recv);
+        self.work = Some(Work {
+            join: tokio::spawn(async move {
+                while let Some(result) = updates.until(jobs.next()).await {
+                    // The last observation can advance the machine to another model call.
+                    // Deliver it with the join, never while this group still owns work.
+                    if jobs.is_empty() {
+                        return Done::Tools(Box::new(Ok(result)));
+                    }
+                    let _ = results.send(result).await;
+                }
+                Done::Tools(Box::new(Err(MachineError::InvalidEvent(
+                    "empty tool group".into(),
+                ))))
+            }),
+        });
+        Ok(())
     }
 
     fn tool_context(
@@ -212,7 +199,7 @@ impl Batch {
         if compact && call.tool == "compact" {
             ctx.compact = Some(Arc::default());
         }
-        let port = self.port.clone();
+        let port = self.store.port();
         ctx.scope = Some(super::Scope {
             tracker: EffectTracker::new(port.clone(), ctx.cancel.clone()),
             port,
@@ -234,7 +221,8 @@ impl Batch {
         ctx
     }
 }
-pub(super) fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
+
+fn describe(call: DispatchedCall, operator: bool) -> (Call, serde_json::Value) {
     (
         Call {
             generation: call.generation,
