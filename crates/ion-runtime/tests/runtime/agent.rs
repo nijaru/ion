@@ -38,7 +38,8 @@ async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
     let mut agent = Agent::saved(&rt, &path).await.unwrap();
     let result = agent.prompt("echo seven").await.unwrap();
     let rows = agent.page(Seq(0), 32).await.unwrap();
-    agent.close().await.unwrap();
+    let session = agent.into_session().ok().unwrap();
+    assert!(rt.open_existing(&path).await.is_err());
 
     let reference = rt.open_memory().await.unwrap();
     let expected = reference.prompt("echo seven").await.unwrap();
@@ -54,9 +55,8 @@ async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
     assert_eq!(req.len(), 4);
     assert_eq!(req[1].messages, req[3].messages);
 
-    let reopened = rt.open_existing(&path).await.unwrap();
-    assert_eq!(reopened.prompt("follow up").await.unwrap().turn, TurnId(2));
-    reopened.close().await.unwrap();
+    assert_eq!(session.prompt("follow up").await.unwrap().turn, TurnId(2));
+    session.close().await.unwrap();
     let agent = Agent::existing(&rt, path).await.unwrap();
     assert!(agent.revision().await.unwrap() > result.rev);
     agent.close().await.unwrap();
@@ -87,6 +87,7 @@ async fn steering_receipts_are_idempotent_and_late_delivery_cannot_change_the_ne
         .await
         .unwrap()
         .unwrap();
+    let mut agent = agent.into_session().err().unwrap();
     let turn = agent.active_turn().unwrap();
     assert!(matches!(
         premature.await,

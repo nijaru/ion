@@ -360,7 +360,7 @@ impl SessionActor {
         // The journal's receipt is authoritative, even when the original
         // provider or worker is no longer available.
         if rec.is_none() {
-            if guard.is_some_and(|token| token.is_cancelled()) {
+            if guard.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(RuntimeError::AdmissionCancelled);
             }
             match &mut ev {
@@ -401,7 +401,7 @@ impl SessionActor {
         if self.work.compacting() {
             return Err(RuntimeError::Compacting);
         }
-        match self.apply(step).await? {
+        match self.apply(step, guard.as_ref()).await? {
             None => Ok(Admission::Started(turn)),
             Some(rec) => {
                 let status = self.receipt_status(&head, &rec);
@@ -485,13 +485,17 @@ impl SessionActor {
                 Ok((step.effects, out, records))
             })
             .await?;
-        self.applied(step, out, records, approved).await?;
+        self.applied(step, out, records, approved, None).await?;
         Ok(())
     }
 
-    async fn apply(&mut self, step: ion_core::Step) -> Result<Option<KeyReceipt>, RuntimeError> {
+    async fn apply(
+        &mut self,
+        step: ion_core::Step,
+        guard: Option<&CancellationToken>,
+    ) -> Result<Option<KeyReceipt>, RuntimeError> {
         let (out, records) = self.store.call(move |s| s.apply_plan(step.plan)).await?;
-        self.applied(step.effects, out, records, None).await
+        self.applied(step.effects, out, records, None, guard).await
     }
 
     async fn applied(
@@ -500,6 +504,7 @@ impl SessionActor {
         out: Option<CommitOutcome>,
         records: Vec<Record>,
         mut approved: Option<drive::Approved>,
+        guard: Option<&CancellationToken>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
         if let Some(CommitOutcome::Existing(rec)) = out {
             return Ok(Some(rec));
@@ -546,6 +551,13 @@ impl SessionActor {
                     }),
                 });
             }
+        }
+        // Stop may have arrived during the commit. We now own the admitted
+        // turn, but must not start fresh I/O while handing back its receipt.
+        if guard.is_some_and(CancellationToken::is_cancelled)
+            && let Some(cancel) = &self.cancel
+        {
+            cancel.cancel();
         }
         for eff in effects {
             self.effect(eff, &mut approved).await?;

@@ -294,7 +294,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
 
 #[tokio::test]
 async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
-    use ion_core::{Event, Journal, SessionId, SqliteJournal, TurnMachine};
+    use ion_core::{Event, Journal, SqliteJournal, TurnMachine};
     let script = Arc::new(ScriptedProvider::new([
         super::calls(vec![super::call(
             "nested",
@@ -309,7 +309,23 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("continuation.db");
-    let mut db = SqliteJournal::open_new(&path, SessionId("cut".into())).unwrap();
+    // Prior versions wrote the summary before admitting the continuation.
+    let seed = Runtime::builder(ScriptedProvider::new([say("first")]), model())
+        .build()
+        .unwrap();
+    let first = seed.open_new(&path).await.unwrap();
+    let end = first.prompt("start").await.unwrap();
+    first.close().await.unwrap();
+    let mut db = SqliteJournal::open_existing(&path).unwrap();
+    db.commit(ion_core::CommitPlan {
+        expected_rev: end.rev,
+        entries: vec![Entry::Compaction {
+            covered_through: end.rev,
+            summary: "summary".into(),
+            pinned: vec![],
+        }],
+    })
+    .unwrap();
     let step = TurnMachine::step(
         &db.head().unwrap(),
         None,
@@ -325,6 +341,10 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
     let s = rt.open_existing(&path).await.unwrap();
     let a = s.history().unwrap().unfinished_turn().unwrap().unwrap();
     assert_eq!(a.prompt, Some(PromptOrigin::Continuation));
+    assert_eq!(s.wait(end.turn).await.unwrap(), end);
+    assert!(
+        matches!(s.wait_task(end.turn).await, Err(RuntimeError::PassiveTurn(t)) if t == a.turn)
+    );
     assert!(script.requests().is_empty());
     s.resume(
         RecoveryProof::CustodyLost {
@@ -336,15 +356,20 @@ async fn recovering_a_continuation_does_not_reenable_recursive_compaction() {
     )
     .await
     .unwrap();
-    assert_eq!(s.wait(a.turn).await.unwrap().text, "done");
+    assert_eq!(s.wait_task(end.turn).await.unwrap().text, "done");
     let records = s.page(Seq(0), 32).await.unwrap();
     assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolResult { tool, status: ToolStatus::Error, .. } if tool == "compact")));
-    assert!(
-        !records
+    assert_eq!(
+        records
             .iter()
-            .any(|r| matches!(r.entry, Entry::Compaction { .. }))
+            .filter(|r| matches!(r.entry, Entry::Compaction { .. }))
+            .count(),
+        1
     );
     s.close().await.unwrap();
+    let reopened = rt.open_existing(&path).await.unwrap();
+    assert_eq!(reopened.wait_task(end.turn).await.unwrap().text, "done");
+    reopened.close().await.unwrap();
 }
 
 #[tokio::test]

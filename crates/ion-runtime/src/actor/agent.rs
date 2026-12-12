@@ -186,8 +186,12 @@ impl Agent {
             let end = tokio::select! {
                 biased;
                 () = signal.cancelled() => {
-                    session.interrupt().await?;
-                    wait.await?
+                    // A rejected stop (e.g. a busy journal) does not join the
+                    // running worker. Keep custody until settlement either way.
+                    let stop = session.interrupt().await;
+                    let end = wait.await;
+                    stop?;
+                    end?
                 }
                 end = &mut wait => end?,
             };
@@ -275,6 +279,18 @@ impl Agent {
         }
     }
 
+    /// Transfer custody to a session client without reopening the journal.
+    /// An outstanding task remains owned by the returned agent on refusal.
+    pub fn into_session(self) -> Result<Session, Self> {
+        if self.running() {
+            return Err(self);
+        }
+        Arc::try_unwrap(self.session).map_err(|session| Self {
+            session,
+            task: None,
+        })
+    }
+
     pub async fn close(mut self) -> Result<(), RuntimeError> {
         let result = if self.running() {
             self.stop();
@@ -282,7 +298,7 @@ impl Agent {
         } else {
             Ok(())
         };
-        let session = Arc::try_unwrap(self.session).map_err(|_| {
+        let session = self.into_session().map_err(|_| {
             RuntimeError::InvalidConfig("task still owns session after join".into())
         })?;
         session.close().await?;

@@ -147,7 +147,7 @@ impl SessionActor {
             self.catalog.set_active(profile.tools.clone());
             self.profile = profile;
         }
-        self.apply(step).await?;
+        self.apply(step, Some(cancel)).await?;
         Ok(Some(turn))
     }
 }

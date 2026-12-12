@@ -100,15 +100,20 @@ impl SessionActor {
             {
                 return Ok(self.settled.subscribe());
             }
-            // A continuation starts in the very same commit as TurnEnded.
-            // A late waiter never follows an unrelated subsequent admission.
+            // Older journals committed a summary between TurnEnded and the
+            // continuation. Never scan past an unrelated admission.
             let (summary, next) = self
                 .store
                 .call(move |s| {
                     let summary = s.summary(turn)?;
                     let next = if logical
                         && let Some(end) = &summary
-                        && let Some(rec) = s.journal().records_from(end.rev, 1)?.pop()
+                        && end.outcome == ion_core::TurnOutcome::Completed
+                        && let Some(rec) = s
+                            .journal()
+                            .records_from(end.rev, 2)?
+                            .into_iter()
+                            .find(|r| !matches!(r.entry, Entry::Compaction { .. }))
                         && let Entry::TurnStarted {
                             turn: next,
                             origin: PromptOrigin::Continuation,
