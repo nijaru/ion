@@ -176,6 +176,66 @@ async fn non_regular_symlink_targets_are_rejected() {
 }
 
 #[tokio::test]
+async fn edit_rejects_duplicates_across_line_endings_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    let original = "header\nhello\r\nworld\r\nhello\nworld\n";
+    fs::write(&path, original).unwrap();
+    for old in ["hello\nworld\n", "hello\r\nworld\r\n"] {
+        let args = json!({"path":"file", "edits":[
+            {"old_text":"header","new_text":"updated"},
+            {"old_text":old,"new_text":"replacement"}
+        ]});
+        let err = EditTool::default()
+            .execute(args, ctx(cwd))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("edit 2 matched 2 occurrences"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+}
+
+#[tokio::test]
+async fn edit_preserves_distinct_breaks_and_uses_the_local_line_ending() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    for (before, new, after) in [
+        ("a\rb\nc", "", "a\r\n\nc"),
+        ("a\rb\nc", "\nB", "a\r\n\nB\nc"),
+        ("a\nx\r\nb", "B\nC", "a\nx\r\nB\r\nC"),
+        ("a\r\nx\nb", "B\nC", "a\r\nx\nB\nC"),
+    ] {
+        fs::write(&path, before).unwrap();
+        let args = json!({"path":"file", "old_text":"b", "new_text":new});
+        EditTool::default().execute(args, ctx(cwd)).await.unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+    }
+}
+
+#[tokio::test]
+async fn fuzzy_edits_preserve_the_boundary_before_a_whitespace_only_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    let edit = EditTool::default();
+    fs::write(&path, "‘hello’\n  ").unwrap();
+    let args = json!({"path":"file","old_text":"'hello'\n","new_text":"hi\n"});
+    edit.execute(args, ctx(cwd)).await.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "hi\n  ");
+
+    fs::write(&path, "one\t\ntwo").unwrap();
+    let args = json!({"path":"file","old_text":"one\n  ","new_text":"ONE\n  "});
+    let err = edit.execute(args, ctx(cwd)).await.unwrap_err();
+    assert!(err.to_string().contains("not found"), "{err}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\t\ntwo");
+}
+
+#[tokio::test]
 async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

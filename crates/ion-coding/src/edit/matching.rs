@@ -21,7 +21,7 @@ pub(super) fn replace(
 ) -> Result<String, ToolError> {
     let body = src.strip_prefix('\u{feff}').unwrap_or(src);
     let bom = src.len() != body.len();
-    let mut doc = None;
+    let mut doc = Document::new(body);
     let mut replacements = Vec::with_capacity(edits.len());
     for (i, e) in edits.iter().enumerate() {
         if cancel.is_cancelled() {
@@ -35,13 +35,7 @@ pub(super) fn replace(
                 "edit {idx} has empty old_text"
             )));
         }
-        let found = unique(body, old, false).and_then(|found| {
-            if let Some(span) = found {
-                return Ok(Some((span, false)));
-            }
-            doc.get_or_insert_with(|| Document::new(body)).find(old)
-        });
-        let (at, fuzzy) = match found {
+        let (at, fuzzy) = match doc.find(old) {
             Ok(Some(found)) => found,
             Ok(None) => return Err(ToolError::Failed(format!("edit {idx} was not found"))),
             Err(n) => {
@@ -50,9 +44,7 @@ pub(super) fn replace(
                 )));
             }
         };
-        let eol = ending(&body[at.start..])
-            .or_else(|| ending(body))
-            .unwrap_or("\n");
+        let eol = local_ending(body, at.start);
         let new = if lf(old) == lf(new) {
             body[at.clone()].to_owned()
         } else if fuzzy {
@@ -75,13 +67,33 @@ pub(super) fn replace(
                 prev.max(idx)
             )));
         }
-        out.push_str(&body[pos..at.start]);
-        out.push_str(&new);
+        append(&mut out, &body[pos..at.start]);
+        append(&mut out, &new);
         pos = at.end;
         prev = idx;
     }
-    out.push_str(&body[pos..]);
+    append(&mut out, &body[pos..]);
     Ok(out)
+}
+
+fn append(out: &mut String, part: &str) {
+    // Two separate breaks at a replacement boundary must not become one CRLF.
+    if out.ends_with('\r') && part.starts_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(part);
+}
+
+fn local_ending(src: &str, at: usize) -> &'static str {
+    let lf = src[at..]
+        .find('\n')
+        .map(|i| at + i)
+        .or_else(|| src[..at].rfind('\n'));
+    match lf {
+        Some(i) if src[..i].ends_with('\r') => "\r\n",
+        None if src.contains('\r') => "\r",
+        _ => "\n",
+    }
 }
 
 fn without_bom(s: &str, bom: bool) -> &str {
@@ -120,13 +132,10 @@ fn unique(src: &str, old: &str, full_lines: bool) -> Result<Option<Range<usize>>
     let mut count = 0;
     while let Some(i) = finder.find(&src[from..]).map(|i| i + from) {
         let end = i + old.len();
-        let valid = if full_lines {
-            (i == 0 || src[i - 1] == b'\n')
-                && (old.ends_with('\n') || end == src.len() || src[end] == b'\n')
-        } else {
-            !inside_crlf(src, i) && !inside_crlf(src, end)
-        };
-        if valid {
+        if !full_lines
+            || ((i == 0 || src[i - 1] == b'\n')
+                && (old.ends_with('\n') || end == src.len() || src[end] == b'\n'))
+        {
             count += 1;
             span = Some(i..end);
         }
@@ -135,22 +144,18 @@ fn unique(src: &str, old: &str, full_lines: bool) -> Result<Option<Range<usize>>
     if count > 1 { Err(count) } else { Ok(span) }
 }
 
-fn inside_crlf(src: &[u8], i: usize) -> bool {
-    i > 0 && src[i - 1] == b'\r' && src.get(i) == Some(&b'\n')
-}
-
 type Match = Option<(Range<usize>, bool)>;
 
-struct Document {
-    lines: String,
+struct Document<'a> {
+    lines: Cow<'a, str>,
     removed: Vec<usize>,
     trimmed: Option<Lines>,
     fuzzy: Option<Lines>,
 }
 
-impl Document {
-    fn new(src: &str) -> Self {
-        let lines = lf(src).into_owned();
+impl<'a> Document<'a> {
+    fn new(src: &'a str) -> Self {
+        let lines = lf(src);
         let removed = src
             .match_indices("\r\n")
             .enumerate()
@@ -221,7 +226,9 @@ impl Lines {
         old: &str,
         normalize: fn(&str) -> Cow<'_, str>,
     ) -> Result<Option<Range<usize>>, usize> {
-        let needle = normalized_lines(old, normalize);
+        let Some(needle) = normalized_lines(old, normalize) else {
+            return Ok(None);
+        };
         let Some(at) = unique(&self.text, &needle, true)? else {
             return Ok(None);
         };
@@ -236,10 +243,9 @@ impl Lines {
     }
 
     fn find_fuzzy(&self, src: &str, old: &str) -> Result<Option<Range<usize>>, usize> {
-        let needle = normalized_lines(old, normalize);
-        if needle.is_empty() {
+        let Some(needle) = normalized_lines(old, normalize) else {
             return Ok(None);
-        }
+        };
         let finder = memchr::memmem::Finder::new(&needle);
         let mut from = 0;
         let mut start_map = None;
@@ -272,8 +278,13 @@ impl Lines {
             .partition_point(|&(_, _, pos)| pos <= at)
             .checked_sub(1)?;
         let (a, b, norm) = self.spans[line];
+        // A match ending just after a newline doesn't own the next line's
+        // whitespace, even when normalization erased that entire line.
+        if end && at == norm {
+            return Some(a);
+        }
         let norm_end = self.spans.get(line + 1).map_or_else(
-            || self.text.len() - usize::from(self.text.ends_with('\n')),
+            || self.text.len() - usize::from(src.ends_with('\n')),
             |&(_, _, pos)| pos - 1,
         );
         if at > norm_end {
@@ -295,7 +306,7 @@ impl Lines {
     }
 }
 
-fn normalized_lines(src: &str, normalize: fn(&str) -> Cow<'_, str>) -> String {
+fn normalized_lines(src: &str, normalize: fn(&str) -> Cow<'_, str>) -> Option<String> {
     let mut out = String::with_capacity(src.len());
     for line in src.split_inclusive('\n') {
         out.push_str(&normalize(line.strip_suffix('\n').unwrap_or(line)));
@@ -303,7 +314,11 @@ fn normalized_lines(src: &str, normalize: fn(&str) -> Cow<'_, str>) -> String {
             out.push('\n');
         }
     }
-    out
+    // Don't match fewer lines than the replacement's unchanged context uses.
+    if out.is_empty() || (out.ends_with('\n') && !src.ends_with('\n')) {
+        return None;
+    }
+    Some(out)
 }
 
 fn trim(s: &str) -> Cow<'_, str> {
@@ -344,14 +359,14 @@ fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
     ) {
         if op.tag() == DiffTag::Equal {
             for i in op.old_range() {
-                out.push_str(lines[i * 2]);
-                out.push_str(lines[i * 2 + 1]);
+                append(&mut out, lines[i * 2]);
+                append(&mut out, lines[i * 2 + 1]);
             }
         } else {
             for line in &b[op.new_range()] {
                 if let Some(line) = line.strip_suffix('\n') {
                     out.push_str(line);
-                    out.push_str(eol);
+                    append(&mut out, eol);
                 } else {
                     out.push_str(line);
                 }
