@@ -217,6 +217,7 @@ pub struct Continuation {
     pub scope: Option<crate::ReplayScope>,
     pub response_id: String,
     pub prefix_hash: [u8; 32],
+    /// Number of messages already held by the server, including its reply.
     pub prefix_len: usize,
     pub stateful: bool,
 }
@@ -318,6 +319,53 @@ impl WireError {
     }
 }
 
+/// Incremental witness for a Responses request. Keep the digest state, not
+/// another copy of the conversation, until the reply has been committed.
+pub struct ResponsePrefix {
+    scope: crate::ReplayScope,
+    len: usize,
+    hash: Sha256,
+}
+
+impl ResponsePrefix {
+    pub fn begin(
+        req: &mut Request,
+        scope: crate::ReplayScope,
+        previous: Option<Continuation>,
+    ) -> Self {
+        let mut hash = hash_params(req);
+        let previous = previous.filter(|c| {
+            c.stateful
+                && !c.response_id.is_empty()
+                && c.scope == Some(scope)
+                && c.prefix_len <= req.messages.len()
+        });
+        let (prefix, suffix) = req
+            .messages
+            .split_at(previous.as_ref().map_or(0, |c| c.prefix_len));
+        hash_messages(&mut hash, prefix);
+        req.continuation =
+            previous.filter(|c| <[u8; 32]>::from(hash.clone().finalize()) == c.prefix_hash);
+        hash_messages(&mut hash, suffix);
+        Self {
+            scope,
+            len: req.messages.len(),
+            hash,
+        }
+    }
+
+    pub fn finish(mut self, response_id: String, reply: &Message) -> Continuation {
+        frame(&mut self.hash, json!(reply));
+        Continuation {
+            scope: Some(self.scope),
+            response_id,
+            prefix_hash: self.hash.finalize().into(),
+            prefix_len: self.len + 1,
+            stateful: true,
+        }
+    }
+}
+
 pub fn prefix_hash(req: &Request) -> [u8; 32] {
     hash_prefix(req, &req.messages)
 }
@@ -328,10 +376,14 @@ pub fn prefix_hash_of(req: &Request, len: usize) -> Option<[u8; 32]> {
 
 fn hash_prefix(req: &Request, messages: &[Message]) -> [u8; 32] {
     let mut hash = hash_params(req);
-    for msg in messages {
-        frame(&mut hash, json!(msg));
-    }
+    hash_messages(&mut hash, messages);
     hash.finalize().into()
+}
+
+fn hash_messages(hash: &mut Sha256, messages: &[Message]) {
+    for msg in messages {
+        frame(hash, json!(msg));
+    }
 }
 
 fn hash_params(req: &Request) -> Sha256 {
@@ -404,6 +456,26 @@ mod tests {
         want.update((buf.len() as u64).to_be_bytes());
         want.update(buf);
         assert_eq!(got.finalize(), want.finalize());
+    }
+
+    #[test]
+    fn a_changed_reply_breaks_continuation_but_starts_a_new_prefix() {
+        let scope = crate::ReplayScope::new("route", None);
+        let mut req = request("openai");
+        let reply = Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text("original".into())],
+        };
+        let first = ResponsePrefix::begin(&mut req, scope, None).finish("one".into(), &reply);
+        req.messages.push(Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Text("changed".into())],
+        });
+        let next = ResponsePrefix::begin(&mut req, scope, Some(first));
+        assert!(req.continuation.is_none());
+        let second = next.finish("two".into(), &reply);
+        req.messages.push(reply);
+        assert_eq!(second.prefix_hash, prefix_hash(&req));
     }
 
     #[test]

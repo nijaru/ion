@@ -9,7 +9,7 @@ use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError, WireF
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    SessionActor, continuation,
+    SessionActor,
     drive::{Done, Work},
     images, reply, work,
 };
@@ -134,20 +134,13 @@ impl SessionActor {
         {
             req.messages.push(note);
         }
-        // Record only after the hint append: the anchor must describe the
-        // exact prefix the provider sees, or continuation would replay the
-        // ephemeral note as part of the continued input.
-        let format = p.provider.wire_format();
-        let scope = p.provider.replay_scope();
-        self.sent = scope
-            .filter(|_| {
-                matches!(
-                    format,
-                    Some(WireFormat::Responses | WireFormat::CodexResponses)
-                )
-            })
-            .map(|scope| continuation::sent(&req, scope, p.model.clone()));
-        req.continuation = continuation::attach(self.anchor.as_ref(), &req, scope, format);
+        // Include any ephemeral hint in the sent prefix. Codex always sends full input.
+        let previous = self.anchor.take();
+        self.sent = p
+            .provider
+            .replay_scope()
+            .filter(|_| p.provider.wire_format() == Some(WireFormat::Responses))
+            .map(|scope| ion_wire::ResponsePrefix::begin(&mut req, scope, previous));
         let port = self.store.port();
         self.work = Work::Model(tokio::spawn(async move {
             Done::Model(

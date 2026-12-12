@@ -2,7 +2,6 @@ mod agent;
 pub use agent::{Agent, Feed, Input, Outcome};
 mod batch;
 mod compact;
-mod continuation;
 mod control;
 mod drive;
 mod hints;
@@ -21,7 +20,7 @@ use ion_core::{
     Authority, CommitOutcome, Entry, Event, JournalError, KeyReceipt, MachineError, OperatorCall,
     Record, RecoveryProof, RequestKey, Seq, SessionId, TurnId, TurnMachine, TurnOutcome,
 };
-use ion_wire::{Message, ModelRef, Usage};
+use ion_wire::{Message, ModelRef, StopReason, Usage};
 use tokio::{
     sync::{Semaphore, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -222,8 +221,8 @@ pub(crate) struct SessionActor {
     overflow_retried: bool,
     images_unsupported: Option<ModelRef>,
     hint: hints::Hint,
-    sent: Option<continuation::Sent>,
-    anchor: Option<continuation::Anchor>,
+    sent: Option<ion_wire::ResponsePrefix>,
+    anchor: Option<ion_wire::Continuation>,
 }
 
 impl SessionActor {
@@ -512,21 +511,18 @@ impl SessionActor {
         for rec in records {
             self.track(&rec.entry);
             match &rec.entry {
-                Entry::AssistantCommitted { response_id, .. } => {
-                    let id = response_id.clone();
-                    self.anchor = id.and_then(|id| {
-                        let sent = self.sent.take()?;
-                        Some(continuation::Anchor {
-                            response_id: id,
-                            prefix_len: sent.prefix_len,
-                            prefix_hash: sent.prefix_hash,
-                            scope: sent.scope,
-                            model: sent.model,
-                        })
-                    });
+                Entry::AssistantCommitted {
+                    response_id: Some(id),
+                    stop: StopReason::EndTurn | StopReason::ToolUse,
+                    msg,
+                    ..
+                } => {
+                    self.anchor = self.sent.take().map(|sent| sent.finish(id.clone(), msg));
                 }
-                // Compaction reprojects the prefix; no anchor survives it.
-                Entry::Compaction { .. } => {
+                Entry::AssistantCommitted { .. }
+                | Entry::Compaction { .. }
+                | Entry::TurnStopRequested { .. }
+                | Entry::ModelAborted { .. } => {
                     self.sent = None;
                     self.anchor = None;
                 }

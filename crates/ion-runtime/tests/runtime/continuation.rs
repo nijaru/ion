@@ -75,9 +75,15 @@ async fn second_turn_carries_previous_response_id_and_verified_prefix() {
     assert_eq!(c.response_id, "resp_1");
     assert_eq!(c.scope, Some(scope));
     assert!(c.stateful);
-    assert_eq!(c.prefix_len, reqs[0].messages.len());
-    assert_eq!(c.prefix_hash, prefix_hash(&reqs[0]));
-    assert_eq!(reqs[1].messages[..c.prefix_len], reqs[0].messages[..]);
+    let mut held = reqs[0].clone();
+    held.messages.push(Message {
+        role: Role::Assistant,
+        parts: say("first").parts,
+    });
+    assert_eq!(c.prefix_len, held.messages.len());
+    assert_eq!(c.prefix_hash, prefix_hash(&held));
+    assert_eq!(reqs[1].messages[..c.prefix_len], held.messages);
+    assert_eq!(reqs[1].messages[c.prefix_len..], [input("two")]);
     s.close().await.unwrap();
 }
 
@@ -164,7 +170,7 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
         headers: vec![],
         chat_token_field: None,
     };
-    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let server = tokio::spawn({
         let seen = seen.clone();
         async move {
@@ -188,34 +194,48 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
                 }
                 let mut buf = vec![0; len];
                 rx.read_exact(&mut buf).await.unwrap();
-                let prev = serde_json::from_slice::<Value>(&buf).ok().and_then(|b| {
-                    b.get("previous_response_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-                seen.lock().unwrap().push(prev.clone());
-                let reply = match prev {
-                    Some(_) => format!(
+                let body: Value = serde_json::from_slice(&buf).unwrap();
+                let stale = body["previous_response_id"] == "resp_2";
+                seen.lock().unwrap().push(body);
+                let reply = if stale {
+                    format!(
                         "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{MISSING}",
                         MISSING.len()
-                    ),
-                    None => {
-                        n += 1;
-                        let data = format!(
-                            "data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_{n}\",\"output\":[]}}}}\n\n"
-                        );
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
-                            data.len()
-                        )
-                    }
+                    )
+                } else {
+                    n += 1;
+                    let item = if n == 1 {
+                        json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"probe","arguments":"{}","status":"completed"})
+                    } else {
+                        json!({"type":"message","id":format!("msg_{n}"),"status":"completed","role":"assistant","content":[{"type":"output_text","text":"answer"}]})
+                    };
+                    let event = json!({"type":"response.completed","response":{"id":format!("resp_{n}"),"output":[item]}});
+                    let data = format!("data: {event}\n\n");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                        data.len()
+                    )
                 };
                 rx.get_mut().write_all(reply.as_bytes()).await.unwrap();
                 rx.get_mut().shutdown().await.unwrap();
             }
         }
     });
+    let probe = fn_tool(
+        ToolSpec {
+            name: "probe".into(),
+            description: String::new(),
+            schema: json!({"type":"object"}),
+        },
+        |_: Value, _| async {
+            Ok(ToolOutput {
+                model_view: "observed".into(),
+                ..Default::default()
+            })
+        },
+    );
     let rt = Runtime::builder(HttpProvider::new(ep).unwrap(), model())
+        .tools(vec![Arc::new(probe)])
         .retry(RetryPolicy {
             initial_delay: Duration::ZERO,
             ..RetryPolicy::default()
@@ -227,10 +247,22 @@ async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
     let out = s.prompt("two").await.unwrap();
     assert_eq!(out.outcome, TurnOutcome::Completed);
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 3);
-    assert_eq!(seen[0], None);
-    assert_eq!(seen[1].as_deref(), Some("resp_1"));
-    assert_eq!(seen[2], None);
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(seen[0].get("previous_response_id").is_none());
+    assert_eq!(seen[1]["previous_response_id"], "resp_1");
+    assert_eq!(seen[1]["input"].as_array().unwrap().len(), 1, "{}", seen[1]);
+    assert_eq!(seen[1]["input"][0]["type"], "function_call_output");
+    assert_eq!(seen[1]["input"][0]["call_id"], "call_1");
+    assert_eq!(seen[2]["previous_response_id"], "resp_2");
+    assert_eq!(seen[2]["input"].as_array().unwrap().len(), 1, "{}", seen[2]);
+    assert_eq!(seen[2]["input"][0]["content"][0]["text"], "two");
+    assert!(seen[3].get("previous_response_id").is_none());
+    let full = seen[3]["input"].as_array().unwrap();
+    assert_eq!(full.len(), 5);
+    assert_eq!(full[1]["type"], "function_call");
+    assert_eq!(full[2], seen[1]["input"][0]);
+    assert_eq!(full[3]["role"], "assistant");
+    assert_eq!(full[4], seen[2]["input"][0]);
     s.close().await.unwrap();
     server.abort();
 }
