@@ -286,6 +286,80 @@ async fn parallel_results_commit_before_an_earlier_tool_finishes() {
 }
 
 #[tokio::test]
+async fn hook_panics_do_not_erase_completed_calls_or_drop_siblings() {
+    use ion_runtime::{
+        Entry, Hook, HookDecision, HookFuture, HookPipeline, PostToolCall, PreToolCall, Seq,
+        ToolStatus,
+    };
+    struct Fault;
+    impl Hook for Fault {
+        fn pre_tool<'a>(&'a self, call: &'a PreToolCall) -> HookFuture<'a, HookDecision> {
+            if call.tool == "blocked" {
+                panic!("preflight");
+            }
+            Box::pin(async { Ok(HookDecision::Allow) })
+        }
+
+        fn post_tool<'a>(&'a self, call: &'a PostToolCall) -> HookFuture<'a> {
+            Box::pin(async move {
+                if call.tool == "first" {
+                    panic!("after execution");
+                }
+                Ok(())
+            })
+        }
+    }
+    let (entered, mut rx) = mpsc::unbounded_channel();
+    let names = ["blocked", "first", "second"];
+    let tools = names.map(|name| {
+        Arc::new(Record {
+            name,
+            entered: entered.clone(),
+            release: Arc::new(Semaphore::new(1)),
+        }) as Arc<dyn Tool>
+    });
+    let batch = calls(names.map(|name| call(name, name, json!({}))).into());
+    let rt = Runtime::builder(ScriptedProvider::new([batch, say("done")]), model())
+        .tools(tools.into())
+        .hooks(HookPipeline::new(vec![Arc::new(Fault)]))
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let turn = s.submit(super::input("batch")).await.unwrap().turn();
+    assert_eq!(s.wait(turn).await.unwrap().text, "done");
+    let records = s.page(Seq(0), 32).await.unwrap();
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(&r.entry, Entry::ToolIntent { tool, .. } if tool == "blocked"))
+    );
+    let mut results: Vec<_> = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ToolResult { tool, status, .. } => Some((tool.as_str(), *status)),
+            _ => None,
+        })
+        .collect();
+    results.sort_by_key(|r| r.0);
+    assert_eq!(
+        results,
+        [
+            ("blocked", ToolStatus::Error),
+            ("first", ToolStatus::Ok),
+            ("second", ToolStatus::Ok)
+        ]
+    );
+    let mut executed = [rx.try_recv().unwrap(), rx.try_recv().unwrap()];
+    executed.sort_unstable();
+    assert_eq!(executed, ["first", "second"]);
+    assert!(rx.is_empty());
+    assert_eq!(
+        s.close().await.unwrap().cleanup_errors,
+        ["post-tool hook panicked"]
+    );
+}
+
+#[tokio::test]
 async fn panicking_parallel_tool_keeps_sibling_observation() {
     let (entered, mut rx) = mpsc::unbounded_channel();
     let release = Arc::new(Semaphore::new(0));

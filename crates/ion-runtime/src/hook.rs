@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use futures_util::FutureExt;
 use ion_core::{OccurrenceId, ToolStatus, TurnId};
 use ion_wire::Request;
 use serde_json::Value;
@@ -102,6 +103,15 @@ pub(crate) enum ToolArgs {
 #[derive(Clone, Default)]
 pub struct HookPipeline(Arc<[Arc<dyn Hook>]>);
 
+// A callback can panic either while constructing its future or polling it.
+// Keep that failure local to the same call as an ordinary hook error.
+async fn invoke<'a, T>(stage: &str, f: impl FnOnce() -> HookFuture<'a, T>) -> Result<T, HookError> {
+    std::panic::AssertUnwindSafe(async { f().await })
+        .catch_unwind()
+        .await
+        .map_err(|_| HookError(format!("{stage} panicked")))?
+}
+
 impl HookPipeline {
     pub fn new(hooks: Vec<Arc<dyn Hook>>) -> Self {
         Self(hooks.into())
@@ -113,7 +123,7 @@ impl HookPipeline {
 
     pub(crate) async fn pre_model(&self, req: &Request) -> Result<(), HookError> {
         for hook in self.0.iter() {
-            hook.pre_model(req).await?;
+            invoke("pre-model hook", || hook.pre_model(req)).await?;
         }
         Ok(())
     }
@@ -135,7 +145,9 @@ impl HookPipeline {
         tools.validate(&call.tool, &call.args)?;
         if mode != ToolArgs::Replay {
             for hook in self.0.iter() {
-                if let Some(args) = hook.normalize_tool(&call).await? {
+                if let Some(args) =
+                    invoke("tool normalization hook", || hook.normalize_tool(&call)).await?
+                {
                     if mode == ToolArgs::Operator && args != call.args {
                         return Err(ToolError::Denied(
                             "Hook would change the recorded operator arguments".into(),
@@ -148,12 +160,12 @@ impl HookPipeline {
             }
         }
         for hook in self.0.iter() {
-            match hook.pre_tool(&call).await? {
+            match invoke("pre-tool hook", || hook.pre_tool(&call)).await? {
                 HookDecision::Allow => {}
                 HookDecision::Deny(reason) => return Err(ToolError::Denied(reason).into()),
                 HookDecision::RequireApproval { reason } => {
                     if let Some(approval) = approval
-                        && approval.approve(&call, &reason).await?
+                        && invoke("approval", || approval.approve(&call, &reason)).await?
                     {
                         continue;
                     }
@@ -167,7 +179,7 @@ impl HookPipeline {
     pub(crate) async fn post_tool(&self, call: &PostToolCall) -> Result<(), HookError> {
         let mut err = Ok(());
         for hook in self.0.iter() {
-            err = err.and(hook.post_tool(call).await);
+            err = err.and(invoke("post-tool hook", || hook.post_tool(call)).await);
         }
         err
     }
@@ -175,7 +187,7 @@ impl HookPipeline {
     pub(crate) async fn on_stop(&self, turn: TurnId) -> Result<(), HookError> {
         let mut err = Ok(());
         for hook in self.0.iter() {
-            err = err.and(hook.on_stop(turn).await);
+            err = err.and(invoke("stop hook", || hook.on_stop(turn)).await);
         }
         err
     }
