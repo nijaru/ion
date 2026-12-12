@@ -376,6 +376,16 @@ impl Owner {
         Ok((head, env))
     }
 
+    // The projection index omits catalog payloads. Keep their invalidation
+    // boundary, including attempts that never produced a measured answer.
+    pub(super) fn usage_since(&self, env: &Envelope) -> Seq {
+        if env.change.is_some() {
+            self.rev
+        } else {
+            self.index.usage_since
+        }
+    }
+
     pub(super) fn context(&self) -> &[Record] {
         &self.index.context
     }
@@ -452,12 +462,14 @@ struct Index {
     compacted_at: Option<Seq>,
     local_operator: bool,
     timeline: Timeline,
+    usage_since: Seq,
 }
 
 impl Index {
     fn apply(&mut self, rec: &Record) {
         self.timeline.apply(rec);
         match &rec.entry {
+            Entry::ModelContext { .. } => self.usage_since = rec.seq,
             Entry::OperatorStarted { call, .. } => self.local_operator = !call.include_in_context,
             Entry::Compaction {
                 covered_through, ..

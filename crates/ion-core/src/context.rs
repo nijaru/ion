@@ -70,11 +70,13 @@ pub fn project_with_envelope(
 }
 
 /// Project and estimate the same request without building its view twice.
+/// As in [`estimate_context_tokens`], only use measurements after `usage_since`.
 pub fn project_with_usage(
     records: &[Record],
     target: &ReplaySource,
     cfg: &ContextConfig,
     envelope: usize,
+    usage_since: Seq,
 ) -> (ProjectedContext, ContextUsage) {
     let req = project(
         records,
@@ -84,7 +86,7 @@ pub fn project_with_usage(
         None,
     );
     let estimated_bytes = size(&req.messages).saturating_add(envelope);
-    let usage = usage::estimate(&req, || estimated_bytes);
+    let usage = usage::estimate(&req, usage_since, || estimated_bytes);
     (finish_sized(req, cfg, estimated_bytes), usage)
 }
 
@@ -189,7 +191,7 @@ struct Projection<'a> {
     messages: Vec<MessageView<'a>>,
     pinned: &'a [String],
     microcompacted: usize,
-    usage: Option<(usize, u64)>,
+    usage: Option<(Seq, usize, u64)>,
     pruned: bool,
 }
 
@@ -308,6 +310,7 @@ fn project<'a>(
             .copied()
     });
     let mut model = None;
+    let mut source = None;
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
     for rec in records.iter().filter(|rec| rec.seq > covered) {
         match &rec.entry {
@@ -350,6 +353,12 @@ fn project<'a>(
                 model = Some(authority.model());
             }
             Entry::SteerAdmitted { input, .. } => steers.push((rec.seq, input)),
+            Entry::ModelContext { change, .. } => {
+                if let Some(ion_wire::ContextChange::Checkpoint(ctx)) = change.as_deref() {
+                    source = Some(&ctx.source);
+                }
+                out.usage = None;
+            }
             Entry::ContextPruned { .. } => out.usage = None,
             Entry::AssistantCommitted {
                 turn,
@@ -370,10 +379,12 @@ fn project<'a>(
                     out.messages.push(view);
                 }
                 if rec.seq > boundary
-                    && target.is_some_and(|t| model.is_none_or(|m| m == &t.model))
+                    && target.is_some_and(|t| {
+                        source.is_none_or(|s| s == t) && model.is_none_or(|m| m == &t.model)
+                    })
                     && let Some(tokens) = usage::reported(stop, *usage)
                 {
-                    out.usage = Some((out.messages.len(), tokens));
+                    out.usage = Some((rec.seq, out.messages.len(), tokens));
                 }
                 let prune = if cuts
                     .get(turn)

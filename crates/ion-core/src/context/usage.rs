@@ -1,6 +1,6 @@
 use ion_wire::{ReplaySource, StopReason, Usage};
 
-use crate::Record;
+use crate::{Record, Seq};
 
 use super::{ContextConfig, Projection, latest_compaction, project, size};
 
@@ -12,11 +12,14 @@ pub struct ContextUsage {
 }
 
 /// Uses reported usage for an unchanged prefix, then estimates the trailing messages.
+/// Pass `Seq(0)` for a complete journal, or the last omitted context change for
+/// a projection index. Use the current revision for an unsent envelope change.
 pub fn estimate_context_tokens(
     records: &[Record],
     target: &ReplaySource,
     cfg: &ContextConfig,
     envelope_bytes: usize,
+    usage_since: Seq,
 ) -> ContextUsage {
     let out = project(
         records,
@@ -25,16 +28,23 @@ pub fn estimate_context_tokens(
         latest_compaction(records),
         None,
     );
-    estimate(&out, || size(&out.messages).saturating_add(envelope_bytes))
+    estimate(&out, usage_since, || {
+        size(&out.messages).saturating_add(envelope_bytes)
+    })
 }
 
-pub(super) fn estimate(out: &Projection<'_>, bytes: impl FnOnce() -> usize) -> ContextUsage {
-    let (tokens, bytes, from_usage) = if let Some((i, tokens)) = out.usage {
-        let rest = &out.messages[i..];
-        (tokens, if rest.is_empty() { 0 } else { size(rest) }, true)
-    } else {
-        (0, bytes(), false)
-    };
+pub(super) fn estimate(
+    out: &Projection<'_>,
+    since: Seq,
+    bytes: impl FnOnce() -> usize,
+) -> ContextUsage {
+    let (tokens, bytes, from_usage) =
+        if let Some((_, i, tokens)) = out.usage.filter(|(seq, ..)| *seq > since) {
+            let rest = &out.messages[i..];
+            (tokens, if rest.is_empty() { 0 } else { size(rest) }, true)
+        } else {
+            (0, bytes(), false)
+        };
     ContextUsage {
         tokens: tokens.saturating_add(tokens_for_bytes(bytes)),
         from_usage,

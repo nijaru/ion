@@ -77,8 +77,14 @@ impl SessionActor {
                 }
                 let (_, env) = s.envelope(desired)?;
                 Ok(Some(
-                    estimate_context_tokens(s.context(), &env.source, &p.context, env.bytes())
-                        .tokens,
+                    estimate_context_tokens(
+                        s.context(),
+                        &env.source,
+                        &p.context,
+                        env.bytes(),
+                        s.usage_since(&env),
+                    )
+                    .tokens,
                 ))
             })
             .await

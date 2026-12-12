@@ -41,6 +41,7 @@ impl Context<'_> {
                 let (head, env) = s.envelope(desired)?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let envelope = env.bytes();
+                let usage_since = s.usage_since(&env);
                 let Envelope {
                     source,
                     mut req,
@@ -61,7 +62,7 @@ impl Context<'_> {
                     (out, None)
                 } else if cfg.compaction.context_window.is_some() || cfg.compaction.hints {
                     let (out, usage) =
-                        project_with_usage(&records, &source, &cfg.context, envelope);
+                        project_with_usage(&records, &source, &cfg.context, envelope, usage_since);
                     (out, Some(usage.tokens))
                 } else {
                     (

@@ -122,6 +122,63 @@ async fn oversized_active_turn_dispatches_without_compacting() {
 }
 
 #[tokio::test]
+async fn usage_belongs_to_the_measured_context_across_reopen_and_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.db");
+    let fork = dir.path().join("fork.db");
+    let mut unmeasured = say("second");
+    unmeasured.usage = None;
+    let script = Arc::new(ScriptedProvider::new([
+        say("first"),
+        unmeasured,
+        say("third"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .context_window(100_000)
+        .build()
+        .unwrap();
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("start").await.unwrap();
+    assert_eq!(s.settings().await.unwrap().context_tokens, Some(4));
+    let mut profile = (**rt.profile()).clone();
+    profile.system = vec!["instructions ".repeat(1000)];
+    let rt = Runtime::new(profile);
+    s.reload_profile(rt.profile().clone()).await.unwrap();
+    assert!(s.settings().await.unwrap().context_tokens.unwrap() > 3000);
+    s.prompt("next").await.unwrap();
+    let n = s.settings().await.unwrap().context_tokens.unwrap();
+    assert!(n > 3000);
+    let h = s.history().unwrap();
+    let source = h.head().unwrap().model_context.unwrap().source.clone();
+    let usage = ion_core::estimate_context_tokens(
+        &h.page(Seq(0), 32).unwrap(),
+        &source,
+        &rt.profile().context,
+        0,
+        Seq(0),
+    );
+    assert!(!usage.from_usage);
+    let cut = h.fork_cut(h.rev().unwrap()).unwrap();
+    s.close().await.unwrap();
+    ion_core::SqliteJournal::fork_journal(
+        &path,
+        &fork,
+        SessionId(uuid::Uuid::now_v7().to_string()),
+        &cut,
+    )
+    .unwrap();
+    for db in [&fork, &path] {
+        let s = rt.open_existing(db).await.unwrap();
+        assert_eq!(s.settings().await.unwrap().context_tokens, Some(n));
+        if db == &path {
+            s.prompt("last").await.unwrap();
+            assert_eq!(s.settings().await.unwrap().context_tokens, Some(4));
+        }
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_active_request() {
     let mut first = say("verified output");
     first.usage = Some(Usage {

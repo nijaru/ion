@@ -407,7 +407,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     let cut = j.head().unwrap().rev;
     let records = j.all_records().unwrap();
     assert_eq!(
-        estimate_context_tokens(&records, &provider, &cfg, 500),
+        estimate_context_tokens(&records, &provider, &cfg, 500, Seq(0)),
         ContextUsage {
             tokens: 120,
             from_usage: true,
@@ -416,11 +416,11 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     );
     run(&mut j, submit("trailing"));
     let records = j.all_records().unwrap();
-    let out = estimate_context_tokens(&records, &provider, &cfg, 500);
+    let out = estimate_context_tokens(&records, &provider, &cfg, 500, Seq(0));
     let bytes = serde_json::to_vec(&[msg("trailing")]).unwrap().len();
     assert_eq!(out.estimated_bytes, bytes);
     assert_eq!(out.tokens, 120 + (bytes as u64 * 2).div_ceil(7));
-    assert!(!estimate_context_tokens(&records, &route("foreign"), &cfg, 500).from_usage);
+    assert!(!estimate_context_tokens(&records, &route("foreign"), &cfg, 500, Seq(0)).from_usage);
     j.commit(CommitPlan {
         expected_rev: j.head().unwrap().rev,
         entries: vec![Entry::Compaction {
@@ -431,7 +431,7 @@ fn context_usage_anchors_to_reported_usage_and_reestimates_after_compaction() {
     })
     .unwrap();
     let records = j.all_records().unwrap();
-    let out = estimate_context_tokens(&records, &provider, &cfg, 500);
+    let out = estimate_context_tokens(&records, &provider, &cfg, 500, Seq(0));
     assert!(!out.from_usage);
     assert_eq!(
         out.estimated_bytes,
