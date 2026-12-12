@@ -48,7 +48,7 @@ impl Tool for WriteTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let path = paths::resolve(&self.root, &ctx.cwd, &a.path);
+            let path = paths::deferred(&self.root, &ctx.cwd, &a.path);
             mutate(path, true, ctx.cancel.clone(), move |f| {
                 let base = a.base_digest.as_deref();
                 f.publish(a.content.as_bytes(), base, &ctx.cancel)?;

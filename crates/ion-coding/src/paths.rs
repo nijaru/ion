@@ -8,16 +8,24 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 pub fn resolve(root: &Path, ctx_cwd: &Path, raw: &str) -> PathBuf {
-    join(root, ctx_cwd, &normalize(raw))
+    deferred(root, ctx_cwd, raw)()
+}
+
+// Probe aliases on the blocking worker that also canonicalizes the queue key.
+pub(super) fn deferred(root: &Path, cwd: &Path, raw: &str) -> impl FnOnce() -> PathBuf + use<> {
+    let raw = strip_prefixes(raw);
+    let normalized = spaces(raw);
+    let literal = (raw != normalized).then(|| join(root, cwd, raw));
+    let path = join(root, cwd, &normalized);
+    move || literal.filter(|p| present(p)).unwrap_or(path)
 }
 
 pub fn resolve_read(root: &Path, ctx_cwd: &Path, raw: &str) -> PathBuf {
-    let raw = strip_prefixes(raw);
-    let normalized = spaces(raw);
-    let path = join(root, ctx_cwd, &normalized);
+    let path = resolve(root, ctx_cwd, raw);
     if present(&path) {
         return path;
     }
+    let normalized = spaces(strip_prefixes(raw));
     static SCREENSHOT: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r" (?i:(AM|PM))\.").ok());
     let screenshot = SCREENSHOT
@@ -26,27 +34,17 @@ pub fn resolve_read(root: &Path, ctx_cwd: &Path, raw: &str) -> PathBuf {
     let nfd: String = normalized.nfd().collect();
     let curly = normalized.replace('\'', "\u{2019}");
     let both = nfd.replace('\'', "\u{2019}");
-    [
-        Some(raw),
-        screenshot.as_deref(),
-        Some(&nfd),
-        Some(&curly),
-        Some(&both),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|s| *s != normalized)
-    .map(|s| join(root, ctx_cwd, s))
-    .find(|p| present(p))
-    .unwrap_or(path)
+    [screenshot.as_deref(), Some(&nfd), Some(&curly), Some(&both)]
+        .into_iter()
+        .flatten()
+        .filter(|s| *s != normalized)
+        .map(|s| join(root, ctx_cwd, s))
+        .find(|p| present(p))
+        .unwrap_or(path)
 }
 
 fn present(path: &Path) -> bool {
-    !matches!(path.metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
-}
-
-fn normalize(raw: &str) -> String {
-    spaces(strip_prefixes(raw))
+    !matches!(path.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
 
 fn strip_prefixes(raw: &str) -> &str {

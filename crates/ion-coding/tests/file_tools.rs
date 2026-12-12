@@ -49,6 +49,36 @@ fn normalized_paths_and_read_fallbacks() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn literal_unicode_spaces_win_over_normalized_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let name = "a\u{a0}b";
+    let sibling = cwd.join("a b");
+    fs::write(&sibling, "ordinary").unwrap();
+    fs::write(cwd.join(name), "literal").unwrap();
+    let write = WriteTool::default();
+    write
+        .execute(json!({"path":name,"content":"updated"}), ctx(cwd))
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&sibling).unwrap(), "ordinary");
+    let edit = EditTool::default();
+    edit.execute(
+        json!({"path":name,"old_text":"updated","new_text":"edited"}),
+        ctx(cwd),
+    )
+    .await
+    .unwrap();
+    let read = ReadTool::default();
+    let out = read.execute(json!({"path":name}), ctx(cwd)).await.unwrap();
+    assert!(out.model_view.ends_with("edited"));
+    fs::remove_file(cwd.join(name)).unwrap();
+    let out = read.execute(json!({"path":name}), ctx(cwd)).await.unwrap();
+    assert!(out.model_view.ends_with("ordinary"));
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mutations_follow_aliases_and_preserve_digest_guards() {
     use sha2::{Digest, Sha256};

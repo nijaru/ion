@@ -69,7 +69,7 @@ impl Tool for EditTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a = parse(val)?;
-            let path = paths::resolve(&self.root, &ctx.cwd, &a.path);
+            let path = paths::deferred(&self.root, &ctx.cwd, &a.path);
             mutate(path, false, ctx.cancel.clone(), move |f| edit(f, a, ctx)).await
         })
     }
