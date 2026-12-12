@@ -36,6 +36,7 @@ impl BashTool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     command: String,
     timeout_secs: Option<f64>,

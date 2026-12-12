@@ -33,6 +33,7 @@ impl ReadTool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     path: String,
     offset: Option<usize>,

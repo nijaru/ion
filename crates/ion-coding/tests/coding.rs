@@ -214,6 +214,42 @@ async fn repair_and_read_artifacts_across_writer_handoff() {
 }
 
 #[tokio::test]
+async fn direct_tools_reject_unknown_arguments_before_effects() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    std::fs::write(&path, "original").unwrap();
+    let write = WriteTool::default();
+    let edit = EditTool::default();
+    let read = ReadTool::default();
+    let bash = ion_coding::BashTool::default();
+    let cases: &[(&dyn Tool, serde_json::Value)] = &[
+        (
+            &write,
+            json!({"path":"file","content":"changed","baseDigest":"stale"}),
+        ),
+        (
+            &edit,
+            json!({"path":"file","old_text":"original","new_text":"new","baseDigest":"stale"}),
+        ),
+        (
+            &edit,
+            json!({"path":"file","edits":[{"old_text":"original","new_text":"new","replace_all":true}]}),
+        ),
+        (&read, json!({"path":"file","byteOffset":2})),
+        (&bash, json!({"command":"echo changed > file","timeout":1})),
+    ];
+    for (tool, args) in cases {
+        let result = tool.execute(args.clone(), ctx(cwd, 1024)).await;
+        assert!(
+            matches!(result, Err(ToolError::InvalidArgs(_))),
+            "{args}: {result:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    }
+}
+
+#[tokio::test]
 async fn write_creates_and_replaces_files_with_optional_digest_guard() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();

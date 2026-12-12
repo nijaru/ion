@@ -33,6 +33,7 @@ impl EditTool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     path: String,
     edits: Vec<Edit>,
@@ -84,6 +85,7 @@ fn parse(val: Value) -> Result<Args, ToolError> {
         return args(val);
     }
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Single {
         path: String,
         base_digest: Option<String>,

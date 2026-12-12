@@ -9,6 +9,7 @@ use similar::{Algorithm, DiffTag};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Edit {
     pub(super) old_text: String,
     pub(super) new_text: String,

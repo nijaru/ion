@@ -20,6 +20,7 @@ impl WriteTool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Args {
     path: String,
     content: String,
