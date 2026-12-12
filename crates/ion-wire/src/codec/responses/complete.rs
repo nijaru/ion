@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use super::*;
 use crate::{OpaqueSig, ReplaySource, ResponsesCall, ResponsesStatus, StopReason, Usage};
@@ -8,7 +8,7 @@ impl ResponsesDecoder {
         let id = field(item, "call_id")?;
         let name = field(item, "name")?;
         let raw = field(item, "arguments")?;
-        if let Some(call) = self.calls.get(&i) {
+        if let Some(Slot::Call(call)) = self.slots.get(&i) {
             call.check_item(item)?;
             if call.id != id
                 || call.name != name
@@ -22,7 +22,10 @@ impl ResponsesDecoder {
 
     fn message(&self, i: u64, item: &Value, model: &Option<ModelRef>) -> Option<ResponsesMessage> {
         let done = self.items.get(&i).filter(|item| item["type"] == "message");
-        let added = self.messages.get(&i);
+        let added = match self.slots.get(&i) {
+            Some(Slot::Message { id, phase, .. }) => Some((id, phase)),
+            _ => None,
+        };
         let get = |key| item[key].as_str().or_else(|| done?.get(key)?.as_str());
         let id = get("id").or_else(|| added?.0.as_deref())?;
         let phase = get("phase").or_else(|| added?.1.as_deref());
@@ -36,30 +39,69 @@ impl ResponsesDecoder {
         })
     }
 
-    pub(super) fn done(&self, val: &Value) -> Result<Response, WireError> {
-        match val.get("status") {
-            Some(s) if s == "completed" => self.complete(val, false),
-            Some(s) if s == "incomplete" => self.complete(val, true),
-            Some(s) if s == "failed" => Err(provider_error(&val["error"])),
-            Some(_) => Err(protocol("unsuccessful Responses response.done status")),
-            None if !val["error"].is_null() => Err(provider_error(&val["error"])),
-            None => self.complete(val, !val["incomplete_details"].is_null()),
+    fn output<'a>(
+        &'a self,
+        val: &'a Value,
+        incomplete: bool,
+    ) -> Result<BTreeMap<u64, &'a Value>, WireError> {
+        let mut items = BTreeMap::new();
+        match val {
+            Value::Array(out) if !out.is_empty() => {
+                let mut budget = Budget::default();
+                for (i, item) in out.iter().enumerate() {
+                    self.check_item(i as u64, item)?;
+                    bound_item(&mut budget, item)?;
+                    items.insert(i as u64, item);
+                }
+            }
+            Value::Null | Value::Array(_) => {
+                // Some gateways send [] after closing individual items. Preserve
+                // their text and signed reasoning, but never infer an omitted call.
+                for (&i, item) in &self.items {
+                    if val.is_null() || item["type"] != "function_call" {
+                        items.insert(i, item);
+                    }
+                }
+            }
+            _ => return Err(protocol("invalid Responses output array")),
         }
+        if !incomplete {
+            for (id, i) in &self.ids {
+                let Some(item) = items.get(i) else {
+                    return Err(truncated("Responses terminal event omitted an open call"));
+                };
+                if item["call_id"] != *id {
+                    return Err(protocol("Responses call ID changed at completion"));
+                }
+            }
+        }
+        for &i in self.slots.keys() {
+            items.entry(i).or_insert(&Value::Null);
+        }
+        Ok(items)
     }
 
-    pub(super) fn complete(&self, val: &Value, incomplete: bool) -> Result<Response, WireError> {
+    pub(super) fn complete(&self, val: &Value, event: &str) -> Result<Response, WireError> {
         if !val.is_object() {
             return Err(protocol("missing Responses terminal response"));
         }
-        let status = if incomplete {
-            "incomplete"
-        } else {
-            "completed"
+        if !val["error"].is_null() || val["status"] == "failed" {
+            return Err(provider_error(&val["error"]));
+        }
+        let incomplete = match (event, val.get("status")) {
+            ("response.done", None) => !val["incomplete_details"].is_null(),
+            ("response.incomplete", None) => true,
+            ("response.completed", None) => false,
+            (_, Some(s)) if s == "completed" && event != "response.incomplete" => false,
+            (_, Some(s)) if s == "incomplete" && event != "response.completed" => true,
+            _ => {
+                return Err(protocol(
+                    "unsuccessful or inconsistent Responses terminal status",
+                ));
+            }
         };
-        if val["status"].as_str().is_some_and(|s| s != status) {
-            return Err(protocol(
-                "Responses terminal status disagrees with its event",
-            ));
+        if !incomplete && !val["incomplete_details"].is_null() {
+            return Err(protocol("completed response has incomplete details"));
         }
         let reason = val
             .pointer("/incomplete_details/reason")
@@ -71,21 +113,7 @@ impl ResponsesDecoder {
             (true, Some(s)) => StopReason::Other(s.into()),
         };
 
-        let items: BTreeMap<_, _> = if let Some(out) = val["output"].as_array() {
-            let mut budget = Budget::default();
-            for item in out {
-                bound_item(&mut budget, item)?;
-            }
-            out.iter().enumerate().map(|(i, v)| (i as u64, v)).collect()
-        } else {
-            self.items.iter().map(|(&i, v)| (i, v)).collect()
-        };
-        let order: BTreeSet<_> = items
-            .keys()
-            .copied()
-            .chain(self.text.keys().map(|&(i, _)| i))
-            .chain(self.reasoning.keys().copied())
-            .collect();
+        let items = self.output(&val["output"], incomplete)?;
         let model = self
             .model
             .clone()
@@ -105,8 +133,7 @@ impl ResponsesDecoder {
         let mut parts = Vec::new();
         let mut budget = Budget::default();
         let mut ids = HashSet::new();
-        for i in order {
-            let item = items.get(&i).copied().unwrap_or(&Value::Null);
+        for (i, item) in items {
             match item["type"].as_str() {
                 Some("function_call") => {
                     let id = field(item, "call_id")?;
@@ -136,7 +163,10 @@ impl ResponsesDecoder {
                     let item_id = item["id"]
                         .as_str()
                         .or_else(|| self.items.get(&i)?.get("id")?.as_str())
-                        .or_else(|| self.calls.get(&i)?.item_id.as_deref());
+                        .or_else(|| match self.slots.get(&i) {
+                            Some(Slot::Call(call)) => call.item_id.as_deref(),
+                            _ => None,
+                        });
                     if let ContentPart::ToolCall { replay, .. } = &mut part
                         && let Some(id) = item_id.filter(|id| id.starts_with("fc_"))
                     {
@@ -178,7 +208,8 @@ impl ResponsesDecoder {
                     };
                     if !incomplete
                         && item.is_null()
-                        && let Some(text) = self.reasoning.get(&i)
+                        && let Some(Slot::Reasoning(text)) = self.slots.get(&i)
+                        && !text.is_empty()
                     {
                         budget.add(1, text.len())?;
                         parts.push(ContentPart::Reasoning {
@@ -195,8 +226,10 @@ impl ResponsesDecoder {
                         };
                         parts.push(text(&mut budget, s, part["type"] == "refusal")?);
                     }
-                    for (_, s) in self.text.range((i, content.len() as u64)..=(i, u64::MAX)) {
-                        parts.push(text(&mut budget, s, false)?);
+                    if let Some(Slot::Message { text: streamed, .. }) = self.slots.get(&i) {
+                        for (_, s) in streamed.range(content.len() as u64..) {
+                            parts.push(text(&mut budget, s, false)?);
+                        }
                     }
                 }
                 Some("reasoning") if !incomplete => {
@@ -204,10 +237,9 @@ impl ResponsesDecoder {
                         .iter()
                         .filter_map(|v| v["text"].as_str())
                         .collect::<String>();
-                    let text = if text.is_empty() {
-                        self.reasoning.get(&i).cloned().unwrap_or_default()
-                    } else {
-                        text
+                    let text = match self.slots.get(&i) {
+                        Some(Slot::Reasoning(streamed)) if text.is_empty() => streamed.clone(),
+                        _ => text,
                     };
                     let sig = item["encrypted_content"].as_str().map(|_| OpaqueSig {
                         provider: self.provider.clone(),
@@ -226,15 +258,6 @@ impl ResponsesDecoder {
                 }
                 _ => {}
             }
-        }
-        if !incomplete
-            && self.ids.iter().any(|(id, i)| {
-                items
-                    .get(i)
-                    .is_none_or(|v| v["type"] != "function_call" || v["call_id"] != *id)
-            })
-        {
-            return Err(truncated("Responses terminal event omitted an open call"));
         }
         if !incomplete && !ids.is_empty() {
             stop = StopReason::ToolUse;
@@ -255,10 +278,7 @@ impl ResponsesDecoder {
 }
 
 fn unfinished(item: &Value) -> bool {
-    matches!(
-        item["status"].as_str(),
-        Some("incomplete" | "in_progress" | "failed")
-    )
+    item.get("status").is_some_and(|s| s != "completed")
 }
 
 pub(super) fn bound_item(budget: &mut Budget, item: &Value) -> Result<(), WireError> {

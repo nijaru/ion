@@ -272,15 +272,35 @@ pub struct ResponsesDecoder {
     provider: ProviderId,
     model: Option<ModelId>,
     api: WireFormat,
-    calls: BTreeMap<u64, Call>,
+    slots: BTreeMap<u64, Slot>,
     ids: HashMap<String, u64>,
     items: BTreeMap<u64, Value>,
-    messages: BTreeMap<u64, (Option<String>, Option<String>)>,
-    text: BTreeMap<(u64, u64), String>,
-    reasoning: BTreeMap<u64, String>,
     terminal: Terminal,
     draft: Budget,
     closed: Budget,
+}
+
+#[derive(Debug)]
+enum Slot {
+    Message {
+        id: Option<String>,
+        phase: Option<String>,
+        text: BTreeMap<u64, String>,
+    },
+    Reasoning(String),
+    Call(Call),
+    Other,
+}
+
+impl Slot {
+    fn matches(&self, kind: &str) -> bool {
+        match kind {
+            "message" => matches!(self, Self::Message { .. }),
+            "reasoning" => matches!(self, Self::Reasoning(_)),
+            "function_call" => matches!(self, Self::Call(_)),
+            _ => matches!(self, Self::Other),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -303,6 +323,14 @@ impl Call {
     }
 }
 
+fn optional_index(val: &Value, key: &str) -> Result<u64, WireError> {
+    if val.get(key).is_none() {
+        Ok(0)
+    } else {
+        index(val, key)
+    }
+}
+
 impl Default for ResponsesDecoder {
     fn default() -> Self {
         Self::new(ProviderId("openai".into()))
@@ -315,12 +343,9 @@ impl ResponsesDecoder {
             provider,
             model: None,
             api: WireFormat::Responses,
-            calls: BTreeMap::new(),
+            slots: BTreeMap::new(),
             ids: HashMap::new(),
             items: BTreeMap::new(),
-            messages: BTreeMap::new(),
-            text: BTreeMap::new(),
-            reasoning: BTreeMap::new(),
             terminal: Terminal::default(),
             draft: Budget::default(),
             closed: Budget::default(),
@@ -360,70 +385,47 @@ impl ResponsesDecoder {
         let kind = tag(ev, &val);
         let event = match kind {
             "response.output_text.delta" | "response.refusal.delta" => {
-                let i = val["output_index"].as_u64().unwrap_or_default();
-                let j = val["content_index"].as_u64().unwrap_or_default();
+                let i = optional_index(&val, "output_index")?;
+                let j = optional_index(&val, "content_index")?;
                 let s = field(&val, "delta")?;
+                self.ensure_open(i)?;
+                let slot = self.slots.entry(i).or_insert_with(|| Slot::Message {
+                    id: None,
+                    phase: None,
+                    text: BTreeMap::new(),
+                });
+                let Slot::Message { text, .. } = slot else {
+                    return Err(protocol("text delta for a non-message output"));
+                };
                 self.draft
-                    .add(usize::from(!self.text.contains_key(&(i, j))), s.len())?;
-                self.text.entry((i, j)).or_default().push_str(s);
+                    .add(usize::from(!text.contains_key(&j)), s.len())?;
+                text.entry(j).or_default().push_str(s);
                 StreamEvent::TextDelta(s.into())
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                let i = val["output_index"].as_u64().unwrap_or_default();
+                let i = optional_index(&val, "output_index")?;
                 let s = field(&val, "delta")?;
+                self.ensure_open(i)?;
                 self.draft
-                    .add(usize::from(!self.reasoning.contains_key(&i)), s.len())?;
-                self.reasoning.entry(i).or_default().push_str(s);
+                    .add(usize::from(!self.slots.contains_key(&i)), s.len())?;
+                let Slot::Reasoning(text) = self
+                    .slots
+                    .entry(i)
+                    .or_insert_with(|| Slot::Reasoning(String::new()))
+                else {
+                    return Err(protocol("reasoning delta for a different output kind"));
+                };
+                text.push_str(s);
                 StreamEvent::ReasoningDelta(s.into())
             }
-            "response.output_item.added" if item["type"] == "message" => {
-                let i = index(&val, "output_index")?;
-                let id = item["id"].as_str();
-                let phase = item["phase"].as_str();
-                if id.is_some() || phase.is_some() {
-                    self.draft
-                        .add(1, id.map_or(0, str::len) + phase.map_or(0, str::len))?;
-                    if self
-                        .messages
-                        .insert(i, (id.map(str::to_owned), phase.map(str::to_owned)))
-                        .is_some()
-                    {
-                        return Err(protocol("duplicate Responses message start"));
-                    }
-                }
-                return Ok(Frame::Progress(Vec::new()));
-            }
-            "response.output_item.added" if item["type"] == "function_call" => {
-                let i = index(&val, "output_index")?;
-                let id = field(item, "call_id")?;
-                let name = field(item, "name")?;
-                if id.is_empty() || name.is_empty() || self.calls.contains_key(&i) {
-                    return Err(protocol("invalid or duplicate Responses call start"));
-                }
-                let item_id = item.get("id").map(|_| field(item, "id")).transpose()?;
-                self.register(i, id)?;
-                let raw = item["arguments"].as_str().unwrap_or_default();
-                self.draft.add(1, raw.len())?;
-                self.draft
-                    .metadata(id.len() + name.len() + item_id.map_or(0, str::len))?;
-                self.calls.insert(
-                    i,
-                    Call {
-                        id: id.into(),
-                        name: name.into(),
-                        raw: raw.into(),
-                        item_id: item_id.map(str::to_owned),
-                        args_done: false,
-                    },
-                );
-                delta(id, Some(name), raw)
+            "response.output_item.added" => {
+                return self.start(index(&val, "output_index")?, item);
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
                 let i = index(&val, "output_index")?;
-                let call = self
-                    .calls
-                    .get_mut(&i)
-                    .ok_or_else(|| protocol("unknown Responses call index"))?;
+                let Some(Slot::Call(call)) = self.slots.get_mut(&i) else {
+                    return Err(protocol("unknown Responses call index"));
+                };
                 if let Some(id) = val.get("item_id")
                     && (id.as_str().is_none() || id.as_str() != call.item_id.as_deref())
                 {
@@ -453,13 +455,12 @@ impl ResponsesDecoder {
             }
             "response.output_item.done" => {
                 let i = index(&val, "output_index")?;
-                if self.items.contains_key(&i) {
-                    return Err(protocol("duplicate Responses output item"));
-                }
+                self.ensure_open(i)?;
+                self.check_item(i, item)?;
                 complete::bound_item(&mut self.closed, item)?;
                 if item["type"] == "function_call" {
                     self.register(i, field(item, "call_id")?)?;
-                    if let Some(call) = self.calls.get(&i) {
+                    if let Some(Slot::Call(call)) = self.slots.get(&i) {
                         call.check_item(item)?;
                     }
                 }
@@ -467,12 +468,7 @@ impl ResponsesDecoder {
                 return Ok(Frame::Progress(Vec::new()));
             }
             "response.completed" | "response.incomplete" | "response.done" => {
-                let resp = &val["response"];
-                let resp = if kind == "response.done" {
-                    self.done(resp)?
-                } else {
-                    self.complete(resp, kind == "response.incomplete")?
-                };
+                let resp = self.complete(&val["response"], kind)?;
                 return Ok(Frame::Progress(vec![StreamEvent::Done(resp)]));
             }
             _ => return Ok(Frame::Ignored),
@@ -482,6 +478,72 @@ impl ResponsesDecoder {
 
     pub fn finish(self) -> Result<Response, WireError> {
         self.terminal.finish("missing Responses terminal event")
+    }
+
+    fn start(&mut self, i: u64, item: &Value) -> Result<Frame, WireError> {
+        self.ensure_open(i)?;
+        if self.slots.contains_key(&i) {
+            return Err(protocol("duplicate Responses output start"));
+        }
+        self.draft.add(1, 0)?;
+        let slot = match field(item, "type")? {
+            "message" => {
+                let id = item["id"].as_str();
+                let phase = item["phase"].as_str();
+                self.draft
+                    .add(0, id.map_or(0, str::len) + phase.map_or(0, str::len))?;
+                Slot::Message {
+                    id: id.map(str::to_owned),
+                    phase: phase.map(str::to_owned),
+                    text: BTreeMap::new(),
+                }
+            }
+            "function_call" => {
+                let id = field(item, "call_id")?;
+                let name = field(item, "name")?;
+                if id.is_empty() || name.is_empty() {
+                    return Err(protocol("invalid Responses call start"));
+                }
+                let item_id = item.get("id").map(|_| field(item, "id")).transpose()?;
+                self.register(i, id)?;
+                let raw = item["arguments"].as_str().unwrap_or_default();
+                self.draft.add(0, raw.len())?;
+                self.draft
+                    .metadata(id.len() + name.len() + item_id.map_or(0, str::len))?;
+                Slot::Call(Call {
+                    id: id.into(),
+                    name: name.into(),
+                    raw: raw.into(),
+                    item_id: item_id.map(str::to_owned),
+                    args_done: false,
+                })
+            }
+            "reasoning" => Slot::Reasoning(String::new()),
+            _ => Slot::Other,
+        };
+        let events = match &slot {
+            Slot::Call(call) => vec![delta(&call.id, Some(&call.name), &call.raw)],
+            _ => Vec::new(),
+        };
+        self.slots.insert(i, slot);
+        Ok(Frame::Progress(events))
+    }
+
+    fn ensure_open(&self, i: u64) -> Result<(), WireError> {
+        if self.items.contains_key(&i) {
+            return Err(protocol("Responses output already closed"));
+        }
+        Ok(())
+    }
+
+    fn check_item(&self, i: u64, item: &Value) -> Result<(), WireError> {
+        let kind = field(item, "type")?;
+        if self.slots.get(&i).is_some_and(|slot| !slot.matches(kind))
+            || self.items.get(&i).is_some_and(|prev| prev["type"] != kind)
+        {
+            return Err(protocol("Responses output changed kind"));
+        }
+        Ok(())
     }
 
     fn register(&mut self, i: u64, id: &str) -> Result<(), WireError> {

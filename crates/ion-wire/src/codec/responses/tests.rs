@@ -551,6 +551,97 @@ fn refuses_invalid_calls_and_eof_without_completion() {
 }
 
 #[test]
+fn a_responses_slot_cannot_turn_into_a_tool_call() {
+    let call = json!({"type":"function_call","call_id":"a","name":"run","arguments":"{}"});
+    for start in [
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message"}}),
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"answer"}),
+        json!({"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"thinking"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning"}}),
+    ] {
+        for change in [
+            json!({"type":"response.output_item.added","output_index":0,"item":call}),
+            json!({"type":"response.output_item.done","output_index":0,"item":call}),
+            json!({"type":"response.completed","response":{"output":[call]}}),
+        ] {
+            let mut dec = ResponsesDecoder::default();
+            dec.feed(&fixture::event(start.clone())).unwrap();
+            let err = dec.feed(&fixture::event(change)).unwrap_err();
+            assert!(matches!(err, WireError::Protocol(_)));
+            assert_eq!(dec.finish(), Err(err));
+        }
+    }
+}
+
+#[test]
+fn empty_terminal_snapshot_keeps_closed_messages_but_cannot_infer_calls() {
+    for item in [
+        json!({"type":"message","content":[{"type":"output_text","text":"answer"}]}),
+        json!({"type":"function_call","call_id":"a","name":"run","arguments":"{}"}),
+    ] {
+        let mut dec = ResponsesDecoder::default();
+        dec.feed(&fixture::event(json!({
+            "type":"response.output_item.done","output_index":0,"item":item
+        })))
+        .unwrap();
+        let out = dec.feed(&fixture::event(json!({
+            "type":"response.completed","response":{"output":[]}
+        })));
+        if item["type"] == "message" {
+            assert_eq!(
+                fixture::done(out.unwrap()).parts,
+                [ContentPart::Text("answer".into())]
+            );
+        } else {
+            assert!(matches!(out, Err(WireError::TruncatedStream(_))));
+        }
+    }
+}
+
+#[test]
+fn malformed_terminal_output_cannot_authorize_a_closed_call() {
+    let mut dec = ResponsesDecoder::default();
+    dec.feed(&fixture::event(json!({
+        "type":"response.output_item.done","output_index":0,
+        "item":{"type":"function_call","call_id":"a","name":"run","arguments":"{}"}
+    })))
+    .unwrap();
+    assert!(matches!(
+        dec.feed(&fixture::event(json!({
+            "type":"response.completed","response":{"output":{}}
+        }))),
+        Err(WireError::Protocol(_))
+    ));
+}
+
+#[test]
+fn completed_response_does_not_override_unfinished_calls_or_errors() {
+    for status in [json!("cancelled"), json!("unknown"), json!(false)] {
+        let mut dec = ResponsesDecoder::default();
+        let result = dec.feed(&fixture::event(json!({
+            "type":"response.completed","response":{"output":[{
+                "type":"function_call","call_id":"a","name":"run","arguments":"{}","status":status
+            }]}
+        })));
+        assert!(result.is_err());
+    }
+    for mut response in [
+        json!({"error":{"message":"failed upstream"}}),
+        json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+    ] {
+        response["output"] =
+            json!([{"type":"function_call","call_id":"a","name":"run","arguments":"{}"}]);
+        let mut dec = ResponsesDecoder::default();
+        assert!(
+            dec.feed(&fixture::event(json!({
+                "type":"response.completed","response":response
+            })))
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn token_limit_keeps_only_public_text() {
     let mut dec = ResponsesDecoder::default();
     dec.feed(&fixture::event(
