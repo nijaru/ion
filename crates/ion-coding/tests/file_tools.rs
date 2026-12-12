@@ -175,6 +175,35 @@ async fn non_regular_symlink_targets_are_rejected() {
     .unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn atomic_replacement_respects_read_only_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("file");
+    fs::write(&path, "original").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let edit = EditTool::default();
+    let write = WriteTool::default();
+    for (tool, args) in [
+        (
+            &edit as &dyn Tool,
+            json!({"path":"file","old_text":"original","new_text":"edited"}),
+        ),
+        (
+            &write as &dyn Tool,
+            json!({"path":"file","content":"written"}),
+        ),
+    ] {
+        let err = tool.execute(args, ctx(cwd)).await.unwrap_err();
+        assert!(err.to_string().contains("Permission denied"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert_eq!(fs::read_dir(cwd).unwrap().count(), 1);
+    }
+}
+
 #[tokio::test]
 async fn edit_rejects_duplicates_across_line_endings_before_writing() {
     let dir = tempfile::tempdir().unwrap();

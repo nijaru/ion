@@ -95,6 +95,16 @@ fn read_options(path: &Path, cap: u64, nofollow: bool) -> io::Result<Option<Vec<
     ))
 }
 
+fn replacement_permissions(meta: &fs::Metadata) -> Result<fs::Permissions, ToolError> {
+    let permissions = meta.permissions();
+    if permissions.readonly() {
+        return Err(ToolError::Failed(
+            "Permission denied: target is read-only".into(),
+        ));
+    }
+    Ok(permissions)
+}
+
 fn regular(file: File) -> Result<File, ToolError> {
     if !file.metadata()?.is_file() {
         return Err(ToolError::Failed("target must be a regular file".into()));

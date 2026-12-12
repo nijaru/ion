@@ -78,7 +78,8 @@ impl Target {
             tmp.write_all(buf)?;
         }
         if let Some(meta) = self.metadata()? {
-            tmp.as_file().set_permissions(meta.permissions())?;
+            tmp.as_file()
+                .set_permissions(super::replacement_permissions(&meta)?)?;
         }
         tmp.as_file().sync_all()?;
         if let Some(base) = base {

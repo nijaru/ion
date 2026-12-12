@@ -11,7 +11,7 @@ use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, openat, renameat},
     sys::stat::{Mode, fstatat},
-    unistd::{UnlinkatFlags, unlinkat},
+    unistd::{AccessFlags, UnlinkatFlags, faccessat, unlinkat},
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -95,7 +95,16 @@ impl Target {
             tmp.file.write_all(buf)?;
         }
         if let Some(file) = self.open()? {
-            tmp.file.set_permissions(file.metadata()?.permissions())?;
+            // renameat checks the directory, not whether we can write the target.
+            let permissions = super::replacement_permissions(&file.metadata()?)?;
+            faccessat(
+                &self.dir,
+                self.name.as_os_str(),
+                AccessFlags::W_OK,
+                AtFlags::empty(),
+            )
+            .map_err(io::Error::from)?;
+            tmp.file.set_permissions(permissions)?;
         }
         tmp.file.sync_all()?;
         if let Some(base) = base {
