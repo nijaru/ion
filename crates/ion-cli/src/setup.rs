@@ -2,6 +2,7 @@ mod discover;
 mod profile;
 mod reopen;
 mod startup;
+use reopen::Target;
 mod terminal;
 pub(crate) use reopen::resolve_arg as resolve_session_arg;
 pub use terminal::Host;
@@ -65,119 +66,88 @@ pub struct Setup {
     opts: Options,
     env: ChildEnv,
     mcp_cfg: McpConfig,
-    notice: Option<String>,
-    continuation: Option<reopen::Continuation>,
-    saved: Option<reopen::Saved>,
-    session_path: Option<PathBuf>,
-    wt: WorktreeOpts,
-    worktree: WorktreeSlot,
+    worktree_dir: Option<PathBuf>,
+    worktrees: Arc<Mutex<Vec<PathBuf>>>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct WorktreeOpts {
-    enabled: bool,
-    dir: Option<PathBuf>,
+pub struct Launch {
+    pub setup: Setup,
+    pub cli: Cli,
+    pub open: Open,
+    pub notice: Option<String>,
+    pub hold_prompt: bool,
 }
 
-/// Shared so the `open_at` clone records the worktree for `close_with`.
-#[derive(Default)]
-pub(crate) struct WorktreeSlot(Arc<Mutex<Vec<PathBuf>>>);
-
-impl Clone for WorktreeSlot {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
+pub struct Open {
+    cwd: Option<PathBuf>,
+    target: Target,
 }
 
-impl Setup {
-    pub async fn new(cli: &Cli, interactive: bool) -> Result<Self> {
-        let model = cli.model.clone();
-        let opts = Options::from(cli);
-        let wt = WorktreeOpts {
-            enabled: cli.worktree,
-            dir: cli.worktree_dir.clone(),
-        };
-        let cwd = cli.cwd.clone();
-        let continuing = cli.continue_session;
-        let recovering = cli.recover_turn;
-        let session = (!continuing && !cli.no_session)
-            .then(|| cli.session.clone())
-            .flatten();
+impl Launch {
+    pub async fn prepare(cli: Cli, interactive: bool) -> Result<Self> {
         tokio::task::spawn_blocking(move || {
             let home = IonHome::resolve()?;
-            let continuation = continuing
-                .then(|| reopen::Continuation::find(&home, cwd))
-                .transpose()?;
-            let resolved = session
-                .as_deref()
-                .map(|arg| resolve_session_arg(&home, arg))
-                .transpose()?
-                .flatten();
-            let (session, expected) = match resolved {
-                Some((path, id)) => (Some(path), Some(id)),
-                None => (session, None),
+            let (cwd, target, notice) = if cli.continue_session {
+                let (cwd, target, notice) =
+                    Target::recent(&home, workspace(cli.cwd.clone())?, interactive)?;
+                (Some(cwd), target, notice)
+            } else {
+                let target = match cli.session.clone() {
+                    Some(path) => Target::named(&home, path, cli.recover_turn)?,
+                    None if cli.no_session => Target::Memory,
+                    None => Target::New(None),
+                };
+                (cli.cwd.clone(), target, None)
             };
-            let saved = match session.as_deref() {
-                Some(path) if expected.is_some() || recovering || path.try_exists()? => {
-                    Some(reopen::Saved::read(path)?)
-                }
-                _ => None,
-            };
-            if expected
-                .as_ref()
-                .is_some_and(|id| saved.as_ref().is_none_or(|saved| &saved.at.0 != id))
-            {
-                return Err(input("Session changed during ID lookup; retry").into());
-            }
+            let saved = target.saved();
             let mode = if interactive {
                 startup::Mode::Terminal
-            } else if recovering
-                && continuation
-                    .as_ref()
-                    .and_then(|c| c.saved.as_ref())
-                    .or(saved.as_ref())
-                    .is_some_and(|s| s.cut == reopen::Cut::Operator)
-            {
+            } else if cli.recover_turn && saved.is_some_and(|s| s.cut == reopen::Cut::Operator) {
                 startup::Mode::SettleOperator
             } else {
                 startup::Mode::Headless
             };
-            let mut setup =
-                Self::load(home, model.as_deref(), opts, mode, continuation, saved, wt)?;
-            setup.session_path = session;
-            Ok(setup)
+            let (setup, route_notice) = Setup::load(home, &cli, mode, saved)?;
+            let hold_prompt = route_notice.is_some();
+            let notice = match (notice, route_notice) {
+                (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+                (Some(a), None) => Some(a.to_owned()),
+                (None, b) => b,
+            };
+            Ok(Self {
+                setup,
+                cli,
+                open: Open { cwd, target },
+                notice,
+                hold_prompt,
+            })
         })
         .await?
     }
+}
 
+impl Setup {
     fn load(
         home: IonHome,
-        model: Option<&str>,
-        mut opts: Options,
+        cli: &Cli,
         mode: startup::Mode,
-        continuation: Option<reopen::Continuation>,
-        saved: Option<reopen::Saved>,
-        wt: WorktreeOpts,
-    ) -> Result<Self> {
+        saved: Option<&reopen::Saved>,
+    ) -> Result<(Self, Option<String>)> {
+        let mut opts = Options::from(cli);
         let cfg = home.load()?;
-        let wt = WorktreeOpts {
-            enabled: wt.enabled || cfg.worktree.enabled,
-            dir: wt.dir.or_else(|| cfg.worktree.dir.clone()),
-        };
-        let binding = continuation
-            .as_ref()
-            .and_then(|c| c.saved.as_ref())
-            .or(saved.as_ref())
-            .and_then(|s| s.model.as_ref());
+        let worktree_dir = (cli.worktree || cfg.worktree.enabled).then(|| {
+            cli.worktree_dir
+                .clone()
+                .or_else(|| cfg.worktree.dir.clone())
+                .unwrap_or_else(|| home.path().join("worktrees"))
+        });
+        let binding = saved.and_then(|s| s.model.as_ref());
         let startup::Selection {
-            selected,
+            route,
+            provider: (client, model),
             notice,
-            unavailable,
-        } = startup::resolve(&home, &cfg, model, binding, mode)?;
-        let missing = unavailable
-            .as_ref()
-            .and_then(|m| qualified_route(&cfg, &m.provider.0, &m.model.0).ok());
-        let route = selected.as_ref().map(|(r, _)| r).or(missing.as_ref());
+        } = startup::resolve(&home, &cfg, cli.model.as_deref(), binding, mode)?;
+        let route = route.as_ref();
         let route_window = route.and_then(Route::effective_context_window);
         if opts.tuning.thinking.is_none() {
             opts.effort = route.and_then(Route::supported_default_effort);
@@ -198,10 +168,6 @@ impl Setup {
         } else {
             McpConfig::load(&home)?
         };
-        let (client, model) = selected.map_or_else(
-            || unavailable_route(unavailable),
-            |(r, p)| (p, model_ref(r)),
-        );
         let mut setup = Self {
             home,
             client,
@@ -210,27 +176,19 @@ impl Setup {
             opts,
             env,
             mcp_cfg,
-            notice,
-            continuation,
-            saved,
-            session_path: None,
-            wt,
-            worktree: WorktreeSlot::default(),
+            worktree_dir,
+            worktrees: Default::default(),
         };
         setup.opts.prepare(
             &setup.cfg.compaction,
             route_window,
             setup.summarizer(mode != startup::Mode::Headless),
         )?;
-        Ok(setup)
+        Ok((setup, notice))
     }
 
     pub fn needs_login(&self) -> bool {
         !self.client.available()
-    }
-
-    pub fn startup_notice(&self) -> Option<&str> {
-        self.notice.as_deref()
     }
 
     pub fn fullscreen(&self) -> bool {
@@ -262,105 +220,44 @@ impl Setup {
         }
     }
 
-    pub async fn open(&self, cli: &Cli, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
-        let cwd = match &cli.cwd {
-            Some(cwd) => Some(cwd.clone()),
-            None => self
-                .saved
-                .as_ref()
-                .map(|s| s.recorded_cwd())
-                .transpose()?
-                .flatten(),
-        };
-        self.open_at(
-            cwd,
-            cli.no_session,
-            self.session_path.clone().or_else(|| cli.session.clone()),
-            self.saved.as_ref(),
-            mcp,
-        )
-        .await
-    }
-
-    pub async fn start(
-        &self,
-        cli: &Cli,
-        headless: bool,
-        mcp: Option<&Arc<McpManager>>,
-    ) -> Result<(Session, Option<String>)> {
-        let Some(reopen::Continuation { cwd, path, saved }) = &self.continuation else {
-            return Ok((self.open(cli, mcp).await?, None));
-        };
-        let notice = if path.is_none() {
-            if headless {
-                return Err(input(format!(
-                    "No previous session in this folder: {}",
-                    cwd.display()
-                ))
-                .into());
-            }
-            Some("No previous session in this folder; started a new session".into())
-        } else {
-            None
-        };
-        let session = self
-            .open_at(Some(cwd.clone()), false, path.clone(), saved.as_ref(), mcp)
-            .await?;
-        Ok((session, notice))
-    }
-
-    async fn open_at(
-        &self,
-        cwd: Option<PathBuf>,
-        no_session: bool,
-        path: Option<PathBuf>,
-        saved: Option<&reopen::Saved>,
-        mcp: Option<&Arc<McpManager>>,
-    ) -> Result<Session> {
+    pub async fn open(&self, open: Open, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
         let setup = self.clone();
-        let mcp_bg = mcp.cloned();
-        let fresh = saved.is_none();
-        let (rt, path) = tokio::task::spawn_blocking(move || {
-            let cwd = workspace(cwd)?;
-            let cwd = setup.enter_worktree(cwd, fresh)?;
-            let rt = setup.runtime(cwd, mcp_bg.as_ref())?;
-            let path = match (no_session, path) {
-                (true, _) => None,
-                (false, Some(path)) => Some(path),
-                (false, None) => {
-                    let dir = setup.home.sessions();
-                    ion_core::sqlite::create_private_dir_all(&dir)?;
-                    Some(dir.join(format!("{}.db", Uuid::now_v7())))
-                }
+        let mcp = mcp.cloned();
+        let (rt, target) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let Open { cwd, target } = open;
+            let cwd = match (cwd, target.saved()) {
+                (None, Some(saved)) => saved.recorded_cwd()?,
+                (cwd, _) => cwd,
             };
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((rt, path))
+            let cwd = setup.enter_worktree(workspace(cwd)?, target.saved().is_none())?;
+            let rt = setup.runtime(cwd, mcp.as_ref())?;
+            if matches!(target, Target::New(None)) {
+                ion_core::sqlite::create_private_dir_all(&setup.home.sessions())?;
+            }
+            Ok((rt, target))
         })
         .await??;
-        let session = match path {
-            Some(path) if saved.is_some() => rt.open_existing(path).await?,
-            Some(path) => rt.open_or_create(path).await?,
-            None => rt.open_memory().await?,
-        };
-        if session.history_path().is_some() {
-            // The path may now name a divergent copy; compare the leased journal itself.
-            let check = match saved {
-                Some(saved) => session
-                    .reopen_state()
-                    .await
-                    .map(|s| &reopen::Saved::from(s) == saved),
-                None => session
-                    .status()
-                    .await
-                    .map(|(rev, _)| rev == ion_core::Seq(0)),
-            };
-            if !matches!(check, Ok(true)) {
-                session.close().await?;
-                check?;
-                return Err(input(
-                    "Session changed while opening; reopen to use the current session",
-                )
-                .into());
+        let (path, saved) = match target {
+            Target::Memory => return Ok(rt.open_memory().await?),
+            Target::New(path) => {
+                let path = path
+                    .unwrap_or_else(|| self.home.sessions().join(format!("{}.db", Uuid::now_v7())));
+                return Ok(rt.open_new(path).await?);
             }
+            Target::Existing(path, saved) => (path, saved),
+        };
+        // The path may now name a divergent copy; compare the leased journal itself.
+        let session = rt.open_existing(path).await?;
+        let check = session
+            .reopen_state()
+            .await
+            .map(|s| reopen::Saved::from(s) == saved);
+        if !matches!(check, Ok(true)) {
+            session.close().await?;
+            check?;
+            return Err(
+                input("Session changed while opening; reopen to use the current session").into(),
+            );
         }
         Ok(session)
     }
@@ -412,20 +309,14 @@ impl Setup {
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.
     fn enter_worktree(&self, cwd: PathBuf, fresh: bool) -> Result<PathBuf> {
-        if !fresh || !self.wt.enabled {
+        let Some(parent) = self.worktree_dir.as_ref().filter(|_| fresh) else {
             return Ok(cwd);
-        }
-        let parent = self
-            .wt
-            .dir
-            .clone()
-            .unwrap_or_else(|| self.home.path().join("worktrees"));
+        };
         let mut slot = self
-            .worktree
-            .0
+            .worktrees
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let wt = Worktree::create(&cwd, &parent)?;
+        let wt = Worktree::create(&cwd, parent)?;
         let path = wt.path().to_owned();
         slot.push(path.clone());
         Ok(path)
@@ -436,8 +327,7 @@ impl Setup {
         // requires a separate, explicit lifecycle operation.
         std::mem::take(
             &mut *self
-                .worktree
-                .0
+                .worktrees
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         )
@@ -467,7 +357,7 @@ impl Setup {
         Arc::new(move |spec| {
             let route = select(&cfg, Some(spec)).map_err(|err| err.to_string())?;
             let client = build_provider(&home, &route).map_err(|err| err.to_string())?;
-            Ok((client, model_ref(route)))
+            Ok((client, model_ref(&route)))
         })
     }
 }
@@ -512,10 +402,10 @@ pub(crate) fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
     Ok(cwd)
 }
 
-fn model_ref(route: Route) -> ModelRef {
+fn model_ref(route: &Route) -> ModelRef {
     ModelRef {
-        provider: ProviderId(route.provider),
-        model: ModelId(route.model),
+        provider: ProviderId(route.provider.clone()),
+        model: ModelId(route.model.clone()),
     }
 }
 

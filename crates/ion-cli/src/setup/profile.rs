@@ -341,12 +341,8 @@ mod tests {
             opts: Options::from(&cli),
             env: ChildEnv::default(),
             mcp_cfg: McpConfig::default(),
-            notice: None,
-            continuation: None,
-            saved: None,
-            session_path: None,
-            wt: crate::setup::WorktreeOpts::default(),
-            worktree: crate::setup::WorktreeSlot::default(),
+            worktree_dir: None,
+            worktrees: Default::default(),
         };
         setup
             .opts

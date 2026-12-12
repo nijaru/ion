@@ -104,26 +104,63 @@ impl Saved {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Continuation {
-    pub cwd: PathBuf,
-    pub path: Option<PathBuf>,
-    pub saved: Option<Saved>,
+pub(super) enum Target {
+    Memory,
+    New(Option<PathBuf>),
+    Existing(PathBuf, Saved),
 }
 
-impl Continuation {
-    pub fn find(home: &IonHome, cwd: Option<PathBuf>) -> Result<Self> {
-        let cwd = workspace(cwd)?;
-        let dir = home.sessions();
-        let (cwd, path, saved) = if let Some(row) =
-            recent(&dir, Some(&cwd), &ion_runtime::CancellationToken::new())?.next()
+impl Target {
+    pub fn saved(&self) -> Option<&Saved> {
+        match self {
+            Self::Existing(_, saved) => Some(saved),
+            _ => None,
+        }
+    }
+
+    pub fn named(home: &IonHome, path: PathBuf, recover: bool) -> Result<Self> {
+        if let Some((path, expected)) = resolve_arg(home, &path)? {
+            let saved = Saved::read(&path)?;
+            if saved.at.0 != expected {
+                return Err(input("Session changed during ID lookup; retry").into());
+            }
+            return Ok(Self::Existing(path, saved));
+        }
+        if recover || path.try_exists()? {
+            let saved = Saved::read(&path)?;
+            Ok(Self::Existing(path, saved))
+        } else {
+            Ok(Self::New(Some(path)))
+        }
+    }
+
+    pub fn recent(
+        home: &IonHome,
+        cwd: PathBuf,
+        interactive: bool,
+    ) -> Result<(PathBuf, Self, Option<&'static str>)> {
+        if let Some(row) = recent(
+            &home.sessions(),
+            Some(&cwd),
+            &ion_runtime::CancellationToken::new(),
+        )?
+        .next()
         {
             let (cwd, saved) = Saved::selected(&row.target, cwd)?;
-            (cwd, Some(row.target.path), Some(saved))
-        } else {
-            (cwd, None, None)
-        };
-        Ok(Self { cwd, path, saved })
+            return Ok((cwd, Self::Existing(row.target.path, saved), None));
+        }
+        if !interactive {
+            return Err(input(format!(
+                "No previous session in this folder: {}",
+                cwd.display()
+            ))
+            .into());
+        }
+        Ok((
+            cwd,
+            Self::New(None),
+            Some("No previous session in this folder; started a new session"),
+        ))
     }
 }
 

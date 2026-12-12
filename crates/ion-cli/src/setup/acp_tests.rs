@@ -91,12 +91,8 @@ for line in sys.stdin:
         cfg: Arc::new(Config::default()),
         opts: Options::from(&cli),
         env: ChildEnv::default(),
-        notice: None,
-        continuation: None,
-        saved: None,
-        session_path: None,
-        wt: crate::setup::WorktreeOpts::default(),
-        worktree: crate::setup::WorktreeSlot::default(),
+        worktree_dir: None,
+        worktrees: Default::default(),
         mcp_cfg: McpConfig::from_json(
             &serde_json::to_vec(&json!({"servers":{"demo":{
                 "command":python, "args":["-u","-c",server], "cwd":dir.path()

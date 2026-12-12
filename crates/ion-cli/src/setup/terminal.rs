@@ -26,7 +26,7 @@ use ion_wire::{Effort, ModelRef};
 use crate::{Result, args::Cli, auth};
 
 use super::{
-    Setup, ToolScope, build_provider, credential_names, discover, input, model_ref,
+    Open, Setup, Target, ToolScope, build_provider, credential_names, discover, input, model_ref,
     reopen::{Saved, route_id},
 };
 
@@ -95,7 +95,7 @@ impl<'a> Host<'a> {
 
     fn client(&self, route: &Route) -> std::result::Result<ModelRoute, String> {
         let client = build_provider(&self.setup.home, route).map_err(|err| err.to_string())?;
-        Ok((client, model_ref(route.clone())))
+        Ok((client, model_ref(route)))
     }
 
     fn configured(&self, id: &str) -> Result<(super::Config, Route)> {
@@ -146,7 +146,7 @@ impl<'a> Host<'a> {
     }
 
     /// Canonicalize a forked/cloned journal, read its workspace, and open
-    /// it through the saved-session binding (`open_at` revalidates).
+    /// it through the saved-session binding (`Setup::open` revalidates).
     async fn open_forked(
         &self,
         current: &Session,
@@ -180,11 +180,10 @@ impl<'a> Host<'a> {
 
     async fn open_at(&self, current: &Session, id: Option<&SessionTarget>) -> Result<Session> {
         let settings = current.settings().await?;
-        let path = id.map(|t| t.path.clone());
         let mut setup = self.setup.clone();
         setup.opts.subagents = self.subagents.get();
         let cwd = settings.cwd;
-        let (cwd, saved) = if let Some(target) = id.cloned() {
+        let (cwd, target) = if let Some(target) = id.cloned() {
             let dir = setup.home.sessions();
             tokio::task::spawn_blocking(move || -> Result<_> {
                 if target.path.parent() != Some(dir.canonicalize()?.as_path())
@@ -193,21 +192,28 @@ impl<'a> Host<'a> {
                     return Err(input("Invalid saved session").into());
                 }
                 let (cwd, saved) = Saved::selected(&target, cwd)?;
-                Ok((cwd, Some(saved)))
+                Ok((cwd, Target::Existing(target.path, saved)))
             })
             .await??
         } else {
-            (cwd, None)
+            (
+                cwd,
+                if self.cli.no_session {
+                    Target::Memory
+                } else {
+                    Target::New(None)
+                },
+            )
         };
         let cfg = setup.home.load()?;
         let explicit = id.and(self.cli.model.as_deref());
-        let binding = saved.as_ref().and_then(|s| s.model.as_ref());
+        let binding = target.saved().and_then(|s| s.model.as_ref());
         let model = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
             Some(binding.model().clone())
         } else if let Some(spec) = explicit {
-            Some(model_ref(super::select(&cfg, Some(spec))?))
+            Some(model_ref(&super::select(&cfg, Some(spec))?))
         } else if id.is_none() && !settings.model_available {
-            cfg.active.clone().map(model_ref)
+            cfg.active.as_ref().map(model_ref)
         } else {
             (settings.model.provider.0 != UNCONFIGURED_PROVIDER).then_some(settings.model.clone())
         };
@@ -216,11 +222,7 @@ impl<'a> Host<'a> {
             .and_then(|m| self.route_in(&cfg, &m.provider.0, &m.model.0));
         (setup.client, setup.model) = route
             .as_ref()
-            .and_then(|r| {
-                build_provider(&setup.home, r)
-                    .ok()
-                    .map(|p| (p, model_ref(r.clone())))
-            })
+            .and_then(|r| self.client(r).ok())
             .unwrap_or_else(|| unavailable_route(model));
         let window = route.as_ref().and_then(Route::effective_context_window);
         setup.opts.effort = if setup.model == settings.model {
@@ -244,11 +246,11 @@ impl<'a> Host<'a> {
             self.scope.borrow().mcp()
         };
         let next = setup
-            .open_at(
-                Some(cwd),
-                self.cli.no_session && path.is_none(),
-                path,
-                saved.as_ref(),
+            .open(
+                Open {
+                    cwd: Some(cwd),
+                    target,
+                },
                 mcp.as_ref(),
             )
             .await?;

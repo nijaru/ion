@@ -20,7 +20,7 @@ use ion_runtime::CloseMode;
 use ion_wire::{ContentPart, Message, Role};
 
 use args::{AcpArgs, AcpCommand, Cli, Command};
-use setup::Setup;
+use setup::Launch;
 
 #[global_allocator]
 static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
@@ -69,11 +69,11 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
         Some(Command::Login(args)) => return auth::login(args).await,
         Some(Command::Logout(args)) => return auth::logout(args).await,
         Some(Command::Rpc) => {
-            let setup = Setup::new(&cli, false).await?;
+            let Launch { setup, open, .. } = Launch::prepare(cli, false).await?;
             setup
                 .close_with(async |scope| {
                     let mcp = scope.borrow().mcp();
-                    ion_proto::rpc::serve_stdio(setup.open(&cli, mcp.as_ref()).await?).await?;
+                    ion_proto::rpc::serve_stdio(setup.open(open, mcp.as_ref()).await?).await?;
                     Ok(0)
                 })
                 .await?;
@@ -84,7 +84,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
             return acp_client::run(args, cli.cwd, cli.json).await;
         }
         Some(Command::Acp(AcpArgs { cmd: None })) => {
-            let setup = Setup::new(&cli, false).await.map_err(|err| {
+            let Launch { setup, cli, .. } = Launch::prepare(cli, false).await.map_err(|err| {
                 if matches!(
                     err.downcast_ref::<ion_coding::config::ConfigError>(),
                     Some(
@@ -150,15 +150,21 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
             }
         } => res?,
     };
-    let setup = tokio::select! {
+    let Launch {
+        setup,
+        cli,
+        open,
+        notice,
+        hold_prompt,
+    } = tokio::select! {
         biased;
         reason = &mut stop => return reason.exit("print mode", Ok(())),
-        res = Setup::new(&cli, !headless && cli.cmd.is_none()) => res?,
+        res = Launch::prepare(cli, !headless) => res?,
     };
     setup
         .close_with(async |scope| {
             let initial = scope.borrow().mcp();
-            let (mut session, notice) = setup.start(&cli, headless, initial.as_ref()).await?;
+            let mut session = setup.open(open, initial.as_ref()).await?;
             if headless {
                 let out = stdio::stdout()?;
                 return headless::run_to(
@@ -180,13 +186,10 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
             };
             let start = ion_tui::TerminalStart {
                 prompt: prompts.pop(),
-                notice: match (notice, setup.startup_notice()) {
-                    (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-                    (a, b) => a.or_else(|| b.map(str::to_owned)),
-                },
-                hold_prompt: setup.startup_notice().is_some(),
+                notice,
+                hold_prompt,
                 pick_session: cli.resume,
-                pick_login: setup.needs_login() && setup.startup_notice().is_none() && !cli.resume,
+                pick_login: setup.needs_login() && !hold_prompt && !cli.resume,
             };
             // Only the terminal owns signals once it can hand the tty to a cooked-mode child.
             let out = match ready_stop(stop.as_mut()).await {

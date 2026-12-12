@@ -15,6 +15,13 @@ async fn startup_failures_leave_session_storage_untouched() {
     let out = cli.run(&["-p", "valid prompt"]).await;
     assert!(String::from_utf8_lossy(&out.stderr).contains("no active route"));
     assert!(!sessions.exists());
+    let out = cli.run(&["-c", "-p", "valid prompt"]).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("No previous session"),
+        "{out:?}"
+    );
+    assert!(!sessions.exists());
 
     success(cli.run(&["use", "openai", "fixture"]).await);
     let out = cli.run(&["-p", "valid prompt"]).await;

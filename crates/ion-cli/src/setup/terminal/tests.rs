@@ -42,20 +42,17 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     })
     .unwrap();
     let cli = Cli::try_parse_from(["ion", "--tools", "+grep,-subagent"]).unwrap();
-    let setup = Setup::load(
-        home,
-        None,
-        Options::from(&cli),
-        super::super::startup::Mode::Terminal,
-        None,
-        None,
-        Default::default(),
-    )
-    .unwrap();
+    let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(ToolScope::new(&setup));
     let host = Host::new(&setup, &scope, &cli);
     let session = setup
-        .open_at(Some(dir.path().to_owned()), true, None, None, None)
+        .open(
+            Open {
+                cwd: Some(dir.path().to_owned()),
+                target: Target::Memory,
+            },
+            None,
+        )
         .await
         .unwrap();
     let names = || {
@@ -96,7 +93,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     assert!(host.reload(&session).await.is_err());
     host.reload_model(
         &session,
-        (Arc::new(ScriptedProvider::new([])), model_ref(alt)),
+        (Arc::new(ScriptedProvider::new([])), model_ref(&alt)),
         false,
     )
     .await
@@ -144,16 +141,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     fs::create_dir_all(home.sessions()).unwrap();
     let cli =
         Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
-    let setup = Setup::load(
-        home,
-        None,
-        Options::from(&cli),
-        super::super::startup::Mode::Terminal,
-        None,
-        None,
-        crate::setup::WorktreeOpts::default(),
-    )
-    .unwrap();
+    let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     let scope = RefCell::new(ToolScope::new(&setup));
     let host = Host::new(&setup, &scope, &cli);
     let id = SessionId("copied".into());
@@ -198,7 +186,13 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     assert_eq!(listed.at, Saved::read(&copy).unwrap().at);
     fs::copy(copy, &path).unwrap();
     let current = setup
-        .open_at(Some(a.clone()), true, None, None, None)
+        .open(
+            Open {
+                cwd: Some(a.clone()),
+                target: Target::Memory,
+            },
+            None,
+        )
         .await
         .unwrap();
     for row in [row, all] {
@@ -207,13 +201,38 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     }
 
     let err = setup
-        .open_at(Some(a), false, Some(path.clone()), Some(&listed), None)
+        .open(
+            Open {
+                cwd: Some(a),
+                target: Target::Existing(path.clone(), listed),
+            },
+            None,
+        )
         .await
         .err()
         .unwrap();
     assert!(err.to_string().contains("changed while opening"), "{err}");
     assert!(SqliteJournal::open_existing(&path).is_ok());
     current.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn new_session_cannot_adopt_an_empty_journal_created_after_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let path = dir.path().join("race.db");
+    let target = Target::named(&home, path.clone(), false).unwrap();
+    let cli =
+        Cli::try_parse_from(["ion", "--no-tools", "--no-skills", "--no-instructions"]).unwrap();
+    let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
+    let id = ion_core::SessionId("other".into());
+    drop(ion_core::SqliteJournal::open_new(&path, id.clone()).unwrap());
+    let open = Open {
+        cwd: Some(dir.path().to_owned()),
+        target,
+    };
+    assert!(setup.open(open, None).await.is_err());
+    assert_eq!(Saved::read(&path).unwrap().at, (id, Seq(0)));
 }
 
 #[tokio::test]
@@ -225,14 +244,11 @@ async fn open_rejects_a_same_revision_copy_with_a_different_model() {
     let cwd = dir.path().canonicalize().unwrap();
     let cli =
         Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
-    let setup = Setup::load(
+    let (setup, _) = Setup::load(
         IonHome::new(cwd.join("ion")),
-        None,
-        Options::from(&cli),
+        &cli,
         super::super::startup::Mode::Terminal,
         None,
-        None,
-        crate::setup::WorktreeOpts::default(),
     )
     .unwrap();
     let [path, copy] = ["a.db", "b.db"].map(|name| cwd.join(name));
@@ -262,7 +278,13 @@ async fn open_rejects_a_same_revision_copy_with_a_different_model() {
     assert!(saved.model != other.model);
     fs::rename(copy, &path).unwrap();
     let err = setup
-        .open_at(Some(cwd), false, Some(path.clone()), Some(&saved), None)
+        .open(
+            Open {
+                cwd: Some(cwd),
+                target: Target::Existing(path.clone(), saved),
+            },
+            None,
+        )
         .await
         .err()
         .unwrap();
@@ -305,7 +327,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             usage: None,
             response_id: None,
         }])),
-        model: model_ref(route.clone()),
+        model: model_ref(&route),
         cfg: Arc::new(Config {
             active: Some(route.clone()),
             routes: vec![route.clone(), alt.clone()],
@@ -318,12 +340,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         opts: Options::from(&cli),
         env: ChildEnv::default(),
         mcp_cfg: McpConfig::default(),
-        notice: None,
-        continuation: None,
-        saved: None,
-        session_path: None,
-        wt: crate::setup::WorktreeOpts::default(),
-        worktree: crate::setup::WorktreeSlot::default(),
+        worktree_dir: None,
+        worktrees: Default::default(),
     };
     setup
         .home
@@ -401,7 +419,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         })
         .unwrap();
     assert_eq!(
-        host.model_meta(&model_ref(alt.clone())),
+        host.model_meta(&model_ref(&alt)),
         ModelMeta {
             context_window: Some(150_000),
             pricing: Some(ModelPricing::default()),
@@ -415,7 +433,13 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::write(old.join("old.txt"), "").unwrap();
     let old = old.canonicalize().unwrap();
     let source = setup
-        .open_at(Some(old.clone()), false, None, None, None)
+        .open(
+            Open {
+                cwd: Some(old.clone()),
+                target: Target::New(None),
+            },
+            None,
+        )
         .await
         .unwrap();
     let settings = source.settings().await.unwrap();
@@ -455,13 +479,19 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::create_dir(&other).unwrap();
     fs::write(other.join("other.txt"), "").unwrap();
     let current = setup
-        .open_at(Some(other.clone()), true, None, None, None)
+        .open(
+            Open {
+                cwd: Some(other.clone()),
+                target: Target::Memory,
+            },
+            None,
+        )
         .await
         .unwrap();
     current
         .set_model(
             Arc::new(ScriptedProvider::new([])),
-            model_ref(alt.clone()),
+            model_ref(&alt),
             None,
             None,
             None,
@@ -482,7 +512,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(reopened.id(), &id);
     let cwd = other.canonicalize().unwrap();
     let settings = reopened.settings().await.unwrap();
-    assert_eq!(settings.model, model_ref(route.clone()));
+    assert_eq!(settings.model, model_ref(&route));
     assert_eq!(settings.cwd, old);
     assert_eq!(settings.context_window, Some(262_144));
     assert!(!settings.auto_compact);
@@ -504,24 +534,30 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     host.remember(route.clone()).unwrap();
     let next = reopened.page(rev, 10).await.unwrap();
     assert!(
-        matches!(next.as_slice(), [ion_core::Record { entry: ion_core::Entry::ModelSelected { model }, .. }] if model == &model_ref(alt.clone()))
+        matches!(next.as_slice(), [ion_core::Record { entry: ion_core::Entry::ModelSelected { model }, .. }] if model == &model_ref(&alt))
     );
     let rev = next[0].seq;
     let client = Arc::new(ScriptedProvider::new([]));
     assert!(
         reopened
-            .reload_provider(model_ref(route.clone()), client.clone(), None)
+            .reload_provider(model_ref(&route), client.clone(), None)
             .await
             .is_err()
     );
     reopened
-        .reload_provider(model_ref(alt.clone()), client, None)
+        .reload_provider(model_ref(&alt), client, None)
         .await
         .unwrap();
     assert_eq!(reopened.status().await.unwrap().0, rev);
     reopened.close().await.unwrap();
     let stale_open = setup
-        .open_at(Some(old.clone()), false, Some(path), Some(&stale), None)
+        .open(
+            Open {
+                cwd: Some(old.clone()),
+                target: Target::Existing(path, stale),
+            },
+            None,
+        )
         .await;
     assert!(
         stale_open
@@ -539,20 +575,17 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .next()
         .unwrap();
     let again = host.open(&current, Some(&row.id)).await.unwrap();
-    assert_eq!(
-        again.settings().await.unwrap().model,
-        model_ref(alt.clone())
-    );
+    assert_eq!(again.settings().await.unwrap().model, model_ref(&alt));
     assert_eq!(again.status().await.unwrap().0, rev);
     again.close().await.unwrap();
 
-    let (unavailable, missing) = unavailable_route(Some(model_ref(route.clone())));
+    let (unavailable, missing) = unavailable_route(Some(model_ref(&route)));
     current
         .set_model(unavailable, missing, None, None, None)
         .await
         .unwrap();
     let fresh = host.open(&current, None).await.unwrap();
-    assert_eq!(fresh.settings().await.unwrap().model, model_ref(route));
+    assert_eq!(fresh.settings().await.unwrap().model, model_ref(&route));
     assert!(fresh.settings().await.unwrap().model_available);
     fresh.close().await.unwrap();
     fs::remove_dir_all(&old).unwrap();
