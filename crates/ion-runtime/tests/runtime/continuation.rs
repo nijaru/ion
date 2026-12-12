@@ -449,7 +449,7 @@ async fn scope_and_model_switches_drop_continuation() {
 
 #[tokio::test]
 async fn responses_default_to_full_stateless_replay() {
-    let seen = responses_exchange(false).await;
+    let seen = responses_exchange(false, HookPipeline::default()).await;
     assert_eq!(seen.len(), 3);
     for (body, len) in seen.iter().zip([1, 3, 5]) {
         assert_eq!(body["store"], false);
@@ -459,7 +459,25 @@ async fn responses_default_to_full_stateless_replay() {
     assert_eq!(seen[1]["input"][2]["type"], "function_call_output");
 }
 
-async fn responses_exchange(store: bool) -> Vec<Value> {
+#[tokio::test]
+async fn normalized_calls_rebase_once_without_borrowing_the_original_item_id() {
+    struct Normalize;
+    impl Hook for Normalize {
+        fn normalize_tool<'a>(&'a self, _: &'a PreToolCall) -> HookFuture<'a, Option<Value>> {
+            Box::pin(async { Ok(Some(json!({"n": 7}))) })
+        }
+    }
+    let seen = responses_exchange(true, HookPipeline::new(vec![Arc::new(Normalize)])).await;
+    assert!(seen[1].get("previous_response_id").is_none());
+    let call = &seen[1]["input"][1];
+    assert_eq!(call["call_id"], "call_1");
+    assert_eq!(call["arguments"], r#"{"n":7}"#);
+    assert!(call.get("id").is_none());
+    assert_eq!(seen[2]["previous_response_id"], "resp_2");
+    assert_eq!(seen[3]["input"][1], *call);
+}
+
+async fn responses_exchange(store: bool, hooks: HookPipeline) -> Vec<Value> {
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
@@ -546,6 +564,7 @@ async fn responses_exchange(store: bool) -> Vec<Value> {
         provider
     };
     let rt = Runtime::builder(provider, model())
+        .hooks(hooks)
         .tools(vec![Arc::new(probe)])
         .retry(RetryPolicy {
             initial_delay: Duration::ZERO,
@@ -564,7 +583,7 @@ async fn responses_exchange(store: bool) -> Vec<Value> {
 
 #[tokio::test]
 async fn stale_previous_response_id_retries_with_full_body_exactly_once() {
-    let seen = responses_exchange(true).await;
+    let seen = responses_exchange(true, HookPipeline::default()).await;
     assert_eq!(seen.len(), 4, "{seen:?}");
     assert!(seen.iter().all(|body| body["store"] == true));
     assert!(seen[0].get("previous_response_id").is_none());

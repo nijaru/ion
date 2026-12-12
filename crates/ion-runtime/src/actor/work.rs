@@ -256,9 +256,10 @@ async fn prepare(
                 }
                 Ok(out) => {
                     if out != *args {
-                        if let Some(meta) = replay.as_mut() {
-                            meta.arguments = out.to_string();
-                        }
+                        // Neither provider ID names the normalized call. Keep
+                        // the call_id for pairing, then replay the full input.
+                        resp.response_id = None;
+                        *replay = None;
                         *args = out;
                     }
                 }
