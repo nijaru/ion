@@ -16,6 +16,8 @@ pub struct ModelContext {
     pub inline_tools: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub validated_tools: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline_settings: bool,
     pub effort: Option<Effort>,
     pub max_output: u32,
 }
@@ -54,6 +56,9 @@ impl ModelContext {
             p.source == self.source
                 && p.inline_tools == self.inline_tools
                 && p.validated_tools == self.validated_tools
+                && p.inline_settings == self.inline_settings
+                // Omission restores the provider default, not a named effort.
+                && !(self.inline_settings && p.effort.is_some() && self.effort.is_none())
         }) else {
             return Some(ContextChange::Checkpoint(self.clone()));
         };
@@ -113,6 +118,7 @@ impl ModelContext {
             tools,
             inactive_tools,
             tool_history: self.inline_tools.then_some(history),
+            response_history: self.inline_settings.then(Default::default),
             validated_tools: self.validated_tools,
             effort: self.effort,
             max_output: self.max_output,
@@ -175,7 +181,9 @@ impl ContextChange {
                 Some(crate::WireFormat::Responses) => !next.inline_tools && !next.validated_tools,
                 _ => false,
             };
-        if !native && (next.inline_tools || next.validated_tools || !next.disabled.is_empty())
+        if next.inline_settings
+            && (!native || next.source.api != Some(crate::WireFormat::Responses))
+            || !native && (next.inline_tools || next.validated_tools || !next.disabled.is_empty())
             || !next.tools.windows(2).all(|w| w[0].name < w[1].name)
             || !next.nested.windows(2).all(|w| w[0] < w[1])
             || next.nested.iter().any(|name| {
@@ -218,6 +226,7 @@ mod tests {
             disabled: vec![],
             nested: vec![],
             inline_tools: false,
+            inline_settings: false,
             validated_tools: false,
             max_output: 100,
             effort: Some(Effort::High),

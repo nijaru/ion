@@ -14,6 +14,11 @@ pub type StreamFuture<'a> =
 pub trait ModelProvider: Send + Sync {
     fn stream(&self, req: Request) -> StreamFuture<'_>;
 
+    /// Native Responses developer messages and persistent effort updates.
+    fn supports_response_updates(&self, _model: &str) -> bool {
+        false
+    }
+
     /// Opt in only for routes enforcing native tool availability changes.
     fn supports_tool_mask(&self, _model: &str) -> bool {
         false
@@ -53,6 +58,10 @@ impl<P: ModelProvider + ?Sized> ModelProvider for std::sync::Arc<P> {
 
     fn execution_identity(&self) -> &str {
         (**self).execution_identity()
+    }
+
+    fn supports_response_updates(&self, model: &str) -> bool {
+        (**self).supports_response_updates(model)
     }
 
     fn supports_tool_mask(&self, model: &str) -> bool {
@@ -116,6 +125,10 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
+    fn supports_response_updates(&self, model: &str) -> bool {
+        self.client.supports_response_updates(model)
+    }
+
     fn supports_tool_mask(&self, model: &str) -> bool {
         self.client.supports_tool_mask(model)
     }
@@ -251,6 +264,13 @@ mod tests {
                 chat_token_field: None,
             })
             .unwrap();
+            assert_eq!(
+                p.supports_response_updates("gpt-6.2-astra"),
+                wire == WireFormat::Responses && expected,
+                "{base}"
+            );
+            assert!(!p.supports_response_updates("gpt-6.2-astra-custom"));
+            assert!(!p.supports_response_updates("gpt-5.5"));
             if wire == WireFormat::Gemini {
                 assert_eq!(
                     p.supports_tool_mask("gemini-4-hydrogen"),

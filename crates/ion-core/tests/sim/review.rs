@@ -155,6 +155,7 @@ fn nested_only_authority_cannot_plan_or_commit_a_direct_call() {
         tools: vec![tool],
         disabled: vec![],
         inline_tools: false,
+        inline_settings: false,
         validated_tools: false,
         effort: None,
         max_output: 512,

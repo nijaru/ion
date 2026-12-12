@@ -498,15 +498,15 @@ enum View<'a> {
 }
 
 /// Map journal cuts to the assistant ordinals that survive replay filtering.
-pub fn tool_history(
+pub fn answer_periods<T: Clone>(
     records: &[Record],
     target: &ReplaySource,
-    periods: &[(Seq, Vec<String>)],
-) -> Vec<ion_wire::ToolPeriod> {
+    periods: &[(Seq, T)],
+) -> Vec<(usize, T)> {
     let mut history = Vec::with_capacity(periods.len());
     let mut rows = records.iter().peekable();
     let mut through = 0;
-    for (end, disabled) in periods {
+    for (end, value) in periods {
         let start = through;
         while let Some(rec) = rows.next_if(|r| r.seq <= *end) {
             if let Entry::AssistantCommitted { msg, .. } = &rec.entry
@@ -516,10 +516,7 @@ pub fn tool_history(
             }
         }
         if through > start {
-            history.push(ion_wire::ToolPeriod {
-                through,
-                disabled: disabled.clone(),
-            });
+            history.push((through, value.clone()));
         }
     }
     history

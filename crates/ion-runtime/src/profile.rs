@@ -252,6 +252,9 @@ impl RuntimeProfile {
             }
         }
         ModelContext {
+            inline_settings: source.api == Some(ion_wire::WireFormat::Responses)
+                && source.scope.is_some()
+                && self.provider.supports_response_updates(&self.model.model.0),
             inline_tools: masked && source.api == Some(ion_wire::WireFormat::Anthropic),
             validated_tools: masked && source.api == Some(ion_wire::WireFormat::Gemini),
             source,

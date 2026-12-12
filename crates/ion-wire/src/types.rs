@@ -236,6 +236,14 @@ pub struct ToolPeriod {
     pub disabled: Vec<String>,
 }
 
+/// Previous settings through each projected assistant ordinal. The request
+/// itself holds the current settings, so an effort change needn't copy the prompt.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseHistory {
+    pub systems: Vec<(usize, Vec<String>)>,
+    pub efforts: Vec<(usize, Option<Effort>)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub model: ModelRef,
@@ -252,6 +260,8 @@ pub struct Request {
     /// before the first change, so the transport can stabilize its prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_history: Option<Vec<ToolPeriod>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_history: Option<ResponseHistory>,
     pub max_output: u32,
     pub effort: Option<Effort>,
     pub continuation: Option<Continuation>,
@@ -419,6 +429,9 @@ fn hash_params(req: &Request) -> Sha256 {
     );
     if req.validated_tools {
         frame(&mut hash, json!({"validated_tools":true}));
+    }
+    if req.response_history.is_some() {
+        frame(&mut hash, json!({"response_history":req.response_history}));
     }
     if req.tool_history.is_some() {
         frame(&mut hash, json!({"tool_history":req.tool_history}));

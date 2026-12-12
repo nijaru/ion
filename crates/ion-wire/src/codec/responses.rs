@@ -1,4 +1,5 @@
 mod complete;
+mod settings;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -41,7 +42,7 @@ pub fn encode_codex_request(req: &Request) -> Value {
         out["reasoning"] = reasoning(e);
     }
     let ids = Ids::new(&req.messages, IdFormat::Responses);
-    out["input"] = json!(input(req, WireFormat::CodexResponses, 0, &ids));
+    out["input"] = json!(input(req, WireFormat::CodexResponses, 0, &ids, vec![]));
     out
 }
 
@@ -59,12 +60,7 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
         out
     };
     out["max_output_tokens"] = json!(req.max_output);
-    if !req.system.is_empty() {
-        out["instructions"] = json!(req.system.join("\n\n"));
-    }
-    if let Some(e) = req.effort {
-        out["reasoning"] = reasoning(e);
-    }
+    let changes = settings::encode(req, &mut out)?;
     if req.effort.is_some() || reasoning_model(&req.model.model.0) || reasoning_history(req) {
         out["include"] = json!(["reasoning.encrypted_content"]);
     }
@@ -83,7 +79,7 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
             start = c.prefix_len;
         }
     }
-    out["input"] = json!(input(req, WireFormat::Responses, start, &ids));
+    out["input"] = json!(input(req, WireFormat::Responses, start, &ids, changes));
     Ok(out)
 }
 
@@ -153,9 +149,35 @@ fn image(img: &ImageData) -> Value {
     json!({"type":"input_image","image_url":data_url(img),"detail":"auto"})
 }
 
-fn input(req: &Request, api: WireFormat, start: usize, ids: &Ids<'_>) -> Vec<Value> {
+fn input(
+    req: &Request,
+    api: WireFormat,
+    start: usize,
+    ids: &Ids<'_>,
+    changes: Vec<(usize, Value)>,
+) -> Vec<Value> {
     let mut out = Vec::new();
+    let mut answers = if changes.is_empty() {
+        0
+    } else {
+        req.messages[..start]
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .count()
+    };
+    let held = answers;
+    let mut changes = changes
+        .into_iter()
+        .skip_while(move |(n, _)| *n < held || (start > 0 && *n == 0))
+        .peekable();
     for msg in &req.messages[start..] {
+        // Never separate a function call from its outputs.
+        if msg.role != Role::Tool {
+            while let Some((_, item)) = changes.next_if(|(n, _)| *n <= answers) {
+                out.push(item);
+            }
+        }
+        answers += usize::from(msg.role == Role::Assistant);
         let mut parts = Vec::new();
         let role = if msg.role == Role::Tool {
             "user"
@@ -243,6 +265,7 @@ fn input(req: &Request, api: WireFormat, start: usize, ids: &Ids<'_>) -> Vec<Val
         }
         flush(&mut out, &mut parts);
     }
+    out.extend(changes.map(|(_, item)| item));
     out
 }
 

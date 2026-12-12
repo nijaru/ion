@@ -234,6 +234,7 @@ pub(crate) mod tests {
             effort: Some(Effort::High),
             inactive_tools: Vec::new(),
             tool_history: None,
+            response_history: None,
             validated_tools: false,
             continuation: None,
             session_id: None,

@@ -87,6 +87,21 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    pub fn supports_response_updates(&self, model: &str) -> bool {
+        self.wire == WireFormat::Responses
+            && self.resource.as_str() == "https://api.openai.com/v1/responses"
+            && matches!(
+                model,
+                "gpt-6-astra"
+                    | "gpt-6-sol"
+                    | "gpt-6-luna"
+                    | "gpt-6.1-sol"
+                    | "gpt-6.1-terra"
+                    | "gpt-6.2-astra"
+                    | "gpt-6.2-sol"
+            )
+    }
+
     pub fn supports_tool_mask(&self, model: &str) -> bool {
         match (self.wire, self.resource.as_str()) {
             (WireFormat::Responses, "https://api.openai.com/v1/responses") => true,
@@ -268,6 +283,9 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
+        if req.response_history.is_some() && !self.supports_response_updates(&req.model.model.0) {
+            return Err(invalid("this route cannot apply inline Responses settings"));
+        }
         let masked =
             !req.inactive_tools.is_empty() || req.tool_history.is_some() || req.validated_tools;
         if masked && !self.supports_tool_mask(&req.model.model.0)

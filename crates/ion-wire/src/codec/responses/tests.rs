@@ -194,6 +194,38 @@ fn completed_items_round_trip_only_for_their_source_route() {
         assert_eq!(items[4]["phase"], "final_answer");
         assert_eq!(items[4]["status"], "completed");
     }
+    {
+        let mut changed = req.clone();
+        changed.messages.push(Message {
+            role: Role::Tool,
+            parts: vec![ContentPart::ToolResult {
+                call_id: "call_a".into(),
+                name: "read".into(),
+                text: "data".into(),
+                images: vec![],
+                is_error: false,
+            }],
+        });
+        changed.response_history = Some(crate::ResponseHistory {
+            systems: vec![(1, vec!["old".into()])],
+            efforts: vec![(1, Some(Effort::Low))],
+        });
+        let hash = prefix_hash(&changed);
+        let body = encode_request(&changed).unwrap();
+        let items = array(&body["input"]);
+        assert_eq!(items[0], json!({"role":"developer","content":"old"}));
+        assert_eq!(items[3], reasoning);
+        assert_eq!(items[4]["arguments"], args);
+        assert_eq!(items[6]["type"], "function_call_output");
+        assert_eq!(items[7]["role"], "developer");
+        assert_eq!(
+            items[8],
+            json!({"type":"configuration_update","reasoning":{"effort":"high"}})
+        );
+        changed.response_history.as_mut().unwrap().systems[0].0 = 2;
+        assert_ne!(prefix_hash(&changed), hash);
+        assert!(encode_request(&changed).is_err());
+    }
     let mut foreign = req.clone();
     foreign.model.provider.0 = "other".into();
     let mut renamed = req.clone();

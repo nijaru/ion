@@ -50,8 +50,103 @@ impl ModelProvider for Scoped {
         Some(*self.scope.lock().unwrap())
     }
 
+    fn supports_response_updates(&self, model: &str) -> bool {
+        model == "gpt-6.2-sol"
+    }
+
     fn supports_tool_mask(&self, _: &str) -> bool {
         true
+    }
+}
+
+#[tokio::test]
+async fn responses_replay_reloads_and_effort_before_the_original_follow_up() {
+    use ion_wire::codec::responses::encode_request;
+
+    let p = Arc::new(Scoped {
+        inner: Arc::new(ScriptedProvider::new(
+            (1..=7).map(|i| said(&format!("reply {i}"), &format!("resp_{i}"))),
+        )),
+        scope: Mutex::new(ReplayScope::new("settings", None)),
+    });
+    let mut target = model();
+    target.model = ModelId("gpt-6.2-sol".into());
+    let rt = Runtime::builder(p.clone(), target)
+        .system(vec!["original".into()])
+        .effort(Effort::Low)
+        .compaction(CompactionPolicy {
+            summarizer: Some((Arc::new(ScriptedProvider::new([say("summary")])), model())),
+            ..CompactionPolicy::default()
+        })
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.db");
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("first").await.unwrap();
+    s.set_effort(Some(Effort::Medium)).await.unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("second").await.unwrap();
+    let mut next = (**rt.profile()).clone();
+    next.system = vec!["reloaded".into()];
+    next.effort = Some(Effort::High);
+    let next = Arc::new(next);
+    s.reload_profile(next.clone()).await.unwrap();
+    s.prompt("third").await.unwrap();
+    s.prompt("fourth").await.unwrap();
+    s.close().await.unwrap();
+
+    let s = Runtime::new((*next).clone())
+        .open_existing(&path)
+        .await
+        .unwrap();
+    s.prompt("reopened").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.prompt("after cut").await.unwrap();
+    s.set_effort(None).await.unwrap();
+    s.prompt("default").await.unwrap();
+    s.close().await.unwrap();
+    let reqs = p.requests();
+    let bodies: Vec<_> = reqs.iter().map(|r| encode_request(r).unwrap()).collect();
+    assert_eq!(bodies.len(), 7);
+    for body in &bodies[..5] {
+        assert!(body.get("instructions").is_none());
+        assert_eq!(body["reasoning"]["effort"], "low");
+    }
+    assert_eq!(
+        bodies[0]["input"][0],
+        json!({"role":"developer","content":"original"})
+    );
+    assert_eq!(
+        bodies[1]["input"][3],
+        json!({"type":"configuration_update","reasoning":{"effort":"high"}})
+    );
+    assert_eq!(bodies[1]["input"][4]["role"], "user");
+    assert_eq!(bodies[2]["input"][6]["role"], "developer");
+    assert!(
+        bodies[2]["input"][6]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("reloaded")
+    );
+    assert_eq!(bodies[2]["input"][7]["role"], "user");
+    for (a, b) in [(0, 1), (1, 2), (2, 4)] {
+        assert!(
+            bodies[b]["input"]
+                .as_array()
+                .unwrap()
+                .starts_with(bodies[a]["input"].as_array().unwrap())
+        );
+    }
+    assert_eq!(bodies[3]["previous_response_id"], "resp_3");
+    assert_eq!(bodies[3]["input"].as_array().unwrap().len(), 1);
+    assert_eq!(bodies[3]["input"][0]["role"], "user");
+    assert_eq!(bodies[5]["input"][0]["content"], "reloaded");
+    assert_eq!(bodies[5]["reasoning"]["effort"], "high");
+    assert!(bodies[6].get("reasoning").is_none());
+    for body in &bodies[5..] {
+        assert!(!body["input"].to_string().contains("configuration_update"));
+        assert!(!body["input"].to_string().contains("original"));
     }
 }
 
