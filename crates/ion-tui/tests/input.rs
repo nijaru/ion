@@ -273,6 +273,16 @@ fn ctrl_z_undoes_mid_draft_multiline_paste_and_ctrl_c_clear_with_caret() {
 }
 
 #[test]
+fn paste_normalizes_terminal_line_breaks_as_one_undoable_edit() {
+    let mut c = Composer::default();
+    c.insert("prefix\r\n");
+    c.paste("one\r\ntwo\rthree\n");
+    assert_eq!(c.text(), "prefix\r\none\ntwo\nthree\n");
+    assert!(c.key(Key::Ctrl('z')));
+    assert_eq!(c.text(), "prefix\r\n");
+}
+
+#[test]
 fn undo_reverses_typing_and_deletes_before_the_paste() {
     let mut c = Composer::default();
     c.paste("界a");

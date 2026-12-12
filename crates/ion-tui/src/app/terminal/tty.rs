@@ -64,8 +64,9 @@ impl Terminal {
             deadline: None,
             eof: false,
         };
-        tty.initial_cursor = tty.probe_cursor();
+        // The cursor probe also reads user input. Pasted returns must not submit it.
         tty.enable_input()?;
+        tty.initial_cursor = tty.probe_cursor();
         Ok(tty)
     }
 

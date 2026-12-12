@@ -146,7 +146,11 @@ impl Composer {
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.insert(text);
+        if text.contains('\r') {
+            self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        } else {
+            self.insert(text);
+        }
     }
 
     pub(crate) fn clear(&mut self) {

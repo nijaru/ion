@@ -358,6 +358,20 @@ fn resize_probe_leaves_cursor_shaped_paste_intact() {
 }
 
 #[test]
+fn startup_paste_is_bracketed_before_the_cursor_query() {
+    let mut pty = Pty::open("paste", 80, 24);
+    let setup = pty.until("\x1b[6n");
+    assert!(setup.contains("\x1b[?2004h"), "{setup:?}");
+    pty.send("\x1b[200~draft\rlast\x1b[201~\x1b[8;1R\x1b[8;1R\x1b[8;2R");
+    let out = pty.until("last");
+    assert!(out.contains("draft") && !out.contains("REPLIED"), "{out:?}");
+    pty.send("\r");
+    pty.until("REPLIED");
+    pty.send("/quit\r");
+    pty.done();
+}
+
+#[test]
 fn paste_survives_idle_pause() {
     let mut pty = Pty::open("paste", 80, 24);
     pty.until("\x1b[22;3H\x1b[?25h");

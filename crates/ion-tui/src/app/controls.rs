@@ -332,7 +332,7 @@ impl TuiApp {
     }
 
     pub(super) fn hold_prompt(&mut self, text: &str) {
-        self.composer.paste(text);
+        self.composer.insert(text);
         if text.trim_start().starts_with('!') {
             self.composer.protect_prompt();
         } else {
