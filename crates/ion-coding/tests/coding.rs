@@ -256,6 +256,10 @@ async fn write_creates_and_replaces_files_with_optional_digest_guard() {
     let write = WriteTool::new(cwd.into());
     let name = "nested/parent/file";
     let path = cwd.join(name);
+    let guarded =
+        json!({"path":name,"content":"first","base_digest":format!("{:x}", Sha256::digest(b""))});
+    assert!(write.execute(guarded, ctx(cwd, 1024)).await.is_err());
+    assert!(!cwd.join("nested").exists());
     let put = |content| write.execute(json!({"path":name,"content":content}), ctx(cwd, 1024));
     put("first").await.unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"first");

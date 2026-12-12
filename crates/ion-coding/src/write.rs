@@ -49,7 +49,8 @@ impl Tool for WriteTool {
         Box::pin(async move {
             let a: Args = args(val)?;
             let path = paths::deferred(&self.root, &ctx.cwd, &a.path);
-            mutate(path, true, ctx.cancel.clone(), move |f| {
+            let create_dirs = a.base_digest.is_none();
+            mutate(path, create_dirs, ctx.cancel.clone(), move |f| {
                 let base = a.base_digest.as_deref();
                 f.publish(a.content.as_bytes(), base, &ctx.cancel)?;
                 Ok(text(format!("Wrote {} bytes.", a.content.len())))
