@@ -8,6 +8,7 @@ use ion_core::{
     SessionId, context::project_with_usage, plan_compaction, prepare_compaction_prefix,
     project_pruned, project_with_envelope,
 };
+use ion_wire::{ContextChange, ModelContext};
 use std::{borrow::Cow, sync::Arc};
 
 pub(super) struct Context<'a> {
@@ -17,6 +18,8 @@ pub(super) struct Context<'a> {
 }
 
 pub(super) struct Projection {
+    pub context: ModelContext,
+    pub change: Option<ContextChange>,
     pub out: ProjectedContext,
     pub tokens: Option<u64>,
     pub pruned: bool,
@@ -25,58 +28,62 @@ pub(super) struct Projection {
 
 impl Context<'_> {
     pub async fn project(&self) -> Result<Projection, RuntimeError> {
-        let p = self.profile;
-        let cfg = p.clone();
-        let envelope = cfg.envelope(self.id);
-        let (out, tokens, pruned, scheduled) = self
-            .port
+        let cfg = self.profile.clone();
+        let context = cfg.model_context();
+        let envelope = context.envelope_bytes(&self.id.0);
+        self.port
             .call(move |s| {
                 let head = s.journal().head()?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let target = cfg.replay_source();
-                let (out, tokens) =
-                    if cfg.compaction.context_window.is_some() || cfg.compaction.hints {
-                        let (out, usage) =
-                            project_with_usage(&records, &target, &cfg.context, envelope);
-                        (out, Some(usage.tokens))
-                    } else {
-                        (
-                            project_with_envelope(&records, &target, &cfg.context, envelope),
-                            None,
-                        )
-                    };
-                Ok((out, tokens, a.context_pruned, a.compaction_scheduled()))
+                let target = &context.source;
+                let (out, tokens) = if cfg.compaction.context_window.is_some()
+                    || cfg.compaction.hints
+                {
+                    let (out, usage) = project_with_usage(&records, target, &cfg.context, envelope);
+                    (out, Some(usage.tokens))
+                } else {
+                    (
+                        project_with_envelope(&records, target, &cfg.context, envelope),
+                        None,
+                    )
+                };
+                let change = context.change(head.model_context.as_deref());
+                let over_tokens =
+                    cfg.compaction
+                        .context_window
+                        .zip(tokens)
+                        .is_some_and(|(win, n)| {
+                            // Small local windows may be smaller than the default reserve.
+                            let reserve = cfg.compaction.reserve_tokens.min(win / 4);
+                            n > win.saturating_sub(reserve)
+                        });
+                let compact = cfg.compaction.enabled
+                    && !a.compaction_scheduled()
+                    && (out.needs_compaction || over_tokens);
+                Ok(Projection {
+                    context,
+                    change,
+                    out,
+                    tokens,
+                    pruned: a.context_pruned,
+                    compact,
+                })
             })
-            .await?;
-        let window = p.compaction.context_window;
-        let over_tokens = window.zip(tokens).is_some_and(|(win, n)| {
-            // Keep small local context windows usable even when default reserve_tokens exceeds win.
-            let reserve = p.compaction.reserve_tokens.min(win / 4);
-            n > win.saturating_sub(reserve)
-        });
-        let compact = p.compaction.enabled && !scheduled && (out.needs_compaction || over_tokens);
-        Ok(Projection {
-            out,
-            tokens,
-            pruned,
-            compact,
-        })
+            .await
     }
 
-    pub async fn prune(
-        &self,
-        attempt: AttemptId,
-    ) -> Result<Option<ProjectedContext>, RuntimeError> {
+    pub async fn prune(&self, attempt: AttemptId) -> Result<Option<Projection>, RuntimeError> {
         let p = self.profile.clone();
-        let envelope = p.envelope(self.id);
+        let context = p.model_context();
+        let envelope = context.envelope_bytes(&self.id.0);
         self.port
             .call(move |s| {
                 let head = s.journal().head()?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
                 let Some((entry, out)) =
-                    project_pruned(&records, attempt, &p.replay_source(), &p.context, envelope)
+                    project_pruned(&records, attempt, &context.source, &p.context, envelope)
                 else {
                     return Ok(None);
                 };
@@ -84,7 +91,15 @@ impl Context<'_> {
                     expected_rev: head.rev,
                     entries: vec![entry],
                 })?;
-                Ok(Some(out))
+                let change = context.change(head.model_context.as_deref());
+                Ok(Some(Projection {
+                    context,
+                    change,
+                    out,
+                    tokens: None,
+                    pruned: true,
+                    compact: false,
+                }))
             })
             .await
     }

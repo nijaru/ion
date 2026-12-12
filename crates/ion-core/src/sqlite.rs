@@ -60,6 +60,7 @@ const SCHEMA: &str = "
         body BLOB NOT NULL
     );
     CREATE INDEX entries_turn_kind ON entries(turn, kind);
+    CREATE INDEX entries_context ON entries(seq) WHERE kind = 'model_context';
     CREATE TABLE artifacts (
         id TEXT PRIMARY KEY,
         bytes INTEGER NOT NULL,

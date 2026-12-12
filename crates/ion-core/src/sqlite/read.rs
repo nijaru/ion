@@ -446,6 +446,42 @@ pub(super) fn rev(db: &Connection) -> Result<Seq, JournalError> {
     .map(Seq)
 }
 
+// The active turn can begin with a delta against an earlier settled turn.
+fn model_context(
+    tx: &Transaction<'_>,
+    after: i64,
+    before: i64,
+) -> Result<Option<Arc<ion_wire::ModelContext>>, JournalError> {
+    let mut stmt = tx.prepare(
+        "SELECT seq, body FROM entries WHERE kind = 'model_context' AND seq > ?1 AND seq < ?2 ORDER BY seq DESC"
+    ).map_err(sqlite)?;
+    let mut rows = stmt.query([after, before]).map_err(sqlite)?;
+    let mut changes = Vec::new();
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        let Entry::ModelContext {
+            change: Some(change),
+            ..
+        } = record(row)?.entry
+        else {
+            return Err(storage("invalid model context record"));
+        };
+        let checkpoint = matches!(*change, ion_wire::ContextChange::Checkpoint(_));
+        changes.push(*change);
+        if checkpoint {
+            break;
+        }
+    }
+    let mut ctx = None;
+    for change in changes.into_iter().rev() {
+        ctx = Some(
+            change
+                .apply(ctx.as_ref())
+                .ok_or_else(|| storage("missing model context checkpoint"))?,
+        );
+    }
+    Ok(ctx.map(Arc::new))
+}
+
 pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
     let Meta {
         session,
@@ -471,11 +507,16 @@ pub(super) fn head(tx: &Transaction<'_>) -> Result<JournalHead, JournalError> {
         )
         .optional()
         .map_err(sqlite)?;
-    let cut: Option<Vec<u8>> = tx.query_row(
-        "SELECT body FROM entries WHERE turn IS NULL AND kind = 'compaction' AND seq < ?1 ORDER BY seq DESC LIMIT 1",
-        [start.unwrap_or(i64::MAX)], |row| row.get(0),
+    let cut: Option<(i64, Vec<u8>)> = tx.query_row(
+        "SELECT seq, body FROM entries WHERE turn IS NULL AND kind = 'compaction' AND seq < ?1 ORDER BY seq DESC LIMIT 1",
+        [start.unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional().map_err(sqlite)?;
-    if let Some(cut) = cut {
+    head.model_context = model_context(
+        tx,
+        cut.as_ref().map_or(0, |(seq, _)| *seq),
+        start.unwrap_or(i64::MAX),
+    )?;
+    if let Some((_, cut)) = cut {
         let Entry::Compaction {
             covered_through, ..
         } = serde_json::from_slice(&cut).map_err(storage)?

@@ -193,6 +193,13 @@ pub struct ToolSpec {
     pub schema: Value,
 }
 
+impl ToolSpec {
+    /// The catalog sorts schema keys before publishing or fingerprinting a declaration.
+    pub fn schema_hash(&self) -> serde_json::Result<[u8; 32]> {
+        Ok(Sha256::digest(serde_json::to_vec(&self.schema)?).into())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopReason {
     EndTurn,

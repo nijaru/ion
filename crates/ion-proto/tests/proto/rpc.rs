@@ -9,7 +9,10 @@ use super::*;
 #[tokio::test]
 async fn admission_is_immediate_keyed_and_observable() {
     let (provider, start, go) = gated(vec![say("done")]);
-    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let rt = Runtime::builder(provider, model())
+        .system(vec!["private instructions".into()])
+        .build()
+        .unwrap();
     let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
     let req = Request {
         id: Some("admit".into()),
@@ -21,7 +24,17 @@ async fn admission_is_immediate_keyed_and_observable() {
     };
     let req = serde_json::to_value(req).unwrap();
     client.send(req.clone()).await;
-    let reply: Reply = serde_json::from_value(client.reply("admit").await).unwrap();
+    let mut admission = None;
+    let mut context = None;
+    while admission.is_none() || context.is_none() {
+        let msg = client.recv().await.0;
+        if msg["id"] == "admit" {
+            admission = Some(msg);
+        } else if msg["type"] == "committed" && msg["entry"]["kind"] == "model_context" {
+            context = Some(msg);
+        }
+    }
+    let reply: Reply = serde_json::from_value(admission.unwrap()).unwrap();
     let Response::Admitted {
         turn,
         existing: false,
@@ -51,6 +64,10 @@ async fn admission_is_immediate_keyed_and_observable() {
         .send(json!({"id":"entries", "cmd":"entries", "after":0, "limit":10}))
         .await;
     let entries = client.reply("entries").await;
+    let mark = &entries["records"][2]["entry"];
+    assert_eq!(mark["kind"], "model_context");
+    assert!(mark.get("change").is_none());
+    assert_eq!(&context.unwrap()["entry"], mark);
     assert_eq!(
         entries["records"][0]["entry"]["input"]["parts"][0]["Text"],
         "x\u{2028}y\u{2029}z"

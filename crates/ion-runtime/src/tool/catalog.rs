@@ -228,11 +228,9 @@ impl ToolCatalog {
             spec.schema.sort_all_objects();
             let fp = ToolFingerprint {
                 name: spec.name.clone(),
-                schema_hash: Sha256::digest(
-                    serde_json::to_vec(&spec.schema)
-                        .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?,
-                )
-                .into(),
+                schema_hash: spec
+                    .schema_hash()
+                    .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?,
                 replay: tool.replay(),
             };
             let validator = jsonschema::validator_for(&spec.schema).map_err(|err| {

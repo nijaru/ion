@@ -212,7 +212,7 @@ async fn print(
 
 async fn event(out: &mut (impl AsyncWrite + Unpin), note: Notice) -> Result<()> {
     let value = match note {
-        Notice::Committed(record) => json!({"type":"committed","record":record}),
+        Notice::Committed(record) => json!({"type":"committed","record":record.into_public()}),
         Notice::Live { rev, turn, tail } => {
             json!({"type":"live","rev":rev,"turn":turn,"text":tail.text})
         }

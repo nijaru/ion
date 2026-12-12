@@ -245,6 +245,7 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         let (reclaimed, first, second) = timeout(WAIT, server).await.unwrap().unwrap();
         sock = reclaimed;
         assert_eq!(first["model"], "test");
+        assert!(!out.contains("nested instructions"));
         let system = first["messages"][0]["content"].as_str().unwrap();
         assert!(system.contains("expert coding assistant"));
         assert!(
@@ -289,7 +290,13 @@ async fn headless_sse_executes_coding_tools_and_inspects_saved_results() {
         }
         let inspected = decode(&success(cli.run(&["inspect", db, "--json"]).await));
         assert_eq!(inspected["turns"], 1);
+        assert!(!inspected.to_string().contains("nested instructions"));
         let entries = inspected["entries"].as_array().unwrap();
+        let mark = entries
+            .iter()
+            .find(|r| r["entry"]["kind"] == "model_context")
+            .unwrap();
+        assert!(mark["entry"].get("change").is_none());
         assert_eq!(entries.last().unwrap()["seq"], inspected["rev"]);
         assert!(entries.iter().any(|r| {
             r["entry"]["kind"] == "tool_result"

@@ -119,6 +119,10 @@ async fn compaction_drops_continuation_and_sends_a_full_projection() {
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].continuation, None);
     assert_eq!(reqs[1].continuation, None);
+    let records = s.page(Seq(0), 32).await.unwrap();
+    assert_eq!(records.iter().filter(|r| matches!(&r.entry,
+        Entry::ModelContext { change: Some(c), .. } if matches!(**c, ion_wire::ContextChange::Checkpoint(_))
+    )).count(), 2);
     s.close().await.unwrap();
 }
 

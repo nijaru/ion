@@ -1,4 +1,6 @@
 pub mod codec;
+mod context;
+pub use context::{ContextChange, ModelContext};
 #[cfg(feature = "http")]
 pub mod http;
 mod replay;

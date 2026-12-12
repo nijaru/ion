@@ -5,7 +5,7 @@ use std::{
 };
 
 use ion_core::{Authority, Clock, ContextConfig, SessionId};
-use ion_wire::{Effort, Message, ModelRef, ReplaySource, Request};
+use ion_wire::{Effort, ModelContext, ModelRef, ReplaySource};
 
 use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog};
 
@@ -184,44 +184,41 @@ impl RuntimeProfile {
         }
     }
 
-    pub(crate) fn identify_request(&self, req: &mut Request) {
+    pub(crate) fn identify(&self, model: &ModelRef, system: &mut Vec<String>) {
         if !self.identify_model {
             return;
         }
-        let id = serde_json::json!(req.model.model.0)
+        let id = serde_json::json!(model.model.0)
             .to_string()
             .replace('<', "\\u003c");
-        let provider = serde_json::json!(req.model.provider.0)
+        let provider = serde_json::json!(model.provider.0)
             .to_string()
             .replace('<', "\\u003c");
         let section =
             format!("<model>\nYou are powered by the model {id} (provider: {provider}).\n</model>");
         // Some chat templates consume only the initial system message.
-        if let Some(first) = req.system.first_mut() {
+        if let Some(first) = system.first_mut() {
             first.push_str("\n\n");
             first.push_str(&section);
         } else {
-            req.system.push(section);
+            system.push(section);
         }
     }
 
-    pub(crate) fn request(&self, id: &SessionId, messages: Vec<Message>) -> Request {
-        let mut req = Request {
-            model: self.model.clone(),
-            system: self.system().map(str::to_owned).collect(),
-            messages,
+    pub(crate) fn model_context(&self) -> ModelContext {
+        let mut system = self.system().map(str::to_owned).collect();
+        self.identify(&self.model, &mut system);
+        ModelContext {
+            source: self.replay_source(),
+            system,
             tools: self.tools.specs().cloned().collect(),
             max_output: self.max_output,
             effort: self.effort,
-            continuation: None,
-            session_id: Some(id.0.clone()),
-        };
-        self.identify_request(&mut req);
-        req
+        }
     }
 
     pub(crate) fn envelope(&self, id: &SessionId) -> usize {
-        serde_json::to_vec(&self.request(id, Vec::new())).map_or(usize::MAX, |buf| buf.len() - 2)
+        self.model_context().envelope_bytes(&id.0)
     }
 }
 
@@ -408,14 +405,13 @@ mod tests {
     #[test]
     fn model_context_tracks_the_request_route_without_changing_sdk_defaults() {
         let mut p = profile(vec!["custom".into()], Policy::default());
-        let id = SessionId("s".into());
-        assert_eq!(p.request(&id, vec![]).system, ["custom"]);
+        assert_eq!(p.model_context().system, ["custom"]);
         let authority = p.authority();
         p.identify_model = true;
         assert_eq!(p.authority(), authority);
-        assert!(p.request(&id, vec![]).system[0].contains(r#""m""#));
+        assert!(p.model_context().system[0].contains(r#""m""#));
         p.model.model = ModelId("other".into());
-        let req = p.request(&id, vec![]);
+        let req = p.model_context();
         assert_eq!(req.system.len(), 1);
         assert!(req.system[0].starts_with("custom\n\n<model>"));
         assert!(req.system[0].contains(r#""other""#));

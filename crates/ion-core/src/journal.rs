@@ -141,6 +141,12 @@ pub enum Entry {
         attempt: AttemptId,
         authority: Authority,
     },
+    ModelContext {
+        turn: TurnId,
+        attempt: AttemptId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<Box<ion_wire::ContextChange>>,
+    },
     ContextPruned {
         turn: TurnId,
         attempt: AttemptId,
@@ -181,6 +187,7 @@ impl Entry {
             Self::ChildToolIntent { .. } => "child_tool_intent",
             Self::ChildToolObserved { .. } => "child_tool_observed",
             Self::AuthorityUpdated { .. } => "authority_updated",
+            Self::ModelContext { .. } => "model_context",
             Self::ContextPruned { .. } => "context_pruned",
             Self::ModelSelected { .. } => "model_selected",
             Self::Compaction { .. } => "compaction",
@@ -234,6 +241,7 @@ impl Entry {
             | Self::ChildToolObserved { turn, .. }
             | Self::ToolIntent { turn, .. }
             | Self::ToolResult { turn, .. }
+            | Self::ModelContext { turn, .. }
             | Self::ContextPruned { turn, .. }
             | Self::TurnResumed { turn, .. }
             | Self::TurnStopRequested { turn, .. }
@@ -247,6 +255,16 @@ impl Entry {
 pub struct Record {
     pub seq: Seq,
     pub entry: Entry,
+}
+
+impl Record {
+    /// External streams keep the cursor, not private instructions and declarations.
+    pub fn into_public(mut self) -> Self {
+        if let Entry::ModelContext { change, .. } = &mut self.entry {
+            *change = None;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,6 +388,7 @@ pub struct JournalHead {
     pub last_activity_ms: Option<WallMs>,
     pub active: Option<Arc<ActiveTurnSummary>>,
     pub authority_hash: Option<[u8; 32]>,
+    pub model_context: Option<Arc<ion_wire::ModelContext>>,
     pub(crate) covered: Seq,
 }
 

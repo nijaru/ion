@@ -19,6 +19,7 @@ impl JournalHead {
             last_activity_ms: None,
             active: None,
             authority_hash: None,
+            model_context: None,
             covered: Seq(0),
         }
     }
@@ -140,6 +141,7 @@ pub(crate) fn apply_entry(
                 ));
             }
             head.covered = *covered_through;
+            head.model_context = None;
         }
         entry => {
             let active = head
@@ -237,6 +239,32 @@ pub(crate) fn apply_entry(
                 {
                     active.in_flight_attempt = None;
                     active.model_aborted = true;
+                }
+                Entry::ModelContext {
+                    attempt, change, ..
+                } => {
+                    let previous = head.model_context.as_deref();
+                    let change = change
+                        .as_deref()
+                        .ok_or_else(|| transition("missing model context"))?;
+                    let ctx = change
+                        .apply(previous)
+                        .ok_or_else(|| transition("missing model context checkpoint"))?;
+                    let auth = active
+                        .authority()
+                        .ok_or_else(|| transition("missing authority"))?;
+                    if active.stopping
+                        || active.in_flight_attempt != Some(*attempt)
+                        || ctx.source.model != *auth.model()
+                        || ctx.tools.len() != auth.tools().len()
+                        || ctx.tools.iter().zip(auth.tools()).any(|(t, fp)| {
+                            t.name != fp.name || t.schema_hash().ok() != Some(fp.schema_hash)
+                        })
+                        || ctx.change(previous).as_ref() != Some(change)
+                    {
+                        return Err(transition("invalid model context change"));
+                    }
+                    head.model_context = Some(Arc::new(ctx));
                 }
                 Entry::ContextPruned {
                     attempt, keep_from, ..

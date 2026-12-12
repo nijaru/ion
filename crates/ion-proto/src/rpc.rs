@@ -419,7 +419,7 @@ async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
             }
             msg = obs.recv() => {
                 let msg = match msg {
-                    Some(Notice::Committed(rec)) => Notification::Committed { seq: rec.seq, entry: rec.entry },
+                    Some(Notice::Committed(rec)) => Notification::Committed { seq: rec.seq, entry: rec.into_public().entry },
                     Some(Notice::TurnSettled { turn, outcome, rev, continuation }) => Notification::TurnSettled { turn, outcome, rev, continuation },
                     Some(Notice::Live { rev, turn, tail: live }) => Notification::Live { rev, turn, live },
                     Some(Notice::Compacting(active)) => Notification::Compacting { active },

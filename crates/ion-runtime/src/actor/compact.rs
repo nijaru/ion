@@ -1,10 +1,8 @@
 mod budget;
 mod context;
 
-use context::Context;
-use ion_core::{
-    AttemptId, CompactionPlan, Entry, ProjectedContext, TurnId, estimate_context_tokens,
-};
+use context::{Context, Projection};
+use ion_core::{AttemptId, CommitPlan, CompactionPlan, Entry, TurnId, estimate_context_tokens};
 use ion_wire::{ContentPart, Message, Request, Role, StopReason, WireError, WireFormat};
 use tokio_util::sync::CancellationToken;
 
@@ -84,7 +82,7 @@ impl SessionActor {
         {
             return Ok(());
         }
-        self.send_request(turn, attempt, ctx.out, ctx.tokens)
+        self.send_request(turn, attempt, ctx).await
     }
 
     pub(super) async fn retry_pruned(
@@ -96,17 +94,38 @@ impl SessionActor {
             return Ok(false);
         };
         // Reported usage belongs to the original prefix, not the pruned request.
-        self.send_request(turn, attempt, out, None)?;
+        self.send_request(turn, attempt, out).await?;
         Ok(true)
     }
 
-    fn send_request(
+    async fn send_request(
         &mut self,
         turn: TurnId,
         attempt: AttemptId,
-        out: ProjectedContext,
-        tokens: Option<u64>,
+        projection: Projection,
     ) -> Result<(), RuntimeError> {
+        let Projection {
+            context,
+            change,
+            out,
+            tokens,
+            ..
+        } = projection;
+        if let Some(change) = change {
+            self.store
+                .call(move |s| {
+                    s.commit(CommitPlan {
+                        expected_rev: s.journal().head()?.rev,
+                        entries: vec![Entry::ModelContext {
+                            turn,
+                            attempt,
+                            change: Some(Box::new(change)),
+                        }],
+                    })?;
+                    Ok(())
+                })
+                .await?;
+        }
         let p = self.profile.clone();
         let cancel = self.token()?;
         let window = p.compaction.context_window;
@@ -119,7 +138,11 @@ impl SessionActor {
                 .saturating_sub(p.context.reply_reserve_bytes)
                 .saturating_sub(out.estimated_bytes),
         );
-        let mut req = p.request(&self.id, out.messages);
+        let scope = context
+            .source
+            .scope
+            .filter(|_| context.source.api == Some(WireFormat::Responses));
+        let mut req = context.request(self.id.0.clone(), out.messages);
         let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
             false
@@ -136,11 +159,7 @@ impl SessionActor {
         }
         // Include any ephemeral hint in the sent prefix. Codex always sends full input.
         let previous = self.anchor.take();
-        self.sent = p
-            .provider
-            .replay_scope()
-            .filter(|_| p.provider.wire_format() == Some(WireFormat::Responses))
-            .map(|scope| ion_wire::ResponsePrefix::begin(&mut req, scope, previous));
+        self.sent = scope.map(|scope| ion_wire::ResponsePrefix::begin(&mut req, scope, previous));
         let port = self.store.port();
         self.work = Work::Model(tokio::spawn(async move {
             Done::Model(
@@ -329,7 +348,7 @@ pub(super) async fn summarize(
         continuation: None,
         session_id: Some(id),
     };
-    p.identify_request(&mut req);
+    p.identify(&req.model, &mut req.system);
     let resp = work::model(p, provider.as_ref(), req, None, cancel).await?;
     if resp.stop != StopReason::EndTurn {
         return Err(WireError::Protocol(format!(

@@ -78,6 +78,22 @@ async fn stage_tools_keeps_the_current_batch_frozen_and_commits_next_authority()
         })
         .unwrap();
     assert_ne!(first, next);
+    let contexts: Vec<_> = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ModelContext {
+                change: Some(change),
+                ..
+            } => Some((r.seq, change.as_ref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(contexts.len(), 2);
+    assert!(contexts[0].0 < rev && rev < contexts[1].0);
+    let initial = contexts[0].1.apply(None).unwrap();
+    let updated = contexts[1].1.apply(Some(&initial)).unwrap();
+    assert_eq!(initial.tools, script.requests()[0].tools);
+    assert_eq!(updated.tools, script.requests()[1].tools);
     assert!(records.iter().any(|r| r.seq < rev
         && matches!(&r.entry,
         Entry::ToolResult { tool, status: ToolStatus::Ok, .. } if tool == "old")));
@@ -95,6 +111,99 @@ async fn stage_tools_keeps_the_current_batch_frozen_and_commits_next_authority()
     assert_eq!(session.prompt("reset").await.unwrap().text, "again");
     assert!(script.requests()[3].tools.is_empty());
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn context_changes_survive_reopen_and_fork_at_the_original_boundary() {
+    use ion_wire::{ContextChange, Effort};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session.db");
+    let stream = |text, effort| {
+        let path = path.clone();
+        let events = futures_util::stream::once(async move {
+            let head = ion_core::SqliteHistory::open(path).unwrap().head().unwrap();
+            assert!(head.active.is_some());
+            assert_eq!(head.model_context.unwrap().effort, effort);
+            Ok(ion_wire::StreamEvent::Done(say(text)))
+        });
+        Ok(Box::pin(events) as ion_runtime::EventStream)
+    };
+    let provider = Arc::new(ScriptedProvider::from_streams([
+        stream("one", None),
+        stream("two", Some(Effort::High)),
+        stream("three", Some(Effort::High)),
+    ]));
+    let rt = Runtime::builder(provider.clone(), model())
+        .system(vec!["private instructions".into()])
+        .tools(vec![unit("old")])
+        .build()
+        .unwrap();
+    let s = rt.open_new(&path).await.unwrap();
+    s.prompt("first").await.unwrap();
+    let history = s.history().unwrap();
+    let start = history.head().unwrap();
+    let cut = history.fork_cut(start.rev).unwrap();
+    s.set_effort(Some(Effort::Low)).await.unwrap();
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.stage_tools(ToolCatalog::new([unit("new")]).unwrap());
+    assert_eq!(history.rev().unwrap(), start.rev);
+    s.prompt("second").await.unwrap();
+    let changed = history.head().unwrap();
+    let ctx = changed.model_context.as_ref().unwrap();
+    assert_eq!(ctx.tools, provider.requests()[1].tools);
+    assert_eq!(ctx.effort, Some(Effort::High));
+    assert_eq!(ctx.system, ["private instructions"]);
+    s.close().await.unwrap();
+
+    let fork = SqliteJournal::fork_journal(
+        &path,
+        &dir.path().join("fork.db"),
+        ion_core::SessionId("fork".into()),
+        &cut,
+    )
+    .unwrap();
+    assert_eq!(fork.model_context, start.model_context);
+    assert_eq!(
+        fork.model_context.unwrap().tools,
+        provider.requests()[0].tools
+    );
+    let s = rt.open_existing(&path).await.unwrap();
+    s.stage_tools(ToolCatalog::new([unit("new")]).unwrap());
+    s.set_effort(Some(Effort::High)).await.unwrap();
+    s.prompt("same settings").await.unwrap();
+    s.close().await.unwrap();
+    let db = SqliteJournal::open_existing(&path).unwrap();
+    let mut records = db.all_records().unwrap();
+    assert_eq!(history.head().unwrap(), db.head().unwrap());
+    let changes: Vec<_> = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ModelContext {
+                change: Some(change),
+                ..
+            } => Some(change.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(changes.as_slice(), [ContextChange::Checkpoint(_),
+        ContextChange::Update { removed, declared, effort: Some(Effort::High), .. }]
+        if removed == &["old"] && declared == &[spec("new")]));
+    let rec = records
+        .iter_mut()
+        .find(|r| matches!(r.entry, Entry::ModelContext { .. }))
+        .unwrap();
+    let Entry::ModelContext {
+        change: Some(change),
+        ..
+    } = &mut rec.entry
+    else {
+        unreachable!()
+    };
+    let ContextChange::Checkpoint(initial) = change.as_mut() else {
+        unreachable!()
+    };
+    initial.tools[0].schema = json!({"type":"string"});
+    assert!(ion_core::fold_head(start.session, &records).is_err());
 }
 
 struct Normalize;

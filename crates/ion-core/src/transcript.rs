@@ -241,6 +241,7 @@ impl Transcript {
             | Entry::ChildToolIntent { .. }
             | Entry::ChildToolObserved { .. }
             | Entry::AuthorityUpdated { .. }
+            | Entry::ModelContext { .. }
             | Entry::ContextPruned { .. }
             | Entry::ModelSelected { .. }
             | Entry::ModelAborted { .. } => None,

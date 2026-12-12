@@ -262,7 +262,7 @@ async fn notices(
         };
         match note {
             Notice::Committed(rec) => {
-                out.record(&rec).await?;
+                out.record(rec).await?;
             }
             Notice::Live { tail, .. } if live => {
                 out.event(Event::Live {
@@ -294,7 +294,7 @@ async fn replay(session: &Session, out: &mut Output<impl AsyncWrite + Unpin>) ->
         if page.first().is_none_or(|rec| rec.seq > rev) {
             return Err(io::Error::other("committed notices unavailable").into());
         }
-        for rec in page.iter().take_while(|rec| rec.seq <= rev) {
+        for rec in page.into_iter().take_while(|rec| rec.seq <= rev) {
             out.record(rec).await?;
         }
     }
@@ -336,13 +336,16 @@ struct Output<W> {
 }
 
 impl<W: AsyncWrite + Unpin> Output<W> {
-    async fn record(&mut self, rec: &Record) -> Result<()> {
+    async fn record(&mut self, rec: Record) -> Result<()> {
         if rec.seq <= self.seq {
             return Ok(());
         }
         self.seq = rec.seq;
         if self.json {
-            self.event(Event::Committed { record: rec }).await?;
+            self.event(Event::Committed {
+                record: &rec.into_public(),
+            })
+            .await?;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
             let mut separated = false;
             for part in &msg.parts {
