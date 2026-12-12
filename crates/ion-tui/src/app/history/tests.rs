@@ -155,9 +155,10 @@ fn narrow_search_header_keeps_query_before_count_and_hints() {
         &mut app,
         b"\x0f\x1b[1;5H\x1b[102;6ua very long search phrase",
     );
-    app.update_search();
+    finish_previews(&mut app);
     for (w, tail, escape) in [(10, "…rase", false), (16, "…phrase", true)] {
         app.resize(w, 8);
+        finish_previews(&mut app);
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let header: String = frame.cells()[..usize::from(w)]
