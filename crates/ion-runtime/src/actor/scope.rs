@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    CloseMode, SessionActor,
+    CloseMode, Disk, SessionActor,
     store::{Lease, Port},
     work,
 };
@@ -401,10 +401,12 @@ impl Scope {
         };
         let path = parent.map(|path| {
             let parent = Sha256::digest(self.session.0.as_bytes());
-            (
-                path.with_file_name(format!("child-{parent:x}-{id}.db")),
-                create,
-            )
+            let path = path.with_file_name(format!("child-{parent:x}-{id}.db"));
+            if create {
+                Disk::New(path)
+            } else {
+                Disk::Existing(path)
+            }
         });
         let children = self.children.clone();
         let permit = children.clone().try_acquire_owned().map_err(|_| {

@@ -12,7 +12,7 @@ mod recovery;
 mod scope;
 mod settlement;
 mod store;
-pub(crate) use store::Port;
+pub(crate) use store::{Disk, Port};
 mod work;
 
 use std::{path::PathBuf, sync::Arc};
@@ -229,7 +229,7 @@ pub(crate) struct SessionActor {
 impl SessionActor {
     pub(crate) async fn open(
         profile: Arc<RuntimeProfile>,
-        path: Option<(PathBuf, bool)>,
+        path: Option<Disk>,
     ) -> Result<Session, RuntimeError> {
         let children = Arc::new(Semaphore::new(scope::MAX_ACTIVE_CHILDREN));
         Self::open_scoped(profile, path, CancellationToken::new(), children, 0).await
@@ -237,7 +237,7 @@ impl SessionActor {
 
     async fn open_scoped(
         profile: Arc<RuntimeProfile>,
-        path: Option<(PathBuf, bool)>,
+        path: Option<Disk>,
         root: CancellationToken,
         children: Arc<Semaphore>,
         depth: u8,

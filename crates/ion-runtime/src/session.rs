@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Admission, CloseMode, CloseReport, InterruptReport, ModelProvider, Notice, Observer,
     RuntimeBuilder, RuntimeError, RuntimeProfile, Tool, ToolCatalog, TurnSummary,
-    actor::{Command, Control, Reply, SessionActor, Settlement, join_error},
+    actor::{Command, Control, Disk, Reply, SessionActor, Settlement, join_error},
 };
 
 #[derive(Clone)]
@@ -48,12 +48,25 @@ impl Runtime {
         SessionActor::open(self.profile.clone(), None).await
     }
 
+    /// Create a new journal exclusively, even if an existing session has no turns.
+    pub async fn open_new(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
+        SessionActor::open(self.profile.clone(), Some(Disk::New(path.as_ref().into()))).await
+    }
+
     pub async fn open_or_create(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
-        SessionActor::open(self.profile.clone(), Some((path.as_ref().into(), true))).await
+        SessionActor::open(
+            self.profile.clone(),
+            Some(Disk::Either(path.as_ref().into())),
+        )
+        .await
     }
 
     pub async fn open_existing(&self, path: impl AsRef<Path>) -> Result<Session, RuntimeError> {
-        SessionActor::open(self.profile.clone(), Some((path.as_ref().into(), false))).await
+        SessionActor::open(
+            self.profile.clone(),
+            Some(Disk::Existing(path.as_ref().into())),
+        )
+        .await
     }
 }
 

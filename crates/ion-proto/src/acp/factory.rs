@@ -112,7 +112,7 @@ impl SessionFactory {
         finish_open(cleanup, async {
             let (id, path) = path?;
             let session = match path {
-                Some(path) => runtime.open_or_create(path).await,
+                Some(path) => runtime.open_new(path).await,
                 None => runtime.open_memory().await,
             }?;
             Ok(((id, cwd), session))

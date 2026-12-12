@@ -1,6 +1,6 @@
 use std::{
     io::{Read, Seek},
-    path::{Path, PathBuf},
+    path::PathBuf,
     thread,
 };
 
@@ -15,6 +15,12 @@ use uuid::Uuid;
 
 use crate::{Notice, Observer, RuntimeError, SessionStatus, ToolCapture, TurnSummary};
 
+pub(crate) enum Disk {
+    New(PathBuf),
+    Existing(PathBuf),
+    Either(PathBuf),
+}
+
 enum JournalStore {
     Sqlite(SqliteJournal),
     Mem(MemJournal),
@@ -23,21 +29,6 @@ enum JournalStore {
 impl JournalStore {
     pub(super) fn memory() -> Self {
         Self::Mem(MemJournal::new(id()))
-    }
-
-    pub(super) fn open(
-        path: &Path,
-        create: bool,
-        workspace: Option<&str>,
-        visit: impl FnMut(Record),
-    ) -> Result<(Self, HistoryBinding), RuntimeError> {
-        let db = if create {
-            SqliteJournal::open_or_create_visit(path, id(), workspace, visit)?
-        } else {
-            SqliteJournal::open_existing_visit(path, visit)?
-        };
-        let binding = db.history_binding().ok_or(ion_core::JournalError::Fenced)?;
-        Ok((Self::Sqlite(db), binding))
     }
 
     pub(super) fn journal(&self) -> &dyn Journal {
@@ -79,7 +70,7 @@ pub(super) struct Owner {
 
 impl Store {
     pub(super) async fn open(
-        path: Option<(PathBuf, bool)>,
+        path: Option<Disk>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<String>,
     ) -> Result<(Self, Option<HistoryBinding>), RuntimeError> {
@@ -196,16 +187,23 @@ impl Port {
 
 impl Owner {
     fn open(
-        path: Option<(PathBuf, bool)>,
+        path: Option<Disk>,
         notices: broadcast::Sender<Notice>,
         workspace: Option<&str>,
     ) -> Result<(Self, Option<HistoryBinding>), RuntimeError> {
         let mut index = Index::default();
         let (db, binding) = match path {
-            Some((path, create)) => {
-                let (db, binding) =
-                    JournalStore::open(&path, create, workspace, |rec| index.apply(&rec))?;
-                (db, Some(binding))
+            Some(disk) => {
+                let visit = |rec| index.apply(&rec);
+                let db = match disk {
+                    Disk::New(path) => SqliteJournal::open_new_in(path, id(), workspace)?,
+                    Disk::Existing(path) => SqliteJournal::open_existing_visit(path, visit)?,
+                    Disk::Either(path) => {
+                        SqliteJournal::open_or_create_visit(path, id(), workspace, visit)?
+                    }
+                };
+                let binding = db.history_binding().ok_or(ion_core::JournalError::Fenced)?;
+                (JournalStore::Sqlite(db), Some(binding))
             }
             None => (JournalStore::memory(), None),
         };
@@ -511,7 +509,7 @@ mod tests {
     async fn owner_leaves_tokio_and_holds_the_writer_until_effect_custody_ends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.db");
-        let (store, _) = Store::open(Some((path.clone(), true)), broadcast::channel(1).0, None)
+        let (store, _) = Store::open(Some(Disk::New(path.clone())), broadcast::channel(1).0, None)
             .await
             .unwrap();
         store

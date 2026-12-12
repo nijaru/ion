@@ -114,9 +114,16 @@ impl SqliteJournal {
     }
 
     pub fn open_new(path: impl AsRef<Path>, session: SessionId) -> Result<Self, JournalError> {
-        let path = new_path(path.as_ref())?;
-        let (lease, _) = Lease::open(path, permissions::Open::New)?;
-        Self::create(lease, session, true, FORMAT, None)
+        Self::open_new_in(path, session, None)
+    }
+
+    pub fn open_new_in(
+        path: impl AsRef<Path>,
+        session: SessionId,
+        workspace: Option<&str>,
+    ) -> Result<Self, JournalError> {
+        let (lease, _) = Lease::open(new_path(path.as_ref())?, permissions::Open::New)?;
+        Self::create(lease, session, true, FORMAT, workspace)
     }
 
     pub fn open_or_create(

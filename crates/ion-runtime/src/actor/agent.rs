@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::{sync::oneshot, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use super::{Admission, Command, SessionActor, join_error, store::Port};
+use super::{Admission, Command, join_error, store::Port};
 use crate::{Notice, Observer, Record, Runtime, RuntimeError, Seq, Session, TurnSummary};
 
 pub enum Input {
@@ -104,22 +104,21 @@ impl Drop for Task {
 
 impl Agent {
     pub async fn memory(runtime: &Runtime) -> Result<Self, RuntimeError> {
-        Self::open(runtime, None).await
+        Self::open(runtime, runtime.open_memory().await?).await
     }
 
     pub async fn saved(runtime: &Runtime, path: impl Into<PathBuf>) -> Result<Self, RuntimeError> {
-        Self::open(runtime, Some((path.into(), true))).await
+        Self::open(runtime, runtime.open_or_create(path.into()).await?).await
     }
 
     pub async fn existing(
         runtime: &Runtime,
         path: impl Into<PathBuf>,
     ) -> Result<Self, RuntimeError> {
-        Self::open(runtime, Some((path.into(), false))).await
+        Self::open(runtime, runtime.open_existing(path.into()).await?).await
     }
 
-    async fn open(runtime: &Runtime, path: Option<(PathBuf, bool)>) -> Result<Self, RuntimeError> {
-        let session = SessionActor::open(runtime.profile().clone(), path).await?;
+    async fn open(runtime: &Runtime, session: Session) -> Result<Self, RuntimeError> {
         if session.history_path().is_some() {
             let workspace = session.reopen_state().await?.workspace;
             if workspace.as_deref().map(std::path::Path::new) != Some(runtime.profile().cwd()) {
