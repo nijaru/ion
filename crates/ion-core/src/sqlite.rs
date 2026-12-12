@@ -31,7 +31,11 @@ impl SqliteHistory {
     }
 }
 
-const FORMAT: i64 = 4;
+// The low byte names the table layout. New entry codecs must fence older
+// readers without pretending legacy tables have workspace or lineage columns.
+const WORKSPACE_FORMAT: i64 = 4;
+const CONTEXT_ENTRIES: i64 = 1 << 8;
+const FORMAT: i64 = WORKSPACE_FORMAT | CONTEXT_ENTRIES;
 const LINEAGE_FORMAT: i64 = 3;
 const LEGACY_FORMAT: i64 = 2;
 const FORK_PENDING: i64 = 0;
@@ -396,6 +400,14 @@ impl Journal for SqliteJournal {
             Prepared::Apply { head, records } => (head, records),
             Prepared::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
+        if records.iter().any(|r| matches!(r.entry, Entry::ModelContext { .. }))
+            && tx.execute(
+                "UPDATE meta SET format_version = format_version | ?1 WHERE id = 1 AND (format_version & ?1) = 0",
+                [CONTEXT_ENTRIES],
+            ).map_err(sqlite)? != 0
+        {
+            tx.execute_batch("CREATE INDEX IF NOT EXISTS entries_context ON entries(seq) WHERE kind = 'model_context'").map_err(sqlite)?;
+        }
         for rec in &records {
             insert(&tx, rec)?;
         }

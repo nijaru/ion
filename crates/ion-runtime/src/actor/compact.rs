@@ -23,6 +23,15 @@ pub(super) enum Mode {
     },
 }
 
+pub(super) struct Dispatch {
+    turn: TurnId,
+    attempt: AttemptId,
+    req: Request,
+    change: Option<ion_wire::ContextChange>,
+    sent_images: bool,
+    room: super::batch::Room,
+}
+
 pub(super) struct Compacted {
     mode: Mode,
     summary: Result<Option<Entry>, WireError>,
@@ -72,7 +81,11 @@ impl SessionActor {
         attempt: AttemptId,
         proactive: bool,
     ) -> Result<(), RuntimeError> {
-        let ctx = self.context().project().await?;
+        let ctx = self
+            .context()
+            .project(None)
+            .await?
+            .expect("only pruning may decline a projection");
         self.overflow_retried |= ctx.pruned;
         if proactive
             && ctx.compact
@@ -90,10 +103,9 @@ impl SessionActor {
         turn: TurnId,
         attempt: AttemptId,
     ) -> Result<bool, RuntimeError> {
-        let Some(out) = self.context().prune(attempt).await? else {
+        let Some(out) = self.context().project(Some(attempt)).await? else {
             return Ok(false);
         };
-        // Reported usage belongs to the original prefix, not the pruned request.
         self.send_request(turn, attempt, out).await?;
         Ok(true)
     }
@@ -105,27 +117,13 @@ impl SessionActor {
         projection: Projection,
     ) -> Result<(), RuntimeError> {
         let Projection {
-            context,
+            mut req,
+            source,
             change,
-            out,
+            estimated_bytes,
             tokens,
             ..
         } = projection;
-        if let Some(change) = change {
-            self.store
-                .call(move |s| {
-                    s.commit(CommitPlan {
-                        expected_rev: s.journal().head()?.rev,
-                        entries: vec![Entry::ModelContext {
-                            turn,
-                            attempt,
-                            change: Some(Box::new(change)),
-                        }],
-                    })?;
-                    Ok(())
-                })
-                .await?;
-        }
         let p = self.profile.clone();
         let cancel = self.token()?;
         let window = p.compaction.context_window;
@@ -136,13 +134,11 @@ impl SessionActor {
             p.context
                 .max_input_bytes
                 .saturating_sub(p.context.reply_reserve_bytes)
-                .saturating_sub(out.estimated_bytes),
+                .saturating_sub(estimated_bytes),
         );
-        let scope = context
-            .source
+        let scope = source
             .scope
-            .filter(|_| context.source.api == Some(WireFormat::Responses));
-        let mut req = context.request(self.id.0.clone(), out.messages);
+            .filter(|_| source.api == Some(WireFormat::Responses));
         let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
             false
@@ -160,6 +156,57 @@ impl SessionActor {
         // Include any ephemeral hint in the sent prefix. Codex always sends full input.
         let previous = self.anchor.take();
         self.sent = scope.map(|scope| ion_wire::ResponsePrefix::begin(&mut req, scope, previous));
+        let job = Dispatch {
+            turn,
+            attempt,
+            req,
+            change,
+            sent_images,
+            room,
+        };
+        if p.hooks.is_empty() {
+            return self.dispatch_model(job).await;
+        }
+        // Hooks can re-enter the session. Leave the actor free to service them and stop.
+        self.work = Work::Model(tokio::spawn(async move {
+            match work::check_request(&p, &job.req, &cancel).await {
+                Ok(()) => Done::Authorized(Box::new(job)),
+                Err(err) => Done::Model(turn, attempt, sent_images, job.room, Err(err)),
+            }
+        }));
+        Ok(())
+    }
+
+    pub(super) async fn dispatch_model(&mut self, job: Dispatch) -> Result<(), RuntimeError> {
+        let Dispatch {
+            turn,
+            attempt,
+            req,
+            change,
+            sent_images,
+            room,
+        } = job;
+        let cancel = self.token()?;
+        // A stop may win the actor's select after the hook returned. The stream
+        // polls cancellation before touching the provider, including on retry.
+        if !cancel.is_cancelled()
+            && let Some(change) = change
+        {
+            self.store
+                .call(move |s| {
+                    s.commit(CommitPlan {
+                        expected_rev: s.journal().head()?.rev,
+                        entries: vec![Entry::ModelContext {
+                            turn,
+                            attempt,
+                            change: Some(Box::new(change)),
+                        }],
+                    })?;
+                    Ok(())
+                })
+                .await?;
+        }
+        let p = self.profile.clone();
         let port = self.store.port();
         self.work = Work::Model(tokio::spawn(async move {
             Done::Model(
@@ -349,6 +396,7 @@ pub(super) async fn summarize(
         session_id: Some(id),
     };
     p.identify(&req.model, &mut req.system);
+    work::check_request(p, &req, cancel).await?;
     let resp = work::model(p, provider.as_ref(), req, None, cancel).await?;
     if resp.stop != StopReason::EndTurn {
         return Err(WireError::Protocol(format!(

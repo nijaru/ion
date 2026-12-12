@@ -397,6 +397,14 @@ pub trait Journal {
     fn commit(&mut self, plan: CommitPlan) -> Result<CommitOutcome, JournalError>;
     fn lookup_key(&self, key: &RequestKey) -> Result<Option<KeyReceipt>, JournalError>;
     fn records_from(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError>;
+    /// Observer pages omit private context. Use records_from only for trusted replay.
+    fn public_page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
+        Ok(self
+            .records_from(after, limit)?
+            .into_iter()
+            .map(Record::into_public)
+            .collect())
+    }
     fn all_records(&self) -> Result<Vec<Record>, JournalError> {
         self.records_from(Seq(0), usize::MAX)
     }

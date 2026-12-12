@@ -342,10 +342,7 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         }
         self.seq = rec.seq;
         if self.json {
-            self.event(Event::Committed {
-                record: &rec.into_public(),
-            })
-            .await?;
+            self.event(Event::Committed { record: &rec }).await?;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
             let mut separated = false;
             for part in &msg.parts {

@@ -78,22 +78,14 @@ async fn stage_tools_keeps_the_current_batch_frozen_and_commits_next_authority()
         })
         .unwrap();
     assert_ne!(first, next);
-    let contexts: Vec<_> = records
+    let markers: Vec<_> = records
         .iter()
         .filter_map(|r| match &r.entry {
-            Entry::ModelContext {
-                change: Some(change),
-                ..
-            } => Some((r.seq, change.as_ref())),
+            Entry::ModelContext { change: None, .. } => Some(r.seq),
             _ => None,
         })
         .collect();
-    assert_eq!(contexts.len(), 2);
-    assert!(contexts[0].0 < rev && rev < contexts[1].0);
-    let initial = contexts[0].1.apply(None).unwrap();
-    let updated = contexts[1].1.apply(Some(&initial)).unwrap();
-    assert_eq!(initial.tools, script.requests()[0].tools);
-    assert_eq!(updated.tools, script.requests()[1].tools);
+    assert!(matches!(markers.as_slice(), [first, next] if *first < rev && rev < *next));
     assert!(records.iter().any(|r| r.seq < rev
         && matches!(&r.entry,
         Entry::ToolResult { tool, status: ToolStatus::Ok, .. } if tool == "old")));

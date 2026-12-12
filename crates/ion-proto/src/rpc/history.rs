@@ -91,7 +91,6 @@ impl Page {
             let used = self.buf.len() + comma + suffix(rec.seq, false).len() + 1;
             // A following record lets the envelope use the one-byte-shorter true.
             let room = self.max.saturating_sub(used - usize::from(i + 1 < len));
-            let rec = rec.into_public();
             let out = encode(&rec, room);
             match out {
                 Ok(buf) => {

@@ -10,6 +10,55 @@ use tempfile::tempdir;
 
 use super::{call, calls, model, say};
 
+#[tokio::test]
+async fn rejected_or_interrupted_preflight_cannot_publish_model_context() {
+    struct Check(Arc<tokio::sync::Notify>);
+    impl Hook for Check {
+        fn pre_model<'a>(&'a self, req: &'a ion_runtime::Request) -> HookFuture<'a> {
+            Box::pin(async move {
+                match req.effort {
+                    None => Err(ion_runtime::HookError("blocked".into())),
+                    Some(ion_runtime::Effort::Low) => {
+                        self.0.notify_one();
+                        std::future::pending().await
+                    }
+                    _ => Ok(()),
+                }
+            })
+        }
+    }
+    let started = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(ScriptedProvider::new([say("accepted")]));
+    let rt = Runtime::builder(provider.clone(), model())
+        .hooks(HookPipeline::new(vec![Arc::new(Check(started.clone()))]))
+        .build()
+        .unwrap();
+    let dir = tempdir().unwrap();
+    let s = rt.open_new(dir.path().join("s.db")).await.unwrap();
+    let history = s.history().unwrap();
+    let denied = s.prompt("deny").await.unwrap();
+    assert!(matches!(
+        denied.outcome,
+        ion_runtime::TurnOutcome::Failed(_)
+    ));
+    s.set_effort(Some(ion_runtime::Effort::Low)).await.unwrap();
+    s.submit(super::input("pause")).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    s.interrupt().await.unwrap();
+    assert!(history.head().unwrap().model_context.is_none());
+    assert!(provider.requests().is_empty());
+    s.set_effort(Some(ion_runtime::Effort::High)).await.unwrap();
+    assert_eq!(s.prompt("run").await.unwrap().text, "accepted");
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(
+        history.head().unwrap().model_context.unwrap().effort,
+        Some(ion_runtime::Effort::High)
+    );
+    s.close().await.unwrap();
+}
+
 struct Gate {
     seen: Mutex<Vec<Value>>,
     deny: bool,

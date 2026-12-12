@@ -7,7 +7,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Rows, Transacti
 use sha2::{Digest, Sha256};
 
 use super::{
-    FORMAT, LEGACY_FORMAT, LINEAGE_FORMAT, artifact, int, permissions::verify_regular, sqlite, uint,
+    CONTEXT_ENTRIES, LEGACY_FORMAT, LINEAGE_FORMAT, WORKSPACE_FORMAT, artifact, int,
+    permissions::verify_regular, sqlite, uint,
 };
 use crate::journal::{apply_entry, input_hash, storage, validate_cut};
 use crate::{
@@ -153,7 +154,10 @@ impl SqliteHistory {
     }
 
     pub fn page(&self, after: Seq, limit: usize) -> Result<Vec<Record>, JournalError> {
-        page(&self.db, after, limit)
+        Ok(page(&self.db, after, limit)?
+            .into_iter()
+            .map(Record::into_public)
+            .collect())
     }
 
     /// A source identity and immutable prefix witness, read at one SQLite cut.
@@ -280,7 +284,7 @@ fn last_workspace(db: &Connection, turn: i64, format: i64) -> Result<Option<Stri
 // Legacy journals lack a creation-time binding. Their earliest recorded
 // authority is the best available workspace evidence for an empty prefix.
 fn root_workspace(db: &Connection, format: i64) -> Result<Option<String>, JournalError> {
-    if format == FORMAT {
+    if format == WORKSPACE_FORMAT {
         return db
             .query_row("SELECT root_workspace FROM meta WHERE id = 1", [], |row| {
                 row.get(0)
@@ -347,12 +351,13 @@ fn meta(db: &Connection) -> Result<Meta, JournalError> {
             },
         )
         .map_err(sqlite)?;
-    if !matches!(format, FORMAT | LINEAGE_FORMAT | LEGACY_FORMAT) {
+    let layout = format & !CONTEXT_ENTRIES;
+    if !matches!(layout, WORKSPACE_FORMAT | LINEAGE_FORMAT | LEGACY_FORMAT) {
         return Err(storage(format!("unsupported journal format {format}")));
     }
     Ok(Meta {
         session: SessionId(id),
-        format,
+        format: layout,
         last_turn,
         last_activity_ms: ms.map(uint).transpose()?.map(WallMs),
     })
@@ -476,7 +481,7 @@ fn model_context(
         ctx = Some(
             change
                 .apply(ctx.as_ref())
-                .ok_or_else(|| storage("missing model context checkpoint"))?,
+                .ok_or_else(|| storage("invalid model context delta"))?,
         );
     }
     Ok(ctx.map(Arc::new))
@@ -681,7 +686,7 @@ pub(super) fn fork_state(
         }
         return Ok(ForkState::Pending);
     }
-    if format != FORMAT {
+    if format & !CONTEXT_ENTRIES != WORKSPACE_FORMAT {
         return Err(storage("fork destination is neither published nor pending"));
     }
     let meta = meta(db)?;

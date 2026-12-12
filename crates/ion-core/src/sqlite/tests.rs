@@ -396,6 +396,68 @@ fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
 }
 
 #[test]
+fn context_codec_is_published_atomically_without_changing_legacy_layouts() {
+    use ion_wire::{ContextChange, ModelContext, ReplaySource};
+    for layout in [LEGACY_FORMAT, LINEAGE_FORMAT, WORKSPACE_FORMAT] {
+        let mut j = SqliteJournal::in_memory(SessionId("legacy".into())).unwrap();
+        j.db.execute_batch("DROP INDEX entries_context").unwrap();
+        j.db.execute("UPDATE meta SET format_version = ?1", [layout])
+            .unwrap();
+        let format = |j: &SqliteJournal| {
+            j.db.query_row("SELECT format_version FROM meta", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        j.commit(keyed_plan(&j)).unwrap();
+        let head = j.head().unwrap();
+        let active = head.active.unwrap();
+        let ctx = ModelContext {
+            source: ReplaySource {
+                model: active.authority().unwrap().model().clone(),
+                api: None,
+                scope: None,
+            },
+            system: vec!["private".into()],
+            tools: vec![],
+            effort: None,
+            max_output: 512,
+        };
+        let plan = CommitPlan {
+            expected_rev: head.rev,
+            entries: vec![Entry::ModelContext {
+                turn: active.turn,
+                attempt: active.in_flight_attempt.unwrap(),
+                change: Some(Box::new(ContextChange::Checkpoint(ctx.clone()))),
+            }],
+        };
+        j.db.execute_batch(
+            "CREATE TEMP TRIGGER ignored BEFORE INSERT ON entries BEGIN SELECT raise(IGNORE); END;",
+        )
+        .unwrap();
+        assert!(j.commit(plan.clone()).is_err());
+        assert_eq!(format(&j), layout);
+        j.db.execute_batch("DROP TRIGGER ignored").unwrap();
+        j.lose_ack = true;
+        assert!(matches!(
+            j.commit(plan),
+            Err(JournalError::CommitUncertain(_))
+        ));
+        assert_eq!(format(&j), layout | CONTEXT_ENTRIES);
+        assert_eq!(
+            read::verified_head(&j.db, |_| {})
+                .unwrap()
+                .model_context
+                .as_deref(),
+            Some(&ctx)
+        );
+        j.db.execute("UPDATE meta SET format_version = ?1", [layout | (1 << 9)])
+            .unwrap();
+        assert!(read::session(&j.db).is_err());
+    }
+}
+
+#[test]
 fn sqlite_commit_rolls_back_when_insert_is_ignored() {
     let mut j = SqliteJournal::in_memory(SessionId("indexed".into())).unwrap();
     let plan = keyed_plan(&j);

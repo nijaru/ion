@@ -16,6 +16,8 @@ pub struct ModelContext {
 pub enum ContextChange {
     Checkpoint(ModelContext),
     Update {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system: Option<Vec<String>>,
         removed: Vec<String>,
         declared: Vec<ToolSpec>,
         effort: Option<Effort>,
@@ -24,9 +26,19 @@ pub enum ContextChange {
 }
 
 impl ModelContext {
-    pub fn change(&self, previous: Option<&Self>) -> Option<ContextChange> {
-        let Some(old) = previous.filter(|p| p.source == self.source && p.system == self.system)
-        else {
+    /// Project from the last committed envelope plus exactly the edit to be journaled.
+    /// A new route starts a checkpoint, never a replay of the previous route's tools.
+    pub fn reconcile(&self, previous: Option<&Self>) -> Option<(Self, Option<ContextChange>)> {
+        let change = self.change(previous);
+        let next = match &change {
+            Some(change) => change.apply(previous)?,
+            None => previous?.clone(),
+        };
+        (next == *self).then_some((next, change))
+    }
+
+    fn change(&self, previous: Option<&Self>) -> Option<ContextChange> {
+        let Some(old) = previous.filter(|p| p.source == self.source) else {
             return Some(ContextChange::Checkpoint(self.clone()));
         };
         if old == self {
@@ -45,6 +57,7 @@ impl ModelContext {
             .cloned()
             .collect();
         Some(ContextChange::Update {
+            system: (self.system != old.system).then(|| self.system.clone()),
             removed,
             declared,
             effort: self.effort,
@@ -52,19 +65,14 @@ impl ModelContext {
         })
     }
 
-    pub fn envelope_bytes(&self, session_id: &str) -> usize {
-        serde_json::to_vec(&self.clone().request(session_id.into(), Vec::new()))
-            .map_or(usize::MAX, |buf| buf.len() - 2)
-    }
-
-    pub fn request(self, session_id: String, messages: Vec<crate::Message>) -> Request {
+    pub fn request(self, session_id: String) -> Request {
         Request {
             model: self.source.model,
             system: self.system,
             tools: self.tools,
             effort: self.effort,
             max_output: self.max_output,
-            messages,
+            messages: Vec::new(),
             continuation: None,
             session_id: Some(session_id),
         }
@@ -83,12 +91,16 @@ impl ContextChange {
         match self {
             Self::Checkpoint(ctx) => Some(ctx.clone()),
             Self::Update {
+                system,
                 removed,
                 declared,
                 effort,
                 max_output,
             } => {
                 let mut ctx = previous?.clone();
+                if let Some(system) = system {
+                    ctx.system.clone_from(system);
+                }
                 ctx.tools.retain(|t| {
                     removed.binary_search(&t.name).is_err() && find(declared, &t.name).is_none()
                 });
@@ -96,8 +108,52 @@ impl ContextChange {
                 ctx.tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
                 ctx.effort = *effort;
                 ctx.max_output = *max_output;
-                Some(ctx)
+                (ctx.change(previous).as_ref() == Some(self)).then_some(ctx)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ModelId, ModelRef, ProviderId, ReplayScope};
+
+    #[test]
+    fn instructions_do_not_redeclare_tools_and_scope_changes_start_over() {
+        let old = ModelContext {
+            source: ReplaySource {
+                model: ModelRef {
+                    provider: ProviderId("p".into()),
+                    model: ModelId("m".into()),
+                },
+                api: None,
+                scope: None,
+            },
+            system: vec!["first".into()],
+            tools: vec![ToolSpec {
+                name: "read".into(),
+                description: "unique schema marker".into(),
+                schema: serde_json::json!({"type":"object"}),
+            }],
+            max_output: 100,
+            effort: Some(Effort::High),
+        };
+        let mut desired = old.clone();
+        desired.system.clear();
+        desired.effort = None;
+        let (next, change) = desired.reconcile(Some(&old)).unwrap();
+        let body = serde_json::to_string(&change.unwrap()).unwrap();
+        assert!(!body.contains("unique schema marker"));
+        let delta: ContextChange = serde_json::from_str(&body).unwrap();
+        assert_eq!(delta.apply(Some(&old)).unwrap(), next);
+        assert!(delta.apply(Some(&next)).is_none());
+        assert_eq!(next, desired);
+        assert!(desired.reconcile(Some(&next)).unwrap().1.is_none());
+        desired.source.scope = Some(ReplayScope::new("changed", None));
+        assert!(matches!(
+            desired.reconcile(Some(&next)).unwrap().1,
+            Some(ContextChange::Checkpoint(_))
+        ));
     }
 }

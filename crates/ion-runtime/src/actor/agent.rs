@@ -69,7 +69,7 @@ impl Feed {
                 let after = self.after;
                 self.page = self
                     .port
-                    .call(move |s| Ok(s.journal().records_from(after, 32)?.into()))
+                    .call(move |s| Ok(s.journal().public_page(after, 32)?.into()))
                     .await?;
                 self.replay = !self.page.is_empty();
                 if self.replay {

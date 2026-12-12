@@ -35,6 +35,7 @@ impl Approved {
 }
 
 pub(super) enum Done {
+    Authorized(Box<super::compact::Dispatch>),
     Model(TurnId, AttemptId, bool, Room, Result<Response, WireError>),
     Prepared(TurnId, AttemptId, Room, Result<Model, WireError>),
     Compacted(Box<super::compact::Compacted>),
@@ -169,6 +170,7 @@ impl SessionActor {
 
     pub(super) async fn complete(&mut self, out: Done) -> Result<(), RuntimeError> {
         match out {
+            Done::Authorized(job) => self.dispatch_model(*job).await?,
             Done::Model(turn, attempt, sent_images, room, out) => {
                 let cancel = self.token()?;
                 if matches!(out, Err(WireError::UnsupportedImage(_)))

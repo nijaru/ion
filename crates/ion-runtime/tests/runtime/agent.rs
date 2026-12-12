@@ -38,7 +38,16 @@ async fn agent_and_session_share_tool_history_and_can_exchange_a_journal() {
     let mut agent = Agent::saved(&rt, &path).await.unwrap();
     let result = agent.prompt("echo seven").await.unwrap();
     let rows = agent.page(Seq(0), 32).await.unwrap();
+    let mut replay = agent.follow(Seq(0));
+    assert!(
+        rows.iter()
+            .any(|r| matches!(r.entry, Entry::ModelContext { change: None, .. }))
+    );
+    for row in &rows {
+        assert_eq!(replay.next().await.unwrap(), Notice::Committed(row.clone()));
+    }
     let session = agent.into_session().ok().unwrap();
+    assert_eq!(session.history().unwrap().page(Seq(0), 32).unwrap(), rows);
     assert!(rt.open_existing(&path).await.is_err());
 
     let reference = rt.open_memory().await.unwrap();

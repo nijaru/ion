@@ -396,7 +396,7 @@ impl SessionActor {
             Command::Page { after, limit, tx } => {
                 let out = self
                     .store
-                    .call(move |s| Ok(s.journal().records_from(after, limit)?))
+                    .call(move |s| Ok(s.journal().public_page(after, limit)?))
                     .await;
                 reply(tx, out)?;
             }

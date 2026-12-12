@@ -79,6 +79,16 @@ pub(super) fn check_window(p: &RuntimeProfile, resp: Response) -> Result<Respons
     }
 }
 
+pub(super) async fn check_request(
+    p: &RuntimeProfile,
+    req: &Request,
+    cancel: &CancellationToken,
+) -> Result<(), WireError> {
+    cancelled(cancel, p.hooks.pre_model(req))
+        .await?
+        .map_err(|err| WireError::InvalidRequest(err.to_string()))
+}
+
 pub(super) async fn model(
     p: &RuntimeProfile,
     provider: &dyn ModelProvider,
@@ -86,9 +96,6 @@ pub(super) async fn model(
     sink: Option<(&Port, TurnId)>,
     cancel: &CancellationToken,
 ) -> Result<Response, WireError> {
-    cancelled(cancel, p.hooks.pre_model(&req))
-        .await?
-        .map_err(|err| WireError::InvalidRequest(err.to_string()))?;
     for retry in 0..p.retry.max_retries {
         let out = stream(provider, req.clone(), sink, cancel).await;
         let Err(err) = out else { return out };

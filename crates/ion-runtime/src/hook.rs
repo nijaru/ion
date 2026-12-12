@@ -107,6 +107,10 @@ impl HookPipeline {
         Self(hooks.into())
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) async fn pre_model(&self, req: &Request) -> Result<(), HookError> {
         for hook in self.0.iter() {
             hook.pre_model(req).await?;

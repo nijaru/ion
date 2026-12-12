@@ -4,11 +4,11 @@ use super::{
 };
 use crate::{CompactOutcome, RuntimeError, RuntimeProfile, actor::store::Port};
 use ion_core::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, ProjectedContext, Record, Seq,
-    SessionId, context::project_with_usage, plan_compaction, prepare_compaction_prefix,
-    project_pruned, project_with_envelope,
+    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, Record, Seq, SessionId,
+    context::project_with_usage, plan_compaction, prepare_compaction_prefix, project_pruned,
+    project_with_envelope,
 };
-use ion_wire::{ContextChange, ModelContext};
+use ion_wire::{ContextChange, ReplaySource, Request};
 use std::{borrow::Cow, sync::Arc};
 
 pub(super) struct Context<'a> {
@@ -18,37 +18,58 @@ pub(super) struct Context<'a> {
 }
 
 pub(super) struct Projection {
-    pub context: ModelContext,
+    pub req: Request,
+    pub source: ReplaySource,
     pub change: Option<ContextChange>,
-    pub out: ProjectedContext,
+    pub estimated_bytes: usize,
     pub tokens: Option<u64>,
     pub pruned: bool,
     pub compact: bool,
 }
 
 impl Context<'_> {
-    pub async fn project(&self) -> Result<Projection, RuntimeError> {
+    pub async fn project(
+        &self,
+        prune: Option<AttemptId>,
+    ) -> Result<Option<Projection>, RuntimeError> {
         let cfg = self.profile.clone();
-        let context = cfg.model_context();
-        let envelope = context.envelope_bytes(&self.id.0);
+        let desired = cfg.model_context();
+        let id = self.id.0.clone();
         self.port
             .call(move |s| {
                 let head = s.journal().head()?;
                 let a = head.active.ok_or(MachineError::NoActiveTurn)?;
+                let (context, change) = desired
+                    .reconcile(head.model_context.as_deref())
+                    .ok_or_else(|| {
+                        RuntimeError::InvalidConfig("inconsistent model context".into())
+                    })?;
+                let source = context.source.clone();
+                let mut req = context.request(id);
+                let envelope = crate::profile::envelope_bytes(&req);
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let target = &context.source;
-                let (out, tokens) = if cfg.compaction.context_window.is_some()
-                    || cfg.compaction.hints
-                {
-                    let (out, usage) = project_with_usage(&records, target, &cfg.context, envelope);
+                let (out, tokens) = if let Some(attempt) = prune {
+                    let Some((entry, out)) =
+                        project_pruned(&records, attempt, &source, &cfg.context, envelope)
+                    else {
+                        return Ok(None);
+                    };
+                    s.commit(CommitPlan {
+                        expected_rev: head.rev,
+                        entries: vec![entry],
+                    })?;
+                    // Reported usage belongs to the original prefix, not the pruned request.
+                    (out, None)
+                } else if cfg.compaction.context_window.is_some() || cfg.compaction.hints {
+                    let (out, usage) =
+                        project_with_usage(&records, &source, &cfg.context, envelope);
                     (out, Some(usage.tokens))
                 } else {
                     (
-                        project_with_envelope(&records, target, &cfg.context, envelope),
+                        project_with_envelope(&records, &source, &cfg.context, envelope),
                         None,
                     )
                 };
-                let change = context.change(head.model_context.as_deref());
                 let over_tokens =
                     cfg.compaction
                         .context_window
@@ -61,44 +82,15 @@ impl Context<'_> {
                 let compact = cfg.compaction.enabled
                     && !a.compaction_scheduled()
                     && (out.needs_compaction || over_tokens);
-                Ok(Projection {
-                    context,
-                    change,
-                    out,
-                    tokens,
-                    pruned: a.context_pruned,
-                    compact,
-                })
-            })
-            .await
-    }
-
-    pub async fn prune(&self, attempt: AttemptId) -> Result<Option<Projection>, RuntimeError> {
-        let p = self.profile.clone();
-        let context = p.model_context();
-        let envelope = context.envelope_bytes(&self.id.0);
-        self.port
-            .call(move |s| {
-                let head = s.journal().head()?;
-                let a = head.active.ok_or(MachineError::NoActiveTurn)?;
-                let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let Some((entry, out)) =
-                    project_pruned(&records, attempt, &context.source, &p.context, envelope)
-                else {
-                    return Ok(None);
-                };
-                s.commit(CommitPlan {
-                    expected_rev: head.rev,
-                    entries: vec![entry],
-                })?;
-                let change = context.change(head.model_context.as_deref());
+                req.messages = out.messages;
                 Ok(Some(Projection {
-                    context,
+                    req,
+                    source,
                     change,
-                    out,
-                    tokens: None,
-                    pruned: true,
-                    compact: false,
+                    estimated_bytes: out.estimated_bytes,
+                    tokens,
+                    pruned: a.context_pruned || prune.is_some(),
+                    compact,
                 }))
             })
             .await

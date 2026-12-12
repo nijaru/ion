@@ -311,7 +311,6 @@ pub fn inspect(path: &Path, json: bool) -> Result<()> {
             return Err(io::Error::other("journal ended before the inspected revision").into());
         }
         for rec in page.into_iter().take_while(|rec| rec.seq <= head.rev) {
-            let rec = rec.into_public();
             if json {
                 if seq.0 != 0 {
                     out.write_all(b",")?;

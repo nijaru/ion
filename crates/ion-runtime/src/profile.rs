@@ -218,8 +218,13 @@ impl RuntimeProfile {
     }
 
     pub(crate) fn envelope(&self, id: &SessionId) -> usize {
-        self.model_context().envelope_bytes(&id.0)
+        envelope_bytes(&self.model_context().request(id.0.clone()))
     }
+}
+
+pub(crate) fn envelope_bytes(req: &ion_wire::Request) -> usize {
+    debug_assert!(req.messages.is_empty());
+    serde_json::to_vec(req).map_or(usize::MAX, |buf| buf.len() - 2)
 }
 
 pub struct RuntimeBuilder {

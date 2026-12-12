@@ -249,7 +249,7 @@ pub(crate) fn apply_entry(
                         .ok_or_else(|| transition("missing model context"))?;
                     let ctx = change
                         .apply(previous)
-                        .ok_or_else(|| transition("missing model context checkpoint"))?;
+                        .ok_or_else(|| transition("invalid model context delta"))?;
                     let auth = active
                         .authority()
                         .ok_or_else(|| transition("missing authority"))?;
@@ -260,7 +260,7 @@ pub(crate) fn apply_entry(
                         || ctx.tools.iter().zip(auth.tools()).any(|(t, fp)| {
                             t.name != fp.name || t.schema_hash().ok() != Some(fp.schema_hash)
                         })
-                        || ctx.change(previous).as_ref() != Some(change)
+                        || previous == Some(&ctx)
                     {
                         return Err(transition("invalid model context change"));
                     }
