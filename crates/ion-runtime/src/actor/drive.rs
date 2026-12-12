@@ -98,8 +98,9 @@ impl SessionActor {
         turn: TurnId,
         attempt: AttemptId,
     ) -> Result<(), RuntimeError> {
-        if self.activate() {
-            let authority = self.profile.authority();
+        let next = self.prepare_tools();
+        if next.staged.is_some() {
+            let authority = self.profile.authority_with(&next.tools);
             self.store
                 .call(move |s| {
                     let head = s.journal().head()?;
@@ -114,6 +115,7 @@ impl SessionActor {
                     Ok(())
                 })
                 .await?;
+            self.install(next);
         }
         Ok(())
     }

@@ -127,13 +127,17 @@ impl RuntimeProfile {
     }
 
     pub fn authority(&self) -> Authority {
+        self.authority_with(&self.tools)
+    }
+
+    pub(crate) fn authority_with(&self, tools: &ToolCatalog) -> Authority {
         use sha2::{Digest, Sha256};
 
         let mut scope = serde_json::json!([
             "ion execution scope v1",
             self.cwd.as_os_str().as_encoded_bytes(),
             self.provider.execution_identity(),
-            self.tools.implementation_hash(),
+            tools.implementation_hash(),
             self.hooks.identities(),
             self.approval.as_ref().map(|a| a.execution_identity()),
             if self.policy == Policy::default() {
@@ -148,9 +152,8 @@ impl RuntimeProfile {
         {
             scope.push(serde_json::json!([provider.execution_identity(), model]));
         }
-        let auth = self
-            .tools
-            .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into());
+        let auth =
+            tools.scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into());
         match self.cwd.to_str() {
             Some(cwd) => auth.with_cwd(cwd),
             None => auth,

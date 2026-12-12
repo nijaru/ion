@@ -28,13 +28,20 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionStatus};
+use crate::{
+    CatalogHandle, Notice, RuntimeError, RuntimeProfile, Session, SessionStatus, ToolCatalog,
+};
 pub(crate) use progress::Progress;
 pub(crate) use scope::EffectTracker;
 pub(crate) use scope::{EFFECT, Scope};
 use store::Store;
 
 const COMMANDS: usize = 64;
+
+struct Activation {
+    staged: Option<Arc<ToolCatalog>>,
+    tools: ToolCatalog,
+}
 
 /// Lifecycle of a duplicate keyed admission's original turn, resolved at
 /// the actor boundary: a retrying caller learns whether to wait, recover
@@ -345,10 +352,14 @@ impl SessionActor {
 
     async fn admit(
         &mut self,
-        mut ev: Event,
-        key: Option<RequestKey>,
+        ev: Event,
+        next: Option<Activation>,
         guard: Option<CancellationToken>,
     ) -> Result<Admission, RuntimeError> {
+        let key = match &ev {
+            Event::Submit { key, .. } | Event::Steer { key, .. } => key.clone(),
+            _ => None,
+        };
         let (head, rec) = self
             .store
             .call(move |s| {
@@ -367,8 +378,8 @@ impl SessionActor {
             if guard.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(RuntimeError::AdmissionCancelled);
             }
-            match &mut ev {
-                Event::Submit { authority, .. } => {
+            match &ev {
+                Event::Submit { .. } => {
                     if let Some(active) = &head.active
                         && !self.has_active_worker()
                     {
@@ -376,10 +387,6 @@ impl SessionActor {
                     }
                     if !self.profile.provider.available() {
                         return Err(ion_wire::WireError::Auth("No model available".into()).into());
-                    }
-                    if !self.work.compacting() && head.active.is_none() {
-                        self.activate();
-                        *authority = self.profile.authority();
                     }
                 }
                 Event::Steer { turn, .. }
@@ -405,7 +412,8 @@ impl SessionActor {
         if self.work.compacting() {
             return Err(RuntimeError::Compacting);
         }
-        match self.apply(step, guard.as_ref()).await? {
+        let next = next.filter(|n| n.staged.is_some());
+        match self.apply(step, guard.as_ref(), next).await? {
             None => Ok(Admission::Started(turn)),
             Some(rec) => {
                 let status = self.receipt_status(&head, &rec);
@@ -497,8 +505,14 @@ impl SessionActor {
         &mut self,
         step: ion_core::Step,
         guard: Option<&CancellationToken>,
+        next: Option<Activation>,
     ) -> Result<Option<KeyReceipt>, RuntimeError> {
         let (out, records) = self.store.call(move |s| s.apply_plan(step.plan)).await?;
+        if matches!(out, Some(CommitOutcome::Applied(_)))
+            && let Some(next) = next
+        {
+            self.install(next);
+        }
         self.applied(step.effects, out, records, None, guard).await
     }
 
@@ -566,13 +580,16 @@ impl SessionActor {
         Ok(None)
     }
 
-    fn activate(&mut self) -> bool {
-        if let Some(tools) = self.catalog.take() {
-            self.catalog.set_active(tools.clone());
-            Arc::make_mut(&mut self.profile).tools = tools;
-            return true;
-        }
-        false
+    fn prepare_tools(&self) -> Activation {
+        let staged = self.catalog.staged();
+        let tools = staged.as_deref().unwrap_or(&self.profile.tools).clone();
+        Activation { staged, tools }
+    }
+
+    fn install(&mut self, next: Activation) {
+        self.catalog
+            .publish(next.staged.as_ref(), next.tools.clone());
+        Arc::make_mut(&mut self.profile).tools = next.tools;
     }
 
     fn publish(&self, notice: Notice) {

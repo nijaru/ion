@@ -130,6 +130,42 @@ async fn inline_tool_changes_replay_at_the_original_answer_boundaries() {
 }
 
 #[tokio::test]
+async fn rejected_commands_leave_tools_staged_until_admission() {
+    let script = Arc::new(ScriptedProvider::new([say("ok")]));
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![unit("old")])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.stage_tools(ToolCatalog::new([unit("new")]).unwrap());
+    let active = || s.catalog().iter_specs().map(|t| t.name).collect::<Vec<_>>();
+    let mut invalid = input("bad role");
+    invalid.role = ion_wire::Role::Assistant;
+    assert!(s.submit(invalid).await.is_err());
+    assert_eq!(active(), ["old"]);
+    assert!(
+        s.run_tool(ion_core::OperatorCall {
+            tool: "old".into(),
+            args: json!({}),
+            include_in_context: false,
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(active(), ["old"]);
+    let mut conflict = spec("new");
+    conflict.description = "different".into();
+    let tool = fn_tool(conflict, |_: Value, _| async { Ok(ToolOutput::default()) });
+    assert!(s.set_tool_enabled(Arc::new(tool), true).await.is_err());
+    assert_eq!(active(), ["old"]);
+    assert_eq!(s.status().await.unwrap(), (Seq(0), None));
+    s.prompt("valid").await.unwrap();
+    assert_eq!(active(), ["new"]);
+    assert_eq!(script.requests()[0].tools[0].name, "new");
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn stage_tools_keeps_the_current_batch_frozen_and_commits_next_authority() {
     let discovered = ToolCatalog::new([unit("discovered")]).unwrap();
     let discover: Arc<dyn Tool> = Arc::new(fn_tool(
@@ -585,10 +621,12 @@ async fn passive_turn_restores_the_deferred_catalog_before_recovery() {
     let authority = s.passive_authority().await.unwrap().unwrap();
     assert!(authority.tools().iter().any(|tool| tool.name == name));
     let proof = || status.recovery().unwrap();
+    s.stage_tools(ToolCatalog::new([unit("unrelated")]).unwrap());
     assert!(matches!(
         s.resume(proof(), Default::default()).await,
         Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
     ));
+    assert!(s.catalog().iter_specs().any(|t| t.name == "discover"));
     s.stage_tools(ToolCatalog::new([discover, deferred]).unwrap());
     let stale = RecoveryProof::CustodyLost {
         session_id: s.id().clone(),

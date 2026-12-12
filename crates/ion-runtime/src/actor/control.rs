@@ -102,18 +102,15 @@ impl SessionActor {
 
     fn update_tools(&mut self, tools: Option<ToolUpdate>) {
         let Some(tools) = tools else { return };
-        let catalog = match tools {
+        let mut next = self.prepare_tools();
+        next.tools = match tools {
             ToolUpdate::Replace(catalog, restorer) => {
                 Arc::make_mut(&mut self.profile).restorer = restorer;
                 catalog
             }
-            ToolUpdate::Overlay(tools) => {
-                self.activate();
-                self.profile.tools.overlay(tools)
-            }
+            ToolUpdate::Overlay(tools) => next.tools.overlay(tools),
         };
-        self.catalog.stage(catalog);
-        self.activate();
+        self.install(next);
     }
 
     async fn handle(&mut self, cmd: Command) -> Result<(), RuntimeError> {
@@ -247,9 +244,9 @@ impl SessionActor {
                             "reload must preserve the session's model and workspace".into(),
                         ));
                     }
-                    self.catalog.stage(profile.tools.clone());
+                    self.catalog
+                        .publish(self.catalog.staged().as_ref(), profile.tools.clone());
                     self.profile = profile;
-                    self.activate();
                     self.anchor = None;
                     self.sent = None;
                     self.images_unsupported = None;
@@ -266,14 +263,13 @@ impl SessionActor {
                             "tool changes require an idle root session".into(),
                         ));
                     }
-                    self.activate();
-                    let catalog = if enabled {
-                        self.profile.tools.with_tool(tool)?
+                    let mut next = self.prepare_tools();
+                    next.tools = if enabled {
+                        next.tools.with_tool(tool)?
                     } else {
-                        self.profile.tools.without_tool(&tool.spec().name)
+                        next.tools.without_tool(&tool.spec().name)
                     };
-                    self.catalog.stage(catalog);
-                    self.activate();
+                    self.install(next);
                     Ok(())
                 };
                 reply(tx, out.await)?;
@@ -314,34 +310,45 @@ impl SessionActor {
                 input,
                 tx,
             } => {
-                let ev = match target {
-                    Some(turn) => Event::Steer {
-                        turn,
-                        key: key.clone(),
-                        input,
-                        wall_ms,
-                    },
-                    None => Event::Submit {
-                        key: key.clone(),
-                        input,
-                        authority: self.profile.authority(),
-                        wall_ms,
-                    },
+                let (ev, next) = match target {
+                    Some(turn) => (
+                        Event::Steer {
+                            turn,
+                            key,
+                            input,
+                            wall_ms,
+                        },
+                        None,
+                    ),
+                    None => {
+                        let next = self.prepare_tools();
+                        let authority = self.profile.authority_with(&next.tools);
+                        (
+                            Event::Submit {
+                                key,
+                                input,
+                                authority,
+                                wall_ms,
+                            },
+                            Some(next),
+                        )
+                    }
                 };
-                reply(tx, self.admit(ev, key, guard).await)?;
+                reply(tx, self.admit(ev, next, guard).await)?;
             }
             Command::Operator { call, tx } => {
                 let out = async {
                     self.idle().await?;
-                    self.activate();
-                    self.profile.tools.validate(&call.tool, &call.args)?;
+                    let next = self.prepare_tools();
+                    next.tools.validate(&call.tool, &call.args)?;
+                    let authority = self.profile.authority_with(&next.tools);
                     self.admit(
                         Event::Operator {
                             call,
-                            authority: self.profile.authority(),
+                            authority,
                             wall_ms,
                         },
-                        None,
+                        Some(next),
                         None,
                     )
                     .await

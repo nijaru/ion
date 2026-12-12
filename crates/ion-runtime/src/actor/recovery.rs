@@ -125,16 +125,13 @@ impl SessionActor {
                 None,
             )
         } else {
-            // Activation consumes staged tools before the machine checks the event.
             proof.check(&head)?;
             self.require_model()?;
-            self.activate();
-            let mut profile = self.profile.clone();
+            let mut next = self.prepare_tools();
             for tool in tools {
-                let p = Arc::make_mut(&mut profile);
-                p.tools = p.tools.with_tool(tool)?;
+                next.tools = next.tools.with_tool(tool)?;
             }
-            (profile.authority(), Some(profile))
+            (self.profile.authority_with(&next.tools), Some(next))
         };
         let ev = Event::Resume {
             proof,
@@ -145,11 +142,7 @@ impl SessionActor {
         if cancel.is_cancelled() {
             return Err(RuntimeError::RecoveryCancelled);
         }
-        if let Some(profile) = next {
-            self.catalog.set_active(profile.tools.clone());
-            self.profile = profile;
-        }
-        self.apply(step, Some(cancel)).await?;
+        self.apply(step, Some(cancel), next).await?;
         Ok(Some(turn))
     }
 }

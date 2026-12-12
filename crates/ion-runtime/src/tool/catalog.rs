@@ -16,7 +16,7 @@ use crate::{RuntimeError, Tool, ToolError};
 
 #[derive(Clone, Default)]
 pub struct CatalogHandle {
-    staged: Arc<Mutex<Option<ToolCatalog>>>,
+    staged: Arc<Mutex<Option<Arc<ToolCatalog>>>>,
     ceiling: Option<ToolCatalog>,
     active: Arc<Mutex<ToolCatalog>>,
 }
@@ -38,8 +38,22 @@ impl CatalogHandle {
         }
     }
 
-    pub(crate) fn set_active(&self, active: ToolCatalog) {
-        *self.active.lock().unwrap_or_else(|err| err.into_inner()) = active;
+    pub(crate) fn staged(&self) -> Option<Arc<ToolCatalog>> {
+        self.staged
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn publish(&self, expected: Option<&Arc<ToolCatalog>>, tools: ToolCatalog) {
+        let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
+        // A caller can re-stage even the same catalog while a commit is in flight.
+        if let (Some(old), Some(current)) = (expected, staged.as_ref())
+            && Arc::ptr_eq(old, current)
+        {
+            *staged = None;
+        }
+        *self.active.lock().unwrap_or_else(|err| err.into_inner()) = tools;
     }
 
     /// Returns the tools callable in this attempt, excluding staged changes.
@@ -76,7 +90,7 @@ impl CatalogHandle {
             )),
             None => tools,
         };
-        *self.staged.lock().unwrap_or_else(|err| err.into_inner()) = Some(tools);
+        *self.staged.lock().unwrap_or_else(|err| err.into_inner()) = Some(Arc::new(tools));
     }
 
     /// Merges registrations into this session's staged or current catalog.
@@ -114,7 +128,7 @@ impl CatalogHandle {
         let tools = ToolCatalog::new(tools)?;
         let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
         let active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = staged.as_ref().unwrap_or(&active).0.as_ref().clone();
+        let mut next = staged.as_deref().unwrap_or(&active).0.as_ref().clone();
         drop(active);
         let mut accepted = Vec::new();
         for (name, entry) in tools.0.iter() {
@@ -143,7 +157,7 @@ impl CatalogHandle {
         }
         if !accepted.is_empty() {
             check(&next)?;
-            *staged = Some(ToolCatalog(Arc::new(next)));
+            *staged = Some(Arc::new(ToolCatalog(Arc::new(next))));
         }
         Ok(accepted)
     }
@@ -156,7 +170,7 @@ impl CatalogHandle {
     ) -> Result<(), RuntimeError> {
         let mut staged = self.staged.lock().unwrap_or_else(|err| err.into_inner());
         let active = self.active.lock().unwrap_or_else(|err| err.into_inner());
-        let mut next = staged.as_ref().unwrap_or(&active).0.as_ref().clone();
+        let mut next = staged.as_deref().unwrap_or(&active).0.as_ref().clone();
         drop(active);
         let mut remove = Vec::new();
         let mut update = Vec::new();
@@ -187,16 +201,9 @@ impl CatalogHandle {
                     .iter()
                     .map(|(name, entry)| (name.clone(), entry.clone())),
             );
-            *staged = Some(ToolCatalog(Arc::new(next)));
+            *staged = Some(Arc::new(ToolCatalog(Arc::new(next))));
         }
         Ok(())
-    }
-
-    pub(crate) fn take(&self) -> Option<ToolCatalog> {
-        self.staged
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take()
     }
 }
 
@@ -359,4 +366,18 @@ impl ToolCatalog {
             ToolError::InvalidArgs(format!("{path:.160}: {want:.160}"))
         })
     }
+}
+
+#[test]
+fn publication_only_consumes_the_stage_it_prepared() {
+    let catalog = CatalogHandle::default();
+    let tools = ToolCatalog::default();
+    catalog.stage(tools.clone());
+    let prepared = catalog.staged().unwrap();
+    catalog.stage(tools.clone());
+    catalog.publish(Some(&prepared), tools.clone());
+    let newer = catalog.staged().unwrap();
+    assert!(!Arc::ptr_eq(&prepared, &newer));
+    catalog.publish(Some(&newer), tools);
+    assert!(catalog.staged().is_none());
 }
