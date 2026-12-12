@@ -352,6 +352,7 @@ pub struct ActiveTurnSummary {
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
     pub steer_pending: bool,
     pub(crate) compact: Option<Scheduled>,
+    pub(crate) unseen_unknown: bool,
     pub last_attempt_input_rev: Seq,
     pub context_pruned: bool,
     pub(crate) authority: Option<Authority>,

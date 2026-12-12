@@ -191,6 +191,24 @@ fn compact(
     req: &crate::CompactRequest,
     wall_ms: WallMs,
 ) -> Result<(), MachineError> {
+    // A lossy summary must not be the only record the next model sees of
+    // an uncertain effect. The final observation is still in this plan.
+    let unknown = active.unseen_unknown
+        || step.plan.entries.iter().any(|e| {
+            matches!(
+                e,
+                Entry::ToolResult {
+                    status: ToolStatus::Unknown,
+                    ..
+                }
+            )
+        });
+    const WARNING: &str =
+        "Tool outcome unknown at checkpoint. Verify the effects before retrying any work.";
+    if unknown && !req.continue_after_compaction {
+        step.end(active.turn, TurnOutcome::Failed(WARNING.into()), wall_ms);
+        return Ok(());
+    }
     step.end(active.turn, TurnOutcome::Completed, wall_ms);
     // The summary is an optimization. A crash while producing it must leave
     // the promised next turn recoverable, never a falsely idle journal.
@@ -202,11 +220,16 @@ fn compact(
                 .checked_add(1)
                 .ok_or_else(|| invalid("turn ID exhausted"))?,
         );
+        let mut text = String::from(
+            "Automatic continuation from Ion. Resume the active user request at its next concrete unfinished step. Carry out remaining authorized work and checks, or give the user the still-needed final response.",
+        );
+        if unknown {
+            text.push(' ');
+            text.push_str(WARNING);
+        }
         let input = ion_wire::Message {
             role: ion_wire::Role::User,
-            parts: vec![ion_wire::ContentPart::Text(
-                "Automatic continuation from Ion. Resume the active user request at its next concrete unfinished step. Carry out remaining authorized work and checks, or give the user the still-needed final response.".into(),
-            )],
+            parts: vec![ion_wire::ContentPart::Text(text)],
         };
         step.start(
             turn,

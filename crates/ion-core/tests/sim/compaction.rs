@@ -11,6 +11,11 @@ fn submit(text: &str) -> Event {
 
 #[test]
 fn recovery_keeps_an_observed_checkpoint_but_does_not_replay_its_sibling() {
+    recover_sibling(true);
+    recover_sibling(false);
+}
+
+fn recover_sibling(continue_after_compaction: bool) {
     let mut j = MemJournal::new(sid());
     let mut tools = auth("model").tools().to_vec();
     tools.push(ToolFingerprint {
@@ -25,7 +30,7 @@ fn recovery_keeps_an_observed_checkpoint_but_does_not_replay_its_sibling() {
     let attempt = model(&run(&mut j, start));
     let request = CompactRequest {
         instructions: Some("keep progress".into()),
-        continue_after_compaction: true,
+        continue_after_compaction,
     };
     let checkpoint = ContentPart::ToolCall {
         id: "checkpoint".into(),
@@ -35,7 +40,15 @@ fn recovery_keeps_an_observed_checkpoint_but_does_not_replay_its_sibling() {
     };
     let step = run(
         &mut j,
-        done(attempt, StopReason::ToolUse, vec![checkpoint, call()]),
+        done(
+            attempt,
+            if continue_after_compaction {
+                StopReason::ToolUse
+            } else {
+                StopReason::EndTurn
+            },
+            vec![checkpoint, call()],
+        ),
     );
     let mut observed = observe(&calls(&step)[0], "scheduled", None);
     if let Event::ToolObserved { compact, .. } = &mut observed {
@@ -48,6 +61,17 @@ fn recovery_keeps_an_observed_checkpoint_but_does_not_replay_its_sibling() {
         *a = authority;
     }
     let step = run(&mut j, recover);
+    if !continue_after_compaction {
+        assert!(step.effects.is_empty());
+        assert!(
+            matches!(step.settled,Some(TurnOutcome::Failed(msg)) if msg.contains("outcome unknown"))
+        );
+        return;
+    }
+    assert!(j.all_records().unwrap().iter().any(|r| matches!(&r.entry,
+        Entry::TurnStarted { origin:PromptOrigin::Continuation, input, .. }
+            if matches!(&input.parts[..], [ContentPart::Text(text)] if text.contains("outcome unknown"))
+    )));
     assert!(matches!(step.effects.as_slice(), [Effect::Compact {
         instructions: Some(text), continuation: Some(TurnId(2))
     }] if text == "keep progress"));

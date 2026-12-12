@@ -113,6 +113,7 @@ pub(crate) fn apply_entry(
                 unstarted_calls: operator.into_iter().map(|call| (call.occ, call)).collect(),
                 steer_pending: false,
                 compact: None,
+                unseen_unknown: false,
                 last_attempt_input_rev: Seq(0),
                 context_pruned: false,
                 authority: None,
@@ -208,6 +209,7 @@ pub(crate) fn apply_entry(
                             "assistant does not match the dispatched attempt",
                         ));
                     }
+                    active.unseen_unknown = false;
                     validate_tool_batch(&msg.parts).map_err(transition)?;
                     for call in calls(seq, msg) {
                         if active.stopping
@@ -340,6 +342,7 @@ pub(crate) fn apply_entry(
                     if active.children.values().any(|child| child.root == *occ) {
                         return Err(transition("tool still owns pending child calls"));
                     }
+                    active.unseen_unknown |= *status == ToolStatus::Unknown;
                     if let Some(req) = compact {
                         let intent = active.pending_intents.get(occ);
                         if active.prompt != Some(crate::PromptOrigin::User)
@@ -443,6 +446,9 @@ impl ActiveTurnSummary {
         match (outcome, &self.assistant_stop) {
             (TurnOutcome::Stopped, _) => self.stopping,
             _ if self.stopping => false,
+            (TurnOutcome::Failed(_), _) if self.unseen_unknown && self.after_batch().is_some() => {
+                true
+            }
             (TurnOutcome::Completed, _) if self.after_batch().is_some() => !self.steer_pending,
             (TurnOutcome::Completed, Some(StopReason::EndTurn)) => !self.steer_pending,
             (TurnOutcome::MaxTokens, Some(StopReason::MaxTokens)) => true,
