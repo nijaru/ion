@@ -106,7 +106,12 @@ impl crate::Request {
                     }
                     true
                 });
-                empty || !m.parts.is_empty()
+                // Inline changes already refer to these assistant ordinals.
+                // Both native codecs count an empty slot without sending it.
+                empty
+                    || !m.parts.is_empty()
+                    || (m.role == crate::Role::Assistant
+                        && (self.settings_history.is_some() || self.tool_history.is_some()))
             });
         }
         Cow::Owned(req)

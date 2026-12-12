@@ -149,6 +149,93 @@ fn declared_scope_folding_is_canonical_and_injective() {
 }
 
 #[test]
+fn filtering_private_replies_preserves_inline_change_positions() {
+    use crate::{
+        ContentPart, Effort, OpaqueSig, ReplayScope, ReplaySource, SettingsHistory, ToolPeriod,
+        ToolSpec,
+    };
+
+    for (api, model) in [
+        (WireFormat::Responses, "gpt-6.2-sol"),
+        (WireFormat::Anthropic, "claude-opus-5-5"),
+    ] {
+        let mut req = request("same");
+        req.model.model.0 = model.into();
+        let target = ReplaySource {
+            model: req.model.clone(),
+            api: Some(api),
+            scope: Some(ReplayScope::new("new", None)),
+        };
+        let private = ContentPart::Reasoning {
+            text: "private reasoning".into(),
+            sig: Some(OpaqueSig {
+                provider: req.model.provider.clone(),
+                payload: match api {
+                    WireFormat::Responses => {
+                        json!({"type":"reasoning","encrypted_content":"private blob"})
+                    }
+                    _ => json!("private signature"),
+                },
+            }),
+            source: Some(ReplaySource {
+                scope: Some(ReplayScope::new("old", None)),
+                ..target.clone()
+            }),
+        };
+        let text = |role, s: &str| Message {
+            role,
+            parts: vec![ContentPart::Text(s.into())],
+        };
+        req.messages.extend([
+            Message {
+                role: Role::Assistant,
+                parts: vec![private],
+            },
+            text(Role::User, "next"),
+            text(Role::Assistant, "visible"),
+            text(Role::User, "last"),
+        ]);
+        req.settings_history = Some(SettingsHistory {
+            systems: vec![(1, vec!["original".into()])],
+            efforts: vec![(2, Some(Effort::Low))],
+        });
+        req.tools = ["base", "later"]
+            .map(|name| ToolSpec {
+                name: name.into(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+            })
+            .into();
+        req.tool_history = Some(vec![ToolPeriod {
+            through: 1,
+            added: vec!["later".into()],
+            ..Default::default()
+        }]);
+        let encode = match api {
+            WireFormat::Responses => responses::encode_request,
+            _ => anthropic::encode_request,
+        };
+        let filtered = req.for_transport(&target);
+        let body = encode(&filtered).unwrap();
+        assert!(!body.to_string().contains("private"));
+        if api == WireFormat::Responses {
+            let input = &body["input"];
+            assert_eq!(input[2]["type"], "additional_tools");
+            assert_eq!(input[3]["role"], "developer");
+            assert_eq!(input[4]["content"][0]["text"], "next");
+            assert_eq!(input[5]["content"][0]["text"], "visible");
+            assert_eq!(input[6]["type"], "configuration_update");
+        } else {
+            let messages = &body["messages"];
+            assert_eq!(messages[1]["content"][0]["type"], "tool_addition");
+            assert_eq!(messages[1]["content"][1]["type"], "text");
+            assert_eq!(messages[2]["content"][0]["text"], "visible");
+            assert_eq!(messages[4]["output_config"]["effort"], "high");
+        }
+    }
+}
+
+#[test]
 fn per_request_declared_headers_partition_streamed_replay() {
     let Some(sock) = listener() else {
         return;
