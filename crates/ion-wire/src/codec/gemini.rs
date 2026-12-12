@@ -1,5 +1,5 @@
 mod request;
-pub use request::encode_request;
+pub use request::{encode_request, maskable};
 
 use std::collections::HashSet;
 

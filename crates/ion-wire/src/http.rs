@@ -90,6 +90,16 @@ impl HttpClient {
     pub fn supports_tool_mask(&self, model: &str) -> bool {
         match (self.wire, self.resource.as_str()) {
             (WireFormat::Responses, "https://api.openai.com/v1/responses") => true,
+            (WireFormat::Gemini, "https://generativelanguage.googleapis.com/v1beta/models") => {
+                matches!(
+                    model,
+                    "gemini-3.1-pro-preview"
+                        | "gemini-3-flash-preview"
+                        | "gemini-4-hydrogen"
+                        | "gemini-4-neon"
+                        | "gemini-4-carbon"
+                )
+            }
             (WireFormat::Anthropic, "https://api.anthropic.com/v1/messages") => matches!(
                 model,
                 "claude-opus-4-8"
@@ -258,9 +268,11 @@ impl HttpClient {
         req: &Request,
         auth: &RequestAuth,
     ) -> Result<BoxStream<'static, Result<StreamEvent, WireError>>, WireError> {
-        let masked = !req.inactive_tools.is_empty() || req.tool_history.is_some();
+        let masked =
+            !req.inactive_tools.is_empty() || req.tool_history.is_some() || req.validated_tools;
         if masked && !self.supports_tool_mask(&req.model.model.0)
             || req.tool_history.is_some() && self.wire != WireFormat::Anthropic
+            || req.validated_tools && self.wire != WireFormat::Gemini
         {
             return Err(invalid("this route cannot mask tool declarations"));
         }

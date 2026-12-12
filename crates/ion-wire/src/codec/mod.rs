@@ -25,6 +25,17 @@ use crate::{
     WireFormat,
 };
 
+fn declarations(req: &crate::Request) -> Result<Vec<&crate::ToolSpec>, WireError> {
+    let mut tools: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
+    tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    if tools.windows(2).any(|w| w[0].name == w[1].name) {
+        return Err(WireError::InvalidRequest(
+            "duplicate masked tool name".into(),
+        ));
+    }
+    Ok(tools)
+}
+
 fn replay(part: &ContentPart, role: Role, model: &ModelRef, api: WireFormat) -> bool {
     role == Role::Assistant && part.replay_matches(model, Some(api))
 }
@@ -223,6 +234,7 @@ pub(crate) mod tests {
             effort: Some(Effort::High),
             inactive_tools: Vec::new(),
             tool_history: None,
+            validated_tools: false,
             continuation: None,
             session_id: None,
         }

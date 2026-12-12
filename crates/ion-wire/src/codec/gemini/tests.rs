@@ -82,6 +82,19 @@ fn signs_the_original_parts_and_drops_foreign_signatures() {
         "HIGH"
     );
     assert_eq!(val["tools"][0]["functionDeclarations"][0]["name"], "one");
+    req.validated_tools = true;
+    req.inactive_tools = std::mem::take(&mut req.tools);
+    let none = encode_request(&req).unwrap();
+    assert_eq!(none["contents"], val["contents"]);
+    assert_eq!(none["tools"], val["tools"]);
+    assert_eq!(
+        none["toolConfig"]["functionCallingConfig"],
+        json!({"mode":"NONE"})
+    );
+    req.tools = req.inactive_tools.clone();
+    assert!(encode_request(&req).is_err());
+    req.inactive_tools.clear();
+    req.validated_tools = false;
     req.model.model.0 = "other-model".into();
     let val = encode_request(&req).unwrap();
     assert_eq!(

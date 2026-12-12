@@ -117,21 +117,20 @@ fn declarations(
     initial: &[String],
     history: &[crate::ToolPeriod],
 ) -> Result<Vec<Value>, WireError> {
-    let mut specs: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
-    if req.tool_history.is_some() || !req.inactive_tools.is_empty() {
-        specs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        if specs.windows(2).any(|w| w[0].name == w[1].name)
-            || history.iter().any(|p| {
-                p.disabled.windows(2).any(|w| w[0] >= w[1])
-                    || p.disabled
-                        .iter()
-                        .any(|name| specs.binary_search_by(|t| t.name.cmp(name)).is_err())
-            })
-        {
-            return Err(WireError::InvalidRequest(
-                "invalid inline tool reference".into(),
-            ));
-        }
+    let specs = if req.tool_history.is_some() || !req.inactive_tools.is_empty() {
+        crate::codec::declarations(req)?
+    } else {
+        req.tools.iter().collect()
+    };
+    if history.iter().any(|p| {
+        p.disabled.windows(2).any(|w| w[0] >= w[1])
+            || p.disabled
+                .iter()
+                .any(|name| specs.binary_search_by(|t| t.name.cmp(name)).is_err())
+    }) {
+        return Err(WireError::InvalidRequest(
+            "invalid inline tool reference".into(),
+        ));
     }
     let mut tools: Vec<_> = specs
         .iter()

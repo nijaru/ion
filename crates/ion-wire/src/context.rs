@@ -11,6 +11,8 @@ pub struct ModelContext {
     pub disabled: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inline_tools: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validated_tools: bool,
     pub effort: Option<Effort>,
     pub max_output: u32,
 }
@@ -43,9 +45,11 @@ impl ModelContext {
     }
 
     fn change(&self, previous: Option<&Self>) -> Option<ContextChange> {
-        let Some(old) =
-            previous.filter(|p| p.source == self.source && p.inline_tools == self.inline_tools)
-        else {
+        let Some(old) = previous.filter(|p| {
+            p.source == self.source
+                && p.inline_tools == self.inline_tools
+                && p.validated_tools == self.validated_tools
+        }) else {
             return Some(ContextChange::Checkpoint(self.clone()));
         };
         if old == self {
@@ -93,6 +97,7 @@ impl ModelContext {
             tools,
             inactive_tools,
             tool_history: self.inline_tools.then_some(history),
+            validated_tools: self.validated_tools,
             effort: self.effort,
             max_output: self.max_output,
             messages: Vec::new(),
@@ -145,11 +150,14 @@ impl ContextChange {
                 (ctx.change(previous).as_ref() == Some(self)).then_some(ctx)
             }
         }?;
-        let scoped = next.source.scope.is_some();
-        if next.inline_tools && (!scoped || next.source.api != Some(crate::WireFormat::Anthropic))
-            || !next.disabled.is_empty()
-                && !next.inline_tools
-                && (!scoped || next.source.api != Some(crate::WireFormat::Responses))
+        let native = next.source.scope.is_some()
+            && match next.source.api {
+                Some(crate::WireFormat::Anthropic) => next.inline_tools && !next.validated_tools,
+                Some(crate::WireFormat::Gemini) => next.validated_tools && !next.inline_tools,
+                Some(crate::WireFormat::Responses) => !next.inline_tools && !next.validated_tools,
+                _ => false,
+            };
+        if !native && (next.inline_tools || next.validated_tools || !next.disabled.is_empty())
             || !next.tools.windows(2).all(|w| w[0].name < w[1].name)
             || !next.disabled.windows(2).all(|w| w[0] < w[1])
             || next
@@ -187,6 +195,7 @@ mod tests {
             }],
             disabled: vec![],
             inline_tools: false,
+            validated_tools: false,
             max_output: 100,
             effort: Some(Effort::High),
         };

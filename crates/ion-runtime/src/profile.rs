@@ -221,11 +221,15 @@ impl RuntimeProfile {
         let mut tools: Vec<_> = self.tools.specs().cloned().collect();
         let mut disabled = Vec::new();
         let masked = !self.reserved.is_empty()
-            && matches!(
-                source.api,
-                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic)
-            )
             && source.scope.is_some()
+            && match source.api {
+                Some(ion_wire::WireFormat::Responses | ion_wire::WireFormat::Anthropic) => true,
+                Some(ion_wire::WireFormat::Gemini) => tools
+                    .iter()
+                    .chain(self.reserved.values())
+                    .all(ion_wire::codec::gemini::maskable),
+                _ => false,
+            }
             && self.provider.supports_tool_mask(&self.model.model.0);
         if masked {
             for spec in self.reserved.values() {
@@ -240,6 +244,7 @@ impl RuntimeProfile {
         }
         ModelContext {
             inline_tools: masked && source.api == Some(ion_wire::WireFormat::Anthropic),
+            validated_tools: masked && source.api == Some(ion_wire::WireFormat::Gemini),
             source,
             system,
             tools,
@@ -453,6 +458,44 @@ mod tests {
         assert!(req.system[0].starts_with("custom\n\n<model>"));
         assert!(req.system[0].contains(r#""other""#));
         assert!(!req.system[0].contains(r#""m""#));
+    }
+
+    #[test]
+    fn gemini_reservations_fall_back_before_dispatch_for_incompatible_schemas() {
+        let mut p = profile(vec![], Policy::default());
+        p.provider = Arc::new(
+            crate::HttpProvider::new(crate::Endpoint {
+                base_url: "https://generativelanguage.googleapis.com/v1beta"
+                    .parse()
+                    .unwrap(),
+                wire: ion_wire::WireFormat::Gemini,
+                api_key: None,
+                headers: vec![],
+                chat_token_field: None,
+            })
+            .unwrap(),
+        );
+        p.model.model = ModelId("gemini-4-hydrogen".into());
+        assert!(!p.model_context().validated_tools);
+        p.reserved.insert(
+            "optional".into(),
+            ion_wire::ToolSpec {
+                name: "optional".into(),
+                description: String::new(),
+                schema: serde_json::json!({"type":"object"}),
+            },
+        );
+        let masked = p.model_context();
+        assert!(masked.validated_tools);
+        assert_eq!(masked.disabled, ["optional"]);
+        p.reserved.get_mut("optional").unwrap().schema = serde_json::json!({"type":"string"});
+        let ordinary = p.model_context();
+        assert!(!ordinary.validated_tools);
+        assert!(ordinary.tools.is_empty());
+        assert!(matches!(
+            ordinary.reconcile(Some(&masked)),
+            Some((_, Some(ion_wire::ContextChange::Checkpoint(_))))
+        ));
     }
 
     #[test]

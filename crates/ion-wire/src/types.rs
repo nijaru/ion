@@ -245,6 +245,9 @@ pub struct Request {
     pub tools: Vec<ToolSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inactive_tools: Vec<ToolSpec>,
+    /// Keep Gemini in validated mode even when every declaration is active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validated_tools: bool,
     /// Some from the first request on routes with inline tool changes, even
     /// before the first change, so the transport can stabilize its prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +417,9 @@ fn hash_params(req: &Request) -> Sha256 {
         &mut hash,
         json!([req.model, req.system, req.tools, req.max_output, req.effort]),
     );
+    if req.validated_tools {
+        frame(&mut hash, json!({"validated_tools":true}));
+    }
     if req.tool_history.is_some() {
         frame(&mut hash, json!({"tool_history":req.tool_history}));
     }

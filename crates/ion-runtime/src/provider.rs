@@ -224,6 +224,17 @@ mod tests {
                 false,
             ),
             ("http://127.0.0.1:8080/v1", WireFormat::Responses, false),
+            (
+                "https://generativelanguage.googleapis.com/v1beta",
+                WireFormat::Gemini,
+                true,
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1",
+                WireFormat::Gemini,
+                false,
+            ),
+            ("https://example.test/v1beta", WireFormat::Gemini, false),
             ("https://api.anthropic.com", WireFormat::Anthropic, true),
             (
                 "https://api.anthropic.com/v1?route=test",
@@ -240,6 +251,21 @@ mod tests {
                 chat_token_field: None,
             })
             .unwrap();
+            if wire == WireFormat::Gemini {
+                assert_eq!(
+                    p.supports_tool_mask("gemini-4-hydrogen"),
+                    expected,
+                    "{base}"
+                );
+                assert_eq!(
+                    p.supports_tool_mask("gemini-3-flash-preview"),
+                    expected,
+                    "{base}"
+                );
+                assert!(!p.supports_tool_mask("gemini-2.5-pro"));
+                assert!(!p.supports_tool_mask("gemini-4-hydrogen-custom"));
+                continue;
+            }
             assert_eq!(p.supports_tool_mask("claude-opus-4-8"), expected, "{base}");
             if wire == WireFormat::Anthropic {
                 assert!(!p.supports_tool_mask("claude-sonnet-5"));

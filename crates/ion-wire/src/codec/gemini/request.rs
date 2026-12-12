@@ -9,6 +9,19 @@ use crate::{
     },
 };
 
+/// Restrict native masks to object parameters and portable function names.
+pub fn maskable(tool: &crate::ToolSpec) -> bool {
+    let name = tool.name.as_bytes();
+    tool.schema["type"] == "object"
+        && name.len() <= 64
+        && name
+            .first()
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+        && name
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     let ids = Ids::new(&req.messages, IdFormat::Messages);
     let legacy = gemini_25(&req.model.model.0);
@@ -72,10 +85,29 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             json!({"thinkingLevel":level,"includeThoughts":true})
         };
     }
-    if !req.tools.is_empty() {
-        let tools: Vec<_> = req
-            .tools
-            .iter()
+    let declarations = if req.validated_tools {
+        let specs = crate::codec::declarations(req)?;
+        if specs.iter().any(|t| !maskable(t)) {
+            return Err(WireError::InvalidRequest(
+                "invalid validated function declaration".into(),
+            ));
+        }
+        if !specs.is_empty() {
+            // An empty allowlist means every function, not none.
+            out["toolConfig"]["functionCallingConfig"] = if req.tools.is_empty() {
+                json!({"mode":"NONE"})
+            } else {
+                let names: Vec<_> = req.tools.iter().map(|t| &t.name).collect();
+                json!({"mode":"VALIDATED","allowedFunctionNames":names})
+            };
+        }
+        specs
+    } else {
+        req.tools.iter().collect()
+    };
+    if !declarations.is_empty() {
+        let tools: Vec<_> = declarations
+            .into_iter()
             .map(|t| {
                 json!({
                     "name":t.name,"description":t.description,"parametersJsonSchema":t.schema

@@ -49,14 +49,7 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     let mut out = if req.inactive_tools.is_empty() {
         body(req, &req.tools)
     } else {
-        let mut tools: Vec<_> = req.tools.iter().chain(&req.inactive_tools).collect();
-        tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        if tools.windows(2).any(|w| w[0].name == w[1].name) {
-            return Err(WireError::InvalidRequest(
-                "duplicate masked tool name".into(),
-            ));
-        }
-        let mut out = body(req, tools);
+        let mut out = body(req, super::declarations(req)?);
         out["tool_choice"] = if req.tools.is_empty() {
             json!("none")
         } else {
