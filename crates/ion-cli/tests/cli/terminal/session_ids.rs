@@ -34,8 +34,15 @@ async fn named_empty_clone_reopens_by_id_after_a_file_rename() {
     }
     let mut tty = Pty::open(&mut cli.cmd(["--session", &id]));
     tty.ready().await;
-    tty.send("/name\r").await;
-    tty.until("branch").await;
+    tty.send("/name --clear\r").await;
+    tty.until("Session name cleared").await;
+    assert_eq!(
+        ion_core::SqliteHistory::open(&renamed)
+            .unwrap()
+            .name()
+            .unwrap(),
+        None
+    );
     tty.send("/name renamed branch\r/quit\r").await;
     tty.done().await;
     assert!(!cli.path().join(&id).exists());

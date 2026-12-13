@@ -122,21 +122,21 @@ async fn change(
         Action::Model(id) => select_model(session, host, app, &id).await?,
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
-            if name.is_empty() {
-                app.status = Some(
-                    session
-                        .name()
-                        .await
-                        .map_err(notice)?
-                        .map_or_else(|| "Session is unnamed".into(), |n| format!("Session: {n}")),
-                );
-            } else {
-                session
-                    .set_name((name != "--clear").then_some(name))
+            app.status = Some(match name.as_str() {
+                "" => session
+                    .name()
                     .await
-                    .map_err(notice)?;
-                app.status = Some("Session name saved".into());
-            }
+                    .map_err(notice)?
+                    .map_or_else(|| "Session is unnamed".into(), |n| format!("Session: {n}")),
+                "--clear" => {
+                    session.set_name(None).await.map_err(notice)?;
+                    "Session name cleared".into()
+                }
+                _ => {
+                    session.set_name(Some(name)).await.map_err(notice)?;
+                    "Session name saved".into()
+                }
+            });
         }
         Action::Reload => {
             let reload = host.reload(session).await?;
