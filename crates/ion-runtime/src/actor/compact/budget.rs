@@ -31,11 +31,11 @@ impl<'a> Budget<'a> {
         if let Some(tokens) = profile.compaction.input_tokens() {
             limit = limit.min(ion_core::context::bytes_for_tokens(tokens));
         }
-        let records = if overflow.is_some() {
-            let active = head.active.ok_or(MachineError::NoActiveTurn)?;
-            attempt_context(s.context(), active.last_attempt_input_rev)
-        } else {
-            Cow::Borrowed(s.context())
+        // A steer admitted during summarization belongs to the next attempt.
+        let records = match head.active {
+            Some(active) => attempt_context(s.context(), active.last_attempt_input_rev),
+            None if overflow.is_some() => return Err(MachineError::NoActiveTurn.into()),
+            None => Cow::Borrowed(s.context()),
         };
         // Compare the rejected request (with its full history) to a fresh
         // checkpoint. A retry must shrink even if the original fit locally.

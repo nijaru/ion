@@ -411,7 +411,8 @@ impl SessionActor {
                 status,
             });
         }
-        if self.work.compacting() {
+        // With an active turn the machine admits only steering, never a new start.
+        if self.work.compacting() && head.active.is_none() {
             return Err(RuntimeError::Compacting);
         }
         let next = next.filter(|n| n.staged.is_some());

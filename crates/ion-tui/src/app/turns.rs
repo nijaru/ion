@@ -101,7 +101,7 @@ impl TuiApp {
     pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
         if self.operator
             || self.stopping()
-            || self.compacting
+            || (self.compacting && self.active.is_none())
             || self.manual_compact != Admission::Idle
             || (follow_up && (self.starting != Admission::Idle || self.active.is_some()))
         {

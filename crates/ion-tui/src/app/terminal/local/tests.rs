@@ -422,13 +422,22 @@ fn cleanup_failure_keeps_the_restored_draft_editable() {
 }
 
 #[test]
-fn followups_wait_for_turn_and_compaction_to_finish() {
+fn automatic_compaction_accepts_steering_but_holds_followups_until_settlement() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
     app.notice(Notice::Compacting(true)).unwrap();
     app.composer.insert("next");
     app.key(crate::Key::AltEnter);
+    app.composer.insert("now");
+    app.key(crate::Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Steer(turn),
+            text: "now".into(),
+        })
+    );
     assert_eq!(app.next_action(), None);
     app.notice(Notice::TurnSettled {
         continuation: None,

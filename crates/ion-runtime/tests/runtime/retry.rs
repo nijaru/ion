@@ -664,26 +664,18 @@ async fn overflow_retry_keeps_later_steering_out_of_the_frozen_attempt() {
     s.close().await.unwrap();
 }
 
-#[tokio::test]
-async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
-    for task in [false, true] {
-        stop_summarizing(task).await;
-    }
-}
-
-async fn stop_summarizing(task: bool) {
-    let (tx, rx) = oneshot::channel();
-    let summary: EventStream = Box::pin(stream::once(async {
-        tx.send(()).unwrap();
-        std::future::pending().await
-    }));
+fn summarizing(summary: EventStream) -> (Runtime, Arc<ScriptedProvider>) {
     let summaries = Arc::new(ScriptedProvider::from_streams([Ok(summary)]));
     let mut prior = say("first");
     prior.usage = Some(Usage {
         input: 90_000,
         ..Usage::default()
     });
-    let script = Arc::new(ScriptedProvider::new([prior, say("unexpected")]));
+    let script = Arc::new(ScriptedProvider::new([
+        prior,
+        say("original"),
+        say("steered"),
+    ]));
     let rt = Runtime::builder(script.clone(), model())
         .context(ContextConfig {
             max_input_bytes: 32_000,
@@ -697,6 +689,72 @@ async fn stop_summarizing(task: bool) {
         })
         .build()
         .unwrap();
+    (rt, script)
+}
+
+#[tokio::test]
+async fn steering_during_compaction_stays_on_the_active_turn() {
+    let (started, ready) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let summary: EventStream = Box::pin(stream::once(async {
+        started.send(()).unwrap();
+        gate.await.unwrap();
+        Ok(StreamEvent::Done(say("summary")))
+    }));
+    let (rt, script) = summarizing(summary);
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("prior task").await.unwrap();
+    let turn = s.submit(input("active")).await.unwrap().turn();
+    // The later steer alone exceeds the frozen attempt's compaction budget.
+    let steer = input(&"change direction".repeat(2_000));
+    let key = RequestKey("during-summary".into());
+    let end = tokio::time::timeout(Duration::from_secs(2), async {
+        ready.await.unwrap();
+        assert_eq!(
+            s.steer(turn, Some(key.clone()), steer.clone())
+                .await
+                .unwrap(),
+            Admission::Started(turn)
+        );
+        assert!(matches!(
+            s.steer(turn, Some(key), steer.clone()).await.unwrap(),
+            Admission::Existing {
+                status: ReceiptStatus::Active,
+                ..
+            }
+        ));
+        release.send(()).unwrap();
+        s.wait_task(turn).await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(end.turn, turn);
+    assert_eq!(end.outcome, TurnOutcome::Completed);
+    let req = script.requests();
+    assert_eq!(req.len(), 3);
+    assert!(
+        matches!(&req[1].messages[0].parts[..], [ContentPart::Text(s)] if s.contains("summary"))
+    );
+    assert_eq!(req[1].messages.last(), Some(&input("active")));
+    assert_eq!(req[2].messages.last(), Some(&steer));
+    assert_eq!(req[2].messages.iter().filter(|m| **m == steer).count(), 1);
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_aborts_automatic_summarization_without_committing_a_cut() {
+    for task in [false, true] {
+        stop_summarizing(task).await;
+    }
+}
+
+async fn stop_summarizing(task: bool) {
+    let (tx, rx) = oneshot::channel();
+    let summary: EventStream = Box::pin(stream::once(async {
+        tx.send(()).unwrap();
+        std::future::pending().await
+    }));
+    let (rt, script) = summarizing(summary);
     if task {
         let mut agent = Agent::memory(&rt).await.unwrap();
         agent.prompt("first task").await.unwrap();
