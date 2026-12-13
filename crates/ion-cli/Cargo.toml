@@ -23,13 +23,13 @@ monty-alloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "process", "time"] }
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio = { workspace = true, features = ["net", "process", "time"] }
+tokio = { workspace = true, features = ["net"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 rustix = { version = "1.1.6", features = ["fs", "pty", "termios"] }

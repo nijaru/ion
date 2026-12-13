@@ -8,7 +8,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
-    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -211,99 +210,48 @@ tokio = {{ version = "1.53.3", features = ["macros", "rt-multi-thread"] }}
     );
 }
 
-fn manifest_section(manifest: &str, section: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut in_section = false;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_section = line == format!("[{section}]");
-            continue;
-        }
-        if in_section && let Some((key, _)) = line.split_once('=') {
-            // Keys are bare names or `name.workspace = true`.
-            let key = key.split('.').next().unwrap_or(key).trim();
-            if !key.is_empty() && !key.starts_with('#') {
-                keys.push(key.to_string());
-            }
-        }
-    }
-    keys
-}
-
-fn lock_graph(lock: &str) -> HashMap<String, Vec<String>> {
-    let mut graph: HashMap<String, Vec<String>> = HashMap::new();
-    for block in lock.split("[[package]]").skip(1) {
-        let mut name = None;
-        let mut deps = Vec::new();
-        let mut in_deps = false;
-        for line in block.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("name = ") {
-                name = Some(rest.trim_matches('"').to_string());
-            } else if line.starts_with("dependencies = [") {
-                in_deps = true;
-            } else if in_deps {
-                if line == "]" {
-                    in_deps = false;
-                    continue;
-                }
-                let entry = line.trim_matches(',').trim_matches('"');
-                // Entries are bare names or "name semver"; drop any version.
-                let entry = match entry.rfind(" (") {
-                    Some(i) => &entry[..i],
-                    None => entry,
-                };
-                let dep = entry
-                    .rsplit_once(' ')
-                    .filter(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit()))
-                    .map_or(entry, |(n, _)| n);
-                deps.push(dep.to_string());
-            }
-        }
-        if let Some(name) = name {
-            graph.entry(name).or_default().extend(deps);
-        }
-    }
-    graph
-}
-
-fn closure(graph: &HashMap<String, Vec<String>>, roots: &[String]) -> HashSet<String> {
-    let mut seen: HashSet<String> = roots.iter().cloned().collect();
-    let mut stack = roots.to_vec();
-    while let Some(name) = stack.pop() {
-        for dep in graph.get(&name).into_iter().flatten() {
-            if seen.insert(dep.clone()) {
-                stack.push(dep.clone());
-            }
-        }
-    }
-    seen
-}
-
 #[test]
 fn runtime_production_tree_has_no_coding_os_ui_proto_creep() {
-    let manifest =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).unwrap();
-    let roots = manifest_section(&manifest, "dependencies");
-    assert!(roots.contains(&"ion-core".to_string()));
-    let graph = lock_graph(&lock);
-    let tree = closure(&graph, &roots);
-    let creep: Vec<&String> = tree
-        .iter()
+    let out = Command::new(env!("CARGO"))
+        .current_dir(workspace_root())
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "ion-runtime",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8(out.stdout).unwrap();
+    let names = tree.lines().filter_map(|row| row.split_whitespace().next());
+    assert!(names.clone().any(|name| name == "ion-core"));
+    let creep: Vec<_> = names
         .filter(|name| {
-            [
-                "ion-coding",
-                "ion-proto",
-                "ion-tui",
-                "monty",
-                "monty-types",
-                "monty-alloc",
-                "nix",
-                "similar",
-            ]
-            .contains(&name.as_str())
+            matches!(
+                *name,
+                "ion-coding"
+                    | "ion-proto"
+                    | "ion-tui"
+                    | "nix"
+                    | "similar"
+                    | "tempfile"
+                    | "rmcp"
+                    | "monty"
+                    | "mcp"
+            ) || name.starts_with("monty-")
+                || name.starts_with("mcp-")
         })
         .collect();
     assert!(
