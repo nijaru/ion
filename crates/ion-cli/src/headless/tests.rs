@@ -447,9 +447,8 @@ async fn plain_output_prints_responses_text_parts() {
     assert_eq!(String::from_utf8(out).unwrap(), "responses reply\n");
 }
 
-#[tokio::test]
-async fn plain_output_separates_multi_step_assistant_text_with_newline() {
-    use ion_runtime::{ToolOutput, ToolSpec, fn_tool};
+async fn tool_session(fail_cleanup: bool) -> Session {
+    use ion_runtime::{ToolError, ToolOutput, ToolSpec, fn_tool};
 
     let tool = fn_tool(
         ToolSpec {
@@ -457,7 +456,10 @@ async fn plain_output_separates_multi_step_assistant_text_with_newline() {
             description: String::new(),
             schema: json!({"type":"object"}),
         },
-        |_: Value, _| async {
+        move |_: Value, _| async move {
+            if fail_cleanup {
+                return Err(ToolError::Cleanup("fixture cleanup".into()));
+            }
             Ok(ToolOutput {
                 model_view: "ok".into(),
                 ..ToolOutput::default()
@@ -496,9 +498,48 @@ async fn plain_output_separates_multi_step_assistant_text_with_newline() {
     .tools(vec![std::sync::Arc::new(tool)])
     .build()
     .unwrap();
+    rt.open_memory().await.unwrap()
+}
+
+#[tokio::test]
+async fn cleanup_error_does_not_truncate_the_committed_json_stream() {
+    let session = tool_session(true).await;
+    let mut obs = session.observe();
+    let (tx, mut rx) = tokio::io::duplex(1);
+    let run = run_to(
+        session,
+        vec!["hi".into()],
+        true,
+        false,
+        false,
+        tx,
+        std::future::pending(),
+    );
+    let mut buf = Vec::new();
+    let (result, rev) = tokio::join!(run, async {
+        // Don't let stdout make progress until the actor has committed the entire turn.
+        loop {
+            if let Notice::TurnSettled { rev, .. } = obs.recv().await.unwrap() {
+                rx.read_to_end(&mut buf).await.unwrap();
+                break rev;
+            }
+        }
+    });
+    assert!(result.unwrap_err().to_string().contains("fixture cleanup"));
+    let seqs: Vec<_> = std::str::from_utf8(&buf)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter_map(|event| event["record"]["seq"].as_u64())
+        .collect();
+    assert_eq!(seqs, (1..=rev.0).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn plain_output_separates_multi_step_assistant_text_with_newline() {
     let mut out = Vec::new();
     run_to(
-        rt.open_memory().await.unwrap(),
+        tool_session(false).await,
         vec!["hi".into()],
         false,
         false,

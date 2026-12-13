@@ -7,7 +7,7 @@ use std::{
 use ion_core::{Entry, Record, RecoveryProof, Seq, TurnId, TurnOutcome};
 use ion_proto::stdio;
 use ion_runtime::{
-    CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, TurnSummary,
+    CancellationToken, CloseMode, Notice, Observer, RuntimeError, Session, ToolError, TurnSummary,
 };
 use ion_wire::{ContentPart, Usage};
 use serde::Serialize;
@@ -247,10 +247,10 @@ async fn notices(
     let end = loop {
         let note = tokio::select! {
             biased;
-            end = &mut wait => break end?,
+            end = &mut wait => break end,
             note = obs.recv() => match note {
                 Some(note) => note,
-                None => break wait.await?,
+                None => break wait.await,
             }
         };
         match note {
@@ -276,8 +276,10 @@ async fn notices(
             | Notice::ContextTokens(_) => {}
         }
     };
-    replay(session, out).await?;
-    Ok(end)
+    if matches!(end, Ok(_) | Err(RuntimeError::Tool(ToolError::Cleanup(_)))) {
+        replay(session, out).await?;
+    }
+    end.map_err(Into::into)
 }
 
 async fn replay(session: &Session, out: &mut Output<impl AsyncWrite + Unpin>) -> Result<()> {
