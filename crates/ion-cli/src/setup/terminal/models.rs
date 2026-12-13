@@ -75,6 +75,14 @@ pub(super) fn route_key(route: &Route) -> String {
     format!("{}/{}", route.provider, route.model)
 }
 
+pub(super) fn known_provider(provider: &str, rows: &[PickerRow<String>]) -> bool {
+    super::super::known_provider(
+        provider,
+        rows.iter()
+            .filter_map(|r| r.id.split_once('/').map(|(p, _)| p)),
+    )
+}
+
 pub(super) fn cycle_order(
     mut rows: Vec<PickerRow<String>>,
     patterns: &[String],
@@ -89,7 +97,9 @@ pub(super) fn cycle_order(
         .iter()
         .map(|p| {
             let p = p.trim().to_ascii_lowercase();
-            let qualified = rows.iter().any(|row| row.id.eq_ignore_ascii_case(&p));
+            let qualified = p
+                .split_once('/')
+                .is_some_and(|(provider, _)| known_provider(provider, &rows));
             (p, qualified)
         })
         .collect();
@@ -136,6 +146,7 @@ fn qualified_scope_wins_even_when_the_route_is_unavailable() {
     let rows = [
         "local/test",
         "peer/local/test",
+        "peer/local/other",
         "peer/vendor/model",
         "other/text",
     ]
@@ -148,7 +159,12 @@ fn qualified_scope_wins_even_when_the_route_is_unavailable() {
     .collect();
     let rows = cycle_order(
         rows,
-        &["LOCAL/test".into(), "vendor/model".into(), "te*t".into()],
+        &[
+            "LOCAL/test".into(),
+            "local/*".into(),
+            "vendor/model".into(),
+            "te*t".into(),
+        ],
     );
     assert_eq!(
         rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),

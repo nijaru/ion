@@ -325,6 +325,10 @@ impl TuiHost for Host<'_> {
         Ok(self.model_rows(&cfg))
     }
 
+    fn known_provider(&self, provider: &str, rows: &[PickerRow<String>]) -> bool {
+        models::known_provider(provider, rows)
+    }
+
     fn execution_summary(&self) -> Option<&str> {
         Some("unsandboxed host (tool restrictions and worktrees are not sandboxes)")
     }

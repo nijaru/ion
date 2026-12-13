@@ -187,6 +187,15 @@ pub trait TuiHost {
         Ok(Vec::new())
     }
 
+    /// A known provider prefix must not silently route through a different provider.
+    fn known_provider(&self, provider: &str, rows: &[PickerRow<String>]) -> bool {
+        rows.iter().any(|row| {
+            row.id
+                .split_once('/')
+                .is_some_and(|(p, _)| p.eq_ignore_ascii_case(provider))
+        })
+    }
+
     fn execution_summary(&self) -> Option<&str> {
         None
     }

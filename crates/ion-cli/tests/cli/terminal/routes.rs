@@ -39,6 +39,40 @@ async fn qualified_cycle_scope_does_not_limit_the_full_picker() {
 }
 
 #[tokio::test]
+async fn missing_qualified_model_does_not_silently_select_a_proxy() {
+    let cli = Cli::new();
+    let first = route("first", "127.0.0.1:1");
+    let proxy = |model| Route {
+        provider: "proxy".into(),
+        ..route(model, "127.0.0.1:1")
+    };
+    let home = save(
+        &cli,
+        vec![
+            first.clone(),
+            proxy("local/test"),
+            proxy("openai/test"),
+            proxy("vendor/test"),
+        ],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "LOCAL/test,openai/test"]));
+    tty.ready().await;
+    tty.send("\x10").await;
+    tty.until("No other model route available").await;
+    for id in ["local/test", "openai/test"] {
+        tty.send(&format!("/model {id}\r")).await;
+        tty.until("Model (").await;
+        tty.until("\x1b[?2026l").await;
+        assert_eq!(active(&home), first);
+        tty.send("\x1b[27u").await;
+    }
+    tty.send("/model vendor/test\r").await;
+    assert_eq!(updated(&home, "vendor/test", None).await.provider, "proxy");
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
     let cli = Cli::new();
     let mut proxy = route("local/test", "127.0.0.1:1");

@@ -63,22 +63,24 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
     Ok(rows[i].id.clone())
 }
 
-fn exact<'a>(rows: &'a [crate::PickerRow<String>], query: &str) -> Option<&'a str> {
-    // Qualified IDs win even when another provider has a literal model ID containing '/'.
-    for qualified in [true, false] {
-        let mut matches = rows.iter().filter(|row| {
-            let id = if qualified {
-                row.id.as_str()
-            } else {
-                row.id.split_once('/').map_or("", |(_, model)| model)
-            };
-            id.eq_ignore_ascii_case(query)
-        });
-        if let Some(row) = matches.next() {
-            return (row.available && matches.next().is_none()).then_some(row.id.as_str());
-        }
-    }
-    None
+fn exact<'a>(
+    host: &impl TuiHost,
+    rows: &'a [crate::PickerRow<String>],
+    query: &str,
+) -> Option<&'a str> {
+    let qualified = query
+        .split_once('/')
+        .is_some_and(|(p, _)| host.known_provider(p, rows));
+    let mut matches = rows.iter().filter(|row| {
+        let id = if qualified {
+            row.id.as_str()
+        } else {
+            row.id.split_once('/').map_or("", |(_, model)| model)
+        };
+        id.eq_ignore_ascii_case(query)
+    });
+    let row = matches.next()?;
+    (row.available && matches.next().is_none()).then_some(row.id.as_str())
 }
 
 pub(super) async fn host_action(
@@ -106,7 +108,7 @@ async fn change(
 ) -> Result<Option<Session>, String> {
     let action = match action {
         Action::FindModel(query) => {
-            if let Some(id) = exact(&host.models()?, &query) {
+            if let Some(id) = exact(host, &host.models()?, &query) {
                 Action::Model(id.to_owned())
             } else {
                 app.start_models(&query);

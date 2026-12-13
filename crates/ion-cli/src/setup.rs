@@ -489,6 +489,11 @@ fn qualified_route(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
         })
 }
 
+fn known_provider<'a>(provider: &str, ids: impl Iterator<Item = &'a str>) -> bool {
+    ids.chain(PROVIDERS.iter().map(|p| p.id))
+        .any(|id| id.eq_ignore_ascii_case(provider))
+}
+
 pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
     let Some(spec) = model else {
         return Ok(cfg.active.clone().ok_or(ConfigError::NoRoute)?);
@@ -510,13 +515,7 @@ pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
             return unique_model(spec, qualified);
         }
         // A known provider prefix is an explicit route, not a fuzzy model search.
-        if PROVIDERS
-            .iter()
-            .any(|p| p.id.eq_ignore_ascii_case(provider))
-            || cfg
-                .routes()
-                .any(|r| r.provider.eq_ignore_ascii_case(provider))
-        {
+        if known_provider(provider, cfg.routes().map(|r| r.provider.as_str())) {
             return qualified_route(cfg, provider, model);
         }
     }
