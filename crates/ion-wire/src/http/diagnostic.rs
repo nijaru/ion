@@ -14,7 +14,7 @@ use crate::{
     WireError,
     codec::{
         context_overflow,
-        failure::{Kind, kind, retry_date},
+        failure::{Kind, kind, retry_date, retry_delay},
         image_unsupported, throttled,
     },
 };
@@ -234,11 +234,14 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
         .or_else(|| err.as_str())
         .or_else(|| val["message"].as_str());
     let text = parsed.unwrap_or(&raw);
-    let retry = retry.or_else(|| {
-        (status.as_u16() == 429 || status.as_u16() == 529)
-            .then(|| crate::codec::failure::advice(text))
-            .flatten()
-    });
+    let retry = retry
+        .or_else(|| retry_delay(err))
+        .or_else(|| retry_delay(&val))
+        .or_else(|| {
+            (status.as_u16() == 429 || status.as_u16() == 529)
+                .then(|| crate::codec::failure::advice(text))
+                .flatten()
+        });
     let fields = [
         err["code"].as_str(),
         err["type"].as_str(),
@@ -270,7 +273,8 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
     match status.as_u16() {
         401 => WireError::Unauthorized(msg),
         403 => WireError::Auth(msg),
-        429 if kind == Some(Kind::Quota) => {
+        _ if kind == Some(Kind::Auth) => WireError::Auth(msg),
+        _ if kind == Some(Kind::Quota) => {
             WireError::InvalidRequest(format!("provider quota or plan limit: {msg}"))
         }
         _ if kind == Some(Kind::Stale) => WireError::PreviousResponseNotFound(msg),

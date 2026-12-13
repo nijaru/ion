@@ -184,6 +184,27 @@ fn respects_retry_budget_and_stops_on_terminal_errors() {
             2,
             Some(0),
         ),
+        (
+            "503 Service Unavailable",
+            "Retry-After: 0\r\n",
+            r#"{"error":{"code":"insufficient_quota","type":"server_error"}}"#,
+            0,
+            None,
+        ),
+        (
+            "429 Too Many Requests",
+            "",
+            r#"{"error":{"code":"rate_limit_exceeded","retry_after_ms":60001,"message":"try again in 0s"}}"#,
+            0,
+            Some(60_001),
+        ),
+        (
+            "503 Service Unavailable",
+            "Retry-After: 0\r\n",
+            r#"{"error":{"retry_after":120}}"#,
+            2,
+            Some(0),
+        ),
         ("413 Payload Too Large", "", "body too large", 0, None),
     ] {
         let Some(sock) = listener() else { return };
@@ -365,6 +386,7 @@ fn classifies_http_status_and_provider_hints() {
             (400, "bad parameters", "true", "invalid"),
             (401, "bad key", "true", "unauthorized"),
             (403, "forbidden", "", "auth"),
+            (503, r#"{"error":{"code":"invalid_api_key"}}"#, "true", "auth"),
             (404, "unknown model", "", "invalid"),
             (405, "", "", "invalid"),
             (422, "", "", "invalid"),

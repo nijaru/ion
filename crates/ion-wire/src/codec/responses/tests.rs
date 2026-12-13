@@ -373,6 +373,16 @@ fn codex_rate_limit_retry_advice_prefers_headers_to_text() {
         ("Please try again in 11.054s.", json!({}), 11_054),
         ("Please try again in 500ms.", json!({}), 500),
         ("Try again in 2m.", json!({}), 120_000),
+        (
+            "Try again in 2m.",
+            json!({"Retry-After-Ms":"12.25","Retry-After":"5"}),
+            13,
+        ),
+        (
+            "Try again in 2m.",
+            json!({"retry-after-ms":-1,"retry-after":"5"}),
+            5_000,
+        ),
         #[cfg(feature = "http")]
         (
             "Try again in 2m.",

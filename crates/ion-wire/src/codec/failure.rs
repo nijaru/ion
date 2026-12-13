@@ -77,7 +77,7 @@ pub(super) fn provider_error(err: &Value) -> WireError {
         // Gemini uses RESOURCE_EXHAUSTED for both context overflow and throttling.
         Some(Kind::Exhausted) if overflow(err, &msg) => WireError::ContextOverflow(msg),
         Some(kind @ (Kind::Rate | Kind::Exhausted | Kind::Transient)) => {
-            let retry_after_ms = retry_after(err)
+            let retry_after_ms = retry_delay(err)
                 .or_else(|| (kind != Kind::Transient).then(|| advice(&msg)).flatten());
             if kind != Kind::Transient || retry_after_ms.is_some() {
                 WireError::RateLimit {
@@ -99,13 +99,18 @@ fn overflow(err: &Value, msg: &str) -> bool {
     !fields.clone().any(throttled) && fields.any(context_overflow)
 }
 
-fn retry_after(err: &Value) -> Option<u64> {
+pub(crate) fn retry_delay(err: &Value) -> Option<u64> {
     let header = err["headers"].as_object().and_then(|headers| {
-        headers
-            .iter()
-            .filter(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
-            .filter_map(|(_, val)| header_delay(val))
+        let values = |name: &'static str| {
+            headers
+                .iter()
+                .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, val)| val)
+        };
+        values("retry-after-ms")
+            .filter_map(|v| delay(v, 1.0))
             .max()
+            .or_else(|| values("retry-after").filter_map(header_delay).max())
     });
     header.or_else(|| {
         [
