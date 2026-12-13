@@ -27,7 +27,7 @@ impl Viewport {
                 return live_prompt;
             };
             let prompt = match &item.kind {
-                ItemKind::User(_) | ItemKind::Steer(_) => true,
+                ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_) => true,
                 ItemKind::Assistant(msg) => !msg
                     .parts
                     .iter()

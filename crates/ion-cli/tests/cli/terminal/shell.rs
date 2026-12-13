@@ -55,7 +55,11 @@ async fn shell_context_and_local_output_survive_reopen_without_a_model_call() {
     let mut tty = Pty::open(&mut cli.cmd(["-c"]));
     tty.ready().await;
     tty.until("PRIVATE_FIXTURE").await;
-    tty.send("\x0fo").await;
+    tty.send("/fork\r").await;
+    tty.until("No user messages to fork from").await;
+    tty.send("\x1b[A").await;
+    tty.until("!!printf").await;
+    tty.send("\x03\x0fo").await;
     tty.until("Output 1/1").await;
     tty.until("PRIVATE_FIXTURE").await;
     tty.send("\x1b[27u\x1b[27u").await;

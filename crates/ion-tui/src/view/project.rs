@@ -58,7 +58,10 @@ impl Compact {
                 .rows
                 .into(),
             w,
-            words: matches!(item.kind, ItemKind::User(_) | ItemKind::Steer(_)),
+            words: matches!(
+                item.kind,
+                ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Operator(_)
+            ),
         }
     }
 
@@ -137,6 +140,18 @@ fn part_text(part: &ContentPart) -> Option<Cow<'_, str>> {
     })
 }
 
+fn prompt(out: &mut Rows, text: &str, w: u16, at: usize, first: bool) {
+    let indent = Row::plain("  ", DIM);
+    let marker = Row::plain("› ", BRAND);
+    out.wrap(
+        &[crate::Span::new(text, BOLD)],
+        |_, off| at + off,
+        (if first { &marker } else { &indent }, &indent),
+        w,
+        true,
+    );
+}
+
 fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
     let mut at = usize::from(user);
     let mut first = true;
@@ -145,18 +160,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
             continue;
         };
         if user {
-            let prefix = if std::mem::take(&mut first) {
-                Row::plain("› ", BRAND)
-            } else {
-                Row::plain("  ", DIM)
-            };
-            out.wrap(
-                &[crate::Span::new(text.as_ref(), BOLD)],
-                |_, off| at + off,
-                (&prefix, &Row::plain("  ", DIM)),
-                w,
-                true,
-            );
+            prompt(out, &text, w, at, std::mem::take(&mut first));
         } else {
             match part {
                 ContentPart::Text(_) | ContentPart::ResponsesText { .. } => {
@@ -212,7 +216,9 @@ pub(crate) fn item_group(item: &Item, thinking: bool) -> Option<ItemGroup> {
         ItemKind::Assistant(msg) if !msg.parts.iter().any(|p| assistant_part(p, thinking)) => {
             return None;
         }
-        ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Assistant(_) => ItemGroup::Message,
+        ItemKind::User(_) | ItemKind::Steer(_) | ItemKind::Assistant(_) | ItemKind::Operator(_) => {
+            ItemGroup::Message
+        }
         ItemKind::Tool {
             operator: false, ..
         } => ItemGroup::Tool,
@@ -264,6 +270,7 @@ impl Layout {
             ItemKind::User(msg) | ItemKind::Steer(msg) => {
                 message(&mut out, msg, w, thinking, true);
             }
+            ItemKind::Operator(text) => prompt(&mut out, text, w, 1, true),
             ItemKind::Assistant(msg) => message(&mut out, msg, w, thinking, false),
             ItemKind::Tool { .. } => out = tool::render(&item.kind, w, detail, preview),
             ItemKind::Compaction {

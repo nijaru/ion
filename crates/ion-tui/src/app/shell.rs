@@ -52,6 +52,48 @@ mod tests {
     use crate::{Intent, Key};
 
     #[test]
+    fn replay_only_recalls_operators_the_host_can_reconstruct() {
+        use ion_core::{Entry, OperatorCall, Record, Seq, TurnId, WallMs};
+
+        struct Host;
+        impl crate::TuiHost for Host {
+            fn shell_call(&self, command: &str, include_in_context: bool) -> Option<OperatorCall> {
+                let mut call = OperatorCall {
+                    tool: "bash".into(),
+                    args: Default::default(),
+                    include_in_context,
+                };
+                call.args["command"] = command.into();
+                Some(call)
+            }
+        }
+
+        use crate::TuiHost;
+        let mut app = TuiApp::new(80, 24);
+        let shared = Host.shell_call("! false", true).unwrap();
+        let other = OperatorCall {
+            tool: "custom".into(),
+            ..shared.clone()
+        };
+        for (n, call) in [(1, shared), (2, other)] {
+            app.committed(
+                &Record {
+                    seq: Seq(n),
+                    entry: Entry::OperatorStarted {
+                        turn: TurnId(n),
+                        call,
+                        wall_ms: WallMs(1),
+                    },
+                },
+                true,
+                &Host,
+            );
+        }
+        app.key(Key::Up);
+        assert_eq!(app.shell_draft(), Some(("! false", true)));
+    }
+
+    #[test]
     fn recalled_literal_bang_prompt_is_not_a_shell_command() {
         let mut app = TuiApp::new(80, 24);
         app.composer

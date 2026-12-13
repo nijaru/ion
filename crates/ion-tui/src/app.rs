@@ -485,15 +485,20 @@ impl TuiApp {
             }
             _ => {}
         }
-        if let Some(item) = self.transcript.items().get(n)
-            && let ItemKind::User(msg) | ItemKind::Steer(msg) = &item.kind
-        {
-            let text = msg.text();
-            let _ = if matches!(rec.entry, Entry::OperatorStarted { .. }) {
-                self.composer.remember(text)
-            } else {
-                self.composer.remember_prompt(text)
-            };
+        match self.transcript.items().get(n).map(|item| &item.kind) {
+            Some(ItemKind::User(msg) | ItemKind::Steer(msg)) => {
+                let _ = self.composer.remember_prompt(msg.text());
+            }
+            Some(ItemKind::Operator(text)) => {
+                // SDK operators need not be shell calls. Only recall a lossless shell draft.
+                if let Entry::OperatorStarted { call, .. } = &rec.entry
+                    && let Some((command, include)) = shell::parse(text)
+                    && host.shell_call(command, include).as_ref() == Some(call)
+                {
+                    let _ = self.composer.remember(text.clone());
+                }
+            }
+            _ => {}
         }
         self.scheduler.immediate();
     }

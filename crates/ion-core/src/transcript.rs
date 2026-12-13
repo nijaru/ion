@@ -15,6 +15,7 @@ pub struct ItemId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemKind {
     User(Message),
+    Operator(String),
     Steer(Message),
     Assistant(Message),
     Tool {
@@ -56,7 +57,13 @@ pub(crate) fn operator_label(call: &OperatorCall) -> String {
     if call.tool == "bash"
         && let Some(command) = call.args.get("command").and_then(Value::as_str)
     {
-        format!("{prefix}{command}")
+        // A leading bang in a shared command must not become the local-only !! prefix.
+        let space = if call.include_in_context && command.starts_with('!') {
+            " "
+        } else {
+            ""
+        };
+        format!("{prefix}{space}{command}")
     } else {
         format!("{prefix}{} {}", call.tool, call.args)
     }
@@ -180,10 +187,7 @@ impl Transcript {
                 ..
             } => Some(ItemKind::Notice("Automatic task continuation".into())),
             Entry::TurnStarted { input, .. } => Some(ItemKind::User(input.clone())),
-            Entry::OperatorStarted { call, .. } => Some(ItemKind::User(Message {
-                role: ion_wire::Role::User,
-                parts: vec![ion_wire::ContentPart::Text(operator_label(call))],
-            })),
+            Entry::OperatorStarted { call, .. } => Some(ItemKind::Operator(operator_label(call))),
             Entry::SteerAdmitted { input, .. } => Some(ItemKind::Steer(input.clone())),
             Entry::AssistantCommitted { msg, stop, .. } => {
                 self.live = LiveTail::default();
@@ -222,7 +226,7 @@ impl Transcript {
                 Some(ItemKind::Tool {
                     call_id: call_id.clone(),
                     tool: tool.clone(),
-                    operator: matches!(source, Some(ItemKind::User(_))),
+                    operator: matches!(source, Some(ItemKind::Operator(_))),
                     target,
                     status: *status,
                     preview: tool_preview(tool, model_view),
