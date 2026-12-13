@@ -170,6 +170,42 @@ fn streams_interleaved_tool_calls_and_late_usage() {
 }
 
 #[test]
+fn binds_buffered_arguments_once_when_the_call_id_arrives() {
+    let mut dec = ChatDecoder::new();
+    let tool = |v| chunk(json!({"tool_calls":[v]}));
+    let first = tool(json!({"index":0,"function":{"name":"read","arguments":"{"}}));
+    assert!(matches!(dec.frame(&first).unwrap(), Frame::Progress(events) if events.is_empty()));
+    assert_eq!(
+        dec.feed(&tool(
+            json!({"index":0,"id":"a","function":{"name":"read","arguments":"\"x\":"}})
+        ))
+        .unwrap(),
+        [delta("a", Some("read"), "{\"x\":")]
+    );
+    assert_eq!(
+        dec.feed(&tool(
+            json!({"index":0,"id":"","function":{"name":"read","arguments":"1}"}})
+        ))
+        .unwrap(),
+        [delta("a", None, "1}")]
+    );
+    dec.feed(&stop("tool_calls")).unwrap();
+    let resp = fixture::done(dec.feed(&end()).unwrap());
+    assert!(
+        matches!(&resp.parts[..], [ContentPart::ToolCall { id, name, args, .. }]
+        if id == "a" && name == "read" && args == &json!({"x":1}))
+    );
+
+    let mut dec = ChatDecoder::new();
+    dec.feed(&tool(
+        json!({"index":0,"function":{"name":"read","arguments":"{}"}}),
+    ))
+    .unwrap();
+    dec.feed(&stop("tool_calls")).unwrap();
+    assert!(matches!(dec.feed(&end()), Err(WireError::Protocol(_))));
+}
+
+#[test]
 fn refuses_malformed_duplicate_and_truncated_calls() {
     let call = |i, raw| json!({"index":i,"id":"a","function":{"name":"one","arguments":raw}});
     for vals in [

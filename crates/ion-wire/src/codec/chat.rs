@@ -264,7 +264,11 @@ impl ChatDecoder {
                 });
             }
         }
-        if out.events.is_empty() && !usage.is_object() && prior == self.stop.is_some() {
+        if !out.buffered
+            && out.events.is_empty()
+            && !usage.is_object()
+            && prior == self.stop.is_some()
+        {
             Ok(Frame::Ignored)
         } else {
             Ok(Frame::Progress(out.events))
@@ -283,23 +287,21 @@ impl ChatDecoder {
         self.budget
             .add(usize::from(!self.calls.contains_key(&i)), 0)?;
         let call = self.calls.entry(i).or_default();
-        if let Some(id) = val.get("id").filter(|v| !v.is_null()) {
+        let unbound = call.id.is_empty();
+        if let Some(id) = val.get("id").filter(|v| !v.is_null() && *v != "") {
             let id = id
                 .as_str()
                 .ok_or_else(|| protocol("invalid Chat Completions call ID"))?;
             if id.len() > MAX_CALL_ID {
                 return Err(protocol("Chat Completions call ID exceeds 256 bytes"));
             }
-            if !call.id.is_empty() && call.id != id {
+            if !unbound && call.id != id {
                 return Err(protocol("Chat Completions call ID changed"));
             }
-            if call.id.is_empty() {
+            if unbound {
                 self.budget.metadata(id.len())?;
                 call.id = id.into();
             }
-        }
-        if call.id.is_empty() {
-            return Err(protocol("missing Chat Completions call ID"));
         }
         if let Some(kind) = val["type"].as_str()
             && kind != "function"
@@ -314,7 +316,8 @@ impl ChatDecoder {
                 v.as_str()
                     .ok_or_else(|| protocol("invalid Chat Completions function name"))
             })
-            .transpose()?;
+            .transpose()?
+            .filter(|s| !s.is_empty() && *s != call.name);
         if let Some(s) = name {
             self.budget.metadata(s.len())?;
             call.name.push_str(s);
@@ -327,6 +330,19 @@ impl ChatDecoder {
         };
         self.budget.add(0, raw.len())?;
         call.raw.push_str(raw);
+        // A stream index is local to this response; observers need the provider ID.
+        if call.id.is_empty() {
+            out.buffered |= name.is_some() || !raw.is_empty();
+            return Ok(());
+        }
+        let (name, raw) = if unbound {
+            (
+                (!call.name.is_empty()).then_some(call.name.as_str()),
+                call.raw.as_str(),
+            )
+        } else {
+            (name, raw)
+        };
         out.push(call.id.len() + name.map_or(0, str::len) + raw.len(), || {
             delta(&call.id, name, raw)
         })
@@ -379,6 +395,7 @@ impl ChatDecoder {
 
 #[derive(Default)]
 struct Events {
+    buffered: bool,
     events: Vec<StreamEvent>,
     bytes: usize,
 }
