@@ -122,6 +122,16 @@ impl Cli {
                 );
             }
         }
+        if self.tuning.no_compaction
+            && self.tuning.tools.as_deref().is_some_and(|raw| {
+                raw.split(',')
+                    .any(|s| matches!(s.trim(), "compact" | "+compact"))
+            })
+        {
+            return Err(conflict(
+                "remove compact from --tools or omit --no-compaction",
+            ));
+        }
         let tui = self.cmd.is_none() && !headless;
         if self.resume && !tui {
             return Err(conflict(

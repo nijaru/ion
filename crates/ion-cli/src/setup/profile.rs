@@ -70,7 +70,13 @@ impl Options {
         let window = context_window(self.tuning.context_window, route_window, cfg);
         let t = &self.tuning;
         let enabled = cfg.enabled && !t.no_compaction;
-        let model = t.compaction_model.as_ref().or(cfg.model.as_ref());
+        let (source, model) = match &t.compaction_model {
+            Some(spec) => ("--compaction-model", Some(spec)),
+            None => (
+                "config.json: compaction.model",
+                cfg.model.as_ref().filter(|_| enabled),
+            ),
+        };
         self.compaction = CompactionPolicy {
             enabled,
             hints: !t.no_compaction
@@ -84,7 +90,7 @@ impl Options {
                 .map(|spec| {
                     resolve(spec)
                         .map(|route| (route.provider, route.model))
-                        .map_err(|err| input(format!("compaction model {spec}: {err}")))
+                        .map_err(|err| input(format!("{source}: {spec:?}: {err}")))
                 })
                 .transpose()?,
         };
@@ -313,7 +319,10 @@ mod tests {
             opts.prepare(&cfg, route_window, resolve.clone()).unwrap();
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
-            assert_eq!(p.summarizer.unwrap().1.model.0, model);
+            assert_eq!(
+                p.summarizer.as_ref().map(|s| s.1.model.0.as_str()),
+                enabled.then_some(model)
+            );
             assert_eq!(p.reserve_tokens, 100);
             assert_eq!(p.keep_recent_tokens, 200);
             assert_eq!(p.enabled, enabled);

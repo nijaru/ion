@@ -1,6 +1,44 @@
 use super::*;
 
 #[tokio::test]
+async fn compaction_errors_identify_the_source_and_respect_disable() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["compaction"]["model"] = json!("bad-saved");
+    fs::write(path, cfg.to_string()).unwrap();
+    for (args, source, token) in [
+        (
+            &["rpc", "--no-session"][..],
+            "config.json: compaction.model",
+            "bad-saved",
+        ),
+        (
+            &["rpc", "--no-compaction", "--compaction-model", "bad-cli"],
+            "--compaction-model",
+            "bad-cli",
+        ),
+        (
+            &["rpc", "--tools", "+compact", "--no-compaction"],
+            "--tools",
+            "--no-compaction",
+        ),
+    ] {
+        let out = cli.run(args).await;
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && msg.contains(source) && msg.contains(token),
+            "{args:?}: {msg}"
+        );
+    }
+    success(
+        cli.run(&["rpc", "--no-session", "--no-compaction", "--tools=-compact"])
+            .await,
+    );
+}
+
+#[tokio::test]
 async fn rejects_mode_flags_across_subcommand_boundary() {
     let cli = Cli::new();
     for args in [

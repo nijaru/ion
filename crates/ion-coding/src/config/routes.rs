@@ -30,7 +30,8 @@ impl Config {
             }))
     }
 
-    pub(super) fn check_models(&self) -> std::io::Result<()> {
+    pub(super) fn check_lists(&self) -> std::io::Result<()> {
+        crate::selection::check_defaults(&self.default_tools)?;
         if let Some(i) = self.enabled_models.iter().position(|p| p.trim().is_empty()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

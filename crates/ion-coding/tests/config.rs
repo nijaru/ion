@@ -70,6 +70,37 @@ fn curated_catalogs_define_defaults_and_context_windows() {
 }
 
 #[test]
+fn saved_tool_errors_locate_the_exact_entry_on_load_and_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let path = dir.path().join("config.json");
+    for (entry, token) in [
+        ("+read,+bogus", "+bogus"),
+        ("read", "read"),
+        ("", ""),
+        ("-", "-"),
+    ] {
+        let tools = vec!["-write".to_owned(), entry.to_owned()];
+        let err = home
+            .update_config::<_, ConfigError>(|cfg| {
+                cfg.default_tools = tools.clone();
+                Ok(())
+            })
+            .unwrap_err();
+        let expected = format!("{}: default_tools[1]: {token:?}", path.display());
+        assert!(err.to_string().contains(&expected), "{err}");
+        std::fs::write(
+            &path,
+            serde_json::json!({"default_tools": tools}).to_string(),
+        )
+        .unwrap();
+        let err = home.load().unwrap_err();
+        assert!(err.to_string().contains(&expected), "{err}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
 fn empty_model_scope_is_distinct_from_an_invalid_blank_pattern() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());

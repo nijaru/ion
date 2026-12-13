@@ -57,6 +57,32 @@ pub fn select_tools(
     Ok(selected)
 }
 
+pub(crate) fn check_defaults(tokens: &[String]) -> std::io::Result<()> {
+    let delta = tokens.iter().any(|raw| signed(raw));
+    let entries = tokens
+        .iter()
+        .enumerate()
+        .flat_map(|(i, raw)| raw.split(',').map(move |token| (i, token)));
+    for (i, token) in entries {
+        let raw = token.trim();
+        let name = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+        let problem = if delta && name == raw {
+            "use an allowlist or signed deltas, not both"
+        } else if !matches!(name, "write" | "edit" | "bash" | "compact" | "subagent")
+            && !crate::READ_ONLY.contains(&name)
+        {
+            "unknown tool"
+        } else {
+            continue;
+        };
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("default_tools[{i}]: {token:?}: {problem}"),
+        ));
+    }
+    Ok(())
+}
+
 fn signed(raw: &str) -> bool {
     names(raw).any(|s| s.starts_with(['+', '-']))
 }
