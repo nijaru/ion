@@ -109,6 +109,7 @@ impl Saved {
 }
 
 pub(super) enum Target {
+    Picker,
     Memory,
     New(Option<PathBuf>),
     Existing(PathBuf, Saved),

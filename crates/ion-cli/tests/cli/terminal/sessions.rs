@@ -56,6 +56,50 @@ async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source()
 }
 
 #[tokio::test]
+async fn startup_picker_does_not_create_a_journal_or_worktree() {
+    let cli = Cli::new();
+    let repo = crate::worktree::repo(cli.path());
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    fs::create_dir_all(home.sessions()).unwrap();
+    seeded(
+        &repo,
+        &home.sessions(),
+        "saved",
+        "find this session",
+        "saved answer",
+        SystemClock::default(),
+    )
+    .await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.worktree.enabled = true;
+        Ok(())
+    })
+    .unwrap();
+    for select in [false, true] {
+        let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo", "-r"]));
+        tty.ready().await;
+        assert!(!cli.home().join("worktrees").exists());
+        tty.until("find this session").await;
+        if select {
+            tty.send("\r").await;
+            tty.until("saved answer").await;
+            tty.send("/quit\r").await;
+        } else {
+            tty.send("\x03/new\r").await;
+        }
+        tty.done().await;
+        assert_eq!(
+            fs::read_dir(home.sessions())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|ext| ext == "db"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
 async fn new_session_keeps_reloaded_prompt_files() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
@@ -618,7 +662,7 @@ async fn folder_resume_rejects_a_session_advanced_from_another_workspace() {
     tty.send("\r").await;
     tty.until("list sessions again").await;
     assert!(SqliteJournal::open_existing(&path).is_ok());
-    tty.send("/quit\r").await;
+    tty.send("\x03").await;
     tty.done().await;
 }
 

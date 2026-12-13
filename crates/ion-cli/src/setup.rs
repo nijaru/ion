@@ -93,6 +93,7 @@ impl Launch {
             } else {
                 let target = match cli.session.clone() {
                     Some(path) => Target::named(&home, path, cli.recover_turn)?,
+                    None if cli.resume => Target::Picker,
                     None if cli.no_session => Target::Memory,
                     None => Target::New(None),
                 };
@@ -219,7 +220,8 @@ impl Setup {
                 (None, Some(saved)) => saved.recorded_cwd()?,
                 (cwd, _) => cwd,
             };
-            let cwd = setup.enter_worktree(workspace(cwd)?, target.saved().is_none())?;
+            let fresh = matches!(target, Target::New(_) | Target::Memory);
+            let cwd = setup.enter_worktree(workspace(cwd)?, fresh)?;
             let rt = setup.runtime(cwd, mcp.as_ref())?;
             if matches!(target, Target::New(None)) {
                 ion_core::sqlite::create_private_dir_all(&setup.home.sessions())?;
@@ -228,7 +230,7 @@ impl Setup {
         })
         .await??;
         let (path, saved) = match target {
-            Target::Memory => return Ok(rt.open_memory().await?),
+            Target::Picker | Target::Memory => return Ok(rt.open_memory().await?),
             Target::New(path) => {
                 let path = path
                     .unwrap_or_else(|| self.home.sessions().join(format!("{}.db", Uuid::now_v7())));

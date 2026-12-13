@@ -108,7 +108,7 @@ impl TuiApp {
                 ) || self.mode != Mode::Inline && matches!(event, TermEvent::MouseWheel(_)));
             self.step(event, None)?;
             if moved
-                || (!menu && self.menu.is_some())
+                || menu != self.menu.is_some()
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
                 // Only turn controls may share an input batch. Host actions can
                 // replace the session, draft, or picker before the next key.

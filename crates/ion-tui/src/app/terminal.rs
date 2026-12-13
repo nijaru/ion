@@ -211,6 +211,8 @@ mod local {
         let mut log_find = None;
         let mut files = None;
         let mut skills = skill::Jobs::new();
+        // A startup picker has no underlying conversation to fall back to.
+        let picking = app.sessions_scope().is_some();
         let mut sessions_load = None;
         let mut sessions_rest = None;
         let mut models_load = None;
@@ -226,6 +228,13 @@ mod local {
             }
             let before = app.ui_prefs();
             app.input(events)?;
+            if picking
+                && app.menu.is_none()
+                && !matches!(app.actions.front(), Some(Action::Switch(_)))
+            {
+                clear_dock(app, out, false).await?;
+                return Ok(None);
+            }
             if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit))
                 && let Some(cancel) = &recovery
             {
@@ -320,6 +329,13 @@ mod local {
                     action => {
                         if let Some(next) = host_action(session, host, app, action).await {
                             return Ok(Some(next));
+                        }
+                        if picking {
+                            let warning = app.status.take();
+                            app.start_sessions();
+                            if let Some(menu) = &mut app.menu {
+                                menu.warning = warning;
+                            }
                         }
                     }
                 }
@@ -507,6 +523,9 @@ mod local {
                         sessions_rest = rest.map(|rows| (id, rows));
                         page
                     });
+                    if picking && let Err(err) = &page {
+                        return Err(io::Error::other(format!("Could not load sessions: {err}")).into());
+                    }
                     app.sessions_loaded(id, page, sessions_rest.is_some());
                 }
                 (id, points) = async {
