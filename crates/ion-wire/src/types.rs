@@ -186,6 +186,13 @@ pub struct Message {
     pub parts: Vec<ContentPart>,
 }
 
+impl Message {
+    /// Visible text in order, without reasoning, tool payloads or synthetic separators.
+    pub fn text(&self) -> String {
+        self.parts.iter().filter_map(ContentPart::text).collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,

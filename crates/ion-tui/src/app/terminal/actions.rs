@@ -180,9 +180,8 @@ async fn change(
         Action::Tree(target) => {
             let next = host.tree(session, &target).await?;
             app.save_switch_draft();
-            app.composer.clear();
             if !target.text.is_empty() {
-                app.composer.insert(&target.text);
+                app.restore_prompt(&target.text);
             }
             app.status = Some(
                 if target.text.is_empty() {
@@ -203,8 +202,7 @@ async fn change(
         Action::Fork(target) => {
             let next = host.fork(session, &target).await?;
             app.save_switch_draft();
-            app.composer.clear();
-            app.composer.insert(&target.text);
+            app.restore_prompt(&target.text);
             app.status = Some("Forked session — edit the restored prompt and submit".into());
             return Ok(Some(next));
         }

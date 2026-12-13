@@ -832,13 +832,7 @@ fn lineage_journal(
                 continue;
             };
             if *origin == PromptOrigin::User {
-                let text = input
-                    .parts
-                    .iter()
-                    .filter_map(|part| part.text())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                prompts.push((rec.seq, text));
+                prompts.push((rec.seq, input.text()));
             }
         }
         after = page.last()?.seq;

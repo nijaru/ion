@@ -255,6 +255,23 @@ fn load_more_focuses_the_first_new_filtered_match() {
 }
 
 #[test]
+fn branch_drafts_stay_prompts_when_edited_and_can_be_undone() {
+    for text in ["/quit", "!echo hello", "  !!echo hello", "//literal"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("prior draft");
+        app.restore_prompt(text);
+        key(&mut app, Key::Ctrl('-'));
+        assert_eq!(app.composer.text(), "prior draft");
+        app.restore_prompt(text);
+        burst(&mut app, b" edited\r");
+        assert_eq!(
+            app.next_action(),
+            Some(submit(Intent::Start, &format!("{text} edited")))
+        );
+    }
+}
+
+#[test]
 fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
     use ion_core::{Entry, Record, TurnId, WallMs};
     use ion_runtime::Notice;
@@ -272,7 +289,10 @@ fn fork_menu_lists_user_messages_newest_first_and_returns_target() {
                 key: None,
                 input: Message {
                     role: Role::User,
-                    parts: vec![ContentPart::Text(text.into())],
+                    parts: vec![
+                        ContentPart::Text(text[..2].into()),
+                        ContentPart::Text(text[2..].into()),
+                    ],
                 },
                 wall_ms: WallMs(1),
             },
@@ -334,6 +354,13 @@ fn tree_menu_loads_points_and_returns_target() {
 #[test]
 fn clone_command_queues_a_clone_when_idle() {
     let mut app = TuiApp::new(80, 24);
-    burst(&mut app, b"/clone\r");
+    let mut events = Decoder::default().feed(b"/clone\rnext prompt\r").into();
+    app.input(&mut events).unwrap();
     assert_eq!(app.next_action(), Some(Action::CloneSession));
+    assert_eq!(app.next_action(), None);
+    app.input(&mut events).unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(submit(Intent::Start, "next prompt"))
+    );
 }

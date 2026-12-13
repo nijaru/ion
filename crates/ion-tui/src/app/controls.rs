@@ -110,26 +110,11 @@ impl TuiApp {
             if moved
                 || (!menu && self.menu.is_some())
                 || matches!(self.actions.front(), Some(Action::Exit | Action::Interrupt))
-                || matches!(
+                // Only turn controls may share an input batch. Host actions can
+                // replace the session, draft, or picker before the next key.
+                || !matches!(
                     self.actions.back(),
-                    Some(
-                        Action::New
-                            | Action::Switch(_)
-                            | Action::EditDraft
-                            | Action::ShowLogin
-                            | Action::ShowLogout
-                            | Action::Login(_)
-                            | Action::Logout(_)
-                            | Action::Think(_)
-                            | Action::SaveUiPrefs(_)
-                            | Action::SetSubagents(_)
-                            | Action::SessionInfo
-                            | Action::SessionName(_)
-                            | Action::Reload
-                            | Action::FindModel(_)
-                            | Action::Model(_)
-                            | Action::CycleModel { .. }
-                    )
+                    None | Some(Action::Submit { .. } | Action::Shell(_) | Action::Compact(_) | Action::Resume)
                 )
             {
                 break;
@@ -329,6 +314,11 @@ impl TuiApp {
             return true;
         }
         false
+    }
+
+    pub(super) fn restore_prompt(&mut self, text: &str) {
+        self.composer.replace(0..self.composer.text().len(), text);
+        self.composer.protect_prompt();
     }
 
     pub(super) fn hold_prompt(&mut self, text: &str) {

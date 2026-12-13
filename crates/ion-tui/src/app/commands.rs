@@ -506,12 +506,10 @@ impl TuiApp {
                 let ItemKind::User(msg) = &item.kind else {
                     return None;
                 };
-                let text = msg
-                    .parts
-                    .iter()
-                    .filter_map(|p| p.text())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let text = msg.text();
+                if text.is_empty() {
+                    return None;
+                }
                 let label: String = text.lines().next().unwrap_or("").chars().take(80).collect();
                 Some(PickerRow {
                     id: Choice::Fork(ForkTarget {

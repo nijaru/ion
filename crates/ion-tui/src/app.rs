@@ -2,7 +2,7 @@ use std::{collections::VecDeque, io::Write, time::Instant};
 
 use ion_core::{Entry, ItemKind, Record, Seq, Transcript, TurnId};
 use ion_runtime::{Notice, RuntimeError};
-use ion_wire::{ContentPart, Effort};
+use ion_wire::Effort;
 
 use crate::{
     Composer, Frame, FrameScheduler, Paint, ShadowDiff, TermEvent, ToolDisplay, Viewport,
@@ -488,12 +488,7 @@ impl TuiApp {
         if let Some(item) = self.transcript.items().get(n)
             && let ItemKind::User(msg) | ItemKind::Steer(msg) = &item.kind
         {
-            let text = msg
-                .parts
-                .iter()
-                .filter_map(ContentPart::text)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = msg.text();
             let _ = if matches!(rec.entry, Entry::OperatorStarted { .. }) {
                 self.composer.remember(text)
             } else {
