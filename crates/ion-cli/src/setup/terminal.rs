@@ -8,7 +8,7 @@ use std::{
 
 use ion_coding::{
     auth::CODEX_PROVIDER_ID,
-    config::{ConfigError, Provider, Route, UiSettings, default_model},
+    config::{ConfigError, Provider, Route, default_model},
 };
 use ion_core::{Seq, SessionId, SqliteHistory};
 use ion_runtime::{RuntimeError, Session};
@@ -388,19 +388,27 @@ impl TuiHost for Host<'_> {
         self.change_subagents(session, enabled).await
     }
 
-    fn save_ui_prefs(&self, prefs: UiPrefs) -> std::result::Result<(), String> {
+    fn save_ui_prefs(&self, before: UiPrefs, prefs: UiPrefs) -> std::result::Result<(), String> {
         self.setup
             .home
             .update_config::<_, ConfigError>(|cfg| {
-                cfg.ui = UiSettings {
-                    group_tools: prefs.group_tools,
-                    inline_diffs: prefs.inline_diffs,
-                    show_tokens: prefs.show_tokens,
-                    show_cache_hit: prefs.show_cache_hit,
-                    show_thinking: prefs.show_thinking,
-                    ..cfg.ui
-                };
-                if !self.auto_compact_locked() {
+                let ui = &mut cfg.ui;
+                if prefs.group_tools != before.group_tools {
+                    ui.group_tools = prefs.group_tools;
+                }
+                if prefs.inline_diffs != before.inline_diffs {
+                    ui.inline_diffs = prefs.inline_diffs;
+                }
+                if prefs.show_tokens != before.show_tokens {
+                    ui.show_tokens = prefs.show_tokens;
+                }
+                if prefs.show_cache_hit != before.show_cache_hit {
+                    ui.show_cache_hit = prefs.show_cache_hit;
+                }
+                if prefs.show_thinking != before.show_thinking {
+                    ui.show_thinking = prefs.show_thinking;
+                }
+                if prefs.auto_compact != before.auto_compact && !self.auto_compact_locked() {
                     cfg.compaction.enabled = prefs.auto_compact;
                 }
                 Ok(())

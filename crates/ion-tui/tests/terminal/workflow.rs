@@ -53,7 +53,7 @@ impl TuiHost for Host<'_> {
         }
     }
 
-    fn save_ui_prefs(&self, prefs: UiPrefs) -> Result<(), String> {
+    fn save_ui_prefs(&self, _before: UiPrefs, prefs: UiPrefs) -> Result<(), String> {
         self.saves.borrow_mut().push(prefs);
         Ok(())
     }

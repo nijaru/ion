@@ -22,6 +22,45 @@ pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn toggling_thinking_preserves_other_sessions_settings() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    home.update_config::<_, ion_coding::config::ConfigError>(|cfg| {
+        cfg.ui.show_tokens = true;
+        cfg.ui.inline_diffs = false;
+        cfg.compaction.enabled = false;
+        Ok(())
+    })
+    .unwrap();
+    tty.send("\x14/quit\r").await;
+    tty.done().await;
+    let cfg = home.load().unwrap();
+    assert!(cfg.ui.show_thinking);
+    assert!(cfg.ui.show_tokens);
+    assert!(!cfg.ui.inline_diffs);
+    assert!(!cfg.compaction.enabled);
+}
+
+#[tokio::test]
+async fn failed_settings_save_does_not_invert_the_next_toggle() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    let path = home.path().join("config.json");
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    tty.send("\x14").await;
+    tty.until("Could not save settings").await;
+    fs::write(path, saved).unwrap();
+    tty.send("\x14/quit\r").await;
+    tty.done().await;
+    assert!(home.load().unwrap().ui.show_thinking);
+}
+
+#[tokio::test]
 async fn tty_continuity_and_settings_use_the_saved_config() {
     use ion_runtime::ScriptedProvider;
     use ion_wire::{Response, StopReason};

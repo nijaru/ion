@@ -237,7 +237,9 @@ pub trait TuiHost {
         Err("Subagent configuration is unavailable".into())
     }
 
-    fn save_ui_prefs(&self, _prefs: UiPrefs) -> Result<(), String> {
+    /// Persist only changes from this input batch, not stale values from
+    /// other sessions that share the same preferences file.
+    fn save_ui_prefs(&self, _before: UiPrefs, _prefs: UiPrefs) -> Result<(), String> {
         Ok(())
     }
 

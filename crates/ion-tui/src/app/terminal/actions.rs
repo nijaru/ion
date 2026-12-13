@@ -6,13 +6,15 @@ pub(super) async fn save_prefs(
     session: &Session,
     host: &impl TuiHost,
     app: &mut TuiApp,
+    before: UiPrefs,
     prefs: UiPrefs,
 ) -> Result<(), String> {
-    if let Err(err) = host.save_ui_prefs(prefs) {
-        if let Some(s) = &app.footer.settings {
-            app.auto_compact = s.auto_compact;
-        }
+    if let Err(err) = host.save_ui_prefs(before, prefs) {
+        app.apply_ui_prefs(before);
         return Err(err);
+    }
+    if prefs.auto_compact == before.auto_compact {
+        return Ok(());
     }
     let enabled = prefs.auto_compact && !host.auto_compact_locked();
     session.set_auto_compact(enabled).await.map_err(notice)?;

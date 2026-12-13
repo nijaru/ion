@@ -5,7 +5,7 @@ use std::fs;
 use clap::Parser;
 use ion_coding::{
     ChildEnv,
-    config::{Config, IonHome, Route},
+    config::{Config, IonHome, Route, UiSettings},
     mcp::McpConfig,
 };
 use ion_core::Seq;
@@ -423,7 +423,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         auto_compact: false,
         ..UiPrefs::default()
     };
-    host.save_ui_prefs(prefs).unwrap();
+    host.save_ui_prefs(host.ui_prefs(), prefs).unwrap();
     assert_eq!(host.ui_prefs(), prefs);
     let cfg = setup.home.load().unwrap();
     assert_eq!(

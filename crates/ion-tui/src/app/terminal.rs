@@ -224,6 +224,7 @@ mod local {
                 // Return custody to the session owner; the CLI stops and joins.
                 return Ok(None);
             }
+            let before = app.ui_prefs();
             app.input(events)?;
             if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit))
                 && let Some(cancel) = &recovery
@@ -245,7 +246,7 @@ mod local {
                 .position(|a| matches!(a, Action::SaveUiPrefs(_)));
             if let Some(i) = save
                 && let Some(Action::SaveUiPrefs(prefs)) = app.actions.remove(i)
-                && let Err(err) = save_prefs(session, host, app, prefs).await
+                && let Err(err) = save_prefs(session, host, app, before, prefs).await
             {
                 let msg = format!("Could not save settings: {err}");
                 if exiting {
