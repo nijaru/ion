@@ -491,12 +491,7 @@ impl TuiApp {
             let text = msg
                 .parts
                 .iter()
-                .filter_map(|p| match p {
-                    ContentPart::Text(s) | ContentPart::ResponsesText { text: s, .. } => {
-                        Some(s.as_str())
-                    }
-                    _ => None,
-                })
+                .filter_map(ContentPart::text)
                 .collect::<Vec<_>>()
                 .join("\n");
             let _ = if matches!(rec.entry, Entry::OperatorStarted { .. }) {

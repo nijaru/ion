@@ -460,27 +460,23 @@ impl TuiApp {
     }
 
     fn copy_answer(&mut self) {
-        let text = self.transcript.items().iter().rev().find_map(|item| {
-            let ItemKind::Assistant(msg) = &item.kind else {
-                return None;
-            };
-            let text = msg
-                .parts
-                .iter()
-                .filter_map(ion_wire::ContentPart::text)
-                .collect::<Vec<_>>()
-                .join("\n");
-            (!text.is_empty()).then_some(text)
-        });
-        match text {
-            Some(text) if text.len() <= 64 * 1024 => {
-                self.copy = Some(text);
-                self.status = Some("Clipboard copy requested".into());
-            }
-            Some(_) => self.status = Some("Assistant text exceeds 64 KiB clipboard limit".into()),
-            None => self.status = Some("No committed assistant text to copy".into()),
-        }
         self.scheduler.immediate();
+        let mut text = String::new();
+        if let Some(msg) = self.transcript.last_reply() {
+            for part in msg.parts.iter().filter_map(ion_wire::ContentPart::text) {
+                if text.len() + part.len() > crate::screen::CLIPBOARD_LIMIT {
+                    self.status = Some("Assistant text exceeds 64 KiB clipboard limit".into());
+                    return;
+                }
+                text.push_str(part);
+            }
+        }
+        if text.trim().is_empty() {
+            self.status = Some("No committed assistant text to copy".into());
+        } else {
+            self.copy = Some(text);
+            self.status = Some("Clipboard copy requested".into());
+        }
     }
 
     pub(super) fn cycle_thinking(&mut self) {

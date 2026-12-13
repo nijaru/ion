@@ -6,6 +6,29 @@ use super::{
 };
 
 #[tokio::test]
+async fn copy_replays_the_committed_answer_as_osc52() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "copy.db"]));
+    tty.ready().await;
+    tty.send("fixture\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "hello\nworld").await;
+    tty.until("world").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "copy.db"]));
+    tty.ready().await;
+    tty.send("/copy\r").await;
+    tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
+    tty.until("Clipboard copy requested").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn history_finds_and_copies_the_middle_of_a_saved_log_without_rerunning_it() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

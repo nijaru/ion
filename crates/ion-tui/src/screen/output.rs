@@ -8,6 +8,8 @@ mod clipboard;
 mod inline;
 use ansi::{attributes, position};
 
+pub(crate) const CLIPBOARD_LIMIT: usize = 64 * 1024;
+
 const BEGIN: &[u8] = b"\x1b[?2026h";
 const END: &[u8] = b"\x1b[?2026l";
 const ROW_BYTES: usize = 16 * 1024;

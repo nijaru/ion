@@ -1,5 +1,72 @@
 use super::*;
 
+#[test]
+fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
+    use ion_core::{AttemptId, Entry, Record};
+    use ion_wire::{ContentPart, Message, Role, StopReason};
+
+    let mut app = TuiApp::new(80, 24);
+    let copy = |app: &mut TuiApp, parts, stop| {
+        let rev = app.transcript.rev();
+        assert!(app.transcript.apply(&Record {
+            seq: Seq(rev.0 + 1),
+            entry: Entry::AssistantCommitted {
+                turn: TurnId(1),
+                attempt: AttemptId(rev.0 + 1),
+                input_rev: rev,
+                msg: Message {
+                    role: Role::Assistant,
+                    parts
+                },
+                stop,
+                usage: None,
+                response_id: None,
+            },
+        }));
+        app.transcript.set_live(tail("provisional"));
+        app.run_command("/copy");
+        app.copy.take()
+    };
+    let parts = vec![
+        ContentPart::Text("  hel".into()),
+        ContentPart::Reasoning {
+            text: "private".into(),
+            sig: None,
+            source: None,
+        },
+        ContentPart::ResponsesText {
+            text: "lo\n".into(),
+            refusal: false,
+            replay: None,
+        },
+    ];
+    assert_eq!(
+        copy(&mut app, parts, StopReason::EndTurn).as_deref(),
+        Some("  hello\n")
+    );
+    let tool = vec![
+        ContentPart::Text(" ".into()),
+        ContentPart::ToolCall {
+            id: "1".into(),
+            name: "read".into(),
+            args: Default::default(),
+            replay: None,
+        },
+    ];
+    assert_eq!(
+        copy(&mut app, tool, StopReason::ToolUse).as_deref(),
+        Some("  hello\n")
+    );
+    assert_eq!(copy(&mut app, vec![], StopReason::EndTurn), None);
+    assert_eq!(
+        app.status.as_deref(),
+        Some("No committed assistant text to copy")
+    );
+    let long = ContentPart::Text("x".repeat(65537));
+    assert_eq!(copy(&mut app, vec![long], StopReason::EndTurn), None);
+    assert!(app.status.as_deref().unwrap().contains("64 KiB"));
+}
+
 fn row(i: usize, label: String) -> crate::PickerRow<crate::SessionTarget> {
     crate::PickerRow {
         id: crate::SessionTarget {

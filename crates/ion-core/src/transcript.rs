@@ -132,6 +132,7 @@ impl ActiveTool {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Transcript {
     items: Vec<Item>,
+    reply: Option<usize>,
     live: LiveTail,
     rev: Seq,
 }
@@ -143,6 +144,14 @@ impl Transcript {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Latest committed assistant reply, excluding textless intermediate steps.
+    pub fn last_reply(&self) -> Option<&Message> {
+        match &self.items[self.reply?].kind {
+            ItemKind::Assistant(msg) => Some(msg),
+            _ => unreachable!("only assistant commits set the reply index"),
+        }
     }
 
     pub fn live(&self) -> &LiveTail {
@@ -176,8 +185,17 @@ impl Transcript {
                 parts: vec![ion_wire::ContentPart::Text(operator_label(call))],
             })),
             Entry::SteerAdmitted { input, .. } => Some(ItemKind::Steer(input.clone())),
-            Entry::AssistantCommitted { msg, .. } => {
+            Entry::AssistantCommitted { msg, stop, .. } => {
                 self.live = LiveTail::default();
+                // An empty final reply supersedes the previous answer; a tool-only step does not.
+                if *stop == ion_wire::StopReason::EndTurn
+                    || msg
+                        .parts
+                        .iter()
+                        .any(|p| p.text().is_some_and(|s| !s.trim().is_empty()))
+                {
+                    self.reply = Some(self.items.len());
+                }
                 Some(ItemKind::Assistant(msg.clone()))
             }
             Entry::ToolResult {

@@ -7,7 +7,7 @@ use super::{ShadowDiff, WriteStatus};
 impl<W: Write> ShadowDiff<W> {
     pub(crate) fn request_clipboard(&mut self, text: &str) -> io::Result<WriteStatus> {
         self.require_idle()?;
-        if text.len() > 64 * 1024 {
+        if text.len() > super::CLIPBOARD_LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Clipboard text exceeds 64 KiB",

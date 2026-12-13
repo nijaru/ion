@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 mod modes;
 mod output;
 pub(crate) use modes::Modes;
-pub(crate) use output::RowStatus;
+pub(crate) use output::{CLIPBOARD_LIMIT, RowStatus};
 pub use output::{ShadowDiff, WriteStatus};
 
 pub(crate) fn terminal_size(w: u16, h: u16) -> (u16, u16) {
