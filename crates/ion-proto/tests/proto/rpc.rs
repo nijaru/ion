@@ -349,6 +349,15 @@ async fn oversized_and_invalid_lines_are_rejected_and_reader_recovers() {
         .unwrap();
     assert_eq!(client.recv().await.0["code"], "frame_too_large");
     assert_eq!(client.recv().await.0["code"], "invalid_request");
+    for req in [
+        json!({"cmd":"unknown", "id":"unsupported"}),
+        json!({"id":"invalid", "cmd":"submit", "text":42}),
+    ] {
+        client.send(req.clone()).await;
+        let err = client.recv().await.0;
+        assert_eq!(err["code"], "invalid_request");
+        assert_eq!(err["id"], req["id"]);
+    }
     client.send(json!({"id":"status", "cmd":"status"})).await;
     assert_eq!(client.reply("status").await["rev"], 0);
     client.eof().await;

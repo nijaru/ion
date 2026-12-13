@@ -3,6 +3,32 @@ use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
 
 use super::*;
 
+#[test]
+fn invalid_frames_cannot_claim_an_ambiguous_request_id() {
+    for buf in [
+        r#"{"id":"first","cmd":"unknown","id":"second"}"#,
+        r#"{"id":"first","cmd":"unknown"} trailing"#,
+        r#"["first"]"#,
+    ] {
+        assert!(matches!(decode(buf.as_bytes()), Err((None, _))));
+    }
+}
+
+#[test]
+fn oversized_reply_keeps_the_request_id() {
+    let err = ProtoError::Io(io::Error::other("x".repeat(MAX_LINE_BYTES)));
+    let buf = reply(Some("caller".into()), Err(err)).unwrap();
+    let msg: Reply = serde_json::from_slice(&buf).unwrap();
+    assert_eq!(msg.id.as_deref(), Some("caller"));
+    assert!(matches!(
+        msg.response,
+        Response::Error {
+            code: ErrorCode::FrameTooLarge,
+            ..
+        }
+    ));
+}
+
 #[tokio::test]
 async fn full_reply_queue_keeps_submit_unadmitted_until_a_slot_is_free() {
     let rt = Runtime::builder(

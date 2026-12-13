@@ -140,6 +140,23 @@ type InFlight<'a> = futures_util::stream::FuturesUnordered<
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize, ProtoError>> + Send + 'a>>,
 >;
 
+fn decode(buf: &[u8]) -> Result<Request, (Option<String>, ProtoError)> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        id: String,
+    }
+
+    serde_json::from_slice(buf).map_err(|err| {
+        // Recover correlation only from an intact object with one valid id.
+        let id = if buf.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+            serde_json::from_slice::<Header>(buf).ok().map(|h| h.id)
+        } else {
+            None
+        };
+        (id, err.into())
+    })
+}
+
 async fn commands(
     session: &Session,
     reader: &mut (impl AsyncBufRead + Unpin),
@@ -168,11 +185,11 @@ async fn commands(
                 let (req, bytes) = match req {
                     Ok(None) => return Ok(End::Eof),
                     Ok(Some(n)) => {
-                        let req = serde_json::from_slice::<Request>(&line.buf).map_err(Into::into);
+                        let req = decode(&line.buf);
                         line.buf.clear();
                         (req, n)
                     }
-                    Err(err) if err.kind() == io::ErrorKind::InvalidData => (Err(ProtoError::FrameTooLarge), 0),
+                    Err(err) if err.kind() == io::ErrorKind::InvalidData => (Err((None, ProtoError::FrameTooLarge)), 0),
                     Err(err) => return Err(err.into()),
                 };
                 if !matches!(&req, Ok(Request { cmd: Command::Close { .. }, .. })) {
@@ -188,8 +205,8 @@ async fn commands(
                 }
                 let Request { id, cmd } = match req {
                     Ok(req) => req,
-                    Err(err) => {
-                        let buf = reply(None, Err(err))?;
+                    Err((id, err)) => {
+                        let buf = reply(id, Err(err))?;
                         let tx = tx.clone();
                         in_flight.push(Box::pin(async move {
                             let slot = tx
@@ -478,19 +495,23 @@ fn reply(id: Option<String>, out: Result<Response, ProtoError>) -> Result<Vec<u8
             },
         },
     };
-    match encode(&Reply { id, response }, MAX_LINE_BYTES) {
-        Err(ProtoError::FrameTooLarge) => encode(
-            &Reply {
-                id: None,
-                response: Response::Error {
-                    code: ErrorCode::FrameTooLarge,
-                    message: "response exceeds the byte limit".into(),
-                    blocked_seq: None,
-                    min_bytes: None,
-                },
-            },
-            MAX_LINE_BYTES,
-        ),
+    let mut msg = Reply { id, response };
+    match encode(&msg, MAX_LINE_BYTES) {
+        Err(ProtoError::FrameTooLarge) => {}
+        out => return out,
+    }
+    msg.response = Response::Error {
+        code: ErrorCode::FrameTooLarge,
+        message: "response exceeds the byte limit".into(),
+        blocked_seq: None,
+        min_bytes: None,
+    };
+    match encode(&msg, MAX_LINE_BYTES) {
+        Err(ProtoError::FrameTooLarge) => {
+            // Only the identifier itself can still exceed the frame budget.
+            msg.id = None;
+            encode(&msg, MAX_LINE_BYTES)
+        }
         out => out,
     }
 }
