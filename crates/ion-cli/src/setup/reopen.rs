@@ -4,7 +4,10 @@ use std::{
 };
 
 use ion_coding::config::IonHome;
-use ion_core::{Seq, SessionId, SqliteHistory, sqlite::ReopenState};
+use ion_core::{
+    Seq, SessionId, SqliteHistory, SqliteJournal,
+    sqlite::{ForkCut, ReopenState},
+};
 use ion_wire::ModelRef;
 
 use super::{input, terminal::sessions::recent, workspace};
@@ -164,7 +167,20 @@ impl Target {
     }
 }
 
-/// A path is still a path, except for an explicit id: selector or a bare UUID fragment.
+const FORK_PREFIX: &str = "fork-";
+
+pub(super) fn fork_journal(
+    src: &Path,
+    dir: &Path,
+    cut: &ForkCut,
+) -> std::result::Result<(PathBuf, SessionId), String> {
+    let id = SessionId(format!("{FORK_PREFIX}{}", uuid::Uuid::now_v7()));
+    let dst = dir.join(format!("{}.db", id.0));
+    SqliteJournal::fork_journal(src, &dst, id.clone(), cut).map_err(|err| err.to_string())?;
+    Ok((dst, id))
+}
+
+/// A path is still a path, except for an explicit id: selector or a bare session ID fragment.
 /// The latter must refer to an existing journal; it can never create a file.
 pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf, SessionId)>> {
     let Some(raw) = arg.to_str() else {
@@ -174,7 +190,11 @@ pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf,
         id
     } else if !arg.try_exists()?
         && raw.len() >= 8
-        && raw.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        && raw
+            .strip_prefix(FORK_PREFIX)
+            .unwrap_or(raw)
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() || c == b'-')
     {
         raw
     } else {
@@ -209,15 +229,20 @@ pub(crate) fn resolve_arg(home: &IonHome, arg: &Path) -> Result<Option<(PathBuf,
             partial.push((path, hdr.session));
         }
     }
-    let mut matches = if exact.is_empty() { partial } else { exact };
-    match matches.len() {
-        0 => Err(input(format!("No saved session matches {query}")).into()),
-        1 => Ok(matches.pop()),
-        _ => Err(input(format!(
-            "Ambiguous session ID {query}; use a unique full ID or path"
-        ))
-        .into()),
+    let matches = if exact.is_empty() { partial } else { exact };
+    let mut matches = matches.into_iter();
+    let Some((path, id)) = matches.next() else {
+        return Err(input(format!("No saved session matches {query}")).into());
+    };
+    if matches.len() == 0 {
+        return Ok(Some((path, id)));
     }
+    let hint = if matches.all(|(_, other)| other == id) {
+        "multiple journals share this ID; use a journal path"
+    } else {
+        "use a unique full ID or path"
+    };
+    Err(input(format!("Ambiguous session ID {query}; {hint}")).into())
 }
 
 pub(super) fn route_id(model: &ModelRef) -> String {

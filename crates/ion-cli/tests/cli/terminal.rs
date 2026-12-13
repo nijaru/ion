@@ -27,6 +27,8 @@ mod progress;
 mod recovery;
 #[path = "terminal/routes.rs"]
 mod routes;
+#[path = "terminal/session_ids.rs"]
+mod session_ids;
 #[path = "terminal/sessions.rs"]
 mod sessions;
 #[path = "terminal/shell.rs"]

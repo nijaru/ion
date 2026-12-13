@@ -12,7 +12,7 @@ use ion_coding::{
     config::{ConfigError, Provider, Route, UiSettings, default_model},
 };
 use ion_core::{
-    Entry, PromptOrigin, Seq, SessionId, SqliteHistory, SqliteJournal, WallMs,
+    Entry, PromptOrigin, Seq, SessionId, SqliteHistory, WallMs,
     sqlite::{Lineage, SessionHeader},
 };
 use ion_runtime::{RuntimeError, Session};
@@ -27,7 +27,7 @@ use crate::{Result, args::Cli, auth};
 
 use super::{
     Open, Setup, Target, ToolScope, build_provider, credential_names, discover, input, model_ref,
-    reopen::{Saved, route_id},
+    reopen::{Saved, fork_journal, route_id},
 };
 
 mod files;
@@ -155,25 +155,19 @@ impl<'a> Host<'a> {
         new_id: SessionId,
         through: Seq,
     ) -> std::result::Result<Session, String> {
-        let dst = tokio::task::spawn_blocking(move || std::fs::canonicalize(dst))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
-        let header_dst = dst.clone();
-        let workspace = tokio::task::spawn_blocking(move || {
-            SqliteHistory::open(&header_dst)
-                .and_then(|h| h.header())
-                .map(|h| h.workspace)
+        let row = tokio::task::spawn_blocking(move || -> Result<_> {
+            let path = std::fs::canonicalize(dst)?;
+            let workspace = SqliteHistory::open(&path)?.header()?.workspace;
+            Ok(SessionTarget {
+                path,
+                id: new_id,
+                rev: through,
+                workspace,
+            })
         })
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
-        let row = SessionTarget {
-            path: dst,
-            id: new_id,
-            rev: through,
-            workspace,
-        };
         self.open_at(current, Some(&row))
             .await
             .map_err(|err| err.to_string())
@@ -627,10 +621,7 @@ impl TuiHost for Host<'_> {
                     .last()
                     .map_or(Seq(0), |(rev, _)| *rev);
                 let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
-                let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(src, &dst, new_id.clone(), &cut)
-                    .map_err(|err| err.to_string())?;
+                let (dst, new_id) = fork_journal(src, &dir, &cut)?;
                 Ok((dst, new_id, through))
             })
             .await
@@ -774,11 +765,7 @@ impl TuiHost for Host<'_> {
                 if history.rev().map_err(|err| err.to_string())? == through {
                     return Ok((src, cut.session));
                 }
-                let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
-                let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(&src, &dst, new_id.clone(), &cut)
-                    .map_err(|err| err.to_string())?;
-                Ok((dst, new_id))
+                fork_journal(&src, &dir, &cut)
             })
             .await
             .map_err(|err| err.to_string())??;
@@ -796,10 +783,7 @@ impl TuiHost for Host<'_> {
                 let history = binding.open().map_err(|err| err.to_string())?;
                 let through = history.rev().map_err(|err| err.to_string())?;
                 let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                let new_id = SessionId(format!("fork-{}", uuid::Uuid::now_v7()));
-                let dst = dir.join(format!("{}.db", new_id.0));
-                SqliteJournal::fork_journal(src, &dst, new_id.clone(), &cut)
-                    .map_err(|err| err.to_string())?;
+                let (dst, new_id) = fork_journal(src, &dir, &cut)?;
                 Ok((dst, new_id, through))
             })
             .await
