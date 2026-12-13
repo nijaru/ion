@@ -131,12 +131,14 @@ async fn fixture() {
             model: ModelId("fixture".into()),
         },
     )
-    .cwd(workspace.path())
-    .tools(if scenario == "compact" {
-        vec![Arc::new(ion_runtime::CompactTool)]
-    } else {
-        Vec::new()
-    })
+    .cwd(workspace.path());
+    let runtime = match scenario.as_str() {
+        "phone" => runtime
+            .context_window(262_000)
+            .effort(ion_wire::Effort::High),
+        "compact" => runtime.tools(vec![Arc::new(ion_runtime::CompactTool)]),
+        _ => runtime,
+    }
     .build()
     .unwrap();
     let session = if scenario == "resume" {
@@ -409,6 +411,24 @@ fn input_drained_after_settlement_cannot_overtake_a_follow_up() {
             text: "newer".into()
         })
     );
+}
+
+#[test]
+fn phone_resize_preserves_draft_context_and_effort() {
+    let mut pty = Pty::open("phone");
+    pty.wait_for("fixture · high");
+    pty.send("draft");
+    pty.wait_for("draft");
+    pty.resize(22, 44);
+    pty.wait_for("draft");
+    pty.wait_for("0/262k");
+    pty.wait_for("fixture · high");
+    pty.resize(100, 24);
+    pty.wait_for("draft");
+    pty.wait_for("fixture · high");
+    pty.send("\x03/quit\r");
+    pty.wait_for("ION_FIXTURE_OK");
+    pty.finish();
 }
 
 #[test]

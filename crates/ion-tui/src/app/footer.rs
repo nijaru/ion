@@ -77,7 +77,7 @@ impl Footer {
         opts: StatusOptions,
         thinking: bool,
         queued: usize,
-    ) -> [Option<Row>; 2] {
+    ) -> Vec<Row> {
         let queue = (queued > 0).then(|| format!("{queued} queued"));
         let badges = [
             self.read_only.then_some("read-only"),
@@ -88,11 +88,7 @@ impl Footer {
                 .then_some("no-compact"),
             thinking.then_some("thinking"),
             queue.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
+        ];
         let (model, right) = self.model();
         let ctx = self.context(usage);
         let (text, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
@@ -103,46 +99,58 @@ impl Footer {
             .filter(|_| opts.show_cache_hit)
             .and_then(usage::cache_hit)
             .map(|pct| format!("{pct:.0}% cached"));
-        let telemetry = [tokens.as_deref(), cache.as_deref()];
-
+        let stats = std::iter::once((text.as_str(), style)).chain(
+            [cost.as_deref(), tokens.as_deref(), cache.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(|s| (s, DIM)),
+        );
+        let badges = badges.into_iter().flatten().map(|s| (s, DIM));
+        let dir = std::iter::once((self.dir.as_str(), DIM));
         let mut left = Row::default();
-        append(&mut left, &self.dir, DIM);
-        append(&mut left, &text, style);
-        for s in [cost.as_deref(), telemetry[0], telemetry[1]]
-            .into_iter()
-            .flatten()
-        {
-            append(&mut left, s, DIM);
+        for (s, style) in dir.clone().chain(stats.clone()).chain(badges.clone()) {
+            append(&mut left, s, style);
         }
-        append(&mut left, &badges, DIM);
         if fits(&left, &right, w) {
-            return [Some(split(left, &right, w)), None];
+            return vec![split(left, &right, w)];
         }
 
-        let mut ws = Row::default();
-        append(&mut ws, &self.dir, DIM);
-        append(&mut ws, &badges, DIM);
-        let wrap = h >= 8 && !ws.spans.is_empty();
+        let workspace = dir.chain(badges);
+        if h >= 12 {
+            return stack(
+                w,
+                usize::from((h / 4).min(5)),
+                wrap(w, workspace),
+                wrap(w, stats),
+                &model,
+                &right,
+            );
+        }
+
         let short = match ctx {
             Some(ctx @ Context::Window { .. }) => ctx.label(),
             _ => text.clone(),
         };
         let (mut left, right) =
             priority(w, &right, &model, [&text, &short], style, cost.as_deref());
-        if wrap {
-            for s in telemetry.into_iter().flatten() {
+        if h >= 8 {
+            let mut ws = Row::default();
+            for (s, style) in workspace {
+                append(&mut ws, s, style);
+            }
+            if ws.spans.is_empty() {
+                return vec![split(left, &right, w)];
+            }
+            for s in [tokens.as_deref(), cache.as_deref()].into_iter().flatten() {
                 let mut next = left.clone();
                 append(&mut next, s, DIM);
                 if fits(&next, &right, w) {
                     left = next;
                 }
             }
-            [
-                Some(Row::plain(clip(&ws.text(), w), DIM)),
-                Some(split(left, &right, w)),
-            ]
+            vec![Row::plain(clip(&ws.text(), w), DIM), split(left, &right, w)]
         } else {
-            [Some(split(left, &right, w)), None]
+            vec![split(left, &right, w)]
         }
     }
 
@@ -275,6 +283,72 @@ impl Context {
             }
             _ => (label, DIM),
         }
+    }
+}
+
+fn wrap<'a>(w: u16, fields: impl Iterator<Item = (&'a str, Style)>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut row = Row::default();
+    for (s, style) in fields.filter(|(s, _)| !s.is_empty()) {
+        let s = clip(s, w);
+        if !row.spans.is_empty() && cols(&row, w) + 3 + width(&s, w) > usize::from(w) {
+            rows.push(std::mem::take(&mut row));
+        }
+        append(&mut row, &s, style);
+    }
+    if !row.spans.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+fn stack(
+    w: u16,
+    limit: usize,
+    mut rows: Vec<Row>,
+    mut usage: Vec<Row>,
+    model: &str,
+    right: &str,
+) -> Vec<Row> {
+    // Keep the workspace, context and model ahead of extra badges and telemetry.
+    let shared = rows.len() + usage.len() <= limit
+        && usage
+            .last()
+            .or(rows.last())
+            .is_some_and(|row| fits(row, right, w));
+    let room = limit - usize::from(!right.is_empty() && !shared);
+    if rows.len() + usage.len() == room + 1
+        && let (Some(last), Some(first)) = (rows.last_mut(), usage.first())
+        && cols(last, w) + 3 + cols(first, w) <= usize::from(w)
+    {
+        last.push(" · ", DIM);
+        last.spans.extend(usage.remove(0).spans);
+    }
+    rows.truncate(room.saturating_sub(usage.len()).max(1));
+    usage.truncate(room - rows.len());
+    rows.extend(usage);
+    if !right.is_empty() {
+        if let Some(last) = rows.last_mut()
+            && fits(last, right, w)
+        {
+            *last = split(std::mem::take(last), right, w);
+        } else {
+            rows.push(split(Row::default(), &clip_model(model, right, w), w));
+        }
+    }
+    rows
+}
+
+fn clip_model(model: &str, right: &str, w: u16) -> String {
+    if width(right, w) <= usize::from(w) {
+        return right.into();
+    }
+    let suffix = &right[model.len()..];
+    let room = usize::from(w).saturating_sub(width(suffix, w));
+    if room >= 8 {
+        format!("{}{suffix}", clip(model, room as u16))
+    } else {
+        clip(model, w)
     }
 }
 

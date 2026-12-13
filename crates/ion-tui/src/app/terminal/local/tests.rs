@@ -64,8 +64,6 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     let line = |app: &TuiApp| {
         app.footer
             .lines(100, 24, &app.usage, app.status_options, false, 0)[0]
-            .clone()
-            .unwrap()
             .text()
     };
     let row = line(&app);

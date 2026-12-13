@@ -196,6 +196,30 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
             let x = before.chars().count();
             assert_eq!(frame.cells()[usize::from((h - 1) * w) + x].style, WARN);
         }
+        for w in [40, 32, 24, 36] {
+            app.resize(w, 44);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let rows = layout
+                .footer
+                .clone()
+                .map(|y| row(&frame, y))
+                .collect::<Vec<_>>();
+            assert!((3..=5).contains(&rows.len()), "{w}: {rows:?}");
+            for field in [ws, stats, "↑210k ↓0", "74% cached", right] {
+                assert!(
+                    rows.iter().any(|r| r.contains(field)),
+                    "{w}: {field}: {rows:?}"
+                );
+            }
+            assert_eq!(frame.cursor(), Some((2, layout.footer.start - 2)));
+            let y = layout.footer.start as usize
+                + rows.iter().position(|r| r.starts_with(stats)).unwrap();
+            assert_eq!(frame.cells()[y * usize::from(w)].style, WARN);
+        }
+        app.status_options = crate::StatusOptions::default();
+        app.resize(80, 24);
+        assert_eq!(app.dock_layout().footer, 23..24);
         app.resize(32, 8);
         app.open_menu(crate::app::commands::MenuKind::Model, Vec::new(), None);
         let layout = app.dock_layout();

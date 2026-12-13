@@ -671,11 +671,11 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             let row = &app.live_rows.slices()[1][0];
             assert_eq!(row.text(), "  │ **thought**");
             assert_eq!(row.spans[1].style, THINK);
-            assert!(
+            assert_eq!(
                 app.footer
                     .lines(80, 24, &app.usage, app.status_options, app.thinking, 0)[0]
-                    .as_ref()
-                    .is_some_and(|row| row.text() == "thinking")
+                    .text(),
+                "thinking"
             );
         } else {
             assert!(app.live_rows.slices()[1].is_empty());

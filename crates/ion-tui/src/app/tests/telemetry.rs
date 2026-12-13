@@ -59,8 +59,6 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     let line = |app: &TuiApp| {
         app.footer
             .lines(120, 24, &app.usage, app.status_options, false, 0)[0]
-            .as_ref()
-            .unwrap()
             .text()
     };
     for (prompt, footer, summary) in [

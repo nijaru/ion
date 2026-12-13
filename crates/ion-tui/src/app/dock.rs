@@ -18,7 +18,7 @@ pub(super) struct DockLayout {
     pub live: Range<u16>,
     pub inline_rows: Vec<Row>,
     footer: Range<u16>,
-    footer_rows: [Option<Row>; 3],
+    footer_rows: Vec<Row>,
     dock: Option<BottomDock>,
 }
 
@@ -84,7 +84,7 @@ impl TuiApp {
                 live: self.viewer_header_rows()..h,
                 inline_rows: Vec::new(),
                 footer: h..h,
-                footer_rows: [None, None, None],
+                footer_rows: Vec::new(),
                 dock: None,
             };
         }
@@ -112,7 +112,7 @@ impl TuiApp {
             };
             Row::plain(text, DIM)
         });
-        let [first, second] = if h > 1
+        let mut footer_rows = if h > 1
             && (self.menu.is_none()
                 || h >= 9
                     && self
@@ -134,10 +134,12 @@ impl TuiApp {
                 footer_queued,
             )
         } else {
-            [None, None]
+            Vec::new()
         };
-        let footer_rows = [hint, first, second];
-        let footer = take(&mut y, footer_rows.iter().flatten().count() as u16);
+        if let Some(hint) = hint {
+            footer_rows.insert(0, hint);
+        }
+        let footer = take(&mut y, footer_rows.len() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
@@ -313,11 +315,7 @@ impl TuiApp {
                 }
             }
         }
-        for (y, row) in layout
-            .footer
-            .clone()
-            .zip(layout.footer_rows.iter().flatten())
-        {
+        for (y, row) in layout.footer.clone().zip(&layout.footer_rows) {
             frame.put_spans(0, y, &row.spans, w);
         }
     }

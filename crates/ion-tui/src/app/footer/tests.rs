@@ -72,12 +72,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     f.meta.context_window = Some(262_144);
     let mut u = SessionUsage::default();
     let opts = StatusOptions::default();
-    let line = |f: &Footer, u: &SessionUsage| {
-        f.lines(80, 24, u, opts, false, 0)[0]
-            .clone()
-            .unwrap()
-            .text()
-    };
+    let line = |f: &Footer, u: &SessionUsage| f.lines(80, 24, u, opts, false, 0)[0].text();
     f.meta.pricing = Some(Default::default());
     assert!(line(&f, &u).starts_with("project (main) · 0/262k  "));
     u.totals = ion_wire::Usage {
@@ -103,7 +98,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
             input,
             ..Default::default()
         });
-        let [Some(row), None] = f.lines(80, 24, &u, opts, false, 0) else {
+        let [row] = &f.lines(80, 24, &u, opts, false, 0)[..] else {
             unreachable!()
         };
         assert!(
@@ -153,7 +148,7 @@ fn cost_precision_and_telemetry_are_independent() {
             (1.25, " · $1.25"),
         ] {
             u.cost_usd = cost;
-            let [Some(row), None] = f.lines(100, 24, &u, opts, false, 0) else {
+            let [row] = &f.lines(100, 24, &u, opts, false, 0)[..] else {
                 unreachable!()
             };
             let left = row.text();
@@ -166,19 +161,46 @@ fn cost_precision_and_telemetry_are_independent() {
 }
 
 #[test]
+fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
+    let mut f = footer();
+    f.dir = "猫の作業場所 (feature/very-long-branch-name)".into();
+    f.settings.as_mut().unwrap().model.model.0 = "very-long-model-name-with-a-version".into();
+    f.meta.context_window = Some(262_144);
+    f.read_only = true;
+    f.ephemeral = true;
+    let usage = SessionUsage::default();
+    for w in 20..=44 {
+        let rows = f.lines(w, 48, &usage, StatusOptions::default(), true, 2);
+        assert!(rows.len() <= 5);
+        let lines: Vec<_> = rows.iter().map(Row::text).collect();
+        for field in [
+            "read-only",
+            "ephemeral",
+            "thinking",
+            "2 queued",
+            "0/262k",
+            " · high",
+        ] {
+            assert!(
+                lines.iter().any(|l| l.contains(field)),
+                "{w}: {field}: {lines:?}"
+            );
+        }
+        assert!(lines.iter().all(|l| width(l, w) <= usize::from(w)));
+    }
+}
+
+#[test]
 fn footer_uses_display_width_and_keeps_the_model_visible() {
     let mut f = footer();
     let u = SessionUsage::default();
     let opts = StatusOptions::default();
     assert_eq!(
-        f.lines(40, 24, &u, opts, false, 0)[0]
-            .as_ref()
-            .unwrap()
-            .text(),
+        f.lines(40, 24, &u, opts, false, 0)[0].text(),
         "project (main)               qwen · high"
     );
     f.multi_provider = true;
-    let [Some(ws), Some(model)] = f.lines(23, 8, &u, opts, true, 0) else {
+    let [ws, model] = &f.lines(23, 8, &u, opts, true, 0)[..] else {
         unreachable!()
     };
     assert_eq!(ws.text(), "project (main) · think…");
@@ -188,8 +210,8 @@ fn footer_uses_display_width_and_keeps_the_model_visible() {
     f.multi_provider = false;
     f.settings.as_mut().unwrap().model.model.0 = "猫a".into();
     for w in 1..30 {
-        for h in [7, 8] {
-            for row in f.lines(w, h, &u, opts, false, 0).into_iter().flatten() {
+        for h in [7, 8, 12, 24, 48] {
+            for row in f.lines(w, h, &u, opts, false, 0) {
                 assert!(width(&row.text(), w) <= usize::from(w), "{row:?}");
             }
         }
