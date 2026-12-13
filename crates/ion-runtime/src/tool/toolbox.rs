@@ -42,7 +42,13 @@ impl Toolbox {
         let unavailable = || ToolError::InvalidArgs("optional tool not available".into());
         let scope = ctx.scope.as_ref().ok_or_else(unavailable)?;
         let p = scope.profile();
-        let available = |name: &str| self.accepts(p, name) && scope.nested(name);
+        let available = |name: &str| {
+            self.accepts(p, name)
+                && scope.nested(name)
+                && p.tools
+                    .get(name)
+                    .is_some_and(|tool| tool.supports_policy(&p.policy))
+        };
         let cap = ctx.byte_budget.min(24 * 1024);
         let result = if let Some(name) = input["name"].as_str() {
             let spec = p
@@ -90,6 +96,12 @@ impl Tool for Toolbox {
 
     fn execution_identity(&self) -> String {
         format!("ion-runtime:toolbox:v1:{:?}", self.prefix)
+    }
+
+    // Toolbox only lists and dispatches into the active catalog; ctx.invoke_tool
+    // enforces the target tool's own execution policy before running it.
+    fn supports_policy(&self, _: &crate::Policy) -> bool {
+        true
     }
 
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_> {

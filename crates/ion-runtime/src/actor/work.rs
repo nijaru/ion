@@ -243,9 +243,14 @@ async fn prepare(
             let idx =
                 u16::try_from(i).map_err(|_| WireError::Protocol("tool batch too large".into()))?;
             if direct.is_some_and(|names| names.binary_search(name).is_err()) {
+                let reason = if p.tools.spec(name).is_some() {
+                    "tool not declared for direct calls; invoke it via toolbox"
+                } else {
+                    "tool not declared for direct calls"
+                };
                 rejected.push(RejectedCall {
                     idx,
-                    reason: "tool not declared for direct calls".into(),
+                    reason: reason.into(),
                 });
                 continue;
             }

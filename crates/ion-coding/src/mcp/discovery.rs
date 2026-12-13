@@ -69,7 +69,7 @@ impl McpManager {
         let activate = fn_tool(
             spec(
                 "mcp_activate",
-                "Make discovered MCP tools callable on the next model attempt.",
+                "Make discovered MCP tools callable on the next model attempt (directly or via toolbox).",
                 json!({
                     "tools":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":32}
                 }),

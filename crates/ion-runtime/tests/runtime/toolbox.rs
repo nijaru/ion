@@ -112,4 +112,72 @@ async fn portable_calls_follow_frozen_authority_not_previous_discovery() {
     for id in ["wrong", "core", "bypass", "stale", "hidden"] {
         assert_eq!(results[id].0, ToolStatus::Error, "{id}");
     }
+    assert!(results["bypass"].1.contains("toolbox"));
+}
+
+#[tokio::test]
+async fn toolbox_filters_and_enforces_execution_policy_on_nested_tools() {
+    let policy = ion_runtime::Policy {
+        permissions: ion_runtime::HostPermissions::Seatbelt,
+        worktree: false,
+    };
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("list", "toolbox", json!({})),
+            call("run_ok", "toolbox", json!({"name":"mcp__ok","args":{}})),
+            call(
+                "run_blocked",
+                "toolbox",
+                json!({"name":"mcp__blocked","args":{}}),
+            ),
+            call("schema_blocked", "toolbox", json!({"name":"mcp__blocked"})),
+        ]),
+        say("done"),
+    ]));
+    let ok_tool: Arc<dyn Tool> = Arc::new(
+        fn_tool(spec("mcp__ok"), |_: Value, _| async {
+            Ok(ToolOutput {
+                model_view: "allowed".into(),
+                ..Default::default()
+            })
+        })
+        .with_execution_policy(policy.clone()),
+    );
+    let blocked_tool: Arc<dyn Tool> =
+        Arc::new(fn_tool(spec("mcp__blocked"), |_: Value, _| async {
+            panic!("unsupported nested tool must not execute")
+        }));
+    let catalog = ToolCatalog::new([ok_tool, blocked_tool])
+        .unwrap()
+        .with_toolbox(Some("mcp__"))
+        .unwrap();
+    let rt = Runtime::builder(p, model())
+        .catalog(catalog)
+        .policy(policy)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("sandboxed").await.unwrap();
+    let records = s.page(Seq(0), 64).await.unwrap();
+    s.close().await.unwrap();
+
+    let mut results = std::collections::HashMap::new();
+    for r in &records {
+        if let Entry::ToolResult {
+            call_id,
+            status,
+            model_view,
+            ..
+        } = &r.entry
+        {
+            results.insert(call_id.as_str(), (*status, model_view.as_str()));
+        }
+    }
+    assert_eq!(
+        serde_json::from_str::<Value>(results["list"].1).unwrap()["tools"],
+        json!(["mcp__ok"])
+    );
+    assert_eq!(results["run_ok"], (ToolStatus::Ok, "allowed"));
+    assert_eq!(results["run_blocked"].0, ToolStatus::Error);
+    assert_eq!(results["schema_blocked"].0, ToolStatus::Error);
 }
