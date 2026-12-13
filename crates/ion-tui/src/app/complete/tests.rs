@@ -229,6 +229,23 @@ fn file_ranking_prefers_basename_path_substring_then_subsequence() {
 }
 
 #[test]
+fn file_completion_keeps_an_explicit_current_directory() {
+    for (draft, accepted) in [
+        ("@./src/li", "@./src/lib.rs "),
+        ("@\"./my f", "@\"./my file.txt\" "),
+    ] {
+        let mut app = file_app();
+        feed(&mut app, draft.as_bytes());
+        let (id, _) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["src/lib.rs".into(), "my file.txt".into()]);
+        assert_eq!(app.complete.len(), 1);
+        paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+        feed(&mut app, b"\t");
+        assert_eq!(app.composer.text(), accepted);
+    }
+}
+
+#[test]
 fn file_completion_replaces_the_full_mid_draft_token() {
     let mut app = file_app();
     feed(&mut app, b"see @RUxyz tail");

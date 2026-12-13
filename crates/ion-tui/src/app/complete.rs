@@ -190,7 +190,7 @@ impl Complete {
                 }
                 Choice::File(i) => {
                     let path = &self.files.as_deref().unwrap_or_default()[*i];
-                    (Cow::Owned(format!("@{path}")), None, true)
+                    (Cow::Owned(self.file_reference(path)), None, true)
                 }
             })
             .collect();
@@ -241,6 +241,15 @@ impl Complete {
         self.painted = None;
     }
 
+    fn file_reference(&self, path: &str) -> String {
+        match &self.token {
+            Some(Token::File { query, .. }) if query.starts_with("./") => {
+                reference(&format!("./{path}"))
+            }
+            _ => reference(path),
+        }
+    }
+
     fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
             Choice::File(i) => self.files.as_ref()?.get(*i).map(String::as_str),
@@ -269,7 +278,7 @@ impl Complete {
                     self.choices.clear();
                     return;
                 };
-                let query = query.to_lowercase();
+                let query = query.strip_prefix("./").unwrap_or(query).to_lowercase();
                 let mut hits: Vec<_> = files
                     .iter()
                     .enumerate()
@@ -447,7 +456,7 @@ impl TuiApp {
                     {
                         let mut range = range.clone();
                         let tail = &self.composer.text()[range.end..];
-                        let mut text = reference(path);
+                        let mut text = c.file_reference(path);
                         if tail.starts_with(' ') {
                             range.end += 1;
                             text.push(' ');
