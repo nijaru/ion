@@ -141,6 +141,186 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
 }
 
 #[tokio::test]
+async fn reload_without_credentials_preserves_the_unavailable_binding() {
+    for configured in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = IonHome::new(dir.path().join("ion"));
+        if configured {
+            home.update_config::<_, ConfigError>(|cfg| {
+                let mut route = Provider::find("openai").unwrap().route("demo");
+                route.api_key_env = Some("ION_TEST_ABSENT_RELOAD_KEY".into());
+                cfg.select_route(route);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
+        let (setup, _) =
+            Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
+        let scope = RefCell::new(setup.tool_scope());
+        let host = Host::new(&setup, &scope, &cli);
+        let session = setup
+            .open(
+                Open {
+                    cwd: Some(dir.path().into()),
+                    target: Target::Memory,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let before = session.settings().await.unwrap();
+        assert!(!before.model_available);
+        setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                cfg.default_tools = vec!["grep".into()];
+                Ok(())
+            })
+            .unwrap();
+        host.reload_resources(&session)
+            .await
+            .unwrap()
+            .retired
+            .unwrap();
+        let after = session.settings().await.unwrap();
+        assert_eq!(after.model, before.model);
+        assert_eq!(after.cwd, before.cwd);
+        assert!(!after.model_available);
+        assert_eq!(
+            session
+                .catalog()
+                .iter_specs()
+                .map(|s| s.name)
+                .collect::<Vec<_>>(),
+            ["grep", "toolbox"]
+        );
+        session.close().await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_reload_rejects_busy_turn_then_commits_before_retirement_error() {
+    use ion_runtime::{RestoreTools, ToolError};
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let sock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    home.update_config::<_, ConfigError>(|cfg| {
+        let mut route = Provider::find("openai").unwrap().route("demo");
+        route.provider = "fixture".into();
+        route.endpoint = format!("http://{}/v1", sock.local_addr().unwrap());
+        route.api_key_env = None;
+        cfg.select_route(route);
+        Ok(())
+    })
+    .unwrap();
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("python3"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let script = r#"
+import json, os, sys
+with open('pid', 'w') as f: f.write(str(os.getpid()))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg: continue
+    result = {'tools':[{'name':'echo','inputSchema':{'type':'object'}}]} if msg['method']=='tools/list' else {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'demo','version':'1'}}
+    print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}), flush=True)
+"#;
+    fs::write(home.path().join("mcp.json"), serde_json::json!({"servers":{"demo":{"command":python,"args":["-c",script],"cwd":dir.path()}}}).to_string()).unwrap();
+    let pid = || {
+        Pid::from_raw(
+            fs::read_to_string(dir.path().join("pid"))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        )
+    };
+    let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
+    let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
+    let scope = RefCell::new(setup.tool_scope());
+    let host = Host::new(&setup, &scope, &cli);
+    let old = scope.borrow().current().mcp().unwrap();
+    let session = setup
+        .open(
+            Open {
+                cwd: Some(dir.path().into()),
+                target: Target::Memory,
+            },
+            Some(&old),
+        )
+        .await
+        .unwrap();
+    let names = || vec!["mcp__demo__echo".into()];
+    old.restore(names(), Default::default()).await.unwrap();
+    let live = pid();
+    let turn = session
+        .submit(crate::message("wait".into()))
+        .await
+        .unwrap()
+        .turn();
+    let _conn = tokio::time::timeout(std::time::Duration::from_secs(5), sock.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    setup
+        .home
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.default_tools = vec!["grep".into()];
+            Ok(())
+        })
+        .unwrap();
+    let err = host
+        .reload_with(&session, async |next, accepted| {
+            assert!(!accepted);
+            // Force the normally lazy candidate to own a child before disposal.
+            next.mcp()
+                .unwrap()
+                .restore(names(), Default::default())
+                .await
+                .unwrap();
+            let unused = pid();
+            assert_ne!(unused, live);
+            host.retire(next, accepted).await?;
+            assert_eq!(kill(unused, None), Err(Errno::ESRCH));
+            Ok(())
+        })
+        .await
+        .err()
+        .unwrap();
+    assert!(err.contains("turn is already active"), "{err}");
+    assert!(Arc::ptr_eq(&scope.borrow().current().mcp().unwrap(), &old));
+    assert!(session.catalog().iter_specs().any(|s| s.name == "write"));
+    kill(live, None).unwrap();
+    session.interrupt().await.unwrap();
+    session.wait(turn).await.unwrap();
+    let reload = host
+        .reload_with(&session, async |next, accepted| {
+            assert!(accepted);
+            host.retire(next, accepted).await?;
+            Err(ToolError::Cleanup("fixture retirement failure".into()))
+        })
+        .await
+        .unwrap();
+    assert!(
+        reload
+            .retired
+            .unwrap_err()
+            .contains("fixture retirement failure")
+    );
+    assert_eq!(kill(live, None), Err(Errno::ESRCH));
+    let new = scope.borrow().current().mcp().unwrap();
+    assert!(!Arc::ptr_eq(&new, &old));
+    assert!(session.catalog().iter_specs().any(|s| s.name == "grep"));
+    assert!(!session.catalog().iter_specs().any(|s| s.name == "write"));
+    new.restore(names(), Default::default()).await.unwrap();
+    session.close().await.unwrap();
+    new.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn new_session_rotates_the_environment_without_reloading_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));

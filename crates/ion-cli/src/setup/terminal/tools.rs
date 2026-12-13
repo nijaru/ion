@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ion_coding::{
-    config::{Config, Route},
+    config::{Config, ConfigError, Route},
     mcp::McpConfig,
     resources::Resources,
 };
@@ -43,40 +43,68 @@ impl Host<'_> {
         &self,
         session: &Session,
     ) -> Result<ion_tui::Reload, String> {
+        self.reload_with(session, |next, accepted| self.retire(next, accepted))
+            .await
+    }
+
+    pub(super) async fn reload_with(
+        &self,
+        session: &Session,
+        retire: impl AsyncFnOnce(Resources, bool) -> Result<(), ToolError>,
+    ) -> Result<ion_tui::Reload, String> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
         let mut setup = self.setup.clone();
         let cfg = setup.home.load().map_err(|err| err.to_string())?;
-        let route = self
-            .route_in(&cfg, &settings.model.provider.0, &settings.model.model.0)
-            .ok_or_else(|| "Current model route is unavailable; choose /model".to_owned())?;
-        let meta = self.meta(&cfg, Some(&route));
+        let route = self.route_in(&cfg, &settings.model.provider.0, &settings.model.model.0);
+        let meta = self.meta(&cfg, route.as_ref());
+        crate::setup::check_effort(route.as_ref(), settings.effort)
+            .map_err(|err| format!("{err}; choose /thinking first"))?;
+        setup.client = match route.as_ref() {
+            Some(route) => match super::build_provider(&setup.home, route) {
+                Ok(client) => client,
+                Err(err)
+                    if !settings.model_available
+                        && (matches!(
+                            err.downcast_ref::<ConfigError>(),
+                            Some(ConfigError::Credential(_))
+                        ) || matches!(
+                            err.downcast_ref::<ion_wire::WireError>(),
+                            Some(ion_wire::WireError::Auth(_))
+                        )) =>
+                {
+                    super::unavailable_route(None).0
+                }
+                Err(err) => return Err(err.to_string()),
+            },
+            None if settings.model_available => {
+                return Err("Current model route is unavailable; choose /model".into());
+            }
+            None => super::unavailable_route(None).0,
+        };
+        if settings.model_available && !setup.client.available() {
+            return Err("Current model is unavailable; run /login or choose /model".into());
+        }
+        setup.model = settings.model;
         let definitions = self.load_mcp().map_err(|err| err.to_string())?;
         let next = self
             .scope
             .borrow_mut()
-            .prepare(cfg, Some(&route), Some(definitions));
+            .prepare(cfg, route.as_ref(), Some(definitions));
         setup.env = next.env.clone();
         setup.cfg = next.cfg.clone();
         setup.opts = Options::from(self.cli);
         setup.opts.subagents = self.scope.borrow().subagents;
         setup.opts.effort = settings.effort;
-        crate::setup::check_effort(Some(&route), settings.effort)
-            .map_err(|err| format!("{err}; choose /thinking first"))?;
-        setup.client = super::build_provider(&setup.home, &route).map_err(|err| err.to_string())?;
-        if !setup.client.available() {
-            return Err("Current model is unavailable; run /login or choose /model".into());
-        }
-        setup.model = settings.model;
-        setup
-            .opts
-            .prepare(
-                &setup.cfg.compaction,
-                route.effective_context_window(),
-                setup.resolver(false),
-            )
-            .map_err(|err| err.to_string())?;
         let mcp = next.mcp();
         let out = async {
+            setup
+                .opts
+                .prepare(
+                    &setup.cfg.compaction,
+                    route.as_ref().and_then(Route::effective_context_window),
+                    setup.resolver(!settings.model_available),
+                )
+                .map_err(|err| err.to_string())?;
             let (rt, setup) = tokio::task::spawn_blocking(move || {
                 let rt = setup.runtime(settings.cwd, mcp.as_ref())?;
                 Ok::<_, RuntimeError>((rt, setup))
@@ -93,7 +121,7 @@ impl Host<'_> {
             Ok::<_, String>(())
         }
         .await;
-        let retired = self.retire(next, out.is_ok()).await;
+        let retired = retire(next, out.is_ok()).await;
         match (out, retired) {
             (Ok(()), retired) => Ok(ion_tui::Reload {
                 meta,

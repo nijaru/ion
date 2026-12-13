@@ -11,6 +11,7 @@ pub(super) fn configure(cli: &Cli, home: &IonHome) {
     let server = r#"
 import json, os, sys, time
 with open('starts', 'a') as f: f.write('x')
+with open('server.pid', 'w') as f: f.write(str(os.getpid()) + '\n')
 def gate(name):
     if os.path.exists('hold-' + name):
         with open(name + '.pid', 'w') as f: f.write(str(os.getpid()) + '\n')
@@ -38,6 +39,40 @@ for line in sys.stdin:
     )
     .unwrap();
     fs::write(cli.path().join("schema"), SCHEMA).unwrap();
+}
+
+#[tokio::test]
+async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
+    use super::sessions::{request, say};
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("a", sock.local_addr().unwrap())]);
+    configure(&cli, &home);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("activate fixture\r").await;
+    activate(&sock).await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(req["tools"].to_string().contains("mcp_search"));
+    let pid = entered(&cli, "server").await;
+    nix::sys::signal::kill(pid, None).unwrap();
+    say(&mut conn, "fixture ready").await;
+    tty.until("fixture ready").await;
+    fs::remove_file(home.path().join("mcp.json")).unwrap();
+    tty.send("/reload\r").await;
+    tty.until("Reloaded configuration and resources").await;
+    assert_eq!(
+        nix::sys::signal::kill(pid, None),
+        Err(nix::errno::Errno::ESRCH)
+    );
+    tty.send("check catalog\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["model"], "a");
+    assert!(!req["tools"].to_string().contains("mcp_"));
+    say(&mut conn, "catalog checked").await;
+    tty.until("catalog checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
 }
 
 pub(super) async fn activate(sock: &TcpListener) {
