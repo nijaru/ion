@@ -24,8 +24,13 @@ async fn named_empty_clone_reopens_by_id_after_a_file_rename() {
     assert!(id.starts_with("fork-"));
     tty.send("/name branch\r/quit\r").await;
     tty.done().await;
+    // A closed journal can still have committed pages in its WAL.
     let renamed = dir.join("renamed.db");
-    fs::rename(path, &renamed).unwrap();
+    fs::rename(&path, &renamed).unwrap();
+    let wal = path.with_extension("db-wal");
+    if wal.try_exists().unwrap() {
+        fs::rename(wal, renamed.with_extension("db-wal")).unwrap();
+    }
     for selector in [&id[..], &id[..13], &id[id.len() - 8..]] {
         let doc = decode(&success(cli.run(&["inspect", selector, "--json"]).await));
         assert_eq!(doc["session"], id);
@@ -59,7 +64,12 @@ async fn named_empty_clone_reopens_by_id_after_a_file_rename() {
     tty.send("/quit\r").await;
     tty.done().await;
 
-    fs::copy(renamed, dir.join("copy.db")).unwrap();
+    let copy = dir.join("copy.db");
+    fs::copy(&renamed, &copy).unwrap();
+    let wal = renamed.with_extension("db-wal");
+    if wal.try_exists().unwrap() {
+        fs::copy(wal, copy.with_extension("db-wal")).unwrap();
+    }
     for args in [vec!["inspect", &id], vec!["--session", &id, "-p", "no"]] {
         let out = cli.run(&args).await;
         assert!(!out.status.success());

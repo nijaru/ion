@@ -48,6 +48,11 @@ Duplicate IDs require a journal path. Use `/name <name>` to name a saved session
 names are searchable in `/resume`. Use `/session` to inspect session identity, state, model, and usage, and
 `/copy` to request copying the latest committed assistant text through OSC 52.
 
+Before moving or copying a saved session, close all readers and writers.
+Keep the SQLite journal and its `-wal` file together if one exists: the WAL
+can contain committed changes. If you rename `a.db` to `b.db`, also rename
+`a.db-wal` to `b.db-wal`.
+
 To switch models, type `/model provider/model` or a unique model ID from
 the current catalog. Partial, ambiguous, and unavailable names open the picker.
 `Ctrl+P` cycles available routes. An accepted TUI switch also sets the
