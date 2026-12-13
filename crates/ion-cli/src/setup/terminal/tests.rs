@@ -164,7 +164,24 @@ fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("file"), "").unwrap();
     }
-    assert_eq!(workspace_files(dir.path()), ["README.md", "src/file"]);
+    fs::write(dir.path().join(".gitignore"), "cache/\n*.tmp\n").unwrap();
+    fs::create_dir(dir.path().join("cache")).unwrap();
+    fs::write(dir.path().join("cache/output"), "").unwrap();
+    fs::write(dir.path().join("src/.gitignore"), "!keep.tmp\n").unwrap();
+    for name in ["drop.tmp", "src/drop.tmp", "src/keep.tmp", "src/build"] {
+        fs::write(dir.path().join(name), "").unwrap();
+    }
+    assert_eq!(
+        ion_coding::workspace_files(dir.path(), &ion_runtime::CancellationToken::new()),
+        [
+            ".gitignore",
+            "README.md",
+            "src/.gitignore",
+            "src/build",
+            "src/file",
+            "src/keep.tmp"
+        ]
+    );
 }
 
 #[tokio::test]

@@ -30,12 +30,10 @@ use super::{
     reopen::{Saved, branch_target, fork_journal, route_id},
 };
 
-mod files;
 mod models;
 pub(super) mod sessions;
 mod tools;
 mod tree;
-use files::workspace_files;
 use sessions::recent;
 
 pub struct Host<'a> {
@@ -313,7 +311,9 @@ impl TuiHost for Host<'_> {
     }
 
     async fn discover_files(&self, cwd: PathBuf) -> Vec<String> {
-        tokio::task::spawn_blocking(move || workspace_files(&cwd))
+        let cancel = ion_runtime::CancellationToken::new();
+        let _guard = cancel.clone().drop_guard();
+        tokio::task::spawn_blocking(move || ion_coding::workspace_files(&cwd, &cancel))
             .await
             .unwrap_or_default()
     }

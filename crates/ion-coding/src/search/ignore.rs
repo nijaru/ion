@@ -6,16 +6,24 @@ pub(super) struct Rule {
     dir: PathBuf,
     glob: Glob,
     directories_only: bool,
-    pub(super) include: bool,
+    include: bool,
 }
 
 impl Rule {
-    pub(super) fn applies(&self, path: &Path, is_dir: bool) -> bool {
+    fn applies(&self, path: &Path, is_dir: bool) -> bool {
         (!self.directories_only || is_dir)
             && path
                 .strip_prefix(&self.dir)
                 .is_ok_and(|rel| self.glob.matches(&posix(rel)))
     }
+}
+
+pub(super) fn excluded(rules: &[Rule], path: &Path, dir: bool) -> bool {
+    rules
+        .iter()
+        .rev()
+        .find(|rule| rule.applies(path, dir))
+        .is_some_and(|rule| !rule.include)
 }
 
 pub(super) fn parents(root: &Path) -> Vec<Rule> {

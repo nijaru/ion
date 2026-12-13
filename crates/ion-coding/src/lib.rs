@@ -44,6 +44,7 @@ pub use find::FindTool;
 pub use grep::GrepTool;
 pub use ls::LsTool;
 pub use read::ReadTool;
+pub use search::workspace_files;
 pub use selection::{ToolSelection, select_tools};
 pub use subagent::{RouteResolver, SubagentTool};
 pub use write::WriteTool;

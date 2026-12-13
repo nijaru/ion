@@ -16,19 +16,54 @@ pub(crate) fn skip(name: &OsStr) -> bool {
     matches!(name.to_str(), Some(".git" | "node_modules" | "target"))
 }
 
-pub(crate) fn entries(dir: &Path) -> io::Result<Vec<(OsString, FileType)>> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            if skip(&name) {
-                return None;
+enum Walk {
+    Search,
+    Completion { remaining: usize },
+}
+
+impl Walk {
+    fn entries(
+        &mut self,
+        dir: &Path,
+        cancel: &CancellationToken,
+    ) -> io::Result<Vec<(OsString, FileType)>> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            if cancel.is_cancelled() {
+                break;
             }
-            Some((name, entry.file_type().ok()?))
-        })
-        .collect();
-    entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-    Ok(entries)
+            if let Self::Completion { remaining } = self {
+                if *remaining == 0 {
+                    break;
+                }
+                *remaining -= 1;
+            }
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let omit = match self {
+                Self::Search => skip(&name),
+                Self::Completion { .. } => {
+                    let Some(s) = name.to_str() else { continue };
+                    let generated =
+                        skip(&name) || matches!(s, ".venv" | "__pycache__" | "dist" | "build");
+                    s == ".git" || s.chars().any(char::is_control) || kind.is_dir() && generated
+                }
+            };
+            if omit {
+                continue;
+            }
+            entries.push((name, kind));
+        }
+        // Reserve space for direct matches before a subtree can exhaust the snapshot.
+        let direct = matches!(self, Self::Completion { .. });
+        entries.sort_unstable_by(|(a, ka), (b, kb)| {
+            (direct && ka.is_dir(), a).cmp(&(direct && kb.is_dir(), b))
+        });
+        Ok(entries)
+    }
 }
 
 pub(crate) fn posix(path: &Path) -> String {
@@ -47,9 +82,35 @@ pub(crate) fn posix(path: &Path) -> String {
 pub(crate) fn walk(
     root: &Path,
     cancel: &CancellationToken,
+    visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
+) -> Result<(), ToolError> {
+    traverse(root, cancel, Walk::Search, visit)
+}
+
+/// Bounded workspace snapshot for `@` completion, without following symlink entries.
+pub fn workspace_files(cwd: &Path, cancel: &CancellationToken) -> Vec<String> {
+    snapshot(cwd, cancel, 2_000)
+}
+
+fn snapshot(cwd: &Path, cancel: &CancellationToken, limit: usize) -> Vec<String> {
+    let mut files = Vec::new();
+    let mode = Walk::Completion { remaining: 16_000 };
+    let _ = traverse(cwd, cancel, mode, |_, rel| {
+        files.push(posix(rel));
+        Ok(files.len() < limit)
+    });
+    files.sort_unstable();
+    files
+}
+
+fn traverse(
+    root: &Path,
+    cancel: &CancellationToken,
+    mut mode: Walk,
     mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
 ) -> Result<(), ToolError> {
-    if root.is_file() {
+    crate::file::check_cancel(cancel)?;
+    if matches!(mode, Walk::Search) && root.is_file() {
         if let Some(name) = root.file_name() {
             visit(root, Path::new(name))?;
         }
@@ -57,7 +118,7 @@ pub(crate) fn walk(
     }
     let root = root.canonicalize()?;
     let mut rules = ignore::parents(&root);
-    let mut dirs = vec![enter(root.clone(), &mut rules)?];
+    let mut dirs = vec![enter(root.clone(), &mut rules, &mut mode, cancel)?];
     while let Some(dir) = dirs.last_mut() {
         crate::file::check_cancel(cancel)?;
         let Some((name, meta)) = dir.entries.next() else {
@@ -66,19 +127,20 @@ pub(crate) fn walk(
             continue;
         };
         let path = dir.path.join(name);
-        if rules
-            .iter()
-            .rev()
-            .find(|rule| rule.applies(&path, meta.is_dir()))
-            .is_some_and(|rule| !rule.include)
-        {
+        if ignore::excluded(&rules, &path, meta.is_dir()) {
             continue;
         }
         if meta.is_dir() {
-            if let Ok(dir) = enter(path, &mut rules) {
+            if let Walk::Completion { remaining } = mode
+                && (remaining == 0 || dirs.len() >= 32)
+            {
+                continue;
+            }
+            if let Ok(dir) = enter(path, &mut rules, &mut mode, cancel) {
                 dirs.push(dir);
             }
-        } else if (meta.is_file() || (meta.is_symlink() && path.is_file()))
+        } else if (meta.is_file()
+            || (matches!(mode, Walk::Search) && meta.is_symlink() && path.is_file()))
             && let Ok(rel) = path.strip_prefix(&root)
             && !visit(&path, rel)?
         {
@@ -94,8 +156,13 @@ struct Dir {
     rules: usize,
 }
 
-fn enter(path: PathBuf, rules: &mut Vec<ignore::Rule>) -> io::Result<Dir> {
-    let entries = entries(&path)?.into_iter();
+fn enter(
+    path: PathBuf,
+    rules: &mut Vec<ignore::Rule>,
+    mode: &mut Walk,
+    cancel: &CancellationToken,
+) -> io::Result<Dir> {
+    let entries = mode.entries(&path, cancel)?.into_iter();
     let n = rules.len();
     rules.extend(ignore::read(&path));
     Ok(Dir {
@@ -103,6 +170,22 @@ fn enter(path: PathBuf, rules: &mut Vec<ignore::Rule>) -> io::Result<Dir> {
         entries,
         rules: n,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn completion_keeps_direct_files_when_a_subtree_fills_the_limit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::create_dir(root.join("a"))?;
+    for file in ["a/one", "a/two", "z"] {
+        fs::write(root.join(file), "")?;
+    }
+    let cancel = CancellationToken::new();
+    assert_eq!(snapshot(root, &cancel, 2), ["a/one", "z"]);
+    cancel.cancel();
+    assert!(workspace_files(root, &cancel).is_empty());
+    Ok(())
 }
 
 pub(crate) struct Output {
