@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     Open, Setup, Target, ToolScope, build_provider, discover, input, model_ref,
-    reopen::{Saved, branch_target, fork_journal, route_id},
+    reopen::{branch_target, route_id},
 };
 
 mod models;
@@ -160,8 +160,7 @@ impl<'a> Host<'a> {
             };
             format!("{action} requires a saved session")
         })?;
-        let dir = self.setup.home.sessions();
-        let row = tokio::task::spawn_blocking(move || -> Result<_> {
+        let target = tokio::task::spawn_blocking(move || -> Result<_> {
             let history = binding.open()?;
             let through = match before {
                 Some(seq) => history
@@ -170,12 +169,18 @@ impl<'a> Host<'a> {
                     .map_or(Seq(0), |(rev, _)| *rev),
                 None => history.rev()?,
             };
-            fork_journal(binding.path(), &dir, &history.fork_cut(through)?)
+            Target::fork(
+                binding.path().to_owned(),
+                &history,
+                history.fork_cut(through)?,
+            )
         })
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
-        self.open(current, Some(&row)).await
+        self.open_target(current, target)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     async fn open_at(
@@ -183,41 +188,34 @@ impl<'a> Host<'a> {
         current: &Session,
         id: Option<&SessionTarget>,
     ) -> Result<SessionSwitch> {
+        let target = if let Some(target) = id.cloned() {
+            let dir = self.setup.home.sessions();
+            tokio::task::spawn_blocking(move || Target::listed(&dir, target)).await??
+        } else if self.cli.no_session {
+            Target::Memory
+        } else {
+            Target::New(None)
+        };
+        self.open_target(current, target).await
+    }
+
+    async fn open_target(&self, current: &Session, target: Target) -> Result<SessionSwitch> {
         let settings = current.settings().await?;
         let mut setup = self.setup.clone();
         setup.opts.tuning = self.tuning.borrow().clone();
         setup.opts.subagents = self.scope.borrow().subagents;
-        let cwd = settings.cwd;
-        let (cwd, target) = if let Some(target) = id.cloned() {
-            let dir = setup.home.sessions();
-            tokio::task::spawn_blocking(move || -> Result<_> {
-                if target.path.parent() != Some(dir.canonicalize()?.as_path())
-                    || target.path.extension().is_none_or(|e| e != "db")
-                {
-                    return Err(input("Invalid saved session").into());
-                }
-                let (cwd, saved) = Saved::selected(&target, cwd)?;
-                Ok((cwd, Target::Existing(target.path, saved)))
-            })
-            .await??
-        } else {
-            (
-                cwd,
-                if self.cli.no_session {
-                    Target::Memory
-                } else {
-                    Target::New(None)
-                },
-            )
-        };
+        let cwd = target
+            .saved()
+            .is_none_or(|s| s.cwd.is_none())
+            .then_some(settings.cwd);
         let cfg = setup.home.load()?;
-        let explicit = id.and(self.cli.model.as_deref());
+        let explicit = target.saved().and(self.cli.model.as_deref());
         let binding = target.saved().and_then(|s| s.model.as_ref());
         let model = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
             Some(binding.model().clone())
         } else if let Some(spec) = explicit {
             Some(model_ref(&super::select(&cfg, Some(spec))?))
-        } else if id.is_none() && !settings.model_available {
+        } else if target.saved().is_none() && !settings.model_available {
             cfg.active.as_ref().map(model_ref)
         } else {
             (settings.model.provider.0 != UNCONFIGURED_PROVIDER).then_some(settings.model.clone())
@@ -246,15 +244,7 @@ impl<'a> Host<'a> {
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
         let mcp = resources.mcp();
-        let next = setup
-            .open(
-                Open {
-                    cwd: Some(cwd),
-                    target,
-                },
-                mcp.as_ref(),
-            )
-            .await?;
+        let next = setup.open(Open { cwd, target }, mcp.as_ref()).await?;
         let mut switch = SessionSwitch::from(next);
         if let Some(prev) = self.scope.borrow_mut().finish(resources, true) {
             switch.retire = Some(Box::pin(async move {
@@ -607,14 +597,16 @@ impl TuiHost for Host<'_> {
             }
             // The picker already prefers an existing journal at this cut.
             if history.rev()? == through {
-                return branch_target(&src, cut.session, through);
+                return Target::listed(&dir, branch_target(&src, cut.session, through)?);
             }
-            fork_journal(&src, &dir, &cut)
+            Target::fork(src, &history, cut)
         })
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
-        self.open(current, Some(&row)).await
+        self.open_target(current, row)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     async fn clone_session(&self, current: &Session) -> std::result::Result<SessionSwitch, String> {

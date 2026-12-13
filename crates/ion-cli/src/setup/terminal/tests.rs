@@ -13,7 +13,7 @@ use ion_runtime::ScriptedProvider;
 use ion_wire::{ContentPart, Effort, Response, StopReason, http::WireFormat};
 
 use super::*;
-use crate::setup::profile::Options;
+use crate::setup::{profile::Options, reopen::Saved};
 
 #[tokio::test]
 async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {

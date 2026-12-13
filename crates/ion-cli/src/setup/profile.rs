@@ -174,10 +174,18 @@ impl Setup {
         cwd: PathBuf,
         mcp: Option<&Arc<McpManager>>,
     ) -> Result<Runtime, RuntimeError> {
+        self.runtime_with_tools(cwd, mcp, self.tools(mcp)?)
+    }
+
+    pub(super) fn runtime_with_tools(
+        &self,
+        cwd: PathBuf,
+        mcp: Option<&Arc<McpManager>>,
+        tools: ion_runtime::ToolCatalog,
+    ) -> Result<Runtime, RuntimeError> {
         let cwd = cwd.canonicalize()?;
         let opts = &self.opts;
         let t = &opts.tuning;
-        let tools = self.tools(mcp)?;
         let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
             .cwd(&cwd)
             .identify_model(true)

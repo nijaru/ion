@@ -79,12 +79,17 @@ impl Saved {
         Ok(SqliteHistory::open(path)?.reopen_state()?.into())
     }
 
-    pub fn selected(target: &SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
+    fn listed(target: &SessionTarget) -> Result<Self> {
         let saved = Self::read(&target.path)?;
         let changed = || input("Session changed since listing; list sessions again");
         if (&saved.at.0, saved.at.1) != (&target.id, target.rev) || saved.cwd != target.workspace {
             return Err(changed().into());
         }
+        Ok(saved)
+    }
+
+    fn selected(target: &SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
+        let saved = Self::listed(target)?;
         let cwd = match &saved.cwd {
             Some(cwd) => Self::checked_workspace(cwd)?,
             None => current,
@@ -114,14 +119,39 @@ pub(super) enum Target {
     Memory,
     New(Option<PathBuf>),
     Existing(PathBuf, Saved),
+    Fork(PathBuf, Box<ForkCut>, Saved),
 }
 
 impl Target {
     pub fn saved(&self) -> Option<&Saved> {
         match self {
-            Self::Existing(_, saved) => Some(saved),
+            Self::Existing(_, saved) | Self::Fork(_, _, saved) => Some(saved),
             _ => None,
         }
+    }
+
+    pub fn listed(dir: &Path, target: SessionTarget) -> Result<Self> {
+        if target.path.parent() != Some(dir.canonicalize()?.as_path())
+            || target.path.extension().is_none_or(|e| e != "db")
+        {
+            return Err(input("Invalid saved session").into());
+        }
+        let saved = Saved::listed(&target)?;
+        Ok(Self::Existing(target.path, saved))
+    }
+
+    pub fn fork(path: PathBuf, history: &SqliteHistory, cut: ForkCut) -> Result<Self> {
+        let (cwd, model) = history.fork_binding(cut.through)?;
+        let saved = Saved {
+            at: (
+                SessionId(format!("{FORK_PREFIX}{}", uuid::Uuid::now_v7())),
+                cut.through,
+            ),
+            cwd,
+            cut: Cut::Idle,
+            model: model.map(Binding::Previous),
+        };
+        Ok(Self::Fork(path, Box::new(cut), saved))
     }
 
     pub fn named(home: &IonHome, path: PathBuf, recover: bool) -> Result<Self> {
@@ -172,11 +202,17 @@ impl Target {
 
 const FORK_PREFIX: &str = "fork-";
 
-pub(super) fn fork_journal(src: &Path, dir: &Path, cut: &ForkCut) -> Result<SessionTarget> {
-    let id = SessionId(format!("{FORK_PREFIX}{}", uuid::Uuid::now_v7()));
-    let dst = dir.join(format!("{}.db", id.0));
-    SqliteJournal::fork_journal(src, &dst, id.clone(), cut)?;
-    branch_target(&dst, id, cut.through)
+pub(super) fn fork_journal(
+    src: &Path,
+    dir: &Path,
+    id: SessionId,
+    cut: &ForkCut,
+) -> Result<PathBuf> {
+    ion_core::sqlite::create_private_dir_all(dir)?;
+    let dst = dir.canonicalize()?.join(format!("{}.db", id.0));
+    SqliteJournal::fork_journal(src, &dst, id, cut)
+        .map_err(|err| io::Error::other(format!("{err}; fork destination: {}", dst.display())))?;
+    Ok(dst)
 }
 
 pub(super) fn branch_target(path: &Path, id: SessionId, rev: Seq) -> Result<SessionTarget> {

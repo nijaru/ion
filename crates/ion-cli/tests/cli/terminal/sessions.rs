@@ -56,6 +56,33 @@ async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source()
 }
 
 #[tokio::test]
+async fn failed_creation_preflights_before_publishing_a_branch_or_worktree() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "source.db"]));
+    tty.ready().await;
+    let config = home.path().join("config.json");
+    let saved = fs::read(&config).unwrap();
+    fs::write(&config, "{").unwrap();
+    tty.send("/clone\r").await;
+    tty.until("config.json").await;
+
+    fs::write(&config, saved).unwrap();
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.worktree.enabled = true;
+        Ok(())
+    })
+    .unwrap();
+    fs::remove_dir(home.sessions()).unwrap(); // The failed clone must leave it empty.
+    fs::write(home.sessions(), "keep").unwrap();
+    tty.send("/new\r/quit\r").await;
+    tty.done().await;
+    assert!(!home.path().join("worktrees").exists());
+    assert_eq!(fs::read(home.sessions()).unwrap(), b"keep");
+    SqliteHistory::open(cli.path().join("source.db")).unwrap();
+}
+
+#[tokio::test]
 async fn startup_picker_does_not_create_a_journal_or_worktree() {
     let cli = Cli::new();
     let repo = crate::worktree::repo(cli.path());
@@ -783,6 +810,35 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
     assert!(history.contains("older-fifty marker alpha"), "{history}");
     tty.send("/quit\r").await;
     tty.done().await;
+}
+
+#[tokio::test]
+async fn fork_checks_the_prefix_workspace_before_publication() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let old = cli.path().join("old");
+    fs::create_dir(&old).unwrap();
+    let src = seeded(
+        &old,
+        cli.path(),
+        "source",
+        "first",
+        "reply",
+        SystemClock::default(),
+    )
+    .await;
+    fs::remove_dir(old).unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", ".", "--session", "source.db"]));
+    tty.ready().await;
+    tty.send("/fork\r").await;
+    tty.until("Fork session").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r\x1b[27u").await;
+    tty.until("Saved workspace").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(fs::read_dir(home.sessions()).unwrap().count(), 0);
+    assert!(SqliteHistory::open(src).unwrap().rev().unwrap().0 > 0);
 }
 
 #[tokio::test]

@@ -47,7 +47,17 @@ impl Worktree {
                 os(&path),
                 os("HEAD"),
             ],
-        )?;
+        )
+        .map_err(|mut err| {
+            // A checkout hook can fail after Git has registered the tree and written files.
+            if let WorktreeError::Git { msg, .. } = &mut err {
+                msg.push_str(&format!(
+                    "; check worktree {} and branch {branch}",
+                    path.display()
+                ));
+            }
+            err
+        })?;
         Ok(Self { path, branch })
     }
 

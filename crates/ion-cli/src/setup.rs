@@ -195,30 +195,86 @@ impl Setup {
     pub async fn open(&self, open: Open, mcp: Option<&Arc<McpManager>>) -> Result<Session> {
         let setup = self.clone();
         let mcp = mcp.cloned();
-        let (rt, target) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (rt, target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
             let Open { cwd, target } = open;
             let cwd = match (cwd, target.saved()) {
                 (None, Some(saved)) => saved.recorded_cwd()?,
                 (cwd, _) => cwd,
             };
-            let fresh = matches!(target, Target::New(_) | Target::Memory);
-            let cwd = setup.enter_worktree(workspace(cwd)?, fresh)?;
-            let rt = setup.runtime(cwd, mcp.as_ref())?;
+            let cwd = workspace(cwd)?;
             if matches!(target, Target::New(None)) {
                 ion_core::sqlite::create_private_dir_all(&setup.home.sessions())?;
             }
-            Ok((rt, target))
+            let managed = matches!(target, Target::New(_) | Target::Memory)
+                && (setup.opts.worktree.enabled || setup.cfg.worktree.enabled);
+            if !managed {
+                return Ok((setup.runtime(cwd, mcp.as_ref())?, target, None));
+            }
+            if let Target::New(Some(path)) = &target {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    workspace(Some(parent.to_owned()))?;
+                }
+                match path.symlink_metadata() {
+                    Ok(_) => {
+                        return Err(
+                            input(format!("Session already exists: {}", path.display())).into()
+                        );
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            let tools = setup.tools(mcp.as_ref())?;
+            let path = setup.enter_worktree(cwd)?;
+            let rt = setup
+                .runtime_with_tools(path.clone(), mcp.as_ref(), tools)
+                .map_err(|err| kept_worktree(err, &path))?;
+            Ok((rt, target, Some(path)))
         })
         .await??;
+        let opened = |err: RuntimeError| -> Box<dyn std::error::Error + Send + Sync> {
+            match &worktree {
+                Some(path) => kept_worktree(err, path).into(),
+                None => err.into(),
+            }
+        };
+        let forking = matches!(target, Target::Fork(..));
         let (path, saved) = match target {
-            Target::Picker | Target::Memory => return Ok(rt.open_memory().await?),
+            Target::Picker | Target::Memory => return rt.open_memory().await.map_err(opened),
             Target::New(path) => {
                 let path = path
                     .unwrap_or_else(|| self.home.sessions().join(format!("{}.db", Uuid::now_v7())));
-                return Ok(rt.open_new(path).await?);
+                return rt.open_new(&path).await.map_err(|err| {
+                    let err = opened(err);
+                    io::Error::other(format!("{err}; journal destination: {}", path.display()))
+                        .into()
+                });
             }
             Target::Existing(path, saved) => (path, saved),
+            Target::Fork(src, cut, saved) => {
+                let dir = self.home.sessions();
+                let id = saved.at.0.clone();
+                let path =
+                    tokio::task::spawn_blocking(move || reopen::fork_journal(&src, &dir, id, &cut))
+                        .await??;
+                (path, saved)
+            }
         };
+        let out = Self::open_saved(rt, &path, saved).await;
+        if forking {
+            out.map_err(|err| {
+                io::Error::other(format!("{err}; fork kept: {}", path.display())).into()
+            })
+        } else {
+            out
+        }
+    }
+
+    async fn open_saved(
+        rt: ion_runtime::Runtime,
+        path: &Path,
+        saved: reopen::Saved,
+    ) -> Result<Session> {
         // The path may now name a divergent copy; compare the leased journal itself.
         let session = rt.open_existing(path).await?;
         let check = session
@@ -289,12 +345,9 @@ impl Setup {
     }
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.
-    fn enter_worktree(&self, cwd: PathBuf, fresh: bool) -> Result<PathBuf> {
+    fn enter_worktree(&self, cwd: PathBuf) -> Result<PathBuf> {
         let request = &self.opts.worktree;
         let config = &self.cfg.worktree;
-        if !fresh || !(request.enabled || config.enabled) {
-            return Ok(cwd);
-        }
         let parent = request
             .dir
             .as_ref()
@@ -374,6 +427,10 @@ pub(crate) fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn Mo
         )?));
     }
     Ok(Arc::new(HttpProvider::new(ep)?))
+}
+
+fn kept_worktree(err: impl std::fmt::Display, path: &Path) -> io::Error {
+    io::Error::other(format!("{err}; worktree kept: {}", path.display()))
 }
 
 pub(crate) fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
