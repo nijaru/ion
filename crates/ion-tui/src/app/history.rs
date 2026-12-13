@@ -33,6 +33,8 @@ struct Committed {
 
 #[derive(Default)]
 pub(super) struct Search {
+    // History has one transient header slot; feedback yields to the next input.
+    feedback: Option<&'static str>,
     query: String,
     jump: bool,
     steps: isize,
@@ -91,6 +93,9 @@ impl Search {
     }
 
     pub fn header(&self, w: u16) -> String {
+        if let Some(msg) = self.feedback {
+            return crate::display::clip(msg, w);
+        }
         let at = self.hit().map_or(0, |_| self.selected + 1);
         let n = self.len();
         let caret = "_";
@@ -197,6 +202,58 @@ impl Full {
 }
 
 impl TuiApp {
+    pub(super) fn dismiss_feedback(&mut self) {
+        if self.search.as_ref().is_some_and(|s| s.feedback.is_some()) {
+            self.search = None;
+            self.scheduler.immediate();
+        }
+    }
+
+    pub(super) fn copy_item(&mut self) {
+        use crate::screen::CLIPBOARD_LIMIT;
+        use ion_core::ItemKind;
+
+        if self.transcript.rev() < self.replay_through {
+            return self.feedback("Session history is loading · Try again");
+        }
+        self.set_view_geometry();
+        let h = self.history_height();
+        let item = self
+            .viewport
+            .first_visible(self.transcript.items(), &self.live_rows, h);
+        let mut text = String::new();
+        match item.map(|i| &i.kind) {
+            Some(ItemKind::User(msg) | ItemKind::Steer(msg) | ItemKind::Assistant(msg)) => {
+                for part in msg.parts.iter().filter_map(ion_wire::ContentPart::text) {
+                    if text.len() + part.len() > CLIPBOARD_LIMIT {
+                        return self.feedback("Item exceeds 64 KiB clipboard limit");
+                    }
+                    text.push_str(part);
+                }
+            }
+            Some(ItemKind::Operator(s) | ItemKind::Tool { preview: s, .. }) => {
+                if s.len() > CLIPBOARD_LIMIT {
+                    return self.feedback("Item exceeds 64 KiB clipboard limit");
+                }
+                text.push_str(s);
+            }
+            _ => {}
+        }
+        if text.trim().is_empty() {
+            self.feedback("No text to copy at top of History");
+        } else {
+            self.copy = Some(text);
+            self.feedback("Clipboard copy requested · History item");
+        }
+    }
+
+    fn feedback(&mut self, msg: &'static str) {
+        self.search = Some(Search {
+            feedback: Some(msg),
+            ..Search::default()
+        });
+    }
+
     pub(super) fn invalidate_search(&mut self) {
         if let Some(search) = &mut self.search {
             search.scanned = None;
@@ -216,6 +273,9 @@ impl TuiApp {
         let Some(search) = &mut self.search else {
             return;
         };
+        if search.feedback.is_some() {
+            return;
+        }
         let items = self.transcript.items();
         let old = search.hit();
         let stamp = Committed {

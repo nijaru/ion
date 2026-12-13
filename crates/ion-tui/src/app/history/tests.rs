@@ -34,6 +34,59 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
     .unwrap();
 }
 
+#[test]
+fn history_copy_follows_visible_prompt_and_reply() {
+    let (_dir, _, records) = text_session(&["**prompt**".into()]);
+    let mut app = TuiApp::new(80, 12);
+    for rec in records {
+        app.notice(Notice::Committed(rec)).unwrap();
+    }
+    keys(&mut app, b"\x0fy");
+    assert_eq!(app.copy.take().as_deref(), Some("**prompt**"));
+    assert!(
+        app.search
+            .as_ref()
+            .unwrap()
+            .header(80)
+            .contains("Clipboard copy requested")
+    );
+    app.resize(80, 2);
+    keys(&mut app, b"y");
+    assert_eq!(app.copy.take().as_deref(), Some("ok"));
+    keys(&mut app, b"\x1b");
+    assert_eq!(app.mode, Mode::Inline);
+}
+
+#[test]
+fn history_copy_declines_empty_and_oversized_items() {
+    let mut app = TuiApp::new(80, 6);
+    keys(&mut app, b"\x0fy");
+    assert!(app.copy.is_none());
+    assert!(app.search.as_ref().unwrap().header(80).contains("No text"));
+    let (_dir, _, records) = text_session(&["x".repeat(crate::screen::CLIPBOARD_LIMIT + 1)]);
+    for rec in records {
+        app.notice(Notice::Committed(rec)).unwrap();
+    }
+    keys(&mut app, b"\x1b[1;5Hy");
+    assert!(app.copy.is_none());
+    assert!(app.search.as_ref().unwrap().header(80).contains("64 KiB"));
+}
+
+#[test]
+fn history_copy_uses_tool_preview_and_y_still_types_in_find() {
+    let mut app = TuiApp::new(80, 6);
+    tool(&mut app, 1, "bash", "one\ntwo".into());
+    app.replay_through = Seq(2);
+    keys(&mut app, b"\x0fy");
+    assert!(app.copy.is_none());
+    app.replay_through = Seq(1);
+    keys(&mut app, b"y");
+    assert_eq!(app.copy.take().as_deref(), Some("one\ntwo"));
+    keys(&mut app, b"\x1b[102;6uy");
+    assert_eq!(app.search.as_ref().unwrap().query, "y");
+    assert!(app.copy.is_none());
+}
+
 fn highlighted(app: &mut TuiApp) -> String {
     let layout = app.dock_layout();
     app.frame(&layout)

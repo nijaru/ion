@@ -4,6 +4,27 @@ use ion_wire::ContentPart;
 use super::{Anchor, LiveRows, Viewport};
 
 impl Viewport {
+    pub(crate) fn first_visible<'a>(
+        &mut self,
+        items: &'a [Item],
+        live: &LiveRows,
+        h: usize,
+    ) -> Option<&'a Item> {
+        let n = live.slices().iter().map(|r| r.len()).sum();
+        let (i, row) = self.start(items, n).or_else(|| self.tail(items, n, h))?;
+        let mut left = h;
+        for (j, item) in items.iter().enumerate().skip(i) {
+            let layout = self.layout(items, j);
+            for r in layout.rows.iter().skip(if i == j { row } else { 0 }) {
+                left = left.checked_sub(1)?;
+                if r.spans.iter().any(|s| !s.text.trim().is_empty()) {
+                    return Some(item);
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn top(&mut self, items: &[Item], live: usize, h: usize) {
         let Some(tail) = self.tail(items, live, h) else {
             return;

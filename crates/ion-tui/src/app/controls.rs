@@ -27,6 +27,9 @@ impl TuiApp {
             self.last_clear = None;
             self.composer.cancel_jump();
         }
+        if !matches!(event, TermEvent::Key(_)) {
+            self.dismiss_feedback();
+        }
         let mode = self.mode;
         let pasted =
             self.menu.is_none() && mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
@@ -124,6 +127,7 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        self.dismiss_feedback();
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
             self.composer.cancel_jump();
         }
@@ -211,6 +215,7 @@ impl TuiApp {
             Key::Escape | Key::Ctrl('c' | 'o') => self.set_mode(self.previous),
             Key::ToggleFullscreen => self.set_mode(Mode::Fullscreen),
             Key::Char('o') => self.open_log(),
+            Key::Char('y') => self.copy_item(),
             Key::Up | Key::Down => self.scroll(if key == Key::Up { -1 } else { 1 }),
             _ => return false,
         }

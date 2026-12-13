@@ -22,6 +22,28 @@ async fn ended(h: &SqliteHistory, count: usize) {
     .unwrap();
 }
 
+#[tokio::test]
+async fn history_copies_top_prompt_as_osc52() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let db = home.sessions().join("copy.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db.to_str().unwrap()]));
+    tty.ready().await;
+    let h = SqliteHistory::open(&db).unwrap();
+    tty.send("!echo copy\r").await;
+    ended(&h, 1).await;
+    tty.send("\x0f").await;
+    tty.until("Ctrl+Shift+F find").await;
+    tty.send("y").await;
+    tty.until("\x1b]52;c;IWVjaG8gY29weQ==\x07").await;
+    tty.until("Clipboard copy requested").await;
+    tty.send("\x1b").await;
+    tty.until("\x1b[?1049l").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
 // End-to-end wiring check for paged transcript Find: the viewer's search runs
 // the detached journal scan, maps the hit to its transcript item, and jumps to
 // the matching row. (Matches beyond any previewed text are proven by the
