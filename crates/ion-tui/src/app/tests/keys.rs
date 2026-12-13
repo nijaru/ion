@@ -12,6 +12,18 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn backslash_enter_inserts_a_newline_at_the_caret_instead_of_submitting() {
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"!echo a\\b\x02\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "!echo a\nb");
+    feed(&mut app, b"\x1f");
+    assert_eq!(app.composer.text(), "!echo a\\b");
+    feed(&mut app, b"\rX");
+    assert_eq!(app.composer.text(), "!echo a\nXb");
+}
+
+#[test]
 fn held_slash_prompt_is_literal_until_the_first_text_edit() {
     let mut app = TuiApp::new(80, 24);
     app.composer.hold_prompt("/help");

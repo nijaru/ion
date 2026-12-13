@@ -315,6 +315,7 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
             "4" | "8" => code(57357, flags),
             "5" => Some(Key::PageUp),
             "6" => Some(Key::PageDown),
+            "13" if flags == 1 => Some(Key::ShiftEnter),
             "21" => Some(Key::ToggleFullscreen),
             "27" => code(parts.next()?.parse().ok()?, flags),
             _ => None,
@@ -332,10 +333,10 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         _ => n,
     };
     match n {
-        13 | 10 if mods & 2 != 0 => Some(Key::AltEnter),
-        10 => Some(Key::ShiftEnter),
-        13 if mods & 1 != 0 => Some(Key::ShiftEnter),
-        13 => Some(Key::Enter),
+        13 | 10 if mods == 2 => Some(Key::AltEnter),
+        13 if mods == 0 => Some(Key::Enter),
+        10 | 13 if mods <= 1 => Some(Key::ShiftEnter),
+        10 | 13 => None,
         9 if mods & 1 != 0 => Some(Key::ShiftTab),
         9 if mods == 0 => Some(Key::Tab),
         27 => Some(Key::Escape),

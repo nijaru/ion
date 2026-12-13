@@ -19,7 +19,7 @@ const KEYS: &[&str] = &[
     "!command · Run a shell command without a model request",
     "!!command · Run without adding to model context",
     "Alt+Up · Recall queued drafts",
-    "Shift+Enter / Ctrl+J · New line",
+    "Shift+Enter / Ctrl+J / backslash then Enter · New line",
     "Tab · Accept completion",
     "/resume: Ctrl+N · Named sessions only; Tab · Switch folder scope",
     "/resume: Ctrl+P · Show or hide journal path",

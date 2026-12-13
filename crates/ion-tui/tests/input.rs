@@ -39,6 +39,18 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
 }
 
 #[test]
+fn unbound_enter_chords_never_submit_or_queue() {
+    let mut dec = Decoder::default();
+    for chord in ["13;5u", "57414;5u", "27;5;13~", "13;4u", "13;6u"] {
+        assert!(
+            dec.feed(format!("\x1b[{chord}").as_bytes()).is_empty(),
+            "{chord}"
+        );
+    }
+    assert_eq!(dec.feed(b"\x1b[13;2~"), [TermEvent::Key(Key::ShiftEnter)]);
+}
+
+#[test]
 fn keypad_input_uses_logical_keys_and_preserves_modifiers() {
     let mut dec = Decoder::default();
     for (n, ch) in (57399..).zip("0123456789./*-+".chars()) {
