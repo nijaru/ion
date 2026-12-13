@@ -197,6 +197,31 @@ fn response(stop: StopReason, parts: Vec<ContentPart>) -> Response {
     }
 }
 
+fn failing_cleanup() -> (Runtime, Arc<Semaphore>) {
+    use ion_runtime::{ToolError, fn_tool};
+
+    let start = Arc::new(Semaphore::new(0));
+    let tool = fn_tool(spec(), {
+        let start = start.clone();
+        move |_: Value, ctx| {
+            let start = start.clone();
+            async move {
+                start.add_permits(1);
+                ctx.cancel.cancelled().await;
+                Err(ToolError::Cleanup("cleanup failed in fixture".into()))
+            }
+        }
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([response(StopReason::ToolUse, vec![call("cancel")])]),
+        model(),
+    )
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap();
+    (rt, start)
+}
+
 fn spec() -> ToolSpec {
     ToolSpec {
         name: "unit".into(),

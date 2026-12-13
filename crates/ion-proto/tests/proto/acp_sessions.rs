@@ -270,25 +270,7 @@ async fn collect(client: &mut Client, id: &str, text: &str) -> Value {
 
 #[tokio::test]
 async fn cancel_returns_interrupt_cleanup_failure() {
-    let start = Arc::new(Semaphore::new(0));
-    let tool = fn_tool(spec(), {
-        let start = start.clone();
-        move |_: Value, ctx| {
-            let start = start.clone();
-            async move {
-                start.add_permits(1);
-                ctx.cancel.cancelled().await;
-                Err(ToolError::Cleanup("cleanup failed in fixture".into()))
-            }
-        }
-    });
-    let rt = Runtime::builder(
-        ScriptedProvider::new([response(StopReason::ToolUse, vec![call("cancel")])]),
-        model(),
-    )
-    .tools(vec![Arc::new(tool)])
-    .build()
-    .unwrap();
+    let (rt, start) = failing_cleanup();
     let dir = Dir::new();
     let (mut client, rx, tx) = Client::connect(4096);
     let builds = AtomicUsize::new(0);

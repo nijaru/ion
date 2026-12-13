@@ -43,12 +43,12 @@ pub enum ProtoError {
     },
 }
 
-impl ProtoError {
-    fn disconnected(&self) -> bool {
-        matches!(self, Self::Io(err) if matches!(
-            err.kind(),
-            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-        ))
+fn disconnected(out: Result<(), ProtoError>) -> Result<(), ProtoError> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+
+    match out {
+        Err(ProtoError::Io(err)) if matches!(err.kind(), BrokenPipe | ConnectionReset) => Ok(()),
+        out => out,
     }
 }
 

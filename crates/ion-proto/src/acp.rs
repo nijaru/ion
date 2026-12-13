@@ -18,7 +18,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ProtoError,
+    ProtoError, disconnected,
     framing::{QUEUE, finish},
     stdio, with_cleanup,
 };
@@ -275,11 +275,4 @@ async fn replay_load(
             }
         })
         .await
-}
-
-fn disconnected(out: Result<(), ProtoError>) -> Result<(), ProtoError> {
-    match out {
-        Err(err) if err.disconnected() => Ok(()),
-        out => out,
-    }
 }

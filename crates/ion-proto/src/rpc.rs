@@ -15,19 +15,16 @@ use tokio::{
 };
 
 use crate::{
-    ProtoError,
+    ProtoError, disconnected,
     framing::{Line, MAX_LINE_BYTES, QUEUE, encode, finish, pump},
-    settled, stdio, stop,
+    settled, stdio, stop, with_cleanup,
 };
 
 pub async fn serve_stdio(session: Session) -> Result<(), ProtoError> {
     let io = || Ok::<_, io::Error>((stdio::shutdown()?, stdio::stdin()?, stdio::stdout()?));
     match io() {
         Ok((shutdown, rx, tx)) => serve_until(session, BufReader::new(rx), tx, shutdown).await,
-        Err(err) => {
-            stop(session).await?;
-            Err(err.into())
-        }
+        Err(err) => with_cleanup(Err(err.into()), stop(session).await),
     }
 }
 
@@ -57,14 +54,8 @@ async fn serve_until(
         let mut notices = std::pin::pin!(forward(&mut obs, &tx, lag_slot));
         let end = tokio::select! {
             biased;
-            () = &mut shutdown => {
-                stop(session).await?;
-                return Ok(());
-            }
-            out = &mut out => {
-                stop(session).await?;
-                return disconnected(out);
-            }
+            () = &mut shutdown => return stop(session).await,
+            out = &mut out => return with_cleanup(disconnected(out), stop(session).await),
             end = &mut notices => end.map(|()| End::ObserverClosed),
             end = commands(&session, &mut reader, &tx) => end,
         };
@@ -95,8 +86,10 @@ async fn serve_until(
                     report
                 };
                 if let Some(end) = lost {
-                    settled(report?.cleanup_errors)?;
-                    return disconnected(end);
+                    let cleanup = report
+                        .map_err(ProtoError::from)
+                        .and_then(|r| settled(r.cleanup_errors));
+                    return with_cleanup(disconnected(end), cleanup);
                 }
                 if let Err(err) = &report
                     && matches!(
@@ -126,12 +119,8 @@ async fn serve_until(
                     stop(session).await?;
                 }
             }
-            end => {
-                stop(session).await?;
-                if let Err(err) = end {
-                    return disconnected(Err(err));
-                }
-            }
+            Ok(End::Eof) => stop(session).await?,
+            Err(err) => return with_cleanup(disconnected(Err(err)), stop(session).await),
         }
     }
     drop(tx);
@@ -502,13 +491,6 @@ fn reply(id: Option<String>, out: Result<Response, ProtoError>) -> Result<Vec<u8
             },
             MAX_LINE_BYTES,
         ),
-        out => out,
-    }
-}
-
-fn disconnected(out: Result<(), ProtoError>) -> Result<(), ProtoError> {
-    match out {
-        Err(err) if err.disconnected() => Ok(()),
         out => out,
     }
 }

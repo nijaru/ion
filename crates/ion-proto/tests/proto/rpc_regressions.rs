@@ -6,6 +6,24 @@ use ion_runtime::{Notice, ToolOutput, fn_tool};
 use super::*;
 
 #[tokio::test]
+async fn truncated_input_preserves_the_frame_and_tool_cleanup_errors() {
+    use ion_proto::ProtoError;
+
+    let (rt, start) = failing_cleanup();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client.send(json!({"cmd":"submit", "text":"start"})).await;
+    started(&start).await;
+    client.tx.write_all(b"{").await.unwrap();
+    client.eof().await;
+    let err = timeout(DEADLINE, task).await.unwrap().unwrap().unwrap_err();
+    let ProtoError::WithCleanup { primary, cleanup } = err else {
+        panic!("expected both failures, got {err}");
+    };
+    assert!(matches!(*primary, ProtoError::Io(err) if err.kind() == ErrorKind::UnexpectedEof));
+    assert!(cleanup.to_string().contains("cleanup failed in fixture"));
+}
+
+#[tokio::test]
 async fn unterminated_submit_does_not_commit() {
     let dir = Dir::new();
     let path = dir.0.join("journal.db");
