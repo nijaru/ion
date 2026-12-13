@@ -4,6 +4,24 @@ use super::{
 };
 
 #[tokio::test]
+async fn qualified_cycle_scope_does_not_limit_the_full_picker() {
+    let cli = Cli::new();
+    let mut peer = route("local/test", "127.0.0.1:1");
+    peer.provider = "peer".into();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1"), peer]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "local/test"]));
+    tty.ready().await;
+    tty.send("\x10").await;
+    tty.until("No other model route available").await;
+    tty.send("/model peer/local/test\r").await;
+    assert_eq!(updated(&home, "local/test", None).await.provider, "peer");
+    tty.send("\x10").await;
+    assert_eq!(updated(&home, "test", None).await.provider, "local");
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

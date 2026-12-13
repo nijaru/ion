@@ -1,0 +1,148 @@
+use std::collections::BTreeSet;
+
+use ion_coding::{
+    auth::{AuthStore, CODEX_PROVIDER_ID},
+    config::{Config, PROVIDERS, Route, catalog_models},
+};
+use ion_tui::PickerRow;
+
+use super::{Host, route_id};
+
+impl Host<'_> {
+    pub(super) fn model_rows(&self, cfg: &Config) -> Vec<PickerRow<String>> {
+        let mut seen = BTreeSet::new();
+        let s = self.setup;
+        let cached: Vec<_> = match self.discovered.lock() {
+            Ok(cache) => cache.routes(cfg).cloned().collect(),
+            Err(_) => return Vec::new(),
+        };
+        let codex = AuthStore::new(s.home.clone()).status().is_usable();
+        let available = |route: &Route| {
+            (route.provider != CODEX_PROVIDER_ID || codex) && s.home.resolve_endpoint(route).is_ok()
+        };
+        let mut rows: Vec<_> = cfg
+            .routes()
+            .chain(&cached)
+            .filter(|r| !r.provider.is_empty())
+            .map(|route| (route_key(route), route))
+            .filter(|(id, _)| seen.insert(id.clone()))
+            .map(|(id, route)| PickerRow {
+                label: id.clone(),
+                id,
+                available: available(route),
+            })
+            .collect();
+        let id = route_id(&s.model);
+        if !s.needs_login() && !s.model.provider.0.is_empty() && seen.insert(id.clone()) {
+            rows.push(PickerRow {
+                available: self
+                    .route_in(cfg, &s.model.provider.0, &s.model.model.0)
+                    .as_ref()
+                    .is_some_and(available),
+                label: id.clone(),
+                id,
+            });
+        }
+        for p in &PROVIDERS {
+            let ready = if p.is_subscription() {
+                codex
+            } else {
+                s.home
+                    .provider_credential(p)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.ready())
+            };
+            if !ready {
+                continue;
+            }
+            for (model, _) in catalog_models(p.id) {
+                let id = format!("{}/{model}", p.id);
+                if seen.insert(id.clone()) {
+                    rows.push(PickerRow {
+                        label: id.clone(),
+                        id,
+                        available: true,
+                    });
+                }
+            }
+        }
+        rows
+    }
+}
+
+pub(super) fn route_key(route: &Route) -> String {
+    format!("{}/{}", route.provider, route.model)
+}
+
+pub(super) fn restrict(rows: &mut Vec<PickerRow<String>>, patterns: &[String]) {
+    if patterns.is_empty() {
+        return;
+    }
+    // A qualified choice must not also select a different provider's literal model ID.
+    let patterns: Vec<_> = patterns
+        .iter()
+        .map(|p| {
+            let p = p.trim().to_ascii_lowercase();
+            let qualified = rows.iter().any(|row| row.id.eq_ignore_ascii_case(&p));
+            (p, qualified)
+        })
+        .collect();
+    rows.retain(|row| {
+        let id = row.id.to_ascii_lowercase();
+        let model = id.split_once('/').map_or(id.as_str(), |(_, m)| m);
+        patterns.iter().any(|(p, qualified)| {
+            matches_pattern(p, &id) || (!qualified && matches_pattern(p, model))
+        })
+    });
+}
+
+// Model IDs are matched case-insensitively, with '*' as the only wildcard.
+fn matches_pattern(pattern: &str, id: &str) -> bool {
+    let Some((first, rest)) = pattern.split_once('*') else {
+        return id == pattern;
+    };
+    let Some(tail) = id.strip_prefix(first) else {
+        return false;
+    };
+    let (middle, last) = rest
+        .rsplit_once('*')
+        .map_or((None, rest), |(m, l)| (Some(m), l));
+    let Some(mut tail) = tail.strip_suffix(last) else {
+        return false;
+    };
+    if let Some(middle) = middle {
+        for part in middle.split('*').filter(|s| !s.is_empty()) {
+            let Some((_, after)) = tail.split_once(part) else {
+                return false;
+            };
+            tail = after;
+        }
+    }
+    true
+}
+
+#[test]
+fn qualified_scope_wins_even_when_the_route_is_unavailable() {
+    let mut rows: Vec<_> = [
+        "local/test",
+        "peer/local/test",
+        "peer/vendor/model",
+        "other/text",
+    ]
+    .into_iter()
+    .map(|id| PickerRow {
+        id: id.into(),
+        label: id.into(),
+        available: id != "local/test",
+    })
+    .collect();
+    restrict(
+        &mut rows,
+        &["LOCAL/test".into(), "vendor/model".into(), "te*t".into()],
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["local/test", "peer/vendor/model", "other/text"]
+    );
+}

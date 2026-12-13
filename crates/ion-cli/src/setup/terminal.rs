@@ -8,8 +8,8 @@ use std::{
 };
 
 use ion_coding::{
-    auth::{AuthStore, CODEX_PROVIDER_ID},
-    config::{ConfigError, PROVIDERS, Provider, Route, UiSettings, catalog_models, default_model},
+    auth::CODEX_PROVIDER_ID,
+    config::{ConfigError, Provider, Route, UiSettings, default_model},
 };
 use ion_core::{
     Entry, PromptOrigin, Seq, SessionId, SqliteHistory, SqliteJournal, WallMs,
@@ -31,6 +31,7 @@ use super::{
 };
 
 mod files;
+mod models;
 pub(super) mod sessions;
 mod tools;
 use files::workspace_files;
@@ -320,64 +321,11 @@ impl TuiHost for Host<'_> {
     }
 
     fn models(&self) -> Vec<PickerRow<String>> {
-        let mut seen = BTreeSet::new();
-        let s = self.setup;
-        let Ok(cfg) = s.home.load() else {
-            return Vec::new();
-        };
-        let cached: Vec<_> = match self.discovered.lock() {
-            Ok(cache) => cache.routes(&cfg).cloned().collect(),
-            Err(_) => return Vec::new(),
-        };
-        let codex = AuthStore::new(s.home.clone()).status().is_usable();
-        let available = |route: &Route| {
-            (route.provider != CODEX_PROVIDER_ID || codex) && s.home.resolve_endpoint(route).is_ok()
-        };
-        let mut rows: Vec<_> = cfg
-            .routes()
-            .chain(&cached)
-            .filter(|r| !r.provider.is_empty())
-            .map(|route| (route_key(route), route))
-            .filter(|(id, _)| seen.insert(id.clone()))
-            .map(|(id, route)| PickerRow {
-                label: id.clone(),
-                id,
-                available: available(route),
-            })
-            .collect();
-        let id = route_id(&s.model);
-        if !s.needs_login() && !s.model.provider.0.is_empty() && seen.insert(id.clone()) {
-            rows.push(PickerRow {
-                available: self.route(&id).as_ref().is_some_and(available),
-                label: id.clone(),
-                id,
-            });
-        }
-        for p in &PROVIDERS {
-            let ready = if p.is_subscription() {
-                codex
-            } else {
-                s.home
-                    .provider_credential(p)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|c| c.ready())
-            };
-            if !ready {
-                continue;
-            }
-            for (model, _) in catalog_models(p.id) {
-                let id = format!("{}/{model}", p.id);
-                if seen.insert(id.clone()) {
-                    rows.push(PickerRow {
-                        label: id.clone(),
-                        id,
-                        available: true,
-                    });
-                }
-            }
-        }
-        rows
+        self.setup
+            .home
+            .load()
+            .map(|cfg| self.model_rows(&cfg))
+            .unwrap_or_default()
     }
 
     fn execution_summary(&self) -> Option<&str> {
@@ -391,11 +339,9 @@ impl TuiHost for Host<'_> {
         } else {
             &self.cli.models
         };
-        Ok(self
-            .models()
-            .into_iter()
-            .filter(|row| super::Config::model_in_scope(scope, &row.id))
-            .collect())
+        let mut rows = self.model_rows(&cfg);
+        models::restrict(&mut rows, scope);
+        Ok(rows)
     }
 
     async fn discover_models(&self) {
@@ -521,7 +467,7 @@ impl TuiHost for Host<'_> {
             .iter()
             .chain(&cfg.routes)
             .find(|r| r.provider == provider)
-            .map(route_key)
+            .map(models::route_key)
     }
 
     async fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
@@ -952,10 +898,6 @@ fn tree_label(target: &TreeTarget) -> String {
     } else {
         format!("{short} · {head}")
     }
-}
-
-fn route_key(route: &Route) -> String {
-    format!("{}/{}", route.provider, route.model)
 }
 
 #[cfg(test)]

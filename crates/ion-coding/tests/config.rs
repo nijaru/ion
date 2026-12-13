@@ -64,6 +64,46 @@ fn curated_catalogs_define_defaults_and_context_windows() {
 }
 
 #[test]
+fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let path = dir.path().join("config.json");
+    let a = Route {
+        provider: "local".into(),
+        endpoint: "http://localhost:8000/v1".into(),
+        ..Provider::find("openai").unwrap().route("vendor/test")
+    };
+    let b = Route {
+        endpoint: "http://localhost:8001/v1".into(),
+        ..a.clone()
+    };
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(a.clone());
+        Ok(())
+    })
+    .unwrap();
+    let err = home
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.routes.push(b.clone());
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("duplicate route local/vendor/test")
+    );
+    let mut cfg = home.load().unwrap();
+    assert_eq!(cfg.routes, [a]);
+    cfg.routes.insert(0, b);
+    std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let err = home.load().unwrap_err().to_string();
+    assert!(
+        err.contains("config.json") && err.contains("duplicate route local/vendor/test"),
+        "{err}"
+    );
+}
+
+#[test]
 fn route_metadata_round_trips_and_overrides_cloud_defaults() {
     let mut route = Provider::find("openai").unwrap().route("gpt-5-mini");
     assert_eq!(route.effective_context_window(), Some(400_000));

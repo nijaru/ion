@@ -345,8 +345,12 @@ impl IonHome {
     pub fn load(&self) -> Result<Config, ConfigError> {
         let path = self.0.join("config.json");
         match read_regular(&path, CONFIG_LIMIT).map_err(|err| at(&path, err))? {
-            Some(buf) => serde_json::from_slice(&buf)
-                .map_err(|err| at(&path, io::Error::new(io::ErrorKind::InvalidData, err))),
+            Some(buf) => {
+                let cfg: Config = serde_json::from_slice(&buf)
+                    .map_err(|err| at(&path, io::Error::new(io::ErrorKind::InvalidData, err)))?;
+                cfg.check_routes().map_err(|err| at(&path, err))?;
+                Ok(cfg)
+            }
             None => Ok(Config::default()),
         }
     }
@@ -366,12 +370,13 @@ impl IonHome {
     }
 
     fn save(&self, cfg: &Config) -> Result<(), ConfigError> {
+        let path = self.0.join("config.json");
+        cfg.check_routes().map_err(|err| at(&path, err))?;
         for route in cfg.active.iter().chain(&cfg.routes) {
             route.endpoint()?;
         }
         let dir = self.sessions();
         ion_core::sqlite::create_private_dir_all(&dir).map_err(|err| at(&dir, err))?;
-        let path = self.0.join("config.json");
         let mut buf = serde_json::to_vec_pretty(cfg)?;
         buf.push(b'\n');
         if buf.len() as u64 > CONFIG_LIMIT {
