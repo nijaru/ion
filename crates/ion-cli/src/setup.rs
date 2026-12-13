@@ -66,7 +66,6 @@ pub struct Setup {
     opts: Options,
     env: ChildEnv,
     mcp_cfg: McpConfig,
-    worktree_dir: Option<PathBuf>,
     worktrees: Arc<Mutex<Vec<PathBuf>>>,
 }
 
@@ -141,12 +140,6 @@ impl Setup {
     ) -> Result<(Self, Option<String>)> {
         let mut opts = Options::from(cli);
         let cfg = home.load()?;
-        let worktree_dir = (cli.worktree || cfg.worktree.enabled).then(|| {
-            cli.worktree_dir
-                .clone()
-                .or_else(|| cfg.worktree.dir.clone())
-                .unwrap_or_else(|| home.path().join("worktrees"))
-        });
         let binding = saved.and_then(|s| s.model.as_ref());
         let startup::Selection {
             route,
@@ -174,7 +167,6 @@ impl Setup {
             opts,
             env,
             mcp_cfg,
-            worktree_dir,
             worktrees: Default::default(),
         };
         setup.opts.prepare(
@@ -284,7 +276,7 @@ impl Setup {
     }
 
     pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
-        if self.worktree_dir.is_some() {
+        if self.opts.worktree.enabled || self.cfg.worktree.enabled {
             return Err(input("ACP uses the client workspace; disable worktree.enabled in config.json to start ACP").into());
         }
         let cwd = cli.cwd.clone();
@@ -310,16 +302,23 @@ impl Setup {
 
     /// Bind a fresh session to a managed worktree; reopened sessions stay put.
     fn enter_worktree(&self, cwd: PathBuf, fresh: bool) -> Result<PathBuf> {
-        let Some(parent) = self.worktree_dir.as_ref().filter(|_| fresh) else {
+        let request = &self.opts.worktree;
+        let config = &self.cfg.worktree;
+        if !fresh || !(request.enabled || config.enabled) {
             return Ok(cwd);
-        };
-        let mut slot = self
-            .worktrees
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let wt = Worktree::create(&cwd, parent)?;
+        }
+        let parent = request
+            .dir
+            .as_ref()
+            .or(config.dir.as_ref())
+            .cloned()
+            .unwrap_or_else(|| self.home.path().join("worktrees"));
+        let wt = Worktree::create(&cwd, &parent)?;
         let path = wt.path().to_owned();
-        slot.push(path.clone());
+        self.worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.clone());
         Ok(path)
     }
 

@@ -22,6 +22,40 @@ pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source() {
+    let cli = Cli::new();
+    let repo = crate::worktree::repo(cli.path()).canonicalize().unwrap();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo", "--session", "source.db"]));
+    tty.ready().await;
+    let parent = cli.path().canonicalize().unwrap().join("managed");
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.worktree.enabled = true;
+        cfg.worktree.dir = Some(parent.clone());
+        Ok(())
+    })
+    .unwrap();
+    tty.send("/reload\r").await;
+    tty.until("Reloaded configuration and resources").await;
+    tty.send("/new\r/quit\r").await;
+    tty.done().await;
+
+    let workspace = |path: &Path| {
+        let db = SqliteHistory::open(path).unwrap();
+        PathBuf::from(db.header().unwrap().workspace.unwrap())
+    };
+    assert_eq!(workspace(&cli.path().join("source.db")), repo);
+    let child = fs::read_dir(home.sessions())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "db"))
+        .unwrap();
+    let cwd = workspace(&child);
+    assert_eq!(cwd.parent(), Some(parent.as_path()));
+    assert!(cwd.join("seed.txt").is_file());
+}
+
+#[tokio::test]
 async fn new_session_keeps_reloaded_prompt_files() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

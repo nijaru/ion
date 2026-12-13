@@ -1,7 +1,7 @@
 use super::loopback::request;
 use super::*;
 
-fn repo(dir: &Path) -> PathBuf {
+pub(super) fn repo(dir: &Path) -> PathBuf {
     let repo = dir.join("repo");
     fs::create_dir(&repo).unwrap();
     fs::write(repo.join("canary.txt"), "keep").unwrap();
@@ -53,8 +53,7 @@ fn final_reply(text: &str) -> Vec<Value> {
     ]
 }
 
-fn worktrees(cli: &Cli) -> Vec<PathBuf> {
-    let dir = cli.home().join("worktrees");
+fn worktrees(dir: PathBuf) -> Vec<PathBuf> {
     fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -96,7 +95,7 @@ async fn worktree_binds_tools_and_preserves_clean_tree() {
     assert!(!reopen.status.success());
     assert!(String::from_utf8_lossy(&reopen.stderr).contains("--worktree requires a new session"));
     assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
-    assert_eq!(worktrees(&cli).len(), 1);
+    assert_eq!(worktrees(cli.home().join("worktrees")).len(), 1);
 }
 
 #[tokio::test]
@@ -117,7 +116,17 @@ async fn dirty_worktree_is_kept_and_reported() {
         let second = request(&sock, &final_reply("done")).await;
         (first, second)
     });
-    let out = cli.run(&["--worktree", "--cwd", "repo", "-p", "go"]).await;
+    let out = cli
+        .run(&[
+            "--worktree",
+            "--worktree-dir",
+            "managed",
+            "--cwd",
+            "repo",
+            "-p",
+            "go",
+        ])
+        .await;
     assert!(
         out.status.success(),
         "{}",
@@ -126,8 +135,9 @@ async fn dirty_worktree_is_kept_and_reported() {
     timeout(WAIT, server).await.unwrap().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("worktree kept"), "{stderr}");
-    let left = worktrees(&cli);
+    let left = worktrees(cli.path().join("managed"));
     assert_eq!(left.len(), 1);
+    assert!(!repo.join("managed").exists());
     assert_eq!(
         fs::read_to_string(left[0].join("scratch.txt")).unwrap(),
         "user work"
@@ -172,7 +182,7 @@ async fn worktree_config_enables_isolation_without_flag() {
         "{msg:?}"
     );
     assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
-    assert_eq!(worktrees(&cli).len(), 1);
+    assert_eq!(worktrees(cli.home().join("worktrees")).len(), 1);
 }
 
 #[tokio::test]

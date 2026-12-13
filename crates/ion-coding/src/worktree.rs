@@ -32,8 +32,9 @@ impl Worktree {
     pub fn create(repo: &Path, parent: &Path) -> Result<Self, WorktreeError> {
         let tag = &Uuid::new_v4().simple().to_string()[..12];
         let branch = format!("ion/wt-{tag}");
-        let path = parent.join(format!("ion-wt-{tag}"));
         ion_core::sqlite::create_private_dir_all(parent)?;
+        // Git resolves relative arguments after -C, unlike the caller opening the workspace.
+        let path = parent.canonicalize()?.join(format!("ion-wt-{tag}"));
         git(
             "worktree add",
             repo,
