@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn undo_groups_typing_but_not_navigation_paste_or_newlines() {
+    let mut c = Composer::default();
+    for ch in "hello  界!".chars() {
+        c.key(Key::Char(ch));
+    }
+    c.key(Key::Left);
+    c.key(Key::Right);
+    c.key(Key::Char('?'));
+    c.key(Key::ShiftEnter);
+    c.paste("abc");
+    c.key(Key::Char('z'));
+    for expected in [
+        "hello  界!?\nabc",
+        "hello  界!?\n",
+        "hello  界!?",
+        "hello  界!",
+        "hello ",
+        "hello",
+        "",
+    ] {
+        assert!(c.key(Key::Ctrl('-')));
+        assert_eq!(c.text(), expected);
+        assert_eq!(c.caret(), expected.len());
+    }
+    assert!(!c.key(Key::Ctrl('-')));
+}
+
+#[test]
+fn word_edits_stop_at_code_delimiters_and_hard_lines() {
+    let mut c = Composer::default();
+    c.insert("a_b.rs...  界。\r\n  next");
+    for expected in [
+        "a_b.rs...  界。\r\n  ",
+        "a_b.rs...  界。\r\n",
+        "a_b.rs...  界。",
+        "a_b.rs...  界",
+        "a_b.rs...  ",
+        "a_b.rs",
+        "a_b.",
+        "a_b",
+        "",
+    ] {
+        c.key(Key::Ctrl('w'));
+        assert_eq!(c.text(), expected);
+    }
+    c.set_wrap_width(80);
+    c.insert("  foo.bar...\nxyz");
+    c.key(Key::Up);
+    c.key(Key::Ctrl('a'));
+    for expected in [5, 6, 9, 12, 13, 16] {
+        c.key(Key::WordRight);
+        assert_eq!(c.caret(), expected);
+    }
+}
+
+#[test]
+fn line_kills_join_at_boundaries_as_one_undoable_edit() {
+    for (motion, kill) in [
+        (Key::Ctrl('a'), Key::Ctrl('u')),
+        (Key::Left, Key::Ctrl('k')),
+    ] {
+        let mut c = Composer::default();
+        c.insert("first\r\n界");
+        c.key(Key::Ctrl('a'));
+        c.key(motion);
+        c.key(kill);
+        assert_eq!(c.text(), "first界");
+        assert_eq!(c.caret(), 5);
+        c.key(Key::Ctrl('-'));
+        assert_eq!(c.text(), "first\r\n界");
+    }
+}
+
+#[test]
 fn wraps_words_but_keeps_every_byte_and_hard_indent() {
     let mut c = Composer::default();
     c.set_wrap_width(8);

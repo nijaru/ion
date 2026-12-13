@@ -49,6 +49,7 @@ pub struct Composer {
     before_history: Option<(usize, RowAffinity)>,
     undo: VecDeque<Undo>,
     undo_bytes: usize,
+    typing: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -158,12 +159,24 @@ impl Composer {
     }
 
     pub(crate) fn replace(&mut self, range: Range<usize>, text: &str) {
+        self.edit(range, text, false);
+    }
+
+    fn edit(&mut self, range: Range<usize>, text: &str, typing: bool) {
         if range.is_empty() && text.is_empty() {
             return;
         }
         let at = range.start + text.len();
         let bytes = size_of::<Undo>() + range.len();
-        if bytes > UNDO_BYTES {
+        // A space starts the next undo unit. Never absorb a paste, motion or deletion.
+        if typing
+            && self.typing
+            && !text.starts_with(char::is_whitespace)
+            && let Some(last) = self.undo.back_mut()
+            && last.range.end == range.start
+        {
+            last.range.end = at;
+        } else if bytes > UNDO_BYTES {
             self.clear_undo();
         } else {
             while self.undo.len() == UNDO_LIMIT || self.undo_bytes + bytes > UNDO_BYTES {
@@ -183,6 +196,7 @@ impl Composer {
         let prefix = self.literal.then(|| command_prefix(&self.text)).flatten();
         self.rev += 1;
         self.detach();
+        self.typing = typing;
         self.text.replace_range(range, text);
         // Editing a recalled prompt must not silently turn it into a command.
         self.literal = prefix.is_some() && prefix == command_prefix(&self.text);
@@ -216,8 +230,11 @@ impl Composer {
         if !matches!(key, Key::Up | Key::Down) {
             self.col = None;
         }
+        if !matches!(key, Key::Char(_)) {
+            self.typing = false;
+        }
         match key {
-            Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
+            Key::Char(c) => self.edit(self.caret..self.caret, c.encode_utf8(&mut [0; 4]), true),
             Key::ShiftEnter | Key::Ctrl('j') => self.insert("\n"),
             Key::Left | Key::Ctrl('b') => {
                 self.caret = self.prev();
@@ -249,8 +266,20 @@ impl Composer {
                 self.caret = self.line_end();
                 self.affinity = RowAffinity::Trailing;
             }
-            Key::Ctrl('k') => self.replace(self.caret..self.line_end(), ""),
-            Key::Ctrl('u') => self.replace(self.line_start()..self.caret, ""),
+            Key::Ctrl('k') => {
+                let end = self.line_end();
+                let end = if end == self.caret { self.next() } else { end };
+                self.replace(self.caret..end, "");
+            }
+            Key::Ctrl('u') => {
+                let start = self.line_start();
+                let start = if start == self.caret {
+                    self.prev()
+                } else {
+                    start
+                };
+                self.replace(start..self.caret, "");
+            }
             Key::Ctrl('-' | 'z') => {
                 let Some(edit) = self.undo.pop_back() else {
                     return false;
@@ -361,22 +390,6 @@ impl Composer {
             .map_or(self.caret, |g| self.caret + g.len())
     }
 
-    fn word_left(&self) -> usize {
-        self.text[..self.caret]
-            .unicode_word_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i)
-    }
-
-    fn word_right(&self) -> usize {
-        self.text[self.caret..]
-            .unicode_word_indices()
-            .next()
-            .map_or(self.text.len(), |(i, w)| {
-                self.boundary(self.caret + i + w.len())
-            })
-    }
-
     fn line_start(&self) -> usize {
         self.text[..self.caret].rfind('\n').map_or(0, |i| i + 1)
     }
@@ -402,6 +415,7 @@ impl Composer {
     }
 
     fn detach(&mut self) {
+        self.typing = false;
         self.rows.clear();
         self.affinity = RowAffinity::Leading;
         self.col = None;
@@ -528,6 +542,8 @@ fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
         start = end;
     }
 }
+
+mod words;
 
 #[cfg(test)]
 mod tests;
