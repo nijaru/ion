@@ -4,6 +4,7 @@ use ion_runtime::{Session, SessionSettings};
 
 use super::{
     ModelMeta, StatusOptions, TuiHost,
+    commands::{Menu, MenuKind},
     host::is_unconfigured,
     usage::{self, SessionUsage, count},
 };
@@ -89,7 +90,7 @@ impl Footer {
             thinking.then_some("thinking"),
             queue.as_deref(),
         ];
-        let (model, right) = self.model();
+        let (model, right) = self.model(w);
         let ctx = self.context(usage);
         let (text, style) = ctx.map_or_else(|| (String::new(), DIM), Context::status);
         let cost = usage.cost_label();
@@ -203,39 +204,72 @@ impl Footer {
         }
     }
 
-    fn model(&self) -> (String, String) {
+    fn model(&self, w: u16) -> (String, String) {
         let Some(s) = &self.settings else {
             return (String::new(), String::new());
         };
         if !s.model_available {
             return ("no model".into(), "no model".into());
         }
-        let model = if self.multi_provider && !is_unconfigured(&s.model) {
-            format!("{}/{}", s.model.provider.0, s.model.model.0)
-        } else {
-            s.model.model.0.clone()
-        };
-        let model = single_line(&model);
-        let right = s.effort.map_or_else(
-            || model.clone(),
-            |effort| format!("{model} · {}", effort.label()),
-        );
+        let mut model = single_line(&s.model.model.0);
+        let suffix = s
+            .effort
+            .map_or_else(String::new, |e| format!(" · {}", e.label()));
+        if self.multi_provider && !is_unconfigured(&s.model) {
+            let qualified = format!("{}/{model}", single_line(&s.model.provider.0));
+            if width(&qualified, w) + width(&suffix, w) <= usize::from(w) {
+                model = qualified;
+            }
+        }
+        let right = format!("{model}{suffix}");
         (model, right)
     }
 
-    pub fn hints_line(w: u16, filterable: bool, filtered: bool) -> String {
+    pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
+        let filtered = !menu.query.is_empty();
+        let tall = h >= 16 && w >= 16;
         let medium = "↑↓ · Enter · Esc close";
-        let full = if filtered {
-            medium
-        } else if filterable {
-            "Type to filter · ↑↓ · Enter · Esc close"
-        } else {
-            "↑↓ select · Enter confirm · Esc close"
+        let text = match menu.kind {
+            MenuKind::Settings => match (w < 22, filtered) {
+                (true, true) => "Enter toggle · Esc clear",
+                (true, false) => "Enter toggle · Esc back",
+                (false, true) => "↑↓ · Enter/←/→/Space toggle · Esc clear",
+                (false, false) => "↑↓ · Enter/←/→/Space toggle · Esc back",
+            },
+            MenuKind::Model if let Some(hint) = menu.description() => {
+                if tall && width(hint, w) > usize::from(w) {
+                    return crate::view::flow(hint, w)
+                        .map(|r| Row::plain(&hint[r], DIM))
+                        .collect();
+                }
+                hint
+            }
+            MenuKind::Thinking if w < 22 => "Enter select · Ctrl+S save · Esc close",
+            MenuKind::Thinking => "Enter select · Ctrl+S save as default · Esc close",
+            MenuKind::Sessions if w < 20 => "Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc",
+            MenuKind::Sessions => "Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close",
+            MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
+            _ => {
+                let full = if filtered {
+                    medium
+                } else {
+                    "Type to filter · ↑↓ · Enter · Esc close"
+                };
+                if tall {
+                    full
+                } else {
+                    [full, medium, "Enter · Esc close", "Esc close", "Esc"]
+                        .into_iter()
+                        .find(|s| width(s, w) <= usize::from(w))
+                        .unwrap_or("Esc")
+                }
+            }
         };
-        [full, medium, "Enter · Esc close", "Esc close", "Esc"]
-            .into_iter()
-            .find(|s| width(s, w) <= usize::from(w))
-            .map_or_else(|| clip("Esc", w), str::to_owned)
+        if tall && width(text, w) > usize::from(w) {
+            wrap(w, text.split(" · ").map(|s| (s, DIM)))
+        } else {
+            vec![Row::plain(clip(text, w), DIM)]
+        }
     }
 }
 

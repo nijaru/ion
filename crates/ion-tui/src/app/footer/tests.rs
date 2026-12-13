@@ -161,6 +161,26 @@ fn cost_precision_and_telemetry_are_independent() {
 }
 
 #[test]
+fn narrow_footer_drops_only_the_provider_before_clipping_the_model() {
+    let mut f = footer();
+    f.multi_provider = true;
+    let model = &mut f.settings.as_mut().unwrap().model;
+    model.provider.0 = "long-provider-name".into();
+    model.model.0 = "vendor/astra".into();
+    let usage = SessionUsage::default();
+    for (w, expected) in [
+        (20, "vendor/astra · high"),
+        (60, "long-provider-name/vendor/astra · high"),
+    ] {
+        let lines = f.lines(w, 40, &usage, StatusOptions::default(), false, 0);
+        assert!(
+            lines.last().unwrap().text().ends_with(expected),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
 fn phone_footer_wraps_badges_and_keeps_effort_on_long_models() {
     let mut f = footer();
     f.dir = "猫の作業場所 (feature/very-long-branch-name)".into();

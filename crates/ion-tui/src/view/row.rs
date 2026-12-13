@@ -181,7 +181,7 @@ impl Rows {
     }
 }
 
-fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
+pub(crate) fn flow(s: &str, w: u16) -> impl Iterator<Item = Range<usize>> {
     let mut start = Some(0);
     std::iter::from_fn(move || {
         let at = start.take()?;

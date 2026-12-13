@@ -16,6 +16,58 @@ fn row(frame: &Frame, y: u16) -> String {
 }
 
 #[test]
+fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
+    let mut app = TuiApp::new(24, 40);
+    for (kind, hints) in [
+        (
+            MenuKind::Thinking,
+            &["Enter select", "Ctrl+S save as default", "Esc close"][..],
+        ),
+        (
+            MenuKind::Sessions,
+            &[
+                "Tab scope",
+                "Ctrl+N named",
+                "Ctrl+P path",
+                "Enter",
+                "Esc close",
+            ],
+        ),
+        (MenuKind::Settings, &["toggle", "Esc back"]),
+    ] {
+        app.open_menu(kind, Vec::new(), None);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let lines = layout
+            .footer
+            .clone()
+            .map(|y| row(&frame, y))
+            .collect::<Vec<_>>();
+        for hint in hints {
+            assert!(lines.iter().any(|l| l.contains(hint)), "{hint}: {lines:?}");
+        }
+        assert!(layout.live.end > 0);
+    }
+    app.open_menu(
+        MenuKind::Model,
+        vec![crate::PickerRow {
+            id: Choice::Model("local/test".into()),
+            label: "local/test".into(),
+            available: false,
+        }],
+        None,
+    );
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    let hint = layout
+        .footer
+        .map(|y| row(&frame, y).trim().to_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(hint, "Unavailable: check /login or route configuration");
+}
+
+#[test]
 fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     let mut app = TuiApp::new(90, 24);
     app.set_mode(Mode::Fullscreen);

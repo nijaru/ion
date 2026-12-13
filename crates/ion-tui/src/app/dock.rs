@@ -92,27 +92,13 @@ impl TuiApp {
         // Keep a publication row whenever the mandatory chrome and input leave room.
         let reserve = u16::from(inline);
         let mut y = h;
-        let hint = self.menu.as_ref().filter(|_| h > 1).map(|menu| {
-            let filtered = !menu.query.is_empty();
-            let text = match menu.kind {
-                MenuKind::Settings if filtered => {
-                    clip("↑↓ · Enter/←/→/Space toggle · Esc clear", w)
-                }
-                MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
-                MenuKind::Model if let Some(hint) = menu.description() => clip(hint, w),
-                MenuKind::Thinking => clip("Enter select · Ctrl+S save as default · Esc close", w),
-                MenuKind::Sessions => clip(
-                    "Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close",
-                    w,
-                ),
-                MenuKind::Help | MenuKind::SessionInfo => {
-                    clip("Type to filter · ↑↓/PgUp/PgDn · Esc close", w)
-                }
-                _ => Footer::hints_line(w, menu.filterable(), filtered),
-            };
-            Row::plain(text, DIM)
-        });
-        let mut footer_rows = if h > 1
+        let mut footer_rows = self
+            .menu
+            .as_ref()
+            .filter(|_| h > 1)
+            .map(|menu| Footer::hints(menu, w, h))
+            .unwrap_or_default();
+        if h > 1
             && (self.menu.is_none()
                 || h >= 9
                     && self
@@ -125,19 +111,14 @@ impl TuiApp {
             } else {
                 self.follow_ups.len()
             };
-            self.footer.lines(
+            footer_rows.extend(self.footer.lines(
                 w,
                 h,
                 &self.usage,
                 self.status_options,
                 self.thinking,
                 footer_queued,
-            )
-        } else {
-            Vec::new()
-        };
-        if let Some(hint) = hint {
-            footer_rows.insert(0, hint);
+            ));
         }
         let footer = take(&mut y, footer_rows.len() as u16);
         let (top, bottom, body) = if let Some(menu) = &self.menu {
