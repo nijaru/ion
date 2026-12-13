@@ -205,6 +205,7 @@ fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
     match s {
         [27] | [27, 27] | [27, 27, b'[' | b'O'] => None,
         [27, 27, b'[' | b'O', b'A', ..] => Some((4, Some(TermEvent::Key(Key::AltUp)))),
+        [27, b'O', b'M', ..] => Some((3, Some(TermEvent::Key(Key::Enter)))),
         [27, b'[' | b'O', rest @ ..] => {
             for (i, &c) in rest.iter().take(SEQUENCE_LIMIT).enumerate() {
                 if (0x40..=0x7e).contains(&c) {
@@ -323,6 +324,13 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
 }
 
 fn code(n: u32, mods: u32) -> Option<Key> {
+    // Kitty reports distinct keypad codes even when the logical key is identical.
+    let n = match n {
+        57399..=57416 => u32::from(b"0123456789./*-+\r=,"[(n - 57399) as usize]),
+        57417..=57424 => 57350 + (n - 57417),
+        57426 => 57349,
+        _ => n,
+    };
     match n {
         13 | 10 if mods & 2 != 0 => Some(Key::AltEnter),
         10 => Some(Key::ShiftEnter),

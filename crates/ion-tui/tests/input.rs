@@ -39,6 +39,40 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
 }
 
 #[test]
+fn keypad_input_uses_logical_keys_and_preserves_modifiers() {
+    let mut dec = Decoder::default();
+    for (n, ch) in (57399..).zip("0123456789./*-+".chars()) {
+        assert_eq!(
+            dec.feed(format!("\x1b[{n};129u").as_bytes()),
+            [TermEvent::Key(Key::Char(ch))]
+        );
+    }
+    for (seq, key) in [
+        ("57414", Key::Enter),
+        ("57414;2", Key::ShiftEnter),
+        ("57414;3", Key::AltEnter),
+        ("57415", Key::Char('=')),
+        ("57416", Key::Char(',')),
+        ("57417;5", Key::WordLeft),
+        ("57419;3", Key::AltUp),
+        ("57422", Key::PageDown),
+        ("57424;5", Key::CtrlEnd),
+        ("57426;5", Key::DeleteWordForward),
+    ] {
+        assert_eq!(
+            dec.feed(format!("\x1b[{seq}u").as_bytes()),
+            [TermEvent::Key(key)],
+            "{seq}"
+        );
+    }
+    assert!(
+        dec.feed(b"\x1b[57414;1:3u\x1b[57425u\x1b[M\x1bO")
+            .is_empty()
+    );
+    assert_eq!(dec.feed(b"M"), [TermEvent::Key(Key::Enter)]);
+}
+
+#[test]
 fn kitty_shortcuts_use_layout_fallback_without_remapping_text_or_ascii() {
     let mut dec = Decoder::default();
     for (seq, key) in [
