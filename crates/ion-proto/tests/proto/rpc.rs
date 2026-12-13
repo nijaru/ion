@@ -478,6 +478,34 @@ async fn eof_releases_a_settled_lease_while_stdout_remains_stalled() {
 }
 
 #[tokio::test]
+async fn blocked_stdout_reports_lag_before_the_close_reply() {
+    let (provider, start, _) = gated(vec![]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let mut obs = session.observe();
+    let (mut client, task) = rpc(session, 64);
+    client.send(json!({"cmd":"submit", "text":"start"})).await;
+    started(&start).await;
+    // Fill every ordinary reply slot without reading stdout. Settlement cannot fit.
+    for _ in 0..20 {
+        client.send(json!({"cmd":"invalid"})).await;
+    }
+    client
+        .send(json!({"id":"c", "cmd":"close", "mode":"stop_and_join"}))
+        .await;
+    timeout(DEADLINE, async { while obs.recv().await.is_some() {} })
+        .await
+        .unwrap();
+    let (msg, _) = client
+        .find(|m| m["type"] == "lagged" || m["id"] == "c")
+        .await;
+    assert_eq!(msg["type"], "lagged", "{msg}");
+    assert!(msg["dropped"].as_u64().unwrap() > 0);
+    assert_eq!(client.reply("c").await["type"], "closed");
+    joined(task).await;
+}
+
+#[tokio::test]
 async fn stop_and_join_close_forwards_settlement_before_reply() {
     let (provider, start, _) = gated(vec![]);
     let rt = Runtime::builder(provider, model()).build().unwrap();

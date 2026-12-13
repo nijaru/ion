@@ -49,11 +49,12 @@ async fn serve_until(
     let (tx, rx) = mpsc::channel(QUEUE);
     let mut out = std::pin::pin!(pump(writer, rx));
     {
-        // Neither a fatal error nor a stop-and-join may wait behind a blocked stdout.
+        // Final notices and stop-and-join must not wait behind a blocked stdout.
         let fatal_slot = tx.try_reserve().map_err(queue_error)?;
         let close_slot = tx.try_reserve().map_err(queue_error)?;
+        let lag_slot = tx.try_reserve().map_err(queue_error)?;
         let mut obs = session.observe();
-        let mut notices = std::pin::pin!(forward(&mut obs, &tx));
+        let mut notices = std::pin::pin!(forward(&mut obs, &tx, lag_slot));
         let end = tokio::select! {
             biased;
             () = &mut shutdown => {
@@ -71,7 +72,7 @@ async fn serve_until(
             Ok(End::Close { id, mode }) => {
                 let mut lost = None;
                 let report = {
-                    let mut close = std::pin::pin!(async {
+                    let close = async {
                         match mode {
                             CloseMode::Drain => {
                                 session
@@ -87,16 +88,11 @@ async fn serve_until(
                             }
                             CloseMode::StopAndJoin => session.close_with(mode).await,
                         }
-                    });
-                    tokio::select! {
-                        biased;
-                        end = &mut notices => {
-                            let report = close.await;
-                            disconnected(end)?;
-                            report
-                        }
-                        report = &mut close => report,
-                    }
+                    };
+                    // Joining the actor ends the broadcast; drain its last notices before Closed.
+                    let (end, report) = tokio::join!(&mut notices, close);
+                    disconnected(end)?;
+                    report
                 };
                 if let Some(end) = lost {
                     settled(report?.cleanup_errors)?;
@@ -388,7 +384,11 @@ fn input(text: String, images: Vec<ion_wire::ImageData>) -> Message {
     }
 }
 
-async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), ProtoError> {
+async fn forward(
+    obs: &mut Observer,
+    tx: &mpsc::Sender<Vec<u8>>,
+    lag_slot: mpsc::Permit<'_, Vec<u8>>,
+) -> Result<(), ProtoError> {
     const RESERVED: usize = 4;
     let mut dropped = 0u64;
     loop {
@@ -412,7 +412,12 @@ async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
                         dropped = dropped.saturating_add(n);
                         continue;
                     }
-                    None => return Ok(()),
+                    None => {
+                        if dropped > 0 {
+                            lag_slot.send(encode(&Notification::Lagged { dropped }, MAX_LINE_BYTES)?);
+                        }
+                        return Ok(());
+                    }
                 };
                 let sent = if dropped == 0 && tx.capacity() > RESERVED {
                     match encode(&msg, MAX_LINE_BYTES) {
