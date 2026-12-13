@@ -316,6 +316,50 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
 }
 
 #[tokio::test]
+async fn enabling_subagents_does_not_reload_routes_from_disk() {
+    let (Some(active), Some(edited)) = (listen().await, listen().await) else {
+        return;
+    };
+    let cli = Cli::new();
+    let addr = active.local_addr().unwrap();
+    let save_child = |child| save(&cli, vec![route("parent", addr), route("child", child)]);
+    let other = edited.local_addr().unwrap();
+    save_child(other);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools=-subagent"]));
+    tty.ready().await;
+    save_child(addr);
+    tty.send("/reload\r").await;
+    tty.until("Reloaded configuration").await;
+    save_child(other);
+    tty.send("/settings\r").await;
+    tty.until("Settings (").await;
+    tty.send("Subagents").await;
+    tty.until("Allow delegation to child sessions").await;
+    tty.send("\r\x1b[27u\x1b[27udelegate fixture\r").await;
+    timeout(
+        WAIT,
+        extensions::call(
+            &active,
+            "subagent",
+            json!({"prompt":"fixture", "model":"local/child"}),
+        ),
+    )
+    .await
+    .unwrap();
+    let (mut conn, req) = tokio::select! {
+        req = request(&active) => req,
+        _ = request(&edited) => panic!("toggle adopted an unaccepted route"),
+    };
+    assert_eq!(req["model"], "child");
+    say(&mut conn, "child done").await;
+    let (mut conn, _) = request(&active).await;
+    say(&mut conn, "delegation complete").await;
+    tty.until("delegation complete").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
     let Some(old) = listen().await else { return };
     let Some(new) = listen().await else { return };

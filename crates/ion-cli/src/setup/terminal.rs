@@ -264,10 +264,7 @@ impl<'a> Host<'a> {
             scope.env = setup.env;
             scope.mcp = mcp;
         }
-        self.scope
-            .borrow_mut()
-            .defaults
-            .clone_from(&setup.cfg.default_tools);
+        self.scope.borrow_mut().cfg = setup.cfg;
         Ok(next)
     }
 }
@@ -484,7 +481,7 @@ impl TuiHost for Host<'_> {
             // Removing a stored key must still disable the live client if config broke.
             Err(_) if !client.available() => (
                 None,
-                None,
+                tools::Replacement::Unchanged,
                 Some("Cannot load config.json; tools unchanged".to_owned()),
             ),
             Err(err) => return Err(RuntimeError::InvalidConfig(err.to_string())),

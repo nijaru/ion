@@ -10,9 +10,14 @@ use ion_runtime::{RestoreTools, RuntimeError, Session, ToolCatalog, ToolError, T
 use super::{Host, credential_names};
 use crate::setup::profile::Options;
 
-pub(super) struct Replacement {
-    pub(super) env: ChildEnv,
-    pub(super) mcp: Option<Arc<McpManager>>,
+pub(super) enum Replacement {
+    Unchanged,
+    Routes(Arc<Config>),
+    Tools {
+        cfg: Arc<Config>,
+        env: ChildEnv,
+        mcp: Option<Arc<McpManager>>,
+    },
 }
 
 impl Host<'_> {
@@ -27,7 +32,8 @@ impl Host<'_> {
             return Err("Subagents are fixed by invocation options".into());
         }
         let mut setup = self.setup.clone();
-        setup.cfg = Arc::new(setup.home.load().map_err(|err| err.to_string())?);
+        // A tool toggle must not activate routes outside the accepted profile.
+        setup.cfg = self.scope.borrow().cfg.clone();
         let tool = setup.subagent();
         session
             .set_tool_enabled(tool, enabled)
@@ -76,7 +82,8 @@ impl Host<'_> {
             .map_err(|err| err.to_string())?;
         setup.mcp_cfg = self.load_mcp().map_err(|err| err.to_string())?;
         let mcp = setup.mcp();
-        let next = Replacement {
+        let next = Replacement::Tools {
+            cfg: setup.cfg.clone(),
             env: setup.env.clone(),
             mcp: mcp.clone(),
         };
@@ -94,13 +101,11 @@ impl Host<'_> {
                 .map_err(|err| err.to_string())?;
             self.tuning.replace(setup.opts.tuning);
             self.prefs.set(super::prefs(&setup.cfg));
-            let mut scope = self.scope.borrow_mut();
-            scope.defaults.clone_from(&setup.cfg.default_tools);
-            scope.mcp_cfg = setup.mcp_cfg;
+            self.scope.borrow_mut().mcp_cfg = setup.mcp_cfg;
             Ok::<_, String>(())
         }
         .await;
-        let retired = self.retire(Some(next), out.is_ok()).await;
+        let retired = self.retire(next, out.is_ok()).await;
         match (out, retired) {
             (Ok(()), retired) => Ok(ion_tui::Reload {
                 meta,
@@ -133,45 +138,53 @@ impl Host<'_> {
         session: &Session,
         mut cfg: Config,
         route: Option<&Route>,
-    ) -> Result<(Option<ToolUpdate>, Option<Replacement>), RuntimeError> {
+    ) -> Result<(Option<ToolUpdate>, Replacement), RuntimeError> {
         let env = self.child_env(&cfg, route);
         let mut setup = self.setup.clone();
         let scope = self.scope.borrow();
         let subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+        // Route changes don't select new tools until a full reload.
+        cfg.default_tools.clone_from(&scope.cfg.default_tools);
+        setup.cfg = Arc::new(cfg);
         if env == scope.env {
             let update = if subagents {
-                setup.cfg = Arc::new(cfg);
                 Some(ToolUpdate::Overlay(ToolCatalog::new([setup.subagent()])?))
             } else {
                 None
             };
-            return Ok((update, None));
+            return Ok((update, Replacement::Routes(setup.cfg)));
         }
         setup.env = env.clone();
-        // A credential change rebuilds child processes, not the user's tool selection.
-        cfg.default_tools.clone_from(&scope.defaults);
-        setup.cfg = Arc::new(cfg);
         setup.opts.subagents = Some(subagents);
         setup.mcp_cfg = scope.mcp_cfg.clone();
         let mcp = setup.mcp();
         let tools = setup.tools(mcp.as_ref())?;
         let restorer = mcp.clone().map(|m| m as Arc<dyn RestoreTools>);
         let update = ToolUpdate::Replace(tools, restorer);
-        Ok((Some(update), Some(Replacement { env, mcp })))
+        Ok((
+            Some(update),
+            Replacement::Tools {
+                cfg: setup.cfg,
+                env,
+                mcp,
+            },
+        ))
     }
 
-    pub(super) async fn retire(
-        &self,
-        next: Option<Replacement>,
-        accepted: bool,
-    ) -> Result<(), ToolError> {
-        let Some(next) = next else { return Ok(()) };
-        let old = if accepted {
-            let mut scope = self.scope.borrow_mut();
-            scope.env = next.env;
-            std::mem::replace(&mut scope.mcp, next.mcp)
-        } else {
-            next.mcp
+    pub(super) async fn retire(&self, next: Replacement, accepted: bool) -> Result<(), ToolError> {
+        let old = match next {
+            Replacement::Routes(cfg) if accepted => {
+                self.scope.borrow_mut().cfg = cfg;
+                None
+            }
+            Replacement::Tools { cfg, env, mcp } if accepted => {
+                let mut scope = self.scope.borrow_mut();
+                scope.cfg = cfg;
+                scope.env = env;
+                std::mem::replace(&mut scope.mcp, mcp)
+            }
+            Replacement::Tools { mcp, .. } => mcp,
+            Replacement::Routes(_) | Replacement::Unchanged => None,
         };
         if let Some(old) = old {
             old.close().await?;

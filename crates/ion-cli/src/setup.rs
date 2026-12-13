@@ -36,7 +36,7 @@ use crate::{
 pub struct ToolScope {
     env: ChildEnv,
     seen: ChildEnv,
-    defaults: Vec<String>,
+    cfg: Arc<Config>,
     mcp_cfg: McpConfig,
     mcp: Option<Arc<McpManager>>,
 }
@@ -46,7 +46,7 @@ impl ToolScope {
         Self {
             env: setup.env.clone(),
             seen: setup.env.clone(),
-            defaults: setup.cfg.default_tools.clone(),
+            cfg: setup.cfg.clone(),
             mcp_cfg: setup.mcp_cfg.clone(),
             mcp: setup.mcp(),
         }
