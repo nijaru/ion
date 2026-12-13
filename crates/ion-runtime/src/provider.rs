@@ -313,6 +313,7 @@ mod tests {
                     expected,
                     "{base}"
                 );
+                assert_eq!(p.supports_tool_mask("models/gemini-4-neon"), expected);
                 assert!(!p.supports_tool_mask("gemini-2.5-pro"));
                 assert!(!p.supports_tool_mask("gemini-4-hydrogen-custom"));
                 continue;

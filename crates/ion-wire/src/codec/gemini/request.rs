@@ -23,7 +23,7 @@ pub fn maskable(tool: &crate::ToolSpec) -> bool {
 }
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
-    let model = &req.model.model.0;
+    let model = super::model_id(&req.model.model.0);
     let version = major(model);
     let legacy = version.is_some_and(|v| v < 3);
     let required = version.is_some_and(|v| v >= 3)
@@ -92,6 +92,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             let level = match e {
                 Effort::Minimal | Effort::Low => "LOW",
                 Effort::Medium => "MEDIUM",
+                Effort::XHigh if matches!(model, "gemini-4-hydrogen" | "gemini-4-neon") => "XHIGH",
                 Effort::High | Effort::XHigh => "HIGH",
             };
             json!({"thinkingLevel":level,"includeThoughts":true})

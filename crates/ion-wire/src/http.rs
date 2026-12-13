@@ -111,7 +111,7 @@ impl HttpClient {
             (WireFormat::Responses, "https://api.openai.com/v1/responses") => true,
             (WireFormat::Gemini, "https://generativelanguage.googleapis.com/v1beta/models") => {
                 matches!(
-                    model,
+                    gemini::model_id(model),
                     "gemini-3.1-pro-preview"
                         | "gemini-3-flash-preview"
                         | "gemini-4-hydrogen"
@@ -606,7 +606,7 @@ fn validate_model(wire: WireFormat, model: &str) -> Result<&str, WireError> {
         return Err(invalid("invalid model ID"));
     }
     if wire == WireFormat::Gemini {
-        let model = model.strip_prefix("models/").unwrap_or(model);
+        let model = gemini::model_id(model);
         if model.is_empty()
             || !model
                 .bytes()

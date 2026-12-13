@@ -10,6 +10,10 @@ use crate::{ModelId, OpaqueSig, ProviderId, ReplaySource, StopReason, Usage};
 
 const LOCAL_ID: &str = "ion-gemini-local-";
 
+pub(crate) fn model_id(model: &str) -> &str {
+    model.strip_prefix("models/").unwrap_or(model)
+}
+
 fn major(model: &str) -> Option<u32> {
     // Hosts can prefix model IDs with a vendor or route.
     let model = model.to_ascii_lowercase();

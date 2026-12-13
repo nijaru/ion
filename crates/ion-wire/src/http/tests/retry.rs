@@ -322,6 +322,41 @@ fn classifies_a_long_body_and_redacts_across_the_display_window() {
 }
 
 #[test]
+fn gemini_sends_native_xhigh_only_for_supported_models() {
+    for (model, level) in [
+        ("gemini-4-hydrogen", "XHIGH"),
+        ("models/gemini-4-neon", "XHIGH"),
+        ("gemini-4-hydrogen-custom", "HIGH"),
+        ("gemini-4-carbon", "HIGH"),
+    ] {
+        let Some(sock) = listener() else { return };
+        let body =
+            json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]});
+        let (url, join) = serve(
+            sock,
+            vec![reply("200 OK", "", &format!("data: {body}\n\n"))],
+        );
+        let client = HttpClient::new(endpoint(&url, WireFormat::Gemini)).unwrap();
+        let mut req = request("gemini");
+        req.model.model.0 = model.into();
+        req.effort = Some(crate::Effort::XHigh);
+        runtime().block_on(async {
+            let rx = client.stream(&req).await.unwrap();
+            pin_mut!(rx);
+            while let Some(event) = rx.next().await {
+                event.unwrap();
+            }
+        });
+        let sent = join.join().unwrap();
+        assert_eq!(
+            sent[0]["generationConfig"]["thinkingConfig"],
+            json!({"thinkingLevel":level, "includeThoughts":true}),
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn gemini_model_selects_signature_validation_over_http() {
     let body = json!({"candidates":[{"finishReason":"STOP","content":{"parts":[
         {"thought":true,"text":"plan"},
