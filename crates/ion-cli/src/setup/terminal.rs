@@ -10,7 +10,7 @@ use ion_coding::{
     auth::CODEX_PROVIDER_ID,
     config::{ConfigError, Provider, Route, default_model},
 };
-use ion_core::{Seq, SessionId, SqliteHistory};
+use ion_core::{Seq, SqliteHistory};
 use ion_runtime::{RuntimeError, Session};
 use ion_tui::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     Open, Setup, Target, ToolScope, build_provider, credential_names, discover, input, model_ref,
-    reopen::{Saved, fork_journal, route_id},
+    reopen::{Saved, branch_target, fork_journal, route_id},
 };
 
 mod files;
@@ -144,32 +144,35 @@ impl<'a> Host<'a> {
             .map_err(|err| err.to_string())
     }
 
-    /// Canonicalize a forked/cloned journal, read its workspace, and open
-    /// it through the saved-session binding (`Setup::open` revalidates).
-    async fn open_forked(
+    async fn branch(
         &self,
         current: &Session,
-        dst: PathBuf,
-        new_id: SessionId,
-        through: Seq,
+        before: Option<Seq>,
     ) -> std::result::Result<Session, String> {
+        let binding = current.history_binding().ok_or_else(|| {
+            let action = if before.is_some() {
+                "Forking"
+            } else {
+                "Cloning"
+            };
+            format!("{action} requires a saved session")
+        })?;
+        let dir = self.setup.home.sessions();
         let row = tokio::task::spawn_blocking(move || -> Result<_> {
-            let path = std::fs::canonicalize(dst)?;
-            let workspace = SqliteHistory::open(&path)?.header()?.workspace;
-            Ok(SessionTarget {
-                path,
-                id: new_id,
-                rev: through,
-                named: false,
-                workspace,
-            })
+            let history = binding.open()?;
+            let through = match before {
+                Some(seq) => history
+                    .settled_signatures(Seq(seq.0.saturating_sub(1)))?
+                    .last()
+                    .map_or(Seq(0), |(rev, _)| *rev),
+                None => history.rev()?,
+            };
+            fork_journal(binding.path(), &dir, &history.fork_cut(through)?)
         })
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
-        self.open_at(current, Some(&row))
-            .await
-            .map_err(|err| err.to_string())
+        self.open(current, Some(&row)).await
     }
 
     async fn open_at(&self, current: &Session, id: Option<&SessionTarget>) -> Result<Session> {
@@ -595,28 +598,7 @@ impl TuiHost for Host<'_> {
         current: &Session,
         target: &ForkTarget,
     ) -> std::result::Result<Session, String> {
-        let binding = current
-            .history_binding()
-            .ok_or_else(|| "Forking requires a saved session".to_string())?;
-        let dir = self.setup.home.sessions();
-        let target_seq = target.seq;
-        let (dst, new_id, through) =
-            tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-                let src = binding.path();
-                let history = binding.open().map_err(|err| err.to_string())?;
-                let before = Seq(target_seq.0.saturating_sub(1));
-                let through = history
-                    .settled_signatures(before)
-                    .map_err(|err| err.to_string())?
-                    .last()
-                    .map_or(Seq(0), |(rev, _)| *rev);
-                let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                let (dst, new_id) = fork_journal(src, &dir, &cut)?;
-                Ok((dst, new_id, through))
-            })
-            .await
-            .map_err(|err| err.to_string())??;
-        self.open_forked(current, dst, new_id, through).await
+        self.branch(current, Some(target.seq)).await
     }
 
     async fn tree_points(
@@ -640,41 +622,26 @@ impl TuiHost for Host<'_> {
         let through = target.through;
         let session = target.session.clone();
         let sig = target.sig;
-        let (dst, new_id) =
-            tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-                let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
-                let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                if cut.session != session || cut.digest != sig {
-                    return Err("Tree point changed; list sessions again".into());
-                }
-                // The picker already prefers an existing journal at this cut.
-                if history.rev().map_err(|err| err.to_string())? == through {
-                    return Ok((src, cut.session));
-                }
-                fork_journal(&src, &dir, &cut)
-            })
-            .await
-            .map_err(|err| err.to_string())??;
-        self.open_forked(current, dst, new_id, through).await
+        let row = tokio::task::spawn_blocking(move || -> Result<_> {
+            let history = SqliteHistory::open(&src)?;
+            let cut = history.fork_cut(through)?;
+            if cut.session != session || cut.digest != sig {
+                return Err(input("Tree point changed; list sessions again").into());
+            }
+            // The picker already prefers an existing journal at this cut.
+            if history.rev()? == through {
+                return branch_target(&src, cut.session, through);
+            }
+            fork_journal(&src, &dir, &cut)
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+        self.open(current, Some(&row)).await
     }
 
     async fn clone_session(&self, current: &Session) -> std::result::Result<Session, String> {
-        let binding = current
-            .history_binding()
-            .ok_or_else(|| "Cloning requires a saved session".to_string())?;
-        let dir = self.setup.home.sessions();
-        let (dst, new_id, through) =
-            tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-                let src = binding.path();
-                let history = binding.open().map_err(|err| err.to_string())?;
-                let through = history.rev().map_err(|err| err.to_string())?;
-                let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                let (dst, new_id) = fork_journal(src, &dir, &cut)?;
-                Ok((dst, new_id, through))
-            })
-            .await
-            .map_err(|err| err.to_string())??;
-        self.open_forked(current, dst, new_id, through).await
+        self.branch(current, None).await
     }
 }
 

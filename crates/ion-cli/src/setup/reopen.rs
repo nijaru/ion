@@ -8,6 +8,7 @@ use ion_core::{
     Seq, SessionId, SqliteHistory, SqliteJournal,
     sqlite::{ForkCut, ReopenState},
 };
+use ion_tui::SessionTarget;
 use ion_wire::ModelRef;
 
 use super::{input, terminal::sessions::recent, workspace};
@@ -77,7 +78,7 @@ impl Saved {
         Ok(SqliteHistory::open(path)?.reopen_state()?.into())
     }
 
-    pub fn selected(target: &ion_tui::SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
+    pub fn selected(target: &SessionTarget, current: PathBuf) -> Result<(PathBuf, Self)> {
         let saved = Self::read(&target.path)?;
         let changed = || input("Session changed since listing; list sessions again");
         if (&saved.at.0, saved.at.1) != (&target.id, target.rev) || saved.cwd != target.workspace {
@@ -169,15 +170,23 @@ impl Target {
 
 const FORK_PREFIX: &str = "fork-";
 
-pub(super) fn fork_journal(
-    src: &Path,
-    dir: &Path,
-    cut: &ForkCut,
-) -> std::result::Result<(PathBuf, SessionId), String> {
+pub(super) fn fork_journal(src: &Path, dir: &Path, cut: &ForkCut) -> Result<SessionTarget> {
     let id = SessionId(format!("{FORK_PREFIX}{}", uuid::Uuid::now_v7()));
     let dst = dir.join(format!("{}.db", id.0));
-    SqliteJournal::fork_journal(src, &dst, id.clone(), cut).map_err(|err| err.to_string())?;
-    Ok((dst, id))
+    SqliteJournal::fork_journal(src, &dst, id.clone(), cut)?;
+    branch_target(&dst, id, cut.through)
+}
+
+pub(super) fn branch_target(path: &Path, id: SessionId, rev: Seq) -> Result<SessionTarget> {
+    let path = path.canonicalize()?;
+    let workspace = SqliteHistory::open(&path)?.header()?.workspace;
+    Ok(SessionTarget {
+        path,
+        id,
+        rev,
+        named: false,
+        workspace,
+    })
 }
 
 /// A path is still a path, except for an explicit id: selector or a bare session ID fragment.
