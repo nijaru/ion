@@ -172,6 +172,7 @@ pub(super) struct Menu {
     named_only: bool,
     sessions: sessions::Window,
     pub show_path: bool,
+    pub warning: Option<String>,
 }
 
 impl Menu {
@@ -635,6 +636,7 @@ impl TuiApp {
             named_only: false,
             sessions: sessions::Window::default(),
             show_path: false,
+            warning: None,
         });
         self.scheduler.immediate();
     }

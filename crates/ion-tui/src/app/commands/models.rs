@@ -25,8 +25,8 @@ impl TuiApp {
     pub(in crate::app) fn model_rows(
         &mut self,
         token: u64,
-        rows: Vec<PickerRow<String>>,
-        done: bool,
+        rows: Result<Vec<PickerRow<String>>, String>,
+        refresh: Option<Result<(), String>>,
     ) {
         let Some(menu) = self
             .menu
@@ -35,6 +35,18 @@ impl TuiApp {
         else {
             return;
         };
+        self.scheduler.immediate();
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.menu = None;
+                self.status = Some(format!("Could not load models: {err}"));
+                self.update_complete();
+                return;
+            }
+        };
+        menu.loading = refresh.is_none();
+        menu.warning = refresh.and_then(Result::err);
         let rows = Choice::rows(rows, Choice::Model);
         if rows != menu.all_rows {
             menu.all_rows = rows;
@@ -44,8 +56,6 @@ impl TuiApp {
                 menu.query_changed();
             }
         }
-        menu.loading = !done;
-        self.scheduler.immediate();
     }
 }
 
@@ -185,8 +195,8 @@ mod tests {
         let token = app.models_request().unwrap();
         app.model_rows(
             token,
-            ["local/qwen-long", "local/qwen4"].map(row).to_vec(),
-            true,
+            Ok(["local/qwen-long", "local/qwen4"].map(row).to_vec()),
+            Some(Ok(())),
         );
         assert_eq!(
             app.menu.unwrap().picker.selected().unwrap().label,
@@ -201,11 +211,15 @@ mod tests {
         let token = app.models_request().unwrap();
         app.model_rows(
             token,
-            ["local/qwen-a", "local/qwen-b"].map(row).to_vec(),
-            false,
+            Ok(["local/qwen-a", "local/qwen-b"].map(row).to_vec()),
+            None,
         );
         app.key(Key::Down);
-        app.model_rows(token, ["local/qwen-b", "local/qw"].map(row).to_vec(), true);
+        app.model_rows(
+            token,
+            Ok(["local/qwen-b", "local/qw"].map(row).to_vec()),
+            Some(Ok(())),
+        );
         let select = |app: &TuiApp| {
             app.menu
                 .as_ref()
@@ -222,7 +236,12 @@ mod tests {
         assert_eq!(select(&app), "local/qwen-b");
         app.key(Key::Escape);
         app.start_models("");
-        app.model_rows(token, vec![row("late")], true);
+        app.model_rows(
+            token,
+            Ok(vec![row("late")]),
+            Some(Err("late warning".into())),
+        );
+        assert!(app.menu.as_ref().unwrap().warning.is_none());
         assert_eq!(app.menu.as_ref().unwrap().picker.len(), 0);
     }
 }

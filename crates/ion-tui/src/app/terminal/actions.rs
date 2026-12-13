@@ -24,7 +24,9 @@ pub(super) async fn save_prefs(
 }
 
 pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
-    let rows = host.models();
+    let Ok(rows) = host.models() else {
+        return false;
+    };
     let mut providers = rows
         .iter()
         .filter_map(|r| r.id.split_once('/').map(|(p, _)| p));
@@ -102,7 +104,7 @@ async fn change(
 ) -> Result<Option<Session>, String> {
     let action = match action {
         Action::FindModel(query) => {
-            if let Some(id) = exact(&host.models(), &query) {
+            if let Some(id) = exact(&host.models()?, &query) {
                 Action::Model(id.to_owned())
             } else {
                 app.start_models(&query);

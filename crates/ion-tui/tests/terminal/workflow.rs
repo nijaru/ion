@@ -31,14 +31,14 @@ impl TuiHost for Host<'_> {
         vec![format!("{name}-workspace.txt")]
     }
 
-    fn models(&self) -> Vec<PickerRow<String>> {
-        vec![
+    fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+        Ok(vec![
             row("workflow/switch-model"),
             PickerRow {
                 available: false,
                 ..row("other/unavailable")
             },
-        ]
+        ])
     }
 
     async fn model(&self, id: &str) -> Result<ModelRoute, String> {

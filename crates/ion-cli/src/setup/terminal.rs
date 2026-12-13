@@ -312,12 +312,9 @@ impl TuiHost for Host<'_> {
             .unwrap_or_default()
     }
 
-    fn models(&self) -> Vec<PickerRow<String>> {
-        self.setup
-            .home
-            .load()
-            .map(|cfg| self.model_rows(&cfg))
-            .unwrap_or_default()
+    fn models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
+        let cfg = self.setup.home.load().map_err(|err| err.to_string())?;
+        Ok(self.model_rows(&cfg))
     }
 
     fn execution_summary(&self) -> Option<&str> {
@@ -334,22 +331,8 @@ impl TuiHost for Host<'_> {
         Ok(models::cycle_order(self.model_rows(&cfg), scope))
     }
 
-    async fn discover_models(&self) {
-        let home = self.setup.home.clone();
-        let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || home.load()).await else {
-            return;
-        };
-        let (generation, routes) = match self.discovered.lock() {
-            Ok(mut cache) => cache.begin(&cfg),
-            Err(_) => return,
-        };
-        let found = discover::models(self.setup.home.clone(), routes).await;
-        let home = self.setup.home.clone();
-        if let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || home.load()).await
-            && let Ok(mut cache) = self.discovered.lock()
-        {
-            cache.replace(generation, &cfg, found);
-        }
+    async fn discover_models(&self) -> std::result::Result<(), String> {
+        discover::refresh(&self.setup.home, &self.discovered).await
     }
 
     fn login_providers(&self) -> Vec<PickerRow<String>> {

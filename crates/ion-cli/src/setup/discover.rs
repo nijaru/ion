@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet, btree_map::Entry},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -17,9 +18,9 @@ const BODY_LIMIT: usize = 256 * 1024;
 const MODEL_LIMIT: usize = 200;
 
 type Key = (String, Url);
-pub(super) type Snapshots = BTreeMap<Key, Snapshot>;
+type Snapshots = BTreeMap<Key, Snapshot>;
 
-pub(super) struct Snapshot {
+struct Snapshot {
     seed: Route,
     rows: Vec<Route>,
 }
@@ -43,14 +44,14 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub fn begin(&mut self, cfg: &Config) -> (u64, Vec<Route>) {
+    fn begin(&mut self, cfg: &Config) -> (u64, Vec<Route>) {
         self.snapshots.retain(|_, snapshot| snapshot.backed_by(cfg));
         self.routes = cfg.routes().cloned().collect();
         self.generation += 1;
         (self.generation, self.routes.clone())
     }
 
-    pub fn replace(&mut self, generation: u64, cfg: &Config, found: Snapshots) {
+    fn replace(&mut self, generation: u64, cfg: &Config, found: Snapshots) {
         if generation == self.generation && cfg.routes().eq(&self.routes) {
             self.snapshots.extend(found);
         }
@@ -82,30 +83,61 @@ impl Cache {
     }
 }
 
-pub(super) async fn models(home: IonHome, routes: Vec<Route>) -> Snapshots {
-    let Ok(client) = Client::builder()
+pub(super) async fn refresh(home: &IonHome, cache: &Mutex<Cache>) -> Result<(), String> {
+    let load = || {
+        let home = home.clone();
+        async move {
+            tokio::task::spawn_blocking(move || home.load())
+                .await
+                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())
+        }
+    };
+    let lock = || {
+        cache
+            .lock()
+            .map_err(|_| "Model cache unavailable".to_owned())
+    };
+    let cfg = load().await?;
+    let (generation, routes) = lock()?.begin(&cfg);
+    let home = home.clone();
+    let client = Client::builder()
         .timeout(Duration::from_secs(2))
         .redirect(Policy::none())
         .retry(reqwest::retry::never())
         .no_proxy()
         .build()
-    else {
-        return BTreeMap::new();
-    };
-    let Ok(endpoints) = tokio::task::spawn_blocking(move || endpoints(&home, routes)).await else {
-        return BTreeMap::new();
-    };
-    stream::iter(endpoints.into_iter().map(|(key, (seed, ep))| {
+        .map_err(|_| "Could not initialize model discovery".to_owned())?;
+    let endpoints = tokio::task::spawn_blocking(move || endpoints(&home, routes))
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut probes = stream::iter(endpoints.into_iter().map(|(key, (seed, ep))| {
         let client = &client;
         async move {
-            let rows = probe(client, ep, key.1.clone(), &seed).await?;
-            Some((key, Snapshot { seed, rows }))
+            let rows = probe(client, ep, key.1.clone(), &seed).await;
+            (key, seed, rows)
         }
     }))
-    .buffered(4)
-    .filter_map(std::future::ready)
-    .collect()
-    .await
+    .buffered(4);
+    let mut found = Snapshots::new();
+    let mut failed = Vec::new();
+    while let Some((key, seed, rows)) = probes.next().await {
+        if let Some(rows) = rows {
+            found.insert(key, Snapshot { seed, rows });
+        } else {
+            failed.push(seed.provider);
+        }
+    }
+    let cfg = load().await?;
+    lock()?.replace(generation, &cfg, found);
+    if failed.is_empty() {
+        return Ok(());
+    }
+    failed.dedup();
+    Err(format!(
+        "Could not refresh {}; showing saved and cached models",
+        failed.join(", ")
+    ))
 }
 
 fn endpoints(home: &IonHome, routes: Vec<Route>) -> BTreeMap<Key, (Route, Endpoint)> {
@@ -175,7 +207,10 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
         value.set_sensitive(true);
         req = req.header(AUTHORIZATION, value);
     }
-    let mut resp = req.send().await.ok()?.error_for_status().ok()?;
+    let mut resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
     if resp.content_length().is_some_and(|n| n > BODY_LIMIT as u64) {
         return None;
     }

@@ -142,7 +142,9 @@ impl TuiApp {
             let room = y.saturating_sub(reserve + 1 + u16::from(framed));
             let filter = menu.filterable() && room >= 1;
             let room = room.saturating_sub(u16::from(filter));
-            let describe = (menu.kind == MenuKind::Settings || menu.show_path) && room > 0;
+            let describe =
+                (menu.kind == MenuKind::Settings || menu.show_path || menu.warning.is_some())
+                    && room > 0;
             let bottom = (framed && room > u16::from(describe)).then(|| take(&mut y, 1).start);
             let description = describe.then(|| take(&mut y, 1).start);
             let cap = y - u16::from(framed) - u16::from(filter);
@@ -287,10 +289,14 @@ impl TuiApp {
                     },
                 );
                 if let Some(y) = description {
-                    let (text, style) = self.status.as_deref().map_or_else(
-                        || (menu.description().unwrap_or_default(), DIM),
-                        |err| (err, WARN),
-                    );
+                    let (text, style) = menu
+                        .warning
+                        .as_deref()
+                        .or(self.status.as_deref())
+                        .map_or_else(
+                            || (menu.description().unwrap_or_default(), DIM),
+                            |err| (err, WARN),
+                        );
                     let room = w.saturating_sub(2);
                     let text = if text.is_empty()
                         && menu.show_path

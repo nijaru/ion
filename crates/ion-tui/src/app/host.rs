@@ -183,8 +183,8 @@ pub trait TuiHost {
         Err("Skill commands are unavailable".into())
     }
 
-    fn models(&self) -> Vec<PickerRow<String>> {
-        Vec::new()
+    fn models(&self) -> Result<Vec<PickerRow<String>>, String> {
+        Ok(Vec::new())
     }
 
     fn execution_summary(&self) -> Option<&str> {
@@ -193,11 +193,13 @@ pub trait TuiHost {
 
     /// Routes in cycling order, independent of the full picker's display order.
     fn cycle_models(&self) -> Result<Vec<PickerRow<String>>, String> {
-        Ok(self.models())
+        self.models()
     }
 
     /// Refresh the snapshot returned by `models`. Dropped when the picker closes.
-    async fn discover_models(&self) {}
+    async fn discover_models(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     fn login_providers(&self) -> Vec<PickerRow<String>> {
         Vec::new()

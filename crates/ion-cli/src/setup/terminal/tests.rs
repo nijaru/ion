@@ -403,7 +403,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         }
     );
     assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
-    let rows = host.models();
+    let rows = host.models().unwrap();
     assert_eq!(
         rows.iter()
             .map(|r| (r.id.as_str(), r.available))

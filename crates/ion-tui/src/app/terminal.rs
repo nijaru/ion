@@ -332,9 +332,13 @@ mod local {
             );
             let request = app.models_request();
             if models_load.as_ref().map(|(id, _)| *id) != request {
-                models_load = request.map(|id| {
-                    app.model_rows(id, host.models(), false);
-                    (id, Box::pin(host.discover_models()))
+                models_load = request.and_then(|id| {
+                    app.model_rows(id, host.models(), None);
+                    app.models_request().map(|id| {
+                        let refresh =
+                            tokio::time::timeout(Duration::from_secs(15), host.discover_models());
+                        (id, Box::pin(refresh))
+                    })
                 });
             }
             let scan = app.file_scan();
@@ -513,14 +517,15 @@ mod local {
                     tree_load = None;
                     app.tree_loaded(id, points);
                 }
-                id = async {
+                (id, refresh) = async {
                     match &mut models_load {
-                        Some((id, load)) => { load.await; *id },
+                        Some((id, load)) => (*id, load.await),
                         None => pending().await,
                     }
                 } => {
                     models_load = None;
-                    app.model_rows(id, host.models(), true);
+                    let result = refresh.unwrap_or_else(|_| Err("Model refresh timed out; showing saved and cached models".into()));
+                    app.model_rows(id, host.models(), Some(result));
                 }
                 (req, page) = async {
                     match &mut log_page {

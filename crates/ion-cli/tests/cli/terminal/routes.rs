@@ -59,6 +59,75 @@ async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
 }
 
 #[tokio::test]
+async fn picker_reports_broken_config_and_reopens_after_repair() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("base", "127.0.0.1:1")]);
+    let path = home.path().join("config.json");
+    let saved = std::fs::read(&path).unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    std::fs::write(&path, "{").unwrap();
+    tty.send("draft\x0c").await;
+    tty.until("Could not load models").await;
+    tty.until("\x1b[?2026l").await;
+    std::fs::write(path, saved).unwrap();
+    tty.send("\x0c").await;
+    tty.until("local/base").await;
+    tty.send("\x1b[27u").await;
+    tty.until("draft").await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let mut base = route("base", sock.local_addr().unwrap());
+    base.api_key_env = Some("ION_TEST_LIST_KEY".into());
+    let home = save(&cli, vec![base]);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session"])
+            .env("ION_TEST_LIST_KEY", "fixture-key"),
+    );
+    tty.ready().await;
+    for (status, model) in [("200 OK", "cached"), ("302 Found", "wrong")] {
+        tty.send("\x0c").await;
+        let mut conn = models_request(&sock).await;
+        if model == "wrong" {
+            tty.until("local/cached").await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\x1b[B").await;
+            tty.until("›").await;
+            tty.until("\x1b[?2026l").await;
+        }
+        let body = json!({"data":[{"id":model}]}).to_string();
+        conn.write_all(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        if model == "cached" {
+            tty.until("local/cached").await;
+            tty.until("\x1b[?2026l").await;
+            tty.send("\x1b[27u").await;
+            tty.until("\x1b[?2026l").await;
+        }
+    }
+    tty.until_clean("Could not refresh local", Some("fixture-key"))
+        .await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    updated(&home, "cached", None).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
