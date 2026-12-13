@@ -118,6 +118,15 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
 
 #[tokio::test]
 async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
+    resume_child(StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn truncated_child_recovery_does_not_admit_the_follow_up() {
+    resume_child(StopReason::MaxTokens).await;
+}
+
+async fn resume_child(stop: StopReason) {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -148,12 +157,19 @@ async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
             })
         },
     ));
-    let script = Arc::new(ScriptedProvider::new([
+    let complete = stop == StopReason::EndTurn;
+    let mut responses = vec![
         calls(vec![call("parent", "parent", json!({}))]),
-        say("recovered child"),
-        say("follow-up done"),
-        say("parent done"),
-    ]));
+        Response {
+            stop,
+            ..say("recovered child")
+        },
+    ];
+    if complete {
+        responses.push(say("follow-up done"));
+    }
+    responses.push(say("parent done"));
+    let script = Arc::new(ScriptedProvider::new(responses));
     let rt = Runtime::builder(script.clone(), model())
         .cwd(dir.path())
         .tools(vec![parent, leaf.clone()])
@@ -204,10 +220,11 @@ async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
     .unwrap();
     drop(db);
 
-    assert_eq!(s.prompt("resume child").await.unwrap().text, "parent done");
+    let end = s.prompt("resume child").await.unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 1);
     let req = script.requests();
-    assert_eq!(req.len(), 4);
+    assert_eq!(req.len(), if complete { 4 } else { 3 });
+    assert_eq!(end.text, "parent done");
     assert!(
         req[1]
             .messages
@@ -217,13 +234,24 @@ async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
                 part, ContentPart::ToolResult { call_id, is_error: true, .. } if call_id == "lost"
             ))
     );
-    assert_eq!(req[2].messages.last(), Some(&input("follow up")));
-    assert!(req[3].messages.iter().flat_map(|msg| &msg.parts).any(|part| matches!(
-        part, ContentPart::ToolResult { text, is_error: false, .. } if text == "follow-up done"
+    if complete {
+        assert_eq!(req[2].messages.last(), Some(&input("follow up")));
+    }
+    assert!(req.last().unwrap().messages.iter().flat_map(|msg| &msg.parts).any(|part| matches!(
+        part, ContentPart::ToolResult { text, is_error, .. } if
+            if complete { !is_error && text == "follow-up done" }
+            else { *is_error && text.contains("token limit") && text.contains("follow-up not submitted") }
     )));
     let h = SqliteHistory::open(&path).unwrap();
     assert!(h.unfinished_turn().unwrap().is_none());
     let records = h.page(Seq(0), 64).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|rec| matches!(rec.entry, Entry::TurnStarted { .. }))
+            .count(),
+        if complete { 2 } else { 1 }
+    );
     assert!(records.iter().any(|rec| matches!(
         &rec.entry, Entry::ToolResult { call_id, status: ToolStatus::Unknown, .. } if call_id == "lost"
     )));

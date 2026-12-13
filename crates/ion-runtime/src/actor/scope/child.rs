@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{MAX_DEPTH, Scope};
 use crate::{
-    ChildOutcome, ChildSession, ModelRef, RuntimeError, Session, ToolError,
+    ChildOutcome, ChildSession, ModelRef, RuntimeError, Session, ToolError, TurnOutcome,
     actor::{CloseMode, Disk, SessionActor, join_error},
 };
 
@@ -64,7 +64,17 @@ async fn resume_child(
             .resume(proof, cancel)
             .await?
             .ok_or(ion_core::MachineError::NoActiveTurn)?;
-        child.wait_task(turn).await?;
+        let end = child.wait_task(turn).await?;
+        let reason = match end.outcome {
+            TurnOutcome::Completed => return Ok(()),
+            TurnOutcome::Failed(err) => err,
+            TurnOutcome::Stopped => "stopped".into(),
+            TurnOutcome::MaxTokens => "token limit reached".into(),
+        };
+        return Err(ToolError::Failed(format!(
+            "child recovery ended before completion ({reason}); follow-up not submitted"
+        ))
+        .into());
     }
     Ok(())
 }
