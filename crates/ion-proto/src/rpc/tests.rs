@@ -49,6 +49,32 @@ async fn full_reply_queue_keeps_submit_unadmitted_until_a_slot_is_free() {
 }
 
 #[tokio::test]
+async fn stop_and_join_does_not_wait_for_a_reply_slot() {
+    let rt = Runtime::builder(
+        ScriptedProvider::default(),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let (tx, _rx) = mpsc::channel(1);
+    tx.try_send(Vec::new()).unwrap();
+    let mut input = &b"{\"id\":\"end\",\"cmd\":\"close\",\"mode\":\"stop_and_join\"}\n"[..];
+    let end = futures_util::poll!(Box::pin(commands(&session, &mut input, &tx)));
+    assert!(matches!(
+        end,
+        std::task::Poll::Ready(Ok(End::Close {
+            mode: CloseMode::StopAndJoin,
+            ..
+        }))
+    ));
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupt_stops_work_with_a_full_reply_queue() {
     let events: ion_runtime::EventStream = Box::pin(futures_util::stream::pending());
     let rt = Runtime::builder(

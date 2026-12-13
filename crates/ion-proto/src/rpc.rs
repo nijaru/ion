@@ -49,10 +49,9 @@ async fn serve_until(
     let (tx, rx) = mpsc::channel(QUEUE);
     let mut out = std::pin::pin!(pump(writer, rx));
     {
-        let fatal_slot = tx
-            .reserve()
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        // Neither a fatal error nor a stop-and-join may wait behind a blocked stdout.
+        let fatal_slot = tx.try_reserve().map_err(queue_error)?;
+        let close_slot = tx.try_reserve().map_err(queue_error)?;
         let mut obs = session.observe();
         let mut notices = std::pin::pin!(forward(&mut obs, &tx));
         let end = tokio::select! {
@@ -69,7 +68,7 @@ async fn serve_until(
             end = commands(&session, &mut reader, &tx) => end,
         };
         match end {
-            Ok(End::Close { id, mode, slot }) => {
+            Ok(End::Close { id, mode }) => {
                 let mut lost = None;
                 let report = {
                     let mut close = std::pin::pin!(async {
@@ -113,7 +112,7 @@ async fn serve_until(
                 {
                     fatal_slot.send(fatal(err)?);
                 }
-                slot.send(reply(
+                close_slot.send(reply(
                     id,
                     report
                         .map(|r| Response::Closed {
@@ -143,14 +142,10 @@ async fn serve_until(
     disconnected(finish(out).await)
 }
 
-enum End<'a> {
+enum End {
     Eof,
     ObserverClosed,
-    Close {
-        id: Option<String>,
-        mode: CloseMode,
-        slot: mpsc::Permit<'a, Vec<u8>>,
-    },
+    Close { id: Option<String>, mode: CloseMode },
 }
 
 const MAX_PENDING: usize = 128;
@@ -160,11 +155,11 @@ type InFlight<'a> = futures_util::stream::FuturesUnordered<
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize, ProtoError>> + Send + 'a>>,
 >;
 
-async fn commands<'a>(
+async fn commands(
     session: &Session,
     reader: &mut (impl AsyncBufRead + Unpin),
-    tx: &'a mpsc::Sender<Vec<u8>>,
-) -> Result<End<'a>, ProtoError> {
+    tx: &mpsc::Sender<Vec<u8>>,
+) -> Result<End, ProtoError> {
     // Commands run as in-flight futures polled beside the line reader: a
     // slow Submit or Resume must not head-of-line block an Interrupt read
     // from the next line. Data commands reserve a reply before dispatch.
@@ -244,16 +239,7 @@ async fn commands<'a>(
                         }
                         // Stop-and-join must not wait for requests that need
                         // that stop to complete. Only reply waits are dropped.
-                        drop(in_flight);
-                        let slot = tx
-                            .reserve()
-                            .await
-                            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-                        return Ok(End::Close {
-                            id,
-                            mode,
-                            slot,
-                        });
+                        return Ok(End::Close { id, mode });
                     }
                     cmd => {
                         let tx = tx.clone();
@@ -445,7 +431,7 @@ async fn forward(obs: &mut Observer, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), P
     }
 }
 
-fn queue_error(err: mpsc::error::TrySendError<Vec<u8>>) -> ProtoError {
+fn queue_error<T>(err: mpsc::error::TrySendError<T>) -> ProtoError {
     match err {
         mpsc::error::TrySendError::Full(_) => ProtoError::Backpressure,
         mpsc::error::TrySendError::Closed(_) => io::Error::from(io::ErrorKind::BrokenPipe).into(),
