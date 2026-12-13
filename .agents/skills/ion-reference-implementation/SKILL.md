@@ -1,21 +1,31 @@
 ---
 name: ion-reference-implementation
-description: Use when selecting, changing, or assessing an Ion workflow or runtime, Session, tool, terminal, or client contract, including on resume.
+description: Use when selecting, changing, or assessing an Ion workflow or a runtime, Session, tool, terminal, or client contract, including on resume.
 ---
 
 # Ion implementation procedure
 
-## Select the work
+## Choose the work
 
-- On start, resume, or compaction, read `~/github/nijaru/knowledge/projects/ion/design.md` and `implementation-plan.md`. Work strictly on the active phase; do not widen scope to parked modules without maintainer approval.
-- Before choosing user-visible behavior, inspect the pinned stock Pi source/tests (`b1f64e1284` in `~/github/earendil-works/pi`). Use other references only for named questions: `fx` for input-first terminal rendering and disclosure, `Codex` for protocol/execution/sandbox boundaries, `Strands` for Rust SDK ergonomics, `Infinity` / `Pi Durable` for hosted suspension.
-- Fix invalid state at the owning boundary rather than adding client-side guards or reconciliation layers.
+Start from the requested workflow and the [workspace map](../../../README.md#workspace). When choosing or resuming roadmap work, check the current phase and relevant design constraints in the maintainer's project notes if available. Use the active plan, not an older handoff or a completed worker queue. If scope is unclear, ask before selecting work. Parked work requires maintainer approval.
 
-## During implementation
+Before deciding user-visible behavior, compare the [pinned stock Pi source](https://github.com/earendil-works/pi/tree/b1f64e1284573870c024037c21149245307e1715/packages) and its closest behavioral test. Start in `coding-agent` for workflows, `tui` for editing and rendering, or `ai` for providers. In a local Pi checkout, use `git show b1f64e1284:packages/<path>` rather than assuming HEAD matches. Explain intentional differences and any verification gap.
 
-- Preserve custody distinctions in concrete Rust types: unsent draft vs. keyed admission vs. committed input; provisional `LiveTail` vs. committed `Item`; stop request vs. joined settlement; `Unknown` effect vs. failed/not-sent effect.
-- Validate and bound external input at the owning boundary. Never hold a synchronous lock or SQLite transaction across network, process, or host I/O.
-- Keep files under ~400–600 LOC, use Rob Pike scoped naming, write comments only for non-obvious *why*, and delete dead code/callers immediately (zero shims).
-- Verify at the real boundary: deterministic `TurnMachine` fault-cut simulation for custody/recovery, loopback HTTP for wire/runtime, external Cargo crate for Rust SDK, and Rust PTY tests for terminal behavior. Prefer observable synchronization over timing sleeps.
-- Do not run live model requests without maintainer approval. Green CI or a single slice is progress, not product completion.
-- Update the phase status table in `implementation-plan.md` when a phase completes. Keep it compact—no changelog walls.
+Use specialist references for specific questions: fx for input-first rendering and disclosure, Codex for protocol and execution boundaries, Strands for Rust SDK ergonomics, Infinity or Pi Durable for hosted suspension.
+
+## Preserve ownership
+
+Fix invalid state where it originates. Preserve these distinctions in Rust types:
+
+- Unsent draft → keyed admission → committed input.
+- Provisional `LiveTail` vs. committed `Item`.
+- Stop requested vs. work joined and settled.
+- `Unknown` outcome vs. confirmed failure or non-dispatch.
+
+Validate and bound external input at the owning boundary. Never hold a synchronous lock or SQLite transaction across network, process, or host I/O.
+
+## Verify the affected boundary
+
+Use [deterministic fault cuts](../../../crates/ion-core/tests/sim.rs) for custody and recovery, loopback HTTP for provider behavior, the [external crate probe](../../../crates/ion-runtime/tests/sdk_external.rs) for SDK usability, and [PTY tests](../../../crates/ion-cli/tests/cli/terminal.rs) for terminal behavior. Synchronize on observable events rather than sleeps.
+
+Follow the [project checks and live-test restrictions](../../../AGENTS.md#checks). Passing one slice does not establish phase completion. When a phase completes, update the active plan's status table if authorized; otherwise report the evidence to the maintainer.
