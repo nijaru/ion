@@ -296,6 +296,15 @@ mod local {
                             }
                         }
                     }
+                    #[cfg(unix)]
+                    Action::Suspend => {
+                        suspend(app, tty, out).await?;
+                        // Only stop Ion, not a parent shell sharing our process group.
+                        let stopped = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
+                        resume(app, tty, out)?;
+                        stopped?;
+                        app.scheduler.immediate();
+                    }
                     Action::EditDraft => {
                         editor::edit(app, tty, out, signal).await?;
                     }

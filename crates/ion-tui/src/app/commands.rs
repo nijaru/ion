@@ -405,6 +405,7 @@ impl TuiApp {
                 return;
             }
             Kind::Model => Action::FindModel(args.into()),
+            Kind::Thinking if !self.can_think() => return,
             Kind::Thinking if args.is_empty() => {
                 self.thinking_menu();
                 return;
@@ -459,7 +460,7 @@ impl TuiApp {
         self.actions.push_back(action);
     }
 
-    fn copy_answer(&mut self) {
+    pub(super) fn copy_answer(&mut self) {
         self.scheduler.immediate();
         let mut text = String::new();
         if let Some(msg) = self.transcript.last_reply() {
@@ -479,7 +480,23 @@ impl TuiApp {
         }
     }
 
+    fn can_think(&mut self) -> bool {
+        if self
+            .footer
+            .settings
+            .as_ref()
+            .is_some_and(|s| super::host::is_unconfigured(&s.model))
+        {
+            self.status = Some("Select a model with /model before changing thinking".into());
+            return false;
+        }
+        true
+    }
+
     pub(super) fn cycle_thinking(&mut self) {
+        if !self.can_think() {
+            return;
+        }
         let level = self.footer.settings.as_ref().and_then(|s| s.effort);
         let levels: Vec<_> = LEVELS
             .into_iter()
@@ -646,11 +663,13 @@ impl TuiApp {
                 }
                 return true;
             }
-            let Some(choice) = menu.key(key) else {
+            let save = menu.kind == MenuKind::Thinking && key == Key::Ctrl('s');
+            let Some(choice) = menu.key(if save { Key::Enter } else { key }) else {
                 return true;
             };
             let action = match choice {
                 Choice::Model(id) => Action::Model(id),
+                Choice::Thinking(level) if save => Action::SaveThinking(level),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),
                 Choice::Fork(target) => Action::Fork(target),

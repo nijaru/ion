@@ -1,15 +1,19 @@
 use super::{Choice, Command, PickerRow};
 
 const KEYS: &[&str] = &[
-    "Ctrl+O · Open or close History",
+    "Ctrl+O · Toggle History with expanded tool output",
     "F10 · Toggle Fullscreen",
     "Ctrl+L · Choose a model",
     "Ctrl+P · Next model",
     "Ctrl+Shift+P / Alt+P · Previous model",
     "Shift+Tab · Cycle thinking effort",
+    "Ctrl+S · Save the selected /thinking level as the model default",
+    "Ctrl+X · Copy the last assistant reply",
     "Ctrl+T · Show or hide thinking",
     "Ctrl+G · Edit draft externally",
     "Ctrl+- · Undo",
+    #[cfg(unix)]
+    "Ctrl+Z · Suspend Ion; run fg to resume",
     "Enter · Send or steer",
     "Alt+Enter · Queue follow-up",
     "!command · Run a shell command without a model request",

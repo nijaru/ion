@@ -26,11 +26,20 @@ as the prompt on its own. Multiple positional prompts run in order in the
 same session and stop at the first unsuccessful turn. Use `--` before a
 prompt that starts with a hyphen or matches a subcommand name.
 
-In the TUI, `Ctrl+L` opens the model picker, `Ctrl+O` opens History, and
-`/settings` changes display options. `/hotkeys` (also `/help`) lists the
-shortcuts. `Ctrl+-` undoes a draft edit. `Enter` steers during a turn;
-`Alt+Enter` queues a follow-up. `Esc` stops the turn from the composer.
-`Ctrl+C` clears the draft; press it twice quickly to quit.
+In the TUI, `Ctrl+L` opens the model picker. `Shift+Tab` cycles thinking
+levels without changing the model default. In `/thinking`, press `Enter`
+to apply a level or `Ctrl+S` to also save it as the default for that model.
+
+`Ctrl+O` opens History with expanded tool output. `Ctrl+X` requests a
+clipboard copy of the last assistant reply. `Ctrl+-` undoes a draft edit.
+`Ctrl+Y` restores cut text; `Alt+Y` cycles through earlier cuts.
+
+`Enter` steers during a turn; `Alt+Enter` queues a follow-up. `Esc` stops
+the turn from the composer. `Ctrl+C` clears the draft; press it twice
+quickly to quit. In a Unix shell with job control, `Ctrl+Z` suspends Ion
+and `fg` resumes it. Use `/settings` for display options and `/hotkeys`
+(or `/help`) for the full shortcut list.
+
 Reopen by full ID or an unambiguous prefix/suffix (at least eight characters)
 with `ion --session ID`; `ion inspect ID` also works. Use `id:ID` to select
 an ID explicitly, or `./filename` to create a path that resembles an ID.

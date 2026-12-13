@@ -24,6 +24,16 @@ async fn copy_replays_the_committed_answer_as_osc52() {
     tty.send("/copy\r").await;
     tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
     tty.until("Clipboard copy requested").await;
+    tty.send("retained draft\x18").await;
+    tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "retained draft"
+    );
+    say(&mut conn, "received").await;
+    tty.until("received").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

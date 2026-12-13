@@ -59,12 +59,17 @@ pub enum Mode {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Action {
-    Submit { intent: Intent, text: String },
+    Submit {
+        intent: Intent,
+        text: String,
+    },
     Shell(String),
     Interrupt,
     Resume,
     Compact(Option<String>),
-    CycleModel { backward: bool },
+    CycleModel {
+        backward: bool,
+    },
     FindModel(String),
     Model(String),
     ShowLogin,
@@ -72,7 +77,10 @@ pub enum Action {
     Login(String),
     Logout(String),
     EditDraft,
+    #[cfg(unix)]
+    Suspend,
     Think(Option<Effort>),
+    SaveThinking(Option<Effort>),
     SaveUiPrefs(UiPrefs),
     SetSubagents(bool),
     SessionInfo,

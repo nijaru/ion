@@ -307,7 +307,7 @@ fn line_kills_respect_hard_lines_and_graphemes() {
 }
 
 #[test]
-fn ctrl_z_undoes_mid_draft_multiline_paste_and_ctrl_c_clear_with_caret() {
+fn ctrl_minus_undoes_mid_draft_multiline_paste_and_ctrl_c_clear_with_caret() {
     let mut app = TuiApp::new(80, 24);
     app.step(TermEvent::Paste("hello world".into()), None)
         .unwrap();
@@ -320,13 +320,13 @@ fn ctrl_z_undoes_mid_draft_multiline_paste_and_ctrl_c_clear_with_caret() {
         .unwrap();
     assert_eq!(app.composer().text(), "hello line1\nline2\nworld");
 
-    app.step(TermEvent::Key(Key::Ctrl('z')), None).unwrap();
+    app.step(TermEvent::Key(Key::Ctrl('-')), None).unwrap();
     assert_eq!(app.composer().text(), "hello world");
     assert_eq!(app.composer().caret(), caret);
 
     app.step(TermEvent::Key(Key::Ctrl('c')), None).unwrap();
     assert_eq!(app.composer().text(), "");
-    app.step(TermEvent::Key(Key::Ctrl('z')), None).unwrap();
+    app.step(TermEvent::Key(Key::Ctrl('-')), None).unwrap();
     assert_eq!(app.composer().text(), "hello world");
     assert_eq!(app.composer().caret(), caret);
 }
@@ -367,8 +367,8 @@ fn undo_after_stop_keeps_the_restored_prompts() {
         TermEvent::Paste("draft".into()),
         TermEvent::Key(Key::Escape),
         TermEvent::Key(Key::Char('!')),
-        TermEvent::Key(Key::Ctrl('z')),
-        TermEvent::Key(Key::Ctrl('z')),
+        TermEvent::Key(Key::Ctrl('-')),
+        TermEvent::Key(Key::Ctrl('-')),
     ] {
         app.step(event, None).unwrap();
     }

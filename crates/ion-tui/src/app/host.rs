@@ -287,7 +287,7 @@ pub trait TuiHost {
     }
 
     fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {
-        Ok(())
+        Err("Saving model defaults is unavailable".into())
     }
 
     /// Offload blocking I/O. The terminal polls this alongside input and drops

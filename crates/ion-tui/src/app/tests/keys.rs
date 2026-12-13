@@ -39,7 +39,7 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
 
 #[test]
 fn held_slash_prompt_stays_literal_after_cut_or_history_recall() {
-    for keys in [b"\x15\x19".as_slice(), b"\x1b[A\x1b[A\x1b[B", b"\x15\x1a"] {
+    for keys in [b"\x15\x19".as_slice(), b"\x1b[A\x1b[A\x1b[B", b"\x15\x1f"] {
         let mut app = TuiApp::new(80, 24);
         app.composer.remember("older".into()).unwrap();
         app.composer.hold_prompt("/quit");

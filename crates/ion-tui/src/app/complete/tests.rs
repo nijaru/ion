@@ -260,7 +260,7 @@ fn file_completion_replaces_the_full_mid_draft_token() {
     assert_eq!(app.composer.text(), "see @run/tool.rs tail");
     assert_eq!(app.composer.caret(), "see @run/tool.rs ".len());
 
-    feed(&mut app, b"\x1a");
+    feed(&mut app, b"\x1f");
     assert_eq!(app.composer.text(), "see @RUxyz tail");
     assert_eq!(app.composer.caret(), 7);
 }
@@ -401,7 +401,7 @@ fn quoted_file_completion_round_trips_spaces_and_quotes() {
         feed(&mut app, b"\t");
         assert_eq!(app.composer.text(), text);
         assert_eq!(app.composer.caret(), format!("see {token} ").len());
-        feed(&mut app, b"\x1a");
+        feed(&mut app, b"\x1f");
         assert_eq!(app.composer.text(), text);
         assert_eq!(app.composer.caret(), caret);
         feed(&mut app, b"\x05\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");

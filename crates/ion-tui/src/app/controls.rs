@@ -159,10 +159,13 @@ impl TuiApp {
             }
             Key::AltUp => self.dequeue(),
             Key::Ctrl('g') => self.actions.push_back(Action::EditDraft),
+            Key::Ctrl('x') => self.copy_answer(),
             Key::ShiftTab => self.cycle_thinking(),
             Key::Escape if self.busy() => self.request_stop(),
             Key::Ctrl('c') => self.clear_or_exit(Instant::now()),
-            Key::Ctrl('-' | 'z') => {
+            #[cfg(unix)]
+            Key::Ctrl('z') => self.actions.push_back(Action::Suspend),
+            Key::Ctrl('-') => {
                 if !self.composer.key(key) {
                     return false;
                 }

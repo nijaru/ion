@@ -364,6 +364,13 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     tty.send("\x1b[Z").await;
+    tty.until("Thinking level: xhigh").await;
+    assert_eq!(active(&home).default_effort, Some(Effort::High));
+    tty.send("/thinking\r").await;
+    tty.until("Ctrl+S save as default").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x13").await;
+    tty.until("Default thinking level: xhigh").await;
     updated(&home, "second", Some(Effort::XHigh)).await;
     tty.send("\x10").await;
     updated(&home, "third", None).await;
@@ -379,7 +386,8 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x1bp").await;
     updated(&home, "first", None).await;
     tty.send("/thinking low\r").await;
-    updated(&home, "first", Some(Effort::Low)).await;
+    tty.until("Thinking level: low").await;
+    assert_eq!(active(&home).default_effort, None);
     tty.send("\x04").await;
     tty.done().await;
 }
@@ -586,6 +594,53 @@ async fn model_picker_limits_catalogs_to_credentialed_providers() {
 }
 
 #[tokio::test]
+async fn ctrl_z_restores_the_tty_until_continued_and_preserves_the_draft() {
+    use nix::{
+        sys::{
+            signal::{Signal, kill},
+            wait::{WaitPidFlag, WaitStatus, waitpid},
+        },
+        unistd::Pid,
+    };
+
+    let cli = Cli::new();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    for fullscreen in [false, true] {
+        let mut cmd = cli.cmd(["--no-session", "--read-only"]);
+        if fullscreen {
+            cmd.arg("--fullscreen");
+        }
+        let mut tty = Pty::open(cmd.process_group(0));
+        let pid = Pid::from_raw(tty.child.id().unwrap() as i32);
+        tty.ready().await;
+        tty.send("retained-draft").await;
+        tty.until("retained-draft").await;
+        tty.send("\x1a").await;
+        timeout(WAIT, async {
+            loop {
+                match waitpid(pid, Some(WaitPidFlag::WUNTRACED | WaitPidFlag::WNOHANG)).unwrap() {
+                    WaitStatus::Stopped(_, Signal::SIGTSTP) => break,
+                    WaitStatus::StillAlive => tokio::time::sleep(Duration::from_millis(5)).await,
+                    other => panic!("unexpected child state: {other:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+        kill(pid, Signal::SIGCONT).unwrap();
+        tty.reply_cursor().await;
+        if fullscreen {
+            tty.until("\x1b[?1049h").await;
+        }
+        tty.until("retained-draft").await;
+        assert_ne!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);
+        tty.send("\x15\x04").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn editor_sigint_cancels_only_the_edit_and_reaps_the_child() {
     use nix::{
         sys::signal::{Signal, killpg},
@@ -657,7 +712,7 @@ async fn external_editor_gets_cooked_tty_and_private_file_then_undo_restores_dra
         }
         tty.until("new-draft").await;
         assert_ne!(tcgetattr(&tty.slave).unwrap().local_modes, saved);
-        tty.send("\x1a").await;
+        tty.send("\x1f").await;
         tty.until("old").await;
         tty.send("\x15\x04").await;
         tty.done().await;

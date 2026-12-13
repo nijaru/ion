@@ -203,7 +203,7 @@ async fn a_newer_edit_and_enter_discard_pending_or_ready_expansion() {
             assert_eq!(app.next_action(), None);
         }
         key(&mut app, Key::Char('!'));
-        key(&mut app, Key::Ctrl('z'));
+        key(&mut app, Key::Ctrl('-'));
         sync(&mut jobs, &mut app, true);
         assert_eq!(app.composer.text(), "/skill:review old");
         assert_eq!(app.next_action(), None);

@@ -142,6 +142,9 @@ async fn first_run_opens_login_and_selects_the_default_after_sign_in() {
     tty.until(FRAME_END).await;
     tty.send("\x1b").await;
     tty.until("no model").await;
+    tty.send("/thinking\r").await;
+    tty.until("Select a model with /model before changing thinking")
+        .await;
     tty.send("/model\r").await;
     tty.until("No matches").await;
     tty.until(FRAME_END).await;

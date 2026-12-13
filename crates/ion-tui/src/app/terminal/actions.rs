@@ -160,21 +160,23 @@ async fn change(
                 .into(),
             );
         }
-        Action::Think(effort) => {
+        Action::Think(effort) | Action::SaveThinking(effort) => {
             let settings = session.settings().await.map_err(notice)?;
             if !host.model_meta(&settings.model).supports(effort) {
                 return Err("Thinking level unsupported by this model".into());
             }
             session.set_effort(effort).await.map_err(notice)?;
-            let settings = session.settings().await.map_err(notice)?;
-            let saved = host.save_model_effort(&settings.model, effort);
-            app.footer.settings = Some(settings);
-            if saved.is_ok() {
+            app.footer.settings = Some(session.settings().await.map_err(notice)?);
+            let label = crate::app::commands::effort(effort);
+            if matches!(action, Action::SaveThinking(_)) {
+                host.save_model_effort(&settings.model, effort)
+                    .map_err(|err| {
+                        format!("Thinking set to {label}, but could not save the default: {err}")
+                    })?;
                 app.footer.meta.default_effort = effort;
-            }
-            saved.map_err(|err| format!("Could not save model effort: {err}"))?;
-            if effort.is_none() {
-                app.status = Some("Thinking off".into());
+                app.status = Some(format!("Default thinking level: {label}"));
+            } else {
+                app.status = Some(format!("Thinking level: {label}"));
             }
         }
         Action::Tree(target) => {
