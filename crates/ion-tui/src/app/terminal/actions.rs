@@ -166,12 +166,11 @@ async fn change(
             );
         }
         Action::Think(effort) | Action::SaveThinking(effort) => {
-            let settings = session.settings().await.map_err(notice)?;
-            if !host.model_meta(&settings.model).supports(effort) {
-                return Err("Thinking level unsupported by this model".into());
-            }
             session.set_effort(effort).await.map_err(notice)?;
-            app.footer.settings = Some(session.settings().await.map_err(notice)?);
+            let settings = app
+                .footer
+                .settings
+                .insert(session.settings().await.map_err(notice)?);
             let label = crate::app::commands::effort(effort);
             if matches!(action, Action::SaveThinking(_)) {
                 host.save_model_effort(&settings.model, effort)

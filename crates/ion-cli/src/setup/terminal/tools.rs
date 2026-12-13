@@ -59,12 +59,8 @@ impl Host<'_> {
         setup.opts = Options::from(self.cli);
         setup.opts.subagents = self.subagents.get();
         setup.opts.effort = settings.effort;
-        if settings
-            .effort
-            .is_some_and(|effort| !route.supported_efforts().contains(&effort))
-        {
-            return Err("Current thinking level is unsupported; choose /thinking first".into());
-        }
+        crate::setup::check_effort(Some(&route), settings.effort)
+            .map_err(|err| format!("{err}; choose /thinking first"))?;
         setup.client = super::build_provider(&setup.home, &route).map_err(|err| err.to_string())?;
         if !setup.client.available() {
             return Err("Current model is unavailable; run /login or choose /model".into());

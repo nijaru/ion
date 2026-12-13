@@ -100,13 +100,9 @@ impl ModelMeta {
             Effort::ALL
                 .iter()
                 .copied()
-                .map(Some)
-                .filter(move |&l| self.supports(l)),
+                .filter(move |level| self.efforts.is_none_or(|levels| levels.contains(level)))
+                .map(Some),
         )
-    }
-
-    pub(super) fn supports(self, level: Option<Effort>) -> bool {
-        level.is_none_or(|level| self.efforts.is_none_or(|levels| levels.contains(&level)))
     }
 }
 
