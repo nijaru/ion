@@ -348,7 +348,7 @@ impl IonHome {
             Some(buf) => {
                 let cfg: Config = serde_json::from_slice(&buf)
                     .map_err(|err| at(&path, io::Error::new(io::ErrorKind::InvalidData, err)))?;
-                cfg.check_routes().map_err(|err| at(&path, err))?;
+                cfg.check_models().map_err(|err| at(&path, err))?;
                 Ok(cfg)
             }
             None => Ok(Config::default()),
@@ -391,7 +391,7 @@ impl IonHome {
 
     fn save(&self, cfg: &Config) -> Result<(), ConfigError> {
         let path = self.0.join("config.json");
-        cfg.check_routes().map_err(|err| at(&path, err))?;
+        cfg.check_models().map_err(|err| at(&path, err))?;
         self.validate_endpoints(cfg)?;
         let dir = self.sessions();
         ion_core::sqlite::create_private_dir_all(&dir).map_err(|err| at(&dir, err))?;

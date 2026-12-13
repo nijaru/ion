@@ -70,6 +70,29 @@ fn curated_catalogs_define_defaults_and_context_windows() {
 }
 
 #[test]
+fn empty_model_scope_is_distinct_from_an_invalid_blank_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, r#"{"enabled_models":[]}"#).unwrap();
+    let err = home
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.enabled_models = vec!["local/*".into(), "   ".into()];
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("config.json: enabled_models[1]"));
+    assert!(home.load().unwrap().enabled_models.is_empty());
+    std::fs::write(&path, r#"{"enabled_models":[""]}"#).unwrap();
+    assert!(
+        home.load()
+            .unwrap_err()
+            .to_string()
+            .contains("config.json: enabled_models[0]")
+    );
+}
+
+#[test]
 fn duplicate_saved_routes_never_select_an_endpoint_by_list_order() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().into());
