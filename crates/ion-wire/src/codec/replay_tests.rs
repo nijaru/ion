@@ -381,6 +381,40 @@ fn chat_drops_unknown_foreign_and_standalone_reasoning() {
     }
 }
 #[test]
+fn gemini_links_calls_by_destination_model() {
+    let mut req = request("gemini");
+    let id = "ion-gemini-local-0";
+    req.messages = vec![
+        msg(Role::Assistant, vec![call(id), call("foreign")]),
+        msg(
+            Role::Tool,
+            vec![result(id, "ok", vec![]), result("foreign", "ok", vec![])],
+        ),
+    ];
+    for (model, linked) in [
+        ("vendor-gemini-2.5-flash", false),
+        ("gemini-3-pro-preview", true),
+        ("vendor-Gemini-live-4-flash", true),
+    ] {
+        req.model.model.0 = model.into();
+        let out = gemini::encode_request(&req).unwrap();
+        for (i, id) in [id, "foreign"].iter().enumerate() {
+            let want = linked.then(|| json!(id));
+            assert_eq!(
+                out["contents"][0]["parts"][i]["functionCall"].get("id"),
+                want.as_ref(),
+                "{model}"
+            );
+            assert_eq!(
+                out["contents"][1]["parts"][i]["functionResponse"].get("id"),
+                want.as_ref(),
+                "{model}"
+            );
+        }
+    }
+}
+
+#[test]
 fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
     let mut req = request("gemini");
     req.model.model.0 = "models/gemini-2.5-pro".into();
@@ -420,9 +454,21 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
             out["contents"][0]["parts"][0],
             json!({"thought":true,"text":"plain"})
         );
+        for i in 0..2 {
+            assert!(
+                out["contents"][0]["parts"][i + 1]["functionCall"]
+                    .get("id")
+                    .is_none()
+            );
+            assert!(
+                out["contents"][1]["parts"][i]["functionResponse"]
+                    .get("id")
+                    .is_none()
+            );
+        }
         assert_eq!(
-            out["contents"][1]["parts"][1]["functionResponse"]["id"],
-            "b"
+            out["contents"][1]["parts"][0]["functionResponse"]["response"]["output"],
+            "(see attached image)"
         );
         assert!(
             out["contents"][1]["parts"][0]["functionResponse"]

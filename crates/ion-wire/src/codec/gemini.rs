@@ -10,11 +10,16 @@ use crate::{ModelId, OpaqueSig, ProviderId, ReplaySource, StopReason, Usage};
 
 const LOCAL_ID: &str = "ion-gemini-local-";
 
-fn gemini_25(model: &str) -> bool {
-    let model = model.strip_prefix("models/").unwrap_or(model);
-    model
-        .strip_prefix("gemini-2.5")
-        .is_some_and(|s| s.is_empty() || s.starts_with('-'))
+fn major(model: &str) -> Option<u32> {
+    // Hosts can prefix model IDs with a vendor or route.
+    let model = model.to_ascii_lowercase();
+    let (_, version) = model.split_once("gemini-")?;
+    let version = version.strip_prefix("live-").unwrap_or(version);
+    version
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 #[derive(Debug)]
@@ -65,7 +70,7 @@ impl GeminiDecoder {
 
     pub fn for_model(provider: ProviderId, model: &str) -> Self {
         Self {
-            require_signature: !gemini_25(model),
+            require_signature: major(model).is_none_or(|v| v >= 3),
             source: Some(ReplaySource {
                 scope: None,
                 model: ModelRef {

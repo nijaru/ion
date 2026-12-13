@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{LOCAL_ID, gemini_25};
+use super::{LOCAL_ID, major};
 use crate::{
     ContentPart, Effort, ImageData, Message, Request, Role, WireError, WireFormat,
     codec::{
@@ -23,8 +23,20 @@ pub fn maskable(tool: &crate::ToolSpec) -> bool {
 }
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
-    let ids = Ids::new(&req.messages, IdFormat::Messages);
-    let legacy = gemini_25(&req.model.model.0);
+    let model = &req.model.model.0;
+    let version = major(model);
+    let legacy = version.is_some_and(|v| v < 3);
+    let required = version.is_some_and(|v| v >= 3)
+        || model.starts_with("claude-")
+        || model.starts_with("gpt-oss-");
+    let ids = (!legacy).then(|| Ids::new(&req.messages, IdFormat::Messages));
+    let call_id = |val: &mut Value, id: &str| {
+        if let Some(ids) = &ids
+            && (required || !id.starts_with(LOCAL_ID))
+        {
+            val["id"] = json!(ids.get(id));
+        }
+    };
     let mut sys: Vec<_> = req.system.iter().map(|s| json!({"text":s})).collect();
     let mut contents = Vec::new();
     let mut msgs = req.messages.iter().peekable();
@@ -40,12 +52,12 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         }
         let mut images = Vec::new();
         let media = legacy.then_some(&mut images);
-        let mut parts = encode_parts(msg, req, &ids, media);
+        let mut parts = encode_parts(msg, req, call_id, media);
         if msg.role == Role::Tool {
             // Gemini validates parallel function responses as a single user turn.
             while let Some(msg) = msgs.next_if(|msg| msg.role == Role::Tool) {
                 let media = legacy.then_some(&mut images);
-                parts.extend(encode_parts(msg, req, &ids, media));
+                parts.extend(encode_parts(msg, req, call_id, media));
             }
         }
         if !parts.is_empty() {
@@ -123,16 +135,10 @@ fn inline(img: &ImageData) -> Value {
     json!({"inlineData":{"mimeType":img.media_type,"data":img.data_b64}})
 }
 
-fn call_id(val: &mut Value, id: &str, ids: &Ids<'_>) {
-    if !id.starts_with(LOCAL_ID) {
-        val["id"] = json!(ids.get(id));
-    }
-}
-
 fn encode_parts(
     msg: &Message,
     req: &Request,
-    ids: &Ids<'_>,
+    call_id: impl Fn(&mut Value, &str),
     mut media: Option<&mut Vec<Value>>,
 ) -> Vec<Value> {
     let mut out = Vec::new();
@@ -178,7 +184,7 @@ fn encode_parts(
             ContentPart::Reasoning { .. } => continue,
             ContentPart::ToolCall { id, name, args, .. } => {
                 let mut call = json!({"name":name,"args":args});
-                call_id(&mut call, id, ids);
+                call_id(&mut call, id);
                 let mut val = json!({"functionCall":call});
                 if let Some((target, s)) = sig
                     && target == id
@@ -194,13 +200,18 @@ fn encode_parts(
                 images,
                 is_error,
             } => {
+                let text = if text.trim().is_empty() && !images.is_empty() {
+                    "(see attached image)"
+                } else {
+                    text
+                };
                 let response = if *is_error {
                     json!({"error":text})
                 } else {
                     json!({"output":text})
                 };
                 let mut result = json!({"name":name,"response":response});
-                call_id(&mut result, id, ids);
+                call_id(&mut result, id);
                 if let Some(media) = media.as_deref_mut() {
                     media.extend(images.iter().map(inline));
                 } else if !images.is_empty() {
