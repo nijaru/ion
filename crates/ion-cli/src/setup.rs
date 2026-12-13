@@ -244,14 +244,19 @@ impl Setup {
             .reopen_state()
             .await
             .map(|s| reopen::Saved::from(s) == saved);
-        if !matches!(check, Ok(true)) {
-            session.close().await?;
-            check?;
-            return Err(
-                input("Session changed while opening; reopen to use the current session").into(),
-            );
-        }
-        Ok(session)
+        let err = match check {
+            Ok(true) => return Ok(session),
+            Ok(false) => {
+                input("Session changed while opening; reopen to use the current session").into()
+            }
+            Err(err) => err.into(),
+        };
+        let closed = session
+            .close()
+            .await
+            .map_err(Into::into)
+            .and_then(crate::cleanup);
+        crate::with_cleanup(Err(err), closed)
     }
 
     async fn workspace_notice(session: &Session) -> Result<Option<String>> {

@@ -212,11 +212,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
                 .map_err(Into::into)
                 .and_then(cleanup);
             match out {
-                Ok(res) => {
-                    res?;
-                    closed?;
-                    Ok(0)
-                }
+                Ok(res) => with_cleanup(res.map(|()| 0).map_err(Into::into), closed),
                 Err(reason) => reason.exit("terminal mode", closed),
             }
         })
@@ -259,6 +255,16 @@ fn message(prompt: String) -> Message {
     }
 }
 
+fn with_cleanup<T>(out: Result<T>, closed: Result<()>) -> Result<T> {
+    match (out, closed) {
+        (Err(err), Err(cleanup)) => {
+            Err(io::Error::other(format!("{err}; cleanup: {cleanup}")).into())
+        }
+        (Err(err), _) | (_, Err(err)) => Err(err),
+        (Ok(value), Ok(())) => Ok(value),
+    }
+}
+
 fn cleanup(report: ion_runtime::CloseReport) -> Result<()> {
     if report.cleanup_errors.is_empty() {
         Ok(())
@@ -272,6 +278,15 @@ mod tests {
     use ion_coding::code_mode::{CodeError, CodeExecTool, CodeLimits, CodeRuntime, MontyRuntime};
     use ion_runtime::{CancellationToken, Tool, ToolContext};
     use serde_json::{Value, json};
+
+    #[test]
+    fn terminal_failure_preserves_the_session_cleanup_error() {
+        let out =
+            super::with_cleanup::<()>(Err("terminal failed".into()), Err("session failed".into()));
+        assert!(
+            matches!(out, Err(err) if err.to_string() == "terminal failed; cleanup: session failed")
+        );
+    }
 
     #[tokio::test]
     #[allow(clippy::unwrap_used)]
