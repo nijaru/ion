@@ -89,6 +89,26 @@ pub struct ToolContext {
     pub(crate) progress: Option<crate::actor::Progress>,
 }
 
+/// An explicit model selection replaces the parent’s route-specific settings.
+#[derive(Clone)]
+pub struct ResolvedModel {
+    pub provider: Arc<dyn ModelProvider>,
+    pub model: ModelRef,
+    pub effort: Option<ion_wire::Effort>,
+    pub context_window: Option<u64>,
+}
+
+impl ResolvedModel {
+    pub fn new(provider: Arc<dyn ModelProvider>, model: ModelRef) -> Self {
+        Self {
+            provider,
+            model,
+            effort: None,
+            context_window: None,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ChildSession {
     pub prompt: String,
@@ -96,7 +116,7 @@ pub struct ChildSession {
     pub memory: bool,
     pub tools: Option<Vec<String>>,
     pub system_prefix: Option<String>,
-    pub model: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+    pub model: Option<ResolvedModel>,
     pub max_steps: Option<u32>,
     pub resume: Option<String>,
 }
@@ -118,7 +138,7 @@ impl fmt::Debug for ChildSession {
             .field("memory", &self.memory)
             .field("tools", &self.tools)
             .field("system_prefix", &self.system_prefix)
-            .field("model", &self.model.as_ref().map(|(_, model)| model))
+            .field("model", &self.model.as_ref().map(|route| &route.model))
             .field("max_steps", &self.max_steps)
             .field("resume", &self.resume)
             .finish()

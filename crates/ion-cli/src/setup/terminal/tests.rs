@@ -404,6 +404,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         })
         .unwrap();
     let resolver = setup.resolver(false);
+    let child = resolver("desktop/alt-model").unwrap();
+    assert_eq!(child.context_window, Some(128_000));
+    assert_eq!(child.effort, Some(Effort::Low));
     setup
         .opts
         .prepare(&setup.cfg.compaction, route.context_window, resolver)

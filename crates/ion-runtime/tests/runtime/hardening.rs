@@ -331,7 +331,7 @@ async fn child_cwd_and_step_limits_follow_the_parent() {
             ]));
             let mut child = ChildSession::new("child");
             child.cwd = Some("sub/../sub".into());
-            child.model = Some((provider.clone(), model()));
+            child.model = Some(ion_runtime::ResolvedModel::new(provider.clone(), model()));
             child.max_steps = max_steps;
             let out = ctx.spawn_child(child).await.unwrap();
             assert!(matches!(out.summary.outcome,

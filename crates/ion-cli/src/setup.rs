@@ -341,6 +341,7 @@ impl Setup {
     }
 
     fn resolver(&self, allow_unavailable: bool) -> RouteResolver {
+        let window = self.opts.tuning.context_window;
         let (home, cfg) = (self.home.clone(), self.cfg.clone());
         Arc::new(move |spec| {
             // Background requests must never fall through to a different provider's raw ID.
@@ -348,14 +349,27 @@ impl Setup {
                 .split_once('/')
                 .filter(|(p, m)| !p.is_empty() && !m.is_empty())
                 .ok_or("model route must be PROVIDER/MODEL")?;
-            let result = qualified_route(&cfg, provider, model)
-                .and_then(|route| Ok((build_provider(&home, &route)?, model_ref(&route))));
+            let result = qualified_route(&cfg, provider, model).and_then(|route| {
+                Ok(ion_runtime::ResolvedModel {
+                    provider: build_provider(&home, &route)?,
+                    model: model_ref(&route),
+                    effort: route.supported_default_effort(),
+                    context_window: profile::context_window(
+                        window,
+                        route.effective_context_window(),
+                        &cfg.compaction,
+                    ),
+                })
+            });
             match result {
                 Ok(route) => Ok(route),
-                Err(_) if allow_unavailable => Ok(unavailable_route(Some(ModelRef {
-                    provider: ProviderId(provider.into()),
-                    model: ModelId(model.into()),
-                }))),
+                Err(_) if allow_unavailable => {
+                    let (client, model) = unavailable_route(Some(ModelRef {
+                        provider: ProviderId(provider.into()),
+                        model: ModelId(model.into()),
+                    }));
+                    Ok(ion_runtime::ResolvedModel::new(client, model))
+                }
                 Err(err) => Err(err.to_string()),
             }
         })

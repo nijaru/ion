@@ -110,12 +110,14 @@ impl Scope {
         if let Some(prefix) = spec.system_prefix {
             profile.system.insert(0, prefix);
         }
-        if let Some((provider, model)) = spec.model {
-            if model.provider.0.is_empty() || model.model.0.is_empty() {
+        if let Some(route) = spec.model {
+            if route.model.provider.0.is_empty() || route.model.model.0.is_empty() {
                 return Err(RuntimeError::InvalidConfig("invalid child model".into()));
             }
-            profile.provider = provider;
-            profile.model = model;
+            profile.provider = route.provider;
+            profile.model = route.model;
+            profile.effort = route.effort;
+            profile.compaction.context_window = route.context_window;
         }
         let max = spec.max_steps.map(u64::from).unwrap_or(profile.max_steps);
         if max == 0 {

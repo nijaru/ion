@@ -67,7 +67,7 @@ impl Options {
         route_window: Option<u64>,
         resolve: RouteResolver,
     ) -> io::Result<()> {
-        let window = self.context_window(cfg, route_window);
+        let window = context_window(self.tuning.context_window, route_window, cfg);
         let t = &self.tuning;
         let enabled = cfg.enabled && !t.no_compaction;
         let model = t.compaction_model.as_ref().or(cfg.model.as_ref());
@@ -82,23 +82,22 @@ impl Options {
             keep_recent_tokens: cfg.keep_recent_tokens,
             summarizer: model
                 .map(|spec| {
-                    resolve(spec).map_err(|err| input(format!("compaction model {spec}: {err}")))
+                    resolve(spec)
+                        .map(|route| (route.provider, route.model))
+                        .map_err(|err| input(format!("compaction model {spec}: {err}")))
                 })
                 .transpose()?,
         };
         Ok(())
     }
+}
 
-    pub(super) fn context_window(
-        &self,
-        cfg: &CompactionSettings,
-        route_window: Option<u64>,
-    ) -> Option<u64> {
-        self.tuning
-            .context_window
-            .or(route_window)
-            .or(cfg.context_window)
-    }
+pub(super) fn context_window(
+    explicit: Option<u64>,
+    route: Option<u64>,
+    cfg: &CompactionSettings,
+) -> Option<u64> {
+    explicit.or(route).or(cfg.context_window)
 }
 
 impl Setup {
@@ -265,7 +264,7 @@ mod tests {
         };
         let resolve: RouteResolver = Arc::new(|spec| {
             let (provider, model) = spec.split_once('/').unwrap();
-            Ok((
+            Ok(ion_runtime::ResolvedModel::new(
                 Arc::new(ScriptedProvider::new([])),
                 ModelRef {
                     provider: ProviderId(provider.into()),

@@ -439,7 +439,7 @@ async fn nested_child_fanout_shares_the_root_capacity() {
         async move {
             let child = || ChildSession {
                 memory: true,
-                model: Some((
+                model: Some(ion_runtime::ResolvedModel::new(
                     Arc::new(ScriptedProvider::new([
                         calls(vec![call("b", "block", json!({}))]),
                         say("released"),

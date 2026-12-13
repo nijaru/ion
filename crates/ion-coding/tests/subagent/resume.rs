@@ -8,7 +8,12 @@ async fn resume_does_not_silently_replace_the_child_model_or_workspace() {
     let alternate = Arc::new(ScriptedProvider::new([say("saved"), say("continued")]));
     let tool = Arc::new(SubagentTool::with_resolver(Arc::new({
         let p = alternate.clone();
-        move |_| Ok((p.clone(), model("other", "child")))
+        move |_| {
+            Ok(ion_runtime::ResolvedModel::new(
+                p.clone(),
+                model("other", "child"),
+            ))
+        }
     })));
     let run = |args| {
         let tool = tool.clone();

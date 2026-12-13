@@ -114,7 +114,11 @@ impl<'a> Host<'a> {
     fn meta(&self, cfg: &super::Config, route: Option<&Route>) -> ModelMeta {
         let window = route.and_then(Route::effective_context_window);
         ModelMeta {
-            context_window: self.setup.opts.context_window(&cfg.compaction, window),
+            context_window: super::profile::context_window(
+                self.setup.opts.tuning.context_window,
+                window,
+                &cfg.compaction,
+            ),
             default_effort: route.and_then(Route::supported_default_effort),
             efforts: route.map(Route::supported_efforts),
             pricing: route

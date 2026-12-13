@@ -2,16 +2,15 @@ use std::{path::PathBuf, sync::Arc};
 
 use ion_core::JournalError;
 use ion_runtime::{
-    ChildOutcome, ChildSession, ModelProvider, ModelRef, RuntimeError, Tool, ToolContext,
-    ToolError, ToolFuture, ToolOutput, ToolSpec, TurnOutcome,
+    ChildOutcome, ChildSession, ResolvedModel, RuntimeError, Tool, ToolContext, ToolError,
+    ToolFuture, ToolOutput, ToolSpec, TurnOutcome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{args, spec};
 
-pub type RouteResolver =
-    Arc<dyn Fn(&str) -> Result<(Arc<dyn ModelProvider>, ModelRef), String> + Send + Sync>;
+pub type RouteResolver = Arc<dyn Fn(&str) -> Result<ResolvedModel, String> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct SubagentTool {
@@ -88,7 +87,7 @@ impl SubagentTool {
 
 impl Tool for SubagentTool {
     fn execution_identity(&self) -> String {
-        "ion-coding:subagent:v1".into()
+        "ion-coding:subagent:v2".into()
     }
 
     fn spec(&self) -> ToolSpec {

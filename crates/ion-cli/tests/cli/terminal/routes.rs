@@ -364,7 +364,13 @@ async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
     let Some(old) = listen().await else { return };
     let Some(new) = listen().await else { return };
     let cli = Cli::new();
-    let save_routes = |addr| save(&cli, vec![route("parent", addr), route("child", addr)]);
+    let save_routes = |addr| {
+        let mut parent = route("parent", addr);
+        parent.default_effort = Some(ion_wire::Effort::High);
+        let mut child = route("child", addr);
+        child.default_effort = Some(ion_wire::Effort::Low);
+        save(&cli, vec![parent, child])
+    };
     save_routes(old.local_addr().unwrap());
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+subagent"]));
     tty.ready().await;
@@ -378,7 +384,9 @@ async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
     )
     .await;
     assert_eq!(req["model"], "parent");
+    assert_eq!(req["reasoning_effort"], "high");
     let (mut conn, req) = request(&new).await;
+    assert_eq!(req["reasoning_effort"], "low");
     assert_eq!(req["model"], "child");
     say(&mut conn, "child used new endpoint").await;
     let (mut conn, req) = request(&new).await;

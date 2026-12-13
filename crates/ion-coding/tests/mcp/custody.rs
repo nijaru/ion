@@ -221,7 +221,7 @@ async fn child_activation_reports_only_tools_accepted_by_its_catalog() {
                 async move {
                     ctx.spawn_child(ion_runtime::ChildSession {
                         tools: Some(vec!["mcp_activate".into()]),
-                        model: Some((
+                        model: Some(ion_runtime::ResolvedModel::new(
                             child,
                             ModelRef {
                                 provider: ProviderId("script".into()),

@@ -360,7 +360,10 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     let subagent = SubagentTool::with_resolver(Arc::new({
         let p = alternate.clone();
         move |route| match route {
-            "oracle/m2" => Ok((p.clone(), model("oracle", "m2"))),
+            "oracle/m2" => Ok(ion_runtime::ResolvedModel::new(
+                p.clone(),
+                model("oracle", "m2"),
+            )),
             _ => Err("unknown route".into()),
         }
     }));
@@ -372,6 +375,7 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     };
     let profile = rt(p.clone())
         .cwd(&parent)
+        .effort(ion_runtime::Effort::High)
         .system(vec!["Parent instructions".into()])
         .tools(ts)
         .build()
@@ -393,6 +397,7 @@ async fn model_override_dispatches_with_role_cwd_and_step_cap() {
     let reqs = alternate.requests();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].model, model("oracle", "m2"));
+    assert_eq!(reqs[0].effort, None);
     let [role, explicit, workspace] = reqs[0].system.as_slice() else {
         panic!("expected role, explicit constraints, and workspace prompt");
     };
@@ -444,7 +449,12 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
     ]));
     let mut ts = tools();
     ts.push(Arc::new(SubagentTool::new()));
-    let rt = rt(p.clone()).cwd(dir.path()).tools(ts).build().unwrap();
+    let rt = rt(p.clone())
+        .effort(ion_runtime::Effort::High)
+        .cwd(dir.path())
+        .tools(ts)
+        .build()
+        .unwrap();
     let profile = (**rt.profile())
         .clone()
         .with_workspace_prompt(|cwd, tools| {
@@ -463,6 +473,7 @@ async fn same_cwd_read_only_child_rebuilds_the_workspace_tool_prompt() {
         "<cwd>{}</cwd>",
         dir.path().canonicalize().unwrap().display()
     );
+    assert_eq!(child.effort, Some(ion_runtime::Effort::High));
     assert!(parent.system[0].contains(&cwd) && child.system[0].contains(&cwd));
     for name in ["bash", "edit", "write"] {
         let line = format!("- {name}:");
