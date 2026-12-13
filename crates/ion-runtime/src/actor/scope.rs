@@ -1,5 +1,5 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -22,6 +22,27 @@ use crate::{
     CatalogHandle, ChildOutcome, ChildSession, PreToolCall, RuntimeError, RuntimeProfile,
     ToolContext, ToolError, ToolOutput,
 };
+
+const CHILD_PREFIX: &str = "child-";
+
+impl ChildSession {
+    /// Recognizes generated filenames for session listings, not proof of parentage.
+    pub fn is_journal_path(path: &Path) -> bool {
+        let Some((parent, id)) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|name| name.strip_prefix(CHILD_PREFIX))
+            .and_then(|name| name.strip_suffix(".db"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            return false;
+        };
+        parent.len() == 64
+            && parent.bytes().all(|b| b.is_ascii_hexdigit())
+            && id.len() == 36
+            && Uuid::parse_str(id).is_ok()
+    }
+}
 
 const MAX_DEPTH: u8 = 8;
 pub(super) const MAX_ACTIVE_CHILDREN: usize = 16;
@@ -407,7 +428,7 @@ impl Scope {
         };
         let path = parent.map(|path| {
             let parent = Sha256::digest(self.session.0.as_bytes());
-            let path = path.with_file_name(format!("child-{parent:x}-{id}.db"));
+            let path = path.with_file_name(format!("{CHILD_PREFIX}{parent:x}-{id}.db"));
             if create {
                 Disk::New(path)
             } else {

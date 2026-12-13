@@ -31,7 +31,10 @@ pub(in crate::setup) fn recent(
         .filter_map(|file| {
             let file = file.ok()?;
             let path = file.path();
-            if path.extension()? != "db" || !file.file_type().ok()?.is_file() {
+            if path.extension()? != "db"
+                || ion_runtime::ChildSession::is_journal_path(&path)
+                || !file.file_type().ok()?.is_file()
+            {
                 return None;
             }
             let history = SqliteHistory::open(&path).ok()?;

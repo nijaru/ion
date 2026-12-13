@@ -34,6 +34,37 @@ async fn finish(sock: &TcpListener) -> Value {
 }
 
 #[tokio::test]
+async fn continue_never_promotes_a_delegated_journal_to_a_parent_session() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    fs::create_dir(cli.path().join("nested")).unwrap();
+    let server = async {
+        call(
+            &sock,
+            "subagent",
+            json!({"prompt":"delegated task", "cwd":"nested", "read_only":true}),
+        )
+        .await;
+        let child = finish(&sock).await;
+        assert!(child["messages"].to_string().contains("delegated task"));
+        let parent = finish(&sock).await;
+        let result = parent["messages"].as_array().unwrap().last().unwrap();
+        decode(result["content"].as_str().unwrap())
+    };
+    let (out, child) = tokio::join!(cli.run(&["--tools", "+subagent", "-p", "delegate"]), server);
+    success(out);
+    let path = child["journal"].as_str().unwrap();
+    let doc = decode(&success(cli.run(&["inspect", path, "--json"]).await));
+    assert_eq!(doc["turns"], 1);
+    drop(sock);
+    let out = cli.run(&["--cwd", "nested", "-c", "-p", "continue"]).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("No previous session"), "{err}");
+}
+
+#[tokio::test]
 async fn read_only_code_mode_journals_nested_read() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
