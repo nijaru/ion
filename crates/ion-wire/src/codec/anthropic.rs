@@ -1,7 +1,7 @@
 mod request;
 pub use request::encode_request;
 #[cfg(feature = "http")]
-pub(crate) use request::inline_effort;
+pub(crate) use request::{inline_effort, supports_inline_tools};
 
 use std::collections::{BTreeMap, HashSet};
 

@@ -42,6 +42,8 @@ fn responses_tool_items_require_a_qualified_native_route() {
     let proxy =
         HttpClient::new(endpoint("https://proxy.example/v1", WireFormat::Responses)).unwrap();
     assert!(proxy.transport_headers(&req, &auth).is_err());
+    req.model.model.0 = "gpt-6.3-astra".into();
+    assert!(native.transport_headers(&req, &auth).is_ok());
     req.model.model.0 = "gpt-6.2-sol-custom".into();
     assert!(native.transport_headers(&req, &auth).is_err());
     req.settings_history = None;
@@ -69,13 +71,31 @@ fn anthropic_betas_follow_independent_route_capabilities() {
     let tools = "inline-tools-2026-09-15";
     assert_eq!(betas(&req), [effort]);
     req.tool_history = Some(vec![]);
-    assert_eq!(betas(&req), [tools, effort]);
+    assert_eq!(betas(&req), [format!("{tools},{effort}")]);
+    let mut custom = endpoint("https://api.anthropic.com/v1", WireFormat::Anthropic);
+    custom
+        .headers
+        .push(("anthropic-beta".into(), format!("custom-beta,{tools}")));
+    let (merged, _) = HttpClient::new(custom)
+        .unwrap()
+        .transport_headers(&req, &RequestAuth::default())
+        .unwrap();
+    assert_eq!(
+        merged
+            .get_all("anthropic-beta")
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        [format!("custom-beta,{tools},{effort}")]
+    );
     assert!(
         client("https://proxy.example/v1")
             .transport_headers(&req, &RequestAuth::default())
             .is_err()
     );
-    req.model.model.0 = "claude-opus-4-8".into();
+    req.model.model.0 = "claude-opus-5-20260723".into();
+    assert_eq!(betas(&req), [format!("{tools},{effort}")]);
+    req.model.model.0 = "claude-opus-4-8-20260501".into();
     assert_eq!(betas(&req), [tools]);
     req.model.model.0 = "claude-opus-5-5".into();
     req.effort = None;

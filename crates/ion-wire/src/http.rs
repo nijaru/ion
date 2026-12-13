@@ -102,6 +102,7 @@ impl HttpClient {
                     | "gpt-6.1-terra"
                     | "gpt-6.2-astra"
                     | "gpt-6.2-sol"
+                    | "gpt-6.3-astra"
             )
     }
 
@@ -118,20 +119,9 @@ impl HttpClient {
                         | "gemini-4-carbon"
                 )
             }
-            (WireFormat::Anthropic, "https://api.anthropic.com/v1/messages") => matches!(
-                model,
-                "claude-opus-4-8"
-                    | "claude-opus-5"
-                    | "claude-opus-5-5"
-                    | "claude-haiku-5-5"
-                    | "claude-sonnet-5-5"
-                    | "claude-fable-5"
-                    | "claude-fable-5-1"
-                    | "claude-fable-5-2"
-                    | "claude-mythos-5"
-                    | "claude-mythos-5-1"
-                    | "claude-mythos-5-2"
-            ),
+            (WireFormat::Anthropic, "https://api.anthropic.com/v1/messages") => {
+                anthropic::supports_inline_tools(model)
+            }
             _ => false,
         }
     }
@@ -349,16 +339,32 @@ impl HttpClient {
         }
         let (mut headers, secrets) = self.request_headers(auth)?;
         if self.wire == WireFormat::Anthropic {
-            if masked {
-                headers.append(
-                    "anthropic-beta",
-                    HeaderValue::from_static("inline-tools-2026-09-15"),
-                );
+            let mut betas = Vec::new();
+            for val in headers.get_all("anthropic-beta") {
+                if let Ok(s) = val.to_str() {
+                    for item in s.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if !betas.iter().any(|b: &String| b == item) {
+                            betas.push(item.to_owned());
+                        }
+                    }
+                }
             }
-            if anthropic::inline_effort(req) {
-                headers.append(
+            for (enabled, beta) in [
+                (masked, "inline-tools-2026-09-15"),
+                (
+                    anthropic::inline_effort(req),
+                    "mid-conversation-output-config-2026-07-01",
+                ),
+            ] {
+                if enabled && !betas.iter().any(|b| b == beta) {
+                    betas.push(beta.to_owned());
+                }
+            }
+            if !betas.is_empty() {
+                headers.insert(
                     "anthropic-beta",
-                    HeaderValue::from_static("mid-conversation-output-config-2026-07-01"),
+                    HeaderValue::from_str(&betas.join(","))
+                        .map_err(|_| invalid("invalid anthropic-beta header"))?,
                 );
             }
         }

@@ -208,11 +208,36 @@ fn removal(name: &str) -> Value {
     json!({"type":"tool_removal","tool":{"type":"tool_reference","name":name}})
 }
 
+fn strip_date(model: &str) -> &str {
+    model
+        .rsplit_once('-')
+        .filter(|(_, tail)| tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(model, |(base, _)| base)
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn supports_inline_tools(model: &str) -> bool {
+    matches!(
+        strip_date(model),
+        "claude-opus-4-8"
+            | "claude-opus-5"
+            | "claude-opus-5-5"
+            | "claude-haiku-5-5"
+            | "claude-sonnet-5-5"
+            | "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-mythos-5"
+            | "claude-mythos-5-1"
+            | "claude-mythos-5-2"
+    )
+}
+
 pub(crate) fn inline_effort(req: &Request) -> bool {
     req.settings_history.is_some()
         && req.effort.is_some()
         && matches!(
-            req.model.model.0.as_str(),
+            strip_date(&req.model.model.0),
             "claude-opus-5"
                 | "claude-opus-5-5"
                 | "claude-sonnet-5-5"
