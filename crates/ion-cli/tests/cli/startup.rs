@@ -1,5 +1,43 @@
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn json_stdout_does_not_disable_terminal_stderr_filtering() {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let args = [
+        "--json",
+        "-p",
+        "hi",
+        "--compaction-model",
+        "missing/\x1b[31mmodel\x1b[0m",
+    ];
+    let (master, slave) = crate::pty::pair(100, 30).unwrap();
+    fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
+    let out = cli
+        .cmd(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(slave.try_clone().unwrap())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let mut line = String::new();
+    BufReader::new(master).read_line(&mut line).unwrap();
+    assert!(line.contains("unknown route missing/model"), "{line:?}");
+    assert!(!line.contains('\x1b'));
+}
+
 #[tokio::test]
 async fn startup_failures_leave_session_storage_untouched() {
     let cli = Cli::new();

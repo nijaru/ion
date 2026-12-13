@@ -205,12 +205,12 @@ impl Setup {
             None => None,
         };
         for path in self.leave_worktrees() {
-            eprintln!("ion: worktree kept: {}", path.display());
+            crate::diagnostic(format_args!("worktree kept: {}", path.display()));
         }
         match (out, mcp_err) {
             (Ok(0), Some(err)) => Err(err.into()),
             (Ok(code), Some(err)) => {
-                eprintln!("ion: {err}");
+                crate::diagnostic(err);
                 Ok(code)
             }
             (Err(run), Some(err)) => Err(io::Error::other(format!("{run}\n{err}")).into()),

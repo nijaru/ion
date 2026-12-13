@@ -37,10 +37,9 @@ async fn main() -> ExitCode {
     if cli.code_mode
         && let Err(err) = monty_alloc::set_hard_limit(None)
     {
-        eprintln!("ion: {err}");
+        diagnostic(err);
         return ExitCode::FAILURE;
     }
-    let filter = io::stderr().is_terminal() && !cli.json;
     let out = run(cli, headless).await;
     ion_coding::auth::AuthStore::drain_in_flight().await;
     match out {
@@ -48,15 +47,21 @@ async fn main() -> ExitCode {
         Err(err) => match err.downcast::<clap::Error>() {
             Ok(err) => err.exit(),
             Err(err) => {
-                let text = err.to_string();
-                if filter {
-                    eprintln!("ion: {}", terminal_text::Filter::default().strip(&text));
-                } else {
-                    eprintln!("ion: {text}");
-                }
+                diagnostic(err);
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+fn diagnostic(msg: impl std::fmt::Display) {
+    if io::stderr().is_terminal() {
+        eprintln!(
+            "ion: {}",
+            terminal_text::Filter::default().strip(&msg.to_string())
+        );
+    } else {
+        eprintln!("ion: {msg}");
     }
 }
 
@@ -234,7 +239,7 @@ pub(crate) enum Stop {
 impl Stop {
     fn exit(self, mode: &str, cleanup: Result<()>) -> Result<u8> {
         if let Err(err) = cleanup {
-            eprintln!("ion: {err}");
+            diagnostic(err);
         }
         match self {
             Self::Signal(code) => Ok(code),
