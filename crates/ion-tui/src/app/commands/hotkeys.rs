@@ -30,6 +30,7 @@ const KEYS: &[&str] = &[
     "Ctrl+] / Ctrl+Alt+] · Jump forward or backward to a character",
     "Ctrl+A / Ctrl+E · Hard-line start or end",
     "Home / End · Visual-line start or end",
+    "PageUp / PageDown · Page through the inline draft or fullscreen history",
     "Ctrl+U / Ctrl+K · Cut to start or end of line",
     "Ctrl+W / Alt+D · Cut previous or next word",
     "Ctrl+Y / Alt+Y · Restore cut text or cycle earlier cuts",

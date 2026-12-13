@@ -43,6 +43,16 @@ enum Body {
 }
 
 impl DockLayout {
+    pub(super) fn input_len(&self) -> usize {
+        match &self.dock {
+            Some(BottomDock {
+                body: Body::Composer { input, .. },
+                ..
+            }) => input.len(),
+            _ => 0,
+        }
+    }
+
     pub(super) fn popup_len(&self) -> usize {
         if let Some(BottomDock {
             body: Body::Composer { popup, .. },

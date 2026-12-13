@@ -523,10 +523,25 @@ impl Composer {
             }
             return;
         }
-        let col = self.col.unwrap_or_else(|| self.column(i));
+        self.move_to_row(i, if down { i + 1 } else { i - 1 });
+    }
+
+    pub(crate) fn page(&mut self, down: bool, rows: usize) {
+        self.last = Edit::Other;
+        self.before_history = None;
+        let i = self.row();
+        let target = if down {
+            (i + rows).min(self.rows.len() - 1)
+        } else {
+            i.saturating_sub(rows)
+        };
+        self.move_to_row(i, target);
+    }
+
+    fn move_to_row(&mut self, from: usize, to: usize) {
+        let col = self.col.unwrap_or_else(|| self.column(from));
         self.col = Some(col);
-        let i = if down { i + 1 } else { i - 1 };
-        let r = &rows[i];
+        let r = &self.rows[to];
         let mut x = 0;
         let w = self.wrap_width.max(1);
         self.caret = r.start;

@@ -194,6 +194,10 @@ impl TuiApp {
             }
             Key::Enter | Key::AltEnter => self.submit(key),
             key if self.mode == Mode::Fullscreen && self.viewport_key(key) => {}
+            Key::PageUp | Key::PageDown => {
+                let rows = self.dock_layout().input_len();
+                self.composer.page(key == Key::PageDown, rows);
+            }
             _ => return self.composer.key(key),
         }
         true

@@ -12,6 +12,21 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn inline_pages_follow_visual_rows_without_recalling_an_older_prompt() {
+    let mut app = TuiApp::new(80, 12);
+    app.composer.remember("old".into()).unwrap();
+    let draft = format!("{}界界", "x\n".repeat(14));
+    app.composer.insert(&draft);
+    feed(&mut app, b"\x1b[5~");
+    assert_eq!(app.composer.caret(), 17);
+    feed(&mut app, b"\x1b[5;5~\x1b[5~\x1b[5~");
+    assert_eq!(app.composer.caret(), 1);
+    assert_eq!(app.composer.text(), draft);
+    feed(&mut app, b"\x1b[6~\x1b[6~\x1b[6;5~");
+    assert_eq!(app.composer.caret(), draft.len());
+}
+
+#[test]
 fn character_jumps_cross_lines_without_editing_or_splitting_graphemes() {
     let mut app = TuiApp::new(80, 24);
     let draft = "a界a\ne\u{301}界";
