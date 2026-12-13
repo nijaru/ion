@@ -304,8 +304,11 @@ impl GeminiDecoder {
             "MAX_TOKENS" => StopReason::MaxTokens,
             "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
             | "IMAGE_SAFETY" => StopReason::ContentFilter,
+            "MALFORMED_RESPONSE" => {
+                return Err(truncated("Gemini finishReason: MALFORMED_RESPONSE"));
+            }
             "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => {
-                return Err(protocol("Gemini rejected a function call"));
+                return Err(protocol(format!("Gemini rejected a function call: {s}")));
             }
             _ => StopReason::Other(s.into()),
         })

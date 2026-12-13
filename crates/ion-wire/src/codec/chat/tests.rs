@@ -20,6 +20,52 @@ fn end() -> SseEvent {
 }
 
 #[test]
+fn error_finish_discards_partial_output_and_stays_retryable() {
+    let mut dec = ChatDecoder::new();
+    dec.feed(&chunk(json!({"content":"partial"}))).unwrap();
+    let err = dec.feed(&stop("error")).unwrap_err();
+    assert!(err.is_retryable());
+    assert_eq!(dec.finish().unwrap_err(), err);
+
+    let mut dec = ChatDecoder::new();
+    dec.feed(&stop("content_filter")).unwrap();
+    assert_eq!(dec.finish().unwrap().stop, StopReason::ContentFilter);
+}
+
+#[test]
+fn openrouter_retries_only_empty_malformed_stops() {
+    let finish = fixture::event(json!({"choices":[{
+        "delta":{}, "finish_reason":"stop", "native_finish_reason":"malformed_response"
+    }]}));
+    for (provider, delta, expected) in [
+        (
+            "openrouter",
+            json!({"reasoning":"thinking","content":"  "}),
+            None,
+        ),
+        ("other", json!({}), Some(StopReason::EndTurn)),
+        (
+            "openrouter",
+            json!({"content":"answer"}),
+            Some(StopReason::EndTurn),
+        ),
+        (
+            "openrouter",
+            json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{}"}}]}),
+            Some(StopReason::ToolUse),
+        ),
+    ] {
+        let mut dec = ChatDecoder::with_provider(ProviderId(provider.into()));
+        dec.feed(&chunk(delta)).unwrap();
+        let result = dec.feed(&finish).and_then(|_| dec.finish());
+        match expected {
+            Some(stop) => assert_eq!(result.unwrap().stop, stop),
+            None => assert!(result.unwrap_err().is_retryable()),
+        }
+    }
+}
+
+#[test]
 fn encodes_both_token_fields_and_tools() {
     let mut req = fixture::request("openai");
     req.tools.push(ToolSpec {

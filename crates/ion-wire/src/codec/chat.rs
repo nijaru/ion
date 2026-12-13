@@ -121,6 +121,7 @@ pub struct ChatDecoder {
     usage: Option<Usage>,
     id: Option<String>,
     stop: Option<StopReason>,
+    malformed: bool,
     terminal: Terminal,
     budget: Budget,
 }
@@ -199,6 +200,11 @@ impl ChatDecoder {
             }
             let val = &c["delta"];
             let reason = c["finish_reason"].as_str();
+            if let Some(native) = c["native_finish_reason"].as_str()
+                && self.provider.as_ref().is_some_and(|p| p.0 == "openrouter")
+            {
+                self.malformed = native.eq_ignore_ascii_case("MALFORMED_RESPONSE");
+            }
             if self.stop.is_some()
                 && (val.as_object().is_some_and(|v| !v.is_empty()) || reason.is_some())
             {
@@ -253,6 +259,7 @@ impl ChatDecoder {
                     "tool_calls" | "function_call" => StopReason::ToolUse,
                     "length" => StopReason::MaxTokens,
                     "content_filter" => StopReason::ContentFilter,
+                    "error" => return Err(truncated("Chat Completions finish_reason: error")),
                     _ => StopReason::Other(s.into()),
                 });
             }
@@ -330,6 +337,19 @@ impl ChatDecoder {
             .stop
             .clone()
             .ok_or_else(|| truncated("missing Chat Completions finish_reason"))?;
+        // OpenRouter can report a clean stop after Gemini produced only reasoning.
+        if self.malformed
+            && stop == StopReason::EndTurn
+            && self.calls.is_empty()
+            && !self
+                .parts
+                .iter()
+                .any(|p| matches!(p, ContentPart::Text(s) if !s.trim().is_empty()))
+        {
+            return Err(truncated(
+                "OpenRouter returned no visible output (MALFORMED_RESPONSE)",
+            ));
+        }
         if !self.calls.is_empty() && stop == StopReason::MaxTokens {
             return Err(truncated(
                 "Chat Completions stopped at the token limit during a tool call",

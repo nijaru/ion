@@ -7,6 +7,22 @@ fn frame(parts: Value) -> Value {
 }
 
 #[test]
+fn malformed_response_is_retryable_but_a_rejected_call_is_not() {
+    for (reason, retry) in [
+        ("MALFORMED_RESPONSE", true),
+        ("MALFORMED_FUNCTION_CALL", false),
+        ("UNEXPECTED_TOOL_CALL", false),
+    ] {
+        let mut dec = GeminiDecoder::default();
+        let ev = fixture::event(json!({"candidates":[{"finishReason":reason}]}));
+        let err = dec.feed(&ev).unwrap_err();
+        assert_eq!(err.is_retryable(), retry);
+        assert!(err.to_string().contains(reason));
+        assert_eq!(dec.finish().unwrap_err(), err);
+    }
+}
+
+#[test]
 fn signs_the_original_parts_and_drops_foreign_signatures() {
     let mut req = fixture::request("gemini");
     let mut dec = GeminiDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
