@@ -87,7 +87,7 @@ impl SubagentTool {
 
 impl Tool for SubagentTool {
     fn execution_identity(&self) -> String {
-        "ion-coding:subagent:v2".into()
+        "ion-coding:subagent:v3".into()
     }
 
     fn spec(&self) -> ToolSpec {
@@ -101,7 +101,7 @@ impl Tool for SubagentTool {
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Restrict the child to these parent tools."},
                 "cwd": {"type": "string", "description": "Child working directory, relative to the parent if needed."},
                 "model": {"type": "string", "description": "Model route, in provider/model form."},
-                "resume": {"type": "string", "description": "Child ID returned by an earlier delegation. Repeat model and cwd when they differ from the parent. Repeat read_only or specify tools if inheritance would expand access."},
+                "resume": {"type": "string", "description": "Child ID returned by an earlier delegation. Repeat model and cwd when they differ from the parent. Repeat read_only or specify tools if inherited tools differ in schema or replay policy, or would expand access."},
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Cap on child model steps, bounded by the parent cap."}
             }),
             &["prompt"],
@@ -115,14 +115,16 @@ impl Tool for SubagentTool {
     fn execute(&self, value: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let child = self.child(args(value)?, &ctx)?;
-            let out = ctx.spawn_child(child).await.map_err(|err| match err {
-                RuntimeError::Tool(err) => err,
-                RuntimeError::Journal(JournalError::CommitUncertain(_) | JournalError::Fenced) => {
-                    ToolError::Cleanup(err.to_string())
-                }
-                RuntimeError::InvalidConfig(msg) => ToolError::InvalidArgs(msg),
-                err => ToolError::Failed(err.to_string()),
-            })?;
+            let out =
+                ctx.spawn_child(child).await.map_err(|err| match err {
+                    RuntimeError::Tool(err) => err,
+                    RuntimeError::ChildCleanup { .. }
+                    | RuntimeError::Journal(
+                        JournalError::CommitUncertain(_) | JournalError::Fenced,
+                    ) => ToolError::Cleanup(err.to_string()),
+                    RuntimeError::InvalidConfig(msg) => ToolError::InvalidArgs(msg),
+                    err => ToolError::Failed(err.to_string()),
+                })?;
             Ok(output(out, ctx.byte_budget))
         })
     }

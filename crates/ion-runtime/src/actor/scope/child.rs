@@ -34,6 +34,27 @@ impl ChildSession {
     }
 }
 
+fn finish_child<T>(
+    result: Result<T, RuntimeError>,
+    close: Result<crate::CloseReport, RuntimeError>,
+) -> Result<T, RuntimeError> {
+    let cleanup = close.and_then(|report| {
+        if report.cleanup_errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into())
+        }
+    });
+    match (result, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(err)) => Err(err),
+        (Err(primary), Err(cleanup)) => Err(RuntimeError::ChildCleanup {
+            primary: Box::new(primary),
+            cleanup: Box::new(cleanup),
+        }),
+    }
+}
+
 async fn resume_child(
     child: &Session,
     inherited_model: Option<&ModelRef>,
@@ -60,9 +81,7 @@ async fn resume_child(
             )));
         }
         if let Some((previous, tools)) = saved.last_authority.zip(inherited_tools)
-            && tools
-                .specs()
-                .any(|spec| previous.tool(&spec.name).is_none())
+            && !tools.covered_by(&previous)
         {
             return Err(RuntimeError::InvalidConfig(
                 "inheriting parent tools would expand child access; specify tools explicitly to resume".into(),
@@ -89,6 +108,42 @@ async fn resume_child(
     Ok(())
 }
 
+#[test]
+fn child_cleanup_keeps_both_typed_errors() {
+    use ion_core::JournalError;
+    let uncertain = || RuntimeError::Journal(JournalError::CommitUncertain("lost ack".into()));
+    let err = finish_child::<()>(
+        Err(uncertain()),
+        Ok(crate::CloseReport {
+            cleanup_errors: vec!["join failed".into()],
+        }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("lost ack"));
+    assert!(err.to_string().contains("join failed"));
+    let RuntimeError::ChildCleanup { primary, cleanup } = err else {
+        panic!()
+    };
+    assert!(matches!(
+        *primary,
+        RuntimeError::Journal(JournalError::CommitUncertain(_))
+    ));
+    assert!(matches!(
+        *cleanup,
+        RuntimeError::Tool(ToolError::Cleanup(_))
+    ));
+
+    let err = finish_child::<()>(Err(ToolError::Cancelled.into()), Err(uncertain())).unwrap_err();
+    let RuntimeError::ChildCleanup { primary, cleanup } = err else {
+        panic!()
+    };
+    assert!(matches!(*primary, RuntimeError::Tool(ToolError::Cancelled)));
+    assert!(matches!(
+        *cleanup,
+        RuntimeError::Journal(JournalError::CommitUncertain(_))
+    ));
+}
+
 impl Scope {
     pub(crate) async fn child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
         if self.session_depth >= MAX_DEPTH {
@@ -104,13 +159,18 @@ impl Scope {
         let inherit_tools = spec.tools.is_none();
         let mut profile = (*self.profile).clone();
         profile.restorer = None;
-        profile.reserved.clear();
+        // Preserve toolbox dispatch for inherited active tools, but never
+        // advertise inactive reservations or tools outside an explicit subset.
         let narrowed = if let Some(tools) = spec.tools {
+            profile.reserved.clear();
             let subset = profile.tools.subset(tools)?;
             let narrowed = subset.specs().len() != profile.tools.specs().len();
             profile.tools = subset;
             narrowed
         } else {
+            profile
+                .reserved
+                .retain(|name, _| profile.tools.spec(name).is_some());
             false
         };
         if narrowed || spec.cwd.is_some() {
@@ -201,13 +261,10 @@ impl Scope {
                     child.prompt(spec.prompt).await
                 } => result,
             };
-            let report = child.close_with(CloseMode::StopAndJoin).await?;
-            if !report.cleanup_errors.is_empty() {
-                return Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into());
-            }
+            let close = child.close_with(CloseMode::StopAndJoin).await;
             Ok(ChildOutcome {
                 child_id: id,
-                summary: result?,
+                summary: finish_child(result, close)?,
                 journal,
             })
         });

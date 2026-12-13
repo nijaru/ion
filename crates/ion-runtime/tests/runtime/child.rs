@@ -117,6 +117,44 @@ async fn child_inherits_profile_and_joins_on_parent_cancellation() {
 }
 
 #[tokio::test]
+async fn implicit_child_tools_do_not_promote_nested_reservations() {
+    let parent: Arc<dyn Tool> = Arc::new(fn_tool(
+        spec("parent"),
+        |_: Value, ctx: ToolContext| async move {
+            ctx.spawn_child(ChildSession::new("child"))
+                .await
+                .map_err(|err| ToolError::Failed(err.to_string()))?;
+            Ok(ToolOutput::default())
+        },
+    ));
+    let optional: Arc<dyn Tool> = Arc::new(fn_tool(spec("optional"), |_: Value, _| async {
+        Ok(ToolOutput::default())
+    }));
+    let catalog = ToolCatalog::new([parent, optional])
+        .unwrap()
+        .with_toolbox(None)
+        .unwrap();
+    let script = Arc::new(ScriptedProvider::new([
+        calls(vec![call("1", "parent", json!({}))]),
+        say("child done"),
+        say("parent done"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .catalog(catalog)
+        .reserve_tool(spec("optional"))
+        .build()
+        .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    session.prompt("delegate").await.unwrap();
+    session.close().await.unwrap();
+    let requests = script.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].tools.iter().any(|spec| spec.name == "toolbox"));
+    assert!(!requests[1].tools.iter().any(|spec| spec.name == "optional"));
+    assert!(requests[1].tools.iter().any(|spec| spec.name == "toolbox"));
+}
+
+#[tokio::test]
 async fn reopening_a_passive_child_settles_unsafe_intent_before_follow_up() {
     resume_child(StopReason::EndTurn).await;
 }

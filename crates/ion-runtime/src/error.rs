@@ -25,6 +25,12 @@ pub enum RuntimeError {
     RecoveryInProgress,
     #[error("session is compacting")]
     Compacting,
+    #[error("{primary}; child cleanup also failed: {cleanup}")]
+    ChildCleanup {
+        #[source]
+        primary: Box<RuntimeError>,
+        cleanup: Box<RuntimeError>,
+    },
     #[error("session is closed")]
     Closed,
     #[error("invalid runtime configuration: {0}")]
