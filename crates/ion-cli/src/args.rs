@@ -31,7 +31,7 @@ pub struct Cli {
     /// Keep tool access read-only.
     #[arg(long, global = true)]
     pub read_only: bool,
-    /// Run file and shell tools in a managed git worktree.
+    /// Start a new session in a managed git worktree (not available for ACP).
     #[arg(long, global = true)]
     pub worktree: bool,
     /// Parent directory for --worktree (default: ION_HOME/worktrees).
@@ -86,7 +86,11 @@ impl Cli {
                 "--print and positional prompts are used without a subcommand",
             ));
         }
-        if matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: Some(_) }))) {
+        let connect = matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: Some(_) })));
+        if !matches!(
+            self.cmd,
+            None | Some(Command::Rpc | Command::Acp(AcpArgs { cmd: None }))
+        ) {
             for (set, flag) in self.tuning.flags().into_iter().chain([
                 (self.model.is_some(), "--model"),
                 (self.session.is_some(), "--session"),
@@ -99,12 +103,20 @@ impl Cli {
                 (self.worktree, "--worktree"),
                 (self.worktree_dir.is_some(), "--worktree-dir"),
                 (self.no_instructions, "--no-instructions"),
+                (self.cwd.is_some() && !connect, "--cwd"),
             ]) {
-                if set {
-                    return Err(conflict(&format!(
-                        "{flag} cannot be used with ion acp connect"
-                    )));
+                if !set || (flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
+                {
+                    continue;
                 }
+                let reason = if connect {
+                    "cannot be used with ion acp connect"
+                } else {
+                    "requires a session command"
+                };
+                return Err(
+                    Cli::command().error(ErrorKind::ArgumentConflict, format!("{flag} {reason}"))
+                );
             }
         }
         let tui = self.cmd.is_none() && !headless;
@@ -157,40 +169,16 @@ impl Cli {
                 "--json applies to print mode, ACP connect, inspect, models, use, and config",
             ));
         }
-        if self.session.is_some() && matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: None }))) {
-            return Err(conflict(
-                "ACP stores sessions by ID and does not accept --session",
-            ));
-        }
-        if matches!(
-            self.cmd,
-            Some(
-                Command::Inspect { .. }
-                    | Command::Models
-                    | Command::Use(_)
-                    | Command::Config
-                    | Command::Login(_)
-                    | Command::Logout(_)
-            )
-        ) {
-            for (set, flag) in self.tuning.flags().into_iter().chain([
-                (self.read_only, "--read-only"),
-                (self.code_mode, "--code-mode"),
-                (self.worktree, "--worktree"),
-                (self.worktree_dir.is_some(), "--worktree-dir"),
-                (self.session.is_some(), "--session"),
-                (self.no_session, "--no-session"),
-                (self.model.is_some(), "--model"),
-                (self.cwd.is_some(), "--cwd"),
-                (self.no_instructions, "--no-instructions"),
-            ]) {
-                if set && !(flag == "--context-window" && matches!(self.cmd, Some(Command::Use(_))))
-                {
-                    return Err(Cli::command().error(
-                        ErrorKind::ArgumentConflict,
-                        format!("{flag} requires a session command"),
-                    ));
-                }
+        if matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: None }))) {
+            if self.session.is_some() {
+                return Err(conflict(
+                    "ACP stores sessions by ID and does not accept --session",
+                ));
+            }
+            if self.worktree {
+                return Err(conflict(
+                    "ACP uses the client workspace and does not support --worktree",
+                ));
             }
         }
         Ok(())

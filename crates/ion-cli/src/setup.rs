@@ -100,6 +100,12 @@ impl Launch {
                 (cli.cwd.clone(), target, None)
             };
             let saved = target.saved();
+            if cli.worktree && saved.is_some() {
+                return Err(input(
+                    "--worktree requires a new session; the selected journal already exists",
+                )
+                .into());
+            }
             let mode = if interactive {
                 startup::Mode::Terminal
             } else if cli.recover_turn && saved.is_some_and(|s| s.cut == reopen::Cut::Operator) {
@@ -286,6 +292,9 @@ impl Setup {
     }
 
     pub async fn acp(&self, cli: &Cli) -> Result<SessionFactory> {
+        if self.worktree_dir.is_some() {
+            return Err(input("ACP uses the client workspace; disable worktree.enabled in config.json to start ACP").into());
+        }
         let cwd = cli.cwd.clone();
         let limit =
             tokio::task::spawn_blocking(move || cwd.as_deref().map(Path::canonicalize).transpose())

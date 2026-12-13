@@ -75,7 +75,16 @@ async fn worktree_binds_tools_and_preserves_clean_tree() {
         let second = request(&sock, &final_reply("done")).await;
         (first, second)
     });
-    let out = success(cli.run(&["--worktree", "--cwd", "repo", "-p", "go"]).await);
+    let args = [
+        "--worktree",
+        "--cwd",
+        "repo",
+        "--session",
+        "new.db",
+        "-p",
+        "go",
+    ];
+    let out = success(cli.run(&args).await);
     assert_eq!(out.trim(), "done");
     let (first, second) = timeout(WAIT, server).await.unwrap().unwrap();
     assert_eq!(first["messages"][1]["content"], "go");
@@ -83,6 +92,9 @@ async fn worktree_binds_tools_and_preserves_clean_tree() {
     let text = msg["content"].as_str().unwrap();
     assert!(text.contains("worktrees"), "{text}");
     assert!(!text.contains("repo"), "{text}");
+    let reopen = cli.run(&args).await;
+    assert!(!reopen.status.success());
+    assert!(String::from_utf8_lossy(&reopen.stderr).contains("--worktree requires a new session"));
     assert_eq!(fs::read_to_string(repo.join("canary.txt")).unwrap(), "keep");
     assert_eq!(worktrees(&cli).len(), 1);
 }
@@ -148,6 +160,9 @@ async fn worktree_config_enables_isolation_without_flag() {
         let second = request(&sock, &final_reply("done")).await;
         (first, second)
     });
+    let acp = cli.run(&["acp"]).await;
+    assert!(!acp.status.success());
+    assert!(String::from_utf8_lossy(&acp.stderr).contains("worktree.enabled"));
     let out = success(cli.run(&["--cwd", "repo", "-p", "go"]).await);
     assert_eq!(out.trim(), "done");
     let (_, second) = timeout(WAIT, server).await.unwrap().unwrap();
@@ -170,6 +185,8 @@ async fn worktree_flags_rejected_for_local_commands_and_reopen() {
         &["-c", "--worktree", "-p", "go"],
         &["--recover-turn", "--worktree", "-p", "go"],
         &["acp", "connect", "--worktree", "peer"],
+        &["acp", "--worktree"],
+        &["--worktree", "acp"],
     ] {
         let out = cli.run(args).await;
         assert_eq!(out.status.code(), Some(2), "{args:?}");
