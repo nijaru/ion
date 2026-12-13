@@ -194,6 +194,7 @@ fn separator(s: &str) -> bool {
 
 #[derive(Default)]
 struct FencePrefix {
+    syntax: Option<markdown::Syntax>,
     body: usize,
     end: usize,
     rows: usize,
@@ -221,8 +222,10 @@ impl FencePrefix {
             return;
         };
         let rail = Row::plain("│ ", BORDER);
-        if self.body != *body {
+        let bytes = src.len() - at;
+        if self.body != *body || self.syntax.is_some() && markdown::Syntax::oversized(bytes) {
             *self = Self {
+                syntax: None,
                 body: *body,
                 end: *body,
                 rows: 0,
@@ -233,6 +236,7 @@ impl FencePrefix {
                 .split_whitespace()
                 .next()
             {
+                self.syntax = markdown::Syntax::new(lang, bytes);
                 out.literal(lang, CODE, &rail, &rail, w, at);
             }
         } else {
@@ -248,14 +252,28 @@ impl FencePrefix {
             // A closing line is not code, even while its fence marker is still arriving.
             if line.ends_with('\n') || c != *mark || !rest.is_empty() {
                 let text = content.strip_suffix('\n').unwrap_or(content);
-                out.literal(
-                    text.strip_suffix('\r').unwrap_or(text),
-                    Default::default(),
-                    &rail,
-                    &rail,
-                    w,
-                    start + line.len() - content.len(),
-                );
+                let text = text.strip_suffix('\r').unwrap_or(text);
+                let pos = start + line.len() - content.len();
+                if let Some(mut syntax) = self.syntax.clone()
+                    && !text.is_empty()
+                {
+                    let mut runs = Vec::new();
+                    let mut offsets = Vec::new();
+                    syntax.line(text, pos..pos + text.len(), &mut runs, &mut offsets);
+                    out.wrap(
+                        &runs,
+                        |i, off| offsets[i].start + off,
+                        (&rail, &rail),
+                        w,
+                        false,
+                    );
+                    // The unfinished line will be lexed again on the next delta.
+                    if line.ends_with('\n') {
+                        self.syntax = Some(syntax);
+                    }
+                } else {
+                    out.literal(text, Default::default(), &rail, &rail, w, pos);
+                }
             }
             start += line.len();
             if line.ends_with('\n') {
@@ -503,6 +521,19 @@ mod tests {
             if live.text.ends_with("```\n") {
                 assert_eq!(rows.stable.rows, markdown::render(&live.text, w).rows);
             }
+        }
+    }
+
+    #[test]
+    fn partial_fence_keeps_only_completed_line_state() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail::default();
+        for delta in ["```rs\nlet a = 1; /*", " note\nend */ let", " b = 2;\n"] {
+            live.text.push_str(delta);
+            rows.update(&live, 14, false, true);
+            let want = markdown::render(&live.text, 14);
+            assert_eq!(rows.held.rows, want.rows);
+            assert_eq!(rows.held.starts, want.starts);
         }
     }
 

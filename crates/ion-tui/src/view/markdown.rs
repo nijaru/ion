@@ -9,6 +9,9 @@ use super::{
     style::{BORDER, BRAND, CODE, LINK, THINK},
 };
 
+#[path = "syntax.rs"]
+mod syntax;
+pub(super) use syntax::Syntax;
 mod table;
 use table::Table;
 
@@ -51,6 +54,7 @@ struct Markdown {
     lists: Vec<List>,
     quotes: usize,
     code: bool,
+    syntax: Option<Syntax>,
     html: bool,
     blank: bool,
 }
@@ -97,11 +101,12 @@ impl Markdown {
                 for part in s.split_inclusive('\n') {
                     let line = part.strip_suffix('\n').unwrap_or(part);
                     let end = (pos + line.len()).min(at.end);
-                    self.add(
-                        line.strip_suffix('\r').unwrap_or(line),
-                        self.style(),
-                        pos..end,
-                    );
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    if let Some(syntax) = &mut self.syntax {
+                        syntax.line(line, pos..end, &mut self.line, &mut self.offsets);
+                    } else {
+                        self.add(line, self.style(), pos..end);
+                    }
                     if part.ends_with('\n') {
                         if self.line.is_empty() {
                             self.line.push(Span::new("", self.style()));
@@ -190,6 +195,7 @@ impl Markdown {
                 if let CodeBlockKind::Fenced(info) = kind
                     && let Some(lang) = info.split_whitespace().next()
                 {
+                    self.syntax = Syntax::new(lang, at.len());
                     self.add(lang, CODE, at);
                     self.flush();
                 }
@@ -271,6 +277,7 @@ impl Markdown {
             TagEnd::CodeBlock => {
                 self.break_block();
                 self.code = false;
+                self.syntax = None;
             }
             TagEnd::BlockQuote(_) => {
                 self.break_block();
