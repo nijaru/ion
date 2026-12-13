@@ -495,6 +495,9 @@ impl TuiApp {
             menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
+        } else if key == Key::Ctrl('l') && menu.kind == MenuKind::Model {
+            self.menu = None;
+            self.actions.push_back(Action::ShowLogin);
         } else if key == Key::Ctrl('n') && menu.kind == MenuKind::Sessions {
             menu.named_only = !menu.named_only;
             menu.query_changed();

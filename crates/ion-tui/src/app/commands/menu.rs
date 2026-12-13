@@ -45,7 +45,7 @@ impl Menu {
         let row = self.picker.selected()?;
         match row.id {
             Choice::Model(_) if !row.available => {
-                Some("Unavailable: check /login or route configuration")
+                Some("Unavailable: check /login or route configuration · Ctrl+L sign in")
             }
             Choice::Setting(setting) => Some(setting.description()),
             _ => None,
@@ -72,7 +72,7 @@ impl Menu {
         }
     }
 
-    pub(super) fn filter(&mut self, preferred: Option<Choice>) {
+    pub(in crate::app) fn filter(&mut self, preferred: Option<Choice>) {
         if self.kind == MenuKind::Sessions {
             self.sessions.reset_query();
             self.update_sessions(0, preferred);

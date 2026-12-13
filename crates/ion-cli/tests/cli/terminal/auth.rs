@@ -265,6 +265,92 @@ async fn first_run_uses_environment_credentials_and_only_lists_ready_catalogs() 
 }
 
 #[tokio::test]
+async fn first_run_never_retries_a_saved_default_with_catalog_credentials() {
+    let cli = Cli::new();
+    let mut saved = ion_coding::config::Provider::find("anthropic")
+        .unwrap()
+        .route(ion_coding::config::default_model("anthropic").unwrap());
+    saved.api_key_env = Some(KEY_ENV.into());
+    let home = save(&cli, vec![saved]);
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.active = None;
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session"])
+            .env_remove(KEY_ENV)
+            .env("ANTHROPIC_API_KEY", KEY),
+    );
+    tty.reply_cursor().await;
+    tty.until("Sign in to a provider").await;
+    tty.until(FRAME_END).await;
+    tty.send("\x1b[27u\x04").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn explicit_model_login_preserves_the_literal_draft_and_global_default() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let first = route("first", "127.0.0.1:1");
+    let mut second = route("second", sock.local_addr().unwrap());
+    second.provider = "fixture".into();
+    second.api_key_env = Some(KEY_ENV.into());
+    let home = save(&cli, vec![first.clone(), second]);
+    let out = run(cli
+        .cmd(["--model", "fixture/second", "-p", "hello"])
+        .env_remove(KEY_ENV))
+    .await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing credential"));
+    let mut tty = Pty::open(
+        cli.cmd([
+            "--model",
+            "fixture/second",
+            "--no-session",
+            "--read-only",
+            "/help",
+        ])
+        .env_remove(KEY_ENV),
+    );
+    tty.reply_cursor().await;
+    tty.until("Active route fixture/second unavailable").await;
+    tty.until(FRAME_END).await;
+    tty.send("\x0c").await;
+    tty.until("Ctrl+L sign in").await;
+    tty.send("\x0c").await;
+    tty.until("Sign in to a provider").await;
+    tty.until("fixture").await;
+    tty.until(FRAME_END).await;
+    tty.send("\r").await;
+    tty.until("API key for fixture (input hidden): ").await;
+    tty.send(&format!("{KEY}\r")).await;
+    tty.until_clean("\x1b[2G\x1b[6n\x1b8", Some(KEY)).await;
+    tty.send("\x1b[1;1R\x1b[1;1R\x1b[1;2R").await;
+    tty.until_clean("Active model fixture/second reloaded", Some(KEY))
+        .await;
+    tty.until(FRAME_END).await;
+    assert_eq!(active(&home), first);
+    let sock = sock.into_std().unwrap();
+    assert_eq!(sock.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let sock = TcpListener::from_std(sock).unwrap();
+    tty.send("\r").await;
+    let (mut conn, headers, body) = crate::auth::request(&sock, "/v1/chat/completions").await;
+    assert_eq!(headers["authorization"], format!("Bearer {KEY}"));
+    let req = decode(&body);
+    assert_eq!(req["model"], "second");
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "/help"
+    );
+    super::sessions::say(&mut conn, "literal confirmed").await;
+    tty.until("literal confirmed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn login_reactivates_the_exact_unavailable_saved_route() {
     let cli = Cli::new();
     let route = ion_coding::config::Provider::find("openai")

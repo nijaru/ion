@@ -39,6 +39,14 @@ pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {
     } else {
         app.status = None;
         app.open_menu(kind, Choice::rows(rows, choice), None);
+        if !logout
+            && let Some(s) = &app.footer.settings
+            && !s.model_available
+            && !is_unconfigured(&s.model)
+            && let Some(menu) = &mut app.menu
+        {
+            menu.filter(Some(Choice::Login(s.model.provider.0.clone())));
+        }
     }
 }
 

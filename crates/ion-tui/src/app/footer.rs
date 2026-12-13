@@ -244,6 +244,10 @@ impl Footer {
                 }
                 hint
             }
+            MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L sign in · Esc close",
+            MenuKind::Model if tall && w >= 22 => {
+                "Enter select · Ctrl+S save as default · Ctrl+L sign in · Esc close"
+            }
             MenuKind::Thinking | MenuKind::Model if !tall => [
                 "Enter select · Ctrl+S save as default · Esc close",
                 "Enter · Ctrl+S save · Esc close",

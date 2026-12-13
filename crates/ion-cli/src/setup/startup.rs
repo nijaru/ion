@@ -1,6 +1,6 @@
 use ion_coding::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
-    config::{Config, IonHome, Provider, Route, default_model},
+    config::{Config, ConfigError, IonHome, Provider, Route, default_model},
 };
 use ion_tui::{ModelRoute, unavailable_route};
 use ion_wire::{ModelRef, WireError};
@@ -64,21 +64,33 @@ pub(super) fn resolve(
             notice: None,
         });
     }
-    if mode == Mode::Headless || (model.is_some() && binding.is_none()) {
+    if mode != Mode::Terminal {
         return Err(err);
     }
-    if let status @ AuthStatus::UnsafeStorage(_) = AuthStore::new(home.clone()).status() {
+    let status = AuthStore::new(home.clone()).status();
+    if matches!(status, AuthStatus::UnsafeStorage(_)) {
         return Err(WireError::Auth(status.label()).into());
+    }
+    let missing_auth = matches!(
+        err.downcast_ref::<ConfigError>(),
+        Some(ConfigError::Credential(_))
+    ) || (matches!(err.downcast_ref::<WireError>(), Some(WireError::Auth(_)))
+        && route
+            .as_ref()
+            .is_some_and(|r| r.provider == CODEX_PROVIDER_ID)
+        && !status.is_usable());
+    if model.is_some() && binding.is_none() && !missing_auth {
+        return Err(err);
     }
     if let Some(saved) = unavailable {
         let notice = match binding {
             Some(Binding::Required(_)) => paused_notice(&saved),
             Some(Binding::Previous(_)) => format!(
-                "Saved model {} unavailable; run /login or /model: {err}",
+                "Saved model {} unavailable; run /login or /model (Ctrl+L): {err}",
                 route_id(&saved)
             ),
             None => format!(
-                "Active route {} unavailable; run /login or /model: {err}",
+                "Active route {} unavailable; run /login or /model (Ctrl+L): {err}",
                 route_id(&saved)
             ),
         };
@@ -91,7 +103,14 @@ pub(super) fn resolve(
 
     let defaults = [CODEX_PROVIDER_ID, "anthropic", "openai", "google"]
         .into_iter()
-        .filter_map(|id| Some(Provider::find(id)?.route(default_model(id)?)));
+        .filter_map(|id| {
+            let model = default_model(id)?;
+            // A failed saved binding must not be retried with catalog credentials.
+            if cfg.route(id, model).is_some() {
+                return None;
+            }
+            Some(Provider::find(id)?.route(model))
+        });
     for route in cfg.routes.iter().cloned().chain(defaults) {
         if let Ok(client) = build_provider(home, &route) {
             let notice = format!(

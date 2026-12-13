@@ -4,7 +4,7 @@ use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
     config::{Config, PROVIDERS, Route, catalog_models},
 };
-use ion_tui::PickerRow;
+use ion_tui::{PickerRow, UNCONFIGURED_PROVIDER};
 
 use super::{Host, route_id};
 
@@ -51,7 +51,10 @@ impl Host<'_> {
             });
         }
         let id = route_id(&s.model);
-        if !s.needs_login() && !s.model.provider.0.is_empty() && seen.insert(id.clone()) {
+        if s.model.provider.0 != UNCONFIGURED_PROVIDER
+            && !s.model.provider.0.is_empty()
+            && seen.insert(id.clone())
+        {
             rows.push(PickerRow {
                 available: self
                     .route_in(cfg, &s.model.provider.0, &s.model.model.0)

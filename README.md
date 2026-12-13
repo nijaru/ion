@@ -27,9 +27,14 @@ as the prompt on its own. In print mode, multiple positional prompts run in orde
 same session and stop at the first unsuccessful turn. Use `--` before a
 prompt that starts with a hyphen or matches a subcommand name.
 
-In the TUI, `Ctrl+L` opens the model picker. `Shift+Tab` cycles thinking
-levels without changing the model default. In `/thinking`, press `Enter`
-to apply a level or `Ctrl+S` to also save it as the default for that model.
+In the TUI, `Ctrl+L` opens the model picker. Press it again to sign in
+without clearing your draft. If `--model` names a route that needs credentials,
+Ion keeps your initial prompt in the editor. After signing in or switching
+models, press `Enter` to send it. Print mode stops with an error instead.
+
+`Shift+Tab` cycles thinking levels without changing the model default.
+In `/thinking`, press `Enter` to apply a level or `Ctrl+S` to also save it
+as the default for that model.
 
 `Ctrl+O` opens History with expanded tool output. `Ctrl+X` requests a
 clipboard copy of the last assistant reply. `Ctrl+-` undoes a draft edit.
@@ -65,7 +70,8 @@ takes precedence. Ambiguous names require a qualified route. Saved sessions
 resolve their recorded route exactly, never by a fuzzy model search. If two local endpoints advertise the
 same provider/model ID, configure the intended endpoint with `ion use` before
 selecting it. Limit cycling with `--models 'openai-codex/*,local/test'` or
-the `enabled_models` array in `$ION_HOME/config.json` (empty means all).
+the `enabled_models` array in `$ION_HOME/config.json`. An empty array means
+all models; individual patterns cannot be blank.
 `Ctrl+P` follows pattern order. Each route appears under its first matching
 pattern, sorted by `provider/model` within that group. `Ctrl+L` still opens
 the full picker. Search with terms like `astra openai` or type a qualified ID.

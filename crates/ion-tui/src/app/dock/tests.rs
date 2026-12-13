@@ -21,7 +21,12 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     for (kind, hints) in [
         (
             MenuKind::Model,
-            &["Enter select", "Ctrl+S save as default", "Esc close"][..],
+            &[
+                "Enter select",
+                "Ctrl+S save as default",
+                "Ctrl+L sign in",
+                "Esc close",
+            ][..],
         ),
         (
             MenuKind::Thinking,
@@ -39,7 +44,16 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         ),
         (MenuKind::Settings, &["toggle", "Esc back"]),
     ] {
-        app.open_menu(kind, Vec::new(), None);
+        let rows = if kind == MenuKind::Model {
+            vec![crate::PickerRow {
+                id: Choice::Model("local/test".into()),
+                label: "local/test".into(),
+                available: true,
+            }]
+        } else {
+            Vec::new()
+        };
+        app.open_menu(kind, rows, None);
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let lines = layout
@@ -68,7 +82,10 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         .map(|y| row(&frame, y).trim().to_owned())
         .collect::<Vec<_>>()
         .join(" ");
-    assert_eq!(hint, "Unavailable: check /login or route configuration");
+    assert_eq!(
+        hint,
+        "Unavailable: check /login or route configuration · Ctrl+L sign in"
+    );
 }
 
 #[test]
@@ -277,7 +294,15 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         app.resize(80, 24);
         assert_eq!(app.dock_layout().footer, 23..24);
         app.resize(32, 8);
-        app.open_menu(crate::app::commands::MenuKind::Model, Vec::new(), None);
+        app.open_menu(
+            MenuKind::Model,
+            vec![crate::PickerRow {
+                id: Choice::Model("local/test".into()),
+                label: "local/test".into(),
+                available: true,
+            }],
+            None,
+        );
         let layout = app.dock_layout();
         assert_eq!(layout.footer, 7..8);
         let hint = row(&app.frame(&layout), 7);
