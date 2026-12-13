@@ -343,14 +343,6 @@ impl Composer {
                 wrap_line(text, start, w, &mut self.rows);
                 start += line.len() + 1;
             }
-            if self
-                .rows
-                .last()
-                .is_some_and(|r| width(&self.text[r.clone()], w) >= usize::from(w))
-            {
-                let end = self.text.len();
-                self.rows.push(end..end);
-            }
         }
         &self.rows
     }

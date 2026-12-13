@@ -349,7 +349,9 @@ impl TuiApp {
         self.terminal_size = size;
         self.size = geometry(w, h);
         let w = self.size.0;
-        self.composer.set_wrap_width(if w > 2 { w - 2 } else { w });
+        // Leave one cell for the caret even after a full row or wide glyph.
+        self.composer
+            .set_wrap_width(w.saturating_sub(dock::input_margin(w) + 1).max(1));
     }
 
     pub fn pump<W: Write>(

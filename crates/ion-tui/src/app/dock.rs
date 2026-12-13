@@ -304,7 +304,8 @@ impl TuiApp {
 
     fn paint_input(&mut self, frame: &mut Frame, input: &Range<u16>) -> (bool, bool) {
         let w = frame.size().0;
-        let margin = if w > 2 { 2 } else { 0 };
+        let margin = input_margin(w);
+        let width = self.composer.wrap_width();
         let n = input.len();
         if margin != 0 {
             let style = match self.shell_draft() {
@@ -317,13 +318,7 @@ impl TuiApp {
         let rows = self.composer.layout();
         let start = rows.row.saturating_sub(n - 1).min(rows.ranges.len() - n);
         for (y, row) in input.clone().zip(&rows.ranges[start..start + n]) {
-            frame.put_str_width(
-                margin,
-                y,
-                &rows.text[row.clone()],
-                Style::default(),
-                w - margin,
-            );
+            frame.put_str_width(margin, y, &rows.text[row.clone()], Style::default(), width);
         }
         let x = (usize::from(margin) + rows.col).min(usize::from(w - 1));
         frame.set_cursor(Some((x as u16, input.start + (rows.row - start) as u16)));
@@ -359,6 +354,10 @@ impl TuiApp {
         rows.drain(..rows.len().saturating_sub(usize::from(cap)));
         rows
     }
+}
+
+pub(super) fn input_margin(w: u16) -> u16 {
+    if w >= 4 { 2 } else { 0 }
 }
 
 fn take(y: &mut u16, n: u16) -> Range<u16> {
