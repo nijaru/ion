@@ -16,11 +16,14 @@ async fn copy_replays_the_committed_answer_as_osc52() {
     let (mut conn, _) = request(&sock).await;
     say(&mut conn, "hello\nworld").await;
     tty.until("world").await;
+    // The streamed text can precede the commit; quitting then can stop the turn.
+    settled(&SqliteHistory::open(cli.path().join("copy.db")).unwrap()).await;
     tty.send("/quit\r").await;
     tty.done().await;
 
     let mut tty = Pty::open(&mut cli.cmd(["--session", "copy.db"]));
-    tty.ready().await;
+    tty.reply_cursor().await;
+    tty.until("world").await;
     tty.send("/copy\r").await;
     tty.until("\x1b]52;c;aGVsbG8Kd29ybGQ=\x07").await;
     tty.until("Clipboard copy requested").await;

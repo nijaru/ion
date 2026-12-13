@@ -309,6 +309,17 @@ fn save(cli: &Cli, routes: Vec<Route>) -> IonHome {
     home
 }
 
+async fn settled(history: &ion_core::SqliteHistory) {
+    timeout(WAIT, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(5));
+        while history.unfinished_turn().unwrap().is_some() {
+            poll.tick().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 fn active(home: &IonHome) -> Route {
     home.load().unwrap().active.unwrap()
 }

@@ -135,22 +135,19 @@ async fn new_session_keeps_reloaded_prompt_files() {
         fs::write(cli.path().join("base.txt"), format!("base-{version}")).unwrap();
         fs::write(cli.path().join("extra.txt"), format!("extra-{version}")).unwrap();
     };
-    write("original");
-    let mut tty = Pty::open(&mut cli.cmd([
-        "--no-session",
-        "--system-prompt",
-        "base.txt",
-        "--append-system-prompt",
-        "extra.txt",
-    ]));
-    tty.ready().await;
-    write("updated");
-    tty.send("/reload\r").await;
-    tty.until("Reloaded configuration and resources").await;
-    for (input, reply) in [
-        ("first\r", "before switch"),
-        ("/new\rsecond\r", "after switch"),
-    ] {
+    for input in ["first\r", "/new\rsecond\r"] {
+        write("original");
+        let mut tty = Pty::open(&mut cli.cmd([
+            "--no-session",
+            "--system-prompt",
+            "base.txt",
+            "--append-system-prompt",
+            "extra.txt",
+        ]));
+        tty.ready().await;
+        write("updated");
+        tty.send("/reload\r").await;
+        tty.until("Reloaded configuration and resources").await;
         if input.starts_with("/new") {
             write("rejected");
             fs::write(cli.home().join("mcp.json"), "{").unwrap();
@@ -162,11 +159,11 @@ async fn new_session_keeps_reloaded_prompt_files() {
         let messages = req["messages"].to_string();
         assert!(messages.contains("base-updated"), "{input}: {messages}");
         assert!(messages.contains("extra-updated"), "{input}: {messages}");
-        say(&mut conn, reply).await;
-        tty.until(reply).await;
+        say(&mut conn, "received").await;
+        tty.until("received").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
     }
-    tty.send("/quit\r").await;
-    tty.done().await;
 }
 
 #[tokio::test]
@@ -829,7 +826,8 @@ async fn fork_checks_the_prefix_workspace_before_publication() {
     .await;
     fs::remove_dir(old).unwrap();
     let mut tty = Pty::open(&mut cli.cmd(["--cwd", ".", "--session", "source.db"]));
-    tty.ready().await;
+    tty.reply_cursor().await;
+    tty.until("reply").await;
     tty.send("/fork\r").await;
     tty.until("Fork session").await;
     tty.until("\x1b[?2026l").await;

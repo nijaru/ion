@@ -107,17 +107,6 @@ fn assert_literal(req: &Value) {
     assert!(!req.to_string().contains(BODY), "{req}");
 }
 
-async fn settled(history: &SqliteHistory) {
-    timeout(WAIT, async {
-        let mut poll = tokio::time::interval(Duration::from_millis(5));
-        while history.unfinished_turn().unwrap().is_some() {
-            poll.tick().await;
-        }
-    })
-    .await
-    .unwrap();
-}
-
 #[tokio::test]
 async fn escaped_skills_stay_literal_in_history_and_after_reopen() {
     let Some(sock) = listen().await else { return };

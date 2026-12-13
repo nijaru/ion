@@ -200,6 +200,9 @@ impl TuiApp {
     }
 
     pub(super) fn run_command(&mut self, cmd: &Command, args: String) {
+        if matches!(cmd.kind, Kind::Fork | Kind::Copy) && !self.history_ready() {
+            return;
+        }
         self.composer.take();
         self.status = None;
         let action = match cmd.kind {
@@ -300,7 +303,19 @@ impl TuiApp {
         self.actions.push_back(action);
     }
 
+    fn history_ready(&mut self) -> bool {
+        if self.transcript.rev() < self.replay_through {
+            self.status = Some("Session history is loading · Try again".into());
+            self.scheduler.immediate();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn copy_answer(&mut self) {
+        if !self.history_ready() {
+            return;
+        }
         self.scheduler.immediate();
         let mut text = String::new();
         if let Some(msg) = self.transcript.last_reply() {

@@ -22,6 +22,7 @@ impl Snapshot {
     pub(super) fn new(app: &mut TuiApp, status: SessionStatus) -> Self {
         // Replay may finish after a new admission; the snapshot is authoritative only now.
         app.sync_status(&status);
+        app.replay_through = status.rev;
         Self {
             source: Source::Start,
             status,
@@ -220,6 +221,12 @@ mod tests {
                 let Some(snapshot) = apply(&mut app, page, &Host) else {
                     break;
                 };
+                app.copy_answer();
+                assert!(app.copy.is_none());
+                assert_eq!(
+                    app.status.as_deref(),
+                    Some("Session history is loading · Try again")
+                );
                 next = snapshot;
             }
             assert!(pages > 1);
