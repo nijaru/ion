@@ -386,7 +386,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             Ok(())
         })
         .unwrap();
-    let resolver = setup.resolver();
+    let resolver = setup.resolver(false);
     setup
         .opts
         .prepare(&setup.cfg.compaction, route.context_window, resolver)

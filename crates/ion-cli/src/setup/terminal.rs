@@ -236,7 +236,7 @@ impl<'a> Host<'a> {
         setup.cfg = Arc::new(cfg);
         setup
             .opts
-            .prepare_compaction(&setup.cfg.compaction, window, setup.summarizer(true))?;
+            .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
         let changed = setup.env != self.scope.borrow().env;
         let mcp = if changed {
             setup.mcp_cfg = self.load_mcp()?;

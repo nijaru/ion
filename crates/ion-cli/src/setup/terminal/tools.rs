@@ -71,7 +71,7 @@ impl Host<'_> {
             .prepare(
                 &setup.cfg.compaction,
                 route.effective_context_window(),
-                setup.summarizer(false),
+                setup.resolver(false),
             )
             .map_err(|err| err.to_string())?;
         setup.mcp_cfg = self.load_mcp().map_err(|err| err.to_string())?;

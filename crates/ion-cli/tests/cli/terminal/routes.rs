@@ -285,6 +285,37 @@ async fn rotating_credentials_keeps_old_and_new_names_out_of_bash() {
 }
 
 #[tokio::test]
+async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let addr = sock.local_addr().unwrap();
+    save(
+        &cli,
+        vec![route("parent", addr), route("retired/child", addr)],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+subagent"]));
+    tty.ready().await;
+    tty.send("delegate fixture\r").await;
+    extensions::call(
+        &sock,
+        "subagent",
+        json!({"prompt":"fixture", "model":"retired/child"}),
+    )
+    .await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["model"], "parent");
+    assert!(
+        req["messages"]
+            .to_string()
+            .contains("unknown route retired/child")
+    );
+    say(&mut conn, "delegation declined").await;
+    tty.until("delegation declined").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
     let Some(old) = listen().await else { return };
     let Some(new) = listen().await else { return };

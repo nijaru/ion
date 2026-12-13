@@ -173,7 +173,7 @@ impl Setup {
         setup.opts.prepare(
             &setup.cfg.compaction,
             route_window,
-            setup.summarizer(mode != startup::Mode::Headless),
+            setup.resolver(mode != startup::Mode::Headless),
         )?;
         Ok((setup, notice))
     }
@@ -340,26 +340,24 @@ impl Setup {
             .then(|| Arc::new(McpManager::with_env(self.mcp_cfg.clone(), self.env.clone())))
     }
 
-    fn summarizer(&self, interactive: bool) -> RouteResolver {
-        let resolve = self.resolver();
-        Arc::new(move |spec| match resolve(spec) {
-            Err(err) if interactive => {
-                let (provider, model) = spec.split_once('/').ok_or(err)?;
-                Ok(unavailable_route(Some(ModelRef {
-                    provider: ProviderId(provider.into()),
-                    model: ModelId(model.into()),
-                })))
-            }
-            out => out,
-        })
-    }
-
-    fn resolver(&self) -> RouteResolver {
+    fn resolver(&self, allow_unavailable: bool) -> RouteResolver {
         let (home, cfg) = (self.home.clone(), self.cfg.clone());
         Arc::new(move |spec| {
-            let route = select(&cfg, Some(spec)).map_err(|err| err.to_string())?;
-            let client = build_provider(&home, &route).map_err(|err| err.to_string())?;
-            Ok((client, model_ref(&route)))
+            // Background requests must never fall through to a different provider's raw ID.
+            let (provider, model) = spec
+                .split_once('/')
+                .filter(|(p, m)| !p.is_empty() && !m.is_empty())
+                .ok_or("model route must be PROVIDER/MODEL")?;
+            let result = qualified_route(&cfg, provider, model)
+                .and_then(|route| Ok((build_provider(&home, &route)?, model_ref(&route))));
+            match result {
+                Ok(route) => Ok(route),
+                Err(_) if allow_unavailable => Ok(unavailable_route(Some(ModelRef {
+                    provider: ProviderId(provider.into()),
+                    model: ModelId(model.into()),
+                }))),
+                Err(err) => Err(err.to_string()),
+            }
         })
     }
 }

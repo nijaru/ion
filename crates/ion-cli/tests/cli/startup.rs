@@ -111,6 +111,37 @@ async fn startup_failures_leave_session_storage_untouched() {
 }
 
 #[tokio::test]
+async fn compaction_does_not_guess_a_route_from_a_partial_or_proxy_id() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    let mut proxy = cfg["active"].clone();
+    proxy["model"] = json!("retired/summary");
+    cfg["routes"].as_array_mut().unwrap().push(proxy);
+    fs::write(&path, cfg.to_string()).unwrap();
+
+    for (spec, why) in [
+        ("retired/summary", "unknown route retired/summary"),
+        ("summ", "PROVIDER/MODEL"),
+    ] {
+        let out = cli.run(&["rpc", "--compaction-model", spec]).await;
+        assert!(!out.status.success(), "{spec}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(why), "{err}");
+    }
+    success(
+        cli.run(&[
+            "rpc",
+            "--no-session",
+            "--compaction-model",
+            "local/retired/summary",
+        ])
+        .await,
+    );
+}
+
+#[tokio::test]
 async fn switching_defaults_keeps_active_only_and_hand_edited_routes_resolvable() {
     let cli = Cli::new();
     cli.use_local("http://127.0.0.1:1/v1").await;

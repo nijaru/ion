@@ -117,7 +117,7 @@ impl Setup {
     }
 
     pub(super) fn subagent(&self) -> Arc<dyn ion_runtime::Tool> {
-        Arc::new(SubagentTool::with_resolver(self.resolver()))
+        Arc::new(SubagentTool::with_resolver(self.resolver(false)))
     }
 
     pub(super) fn tools(
@@ -363,7 +363,7 @@ mod tests {
         };
         setup
             .opts
-            .prepare(&setup.cfg.compaction, None, setup.resolver())
+            .prepare(&setup.cfg.compaction, None, setup.resolver(false))
             .unwrap();
         let rt = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();
