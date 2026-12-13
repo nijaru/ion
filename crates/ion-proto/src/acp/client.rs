@@ -207,16 +207,15 @@ impl AcpClient {
             out = &mut res => out?,
             () = cancel.cancelled() => {
                 timeout(self.cfg.cancel_timeout, async {
-                    let sent = {
+                    {
                         let _gate = self.shared.send_gate.lock().await;
                         if self.shared.begin_cancel(session_id, call_id) {
-                            self.send(&json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id}})).await?;
-                            true
-                        } else {
-                            false
+                            self.send(&json!({
+                                "jsonrpc":"2.0", "method":"session/cancel",
+                                "params":{"sessionId":session_id}
+                            })).await?;
                         }
-                    };
-                    let _ = sent;
+                    }
                     res.await
                 }).await.map_err(|_| ProtoError::Timeout("session/cancel"))??
             }

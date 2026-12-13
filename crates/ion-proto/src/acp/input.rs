@@ -14,6 +14,7 @@ pub(super) struct Input<R> {
     line: Line,
     pending: VecDeque<Request>,
     stop: CancellationToken,
+    burst: usize,
     eof: bool,
 }
 
@@ -24,6 +25,7 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
             line: Line::default(),
             pending: VecDeque::new(),
             stop,
+            burst: 0,
             eof: false,
         }
     }
@@ -91,6 +93,11 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
     }
 
     async fn read(&mut self) -> Result<Option<Request>, ProtoError> {
+        // Buffered notifications bypass the pending queue and can otherwise win every poll.
+        if self.burst == QUEUE {
+            self.burst = 0;
+            tokio::task::yield_now().await;
+        }
         let frame = tokio::select! {
             biased;
             () = self.stop.cancelled() => return Ok(None),
@@ -99,6 +106,7 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         match frame {
             Ok(None) => Ok(None),
             Ok(Some(_)) => {
+                self.burst += 1;
                 let req = Request::parse(&self.line.buf);
                 self.line.buf.clear();
                 Ok(Some(req))
@@ -113,5 +121,21 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
             }
             Err(err) => Err(err.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn buffered_notifications_cannot_starve_a_cancelled_prompt() {
+        let cancel = CancellationToken::new();
+        let mut frames = b"{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\"}}\n".to_vec();
+        frames.extend(b"{\"jsonrpc\":\"2.0\",\"method\":\"notice\"}\n".repeat(QUEUE * 4));
+        let mut input = Input::new(frames.as_slice(), CancellationToken::new());
+        let res = input.during(Some(("s", &cancel)), cancel.cancelled()).await;
+        assert!(res.is_ok(), "cancellation lost to EOF: {res:?}");
+        assert!(!input.reader.is_empty());
     }
 }

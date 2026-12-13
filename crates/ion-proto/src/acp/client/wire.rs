@@ -231,14 +231,13 @@ pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'
         if !seen.insert(id) {
             return Err("duplicate permission optionId");
         }
-        let Some(name) = opt
+        if opt
             .get("name")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
+            .is_none_or(str::is_empty)
+        {
             return Err("expected non-empty option name");
-        };
-        let _ = name;
+        }
         let Some(kind) = opt
             .get("kind")
             .and_then(Value::as_str)
