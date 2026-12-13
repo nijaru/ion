@@ -34,13 +34,25 @@ mod shell;
 #[path = "terminal/skills.rs"]
 mod skills;
 
+fn done(text: &str) -> [Value; 2] {
+    [
+        json!({"choices":[{"index":0,"delta":{"content":text}}]}),
+        json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+    ]
+}
+
+fn fullscreen(cli: &Cli, sock: &TcpListener) -> Command {
+    save(cli, vec![route("local", sock.local_addr().unwrap())]);
+    cli.cmd(["--no-session", "--fullscreen"])
+}
+
 #[tokio::test]
-async fn next_keeps_draft_during_stream_and_restores_terminal() {
+async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
     let Some(sock) = listen().await else {
         return;
     };
     let cli = Cli::new();
-    let mut cmd = super::next::cmd(&cli, &sock);
+    let mut cmd = fullscreen(&cli, &sock);
     let mut tty = Pty::open(&mut cmd);
     tty.ready().await;
     tty.send("hello\r").await;
@@ -76,12 +88,12 @@ async fn next_keeps_draft_during_stream_and_restores_terminal() {
 }
 
 #[tokio::test]
-async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
+async fn fullscreen_steers_the_active_turn_and_holds_follow_up_until_settlement() {
     let Some(sock) = listen().await else {
         return;
     };
     let cli = Cli::new();
-    let mut tty = Pty::open(&mut super::next::cmd(&cli, &sock));
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
     tty.send("first\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
@@ -89,7 +101,7 @@ async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
     tty.send("correction\r").await;
     tty.send("later\x1b\r").await;
     tty.until("queued").await;
-    respond(&mut conn, &super::next::done("initial")).await;
+    respond(&mut conn, &done("initial")).await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
     assert_eq!(
@@ -103,7 +115,7 @@ async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
             .iter()
             .any(|m| m["content"] == "later")
     );
-    respond(&mut conn, &super::next::done("corrected")).await;
+    respond(&mut conn, &done("corrected")).await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
     assert_eq!(
@@ -113,9 +125,7 @@ async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
     tty.send("retained\x1b\r\x1b").await;
     tty.until("restored").await;
     tty.send("\r").await;
-    let req = timeout(WAIT, request(&sock, &super::next::done("final")))
-        .await
-        .unwrap();
+    let req = timeout(WAIT, request(&sock, &done("final"))).await.unwrap();
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "retained"
@@ -126,24 +136,22 @@ async fn next_steers_the_active_turn_and_holds_follow_up_until_settlement() {
 }
 
 #[tokio::test]
-async fn next_restores_follow_up_on_output_limit_instead_of_dispatching_it() {
+async fn fullscreen_restores_follow_up_on_output_limit_instead_of_dispatching_it() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
-    let mut tty = Pty::open(&mut super::next::cmd(&cli, &sock));
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
     tty.ready().await;
     tty.send("first\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     read_request(&mut conn).await;
     tty.send("later\x1b\r").await;
     tty.until("queued").await;
-    let mut events = super::next::done("partial");
+    let mut events = done("partial");
     events[1]["choices"][0]["finish_reason"] = json!("length");
     respond(&mut conn, &events).await;
     tty.until("restored").await;
     tty.send(" revised\r").await;
-    let req = timeout(WAIT, request(&sock, &super::next::done("final")))
-        .await
-        .unwrap();
+    let req = timeout(WAIT, request(&sock, &done("final"))).await.unwrap();
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "later revised"
