@@ -82,7 +82,11 @@ impl TuiHost for Host<'_> {
         Ok(Box::new(rows.into_iter()))
     }
 
-    async fn open(&self, _: &Session, id: Option<&SessionTarget>) -> Result<Session, String> {
+    async fn open(
+        &self,
+        _: &Session,
+        id: Option<&SessionTarget>,
+    ) -> Result<ion_tui::SessionSwitch, String> {
         self.opens.borrow_mut().push(id.map(|t| t.id.0.clone()));
         let rt = runtime(
             self.provider.clone(),
@@ -96,7 +100,7 @@ impl TuiHost for Host<'_> {
             None => rt.open_memory().await,
             _ => return Err("unexpected session".into()),
         };
-        session.map_err(|err| err.to_string())
+        session.map(Into::into).map_err(|err| err.to_string())
     }
 }
 

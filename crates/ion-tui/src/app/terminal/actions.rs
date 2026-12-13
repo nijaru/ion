@@ -1,6 +1,6 @@
 use ion_runtime::{CompactOutcome, RuntimeError, Session};
 
-use crate::{Action, TuiApp, TuiHost, UiPrefs, app::host::notice};
+use crate::{Action, SessionSwitch, TuiApp, TuiHost, UiPrefs, app::host::notice};
 
 pub(super) async fn save_prefs(
     session: &Session,
@@ -88,7 +88,7 @@ pub(super) async fn host_action(
     host: &impl TuiHost,
     app: &mut TuiApp,
     action: Action,
-) -> Option<Session> {
+) -> Option<SessionSwitch> {
     app.scheduler.immediate();
     app.status = None;
     match change(session, host, app, action).await {
@@ -105,7 +105,7 @@ async fn change(
     host: &impl TuiHost,
     app: &mut TuiApp,
     action: Action,
-) -> Result<Option<Session>, String> {
+) -> Result<Option<SessionSwitch>, String> {
     let action = match action {
         Action::FindModel(query) => {
             if let Some(id) = exact(host, &host.models()?, &query) {
@@ -192,7 +192,7 @@ async fn change(
             app.status = Some(
                 if !target.text.is_empty() {
                     "Navigated session tree — edit the restored prompt and submit"
-                } else if next.id() == &target.session {
+                } else if next.session.id() == &target.session {
                     "Navigated to the branch tip"
                 } else {
                     "Navigated to an earlier revision"

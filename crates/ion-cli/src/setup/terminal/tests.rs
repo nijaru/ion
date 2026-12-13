@@ -138,6 +138,48 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     session.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn new_session_rotates_the_environment_without_reloading_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    home.update_config::<_, ConfigError>(|_| Ok(())).unwrap();
+    let path = home.path().join("mcp.json");
+    fs::write(&path, r#"{"servers":{"demo":{"command":"fixture"}}}"#).unwrap();
+    let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
+    let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
+    let scope = RefCell::new(ToolScope::new(&setup));
+    let host = Host::new(&setup, &scope, &cli);
+    let old = scope.borrow().mcp().unwrap();
+    let current = setup
+        .open(
+            Open {
+                cwd: Some(dir.path().to_owned()),
+                target: Target::Memory,
+            },
+            Some(&old),
+        )
+        .await
+        .unwrap();
+    fs::write(path, "{").unwrap();
+    scope
+        .borrow_mut()
+        .seen
+        .deny(["ION_TEST_NEW_KEY".to_owned()]);
+    let next = host.open(&current, None).await.unwrap();
+    let active = scope.borrow().mcp().unwrap();
+    assert!(!Arc::ptr_eq(&active, &old));
+    assert!(
+        next.session
+            .catalog()
+            .iter_specs()
+            .any(|s| s.name == "mcp_search")
+    );
+    current.close().await.unwrap();
+    next.retire.unwrap().await.unwrap();
+    next.session.close().await.unwrap();
+    active.close().await.unwrap();
+}
+
 #[test]
 fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
     let dir = tempfile::tempdir().unwrap();
@@ -520,7 +562,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(row.label.contains("just now"));
     assert!(row.label.contains("Remember the working context"));
 
-    let fresh = host.open(&source, None).await.unwrap();
+    let fresh = host.open(&source, None).await.unwrap().session;
     assert_ne!(source.id(), fresh.id());
     assert!(fresh.page(Seq(0), 1).await.unwrap().is_empty());
     assert_eq!(fresh.settings().await.unwrap().effort, Some(Effort::High));
@@ -563,7 +605,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     fs::remove_file(listed).unwrap();
     fs::rename(&displaced, listed).unwrap();
     assert!(err.contains("changed since listing"), "{err}");
-    let reopened = host.open(&current, Some(&row.id)).await.unwrap();
+    let reopened = host.open(&current, Some(&row.id)).await.unwrap().session;
     assert_eq!(reopened.id(), &id);
     let cwd = other.canonicalize().unwrap();
     let settings = reopened.settings().await.unwrap();
@@ -629,7 +671,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .unwrap()
         .next()
         .unwrap();
-    let again = host.open(&current, Some(&row.id)).await.unwrap();
+    let again = host.open(&current, Some(&row.id)).await.unwrap().session;
     assert_eq!(again.settings().await.unwrap().model, model_ref(&alt));
     assert_eq!(again.status().await.unwrap().0, rev);
     again.close().await.unwrap();
@@ -639,7 +681,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .set_model(unavailable, missing, None, None, None)
         .await
         .unwrap();
-    let fresh = host.open(&current, None).await.unwrap();
+    let fresh = host.open(&current, None).await.unwrap().session;
     assert_eq!(fresh.settings().await.unwrap().model, model_ref(&route));
     assert!(fresh.settings().await.unwrap().model_available);
     fresh.close().await.unwrap();

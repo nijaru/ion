@@ -5,6 +5,40 @@ use ion_runtime::{ModelId, ModelRef, ProviderId, Response, Runtime, ScriptedProv
 use ion_wire::{ContentPart, Message, Role};
 
 #[tokio::test]
+async fn switch_releases_old_writer_before_retirement_and_keeps_the_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let rt = Runtime::builder(
+        ScriptedProvider::new([]),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let mut current = rt.open_new(&path).await.unwrap();
+    let next = rt.open_memory().await.unwrap();
+    let id = next.id().clone();
+    let switch = SessionSwitch {
+        session: next,
+        retire: Some(Box::pin(async move {
+            rt.open_existing(path).await.unwrap().close().await.unwrap();
+            Err("fixture cleanup".into())
+        })),
+    };
+    let mut status = Some("Cloned session".to_owned());
+    switch_session(&mut current, switch, &mut status)
+        .await
+        .unwrap();
+    assert_eq!(current.id(), &id);
+    current.status().await.unwrap();
+    let status = status.unwrap();
+    assert!(status.contains("Cloned session") && status.contains("fixture cleanup"));
+    current.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     use crate::{ModelMeta, ModelPricing, ModelRoute};
     use ion_wire::Usage;

@@ -14,8 +14,8 @@ use ion_core::{Seq, SqliteHistory};
 use ion_runtime::{RuntimeError, Session};
 use ion_tui::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
-    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UNCONFIGURED_PROVIDER, UiPrefs,
-    unavailable_route,
+    SessionSwitch, SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost,
+    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
@@ -150,7 +150,7 @@ impl<'a> Host<'a> {
         &self,
         current: &Session,
         before: Option<Seq>,
-    ) -> std::result::Result<Session, String> {
+    ) -> std::result::Result<SessionSwitch, String> {
         let binding = current.history_binding().ok_or_else(|| {
             let action = if before.is_some() {
                 "Forking"
@@ -177,7 +177,11 @@ impl<'a> Host<'a> {
         self.open(current, Some(&row)).await
     }
 
-    async fn open_at(&self, current: &Session, id: Option<&SessionTarget>) -> Result<Session> {
+    async fn open_at(
+        &self,
+        current: &Session,
+        id: Option<&SessionTarget>,
+    ) -> Result<SessionSwitch> {
         let settings = current.settings().await?;
         let mut setup = self.setup.clone();
         setup.opts.tuning = self.tuning.borrow().clone();
@@ -241,7 +245,8 @@ impl<'a> Host<'a> {
             .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
         let changed = setup.env != self.scope.borrow().env;
         let mcp = if changed {
-            setup.mcp_cfg = self.load_mcp()?;
+            // Rotating the process environment does not accept new MCP definitions.
+            setup.mcp_cfg = self.scope.borrow().mcp_cfg.clone();
             setup.mcp()
         } else {
             self.scope.borrow().mcp()
@@ -255,21 +260,18 @@ impl<'a> Host<'a> {
                 mcp.as_ref(),
             )
             .await?;
+        let mut switch = SessionSwitch::from(next);
+        let mut scope = self.scope.borrow_mut();
         if changed {
-            let prev = self.scope.borrow().mcp();
-            if let Some(prev) = prev
-                && let Err(err) = prev.close().await
-            {
-                next.close().await?;
-                return Err(err.into());
-            }
-            let mut scope = self.scope.borrow_mut();
-            scope.mcp_cfg = setup.mcp_cfg;
             scope.env = setup.env;
-            scope.mcp = mcp;
+            if let Some(prev) = std::mem::replace(&mut scope.mcp, mcp) {
+                switch.retire = Some(Box::pin(async move {
+                    prev.close().await.map_err(|err| err.to_string())
+                }));
+            }
         }
-        self.scope.borrow_mut().cfg = setup.cfg;
-        Ok(next)
+        scope.cfg = setup.cfg;
+        Ok(switch)
     }
 }
 
@@ -601,7 +603,7 @@ impl TuiHost for Host<'_> {
         &self,
         current: &Session,
         id: Option<&SessionTarget>,
-    ) -> std::result::Result<Session, String> {
+    ) -> std::result::Result<SessionSwitch, String> {
         self.open_at(current, id)
             .await
             .map_err(|err| err.to_string())
@@ -611,7 +613,7 @@ impl TuiHost for Host<'_> {
         &self,
         current: &Session,
         target: &ForkTarget,
-    ) -> std::result::Result<Session, String> {
+    ) -> std::result::Result<SessionSwitch, String> {
         self.branch(current, Some(target.seq)).await
     }
 
@@ -630,7 +632,7 @@ impl TuiHost for Host<'_> {
         &self,
         current: &Session,
         target: &TreeTarget,
-    ) -> std::result::Result<Session, String> {
+    ) -> std::result::Result<SessionSwitch, String> {
         let dir = self.setup.home.sessions();
         let src = target.journal.clone();
         let through = target.through;
@@ -654,7 +656,7 @@ impl TuiHost for Host<'_> {
         self.open(current, Some(&row)).await
     }
 
-    async fn clone_session(&self, current: &Session) -> std::result::Result<Session, String> {
+    async fn clone_session(&self, current: &Session) -> std::result::Result<SessionSwitch, String> {
         self.branch(current, None).await
     }
 }

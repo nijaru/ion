@@ -30,7 +30,7 @@ mod turns;
 mod usage;
 pub use host::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, Reload, SessionRows,
-    SessionTarget, SkillCommand, StatusOptions, TreeSource, TreeTarget, TuiHost,
+    SessionSwitch, SessionTarget, SkillCommand, StatusOptions, TreeSource, TreeTarget, TuiHost,
     UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
 };
 #[cfg(windows)]

@@ -56,7 +56,7 @@ mod local {
         artifacts, auth, editor, replay,
     };
     use crate::app::{footer::Footer, history::log::Log, skill, turns::Admission};
-    use crate::{Action, Mode, ShadowDiff, TuiApp, TuiError, TuiHost};
+    use crate::{Action, Mode, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
 
     #[path = "commands.rs"]
     mod commands;
@@ -128,12 +128,7 @@ mod local {
             )
             .await?;
             let Some(next) = result else { return Ok(()) };
-            stop(session).await?;
-            let old = std::mem::replace(session, next);
-            let report = old.close_with(CloseMode::StopAndJoin).await?;
-            if !report.cleanup_errors.is_empty() {
-                return Err(io::Error::other(report.cleanup_errors.join("\n")).into());
-            }
+            switch_session(session, next, &mut app.status).await?;
             let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
             next.set_mode(app.mode);
             next.header_lead_blank = app.header_consumed && app.next_item > 0;
@@ -144,6 +139,41 @@ mod local {
         }
     }
 
+    async fn switch_session(
+        session: &mut Session,
+        next: SessionSwitch,
+        status: &mut Option<String>,
+    ) -> Result<(), TuiError> {
+        let old = std::mem::replace(session, next.session);
+        let closed = old.close_with(CloseMode::StopAndJoin).await;
+        let retired = match next.retire {
+            Some(retire) => retire.await,
+            None => Ok(()),
+        };
+        let closed = closed.and_then(|report| {
+            if report.cleanup_errors.is_empty() {
+                Ok(())
+            } else {
+                Err(ion_runtime::ToolError::Cleanup(report.cleanup_errors.join("\n")).into())
+            }
+        });
+        match (closed, retired) {
+            (Err(err), Err(cleanup)) => {
+                return Err(io::Error::other(format!(
+                    "{err}; closing previous resources: {cleanup}"
+                ))
+                .into());
+            }
+            (Err(err), _) => return Err(err.into()),
+            (_, Err(err)) => {
+                let message = status.take().unwrap_or_else(|| "Switched sessions".into());
+                *status = Some(format!("{message}; closing previous resources: {err}"));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     async fn drive<W: Write>(
         session: &Session,
         host: &impl TuiHost,
@@ -152,7 +182,7 @@ mod local {
         out: &mut ShadowDiff<W>,
         signal: &mut Shutdown,
         events: &mut VecDeque<crate::TermEvent>,
-    ) -> Result<Option<Session>, TuiError> {
+    ) -> Result<Option<SessionSwitch>, TuiError> {
         app.workspace_notice = host
             .workspace_notice(session)
             .await

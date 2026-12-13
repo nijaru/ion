@@ -38,6 +38,25 @@ pub struct SessionTarget {
     pub workspace: Option<String>,
 }
 
+type Retirement = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+/// A successful open transfers the new session and any resources that
+/// must outlive the previous session's workers.
+#[must_use]
+pub struct SessionSwitch {
+    pub session: Session,
+    pub retire: Option<Retirement>,
+}
+
+impl From<Session> for SessionSwitch {
+    fn from(session: Session) -> Self {
+        Self {
+            session,
+            retire: None,
+        }
+    }
+}
+
 pub struct Reload {
     pub meta: ModelMeta,
     /// Failure to retire old resources does not undo an accepted profile.
@@ -333,13 +352,17 @@ pub trait TuiHost {
         &self,
         _current: &Session,
         _target: Option<&SessionTarget>,
-    ) -> Result<Session, String> {
+    ) -> Result<SessionSwitch, String> {
         Err("Session switching is unavailable".into())
     }
 
     /// Create a forked session containing the settled prefix before the
     /// target user message, and open it.
-    async fn fork(&self, _current: &Session, _target: &ForkTarget) -> Result<Session, String> {
+    async fn fork(
+        &self,
+        _current: &Session,
+        _target: &ForkTarget,
+    ) -> Result<SessionSwitch, String> {
         Err("Forking is unavailable".into())
     }
 
@@ -353,12 +376,16 @@ pub trait TuiHost {
 
     /// Open the branch ending at the target point, forking it first if no
     /// existing journal ends there.
-    async fn tree(&self, _current: &Session, _target: &TreeTarget) -> Result<Session, String> {
+    async fn tree(
+        &self,
+        _current: &Session,
+        _target: &TreeTarget,
+    ) -> Result<SessionSwitch, String> {
         Err("Session tree is unavailable".into())
     }
 
     /// Duplicate the current session at its current (settled) head.
-    async fn clone_session(&self, _current: &Session) -> Result<Session, String> {
+    async fn clone_session(&self, _current: &Session) -> Result<SessionSwitch, String> {
         Err("Cloning is unavailable".into())
     }
 }
