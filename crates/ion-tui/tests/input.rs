@@ -27,6 +27,9 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
         b"\x1b[99;7u".as_slice(),
         b"\x1b[111;7u",
         b"\x1b[27;7;99~",
+        b"\x1b[93;7:3u",
+        b"\x1b[93;8u",
+        b"\x1b[93;263u",
         b"\x1b\x03",
     ] {
         assert!(dec.feed(chord).is_empty());
@@ -36,6 +39,10 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
         [const { TermEvent::Key(Key::Ctrl('-')) }; 2]
     );
     assert_eq!(dec.feed(b"\x1b[111;5u"), [TermEvent::Key(Key::Ctrl('o'))]);
+    assert_eq!(
+        dec.feed(b"\x1b[27;7;93~\x1b[93;71u"),
+        [const { TermEvent::Key(Key::JumpBack) }; 2]
+    );
 }
 
 #[test]

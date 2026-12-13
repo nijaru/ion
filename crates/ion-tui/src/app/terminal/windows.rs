@@ -242,6 +242,7 @@ fn translate(ev: Event) -> Option<TermEvent> {
     let mods = key.modifiers;
     let word = mods.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
     let key = match key.code {
+        KeyCode::Char(']') if mods == KeyModifiers::CONTROL | KeyModifiers::ALT => Key::JumpBack,
         KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
             Key::CtrlShift(c.to_ascii_lowercase())
         }
@@ -250,9 +251,9 @@ fn translate(ev: Event) -> Option<TermEvent> {
         }
         KeyCode::Char(c) if mods.contains(KeyModifiers::ALT) => Key::AltChar(c),
         KeyCode::Char(c) => Key::Char(c),
-        KeyCode::Enter if mods.contains(KeyModifiers::ALT) => Key::AltEnter,
-        KeyCode::Enter if mods.contains(KeyModifiers::SHIFT) => Key::ShiftEnter,
-        KeyCode::Enter => Key::Enter,
+        KeyCode::Enter if mods == KeyModifiers::ALT => Key::AltEnter,
+        KeyCode::Enter if mods == KeyModifiers::SHIFT => Key::ShiftEnter,
+        KeyCode::Enter if mods.is_empty() => Key::Enter,
         KeyCode::Esc => Key::Escape,
         KeyCode::BackTab => Key::ShiftTab,
         KeyCode::Tab if mods.contains(KeyModifiers::SHIFT) => Key::ShiftTab,

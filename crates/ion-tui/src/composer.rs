@@ -68,6 +68,9 @@ enum Edit {
     Typing,
     Kill,
     Yank(Range<usize>),
+    Jump {
+        backward: bool,
+    },
 }
 
 #[derive(PartialEq, Eq)]
@@ -253,6 +256,32 @@ impl Composer {
         self.caret = self.boundary(caret);
     }
 
+    pub(crate) fn cancel_jump(&mut self) {
+        if matches!(self.last, Edit::Jump { .. }) {
+            self.last = Edit::Other;
+        }
+    }
+
+    fn jump(&mut self, c: char, backward: bool) {
+        let found = if backward {
+            self.text[..self.caret]
+                .grapheme_indices(true)
+                .rev()
+                .find(|(_, g)| g.starts_with(c))
+                .map(|(i, _)| i)
+        } else {
+            self.text[self.caret..]
+                .grapheme_indices(true)
+                .skip(1)
+                .find(|(_, g)| g.starts_with(c))
+                .map(|(i, _)| self.caret + i)
+        };
+        if let Some(i) = found {
+            self.caret = i;
+            self.affinity = RowAffinity::Leading;
+        }
+    }
+
     pub fn key(&mut self, key: Key) -> bool {
         if key != Key::Up {
             self.before_history = None;
@@ -261,11 +290,23 @@ impl Composer {
             self.col = None;
         }
         if let Key::Char(c) = key {
+            if let Edit::Jump { backward } = self.last {
+                self.last = Edit::Other;
+                self.jump(c, backward);
+                return true;
+            }
             self.edit(self.caret..self.caret, c.encode_utf8(&mut [0; 4]), true);
             return true;
         }
         let previous = std::mem::take(&mut self.last);
         match key {
+            Key::Ctrl(']') | Key::JumpBack => {
+                if !matches!(previous, Edit::Jump { .. }) {
+                    self.last = Edit::Jump {
+                        backward: key == Key::JumpBack,
+                    };
+                }
+            }
             Key::ShiftEnter | Key::Ctrl('j') => self.insert("\n"),
             Key::Left | Key::Ctrl('b') => {
                 self.caret = self.prev();

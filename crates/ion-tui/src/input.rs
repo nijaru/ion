@@ -7,6 +7,7 @@ pub enum Key {
     CtrlShift(char),
     AltChar(char),
     AltUp,
+    JumpBack,
     WordLeft,
     WordRight,
     DeleteWordBack,
@@ -219,6 +220,7 @@ fn decode(s: &[u8]) -> Option<(usize, Option<TermEvent>)> {
         }
         [27, b'\r' | b'\n', ..] => Some((2, Some(TermEvent::Key(Key::AltEnter)))),
         [27, 8 | 127, ..] => Some((2, Some(TermEvent::Key(Key::DeleteWordBack)))),
+        [27, 29, ..] => Some((2, Some(TermEvent::Key(Key::JumpBack)))),
         [27, 1..=26 | 31, ..] => Some((2, None)),
         [27, c, ..] if *c >= 32 => decode(&s[1..]).map(|(n, event)| {
             let event = match event {
@@ -278,8 +280,16 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
     let mut mods = parts.next().unwrap_or("1").split(':');
     // Kitty reports Caps Lock and Num Lock even on otherwise unmodified keys.
     let flags = mods.next()?.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
-    if mods.next() == Some("3") || flags & 0b11_1000 != 0 || flags & 6 == 6 {
+    if mods.next() == Some("3") || flags & !7 != 0 {
         return None;
+    }
+    if flags & 6 == 6 {
+        let bracket = match end {
+            b'u' => first.split(':').next() == Some("93"),
+            b'~' => first == "27" && parts.next() == Some("93"),
+            _ => false,
+        };
+        return (flags == 6 && bracket).then_some(Key::JumpBack);
     }
     match end {
         b'A' => code(57352, flags),
@@ -361,6 +371,7 @@ fn code(n: u32, mods: u32) -> Option<Key> {
         57357 if mods & 4 != 0 => Some(Key::CtrlEnd),
         57357 => Some(Key::End),
         1..=26 => Some(Key::Ctrl(char::from_u32(n + 96)?)),
+        29 if mods == 0 => Some(Key::Ctrl(']')),
         31 if mods == 0 => Some(Key::Ctrl('-')),
         32.. if !(57344..=63743).contains(&n) => {
             let c = char::from_u32(n)?;

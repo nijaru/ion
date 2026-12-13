@@ -27,6 +27,7 @@ const KEYS: &[&str] = &[
     "Ctrl+C · Clear draft; double press exits",
     "Ctrl+D · Delete ahead or exit if idle and empty",
     "Ctrl+B / Ctrl+F · Move left or right",
+    "Ctrl+] / Ctrl+Alt+] · Jump forward or backward to a character",
     "Ctrl+A / Ctrl+E · Hard-line start or end",
     "Home / End · Visual-line start or end",
     "Ctrl+U / Ctrl+K · Cut to start or end of line",

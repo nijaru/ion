@@ -25,6 +25,7 @@ impl TuiApp {
             TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
         ) {
             self.last_clear = None;
+            self.composer.cancel_jump();
         }
         let mode = self.mode;
         let pasted =
@@ -123,6 +124,9 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
+            self.composer.cancel_jump();
+        }
         if key != Key::Ctrl('c') {
             self.last_clear = None;
         }

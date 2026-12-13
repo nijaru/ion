@@ -12,6 +12,35 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn character_jumps_cross_lines_without_editing_or_splitting_graphemes() {
+    let mut app = TuiApp::new(80, 24);
+    let draft = "a界a\ne\u{301}界";
+    app.composer.insert(draft);
+    feed(&mut app, "\x1b\x1d界".as_bytes());
+    assert_eq!(app.composer.caret(), draft.len() - '界'.len_utf8());
+    feed(&mut app, "\x1b[93;7u界".as_bytes());
+    assert_eq!(app.composer.caret(), 1);
+    feed(&mut app, b"\x1da");
+    assert_eq!(app.composer.caret(), "a界".len());
+    feed(&mut app, "\x1d\u{301}".as_bytes());
+    assert_eq!(app.composer.caret(), "a界".len());
+    feed(&mut app, b"\x1b[93;5ue");
+    assert_eq!(app.composer.caret(), "a界a\n".len());
+    assert_eq!(app.composer.text(), draft);
+    feed(&mut app, b"\x1f");
+    assert_eq!(app.composer.text(), "");
+}
+
+#[test]
+fn character_jump_cancels_on_another_chord_paste_or_app_shortcut() {
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"\x1d\x1b\x1da\x1d\x1b[200~b\x1b[201~c\x1d\x18d");
+    assert_eq!(app.composer.text(), "abcd");
+    feed(&mut app, b"\x1d\x02X");
+    assert_eq!(app.composer.text(), "abcXd");
+}
+
+#[test]
 fn backslash_enter_inserts_a_newline_at_the_caret_instead_of_submitting() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"!echo a\\b\x02\r");
