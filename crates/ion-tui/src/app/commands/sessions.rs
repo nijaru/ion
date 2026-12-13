@@ -45,9 +45,20 @@ impl Menu {
         let query = self.query.trim().to_lowercase();
         let w = &mut self.sessions;
         for (i, row) in self.all_rows.iter().enumerate().skip(start) {
+            let Choice::Session(target) = &row.id else {
+                continue;
+            };
+            if self.named_only && !target.named {
+                continue;
+            }
             if query.is_empty()
                 || row.label.to_lowercase().contains(&query)
-                || matches!(&row.id, Choice::Session(t) if t.id.0.to_lowercase().contains(&query) || t.path.to_string_lossy().to_lowercase().contains(&query))
+                || target.id.0.to_lowercase().contains(&query)
+                || target
+                    .path
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&query)
             {
                 w.matches.push(i);
             }

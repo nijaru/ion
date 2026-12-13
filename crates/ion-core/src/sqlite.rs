@@ -22,7 +22,7 @@ use crate::{
     KeyReceipt, Record, RequestKey, Seq, SessionId,
 };
 
-pub use read::{ForkCut, Lineage, ReopenState, SessionHeader, SqliteHistory};
+pub use read::{ForkCut, Lineage, ReopenState, SessionHeader, SessionPreview, SqliteHistory};
 
 impl SqliteHistory {
     /// Bounded, cancellable substring search over the detached snapshot.

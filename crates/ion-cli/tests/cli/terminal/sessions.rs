@@ -509,8 +509,17 @@ async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
     let mut tty = Pty::open(&mut cli.cmd(["--session", path.to_str().unwrap()]));
     tty.ready().await;
     tty.until("first reply").await;
+    tty.send("/name active branch\r").await;
+    tty.until("Session name saved").await;
     tty.send("/resume\r").await;
     tty.until("Sessions · folder (1/2)").await;
+    tty.send("\x0e").await;
+    tty.until("Sessions · folder · named (1/1)").await;
+    tty.until("active branch").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x0e").await;
+    tty.until("Sessions · folder (").await;
+    tty.until("/2)").await;
     tty.send("original.db").await;
     tty.until("Sessions · folder (1/1)").await;
     tty.until("\x1b[?2026l").await;

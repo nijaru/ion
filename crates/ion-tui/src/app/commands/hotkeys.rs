@@ -21,6 +21,8 @@ const KEYS: &[&str] = &[
     "Alt+Up · Recall queued drafts",
     "Shift+Enter / Ctrl+J · New line",
     "Tab · Accept completion",
+    "/resume: Ctrl+N · Named sessions only; Tab · Switch folder scope",
+    "/resume: Ctrl+P · Show or hide journal path",
     "Esc · Close picker or stop turn",
     "Ctrl+C · Clear draft; double press exits",
     "Ctrl+D · Delete ahead or exit if idle and empty",

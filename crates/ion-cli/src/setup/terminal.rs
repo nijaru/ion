@@ -159,6 +159,7 @@ impl<'a> Host<'a> {
                 path,
                 id: new_id,
                 rev: through,
+                named: false,
                 workspace,
             })
         })

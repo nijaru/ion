@@ -56,6 +56,7 @@ pub(in crate::setup) fn recent(
                     path,
                     id: hdr.session,
                     rev: hdr.rev,
+                    named: false,
                     workspace: hdr.workspace,
                 },
                 modified,
@@ -71,20 +72,22 @@ pub(in crate::setup) fn recent(
 }
 
 impl Listed {
-    pub(super) fn row(self, now: SystemTime) -> PickerRow<SessionTarget> {
+    pub(super) fn row(mut self, now: SystemTime) -> PickerRow<SessionTarget> {
         let session = &self.target.id.0;
         let mut chars = session.char_indices().rev();
         let short = &session[chars.nth(7).map_or(0, |(i, _)| i)..];
         let age = age(now, self.modified);
         let mut label = format!("{short} · {age}");
-        if let Ok(history) = SqliteHistory::open(&self.target.path) {
-            if let Ok(Some(name)) = history.name() {
+        if let Ok(history) = SqliteHistory::open(&self.target.path)
+            && let Ok(Some(preview)) = history.preview(&self.target.id, self.target.rev, 100)
+        {
+            if let Some(name) = preview.name {
+                self.target.named = true;
                 label = format!("{name} · {label}");
             }
-            if let Ok(Some(preview)) = history.prompt_preview(&self.target.id, self.target.rev, 100)
-            {
+            if let Some(prompt) = preview.prompt {
                 label.push_str(" · ");
-                label.push_str(&preview);
+                label.push_str(&prompt);
             }
         }
         if self.all

@@ -169,6 +169,7 @@ pub(super) struct Menu {
     loading: bool,
     token: u64,
     all_folders: bool,
+    named_only: bool,
     sessions: sessions::Window,
     pub show_path: bool,
 }
@@ -187,6 +188,8 @@ impl Menu {
             MenuKind::Help => "Keyboard shortcuts",
             MenuKind::SessionInfo => "Session information",
             MenuKind::Logout => "Remove stored credentials",
+            MenuKind::Sessions if self.named_only && self.all_folders => "Sessions · all · named",
+            MenuKind::Sessions if self.named_only => "Sessions · folder · named",
             MenuKind::Sessions if self.all_folders => "Sessions · all",
             MenuKind::Sessions => "Sessions · folder",
             MenuKind::Fork => "Fork session",
@@ -232,6 +235,8 @@ impl Menu {
             } else {
                 "Loading sessions…"
             }
+        } else if self.named_only && self.query.trim().is_empty() {
+            "No named sessions · Ctrl+N to show all"
         } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
             "No saved sessions"
         } else {
@@ -627,6 +632,7 @@ impl TuiApp {
             loading: matches!(kind, MenuKind::Sessions | MenuKind::Model | MenuKind::Tree),
             token: self.menu_token,
             all_folders: false,
+            named_only: false,
             sessions: sessions::Window::default(),
             show_path: false,
         });
@@ -642,6 +648,9 @@ impl TuiApp {
             menu.query_changed();
         } else if matches!(key, Key::Escape | Key::Ctrl('c')) {
             self.menu = None;
+        } else if key == Key::Ctrl('n') && menu.kind == MenuKind::Sessions {
+            menu.named_only = !menu.named_only;
+            menu.query_changed();
         } else if key == Key::Ctrl('p') && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
         } else if key == Key::Tab && menu.kind == MenuKind::Sessions {

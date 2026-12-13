@@ -41,6 +41,11 @@ pub struct Lineage {
     pub legacy: bool,
 }
 
+pub struct SessionPreview {
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+}
+
 pub struct ReopenState {
     pub head: JournalHead,
     pub workspace: Option<String>,
@@ -181,17 +186,21 @@ impl SqliteHistory {
         Ok(sigs)
     }
 
-    /// First nonempty line of human input, only if still at the listed cut.
-    pub fn prompt_preview(
+    /// Name and first line of human input from the same listed cut.
+    pub fn preview(
         &self,
         id: &SessionId,
         at: Seq,
         chars: usize,
-    ) -> Result<Option<String>, JournalError> {
+    ) -> Result<Option<SessionPreview>, JournalError> {
         let tx = self.db.unchecked_transaction().map_err(sqlite)?;
         if session(&tx)? != *id || rev(&tx)? != at {
             return Ok(None);
         }
+        let mut preview = SessionPreview {
+            name: name(&tx)?,
+            prompt: None,
+        };
         let mut stmt = tx.prepare(
             "SELECT body FROM entries WHERE kind IN ('turn_started', 'steer_admitted') ORDER BY seq",
         ).map_err(sqlite)?;
@@ -214,10 +223,11 @@ impl SqliteHistory {
                 .filter_map(|p| p.text())
                 .find_map(|s| s.trim().lines().next())
             {
-                return Ok(Some(line.chars().take(chars).collect()));
+                preview.prompt = Some(line.chars().take(chars).collect());
+                break;
             }
         }
-        Ok(None)
+        Ok(Some(preview))
     }
 
     pub fn artifact_slice(

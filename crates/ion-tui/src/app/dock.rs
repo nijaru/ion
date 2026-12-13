@@ -91,7 +91,10 @@ impl TuiApp {
                 MenuKind::Settings => clip("↑↓ · Enter/←/→/Space toggle · Esc back", w),
                 MenuKind::Model if let Some(hint) = menu.description() => clip(hint, w),
                 MenuKind::Thinking => clip("Enter select · Ctrl+S save as default · Esc close", w),
-                MenuKind::Sessions => clip("Tab scope · Ctrl+P path · ↑↓ · Enter · Esc close", w),
+                MenuKind::Sessions => clip(
+                    "Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close",
+                    w,
+                ),
                 MenuKind::Help | MenuKind::SessionInfo => {
                     clip("Type to filter · ↑↓/PgUp/PgDn · Esc close", w)
                 }

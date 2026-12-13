@@ -82,6 +82,7 @@ fn row(i: usize, label: String) -> crate::PickerRow<crate::SessionTarget> {
     crate::PickerRow {
         id: crate::SessionTarget {
             path: format!("/logs/{i}.db").into(),
+            named: false,
             id: ion_core::SessionId(format!("id-{i}")),
             rev: ion_core::Seq(4),
             workspace: Some("/work".into()),
@@ -111,6 +112,7 @@ fn resume_picks_sessions_even_if_recovery_is_available() {
         Ok(vec![crate::PickerRow {
             id: crate::SessionTarget {
                 path: "/sessions/saved.db".into(),
+                named: false,
                 id: ion_core::SessionId("saved".into()),
                 rev: ion_core::Seq(4),
                 workspace: None,
@@ -136,6 +138,7 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
         .map(|name| crate::PickerRow {
             id: crate::SessionTarget {
                 path: format!("/logs/{name}.db").into(),
+                named: false,
                 id: ion_core::SessionId(format!("shared-{name}")),
                 rev: ion_core::Seq(4),
                 workspace: Some("/work".into()),
@@ -158,6 +161,30 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
     app.menu.as_mut().unwrap().paste("\x07");
     key(&mut app, Key::Enter);
     assert_eq!(app.next_action(), Some(Action::Switch(expected)));
+}
+
+#[test]
+fn named_filter_follows_the_query_across_pages_and_scopes() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let unnamed = |i| row(i, "match · preview".into());
+    app.sessions_loaded(token, Ok((0..50).map(unnamed).collect()), true);
+    burst(&mut app, b"match\x0e");
+    assert_eq!(app.sessions_request(), Some((token, false)));
+    let mut named = unnamed(50);
+    named.id.named = true;
+    app.sessions_loaded(token, Ok(vec![named.clone()]), false);
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 1)));
+    key(&mut app, Key::Tab);
+    let (token, all) = app.sessions_request().unwrap();
+    assert!(all);
+    named.label = "different".into();
+    app.sessions_loaded(token, Ok(vec![named, unnamed(51)]), false);
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), None);
+    key(&mut app, Key::Ctrl('n'));
+    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 1)));
+    assert_eq!(app.sessions_request(), None);
 }
 
 #[test]
