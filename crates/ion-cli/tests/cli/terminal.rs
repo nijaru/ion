@@ -372,6 +372,8 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x13").await;
     tty.until("Default thinking level: xhigh").await;
     updated(&home, "second", Some(Effort::XHigh)).await;
+    tty.send("\x1b[Z").await;
+    tty.until("Thinking level: off").await;
     tty.send("\x10").await;
     updated(&home, "third", None).await;
     tty.send("after switch\r").await;
@@ -385,7 +387,9 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     updated(&home, "second", Some(Effort::XHigh)).await;
     tty.send("\x1bp").await;
     updated(&home, "first", None).await;
-    tty.send("/thinking low\r").await;
+    tty.send("/quit later\r").await;
+    tty.until("/quit takes no arguments").await;
+    tty.send("\x03/thinking Low\r").await;
     tty.until("Thinking level: low").await;
     assert_eq!(active(&home).default_effort, None);
     tty.send("\x04").await;

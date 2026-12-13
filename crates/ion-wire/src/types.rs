@@ -64,6 +64,14 @@ pub enum Effort {
 }
 
 impl Effort {
+    pub const ALL: &'static [Self] = &[
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Minimal => "minimal",

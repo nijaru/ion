@@ -15,15 +15,6 @@ pub(super) use settings::Setting;
 
 pub(super) const SKILL: &str = "/skill:";
 
-const LEVELS: [Option<Effort>; 6] = [
-    None,
-    Some(Effort::Minimal),
-    Some(Effort::Low),
-    Some(Effort::Medium),
-    Some(Effort::High),
-    Some(Effort::XHigh),
-];
-
 pub(super) fn effort(level: Option<Effort>) -> &'static str {
     level.map_or("off", Effort::label)
 }
@@ -358,18 +349,31 @@ impl Choice {
 }
 
 impl TuiApp {
-    pub(super) fn run_command(&mut self, text: &str) {
+    pub(super) fn submit_command(&mut self) {
+        let text = self.composer.text().trim_start();
         let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        let args = args.trim();
         let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name) else {
             self.status = Some(format!(
                 "Unknown command {name:?}. Type /help for commands."
             ));
+            self.composer.take();
             return;
         };
+        let args = args.trim();
+        if !cmd.args && !args.is_empty() {
+            self.status = Some(format!(
+                "{name} takes no arguments · Use // to send as text"
+            ));
+            return;
+        }
+        self.run_command(cmd, args.to_owned());
+    }
+
+    pub(super) fn run_command(&mut self, cmd: &Command, args: String) {
+        self.composer.take();
+        self.status = None;
         let action = match cmd.kind {
             Kind::Help => {
-                self.status = None;
                 self.open_menu(MenuKind::Help, hotkeys::rows(), None);
                 return;
             }
@@ -387,14 +391,14 @@ impl TuiApp {
                     return;
                 }
                 self.manual_compact = super::turns::Admission::Queued;
-                Action::Compact((!args.is_empty()).then(|| args.to_owned()))
+                Action::Compact((!args.is_empty()).then_some(args))
             }
             Kind::Settings => {
                 self.settings_menu();
                 return;
             }
             Kind::SessionInfo => Action::SessionInfo,
-            Kind::Name => Action::SessionName(args.into()),
+            Kind::Name => Action::SessionName(args),
             Kind::Reload => {
                 if self.busy() {
                     self.status = Some("Reload when the session is idle".into());
@@ -410,30 +414,30 @@ impl TuiApp {
                 self.start_models("");
                 return;
             }
-            Kind::Model => Action::FindModel(args.into()),
+            Kind::Model => Action::FindModel(args),
             Kind::Thinking if !self.can_think() => return,
             Kind::Thinking if args.is_empty() => {
                 self.thinking_menu();
                 return;
             }
             Kind::Thinking => {
-                let Some(level) = LEVELS.into_iter().find(|&level| effort(level) == args) else {
-                    self.status =
-                        Some("Usage: /thinking [off|minimal|low|medium|high|xhigh]".into());
-                    return;
-                };
-                if !self.footer.meta.supports(level) {
+                let levels = self.footer.meta.levels();
+                let Some(level) = levels
+                    .clone()
+                    .find(|&l| effort(l).eq_ignore_ascii_case(&args))
+                else {
+                    let available = levels.map(effort).collect::<Vec<_>>().join(", ");
                     self.status = Some(format!(
-                        "Thinking level {args} is unsupported by this model"
+                        "Thinking level unsupported · Available: {available}"
                     ));
                     return;
-                }
+                };
                 Action::Think(level)
             }
             Kind::Login if args.is_empty() => Action::ShowLogin,
-            Kind::Login => Action::Login(args.into()),
+            Kind::Login => Action::Login(args),
             Kind::Logout if args.is_empty() => Action::ShowLogout,
-            Kind::Logout => Action::Logout(args.into()),
+            Kind::Logout => Action::Logout(args),
             Kind::New => Action::New,
             Kind::Recover => {
                 if self.passive {
@@ -504,15 +508,10 @@ impl TuiApp {
             return;
         }
         let level = self.footer.settings.as_ref().and_then(|s| s.effort);
-        let levels: Vec<_> = LEVELS
-            .into_iter()
-            .filter(|&l| self.footer.meta.supports(l))
-            .collect();
-        let i = levels
-            .iter()
-            .position(|&l| l == level)
-            .map_or(0, |i| (i + 1) % levels.len());
-        self.actions.push_back(Action::Think(levels[i]));
+        let mut levels = self.footer.meta.levels();
+        levels.position(|l| l == level);
+        self.actions
+            .push_back(Action::Think(levels.next().flatten()));
     }
 
     fn fork_menu(&mut self) {
@@ -597,9 +596,10 @@ impl TuiApp {
 
     fn thinking_menu(&mut self) {
         let active = self.footer.settings.as_ref().and_then(|s| s.effort);
-        let rows = LEVELS
-            .into_iter()
-            .filter(|&l| self.footer.meta.supports(l))
+        let rows = self
+            .footer
+            .meta
+            .levels()
             .map(|level| PickerRow {
                 id: Choice::Thinking(level),
                 label: effort(level).into(),

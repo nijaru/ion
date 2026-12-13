@@ -287,9 +287,7 @@ impl TuiApp {
         let escaped = !literal && text[start..].starts_with("//");
         let skill = !literal && text[start..].starts_with(SKILL);
         if !literal && !escaped && !skill && text[start..].starts_with('/') {
-            let text = self.composer.take();
-            self.status = None;
-            self.run_command(&text[start..]);
+            self.submit_command();
             return;
         }
         if self.shell_draft().is_some() {

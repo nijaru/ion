@@ -35,7 +35,7 @@ fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
             },
         }));
         app.transcript.set_live(tail("provisional"));
-        app.run_command("/copy");
+        app.copy_answer();
         app.copy.take()
     };
     let parts = vec![

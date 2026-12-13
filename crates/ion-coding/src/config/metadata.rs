@@ -2,14 +2,6 @@ use ion_wire::{Effort, http::WireFormat};
 
 use crate::auth::CODEX_PROVIDER_ID;
 
-const EFFORTS: &[Effort] = &[
-    Effort::Minimal,
-    Effort::Low,
-    Effort::Medium,
-    Effort::High,
-    Effort::XHigh,
-];
-
 use super::{Pricing, Provider, Route};
 
 pub const CODEX_MODELS: &[(&str, u64)] = &[
@@ -63,16 +55,18 @@ pub fn default_model(provider: &str) -> Option<&'static str> {
 impl Route {
     pub fn supported_efforts(&self) -> &'static [Effort] {
         if self.wire == WireFormat::CodexResponses {
-            return &EFFORTS[1..];
+            return &Effort::ALL[1..];
         }
         match self.cloud_model() {
-            Some(("openai", m)) if family(m, "gpt-5.5-pro") => &EFFORTS[2..],
-            Some(("openai", m)) if family(m, "gpt-5.5") || m.starts_with("gpt-6") => &EFFORTS[1..],
-            Some(("openai", m)) if family(m, "gpt-5-mini") || family(m, "gpt-5-nano") => {
-                &EFFORTS[..4]
+            Some(("openai", m)) if family(m, "gpt-5.5-pro") => &Effort::ALL[2..],
+            Some(("openai", m)) if family(m, "gpt-5.5") || m.starts_with("gpt-6") => {
+                &Effort::ALL[1..]
             }
-            Some(("openai", m)) if family(m, "o3") || family(m, "o4-mini") => &EFFORTS[1..4],
-            _ => EFFORTS,
+            Some(("openai", m)) if family(m, "gpt-5-mini") || family(m, "gpt-5-nano") => {
+                &Effort::ALL[..4]
+            }
+            Some(("openai", m)) if family(m, "o3") || family(m, "o4-mini") => &Effort::ALL[1..4],
+            _ => Effort::ALL,
         }
     }
 

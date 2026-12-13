@@ -416,9 +416,7 @@ impl TuiApp {
             Key::Tab | Key::Enter => match c.choices[c.selected] {
                 Choice::Command(cmd) => {
                     if key == Key::Enter {
-                        self.composer.take();
-                        self.status = None;
-                        self.run_command(cmd.name);
+                        self.run_command(cmd, String::new());
                     } else {
                         let text = if cmd.args {
                             format!("{} ", cmd.name)

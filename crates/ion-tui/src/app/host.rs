@@ -95,6 +95,16 @@ pub struct ModelMeta {
 }
 
 impl ModelMeta {
+    pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
+        std::iter::once(None).chain(
+            Effort::ALL
+                .iter()
+                .copied()
+                .map(Some)
+                .filter(move |&l| self.supports(l)),
+        )
+    }
+
     pub(super) fn supports(self, level: Option<Effort>) -> bool {
         level.is_none_or(|level| self.efforts.is_none_or(|levels| levels.contains(&level)))
     }

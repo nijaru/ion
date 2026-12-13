@@ -140,14 +140,49 @@ fn ctrl_c_clears_without_interrupting_and_requires_a_quick_second_press_to_exit(
 }
 
 #[test]
+fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
+    for draft in [
+        "/quit later",
+        "  /new\nkeep this",
+        "/clone name",
+        "/reload now",
+        "/copy last",
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert(draft);
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None, "{draft}");
+        assert_eq!(app.composer.text(), draft);
+        assert!(
+            app.status
+                .as_deref()
+                .unwrap()
+                .contains("takes no arguments")
+        );
+    }
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"/quit  \r");
+    assert_eq!(app.next_action(), Some(Action::Exit));
+}
+
+#[test]
 fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
     use ion_wire::Effort;
 
     let mut app = TuiApp::new(80, 24);
     app.footer.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
-    feed(&mut app, b"/thinking minimal\r");
-    assert!(app.next_action().is_none());
-    assert!(app.status.as_deref().unwrap().contains("unsupported"));
+    feed(&mut app, b"/thinking XHigh\r");
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::XHigh))));
+    for input in ["minimal", "extra"] {
+        feed(&mut app, format!("/thinking {input}\r").as_bytes());
+        assert!(app.next_action().is_none());
+        let status = app.status.as_deref().unwrap();
+        assert!(status.contains("unsupported"), "{status}");
+        assert!(
+            status.ends_with("off, low, medium, high, xhigh"),
+            "{status}"
+        );
+    }
     app.key(Key::ShiftTab);
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
     feed(&mut app, b"/thinking\r");

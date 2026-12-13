@@ -35,7 +35,8 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
             .collect::<Vec<_>>()
     };
     let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
-    app.run_command("/settings");
+    app.composer.insert("/settings");
+    app.submit_command();
     let rows = render(&mut app);
     assert!(rows.iter().any(|s| s.contains("Settings (1/7)")));
     assert!(
