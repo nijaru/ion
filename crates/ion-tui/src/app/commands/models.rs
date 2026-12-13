@@ -37,13 +37,12 @@ impl TuiApp {
         };
         let rows = Choice::rows(rows, Choice::Model);
         if rows != menu.all_rows {
-            let preferred = menu
-                .picker
-                .selected()
-                .map(|r| r.id.clone())
-                .or_else(|| menu.active.clone());
             menu.all_rows = rows;
-            menu.filter(preferred);
+            if let Some(row) = menu.picker.selected() {
+                menu.filter(Some(row.id.clone()));
+            } else {
+                menu.query_changed();
+            }
         }
         menu.loading = !done;
         self.scheduler.immediate();
@@ -51,6 +50,15 @@ impl TuiApp {
 }
 
 pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
+    let query = query.trim();
+    let terms: Vec<_> = query
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return rows.to_vec();
+    }
+    let qualified = query.contains('/');
     let mut ranked: Vec<_> = rows
         .iter()
         .filter_map(|row| {
@@ -59,18 +67,34 @@ pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Cho
             };
             let id = id.to_lowercase();
             let model = id.split_once('/').map_or(id.as_str(), |(_, model)| model);
-            let score = score(&id, query)
-                .into_iter()
-                .chain(score(model, query))
-                .min()?;
-            Some((score, row))
+            // A proxy can expose a literal model ID equal to another route's full ID.
+            let priority = if id == query {
+                0
+            } else if model == query {
+                1
+            } else if qualified && id.starts_with(query) {
+                2
+            } else {
+                3
+            };
+            let mut total = (0, 0, 0);
+            for term in &terms {
+                let (kind, distance, pos) = score(&id, term)
+                    .into_iter()
+                    .chain(score(model, term))
+                    .min()?;
+                total.0 += kind;
+                total.1 += distance;
+                total.2 += pos;
+            }
+            Some(((priority, total), row))
         })
         .collect();
     ranked.sort_by_key(|(score, _)| *score);
     ranked.into_iter().map(|(_, row)| row.clone()).collect()
 }
 
-fn score(text: &str, query: &str) -> Option<(u8, usize, usize)> {
+fn score(text: &str, query: &str) -> Option<(usize, usize, usize)> {
     if text == query {
         return Some((0, 0, 0));
     }
@@ -126,6 +150,48 @@ mod tests {
             ]
         );
         assert_eq!(rank(&rows, "l/qw").len(), 4);
+    }
+
+    #[test]
+    fn qualified_search_ranks_the_provider_before_a_proxy_with_the_same_id() {
+        let rows = Choice::rows(
+            [
+                "proxy/openai/gpt-6.3-astra",
+                "openai/gpt-6.3-astra",
+                "local/astra",
+            ]
+            .map(row)
+            .to_vec(),
+            Choice::Model,
+        );
+        for query in [
+            "openai/gpt-6.3-astra",
+            "openai/gpt",
+            "astra openai",
+            " openai  astra ",
+        ] {
+            let ranked = rank(&rows, query);
+            assert_eq!(ranked.len(), 2, "{query}");
+            assert_eq!(ranked[0].label, "openai/gpt-6.3-astra", "{query}");
+        }
+        assert_eq!(rank(&rows, "astra")[0].label, "local/astra");
+    }
+
+    #[test]
+    fn initial_query_prefers_the_best_match_over_the_active_model() {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("qwen");
+        app.menu.as_mut().unwrap().active = Some(Choice::Model("local/qwen-long".into()));
+        let token = app.models_request().unwrap();
+        app.model_rows(
+            token,
+            ["local/qwen-long", "local/qwen4"].map(row).to_vec(),
+            true,
+        );
+        assert_eq!(
+            app.menu.unwrap().picker.selected().unwrap().label,
+            "local/qwen4"
+        );
     }
 
     #[test]

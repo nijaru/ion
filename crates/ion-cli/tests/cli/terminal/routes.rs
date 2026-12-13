@@ -22,6 +22,26 @@ async fn qualified_cycle_scope_does_not_limit_the_full_picker() {
 }
 
 #[tokio::test]
+async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
+    let cli = Cli::new();
+    let mut proxy = route("local/test", "127.0.0.1:1");
+    proxy.provider = "proxy".into();
+    let home = save(&cli, vec![proxy, route("test", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("\x0c").await;
+    tty.until("1/2)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("local/test").await;
+    tty.until("local/test").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\r").await;
+    assert_eq!(updated(&home, "test", None).await.provider, "local");
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn rejected_model_switch_does_not_cancel_a_live_mcp_call() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

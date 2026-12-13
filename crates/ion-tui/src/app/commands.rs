@@ -267,7 +267,7 @@ impl Menu {
 
     fn query_changed(&mut self) {
         let preferred = match self.kind {
-            MenuKind::Model if self.query.is_empty() => self.active.clone(),
+            MenuKind::Model if self.query.trim().is_empty() => self.active.clone(),
             MenuKind::Model => None,
             MenuKind::Sessions | MenuKind::Login | MenuKind::Logout
                 if !self.query.trim().is_empty() =>
