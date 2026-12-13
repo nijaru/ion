@@ -47,11 +47,69 @@ async fn reload_applies_new_prices_only_to_subsequent_usage() {
         .await;
         tty.until("priced reply").await;
         tty.send("/session\r").await;
+        tty.until("Session tokens").await;
+        tty.send("cost").await;
         tty.until(&format!("Cost {cost}")).await;
         tty.send("\x1b[27u").await;
     }
     tty.send("/quit\r").await;
     tty.done().await;
+}
+
+#[tokio::test]
+async fn startup_settings_preserve_other_edits_and_rollback_failed_saves() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    tty.ready().await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.compaction.enabled = false;
+        cfg.ui.show_tokens = true;
+        Ok(())
+    })
+    .unwrap();
+    tty.send("/settings\r\t").await;
+    tty.until("Default fullscreen").await;
+    let path = home.path().join("config.json");
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    tty.send("\r").await;
+    tty.until("Could not save settings").await;
+    fs::write(path, saved).unwrap();
+    tty.send("\r\x1b[B\r\x03/quit\r").await;
+    tty.done().await;
+    let cfg = home.load().unwrap();
+    assert!(cfg.ui.fullscreen && cfg.ui.show_tokens);
+    assert!(cfg.compaction.hints && !cfg.compaction.enabled);
+}
+
+#[tokio::test]
+async fn compaction_hint_flags_lock_the_effective_value() {
+    for (flag, on) in [
+        ("--compaction-hints", true),
+        ("--no-compaction-hints", false),
+        ("--no-compaction", false),
+    ] {
+        let cli = Cli::new();
+        let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.compaction.hints = !on;
+            Ok(())
+        })
+        .unwrap();
+        let mut tty = Pty::open(&mut cli.cmd(["--no-session", flag]));
+        tty.ready().await;
+        tty.send("/settings\rhints").await;
+        tty.until(if on {
+            "CLI locked on"
+        } else {
+            "CLI locked off"
+        })
+        .await;
+        tty.send("\r\x03/quit\r").await;
+        tty.done().await;
+        assert_eq!(home.load().unwrap().compaction.hints, !on);
+    }
 }
 
 #[tokio::test]

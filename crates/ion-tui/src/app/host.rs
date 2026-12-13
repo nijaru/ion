@@ -139,6 +139,9 @@ pub struct UiPrefs {
     pub show_cache_hit: bool,
     pub show_thinking: bool,
     pub auto_compact: bool,
+    pub default_fullscreen: bool,
+    pub compaction_hints: bool,
+    pub hints_override: Option<bool>,
     pub subagents: bool,
 }
 
@@ -151,6 +154,9 @@ impl Default for UiPrefs {
             show_cache_hit: false,
             show_thinking: false,
             auto_compact: true,
+            default_fullscreen: false,
+            compaction_hints: false,
+            hints_override: None,
             subagents: false,
         }
     }

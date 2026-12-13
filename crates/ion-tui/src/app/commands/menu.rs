@@ -84,7 +84,13 @@ impl Menu {
             let query = self.query.to_lowercase();
             self.all_rows
                 .iter()
-                .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
+                .filter(|row| {
+                    if query.is_empty() {
+                        !matches!(row.id, Choice::Setting(s) if s.startup())
+                    } else {
+                        row.label.to_lowercase().contains(&query)
+                    }
+                })
                 .cloned()
                 .collect()
         };
@@ -133,6 +139,15 @@ impl Menu {
     }
 
     pub(super) fn key(&mut self, key: Key) -> Option<Choice> {
+        if self.kind == MenuKind::Settings && key == Key::Tab {
+            if self.query == "Startup" {
+                self.query.clear();
+            } else {
+                self.query = "Startup".into();
+            }
+            self.query_changed();
+            return None;
+        }
         // Settings are local and their rows never change asynchronously.
         if self.kind == MenuKind::Settings
             && (matches!(key, Key::Enter | Key::Left | Key::Right)

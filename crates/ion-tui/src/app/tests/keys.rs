@@ -12,6 +12,23 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 }
 
 #[test]
+fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
+    let mut app = TuiApp::new(80, 20);
+    let mode = app.mode();
+    feed(&mut app, b"/settings\r\t\r\x1b[B\r");
+    let prefs = app.ui_prefs();
+    assert!(prefs.default_fullscreen && prefs.compaction_hints && prefs.auto_compact);
+    assert_eq!(app.mode(), mode);
+    assert_eq!(app.next_action(), Some(Action::SaveUiPrefs(prefs)));
+    feed(&mut app, b"\x03");
+    app.step(TermEvent::Key(Key::ToggleFullscreen), None)
+        .unwrap();
+    assert_ne!(app.mode(), mode);
+    assert_eq!(app.ui_prefs(), prefs);
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn inline_pages_follow_visual_rows_without_recalling_an_older_prompt() {
     let mut app = TuiApp::new(80, 12);
     app.composer.remember("old".into()).unwrap();

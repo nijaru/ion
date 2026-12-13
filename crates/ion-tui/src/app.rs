@@ -127,6 +127,9 @@ pub struct TuiApp {
     tool_display: ToolDisplay,
     status_options: StatusOptions,
     auto_compact: bool,
+    default_fullscreen: bool,
+    compaction_hints: bool,
+    hints_override: Option<bool>,
     subagents: bool,
     pending_row: Option<inline::PendingRow>,
     live_rows: LiveRows,
@@ -190,6 +193,9 @@ impl TuiApp {
             tool_display: ToolDisplay::default(),
             status_options: StatusOptions::default(),
             auto_compact: UiPrefs::default().auto_compact,
+            default_fullscreen: false,
+            compaction_hints: false,
+            hints_override: None,
             subagents: false,
             pending_row: None,
             live_rows: LiveRows::default(),
@@ -242,6 +248,9 @@ impl TuiApp {
             show_cache_hit: self.status_options.show_cache_hit,
             show_thinking: self.thinking,
             auto_compact: self.auto_compact,
+            default_fullscreen: self.default_fullscreen,
+            compaction_hints: self.compaction_hints,
+            hints_override: self.hints_override,
             subagents: self.subagents,
         }
     }
@@ -263,6 +272,9 @@ impl TuiApp {
         };
         self.thinking = prefs.show_thinking;
         self.auto_compact = prefs.auto_compact;
+        self.default_fullscreen = prefs.default_fullscreen;
+        self.compaction_hints = prefs.compaction_hints;
+        self.hints_override = prefs.hints_override;
         self.subagents = prefs.subagents;
         self.scheduler.immediate();
     }

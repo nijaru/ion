@@ -53,6 +53,9 @@ fn prefs(cfg: &super::Config) -> UiPrefs {
         show_cache_hit: cfg.ui.show_cache_hit,
         show_thinking: cfg.ui.show_thinking,
         auto_compact: cfg.compaction.enabled,
+        default_fullscreen: cfg.ui.fullscreen,
+        compaction_hints: cfg.compaction.hints,
+        hints_override: None,
         subagents: false,
     }
 }
@@ -371,7 +374,16 @@ impl TuiHost for Host<'_> {
     }
 
     fn ui_prefs(&self) -> UiPrefs {
-        self.prefs.get()
+        let t = &self.cli.tuning;
+        let hints_override = if t.no_compaction || t.no_compaction_hints {
+            Some(false)
+        } else {
+            t.compaction_hints.then_some(true)
+        };
+        UiPrefs {
+            hints_override,
+            ..self.prefs.get()
+        }
     }
 
     fn auto_compact_locked(&self) -> bool {
@@ -395,6 +407,14 @@ impl TuiHost for Host<'_> {
             .home
             .update_config::<_, ConfigError>(|cfg| {
                 let ui = &mut cfg.ui;
+                if prefs.default_fullscreen != before.default_fullscreen {
+                    ui.fullscreen = prefs.default_fullscreen;
+                }
+                if prefs.compaction_hints != before.compaction_hints
+                    && self.ui_prefs().hints_override.is_none()
+                {
+                    cfg.compaction.hints = prefs.compaction_hints;
+                }
                 if prefs.group_tools != before.group_tools {
                     ui.group_tools = prefs.group_tools;
                 }

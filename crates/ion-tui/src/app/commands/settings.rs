@@ -12,10 +12,12 @@ pub(in crate::app) enum Setting {
     ShowThinking,
     AutoCompact,
     Subagents,
+    Fullscreen,
+    Hints,
 }
 
 impl Setting {
-    const ALL: [(Self, &'static str, &'static str); 7] = [
+    const ALL: [(Self, &'static str, &'static str); 9] = [
         (
             Self::GroupTools,
             "Tool grouping",
@@ -51,7 +53,21 @@ impl Setting {
             "Subagents",
             "Allow delegation to child sessions",
         ),
+        (
+            Self::Fullscreen,
+            "Startup: Default fullscreen",
+            "Next launch unless --inline or --fullscreen; F10 is temporary",
+        ),
+        (
+            Self::Hints,
+            "Startup: Compaction hints",
+            "Send context usage hints to the model on future launches",
+        ),
     ];
+
+    pub(super) fn startup(self) -> bool {
+        matches!(self, Self::Fullscreen | Self::Hints)
+    }
 
     fn flag(self, prefs: &mut UiPrefs) -> &mut bool {
         match self {
@@ -62,10 +78,17 @@ impl Setting {
             Self::ShowThinking => &mut prefs.show_thinking,
             Self::AutoCompact => &mut prefs.auto_compact,
             Self::Subagents => &mut prefs.subagents,
+            Self::Fullscreen => &mut prefs.default_fullscreen,
+            Self::Hints => &mut prefs.compaction_hints,
         }
     }
 
     pub fn value(self, mut prefs: UiPrefs) -> &'static str {
+        if self == Self::Hints
+            && let Some(on) = prefs.hints_override
+        {
+            return if on { "on" } else { "off" };
+        }
         if *self.flag(&mut prefs) { "on" } else { "off" }
     }
 
@@ -80,7 +103,11 @@ impl TuiApp {
             .into_iter()
             .map(|(setting, label, _)| PickerRow {
                 id: Choice::Setting(setting),
-                label: label.into(),
+                label: if setting == Setting::Hints && self.hints_override.is_some() {
+                    format!("{label} (CLI locked {})", setting.value(self.ui_prefs()))
+                } else {
+                    label.into()
+                },
                 available: match setting {
                     Setting::AutoCompact => !self.auto_compact_locked,
                     Setting::Subagents => !self.subagents_locked,
@@ -90,11 +117,18 @@ impl TuiApp {
             .collect();
         self.status = None;
         self.open_menu(MenuKind::Settings, rows, None);
+        if let Some(menu) = &mut self.menu {
+            menu.filter(None);
+        }
     }
 
     pub(in crate::app) fn toggle_setting(&mut self, setting: Setting) {
         if setting == Setting::AutoCompact && self.auto_compact_locked {
             self.status = Some("Auto-compaction disabled by --no-compaction".into());
+            return;
+        }
+        if setting == Setting::Hints && self.hints_override.is_some() {
+            self.status = Some("Compaction hints locked by command-line flags".into());
             return;
         }
         if setting == Setting::Subagents {

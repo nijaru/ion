@@ -281,7 +281,7 @@ impl Footer {
                 (true, true) => "Enter toggle · Esc clear",
                 (true, false) => "Enter toggle · Esc back",
                 (false, true) => "↑↓ · Enter/←/→/Space toggle · Esc clear",
-                (false, false) => "↑↓ · Enter/←/→/Space toggle · Esc back",
+                (false, false) => "Tab startup · Enter toggle · Esc back",
             },
             MenuKind::Model if let Some(hint) = menu.description() => {
                 if tall && width(hint, w) > usize::from(w) {
