@@ -167,6 +167,7 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
     .open_or_create(&db)
     .await
     .unwrap();
+    let id = session.id().clone();
     let (mut rx, tx) = duplex(8);
     let (cancel, stop) = oneshot::channel();
     let run = run_to(
@@ -207,14 +208,15 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
     assert_eq!(events[0]["event"], "committed");
     assert_eq!(events.last().unwrap()["event"], "turn_settled");
     assert_eq!(events.last().unwrap()["outcome"], "Stopped");
+    assert_eq!(events.last().unwrap()["session_id"], json!(id));
+    let records = SqliteHistory::open(db).unwrap().page(Seq(0), 16).unwrap();
+    let emitted: Vec<_> = events[..events.len() - 1]
+        .iter()
+        .filter_map(|event| event.get("record"))
+        .collect();
+    assert_eq!(json!(emitted), json!(records));
     assert!(matches!(
-        SqliteHistory::open(db)
-            .unwrap()
-            .page(Seq(0), 16)
-            .unwrap()
-            .last()
-            .unwrap()
-            .entry,
+        records.last().unwrap().entry,
         Entry::TurnEnded {
             outcome: TurnOutcome::Stopped,
             ..
@@ -346,7 +348,7 @@ async fn recovery_settles_before_the_follow_up_is_admitted() {
     );
     assert_eq!(
         rows.last().unwrap(),
-        &json!({"event":"turn_settled","type":"done","turn":2,"outcome":"Completed",
+        &json!({"event":"turn_settled","session_id":"recovery","type":"done","turn":2,"outcome":"Completed",
             "usage":{"input":0,"output":0,"cache_read":0,"cache_write":0}})
     );
 }

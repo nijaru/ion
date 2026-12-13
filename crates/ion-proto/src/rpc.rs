@@ -1,7 +1,9 @@
 mod history;
 mod types;
 
-pub use types::{Command, ErrorCode, Notification, OversizedEntry, Reply, Request, Response};
+pub use types::{
+    Command, CompactOutcome, ErrorCode, Notification, OversizedEntry, Reply, Request, Response,
+};
 
 use std::{future::pending, io};
 
@@ -171,6 +173,7 @@ async fn commands(
     // blocking the reader behind a pending data request.
     // EOF discards outstanding reply waits, not admitted work.
     let mut line = Line::default();
+    let follow_ups = tokio::sync::Mutex::new(());
     let mut in_flight: InFlight<'_> = futures_util::stream::FuturesUnordered::new();
     let mut pending = 0usize;
     loop {
@@ -245,11 +248,19 @@ async fn commands(
                     }
                     cmd => {
                         let tx = tx.clone();
+                        let queue = &follow_ups;
                         in_flight.push(Box::pin(async move {
                             if matches!(cmd, Command::Interrupt) {
                                 let buf = dispatch(session, id, cmd).await?;
                                 tx.send(buf).await.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
                             } else {
+                                // Keep the FIFO inside the pending byte/count budget. Only
+                                // its head may reserve a reply while waiting for settlement.
+                                let _head = if matches!(cmd, Command::FollowUp { .. }) {
+                                    Some(queue.lock().await)
+                                } else {
+                                    None
+                                };
                                 let slot = tx
                                     .reserve()
                                     .await
@@ -300,8 +311,22 @@ async fn eof(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<(), ProtoError>
 }
 
 async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
+    let follow_up = matches!(cmd, Command::FollowUp { .. });
     let out = match cmd {
-        Command::Submit { key, text, images } => {
+        Command::Compact { instructions } => {
+            use ion_runtime::CompactOutcome as Outcome;
+            let outcome = match session.compact(instructions).await? {
+                Outcome::Compacted => CompactOutcome::Compacted,
+                Outcome::LocalFallback => CompactOutcome::LocalFallback,
+                Outcome::NothingToCompact => CompactOutcome::NothingToCompact,
+                Outcome::Cancelled => CompactOutcome::Cancelled,
+            };
+            Response::Compacted { outcome }
+        }
+        Command::FollowUp { key, text, images } | Command::Submit { key, text, images } => {
+            if follow_up && let Some(turn) = session.status_detail().await?.running_turn() {
+                session.wait_task(turn).await?;
+            }
             let msg = input(text, images);
             let adm = match key {
                 Some(key) => session.submit_keyed(key, msg).await?,
@@ -363,6 +388,7 @@ async fn run(session: &Session, cmd: Command) -> Result<Response, ProtoError> {
         Command::Status => {
             let st = session.status_detail().await?;
             Response::Status {
+                session_id: session.id().clone(),
                 rev: st.rev,
                 active_turn: st.active_turn(),
                 passive: st.passive(),

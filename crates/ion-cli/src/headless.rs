@@ -88,6 +88,8 @@ pub async fn run_to(
     stop: impl Future<Output = Stop>,
 ) -> Result<u8> {
     let mut out = Output {
+        session_id: session.id().clone(),
+        defer: false,
         stdout,
         json,
         filter: (tty && !json).then(Filter::default),
@@ -210,7 +212,11 @@ async fn drive(
             reason = stop.as_mut() => {
                 *interrupted = Some(reason);
                 session.interrupt().await?;
-                session.wait_task(turn).await?
+                let end = session.wait_task(turn).await?;
+                // A blocked JSON pipe must not retain the writer lease during shutdown.
+                out.defer = true;
+                replay(session, out).await?;
+                end
             }
             res = notices(session, &mut obs, turn, out) => res?,
         };
@@ -310,6 +316,7 @@ enum Event<'a> {
     TurnSettled {
         #[serde(rename = "type")]
         kind: &'static str,
+        session_id: ion_core::SessionId,
         usage: Usage,
         turn: TurnId,
         outcome: &'a TurnOutcome,
@@ -320,6 +327,8 @@ enum Event<'a> {
 }
 
 struct Output<W> {
+    session_id: ion_core::SessionId,
+    defer: bool,
     stdout: W,
     json: bool,
     filter: Option<Filter>,
@@ -372,12 +381,15 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         if self.json {
             serde_json::to_writer(&mut self.frame, &event)?;
             self.frame.push(b'\n');
-            tokio::time::timeout(OUTPUT_TIMEOUT, self.complete_frame()).await??;
+            if !self.defer {
+                tokio::time::timeout(OUTPUT_TIMEOUT, self.complete_frame()).await??;
+            }
         }
         Ok(())
     }
 
     async fn settled(&mut self, end: &TurnSummary) -> Result<()> {
+        self.defer = false;
         self.complete_frame().await?;
         if self.settled == Some(end.turn) {
             return Ok(());
@@ -385,6 +397,7 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         self.settled = Some(end.turn);
         self.event(Event::TurnSettled {
             kind: "done",
+            session_id: self.session_id.clone(),
             usage: end.usage,
             turn: end.turn,
             outcome: &end.outcome,

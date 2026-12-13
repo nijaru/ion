@@ -19,6 +19,17 @@ pub enum Command {
         #[serde(default)]
         images: Vec<ImageData>,
     },
+    /// Wait in FIFO order for task settlement. Only `Admitted` confirms custody.
+    FollowUp {
+        key: Option<RequestKey>,
+        text: String,
+        #[serde(default)]
+        images: Vec<ImageData>,
+    },
+    Compact {
+        #[serde(alias = "custom_instructions")]
+        instructions: Option<String>,
+    },
     Steer {
         turn: TurnId,
         key: Option<RequestKey>,
@@ -73,7 +84,11 @@ pub enum Response {
         next_after: Seq,
         truncated_frame: bool,
     },
+    Compacted {
+        outcome: CompactOutcome,
+    },
     Status {
+        session_id: ion_core::SessionId,
         rev: Seq,
         active_turn: Option<TurnId>,
         passive: bool,
@@ -102,6 +117,15 @@ pub struct OversizedEntry {
     pub turn: Option<TurnId>,
     pub bytes: usize,
     pub artifact_id: Option<ArtifactId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactOutcome {
+    Compacted,
+    LocalFallback,
+    NothingToCompact,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

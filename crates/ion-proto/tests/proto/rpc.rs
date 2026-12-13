@@ -7,6 +7,73 @@ use ion_runtime::{CloseMode, ToolOutput, fn_tool};
 use super::*;
 
 #[tokio::test]
+async fn follow_ups_wait_in_order_without_blocking_status() {
+    let (provider, start, go) = gated(vec![say("one"), say("two"), say("three")]);
+    let rt = Runtime::builder(provider, model()).build().unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let id = session.id().clone();
+    let (mut client, task) = rpc(session, 4096);
+    for key in ["a", "b", "c"] {
+        client
+            .send(json!({"id":key,"cmd":"follow_up","key":key,"text":key}))
+            .await;
+        if key == "a" {
+            assert_eq!(client.reply(key).await["turn"], 1);
+            started(&start).await;
+        }
+    }
+    client.send(json!({"id":"s","cmd":"status"})).await;
+    let status = client.reply("s").await;
+    assert_eq!(status["session_id"], json!(id));
+    assert_eq!(status["active_turn"], 1);
+    client.send(json!({"id":"busy","cmd":"compact"})).await;
+    let busy = client.reply("busy").await;
+    assert_eq!(busy["type"], "error");
+    assert_eq!(busy["code"], "runtime");
+    for (key, turn) in [("b", 2), ("c", 3)] {
+        go.add_permits(1);
+        let reply = client.reply(key).await;
+        assert_eq!(reply["type"], "admitted");
+        assert_eq!(reply["turn"], turn);
+        started(&start).await;
+    }
+    go.add_permits(1);
+    client
+        .send(json!({"id":"end","cmd":"close","mode":"drain"}))
+        .await;
+    assert_eq!(client.reply("end").await["type"], "closed");
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn compact_reports_outcome_and_passes_instructions() {
+    let script = Arc::new(ScriptedProvider::new([say("answer"), say("summary")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    client.send(json!({"id":"empty","cmd":"compact"})).await;
+    assert_eq!(client.reply("empty").await["outcome"], "nothing_to_compact");
+    client.send(json!({"cmd":"submit","text":"hello"})).await;
+    client.find(|m| m["type"] == "turn_settled").await;
+    client
+        .send(json!({"id":"c","cmd":"compact","instructions":"keep paths"}))
+        .await;
+    assert_eq!(
+        client.reply("c").await,
+        json!({"id":"c","type":"compacted","outcome":"compacted"})
+    );
+    let requests = script.requests();
+    let ContentPart::Text(prompt) = &requests[1].messages[0].parts[0] else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(prompt).unwrap()["custom_instructions"],
+        "keep paths"
+    );
+    drop(client);
+    joined(task).await;
+}
+
+#[tokio::test]
 async fn admission_is_immediate_keyed_and_observable() {
     let (provider, start, go) = gated(vec![say("done")]);
     let rt = Runtime::builder(provider, model())

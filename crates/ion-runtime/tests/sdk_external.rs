@@ -96,7 +96,8 @@ async fn tier1_prompt_and_tier2_keyed_submission_via_public_api() {
 const PROBE_MAIN: &str = r#"
 use ion_runtime::{
     Admission, ContentPart, Message, ModelId, ModelRef, ProviderId, RequestKey, Response, Role,
-    Runtime, RuntimeError, ScriptedProvider, StopReason, Usage,
+    Runtime, RuntimeError, ScriptedProvider, StopReason, Usage, TurnOutcome, Notice,
+    ModelProvider, Request, StreamFuture,
 };
 
 fn model() -> ModelRef {
@@ -137,12 +138,36 @@ async fn tier2() -> Result<(), RuntimeError> {
         role: Role::User,
         parts: vec![ContentPart::Text("hello".into())],
     };
-    match session.submit_keyed(key, input).await? {
+    let admission = session.submit_keyed(key, input).await?;
+    let turn = admission.turn();
+    match admission {
         Admission::Started(turn) => println!("tier2: started turn {turn:?}"),
         Admission::Existing { receipt, .. } => println!("tier2: existing turn {:?}", receipt.turn),
     }
-    let report = session.close().await?;
-    println!("tier2 cleanup errors: {}", report.cleanup_errors.len());
+    assert_eq!(session.wait_task(turn).await?.outcome, TurnOutcome::Completed);
+    assert!(session.close().await?.cleanup_errors.is_empty());
+    Ok(())
+}
+
+struct Waiting;
+impl ModelProvider for Waiting {
+    fn stream(&self, _: Request) -> StreamFuture<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
+async fn interrupt() -> Result<(), RuntimeError> {
+    let rt = Runtime::builder(Waiting, model()).build()?;
+    let session = rt.open_memory().await?;
+    let mut obs = session.observe();
+    let turn = session.submit(Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text("stop me".into())],
+    }).await?.turn();
+    assert!(matches!(obs.recv().await, Some(Notice::Committed(_))));
+    assert!(session.interrupt().await?.cleanup_errors.is_empty());
+    assert_eq!(session.wait_task(turn).await?.outcome, TurnOutcome::Stopped);
+    assert!(session.close().await?.cleanup_errors.is_empty());
     Ok(())
 }
 
@@ -150,6 +175,7 @@ async fn tier2() -> Result<(), RuntimeError> {
 async fn main() -> Result<(), RuntimeError> {
     tier1().await?;
     tier2().await?;
+    interrupt().await?;
     let rt = Runtime::builder(ScriptedProvider::new([reply("done")]), model()).build()?;
     let mut agent = ion_runtime::Agent::memory(&rt).await?;
     let mut feed = agent.follow(ion_runtime::Seq(0));

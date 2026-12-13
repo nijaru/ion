@@ -32,3 +32,39 @@ if err=$("$ion" -p "" </dev/null 2>&1); then
 fi
 [[ $err == *"non-empty prompt"* ]]
 [[ -z $(find "$ION_HOME/sessions" -name '*.db' -print) ]]
+
+# EOF cancels pending RPC replies, so keep stdin open through the handshake.
+python3 - "$ion" <<'PY'
+import json, signal, subprocess, sys
+
+
+def timeout(*_):
+    raise TimeoutError("protocol startup timed out")
+
+
+def probe(mode, request):
+    with subprocess.Popen([sys.argv[1], mode], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        signal.alarm(10)
+        try:
+            print(json.dumps(request), file=proc.stdin, flush=True)
+            reply = json.loads(proc.stdout.readline())
+            proc.stdin.close()
+            if proc.wait() or reply.get("id") != request["id"]:
+                raise RuntimeError(reply)
+            return reply
+        finally:
+            signal.alarm(0)
+            if proc.poll() is None:
+                proc.kill()
+
+
+signal.signal(signal.SIGALRM, timeout)
+status = probe("rpc", {"id": "smoke", "cmd": "status"})
+if status["type"] != "status" or not status["session_id"]:
+    raise RuntimeError(status)
+init = probe("acp", {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                     "params": {"protocolVersion": 1}})
+if init["result"]["protocolVersion"] != 1:
+    raise RuntimeError(init)
+PY

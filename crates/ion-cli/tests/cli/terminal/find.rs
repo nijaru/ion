@@ -51,12 +51,10 @@ async fn transcript_find_scans_the_journal_and_jumps_to_a_match() {
     // Enter jumps to the hit; the matching row becomes visible.
     tty.send("\r").await;
     tty.until("FINDME_DEEP_MARKER").await;
-    // Esc closes search, then leaves the viewer, before /quit reaches the
-    // composer. Pause so each lone Esc resolves instead of coalescing.
     tty.send("\x1b").await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tty.until("Ctrl+Shift+F find").await;
     tty.send("\x1b").await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tty.until("\x1b[?1049l").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }
