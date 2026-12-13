@@ -168,10 +168,10 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     };
     setup
         .close_with(async |scope| {
+            let stdout = headless.then(stdio::stdout).transpose()?;
             let initial = scope.borrow().mcp();
             let mut session = setup.open(open, initial.as_ref()).await?;
-            if headless {
-                let out = stdio::stdout()?;
+            if let Some(out) = stdout {
                 return headless::run_to(
                     session,
                     prompts,
