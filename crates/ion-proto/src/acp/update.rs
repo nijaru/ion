@@ -122,12 +122,7 @@ impl Updates {
                 images,
                 ..
             } => {
-                let status = if *status == ToolStatus::Ok {
-                    "completed"
-                } else {
-                    "failed"
-                };
-                let body = bounded_tool_result(id, *occ, status, model_view, images);
+                let body = bounded_tool_result(id, *occ, *status, model_view, images);
                 update(tx, id, body).await?;
             }
             _ => {}
@@ -157,10 +152,16 @@ async fn pending(
 fn bounded_tool_result(
     id: &str,
     occ: OccurrenceId,
-    status: &str,
+    status: ToolStatus,
     model_view: &str,
     images: &[ion_wire::ImageData],
 ) -> Value {
+    let mut text = status.result_text(model_view.into());
+    let status = if status == ToolStatus::Ok {
+        "completed"
+    } else {
+        "failed"
+    };
     let tool_id = call_id(occ);
     let make = |text: &str, imgs: &[ion_wire::ImageData]| {
         let mut content = vec![json!({
@@ -177,22 +178,22 @@ fn bounded_tool_result(
             "content": content
         })
     };
-    let full = make(model_view, images);
+    let full = make(&text, images);
     if fits(id, &full) {
         return full;
     }
-    let note = if images.is_empty() {
-        String::new()
-    } else if model_view.is_empty() {
-        "[Image omitted: exceeds ACP frame limit]".into()
-    } else {
-        format!("{model_view}\n[Image omitted: exceeds ACP frame limit]")
-    };
-    let candidate = if images.is_empty() { model_view } else { &note };
-    let without_images = make(candidate, &[]);
-    if fits(id, &without_images) {
-        return without_images;
+    if !images.is_empty() {
+        if !text.is_empty() {
+            text.to_mut().push('\n');
+        }
+        text.to_mut()
+            .push_str("[Image omitted: exceeds ACP frame limit]");
+        let without_images = make(&text, &[]);
+        if fits(id, &without_images) {
+            return without_images;
+        }
     }
+    let candidate = text.as_ref();
     const SUFFIX: &str = "\n[Tool output truncated: exceeds ACP frame limit]";
     let mut lo = 0;
     let mut hi = candidate.len();

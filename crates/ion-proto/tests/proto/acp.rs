@@ -106,6 +106,17 @@ async fn lifecycle_streams_tool_and_text_updates_cancels_and_loads_passively() {
     client
         .send(json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":id}}))
         .await;
+    let (msg, _) = client
+        .find(|msg| msg["params"]["update"]["status"] == "failed")
+        .await;
+    let cancelled = &msg["params"]["update"];
+    assert_eq!(cancelled["sessionUpdate"], "tool_call_update");
+    assert!(
+        cancelled["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Tool outcome unknown; verify before retrying.")
+    );
     assert_eq!(
         client.reply("p2").await["result"]["stopReason"],
         "cancelled"
@@ -179,6 +190,7 @@ async fn lifecycle_streams_tool_and_text_updates_cancels_and_loads_passively() {
             .iter()
             .any(|m| m["sessionUpdate"] == "tool_call_update" && m["status"] == "in_progress")
     );
+    assert!(updates.contains(cancelled));
     client.send(prompt("paused", &id, "new work")).await;
     let err = client.reply("paused").await;
     assert_eq!(err["error"]["code"], -32603);

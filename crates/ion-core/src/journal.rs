@@ -1,7 +1,7 @@
 mod fold;
 mod mem;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use ion_wire::{ImageData, Message, StopReason, Usage};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,17 @@ pub enum ToolStatus {
     Error,
     Skipped,
     Unknown,
+}
+
+impl ToolStatus {
+    /// Preserve uncertainty on protocols with only success and failure outcomes.
+    pub fn result_text(self, text: Cow<'_, str>) -> Cow<'_, str> {
+        if self == Self::Unknown {
+            format!("Tool outcome unknown; verify before retrying.\n{text}").into()
+        } else {
+            text
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
