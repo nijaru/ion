@@ -331,9 +331,7 @@ impl TuiHost for Host<'_> {
         } else {
             &self.cli.models
         };
-        let mut rows = self.model_rows(&cfg);
-        models::restrict(&mut rows, scope);
-        Ok(rows)
+        Ok(models::cycle_order(self.model_rows(&cfg), scope))
     }
 
     async fn discover_models(&self) {

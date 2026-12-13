@@ -4,6 +4,23 @@ use super::{
 };
 
 #[tokio::test]
+async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        ["a", "b", "c"].map(|m| route(m, "127.0.0.1:1")).to_vec(),
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--models", "a,local/c,local/*"]));
+    tty.ready().await;
+    for (key, model) in [("\x10", "c"), ("\x10", "b"), ("\x10", "a"), ("\x1bp", "b")] {
+        tty.send(key).await;
+        updated(&home, model, None).await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn qualified_cycle_scope_does_not_limit_the_full_picker() {
     let cli = Cli::new();
     let mut peer = route("local/test", "127.0.0.1:1");

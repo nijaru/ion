@@ -75,9 +75,14 @@ pub(super) fn route_key(route: &Route) -> String {
     format!("{}/{}", route.provider, route.model)
 }
 
-pub(super) fn restrict(rows: &mut Vec<PickerRow<String>>, patterns: &[String]) {
+pub(super) fn cycle_order(
+    mut rows: Vec<PickerRow<String>>,
+    patterns: &[String],
+) -> Vec<PickerRow<String>> {
+    // Persisting a discovered route moves it into the saved list, not the cycle order.
+    rows.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     if patterns.is_empty() {
-        return;
+        return rows;
     }
     // A qualified choice must not also select a different provider's literal model ID.
     let patterns: Vec<_> = patterns
@@ -88,13 +93,17 @@ pub(super) fn restrict(rows: &mut Vec<PickerRow<String>>, patterns: &[String]) {
             (p, qualified)
         })
         .collect();
-    rows.retain(|row| {
+    let mut groups = vec![Vec::new(); patterns.len()];
+    for row in rows {
         let id = row.id.to_ascii_lowercase();
         let model = id.split_once('/').map_or(id.as_str(), |(_, m)| m);
-        patterns.iter().any(|(p, qualified)| {
+        if let Some(i) = patterns.iter().position(|(p, qualified)| {
             matches_pattern(p, &id) || (!qualified && matches_pattern(p, model))
-        })
-    });
+        }) {
+            groups[i].push(row);
+        }
+    }
+    groups.into_iter().flatten().collect()
 }
 
 // Model IDs are matched case-insensitively, with '*' as the only wildcard.
@@ -124,7 +133,7 @@ fn matches_pattern(pattern: &str, id: &str) -> bool {
 
 #[test]
 fn qualified_scope_wins_even_when_the_route_is_unavailable() {
-    let mut rows: Vec<_> = [
+    let rows = [
         "local/test",
         "peer/local/test",
         "peer/vendor/model",
@@ -137,8 +146,8 @@ fn qualified_scope_wins_even_when_the_route_is_unavailable() {
         available: id != "local/test",
     })
     .collect();
-    restrict(
-        &mut rows,
+    let rows = cycle_order(
+        rows,
         &["LOCAL/test".into(), "vendor/model".into(), "te*t".into()],
     );
     assert_eq!(

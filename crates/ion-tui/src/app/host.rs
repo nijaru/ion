@@ -191,6 +191,7 @@ pub trait TuiHost {
         None
     }
 
+    /// Routes in cycling order, independent of the full picker's display order.
     fn cycle_models(&self) -> Result<Vec<PickerRow<String>>, String> {
         Ok(self.models())
     }

@@ -34,14 +34,12 @@ pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
 }
 
 fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
-    let mut rows: Vec<_> = host
-        .cycle_models()?
-        .into_iter()
-        .filter(|r| r.available)
+    let rows = host.cycle_models()?;
+    let mut seen = std::collections::HashSet::new();
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|r| r.available && seen.insert(&r.id))
         .collect();
-    // Persisting a discovered route moves it into the saved list, not the cycle order.
-    rows.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    rows.dedup_by(|a, b| a.id == b.id);
     let n = rows.len();
     let active = app
         .footer
@@ -58,7 +56,7 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
         (None, true) => n - 1,
         (None, false) => 0,
     };
-    Ok(rows.swap_remove(i).id)
+    Ok(rows[i].id.clone())
 }
 
 fn exact<'a>(rows: &'a [crate::PickerRow<String>], query: &str) -> Option<&'a str> {

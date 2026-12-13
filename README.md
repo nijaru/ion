@@ -58,7 +58,9 @@ resolve their recorded route exactly, never by a fuzzy model search. If two loca
 same provider/model ID, configure the intended endpoint with `ion use` before
 selecting it. Limit cycling with `--models 'openai-codex/*,local/test'` or
 the `enabled_models` array in `$ION_HOME/config.json` (empty means all).
-The full model picker remains available.
+`Ctrl+P` follows pattern order. Each route appears under its first matching
+pattern, sorted by `provider/model` within that group. `Ctrl+L` still opens
+the full picker. Search with terms like `astra openai` or type a qualified ID.
 
 Reopening a settled session uses its last explicit model selection or model
 turn, whichever came later, resolved against today’s route configuration. `--model` overrides
