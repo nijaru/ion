@@ -301,7 +301,7 @@ async fn stdio_credentials_are_passed_only_when_allowed() {
         let entries = session.page(Seq(0), 128).await.unwrap();
         assert!(entries.iter().any(|r| matches!(&r.entry,
             Entry::ToolResult { tool, model_view, status: ToolStatus::Ok, .. } if tool == ECHO
-                && serde_json::from_str::<Value>(model_view).unwrap()["structuredContent"]["text"] == expected)));
+                && serde_json::from_str::<Value>(model_view.lines().last().unwrap()).unwrap()["text"] == expected)));
         session.close().await.unwrap();
         mcp.close().await.unwrap();
     }

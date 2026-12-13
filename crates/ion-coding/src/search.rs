@@ -170,7 +170,7 @@ fn traverse(
     }
     let root = root.canonicalize()?;
     let mut rules = ignore::parents(&root);
-    let mut dirs = vec![enter(root.clone(), &mut rules, mode, cancel)?];
+    let mut dirs = vec![enter(root.clone(), &mut rules, 0, mode, cancel)?];
     while let Some(dir) = dirs.last_mut() {
         crate::file::check_cancel(cancel)?;
         let Some((name, meta)) = dir.entries.next() else {
@@ -179,7 +179,8 @@ fn traverse(
             continue;
         };
         let path = dir.path.join(name);
-        if ignore::excluded(&rules, &path, meta.is_dir()) {
+        let start = dir.start;
+        if ignore::excluded(&rules[start..], &path, meta.is_dir()) {
             continue;
         }
         if meta.is_dir() {
@@ -188,7 +189,7 @@ fn traverse(
             {
                 continue;
             }
-            match enter(path, &mut rules, mode, cancel) {
+            match enter(path, &mut rules, start, mode, cancel) {
                 Ok(dir) => dirs.push(dir),
                 Err(_) => mode.missed(),
             }
@@ -219,11 +220,13 @@ struct Dir {
     path: PathBuf,
     entries: std::vec::IntoIter<(OsString, FileType)>,
     rules: usize,
+    start: usize,
 }
 
 fn enter(
     path: PathBuf,
     rules: &mut Vec<ignore::Rule>,
+    start: usize,
     mode: &mut Walk,
     cancel: &CancellationToken,
 ) -> io::Result<Dir> {
@@ -231,6 +234,7 @@ fn enter(
     let n = rules.len();
     rules.extend(ignore::read(&path));
     Ok(Dir {
+        start: if path.join(".git").exists() { n } else { start },
         path,
         entries,
         rules: n,
@@ -313,7 +317,7 @@ pub(crate) struct Output {
     cap: usize,
     limit: usize,
     count: usize,
-    truncated: bool,
+    truncated: Option<&'static str>,
 }
 
 impl Output {
@@ -331,14 +335,18 @@ impl Output {
             cap: budget.min(crate::CAP),
             limit,
             count: 0,
-            truncated: false,
+            truncated: None,
         })
     }
 
     pub(crate) fn push(&mut self, row: &str) -> bool {
         let extra = row.len().saturating_add(usize::from(self.count != 0));
         if self.count == self.limit || self.text.len().saturating_add(extra) > self.cap {
-            self.truncated = true;
+            self.truncated = Some(if self.count == self.limit {
+                "result limit"
+            } else {
+                "byte budget"
+            });
             return false;
         }
         if self.count != 0 {
@@ -350,7 +358,7 @@ impl Output {
     }
 
     pub(crate) fn omit(&mut self) {
-        self.truncated = true;
+        self.truncated = Some("match limit");
     }
 
     pub(crate) fn finish_search(mut self, empty: &str, skipped: usize) -> ToolOutput {
@@ -363,13 +371,16 @@ impl Output {
             "files or directories"
         };
         let detail = format!("[Search incomplete: could not scan {skipped} {kind}]");
-        let truncated = "[Search incomplete; results truncated]";
-        let note = if !self.truncated
+        let truncated = format!(
+            "[Search incomplete; results truncated: {}]",
+            self.truncated.unwrap_or("byte budget")
+        );
+        let note: &str = if self.truncated.is_none()
             && self.text.len() + detail.len() + usize::from(!self.text.is_empty()) <= self.cap
         {
             &detail
         } else if truncated.len() <= self.cap {
-            truncated
+            &truncated
         } else if self.cap >= "[Search incomplete]".len() {
             "[Search incomplete]"
         } else {
@@ -394,8 +405,18 @@ impl Output {
     }
 
     pub(crate) fn finish(mut self, empty: &str) -> ToolOutput {
-        if self.truncated {
-            self.footer("[Results truncated]");
+        if let Some(reason) = self.truncated {
+            let note = format!("[Results truncated: {reason}]");
+            if note.len() <= self.cap {
+                self.footer(&note);
+            } else {
+                let short = match reason {
+                    "byte budget" => "[bytes]",
+                    "match limit" => "[matches]",
+                    _ => "[results]",
+                };
+                self.footer(&short[..short.len().min(self.cap)]);
+            }
         } else if self.text.is_empty() {
             self.text
                 .push_str(&empty[..empty.floor_char_boundary(self.cap)]);

@@ -64,13 +64,32 @@ impl Toolbox {
             if input.get("args").is_some() {
                 return Err(ToolError::InvalidArgs("args requires a tool name".into()));
             }
+            let query = input["query"].as_str().unwrap_or_default().to_lowercase();
+            let offset = input["offset"].as_u64().unwrap_or_default();
+            let offset = usize::try_from(offset).unwrap_or(usize::MAX);
             let mut names = p
                 .tools
                 .specs()
-                .filter(|t| available(&t.name))
-                .map(|t| &t.name);
-            let tools: Vec<_> = names.by_ref().take(128).collect();
-            serde_json::to_string(&json!({"tools":tools,"truncated":names.next().is_some()}))
+                .filter(|t| {
+                    available(&t.name)
+                        && (query.is_empty() || t.name.to_lowercase().contains(&query))
+                })
+                .map(|t| &t.name)
+                .skip(offset);
+            let mut tools: Vec<_> = names.by_ref().take(128).collect();
+            let mut more = names.next().is_some();
+            loop {
+                let mut page = json!({"tools":tools,"truncated":more});
+                if more {
+                    page["next_offset"] = json!(offset + tools.len());
+                }
+                let text = page.to_string();
+                if text.len() <= cap || tools.len() <= 1 {
+                    break Ok(text);
+                }
+                tools.truncate(tools.len() / 2);
+                more = true;
+            }
         }
         .map_err(|err| ToolError::Failed(err.to_string()))?;
         if result.len() > cap {
@@ -89,8 +108,8 @@ impl Tool for Toolbox {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "toolbox".into(),
-            description: "List active optional tools with {}. Pass name alone for the exact schema, or name and args to run one (use args: {} for no arguments).".into(),
-            schema: json!({"type":"object","properties":{"name":{"type":"string","minLength":1},"args":{"type":"object"}},"additionalProperties":false}),
+            description: "List active optional tools with {} or filter names by case-insensitive substring query. Continue with offset=next_offset. Pass name alone for the exact schema, or name and args to run one (use args: {} for no arguments).".into(),
+            schema: json!({"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"name":{"type":"string","minLength":1},"args":{"type":"object"}},"additionalProperties":false}),
         }
     }
 

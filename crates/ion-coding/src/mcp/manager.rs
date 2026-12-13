@@ -13,7 +13,6 @@ use tokio::sync::Mutex;
 
 use super::{
     client::{Client, FRAME_LIMIT, Fault, Gate, Reply, Secrets, request_failed},
-    clip,
     config::{McpConfig, Server},
 };
 use crate::{CAP, ChildEnv};
@@ -159,14 +158,14 @@ impl McpManager {
             Reply::Result(mut val) => {
                 let is_error = val["isError"] == true;
                 client.secrets.redact_value(&mut val);
-                let val = val.to_string();
                 let cap = capture_limit().min(FRAME_LIMIT);
-                let model_view = clip(&val, ctx.byte_budget.min(CAP).min(cap)).into();
-                let mut raw = val.into_bytes();
+                let mut raw = val.to_string().into_bytes();
+                let (model_view, images) = super::content(&val, ctx.byte_budget.min(CAP));
                 let raw_truncated = raw.len() > cap;
                 raw.truncate(cap);
                 Ok(ToolOutput {
                     model_view,
+                    images,
                     raw: Some(raw),
                     raw_truncated,
                     is_error,

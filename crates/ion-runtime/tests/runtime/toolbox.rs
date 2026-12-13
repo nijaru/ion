@@ -116,6 +116,51 @@ async fn portable_calls_follow_frozen_authority_not_previous_discovery() {
 }
 
 #[tokio::test]
+async fn toolbox_pages_filtered_names_past_the_first_128() {
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("first", "toolbox", json!({"query":"ITEM"})),
+            call("last", "toolbox", json!({"query":"ITEM", "offset":128})),
+        ]),
+        say("done"),
+    ]));
+    let tools = (0..130).map(|i| {
+        let name = if i == 0 {
+            "mcp__extra".into()
+        } else {
+            format!("mcp__item{i:03}")
+        };
+        Arc::new(fn_tool(spec(&name), |_: Value, _| async {
+            Ok(ToolOutput::default())
+        })) as Arc<dyn Tool>
+    });
+    let catalog = ToolCatalog::new(tools)
+        .unwrap()
+        .with_toolbox(Some("mcp__"))
+        .unwrap();
+    let rt = Runtime::builder(p, model())
+        .catalog(catalog)
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    s.prompt("list").await.unwrap();
+    let records = s.page(Seq(0), 64).await.unwrap();
+    s.close().await.unwrap();
+    let pages: Vec<Value> = records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::ToolResult { model_view, .. } => Some(serde_json::from_str(model_view).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages[0]["next_offset"], 128);
+    assert_eq!(
+        pages[1],
+        json!({"tools":["mcp__item129"],"truncated":false})
+    );
+}
+
+#[tokio::test]
 async fn toolbox_filters_and_enforces_execution_policy_on_nested_tools() {
     let policy = ion_runtime::Policy {
         permissions: ion_runtime::HostPermissions::Seatbelt,

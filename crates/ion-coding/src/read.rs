@@ -111,15 +111,13 @@ fn read(
     let mut f = file::open_regular(&path)?;
     let opened = f.metadata()?;
     let stamp = FileStamp::new(&path, &opened)?;
-    let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
-    let cached = paged.then(|| cache.get(stamp)).flatten();
-    if cached.is_none()
-        && let Some(out) = image::read(&mut f, opened.len(), &ctx.cancel)?
-    {
+    if let Some(out) = image::read(&mut f, opened.len(), &ctx.cancel)? {
         unchanged(&f, &opened, &path)?;
         return Ok(out);
     }
     let mut hash = Sha256::new();
+    let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
+    let cached = paged.then(|| cache.get(stamp)).flatten();
     let mut utf8 = utf8::Utf8::default();
     let mut binary = false;
     file::chunks_until(&mut f, file::SCAN_LIMIT, &ctx.cancel, |chunk| {

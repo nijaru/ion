@@ -143,6 +143,7 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
         "outcome": outcome,
         "turn": s.turn.0,
         "usage": s.usage,
+        "truncated": false,
         "text": ""
     });
     if let Some(path) = out.journal {
@@ -153,12 +154,35 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
     }
     let mut base = view.to_string();
     if base.len() > budget {
-        view = json!({"child_id": view["child_id"], "outcome": outcome, "text": ""});
+        view = json!({"child_id": view["child_id"], "outcome": outcome, "text": "", "truncated": false});
+        if let TurnOutcome::Failed(err) = &s.outcome {
+            view["error"] = json!("");
+            if view.to_string().len() + err.len().min(64) > budget {
+                view = json!({"outcome": outcome, "error":"", "truncated":false});
+            }
+            if view.to_string().len() + err.len().min(8) > budget {
+                view = json!({"error":"", "truncated":false});
+            }
+            if view.to_string().len() + err.len().min(8) > budget {
+                view = json!({"error":""});
+            }
+            let room = budget.saturating_sub(view.to_string().len());
+            view["error"] = json!(&err[..preview_len(err, room.min(512))]);
+        }
+        if view.to_string().len() > budget && !matches!(s.outcome, TurnOutcome::Failed(_)) {
+            view = json!({"outcome":outcome, "truncated":false});
+        }
         base = view.to_string();
     }
-    let n = preview_len(&s.text, budget.saturating_sub(base.len()).min(8192));
+    let mut n = 0;
     let model_view = if base.len() <= budget {
-        view["text"] = json!(&s.text[..n]);
+        if view.get("text").is_some() {
+            n = preview_len(&s.text, budget.saturating_sub(base.len()).min(8192));
+            view["text"] = json!(&s.text[..n]);
+        }
+        if view.get("truncated").is_some() {
+            view["truncated"] = json!(n < s.text.len());
+        }
         view.to_string()
     } else if budget >= 2 {
         "{}".into()
@@ -168,9 +192,33 @@ fn output(out: ChildOutcome, budget: usize) -> ToolOutput {
     ToolOutput {
         model_view,
         raw: (n < s.text.len()).then(|| s.text.into_bytes()),
-        is_error: matches!(s.outcome, TurnOutcome::Failed(_) | TurnOutcome::Stopped),
+        is_error: !matches!(s.outcome, TurnOutcome::Completed),
         ..ToolOutput::default()
     }
+}
+
+#[test]
+fn partial_children_and_tight_failures_are_explicit() {
+    let child = |outcome| ChildOutcome {
+        child_id: "child".into(),
+        journal: None,
+        summary: ion_runtime::TurnSummary {
+            turn: ion_runtime::TurnId(1),
+            rev: ion_runtime::Seq(1),
+            outcome,
+            text: "x".repeat(9000),
+            usage: Default::default(),
+        },
+    };
+    let out = output(child(TurnOutcome::MaxTokens), 16384);
+    assert!(out.is_error);
+    let view: Value = serde_json::from_str(&out.model_view).unwrap();
+    assert_eq!(view["truncated"], true);
+    assert_eq!(view["text"].as_str().unwrap().len(), 8192);
+    let out = output(child(TurnOutcome::Failed("bad\ninput".repeat(50))), 48);
+    assert!(out.model_view.len() <= 48);
+    let view: Value = serde_json::from_str(&out.model_view).unwrap();
+    assert!(view["error"].as_str().unwrap().starts_with("bad"));
 }
 
 fn preview_len(text: &str, budget: usize) -> usize {

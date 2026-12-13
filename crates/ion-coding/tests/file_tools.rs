@@ -346,7 +346,7 @@ async fn fuzzy_edits_preserve_the_boundary_before_a_whitespace_only_line() {
     fs::write(&path, "one\t\ntwo").unwrap();
     let args = json!({"path":"file","old_text":"one\n  ","new_text":"ONE\n  "});
     let err = edit.execute(args, ctx(cwd)).await.unwrap_err();
-    assert!(err.to_string().contains("not found"), "{err}");
+    assert!(err.to_string().contains("not found; re-read"), "{err}");
     assert_eq!(fs::read_to_string(&path).unwrap(), "one\t\ntwo");
 }
 
@@ -442,6 +442,14 @@ async fn read_classifies_images_and_rejects_binary_outside_the_page() {
             out.model_view,
             format!("Read image file [{mime}] ({} bytes)", buf.len())
         );
+        let first = read
+            .execute(
+                json!({"path":"@no-extension", "offset":1, "limit":1}),
+                ctx(cwd),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.images, out.images);
         assert_eq!(out.images[0].media_type, mime);
         assert_eq!(STANDARD.decode(&out.images[0].data_b64).unwrap(), buf);
     }

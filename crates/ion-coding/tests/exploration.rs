@@ -22,6 +22,30 @@ fn ctx(cwd: &Path, cap: usize) -> ToolContext {
 }
 
 #[tokio::test]
+async fn search_resets_repo_rules_and_scans_non_utf8_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir_all(cwd.join(".git/info")).unwrap();
+    fs::create_dir_all(cwd.join("nested/.git")).unwrap();
+    fs::write(cwd.join(".git/info/exclude"), "a.txt").unwrap();
+    fs::write(cwd.join(".ignore"), "b.txt").unwrap();
+    fs::write(cwd.join(".gitignore"), "c.txt").unwrap();
+    for name in ["a.txt", "b.txt", "nested/c.txt", "c.txt"] {
+        fs::write(cwd.join(name), b"bad\xff\nneedle").unwrap();
+    }
+    let out = GrepTool::default()
+        .execute(json!({"pattern":"needle", "glob":"*.txt"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "nested/c.txt:2:needle");
+    let out = FindTool::default()
+        .execute(json!({"pattern":"*.txt"}), ctx(cwd, 10))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "[bytes]");
+}
+
+#[tokio::test]
 async fn exploration_tools_search_and_bound_output() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
@@ -71,7 +95,10 @@ async fn exploration_tools_search_and_bound_output() {
         )
         .await
         .unwrap();
-    assert_eq!(out.model_view, "main.rs:2:match.\n[Results truncated]");
+    assert_eq!(
+        out.model_view,
+        "main.rs:2:match.\n[Results truncated: match limit]"
+    );
     let out = grep
         .execute(json!({"pattern":"needle","glob":"*.rs"}), ctx(cwd, 4096))
         .await
@@ -100,7 +127,10 @@ async fn exploration_tools_search_and_bound_output() {
         )
         .await
         .unwrap();
-    assert_eq!(out.model_view, "src/B.txt\nsrc/bin.rs\n[Results truncated]");
+    assert_eq!(
+        out.model_view,
+        "src/B.txt\nsrc/bin.rs\n[Results truncated: result limit]"
+    );
     let out = find
         .execute(json!({"pattern":"src/[mb]*.rs"}), ctx(cwd, 1024))
         .await
@@ -228,7 +258,7 @@ async fn ls_sorts_names_before_adding_directory_markers() {
         .execute(json!({"limit":1}), ctx(cwd, 1024))
         .await
         .unwrap();
-    assert_eq!(out.model_view, "src/\n[Results truncated]");
+    assert_eq!(out.model_view, "src/\n[Results truncated: result limit]");
 }
 
 #[test]

@@ -37,9 +37,9 @@ impl CodeExecTool {
             };
             let result = match request {
                 HostRequest::CallTool { name, args } => ctx
-                    .invoke_tool(name, args)
+                    .invoke_tool(&name, args)
                     .await
-                    .map(|out| json!({"ok": !out.is_error, "output": out.model_view}))
+                    .map(|out| tool_result(&name, out))
                     .map_err(CodeError::from),
                 HostRequest::ListTools { query } => Ok(self.list_tools(ctx, query.as_deref())),
                 HostRequest::DescribeTool { name } => self.describe_tool(ctx, &name),
@@ -126,7 +126,7 @@ impl Tool for CodeExecTool {
             NAME,
             "Run bounded Python in a sandbox and combine tool results in one script.",
             json!({
-                "code": {"type": "string", "description": "Python script. Use list_tools(query=None) for up to 128 matching active tools, api(name) for the exact argument schema, call_tool(name, args=None), print(...), and a final expression for the return value."},
+                "code": {"type": "string", "description": "Python script. Use list_tools(query=None) for up to 128 matching active tools, api(name) for the exact argument schema, call_tool(name, args=None) returning {ok, output, omitted_images, truncated}, print(...), and a final expression for the return value."},
                 "input": {"type": "object", "description": "Values available to the script as INPUT."}
             }),
             &["code"],
@@ -174,6 +174,51 @@ impl Tool for CodeExecTool {
             Ok(render(out, ctx.byte_budget.min(CAP), capture_limit()))
         })
     }
+}
+
+fn tool_result(name: &str, out: ToolOutput) -> Value {
+    let text = &out.model_view;
+    let truncated = out.raw_truncated
+        || match name {
+            "read" => text.lines().next().is_some_and(|line| {
+                line.contains("next_line=") || line.contains("next_byte_offset=")
+            }),
+            "subagent" | "toolbox" => serde_json::from_str::<Value>(text)
+                .is_ok_and(|v| v["truncated"] == true || v["outcome"] == "max_tokens"),
+            "bash" => text
+                .lines()
+                .any(|line| matches!(line, "[Truncated]" | "[Partial output]")),
+            _ => text.lines().last().is_some_and(|line| {
+                line.starts_with("[Search incomplete")
+                    || line.starts_with("[Results truncated")
+                    || matches!(
+                        line,
+                        "[MCP output truncated]"
+                            | "[bytes]"
+                            | "[matches]"
+                            | "[results]"
+                            | "[Incomplete]"
+                    )
+            }),
+        };
+    json!({"ok": !out.is_error, "output": out.model_view, "omitted_images": out.images.len(), "truncated": truncated})
+}
+
+#[test]
+fn nested_result_discloses_missing_media_and_partial_text() {
+    let out = ToolOutput {
+        images: vec![ion_wire::ImageData {
+            media_type: "image/png".into(),
+            data_b64: "YWJj".into(),
+        }],
+        raw_truncated: true,
+        ..Default::default()
+    };
+    let result = tool_result("probe", out);
+    assert_eq!(result["omitted_images"], 1);
+    assert_eq!(result["truncated"], true);
+    let page = tool_result("read", crate::text("sha256=abc next_line=2\nhello".into()));
+    assert_eq!(page["truncated"], true);
 }
 
 fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {

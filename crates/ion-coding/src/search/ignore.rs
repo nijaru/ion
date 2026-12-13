@@ -39,7 +39,14 @@ pub(super) fn parents(root: &Path) -> Vec<Rule> {
 }
 
 pub(super) fn read(dir: &Path) -> Vec<Rule> {
-    let Ok(Some(buf)) = crate::file::read_regular(&dir.join(".gitignore"), 256 * 1024) else {
+    [".git/info/exclude", ".gitignore", ".ignore"]
+        .into_iter()
+        .flat_map(|name| rules(dir, name))
+        .collect()
+}
+
+fn rules(dir: &Path, name: &str) -> Vec<Rule> {
+    let Ok(Some(buf)) = crate::file::read_regular(&dir.join(name), 256 * 1024) else {
         return Vec::new();
     };
     let Ok(src) = std::str::from_utf8(&buf) else {

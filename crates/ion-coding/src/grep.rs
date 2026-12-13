@@ -173,7 +173,10 @@ fn source(path: &std::path::Path, ctx: &ToolContext) -> Result<Option<String>, T
     Ok(if binary {
         None
     } else {
-        String::from_utf8(buf).ok()
+        Some(
+            String::from_utf8(buf)
+                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
+        )
     })
 }
 

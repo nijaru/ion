@@ -38,7 +38,11 @@ pub(super) fn replace(
         }
         let (at, fuzzy) = match doc.find(old) {
             Ok(Some(found)) => found,
-            Ok(None) => return Err(ToolError::Failed(format!("edit {idx} was not found"))),
+            Ok(None) => {
+                return Err(ToolError::Failed(format!(
+                    "edit {idx} was not found; re-read the file and copy the current text, including indentation and surrounding lines"
+                )));
+            }
             Err(n) => {
                 return Err(ToolError::Failed(format!(
                     "edit {idx} matched {n} occurrences; provide more context"
