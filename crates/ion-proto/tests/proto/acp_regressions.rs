@@ -213,6 +213,15 @@ async fn blocked_replay_handles_cancel_and_eof() {
 
 #[tokio::test]
 async fn blocked_prompt_cancels_before_stdout_resumes_and_sends_final_updates_first() {
+    check_blocked_cancel(false).await;
+}
+
+#[tokio::test]
+async fn blocked_prompt_sends_final_updates_before_cleanup_error() {
+    check_blocked_cancel(true).await;
+}
+
+async fn check_blocked_cancel(fail_cleanup: bool) {
     let starts = Arc::new(Semaphore::new(0));
     let exits = Arc::new(Semaphore::new(0));
     let run = {
@@ -223,6 +232,9 @@ async fn blocked_prompt_cancels_before_stdout_resumes_and_sends_final_updates_fi
                 starts.add_permits(1);
                 ctx.cancel.cancelled().await;
                 exits.add_permits(1);
+                if fail_cleanup {
+                    return Err(ToolError::Cleanup("blocked cleanup".into()));
+                }
                 Err(ToolError::Cancelled)
             }
         }
@@ -245,18 +257,46 @@ async fn blocked_prompt_cancels_before_stdout_resumes_and_sends_final_updates_fi
 
     client.send(cancel(&id)).await;
     started(&exits).await;
-    let mut final_update = false;
+    // Keep stdout blocked until settlement can overtake the queued tool updates.
+    let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
+    let db = SqliteHistory::open(path).unwrap();
+    timeout(DEADLINE, async {
+        while db.unfinished_turn().unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut pending = std::collections::HashSet::new();
+    let mut finished = 0;
     loop {
         let msg = client.recv().await.0;
         if msg["id"] == "p" {
-            assert_eq!(msg["result"]["stopReason"], "cancelled");
+            if fail_cleanup {
+                assert_eq!(msg["error"]["code"], -32603, "{msg}");
+            } else {
+                assert_eq!(msg["result"]["stopReason"], "cancelled");
+            }
             break;
         }
-        final_update |= msg["params"]["update"]["status"] == "failed";
+        let update = &msg["params"]["update"];
+        match update["status"].as_str() {
+            Some("pending") => assert!(pending.insert(update["toolCallId"].clone())),
+            Some("failed") => {
+                assert!(pending.remove(&update["toolCallId"]));
+                finished += 1;
+            }
+            _ => {}
+        }
     }
-    assert!(final_update);
+    assert_eq!(finished, 64);
     client.eof().await;
-    joined(task).await;
+    if fail_cleanup {
+        let err = timeout(DEADLINE, task).await.unwrap().unwrap().unwrap_err();
+        assert!(err.to_string().contains("blocked cleanup"));
+    } else {
+        joined(task).await;
+    }
 }
 
 async fn new(client: &mut Client, dir: &Dir) -> Value {

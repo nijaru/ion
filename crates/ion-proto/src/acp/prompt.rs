@@ -1,6 +1,6 @@
 use super::output::Sender;
 use ion_core::{TurnId, TurnOutcome};
-use ion_runtime::{Notice, Observer};
+use ion_runtime::{Notice, Observer, RuntimeError, ToolError};
 use ion_wire::Message;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -76,13 +76,13 @@ async fn stream(
             }
         }
     };
-    let end = match end {
-        Ok(end) => end,
-        Err(err) => return Ok(Err(Fault::runtime(err))),
-    };
-    // Settlement can win the race with the last committed update.
-    replay(bound, tx, &mut updates, false).await?;
-    Ok(stop(end.outcome))
+    // A cleanup failure also settles the task and can overtake committed tool results.
+    if matches!(end, Ok(_) | Err(RuntimeError::Tool(ToolError::Cleanup(_)))) {
+        replay(bound, tx, &mut updates, false).await?;
+    }
+    Ok(end
+        .map_err(Fault::runtime)
+        .and_then(|end| stop(end.outcome)))
 }
 
 fn stop(outcome: TurnOutcome) -> Result<Value, Fault> {
