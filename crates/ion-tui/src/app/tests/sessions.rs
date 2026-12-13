@@ -344,7 +344,7 @@ fn tree_menu_loads_points_and_returns_target() {
         journal: "/logs/a.db".into(),
         session: ion_core::SessionId("fork-abc".into()),
         through: ion_core::Seq(5),
-        sig: "00".into(),
+        sig: [0; 32],
         text: "second prompt".into(),
     };
     app.tree_loaded(

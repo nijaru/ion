@@ -16,6 +16,42 @@ use super::*;
 use crate::setup::profile::Options;
 
 #[tokio::test]
+async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = |id: &str| ModelRef {
+        provider: ion_wire::ProviderId("local".into()),
+        model: ion_wire::ModelId(id.into()),
+    };
+    let rt = ion_runtime::Runtime::builder(ScriptedProvider::default(), model("first"))
+        .cwd(dir.path())
+        .build()
+        .unwrap();
+    let session = rt.open_new(dir.path().join("session.db")).await.unwrap();
+    let provider = ScriptedProvider::new([Response {
+        parts: vec![ContentPart::Text("done".into())],
+        stop: StopReason::EndTurn,
+        usage: None,
+        response_id: None,
+    }]);
+    session
+        .set_model(Arc::new(provider), model("second"), None, None, None)
+        .await
+        .unwrap();
+    let selected = session.status().await.unwrap().0;
+    session.prompt("after switch").await.unwrap();
+    let rows = tree::points(session.history_binding().unwrap(), dir.path().into()).unwrap();
+    session.close().await.unwrap();
+    let prompts: Vec<_> = rows.iter().filter(|r| !r.id.text.is_empty()).collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].id.through, selected);
+    assert_eq!(prompts[0].id.text, "after switch");
+    assert!(
+        rows.iter()
+            .any(|r| r.id.through == Seq(0) && r.label.ends_with("(revision 0)"))
+    );
+}
+
+#[tokio::test]
 async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));

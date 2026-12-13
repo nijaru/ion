@@ -184,10 +184,12 @@ async fn change(
                 app.restore_prompt(&target.text);
             }
             app.status = Some(
-                if target.text.is_empty() {
+                if !target.text.is_empty() {
+                    "Navigated session tree — edit the restored prompt and submit"
+                } else if next.id() == &target.session {
                     "Navigated to the branch tip"
                 } else {
-                    "Navigated session tree — edit the restored prompt and submit"
+                    "Navigated to an earlier revision"
                 }
                 .into(),
             );

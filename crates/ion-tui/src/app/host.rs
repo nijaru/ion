@@ -15,14 +15,13 @@ pub struct ForkTarget {
 
 /// One settled point in a session lineage: a journal and the rev it is
 /// settled through, identified by the rolling prefix signature at that
-/// rev (`sig`, hex). `text` is the following user prompt, restored as the
-/// draft on navigation (empty at a journal tip).
+/// rev. `text` restores the selected immediate user prompt, if any.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TreeTarget {
     pub journal: PathBuf,
     pub session: ion_core::SessionId,
     pub through: ion_core::Seq,
-    pub sig: String,
+    pub sig: [u8; 32],
     pub text: String,
 }
 

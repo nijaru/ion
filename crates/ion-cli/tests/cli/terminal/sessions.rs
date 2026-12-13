@@ -623,8 +623,9 @@ async fn fork_clone_and_tree_switch_branches() {
     })
     .await
     .unwrap();
-    // Enter is only accepted once the picker selection is painted, so
-    // resend until the fork file observably appears.
+    // An extra Enter can submit the restored draft before it is edited.
+    tty.until("Fork session").await;
+    tty.until("\x1b[?2026l").await;
     let db_count = |dir: &std::path::Path| {
         fs::read_dir(dir)
             .unwrap()
@@ -633,30 +634,24 @@ async fn fork_clone_and_tree_switch_branches() {
             .count()
     };
     let before = db_count(&home.sessions());
-    timeout(WAIT, async {
-        loop {
-            tty.send("\r").await;
-            if db_count(&home.sessions()) > before {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
+    tty.send("\r").await;
     // The forked session replays its prefix history on install; that
     // replay is the observable switch-complete sync point.
     tty.until("first-answer").await;
-    // The selected prompt is restored as the draft; submit it in the fork,
-    // whose context ends before that prompt's original turn.
-    tty.send("\r").await;
+    assert_eq!(db_count(&home.sessions()), before + 1);
+    // Branch with a distinct prompt at the same settled prefix. Both choices
+    // must remain searchable in /tree even when the newer one has a clone.
+    tty.send("\x7f\x7fangent\r").await;
     let (mut conn, req) = request(&sock).await;
     let msgs = req["messages"].to_string();
     assert!(
         msgs.contains("one") && msgs.contains("first-answer"),
         "{msgs}"
     );
-    assert!(msgs.contains("two"), "{msgs}");
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "tangent"
+    );
     assert!(!msgs.contains("second-answer"), "{msgs}");
     say(&mut conn, "forked-answer").await;
     tty.until("forked-answer").await;
@@ -706,6 +701,11 @@ async fn fork_clone_and_tree_switch_branches() {
     assert!(msgs.contains("first-answer"), "{msgs}");
     assert!(!msgs.contains("forked-answer"), "{msgs}");
     assert!(!msgs.contains("clone-answer"), "{msgs}");
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "two"
+    );
+    assert!(!msgs.contains("tangent"), "{msgs}");
     assert!(!msgs.contains("second-answer"), "{msgs}");
     say(&mut conn, "tree-answer").await;
     tty.until("tree-answer").await;

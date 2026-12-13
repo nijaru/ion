@@ -1,6 +1,5 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
     io::{self, IsTerminal},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -11,10 +10,7 @@ use ion_coding::{
     auth::CODEX_PROVIDER_ID,
     config::{ConfigError, Provider, Route, UiSettings, default_model},
 };
-use ion_core::{
-    Entry, PromptOrigin, Seq, SessionId, SqliteHistory, WallMs,
-    sqlite::{Lineage, SessionHeader},
-};
+use ion_core::{Seq, SessionId, SqliteHistory};
 use ion_runtime::{RuntimeError, Session};
 use ion_tui::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
@@ -34,6 +30,7 @@ mod files;
 mod models;
 pub(super) mod sessions;
 mod tools;
+mod tree;
 use files::workspace_files;
 use sessions::recent;
 
@@ -635,114 +632,9 @@ impl TuiHost for Host<'_> {
     ) -> std::result::Result<Vec<PickerRow<TreeTarget>>, String> {
         let dir = self.setup.home.sessions();
         let source = current.clone();
-        tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
-            let history = source.open().map_err(|err| err.to_string())?;
-            let here = lineage_journal(source.path(), history, |_, _| true)
-                .ok_or_else(|| "Current journal changed; reopen the session".to_string())?;
-            let current_sigs: BTreeSet<[u8; 32]> = here.sigs.iter().map(|(_, sig)| *sig).collect();
-            let head_sig = here
-                .sigs
-                .iter()
-                .find(|(rev, _)| *rev == here.rev)
-                .map(|(_, sig)| *sig);
-            let mut by_sig: BTreeMap<[u8; 32], (TreeTarget, bool, Option<WallMs>)> =
-                BTreeMap::new();
-            let mut add = |journal: &LineageJournal| {
-                let same_root = journal.lineage.root == here.lineage.root;
-                if !same_root
-                    && !journal
-                        .sigs
-                        .iter()
-                        .any(|(rev, sig)| *rev != Seq(0) && current_sigs.contains(sig))
-                {
-                    return;
-                }
-                for (through, sig) in &journal.sigs {
-                    if Some(*sig) == head_sig || (!same_root && *through == Seq(0)) {
-                        continue;
-                    }
-                    let tip = journal.rev == *through;
-                    let replace = match by_sig.get(sig) {
-                        Some((old, existing_tip, activity)) => {
-                            (tip, journal.last_activity_ms.map(|w| w.0), &journal.path)
-                                > (*existing_tip, activity.map(|w| w.0), &old.journal)
-                        }
-                        None => true,
-                    };
-                    if !replace {
-                        continue;
-                    }
-                    let i = journal.prompts.partition_point(|(seq, _)| seq <= through);
-                    let text = journal
-                        .prompts
-                        .get(i)
-                        .map(|(_, text)| text.clone())
-                        .unwrap_or_default();
-                    let target = TreeTarget {
-                        journal: journal.path.clone(),
-                        session: journal.session.clone(),
-                        through: *through,
-                        sig: sig_hex(sig),
-                        text,
-                    };
-                    by_sig.insert(*sig, (target, tip, journal.last_activity_ms));
-                }
-            };
-            // Explicit --session paths can be outside the default sessions directory.
-            add(&here);
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(entries) => Some(entries),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-                Err(err) => return Err(err.to_string()),
-            };
-            for entry in entries.into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.extension().is_none_or(|ext| ext != "db") {
-                    continue;
-                }
-                let Ok(path) = std::fs::canonicalize(path) else {
-                    continue;
-                };
-                if path == here.path {
-                    continue;
-                }
-                let Ok(history) = SqliteHistory::open(&path) else {
-                    continue;
-                };
-                let Some(journal) = lineage_journal(&path, history, |header, lineage| {
-                    lineage.root == here.lineage.root
-                        || (lineage.legacy
-                            && here.lineage.legacy
-                            && header.workspace == here.workspace)
-                }) else {
-                    continue;
-                };
-                add(&journal);
-            }
-            let mut rows: Vec<(TreeTarget, Option<WallMs>)> = by_sig
-                .into_values()
-                .map(|(target, _, activity)| (target, activity))
-                .collect();
-            rows.sort_by(|a, b| {
-                b.1.map(|w| w.0)
-                    .cmp(&a.1.map(|w| w.0))
-                    .then_with(|| b.0.through.cmp(&a.0.through))
-                    .then_with(|| a.0.sig.cmp(&b.0.sig))
-            });
-            Ok(rows
-                .into_iter()
-                .map(|(target, _)| {
-                    let label = tree_label(&target);
-                    PickerRow {
-                        id: target,
-                        label,
-                        available: true,
-                    }
-                })
-                .collect())
-        })
-        .await
-        .map_err(|err| err.to_string())?
+        tokio::task::spawn_blocking(move || tree::points(source, dir))
+            .await
+            .map_err(|err| err.to_string())?
     }
 
     async fn tree(
@@ -753,12 +645,13 @@ impl TuiHost for Host<'_> {
         let dir = self.setup.home.sessions();
         let src = target.journal.clone();
         let through = target.through;
-        let expected = target.clone();
+        let session = target.session.clone();
+        let sig = target.sig;
         let (dst, new_id) =
             tokio::task::spawn_blocking(move || -> std::result::Result<_, String> {
                 let history = SqliteHistory::open(&src).map_err(|err| err.to_string())?;
                 let cut = history.fork_cut(through).map_err(|err| err.to_string())?;
-                if cut.session != expected.session || sig_hex(&cut.digest) != expected.sig {
+                if cut.session != session || cut.digest != sig {
                     return Err("Tree point changed; list sessions again".into());
                 }
                 // The picker already prefers an existing journal at this cut.
@@ -789,92 +682,6 @@ impl TuiHost for Host<'_> {
             .await
             .map_err(|err| err.to_string())??;
         self.open_forked(current, dst, new_id, through).await
-    }
-}
-
-struct LineageJournal {
-    path: PathBuf,
-    session: SessionId,
-    lineage: Lineage,
-    rev: Seq,
-    workspace: Option<String>,
-    last_activity_ms: Option<WallMs>,
-    sigs: Vec<(Seq, [u8; 32])>,
-    prompts: Vec<(Seq, String)>,
-}
-
-/// One detached journal read for lineage scanning; unreadable journals are
-/// skipped by callers rather than failing the whole listing.
-fn lineage_journal(
-    path: &std::path::Path,
-    history: SqliteHistory,
-    related: impl FnOnce(&SessionHeader, &Lineage) -> bool,
-) -> Option<LineageJournal> {
-    let header = history.header().ok()?;
-    let lineage = history.lineage().ok()?;
-    if !related(&header, &lineage) {
-        return None;
-    }
-    let mut sigs = history.settled_signatures(header.rev).ok()?;
-    sigs.insert(0, (Seq(0), [0; 32]));
-    let mut prompts = Vec::new();
-    let mut after = Seq(0);
-    'scan: while after < header.rev {
-        let page = history.page(after, 512).ok()?;
-        if page.is_empty() {
-            break;
-        }
-        for rec in &page {
-            if rec.seq > header.rev {
-                break 'scan;
-            }
-            let Entry::TurnStarted { input, origin, .. } = &rec.entry else {
-                continue;
-            };
-            if *origin == PromptOrigin::User {
-                prompts.push((rec.seq, input.text()));
-            }
-        }
-        after = page.last()?.seq;
-    }
-    Some(LineageJournal {
-        path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
-        session: header.session,
-        lineage,
-        rev: header.rev,
-        workspace: header.workspace,
-        last_activity_ms: header.last_activity_ms,
-        sigs,
-        prompts,
-    })
-}
-
-fn sig_hex(sig: &[u8; 32]) -> String {
-    sig.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn tree_label(target: &TreeTarget) -> String {
-    let short: String = target
-        .session
-        .0
-        .rsplit('-')
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(8)
-        .collect();
-    let head = target
-        .text
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(60)
-        .collect::<String>();
-    if head.is_empty() {
-        format!("{short} · (branch tip)")
-    } else {
-        format!("{short} · {head}")
     }
 }
 
