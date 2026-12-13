@@ -317,6 +317,14 @@ fn boundary(
     Ok(())
 }
 
+pub fn supported_efforts(model: &str) -> &'static [Effort] {
+    if adaptive_effort(model, Effort::Low).is_some() {
+        &Effort::ALL[1..]
+    } else {
+        &[]
+    }
+}
+
 fn adaptive_effort(model: &str, level: Effort) -> Option<&'static str> {
     let (_, model) = model.split_once("claude-")?;
     let mut fields = model.split(['-', '.']);

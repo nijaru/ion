@@ -13,6 +13,7 @@ fn curated_catalogs_define_defaults_and_context_windows() {
             &[
                 ("gpt-6.2-sol", 500_000),
                 ("gpt-6.2-astra", 272_000),
+                ("gpt-6.3-astra", 272_000),
                 ("gpt-6.1-sol", 500_000),
                 ("gpt-6.1-terra", 500_000),
                 ("gpt-6-sol", 272_000),
@@ -39,6 +40,7 @@ fn curated_catalogs_define_defaults_and_context_windows() {
                 ("gpt-5-mini", 400_000),
                 ("o3", 200_000),
                 ("o4-mini", 200_000),
+                ("gpt-6.3-astra", 272_000),
             ],
         ),
         (
@@ -48,6 +50,10 @@ fn curated_catalogs_define_defaults_and_context_windows() {
                 ("gemini-3-flash-preview", 1_048_576),
                 ("gemini-2.5-pro", 1_048_576),
                 ("gemini-2.5-flash", 1_048_576),
+                ("gemini-4-argon", 1_048_576),
+                ("gemini-4-carbon", 1_048_576),
+                ("gemini-4-hydrogen", 1_048_576),
+                ("gemini-4-neon", 1_048_576),
             ],
         ),
     ];

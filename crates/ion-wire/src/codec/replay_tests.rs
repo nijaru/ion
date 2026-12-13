@@ -441,8 +441,8 @@ fn gemini_25_uses_budgets_and_sends_images_after_parallel_results() {
     for (level, budget) in [
         (Effort::Low, 2048),
         (Effort::Medium, 8192),
-        (Effort::High, 16384),
-        (Effort::XHigh, 24576),
+        (Effort::High, 32768),
+        (Effort::XHigh, 32768),
     ] {
         req.effort = Some(level);
         let out = gemini::encode_request(&req).unwrap();

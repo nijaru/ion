@@ -2,6 +2,49 @@ use super::*;
 use crate::codec::tests as fixture;
 use crate::{Message, ToolSpec};
 
+#[test]
+fn effort_choices_match_native_levels_and_budgets() {
+    let mut req = fixture::request("google");
+    for (model, minimal, highest) in [
+        ("gemini-4-argon", "LOW", "HIGH"),
+        ("gemini-4-carbon", "LOW", "HIGH"),
+        ("models/gemini-4-neon", "LOW", "XHIGH"),
+        ("gemini-4-hydrogen", "LOW", "XHIGH"),
+        ("gemini-3.1-pro-preview", "LOW", "HIGH"),
+        ("gemini-3-flash-preview", "MINIMAL", "HIGH"),
+    ] {
+        req.model.model.0 = model.into();
+        for (level, expected) in [(Effort::Minimal, minimal), (Effort::XHigh, highest)] {
+            req.effort = Some(level);
+            let out = encode_request(&req).unwrap();
+            assert_eq!(
+                out["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                expected
+            );
+        }
+    }
+    for (model, minimal, high) in [
+        ("gemini-2.5-pro", 128, 32768),
+        ("gemini-2.5-flash", 128, 24576),
+        ("gemini-2.5-flash-lite", 512, 24576),
+    ] {
+        req.model.model.0 = model.into();
+        assert_eq!(supported_efforts(model), &Effort::ALL[..4]);
+        for (level, expected) in [
+            (Effort::Minimal, minimal),
+            (Effort::High, high),
+            (Effort::XHigh, high),
+        ] {
+            req.effort = Some(level);
+            let out = encode_request(&req).unwrap();
+            assert_eq!(
+                out["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+                expected
+            );
+        }
+    }
+}
+
 fn frame(parts: Value) -> Value {
     json!({"candidates":[{"content":{"parts":parts}}]})
 }

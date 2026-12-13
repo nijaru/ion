@@ -1,5 +1,5 @@
 mod request;
-pub use request::encode_request;
+pub use request::{encode_request, supported_efforts};
 #[cfg(feature = "http")]
 pub(crate) use request::{inline_effort, supports_inline_tools};
 

@@ -7,6 +7,7 @@ use super::{Pricing, Provider, Route};
 pub const CODEX_MODELS: &[(&str, u64)] = &[
     ("gpt-6.2-sol", 500_000),
     ("gpt-6.2-astra", 272_000),
+    ("gpt-6.3-astra", 272_000),
     ("gpt-6.1-sol", 500_000),
     ("gpt-6.1-terra", 500_000),
     ("gpt-6-sol", 272_000),
@@ -29,6 +30,7 @@ const OPENAI_MODELS: &[(&str, u64)] = &[
     ("gpt-5-mini", 400_000),
     ("o3", 200_000),
     ("o4-mini", 200_000),
+    ("gpt-6.3-astra", 272_000),
 ];
 
 const GOOGLE_MODELS: &[(&str, u64)] = &[
@@ -36,6 +38,10 @@ const GOOGLE_MODELS: &[(&str, u64)] = &[
     ("gemini-3-flash-preview", 1_048_576),
     ("gemini-2.5-pro", 1_048_576),
     ("gemini-2.5-flash", 1_048_576),
+    ("gemini-4-argon", 1_048_576),
+    ("gemini-4-carbon", 1_048_576),
+    ("gemini-4-hydrogen", 1_048_576),
+    ("gemini-4-neon", 1_048_576),
 ];
 
 pub fn catalog_models(provider: &str) -> &'static [(&'static str, u64)] {
@@ -57,9 +63,17 @@ impl Route {
         if self.wire == WireFormat::CodexResponses {
             return &Effort::ALL[1..];
         }
+        if self.wire == WireFormat::Anthropic {
+            return ion_wire::codec::anthropic::supported_efforts(&self.model);
+        }
+        if self.wire == WireFormat::Gemini {
+            return ion_wire::codec::gemini::supported_efforts(&self.model);
+        }
         match self.cloud_model() {
             Some(("openai", m)) if family(m, "gpt-5.5-pro") => &Effort::ALL[2..],
-            Some(("openai", m)) if family(m, "gpt-5.5") || m.starts_with("gpt-6") => {
+            Some(("openai", m))
+                if family(m, "gpt-5.4") || family(m, "gpt-5.5") || m.starts_with("gpt-6") =>
+            {
                 &Effort::ALL[1..]
             }
             Some(("openai", m)) if family(m, "gpt-5-mini") || family(m, "gpt-5-nano") => {
@@ -83,6 +97,8 @@ impl Route {
                 .find_map(|&(id, n)| (id == m).then_some(n))
                 .or_else(|| match p {
                     "anthropic" if m.starts_with("claude-") => Some(200_000),
+                    "google" if family(m, "gemini-4") => None,
+                    "openai" if family(m, "gpt-6.3-astra") => None,
                     "google" if m.starts_with("gemini-") => Some(1_048_576),
                     "openai" if m.starts_with("gpt-5") || m.starts_with("gpt-6") => Some(400_000),
                     "openai" if family(m, "o3") || family(m, "o4") => Some(200_000),
@@ -111,6 +127,12 @@ impl Route {
                         (5.0, 25.0, 0.50, 6.25)
                     }
                 }
+                "google" if matches!(m, "gemini-4-argon" | "gemini-4-carbon") => {
+                    (4.0, 20.0, 0.20, 0.0)
+                }
+                "google" if m == "gemini-4-hydrogen" => (1.5, 7.5, 0.075, 0.0),
+                "google" if m == "gemini-4-neon" => (3.0, 15.0, 0.15, 0.0),
+                "openai" if m == "gpt-6.3-astra" => (8.0, 40.0, 0.40, 10.0),
                 "google" if family(m, "gemini-2.5-flash-lite") => (0.10, 0.40, 0.01, 0.0),
                 "google" if family(m, "gemini-2.5-flash") => (0.30, 2.50, 0.03, 0.0),
                 "google" if family(m, "gemini-2.5-pro") => (1.25, 10.0, 0.125, 0.0),
@@ -146,12 +168,50 @@ impl Route {
         } else {
             model
         };
-        (self.endpoint == p.endpoint).then_some((p.id, model))
+        (self.wire == p.wire && self.endpoint == p.endpoint).then_some((p.id, model))
     }
 }
 
 fn family(model: &str, id: &str) -> bool {
     model == id || model.strip_prefix(id).is_some_and(|s| s.starts_with('-'))
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_rates_and_efforts_are_route_specific() {
+    for (model, rates, levels) in [
+        ("gemini-4-argon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
+        ("gemini-4-carbon", (4.0, 20.0, 0.20), &Effort::ALL[1..4]),
+        ("gemini-4-hydrogen", (1.5, 7.5, 0.075), &Effort::ALL[1..]),
+        ("models/gemini-4-neon", (3.0, 15.0, 0.15), &Effort::ALL[1..]),
+    ] {
+        let mut route = Provider::find("google").unwrap().route(model);
+        let price = route.effective_pricing().unwrap();
+        assert_eq!((price.input, price.output, price.cache_read), rates);
+        assert_eq!(route.effective_context_window(), Some(1_048_576));
+        assert_eq!(route.supported_efforts(), levels);
+        route.wire = WireFormat::ChatCompletions;
+        assert_eq!(route.supported_efforts(), Effort::ALL);
+        assert_eq!(route.effective_pricing(), None);
+        assert_eq!(route.effective_context_window(), None);
+    }
+    for provider in ["openai", CODEX_PROVIDER_ID] {
+        let mut route = Provider::find(provider).unwrap().route("gpt-6.3-astra");
+        assert_eq!(route.supported_efforts(), &Effort::ALL[1..]);
+        assert_eq!(route.effective_context_window(), Some(272_000));
+        assert_eq!(
+            route.effective_pricing(),
+            (provider == "openai").then_some(Pricing {
+                input: 8.0,
+                output: 40.0,
+                cache_read: 0.4,
+                cache_write: 10.0,
+            })
+        );
+        route.endpoint = "https://compat.invalid/v1".into();
+        assert_eq!(route.effective_pricing(), None);
+        assert_eq!(route.effective_context_window(), None);
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +226,17 @@ fn reasoning_levels_match_the_route_not_the_global_picker() {
         );
         assert_eq!(route.supported_default_effort(), None);
     }
+    let anthropic = Provider::find("anthropic").unwrap();
+    assert!(
+        anthropic
+            .route("claude-haiku-4-5")
+            .supported_efforts()
+            .is_empty()
+    );
+    assert_eq!(
+        anthropic.route("claude-opus-4-8").supported_efforts(),
+        &Effort::ALL[1..]
+    );
     let mini = Provider::find("openai").unwrap().route("gpt-5-mini");
     assert!(mini.supported_efforts().contains(&Effort::Minimal));
     assert!(!mini.supported_efforts().contains(&Effort::XHigh));

@@ -14,6 +14,14 @@ pub(crate) fn model_id(model: &str) -> &str {
     model.strip_prefix("models/").unwrap_or(model)
 }
 
+pub fn supported_efforts(model: &str) -> &'static [Effort] {
+    match model_id(model) {
+        "gemini-4-hydrogen" | "gemini-4-neon" => &Effort::ALL[1..],
+        "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.1-pro-preview" => &Effort::ALL[1..4],
+        _ => &Effort::ALL[..4],
+    }
+}
+
 fn major(model: &str) -> Option<u32> {
     // Hosts can prefix model IDs with a vendor or route.
     let model = model.to_ascii_lowercase();

@@ -81,18 +81,22 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     if let Some(e) = req.effort {
         out["generationConfig"]["thinkingConfig"] = if legacy {
             let budget = match e {
-                Effort::Minimal => 512,
+                _ if !model.contains("2.5-pro") && !model.contains("2.5-flash") => -1,
+                Effort::Minimal if model.contains("2.5-flash-lite") => 512,
+                Effort::Minimal => 128,
                 Effort::Low => 2048,
                 Effort::Medium => 8192,
-                Effort::High => 16384,
-                Effort::XHigh => 24576,
+                Effort::High | Effort::XHigh if model.contains("2.5-pro") => 32768,
+                Effort::High | Effort::XHigh => 24576,
             };
             json!({"thinkingBudget":budget,"includeThoughts":true})
         } else {
+            let levels = super::supported_efforts(model);
             let level = match e {
+                Effort::Minimal if levels.contains(&e) => "MINIMAL",
                 Effort::Minimal | Effort::Low => "LOW",
                 Effort::Medium => "MEDIUM",
-                Effort::XHigh if matches!(model, "gemini-4-hydrogen" | "gemini-4-neon") => "XHIGH",
+                Effort::XHigh if levels.contains(&e) => "XHIGH",
                 Effort::High | Effort::XHigh => "HIGH",
             };
             json!({"thinkingLevel":level,"includeThoughts":true})
