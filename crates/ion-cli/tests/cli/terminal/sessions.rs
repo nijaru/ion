@@ -22,6 +22,49 @@ pub(super) async fn say(conn: &mut tokio::net::TcpStream, text: &str) {
 }
 
 #[tokio::test]
+async fn new_session_keeps_reloaded_prompt_files() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let write = |version: &str| {
+        fs::write(cli.path().join("base.txt"), format!("base-{version}")).unwrap();
+        fs::write(cli.path().join("extra.txt"), format!("extra-{version}")).unwrap();
+    };
+    write("original");
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--system-prompt",
+        "base.txt",
+        "--append-system-prompt",
+        "extra.txt",
+    ]));
+    tty.ready().await;
+    write("updated");
+    tty.send("/reload\r").await;
+    tty.until("Reloaded configuration and resources").await;
+    for (input, reply) in [
+        ("first\r", "before switch"),
+        ("/new\rsecond\r", "after switch"),
+    ] {
+        if input.starts_with("/new") {
+            write("rejected");
+            fs::write(cli.home().join("mcp.json"), "{").unwrap();
+            tty.send("/reload\r").await;
+            tty.until("invalid MCP configuration").await;
+        }
+        tty.send(input).await;
+        let (mut conn, req) = request(&sock).await;
+        let messages = req["messages"].to_string();
+        assert!(messages.contains("base-updated"), "{input}: {messages}");
+        assert!(messages.contains("extra-updated"), "{input}: {messages}");
+        say(&mut conn, reply).await;
+        tty.until(reply).await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn toggling_thinking_preserves_other_sessions_settings() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", "127.0.0.1:1")]);

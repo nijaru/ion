@@ -19,7 +19,11 @@ use ion_tui::{
 };
 use ion_wire::{Effort, ModelRef};
 
-use crate::{Result, args::Cli, auth};
+use crate::{
+    Result,
+    args::{Cli, Tuning},
+    auth,
+};
 
 use super::{
     Open, Setup, Target, ToolScope, build_provider, credential_names, discover, input, model_ref,
@@ -38,6 +42,7 @@ pub struct Host<'a> {
     setup: &'a Setup,
     scope: &'a RefCell<ToolScope>,
     cli: &'a Cli,
+    tuning: RefCell<Tuning>,
     prefs: Cell<UiPrefs>,
     subagents: Cell<Option<bool>>,
     discovered: Mutex<discover::Cache>,
@@ -63,6 +68,7 @@ impl<'a> Host<'a> {
             setup,
             scope,
             cli,
+            tuning: RefCell::new(setup.opts.tuning.clone()),
             prefs: Cell::new(prefs),
             subagents: Cell::new(None),
             discovered: Mutex::default(),
@@ -174,6 +180,7 @@ impl<'a> Host<'a> {
     async fn open_at(&self, current: &Session, id: Option<&SessionTarget>) -> Result<Session> {
         let settings = current.settings().await?;
         let mut setup = self.setup.clone();
+        setup.opts.tuning = self.tuning.borrow().clone();
         setup.opts.subagents = self.subagents.get();
         let cwd = settings.cwd;
         let (cwd, target) = if let Some(target) = id.cloned() {

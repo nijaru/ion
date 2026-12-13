@@ -80,26 +80,26 @@ impl Host<'_> {
             env: setup.env.clone(),
             mcp: mcp.clone(),
         };
-        let cfg = setup.cfg.clone();
-        let mcp_cfg = setup.mcp_cfg.clone();
-        let cwd = settings.cwd;
-        let prepared = tokio::task::spawn_blocking(move || setup.runtime(cwd, mcp.as_ref()))
+        let out = async {
+            let (rt, setup) = tokio::task::spawn_blocking(move || {
+                let rt = setup.runtime(settings.cwd, mcp.as_ref())?;
+                Ok::<_, RuntimeError>((rt, setup))
+            })
             .await
-            .map_err(|err| err.to_string())
-            .and_then(|out| out.map_err(|err| err.to_string()));
-        let out = match prepared {
-            Ok(rt) => session
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
+            session
                 .reload_profile(rt.profile().clone())
                 .await
-                .map_err(|err| err.to_string()),
-            Err(err) => Err(err),
-        };
-        if out.is_ok() {
-            self.prefs.set(super::prefs(&cfg));
+                .map_err(|err| err.to_string())?;
+            self.tuning.replace(setup.opts.tuning);
+            self.prefs.set(super::prefs(&setup.cfg));
             let mut scope = self.scope.borrow_mut();
-            scope.defaults.clone_from(&cfg.default_tools);
-            scope.mcp_cfg = mcp_cfg;
+            scope.defaults.clone_from(&setup.cfg.default_tools);
+            scope.mcp_cfg = setup.mcp_cfg;
+            Ok::<_, String>(())
         }
+        .await;
         let retired = self.retire(Some(next), out.is_ok()).await;
         match (out, retired) {
             (Ok(()), Ok(())) => Ok(()),
