@@ -317,3 +317,61 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::{ModelId, ModelProvider, ModelRef, ProviderId, StreamFuture};
+    use ion_core::{Entry, TurnOutcome};
+
+    #[tokio::test]
+    async fn stop_after_admission_check_preserves_receipt_and_records_stop() {
+        struct Cancel(CancellationToken);
+        impl ModelProvider for Cancel {
+            fn available(&self) -> bool {
+                // Admission has checked the guard but has not committed the prompt yet.
+                self.0.cancel();
+                true
+            }
+
+            fn stream(&self, _: ion_wire::Request) -> StreamFuture<'_> {
+                panic!("stopped prompt reached provider")
+            }
+        }
+        let guard = CancellationToken::new();
+        let model = ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        };
+        let rt = Runtime::builder(Cancel(guard.clone()), model)
+            .build()
+            .unwrap();
+        let session = rt.open_memory().await.unwrap();
+        let message = Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("stop".into())],
+        };
+        let key = RequestKey("stop".into());
+        let turn = session
+            .admit(None, Some(key.clone()), message.clone(), Some(guard))
+            .await
+            .unwrap()
+            .turn();
+        assert_eq!(
+            session.wait_task(turn).await.unwrap().outcome,
+            TurnOutcome::Stopped
+        );
+        assert!(matches!(
+            session.submit_keyed(key, message).await.unwrap(),
+            Admission::Existing { receipt, status: crate::ReceiptStatus::Settled(TurnOutcome::Stopped) } if receipt.turn == turn
+        ));
+        let records = session.page(Seq(0), 16).await.unwrap();
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r.entry, Entry::TurnStopRequested { turn: t, .. } if t == turn))
+        );
+        session.close().await.unwrap();
+    }
+}

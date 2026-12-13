@@ -14,6 +14,11 @@ impl SessionActor {
     ) -> Result<(), RuntimeError> {
         let mut closing = None;
         loop {
+            // A stop racing admission belongs after the receipt, but before a
+            // cancelled worker can settle the turn as a provider failure.
+            if std::mem::take(&mut self.stop_pending) {
+                self.stop().await?;
+            }
             if self.cancel.is_none() && self.work.idle() && self.stop_hook.is_none() {
                 self.finish_task()?;
                 if self.interrupt.is_some() {

@@ -224,6 +224,7 @@ pub(crate) struct SessionActor {
     work: drive::Work,
     batch: Option<batch::Batch>,
     interrupt: Option<StopReply>,
+    stop_pending: bool,
     cleanup_start: usize,
     stop_hook: Option<JoinHandle<Result<(), crate::HookError>>>,
     report: CloseReport,
@@ -288,6 +289,7 @@ impl SessionActor {
             work: drive::Work::Idle,
             batch: None,
             interrupt: None,
+            stop_pending: false,
             cleanup_start: 0,
             stop_hook: None,
             report: CloseReport::default(),
@@ -573,6 +575,7 @@ impl SessionActor {
             && let Some(cancel) = &self.cancel
         {
             cancel.cancel();
+            self.stop_pending = true;
         }
         for eff in effects {
             self.effect(eff, &mut approved).await?;
