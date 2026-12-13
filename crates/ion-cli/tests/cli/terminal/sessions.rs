@@ -693,7 +693,7 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
 
     let mut tty = Pty::open(&mut cli.cmd(["-r"]));
     tty.ready().await;
-    tty.send("older-fifty marker").await;
+    tty.send("ALPHA older.db \"older-fifty marker\"").await;
     // A lone match proves the older session was searched, not merely left off the newest page.
     let frame =
         String::from_utf8_lossy(&tty.take_until("older-fifty marker alpha").await).to_string();

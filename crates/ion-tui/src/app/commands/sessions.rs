@@ -40,9 +40,37 @@ impl Window {
     }
 }
 
+fn search_terms(query: &str) -> Vec<&str> {
+    if !query.matches('"').count().is_multiple_of(2) {
+        return query.split_whitespace().collect();
+    }
+    let mut terms = Vec::new();
+    for (i, part) in query.split('"').enumerate() {
+        if i % 2 == 0 {
+            terms.extend(part.split_whitespace());
+        } else if !part.trim().is_empty() {
+            terms.push(part.trim());
+        }
+    }
+    terms
+}
+
+fn normalize(text: &str, phrases: bool) -> String {
+    if phrases {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    } else {
+        text.to_lowercase()
+    }
+}
+
 impl Menu {
     pub(super) fn update_sessions(&mut self, start: usize, preferred: Option<Choice>) {
-        let query = self.query.trim().to_lowercase();
+        let phrases = self.query.contains('"');
+        let query = normalize(&self.query, phrases);
+        let terms = search_terms(&query);
         let w = &mut self.sessions;
         for (i, row) in self.all_rows.iter().enumerate().skip(start) {
             let Choice::Session(target) = &row.id else {
@@ -51,14 +79,20 @@ impl Menu {
             if self.named_only && !target.named {
                 continue;
             }
-            if query.is_empty()
-                || row.label.to_lowercase().contains(&query)
-                || target.id.0.to_lowercase().contains(&query)
-                || target
-                    .path
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains(&query)
+            if terms.is_empty() {
+                w.matches.push(i);
+                continue;
+            }
+            let fields = [
+                row.label.as_str(),
+                &target.id.0,
+                &target.path.to_string_lossy(),
+                target.workspace.as_deref().unwrap_or_default(),
+            ]
+            .map(|field| normalize(field, phrases));
+            if terms
+                .iter()
+                .all(|term| fields.iter().any(|f| f.contains(term)))
             {
                 w.matches.push(i);
             }

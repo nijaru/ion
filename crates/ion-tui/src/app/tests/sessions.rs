@@ -164,6 +164,30 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
 }
 
 #[test]
+fn resume_combines_fields_and_keeps_quoted_phrases_together() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let rows = vec![
+        row(12, "Branch · fix   cache".into()),
+        row(13, "Branch · fix the cache".into()),
+        row(14, "Other · fix cache".into()),
+    ];
+    app.sessions_loaded(token, Ok(rows), false);
+    for (query, count) in [
+        ("CACHE branch fix", 2),
+        ("branch \"fix cache\"", 1),
+        ("id-13 /logs WORK branch", 1),
+        ("fix missing", 0),
+    ] {
+        key(&mut app, Key::Ctrl('u'));
+        burst(&mut app, query.as_bytes());
+        let picker = &app.menu.as_ref().unwrap().picker;
+        assert_eq!(picker.position().map_or(0, |(_, n)| n), count, "{query}");
+    }
+}
+
+#[test]
 fn named_filter_follows_the_query_across_pages_and_scopes() {
     let mut app = TuiApp::new(80, 24);
     app.start_sessions();
