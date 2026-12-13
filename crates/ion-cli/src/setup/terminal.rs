@@ -133,7 +133,7 @@ impl<'a> Host<'a> {
         }
     }
 
-    fn remember(&self, selected: Route) -> std::result::Result<(), String> {
+    fn remember(&self, selected: Route, save: bool) -> std::result::Result<(), String> {
         self.setup
             .home
             .update_config(|cfg| -> Result<()> {
@@ -141,7 +141,11 @@ impl<'a> Host<'a> {
                 if current.as_ref() != Some(&selected) {
                     return Err(input("route changed during selection").into());
                 }
-                cfg.select_route(selected);
+                if save {
+                    cfg.select_route(selected);
+                } else {
+                    cfg.update_route(selected);
+                }
                 Ok(())
             })
             .map_err(|err| err.to_string())
@@ -303,7 +307,7 @@ impl TuiHost for Host<'_> {
 
     fn models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
         let cfg = self.setup.home.load().map_err(|err| err.to_string())?;
-        Ok(self.model_rows(&cfg))
+        self.model_rows(&cfg)
     }
 
     fn known_provider(&self, provider: &str, rows: &[PickerRow<String>]) -> bool {
@@ -321,7 +325,7 @@ impl TuiHost for Host<'_> {
         } else {
             &self.cli.models
         };
-        Ok(models::cycle_order(self.model_rows(&cfg), scope))
+        Ok(models::cycle_order(self.model_rows(&cfg)?, scope))
     }
 
     async fn discover_models(&self) -> std::result::Result<(), String> {
@@ -480,10 +484,17 @@ impl TuiHost for Host<'_> {
         &self,
         session: &Session,
         id: &str,
+        save: bool,
     ) -> std::result::Result<ModelSwitch, String> {
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
         let client = self.client(&route)?;
         let meta = self.meta(&cfg, Some(&route));
+        // A discovered endpoint must be resolvable on resume without rediscovery.
+        let persist = save
+            || super::qualified_route(&cfg, &route.provider, &route.model)
+                .ok()
+                .as_ref()
+                != Some(&route);
         let (tools, next) = self
             .prepare_tools(session, cfg, &route)
             .map_err(|e| e.to_string())?;
@@ -494,7 +505,9 @@ impl TuiHost for Host<'_> {
             .map_err(|e| e.to_string());
         match selected {
             Ok(mut selected) => {
-                selected.saved = self.remember(route);
+                if persist {
+                    selected.saved = self.remember(route, save);
+                }
                 selected.retired = retired;
                 Ok(selected)
             }

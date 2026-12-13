@@ -60,7 +60,9 @@ impl TuiApp {
 }
 
 pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
-    let query = query.trim();
+    let literal = query.trim();
+    let folded = literal.to_lowercase();
+    let query = folded.as_str();
     let terms: Vec<_> = query
         .split(|c: char| c.is_whitespace() || c == '/')
         .filter(|s| !s.is_empty())
@@ -75,6 +77,7 @@ pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Cho
             let Choice::Model(id) = &row.id else {
                 return None;
             };
+            let exact_route = id == literal;
             let id = id.to_lowercase();
             let model = id.split_once('/').map_or(id.as_str(), |(_, model)| model);
             // A proxy can expose a literal model ID equal to another route's full ID.
@@ -97,7 +100,7 @@ pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Cho
                 total.1 += distance;
                 total.2 += pos;
             }
-            Some(((priority, total), row))
+            Some(((!exact_route, priority, total), row))
         })
         .collect();
     ranked.sort_by_key(|(score, _)| *score);
@@ -185,6 +188,14 @@ mod tests {
             assert_eq!(ranked[0].label, "openai/gpt-6.3-astra", "{query}");
         }
         assert_eq!(rank(&rows, "astra")[0].label, "local/astra");
+    }
+
+    #[test]
+    fn case_distinct_routes_can_be_selected_by_their_full_id() {
+        let rows = Choice::rows(["local/a", "local/A"].map(row).to_vec(), Choice::Model);
+        for query in ["local/A", "local/a"] {
+            assert_eq!(rank(&rows, query)[0].label, query);
+        }
     }
 
     #[test]

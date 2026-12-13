@@ -72,6 +72,7 @@ pub enum Action {
     },
     FindModel(String),
     Model(String),
+    SaveModel(String),
     ShowLogin,
     ShowLogout,
     Login(String),

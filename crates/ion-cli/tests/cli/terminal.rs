@@ -324,19 +324,15 @@ fn active(home: &IonHome) -> Route {
     home.load().unwrap().active.unwrap()
 }
 
-async fn updated(home: &IonHome, model: &str, effort: Option<Effort>) -> Route {
-    timeout(WAIT, async {
-        let mut poll = tokio::time::interval(Duration::from_millis(10));
-        loop {
-            poll.tick().await;
-            let route = active(home);
-            if route.model == model && route.default_effort == effort {
-                return route;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("expected {model}/{effort:?}, got {:?}", active(home)))
+impl Pty {
+    async fn check_model(&mut self, id: &str) {
+        self.send("/session\r").await;
+        self.until("Journal:").await;
+        self.until(&format!("Model: {id}")).await;
+        self.until("\x1b[?2026l").await;
+        self.send("\x1b[27u").await;
+        self.until("\x1b[?2026l").await;
+    }
 }
 
 #[tokio::test]
@@ -362,11 +358,12 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     tty.send("kept draft\x10").await;
-    updated(&home, "second", Some(Effort::High)).await;
+    tty.until("/second").await;
     tty.send("\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
     assert_eq!(req["model"], "second");
+    assert_eq!(active(&home).model, "first");
     assert_eq!(req["reasoning_effort"], "high");
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
@@ -376,17 +373,31 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.until("Turn stopped").await;
     tty.send("\x1b[Z").await;
     tty.until("Thinking level: xhigh").await;
-    assert_eq!(active(&home).default_effort, Some(Effort::High));
+    assert_eq!(
+        home.load()
+            .unwrap()
+            .route("local", "second")
+            .unwrap()
+            .default_effort,
+        Some(Effort::High)
+    );
     tty.send("/thinking\r").await;
     tty.until("Ctrl+S save as default").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\x13").await;
     tty.until("Default thinking level: xhigh").await;
-    updated(&home, "second", Some(Effort::XHigh)).await;
+    assert_eq!(
+        home.load()
+            .unwrap()
+            .route("local", "second")
+            .unwrap()
+            .default_effort,
+        Some(Effort::XHigh)
+    );
     tty.send("\x1b[Z").await;
     tty.until("Thinking level: off").await;
     tty.send("\x10").await;
-    updated(&home, "third", None).await;
+    tty.until("/third").await;
     tty.send("after switch\r").await;
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
@@ -395,9 +406,9 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
     tty.send("\x1b[112:80;6u").await;
-    updated(&home, "second", Some(Effort::XHigh)).await;
+    tty.check_model("local/second").await;
     tty.send("\x1bp").await;
-    updated(&home, "first", None).await;
+    tty.check_model("local/first").await;
     tty.send("/quit later\r").await;
     tty.until("/quit takes no arguments").await;
     tty.send("\x03/thinking Low\r").await;
@@ -440,7 +451,7 @@ async fn ambiguous_model_needs_confirmation_but_qualified_id_routes_typeahead() 
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "which route?"
     );
-    assert_eq!(active(&home).provider, "peer");
+    assert_eq!(active(&home), first);
     tty.send("/quit\r").await;
     tty.done().await;
 }
@@ -523,7 +534,8 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     tty.until("(3/3)").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\r").await;
-    updated(&home, "qwen-variant", Some(Effort::High)).await;
+    tty.until("Model: local/qwen-variant").await;
+    assert_eq!(active(&home).model, "qwen-base");
     let sock = sock.into_std().unwrap();
     assert_eq!(sock.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     drop(sock);
@@ -533,13 +545,20 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
         ("qwen", Some(262_144)),
     ] {
         tty.send("\x10").await;
-        assert_eq!(updated(&home, model, None).await.context_window, window);
+        tty.check_model(&format!("local/{model}")).await;
+        assert_eq!(
+            home.load()
+                .unwrap()
+                .route("local", model)
+                .unwrap()
+                .context_window,
+            window
+        );
+        assert_eq!(active(&home).model, "qwen-base");
     }
     tty.send("/model qwen-base\r").await;
-    assert_eq!(
-        updated(&home, "qwen-base", None).await.context_window,
-        Some(96_000)
-    );
+    tty.check_model("local/qwen-base").await;
+    assert_eq!(active(&home).context_window, Some(96_000));
     tty.send("\x04").await;
     tty.done().await;
 }
@@ -595,7 +614,14 @@ async fn model_picker_limits_catalogs_to_credentialed_providers() {
     crate::auth::login_device(&cli).await;
     tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
     let home = IonHome::new(cli.home());
-    let route = updated(&home, "gpt-6.2-sol", None).await;
+    tty.until("Model: openai-codex/gpt-6.2-sol").await;
+    assert_eq!(active(&home).model, "initial");
+    tty.send("\x0cgpt-6.2-sol").await;
+    tty.until("1/1)").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x13").await;
+    tty.until("Default model: openai-codex/gpt-6.2-sol").await;
+    let route = active(&home);
     assert_eq!(route.provider, "openai-codex");
     assert_eq!(route.effective_context_window(), Some(500_000));
     assert_eq!(route.effective_pricing(), None);

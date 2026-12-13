@@ -7,7 +7,7 @@ const KEYS: &[&str] = &[
     "Ctrl+P · Next model",
     "Ctrl+Shift+P / Alt+P · Previous model",
     "Shift+Tab · Cycle thinking effort",
-    "Ctrl+S · Save the selected /thinking level as the model default",
+    "Ctrl+S · Save the selection in /model or /thinking as default",
     "Ctrl+X · Copy the last assistant reply",
     "Ctrl+T · Show or hide thinking",
     "Ctrl+G · Edit draft externally",

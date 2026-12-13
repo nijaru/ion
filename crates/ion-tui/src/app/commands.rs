@@ -519,11 +519,13 @@ impl TuiApp {
                 }
                 return true;
             }
-            let save = menu.kind == MenuKind::Thinking && key == Key::Ctrl('s');
+            let save =
+                matches!(menu.kind, MenuKind::Thinking | MenuKind::Model) && key == Key::Ctrl('s');
             let Some(choice) = menu.key(if save { Key::Enter } else { key }) else {
                 return true;
             };
             let action = match choice {
+                Choice::Model(id) if save => Action::SaveModel(id),
                 Choice::Model(id) => Action::Model(id),
                 Choice::Thinking(level) if save => Action::SaveThinking(level),
                 Choice::Thinking(level) => Action::Think(level),

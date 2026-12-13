@@ -320,7 +320,15 @@ pub trait TuiHost {
         Ok(None)
     }
 
-    async fn switch_model(&self, session: &Session, id: &str) -> Result<ModelSwitch, String> {
+    async fn switch_model(
+        &self,
+        session: &Session,
+        id: &str,
+        save: bool,
+    ) -> Result<ModelSwitch, String> {
+        if save {
+            return Err("Saving model defaults is unavailable".into());
+        }
         let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
         ModelSwitch::apply(session, route, meta, None).await

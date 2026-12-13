@@ -75,6 +75,9 @@ fn exact<'a>(
     let qualified = query
         .split_once('/')
         .is_some_and(|(p, _)| host.known_provider(p, rows));
+    if qualified && let Some(row) = rows.iter().find(|row| row.id == query) {
+        return row.available.then_some(row.id.as_str());
+    }
     let mut matches = rows.iter().filter(|row| {
         let id = if qualified {
             row.id.as_str()
@@ -123,7 +126,8 @@ async fn change(
         action => action,
     };
     match action {
-        Action::Model(id) => select_model(session, host, app, &id).await?,
+        Action::Model(id) => select_model(session, host, app, &id, false).await?,
+        Action::SaveModel(id) => select_model(session, host, app, &id, true).await?,
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
             app.status = Some(match name.as_str() {
@@ -308,17 +312,21 @@ pub(super) async fn select_model(
     host: &impl TuiHost,
     app: &mut TuiApp,
     id: &str,
+    save: bool,
 ) -> Result<(), String> {
-    let selected = host.switch_model(session, id).await?;
+    let selected = host.switch_model(session, id, save).await?;
     let settings = session.settings().await.map_err(notice)?;
     apply_model(app, host, settings, selected.meta);
     app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
     app.usage.last = None;
     let errors = [
-        selected
-            .saved
-            .err()
-            .map(|err| format!("could not save the default: {err}")),
+        selected.saved.err().map(|err| {
+            if save {
+                format!("could not save the default: {err}")
+            } else {
+                format!("could not save the route for resume: {err}")
+            }
+        }),
         selected
             .retired
             .err()
@@ -328,6 +336,11 @@ pub(super) async fn select_model(
     .flatten()
     .collect::<Vec<_>>();
     if errors.is_empty() {
+        app.status = Some(if save {
+            format!("Default model: {id}")
+        } else {
+            format!("Model: {id}")
+        });
         Ok(())
     } else {
         Err(format!("Switched to {id}, but {}", errors.join("; ")))

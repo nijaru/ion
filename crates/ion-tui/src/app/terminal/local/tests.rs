@@ -88,7 +88,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
             .await
             .is_none()
     );
-    assert!(app.status.is_none());
+    assert_eq!(app.status.as_deref(), Some("Model: priced"));
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
     assert_eq!(
         s.settings().await.unwrap().effort,

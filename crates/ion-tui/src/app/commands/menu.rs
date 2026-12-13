@@ -78,10 +78,10 @@ impl Menu {
             self.update_sessions(0, preferred);
             return;
         }
-        let query = self.query.to_lowercase();
-        let rows: Vec<_> = if self.kind == MenuKind::Model && !query.is_empty() {
-            models::rank(&self.all_rows, &query)
+        let rows: Vec<_> = if self.kind == MenuKind::Model {
+            models::rank(&self.all_rows, &self.query)
         } else {
+            let query = self.query.to_lowercase();
             self.all_rows
                 .iter()
                 .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))

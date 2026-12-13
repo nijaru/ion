@@ -244,8 +244,22 @@ impl Footer {
                 }
                 hint
             }
-            MenuKind::Thinking if w < 22 => "Enter select · Ctrl+S save · Esc close",
-            MenuKind::Thinking => "Enter select · Ctrl+S save as default · Esc close",
+            MenuKind::Thinking | MenuKind::Model if !tall => [
+                "Enter select · Ctrl+S save as default · Esc close",
+                "Enter · Ctrl+S save · Esc close",
+                "Ctrl+S save · Esc close",
+                "Ctrl+S · Esc",
+                "Esc",
+            ]
+            .into_iter()
+            .find(|s| width(s, w) <= usize::from(w))
+            .unwrap_or("Esc"),
+            MenuKind::Thinking | MenuKind::Model if w < 22 => {
+                "Enter select · Ctrl+S save · Esc close"
+            }
+            MenuKind::Thinking | MenuKind::Model => {
+                "Enter select · Ctrl+S save as default · Esc close"
+            }
             MenuKind::Sessions if w < 20 => "Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc",
             MenuKind::Sessions => "Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close",
             MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",

@@ -65,9 +65,28 @@ async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
     tty.ready().await;
     for (key, model) in [("\x10", "c"), ("\x10", "b"), ("\x10", "a"), ("\x1bp", "b")] {
         tty.send(key).await;
-        updated(&home, model, None).await;
+        tty.check_model(&format!("local/{model}")).await;
+        assert_eq!(active(&home).model, "a");
     }
     tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn qualified_model_preserves_case_when_folded_ids_collide() {
+    let cli = Cli::new();
+    let home = save(
+        &cli,
+        ["test", "Test"].map(|m| route(m, "127.0.0.1:1")).to_vec(),
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/model local/Test\r").await;
+    tty.check_model("local/Test").await;
+    tty.send("/model LOCAL/TEST\r").await;
+    tty.until("Model (").await;
+    assert_eq!(active(&home).model, "test");
+    tty.send("\x1b[27u/quit\r").await;
     tty.done().await;
 }
 
@@ -82,9 +101,10 @@ async fn qualified_cycle_scope_does_not_limit_the_full_picker() {
     tty.send("\x10").await;
     tty.until("No other model route available").await;
     tty.send("/model peer/local/test\r").await;
-    assert_eq!(updated(&home, "local/test", None).await.provider, "peer");
+    tty.check_model("peer/local/test").await;
     tty.send("\x10").await;
-    assert_eq!(updated(&home, "test", None).await.provider, "local");
+    tty.check_model("local/test").await;
+    assert_eq!(active(&home).provider, "local");
     tty.send("/quit\r").await;
     tty.done().await;
 }
@@ -118,7 +138,8 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
         tty.send("\x1b[27u").await;
     }
     tty.send("/model vendor/test\r").await;
-    assert_eq!(updated(&home, "vendor/test", None).await.provider, "proxy");
+    tty.until("Model: proxy/vendor/test").await;
+    assert_eq!(active(&home), first);
     tty.send("/quit\r").await;
     tty.done().await;
 }
@@ -137,8 +158,9 @@ async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
     tty.send("local/test").await;
     tty.until("local/test").await;
     tty.until("\x1b[?2026l").await;
-    tty.send("\r").await;
-    assert_eq!(updated(&home, "test", None).await.provider, "local");
+    tty.send("\x13").await;
+    tty.until("Default model: local/test").await;
+    assert_eq!(active(&home).provider, "local");
     tty.send("/quit\r").await;
     tty.done().await;
 }
@@ -167,6 +189,47 @@ async fn picker_reports_broken_config_and_reopens_after_repair() {
 #[tokio::test]
 async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
     check_failed_refresh("302 Found", json!({"data":[{"id":"wrong"}]})).await;
+}
+
+#[tokio::test]
+async fn conflicting_endpoints_require_a_binding_before_selection() {
+    let Some(a) = listen().await else { return };
+    let Some(b) = listen().await else { return };
+    let cli = Cli::new();
+    let seed = |model, sock: &TcpListener| Route {
+        api_key_env: Some("ION_TEST_LIST_KEY".into()),
+        ..route(model, sock.local_addr().unwrap())
+    };
+    let first = seed("first", &a);
+    let home = save(&cli, vec![first.clone(), seed("second", &b)]);
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session", "--models", "shared"])
+            .env("ION_TEST_LIST_KEY", "fixture-key"),
+    );
+    tty.ready().await;
+    tty.send("/model shared\r").await;
+    for sock in [&a, &b] {
+        let mut conn = models_request(sock).await;
+        let body = r#"{"data":[{"id":"shared"}]}"#;
+        conn.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    }
+    tty.until("local/shared").await;
+    tty.until("conflict: ion use").await;
+    tty.until("\x1b[?2026l").await;
+    tty.send("\x13\x1b[27u\x10").await;
+    tty.until("No other model route available").await;
+    assert_eq!(active(&home), first);
+    assert!(home.load().unwrap().route("local", "shared").is_none());
+    tty.send("/quit\r").await;
+    tty.done().await;
 }
 
 #[tokio::test]
@@ -223,7 +286,9 @@ async fn check_failed_refresh(status: &str, failure: Value) {
         .await;
     tty.until("\x1b[?2026l").await;
     tty.send("\r").await;
-    updated(&home, "cached", None).await;
+    tty.until("Model: local/cached").await;
+    assert!(home.load().unwrap().route("local", "cached").is_some());
+    assert_ne!(active(&home).model, "cached");
     tty.send("/quit\r").await;
     tty.done().await;
 }

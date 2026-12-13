@@ -20,6 +20,10 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     let mut app = TuiApp::new(24, 40);
     for (kind, hints) in [
         (
+            MenuKind::Model,
+            &["Enter select", "Ctrl+S save as default", "Esc close"][..],
+        ),
+        (
             MenuKind::Thinking,
             &["Enter select", "Ctrl+S save as default", "Esc close"][..],
         ),
@@ -276,7 +280,11 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         app.open_menu(crate::app::commands::MenuKind::Model, Vec::new(), None);
         let layout = app.dock_layout();
         assert_eq!(layout.footer, 7..8);
-        assert!(row(&app.frame(&layout), 7).contains("Esc close"));
+        let hint = row(&app.frame(&layout), 7);
+        assert!(
+            hint.contains("Ctrl+S save") && hint.contains("Esc close"),
+            "{hint}"
+        );
     }
     session.close().await.unwrap();
 }

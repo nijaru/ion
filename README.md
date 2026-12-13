@@ -55,9 +55,11 @@ can contain committed changes. If you rename `a.db` to `b.db`, also rename
 
 To switch models, type `/model provider/model` or a unique model ID from
 the current catalog. Partial, ambiguous, and unavailable names open the picker.
-`Ctrl+P` cycles available routes. An accepted TUI switch also sets the
-default for future launches; use `--model PROVIDER/MODEL` for a one-launch
-override. Unqualified model IDs (including slash-bearing IDs such as `vendor/model`)
+`Ctrl+P` cycles available routes. Switching with `/model`, `Enter` in the
+picker, or `Ctrl+P` changes the session, not the default for future launches.
+Press `Ctrl+S` in the picker to switch and save a new default. Ion saves
+newly discovered routes so you can resume without rediscovering the endpoint.
+Use `--model PROVIDER/MODEL` for a one-launch override. Unqualified model IDs (including slash-bearing IDs such as `vendor/model`)
 or unique substrings also work on the CLI; an explicit known provider prefix
 takes precedence. Ambiguous names require a qualified route. Saved sessions
 resolve their recorded route exactly, never by a fuzzy model search. If two local endpoints advertise the

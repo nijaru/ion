@@ -9,13 +9,23 @@ use ion_tui::PickerRow;
 use super::{Host, route_id};
 
 impl Host<'_> {
-    pub(super) fn model_rows(&self, cfg: &Config) -> Vec<PickerRow<String>> {
+    pub(super) fn model_rows(&self, cfg: &Config) -> Result<Vec<PickerRow<String>>, String> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
-        let cached: Vec<_> = match self.discovered.lock() {
-            Ok(cache) => cache.routes(cfg).cloned().collect(),
-            Err(_) => return Vec::new(),
-        };
+        let mut cached = Vec::new();
+        let mut conflicts = Vec::new();
+        {
+            let cache = self
+                .discovered
+                .lock()
+                .map_err(|_| "Model cache unavailable")?;
+            for ((provider, model), route) in cache.candidates(cfg) {
+                match route {
+                    Some(route) => cached.push(route.clone()),
+                    None => conflicts.push(format!("{provider}/{model}")),
+                }
+            }
+        }
         let codex = AuthStore::new(s.home.clone()).status().is_usable();
         let available = |route: &Route| {
             (route.provider != CODEX_PROVIDER_ID || codex) && s.home.resolve_endpoint(route).is_ok()
@@ -32,6 +42,14 @@ impl Host<'_> {
                 available: available(route),
             })
             .collect();
+        for id in conflicts {
+            seen.insert(id.clone());
+            rows.push(PickerRow {
+                label: format!("{id} · endpoint conflict: ion use"),
+                id,
+                available: false,
+            });
+        }
         let id = route_id(&s.model);
         if !s.needs_login() && !s.model.provider.0.is_empty() && seen.insert(id.clone()) {
             rows.push(PickerRow {
@@ -67,7 +85,7 @@ impl Host<'_> {
                 }
             }
         }
-        rows
+        Ok(rows)
     }
 }
 

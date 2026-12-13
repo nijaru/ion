@@ -97,7 +97,8 @@ async fn route_reload_scrubs_new_credentials_from_bash() {
         if switch {
             let home = save(&cli, vec![first, selected]);
             tty.send("/model local/second\r").await;
-            updated(&home, "second", None).await;
+            tty.until("Model: local/second").await;
+            assert_eq!(active(&home).model, "first");
         } else {
             save(&cli, vec![selected]);
             tty.send("/new\r").await;

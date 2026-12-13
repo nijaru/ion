@@ -546,15 +546,17 @@ pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
         if provider.is_empty() || model.is_empty() {
             return Err(input("--model must be PROVIDER/MODEL or a model ID").into());
         }
-        if let Some(route) = cfg.route(provider, model) {
-            return Ok(route.clone());
+        let mut qualified = Vec::new();
+        for route in cfg.catalog() {
+            if route.provider == provider && route.model == model {
+                return Ok(route);
+            }
+            if route.provider.eq_ignore_ascii_case(provider)
+                && route.model.eq_ignore_ascii_case(model)
+            {
+                qualified.push(route);
+            }
         }
-        let qualified: Vec<_> = cfg
-            .catalog()
-            .filter(|r| {
-                r.provider.eq_ignore_ascii_case(provider) && r.model.eq_ignore_ascii_case(model)
-            })
-            .collect();
         if !qualified.is_empty() {
             return unique_model(spec, qualified);
         }

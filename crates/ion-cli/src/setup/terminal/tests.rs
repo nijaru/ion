@@ -119,7 +119,9 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .unwrap();
     };
     edit("find", "ION_TEST_FIRST_KEY");
-    host.switch_model(&session, "local/second").await.unwrap();
+    host.switch_model(&session, "local/second", false)
+        .await
+        .unwrap();
     assert_eq!(names(), ["grep", "read", "subagent"]);
     host.reload(&session).await.unwrap();
     assert_eq!(names(), ["find", "grep", "subagent"]);
@@ -479,9 +481,13 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let selected = host.route("desktop/alt-model", false).unwrap();
     let mut stale = selected.clone();
     stale.endpoint = "http://127.0.0.1:1111/v1".into();
-    assert!(host.remember(stale).unwrap_err().contains("route changed"));
+    assert!(
+        host.remember(stale, true)
+            .unwrap_err()
+            .contains("route changed")
+    );
     assert_eq!(setup.home.load().unwrap().active.as_ref(), Some(&route));
-    host.remember(selected).unwrap();
+    host.remember(selected, true).unwrap();
     let prefs = UiPrefs {
         inline_diffs: false,
         show_cache_hit: true,
@@ -631,7 +637,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let path = reopened.history_path().unwrap().to_owned();
     let stale = Saved::read(&path).unwrap();
     let rev = reopened.status().await.unwrap().0;
-    host.switch_model(&reopened, "desktop/alt-model")
+    host.switch_model(&reopened, "desktop/alt-model", false)
         .await
         .unwrap()
         .saved
@@ -644,7 +650,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         host.model_meta(&model_ref(&alt)).context_window,
         Some(150_000)
     );
-    host.remember(route.clone()).unwrap();
+    host.remember(route.clone(), true).unwrap();
     let next = reopened.page(rev, 10).await.unwrap();
     assert!(
         matches!(next.as_slice(), [ion_core::Record { entry: ion_core::Entry::ModelSelected { model }, .. }] if model == &model_ref(&alt))

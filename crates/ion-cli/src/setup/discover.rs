@@ -58,6 +58,14 @@ impl Cache {
     }
 
     pub fn routes<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = &'a Route> {
+        self.candidates(cfg).into_values().flatten()
+    }
+
+    // Keep conflicts visible for disambiguation, but never expose either endpoint.
+    pub fn candidates<'a>(
+        &'a self,
+        cfg: &Config,
+    ) -> BTreeMap<(&'a str, &'a str), Option<&'a Route>> {
         let configured: BTreeMap<_, _> = cfg
             .routes()
             .map(|r| ((r.provider.as_str(), r.model.as_str()), r))
@@ -79,7 +87,7 @@ impl Cache {
                 .and_modify(|found| *found = None)
                 .or_insert(Some(row));
         }
-        unique.into_values().flatten()
+        unique
     }
 }
 
@@ -322,6 +330,10 @@ fn refresh_replaces_only_its_endpoint_and_rejects_retired_sources() {
             .collect::<Vec<_>>()
     };
     assert!(!visible(&cfg).iter().any(|(model, _)| model == "shared"));
+    assert_eq!(
+        cache.candidates(&cfg).get(&("local", "shared")),
+        Some(&None)
+    );
     assert!(visible(&cfg).contains(&(b.model.clone(), b.endpoint.clone())));
     cfg.routes.push(route("shared", 8000));
     assert!(visible(&cfg).contains(&("shared".into(), a.endpoint.clone())));
