@@ -163,8 +163,8 @@ impl Paste {
             });
         }
         if !self.aborted
-            && let [27, b'[', params @ .., b'u'] = self.marker.as_slice()
-            && sequence(params, b'u') == Some(TermEvent::Key(Key::Ctrl('c')))
+            && let [27, b'[', params @ .., end @ (b'u' | b'~')] = self.marker.as_slice()
+            && sequence(params, *end) == Some(TermEvent::Key(Key::Ctrl('c')))
         {
             self.abort();
         } else if !PASTE_END.starts_with(&self.marker)
@@ -275,7 +275,8 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
     let mut parts = params.split(';');
     let first = parts.next().unwrap_or_default();
     let mut mods = parts.next().unwrap_or("1").split(':');
-    let flags = mods.next()?.parse::<u32>().ok()?.saturating_sub(1);
+    // Kitty reports Caps Lock and Num Lock even on otherwise unmodified keys.
+    let flags = mods.next()?.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
     if mods.next() == Some("3") || flags & 0b11_1000 != 0 || flags & 6 == 6 {
         return None;
     }
@@ -290,13 +291,22 @@ fn key_sequence(params: &str, end: u8) -> Option<Key> {
         b'u' => {
             let mut keys = first.split(':');
             let base = keys.next()?.parse().ok()?;
-            let shifted = keys.next().and_then(|key| key.parse().ok());
+            let shifted = keys.next().and_then(|s| s.parse().ok());
             let n = if flags & 5 == 1 {
                 shifted.unwrap_or(base)
             } else {
                 base
             };
-            code(n, flags)
+            let key = code(n, flags)?;
+            // Preserve text and remapped ASCII shortcuts (e.g. Dvorak).
+            if let Key::Ctrl(c) | Key::CtrlShift(c) | Key::AltChar(c) = key
+                && !c.is_ascii()
+                && let Some(layout) = keys.next().and_then(|s| s.parse::<u8>().ok())
+                && layout.is_ascii_graphic()
+            {
+                return code(layout.into(), flags);
+            }
+            Some(key)
         }
         b'~' => match first {
             "1" | "7" => code(57356, flags),

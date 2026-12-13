@@ -39,6 +39,25 @@ fn ctrl_alt_chords_do_not_trigger_plain_control_shortcuts() {
 }
 
 #[test]
+fn kitty_shortcuts_use_layout_fallback_without_remapping_text_or_ascii() {
+    let mut dec = Decoder::default();
+    for (seq, key) in [
+        ("1089::99;5", Key::Ctrl('c')),
+        ("1103::122;69", Key::Ctrl('z')),
+        ("1079:1047:112;6:2", Key::CtrlShift('p')),
+        ("107::118;5", Key::Ctrl('k')),
+        ("47::91;5", Key::Ctrl('/')),
+        ("1089::99;1", Key::Char('с')),
+        ("1089:1057:99;2", Key::Char('С')),
+        ("9;193", Key::Tab),
+    ] {
+        let events = dec.feed(format!("\x1b[{seq}u").as_bytes());
+        assert_eq!(events, [TermEvent::Key(key)], "{seq}");
+    }
+    assert!(dec.feed(b"\x1b[1089::99;5:3u").is_empty());
+}
+
+#[test]
 fn end_owns_the_current_soft_wrapped_row() {
     let mut c = Composer::default();
     c.set_wrap_width(3);
@@ -107,7 +126,13 @@ fn oversized_paste_reports_error_instead_of_truncating() {
 
 #[test]
 fn ctrl_c_aborts_paste_without_submitting_or_interrupting() {
-    for abort in [b"\x03".as_slice(), b"\x1b[99;5u", b"\x1b[99:67;5:1u"] {
+    for abort in [
+        b"\x03".as_slice(),
+        b"\x1b[99;5u",
+        b"\x1b[99:67;5:1u",
+        b"\x1b[1089::99;5u",
+        b"\x1b[27;5;99~",
+    ] {
         for running in [false, true] {
             let mut dec = Decoder::default();
             let mut app = TuiApp::new(80, 24);
@@ -118,7 +143,7 @@ fn ctrl_c_aborts_paste_without_submitting_or_interrupting() {
             for &b in abort {
                 assert!(dec.feed(&[b]).is_empty());
             }
-            assert!(dec.feed(b"/quit\r\x03\x1b[20").is_empty());
+            assert!(dec.feed(b"/quit\r\x1b[20").is_empty());
             assert_eq!(dec.expire_escape(), None);
             let events = dec.feed(b"1~z");
             assert_eq!(
