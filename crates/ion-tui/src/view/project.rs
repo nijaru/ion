@@ -152,7 +152,7 @@ fn message(out: &mut Rows, msg: &Message, w: u16, thinking: bool, user: bool) {
             };
             out.wrap(
                 &[crate::Span::new(text.as_ref(), BOLD)],
-                |i, off| if i == 0 { at + off } else { at + text.len() },
+                |_, off| at + off,
                 (&prefix, &Row::plain("  ", DIM)),
                 w,
                 true,

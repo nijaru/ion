@@ -108,7 +108,7 @@ impl Rows {
     pub fn literal(&mut self, s: &str, style: Style, prefix: &Row, next: &Row, w: u16, at: usize) {
         self.wrap(
             &[Span::new(s, style)],
-            |i, off| if i == 0 { at + off } else { at + s.len() },
+            |_, off| at + off,
             (prefix, next),
             w,
             false,
@@ -138,7 +138,8 @@ impl Rows {
         let ranges = std::iter::from_fn(|| if prose { soft.next() } else { hard.next() });
         let mut end = None;
         for (j, r) in ranges.enumerate() {
-            while runs.get(i).is_some_and(|s| start + s.text.len() <= r.start) {
+            // A trailing newline leaves an empty row at the end of the last span.
+            while i + 1 < runs.len() && start + runs[i].text.len() <= r.start {
                 start += runs[i].text.len();
                 i += 1;
             }

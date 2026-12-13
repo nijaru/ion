@@ -507,6 +507,23 @@ mod tests {
     }
 
     #[test]
+    fn trailing_table_row_anchors_at_the_end_of_the_live_text() {
+        let mut rows = LiveRows::default();
+        let live = LiveTail {
+            text: "Intro\n\na | b\n--- | ---\nα | β\n".into(),
+            ..LiveTail::default()
+        };
+        for w in [40, 5] {
+            rows.update(&live, w, false, true);
+            let last = rows.slices().iter().map(|s| s.len()).sum::<usize>() - 1;
+            assert_eq!(
+                rows.offset(last),
+                Some((LiveOffset::Text(live.text.len()), 0))
+            );
+        }
+    }
+
+    #[test]
     fn completed_fence_and_reasoning_rows_survive_append() {
         let mut rows = LiveRows::default();
         let mut live = LiveTail {
