@@ -17,6 +17,8 @@ use ion_runtime::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_bl
 
 use super::{CAP, args, file, paths, spec, text};
 
+const MAX_LINES: usize = 2000;
+
 #[derive(Debug, Clone, Default)]
 pub struct ReadTool {
     root: PathBuf,
@@ -49,12 +51,12 @@ impl Tool for ReadTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "read",
-            "Read UTF-8 text with pagination and SHA-256, or attach a supported image.",
+            "Read UTF-8 text (up to 2000 lines or 50 KiB) with SHA-256, or attach a supported image. Continue at next_line or, for a partial line, next_byte_offset.",
             json!({
                 "path": {"type": "string"},
-                "offset": {"type": ["integer", "null"], "minimum": 1},
+                "offset": {"type": ["integer", "null"], "minimum": 1, "description": "First line to read (1-indexed)."},
                 "byte_offset": {"type": ["integer", "null"], "minimum": 0, "description": "Absolute UTF-8 byte offset from next_byte_offset. Takes precedence over offset."},
-                "limit": {"type": ["integer", "null"], "minimum": 1}
+                "limit": {"type": ["integer", "null"], "minimum": 1, "description": "Maximum number of lines to read."}
             }),
             &["path"],
         )
@@ -89,7 +91,7 @@ fn read(
         a.byte_offset = None;
     }
     let start = a.offset.unwrap_or(1);
-    let limit = a.limit.unwrap_or(2000);
+    let limit = a.limit.unwrap_or(MAX_LINES).min(MAX_LINES);
     if start == 0 || limit == 0 {
         return Err(ToolError::InvalidArgs(
             "offset and limit must be positive".into(),

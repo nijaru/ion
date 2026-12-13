@@ -349,6 +349,35 @@ async fn edit_preserves_bom_crlf_and_untouched_bytes() {
 }
 
 #[tokio::test]
+async fn read_caps_explicit_line_limits_and_resumes_after_the_last_visible_line() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(
+        cwd.join("file"),
+        format!("skip\n{}last", "x\n".repeat(2000)),
+    )
+    .unwrap();
+    let read = ReadTool::new(cwd.into());
+    for args in [
+        json!({"path":"file", "offset":2, "limit":3000}),
+        json!({"path":"file", "byte_offset":5, "limit":3000}),
+    ] {
+        let out = read.execute(args, ctx(cwd, 50 * 1024)).await.unwrap();
+        let (header, page) = out.model_view.split_once('\n').unwrap();
+        assert!(
+            header.ends_with("lines 2-2001 of 2002 next_line=2002"),
+            "{header}"
+        );
+        assert_eq!(page, "x\n".repeat(2000));
+    }
+    let out = read
+        .execute(json!({"path":"file", "offset":2002}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert!(out.model_view.ends_with("\nlast"));
+}
+
+#[tokio::test]
 async fn read_paginates_at_utf8_boundaries_and_hashes_whole_file() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();
