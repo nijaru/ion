@@ -27,7 +27,7 @@ struct Args {
 
 impl Tool for LsTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:ls:v1", &self.root)
+        crate::root_identity("ion-coding:ls:v2", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -51,7 +51,7 @@ impl Tool for LsTool {
             let a: Args = args(val)?;
             let root = self.root.clone();
             spawn_blocking(move || {
-                let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."));
+                let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 500)?;
                 let max = a.limit.unwrap_or(500).min(ctx.byte_budget.min(crate::CAP));
                 let mut entries = BinaryHeap::new();

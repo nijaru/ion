@@ -39,7 +39,7 @@ struct Args {
 
 impl Tool for GrepTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:grep:v1", &self.root)
+        crate::root_identity("ion-coding:grep:v2", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -73,7 +73,7 @@ impl Tool for GrepTool {
 }
 
 fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
-    let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."));
+    let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
     let pattern = if a.literal {
         regex::escape(&a.pattern)
     } else {

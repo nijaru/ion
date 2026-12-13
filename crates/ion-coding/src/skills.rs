@@ -58,18 +58,24 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
         .chain(opts.ion_home.map(|home| home.join("skills")));
     let roots = dirs
         .map(|path| (path, false))
-        .chain(opts.explicit.iter().map(|raw| {
-            (
-                paths::resolve_read(Path::new(""), opts.cwd, &raw.to_string_lossy()),
-                true,
-            )
-        }))
+        .chain(opts.explicit.iter().cloned().map(|path| (path, true)))
         .chain(
             user_home
                 .as_ref()
                 .map(|home| (home.join(".agents/skills"), false)),
         );
     for (path, explicit) in roots {
+        let path = if explicit {
+            match paths::resolve_read(Path::new(""), opts.cwd, &path.to_string_lossy()) {
+                Ok(path) => path,
+                Err(err) => {
+                    warn(&mut discovery, &path, &err);
+                    continue;
+                }
+            }
+        } else {
+            path
+        };
         if !scan.visit(path, explicit, &mut discovery) {
             discovery
                 .warnings

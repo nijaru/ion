@@ -7,25 +7,34 @@ use std::{
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-pub fn resolve(root: &Path, ctx_cwd: &Path, raw: &str) -> PathBuf {
-    deferred(root, ctx_cwd, raw)()
+pub fn resolve(root: &Path, cwd: &Path, raw: &str) -> io::Result<PathBuf> {
+    Ok(deferred(root, cwd, raw)?())
 }
 
 // Probe aliases on the blocking worker that also canonicalizes the queue key.
-pub(super) fn deferred(root: &Path, cwd: &Path, raw: &str) -> impl FnOnce() -> PathBuf + use<> {
-    let raw = strip_prefixes(raw);
-    let normalized = spaces(raw);
-    let literal = (raw != normalized).then(|| join(root, cwd, raw));
-    let path = join(root, cwd, &normalized);
-    move || literal.filter(|p| present(p)).unwrap_or(path)
+pub(super) fn deferred(
+    root: &Path,
+    cwd: &Path,
+    raw: &str,
+) -> io::Result<impl FnOnce() -> PathBuf + use<>> {
+    let raw = raw.strip_prefix('@').unwrap_or(raw);
+    let (literal, path) = if raw.starts_with("file://") {
+        (None, file_url(raw)?)
+    } else {
+        let normalized = spaces(raw);
+        let literal = (raw != normalized).then(|| join(root, cwd, raw));
+        (literal, join(root, cwd, &normalized))
+    };
+    Ok(move || literal.filter(|p| present(p)).unwrap_or(path))
 }
 
-pub fn resolve_read(root: &Path, ctx_cwd: &Path, raw: &str) -> PathBuf {
-    let path = resolve(root, ctx_cwd, raw);
-    if present(&path) {
-        return path;
+pub fn resolve_read(root: &Path, ctx_cwd: &Path, raw: &str) -> io::Result<PathBuf> {
+    let path = resolve(root, ctx_cwd, raw)?;
+    let raw = raw.strip_prefix('@').unwrap_or(raw);
+    if raw.starts_with("file://") || present(&path) {
+        return Ok(path);
     }
-    let normalized = spaces(strip_prefixes(raw));
+    let normalized = spaces(raw);
     static SCREENSHOT: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r" (?i:(AM|PM))\.").ok());
     let screenshot = SCREENSHOT
@@ -34,29 +43,43 @@ pub fn resolve_read(root: &Path, ctx_cwd: &Path, raw: &str) -> PathBuf {
     let nfd: String = normalized.nfd().collect();
     let curly = normalized.replace('\'', "\u{2019}");
     let both = nfd.replace('\'', "\u{2019}");
-    [screenshot.as_deref(), Some(&nfd), Some(&curly), Some(&both)]
-        .into_iter()
-        .flatten()
-        .filter(|s| *s != normalized)
-        .map(|s| join(root, ctx_cwd, s))
-        .find(|p| present(p))
-        .unwrap_or(path)
+    Ok(
+        [screenshot.as_deref(), Some(&nfd), Some(&curly), Some(&both)]
+            .into_iter()
+            .flatten()
+            .filter(|s| *s != normalized)
+            .map(|s| join(root, ctx_cwd, s))
+            .find(|p| present(p))
+            .unwrap_or(path),
+    )
 }
 
 fn present(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
 
-fn strip_prefixes(raw: &str) -> &str {
-    let raw = raw.strip_prefix('@').unwrap_or(raw);
-    let Some(path) = raw.strip_prefix("file://") else {
-        return raw;
-    };
-    #[cfg(windows)]
-    if matches!(path.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic()) {
-        return &path[1..];
+fn file_url(raw: &str) -> io::Result<PathBuf> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid local file URL");
+    // URL parsing silently strips tabs, newlines and trailing spaces.
+    if raw.ends_with(' ') || raw.chars().any(|c| c.is_ascii_control()) {
+        return Err(invalid());
     }
-    path
+    let url = url::Url::parse(raw).map_err(|_| invalid())?;
+    if url.host().is_some() {
+        return Err(invalid());
+    }
+    // A URL segment must not turn into several filesystem components.
+    for (i, _) in url.path().match_indices('%') {
+        let hex = url.path().get(i + 1..i + 3).ok_or_else(invalid)?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || hex == "00"
+            || hex.eq_ignore_ascii_case("2f")
+            || cfg!(windows) && hex.eq_ignore_ascii_case("5c")
+        {
+            return Err(invalid());
+        }
+    }
+    url.to_file_path().map_err(|_| invalid())
 }
 
 fn spaces(raw: &str) -> String {

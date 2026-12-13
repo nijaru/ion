@@ -1,14 +1,19 @@
 use std::path::PathBuf;
 
-use ion_coding::{BashTool, ChildEnv, EditTool, ReadTool, SubagentTool, WriteTool};
+use ion_coding::{
+    BashTool, ChildEnv, EditTool, FindTool, GrepTool, LsTool, ReadTool, SubagentTool, WriteTool,
+};
 use ion_runtime::Tool;
 
 #[test]
 fn builtins_have_stable_identities_and_scope_custom_settings() {
-    let tools: [(&dyn Tool, &str); 5] = [
-        (&ReadTool::default(), "read:v1"),
-        (&WriteTool::default(), "write:v2"),
-        (&EditTool::default(), "edit:v1"),
+    let tools: [(&dyn Tool, &str); 8] = [
+        (&ReadTool::default(), "read:v2"),
+        (&WriteTool::default(), "write:v3"),
+        (&EditTool::default(), "edit:v2"),
+        (&FindTool::default(), "find:v2"),
+        (&GrepTool::default(), "grep:v2"),
+        (&LsTool::default(), "ls:v2"),
         (&BashTool::default(), "bash:v1"),
         (&SubagentTool::default(), "subagent:v1"),
     ];

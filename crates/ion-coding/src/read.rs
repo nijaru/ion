@@ -45,7 +45,7 @@ struct Args {
 
 impl Tool for ReadTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:read:v1", &self.root)
+        crate::root_identity("ion-coding:read:v2", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -72,7 +72,7 @@ impl Tool for ReadTool {
             let root = self.root.clone();
             let cache = self.cache.clone();
             spawn_blocking(move || {
-                let path = paths::resolve_read(&root, &ctx.cwd, &a.path);
+                let path = paths::resolve_read(&root, &ctx.cwd, &a.path)?;
                 read(path, a, ctx, &cache)
             })
             .await

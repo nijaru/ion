@@ -118,9 +118,39 @@ async fn exploration_tools_search_and_bound_output() {
         .await
         .unwrap();
     assert_eq!(out.model_view, "(empty directory)");
-    for (name, tool) in [("grep", &grep as &dyn Tool), ("find", &find), ("ls", &ls)] {
+    for tool in [&grep as &dyn Tool, &find, &ls] {
         assert_eq!(tool.replay(), ReplayPolicy::Idempotent);
-        assert_eq!(tool.execution_identity(), format!("ion-coding:{name}:v1"));
+    }
+}
+
+#[tokio::test]
+async fn exploration_tools_accept_encoded_directory_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let src = cwd.join("source files");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("main.rs"), "needle").unwrap();
+    let url = url::Url::from_directory_path(&src).unwrap();
+    let path = url.as_str();
+    for (tool, args, expected) in [
+        (
+            &LsTool::default() as &dyn Tool,
+            json!({"path":path}),
+            "main.rs",
+        ),
+        (
+            &FindTool::default(),
+            json!({"path":path,"pattern":"*.rs"}),
+            "main.rs",
+        ),
+        (
+            &GrepTool::default(),
+            json!({"path":path,"pattern":"needle"}),
+            "main.rs:1:needle",
+        ),
+    ] {
+        let out = tool.execute(args, ctx(cwd, 1024)).await.unwrap();
+        assert_eq!(out.model_view, expected);
     }
 }
 

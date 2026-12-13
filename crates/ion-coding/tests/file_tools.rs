@@ -20,13 +20,13 @@ fn normalized_paths_and_read_fallbacks() {
     let root = Path::new("root");
     fs::create_dir(cwd.join(root)).unwrap();
     assert_eq!(
-        paths::resolve(root, cwd, "@file://one\u{2000}two\u{a0}three\u{3000}four"),
+        paths::resolve(root, cwd, "@one\u{2000}two\u{a0}three\u{3000}four").unwrap(),
         cwd.join("root/one two three four")
     );
     if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-        assert_eq!(paths::resolve(root, cwd, "~"), Path::new(&home));
+        assert_eq!(paths::resolve(root, cwd, "~").unwrap(), Path::new(&home));
         assert_eq!(
-            paths::resolve(root, cwd, "~/abc"),
+            paths::resolve(root, cwd, "~/abc").unwrap(),
             Path::new(&home).join("abc")
         );
     }
@@ -38,14 +38,70 @@ fn normalized_paths_and_read_fallbacks() {
     ] {
         let path = cwd.join(root).join(disk);
         fs::write(&path, "ok").unwrap();
-        let found = paths::resolve_read(root, cwd, raw);
+        let found = paths::resolve_read(root, cwd, raw).unwrap();
         assert_eq!(found.canonicalize().unwrap(), path.canonicalize().unwrap());
     }
     fs::write(cwd.join("root/l'auteur"), "exact").unwrap();
     assert_eq!(
-        fs::read_to_string(paths::resolve_read(root, cwd, "l'auteur")).unwrap(),
+        fs::read_to_string(paths::resolve_read(root, cwd, "l'auteur").unwrap()).unwrap(),
         "exact"
     );
+}
+
+#[tokio::test]
+async fn invalid_file_urls_never_fall_back_to_relative_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let base = url::Url::from_directory_path(cwd).unwrap();
+    for path in [
+        "file://elsewhere/file".to_owned(),
+        format!("{base}bad%xx"),
+        format!("{base}bad%+1"),
+        format!("{base}trailing "),
+        format!("{base}a%2fb"),
+        format!("{base}a%00b"),
+    ] {
+        let err = WriteTool::default()
+            .execute(json!({"path":path,"content":"bad"}), ctx(cwd))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid local file URL"), "{err}");
+    }
+    assert_eq!(fs::read_dir(cwd).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn file_urls_use_the_decoded_path_once_for_every_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let path = cwd.join("a b%20");
+    let sibling = cwd.join("a%20b%2520");
+    fs::write(&path, "original").unwrap();
+    fs::write(&sibling, "literal").unwrap();
+    let url = url::Url::from_file_path(&path).unwrap();
+    let local = url.as_str().replacen("file://", "file://localhost", 1);
+    let write = WriteTool::default();
+    write
+        .execute(
+            json!({"path":format!("@{local}"),"content":"written"}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&sibling).unwrap(), "literal");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "written");
+    EditTool::default()
+        .execute(
+            json!({"path":url.as_str(),"old_text":"written","new_text":"edited"}),
+            ctx(cwd),
+        )
+        .await
+        .unwrap();
+    let read = ReadTool::default();
+    for (name, expected) in [(url.as_str(), "edited"), ("a%20b%2520", "literal")] {
+        let out = read.execute(json!({"path":name}), ctx(cwd)).await.unwrap();
+        assert!(out.model_view.ends_with(expected));
+    }
 }
 
 #[cfg(unix)]

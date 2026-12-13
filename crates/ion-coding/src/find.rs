@@ -32,7 +32,7 @@ struct Args {
 
 impl Tool for FindTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:find:v1", &self.root)
+        crate::root_identity("ion-coding:find:v2", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -57,7 +57,7 @@ impl Tool for FindTool {
             let a: Args = args(val)?;
             let root = self.root.clone();
             spawn_blocking(move || {
-                let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."));
+                let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
                 let glob =
                     Glob::new(&a.pattern).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
