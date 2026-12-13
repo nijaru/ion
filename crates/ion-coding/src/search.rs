@@ -16,12 +16,26 @@ pub(crate) fn skip(name: &OsStr) -> bool {
     matches!(name.to_str(), Some(".git" | "node_modules" | "target"))
 }
 
-enum Walk {
-    Search,
+fn generated(name: &OsStr) -> bool {
+    skip(name)
+        || matches!(
+            name.to_str(),
+            Some(".venv" | "__pycache__" | "dist" | "build")
+        )
+}
+
+enum Walk<'a> {
+    Search(&'a mut usize),
     Completion { remaining: usize },
 }
 
-impl Walk {
+impl Walk<'_> {
+    fn missed(&mut self) {
+        if let Self::Search(skipped) = self {
+            **skipped += 1;
+        }
+    }
+
     fn entries(
         &mut self,
         dir: &Path,
@@ -38,18 +52,22 @@ impl Walk {
                 }
                 *remaining -= 1;
             }
-            let Ok(entry) = entry else { continue };
+            let Ok(entry) = entry else {
+                self.missed();
+                continue;
+            };
             let name = entry.file_name();
             let Ok(kind) = entry.file_type() else {
+                self.missed();
                 continue;
             };
             let omit = match self {
-                Self::Search => skip(&name),
+                Self::Search(_) => skip(&name),
                 Self::Completion { .. } => {
                     let Some(s) = name.to_str() else { continue };
-                    let generated =
-                        skip(&name) || matches!(s, ".venv" | "__pycache__" | "dist" | "build");
-                    s == ".git" || s.chars().any(char::is_control) || kind.is_dir() && generated
+                    s == ".git"
+                        || s.chars().any(char::is_control)
+                        || kind.is_dir() && generated(&name)
                 }
             };
             if omit {
@@ -83,20 +101,54 @@ pub(crate) fn walk(
     root: &Path,
     cancel: &CancellationToken,
     visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
-) -> Result<(), ToolError> {
-    traverse(root, cancel, Walk::Search, visit)
+) -> Result<usize, ToolError> {
+    let mut skipped = 0;
+    traverse(root, cancel, &mut Walk::Search(&mut skipped), visit)?;
+    Ok(skipped)
 }
 
 /// Bounded workspace snapshot for `@` completion, without following symlink entries.
-pub fn workspace_files(cwd: &Path, cancel: &CancellationToken) -> Vec<String> {
-    snapshot(cwd, cancel, 2_000)
+pub fn workspace_files(cwd: &Path, query: &str, cancel: &CancellationToken) -> Vec<String> {
+    snapshot(cwd, query, cancel, 2_000)
 }
 
-fn snapshot(cwd: &Path, cancel: &CancellationToken, limit: usize) -> Vec<String> {
+fn snapshot(cwd: &Path, query: &str, cancel: &CancellationToken, limit: usize) -> Vec<String> {
+    let query = query.strip_prefix("./").unwrap_or(query);
+    let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
     let mut files = Vec::new();
-    let mode = Walk::Completion { remaining: 16_000 };
-    let _ = traverse(cwd, cancel, mode, |_, rel| {
-        files.push(posix(rel));
+    if query.chars().any(char::is_control) {
+        return files;
+    }
+    let mut root = cwd.to_path_buf();
+    for (depth, part) in Path::new(base).components().enumerate() {
+        use std::path::Component;
+        if depth >= 32 || cancel.is_cancelled() {
+            return files;
+        }
+        match part {
+            Component::Prefix(_) | Component::RootDir => return files,
+            Component::CurDir => continue,
+            Component::ParentDir => root.push(".."),
+            Component::Normal(name) => {
+                root.push(name);
+                if generated(name) || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return files;
+                }
+            }
+        }
+    }
+    let leaf = leaf.to_lowercase();
+    let mut mode = Walk::Completion { remaining: 16_000 };
+    let _ = traverse(&root, cancel, &mut mode, |_, rel| {
+        let path = posix(rel);
+        if !leaf.is_empty() {
+            let lower = path.to_lowercase();
+            let mut chars = lower.chars();
+            if !leaf.chars().all(|c| chars.any(|p| p == c)) {
+                return Ok(true);
+            }
+        }
+        files.push(format!("{base}{path}"));
         Ok(files.len() < limit)
     });
     files.sort_unstable();
@@ -106,11 +158,11 @@ fn snapshot(cwd: &Path, cancel: &CancellationToken, limit: usize) -> Vec<String>
 fn traverse(
     root: &Path,
     cancel: &CancellationToken,
-    mut mode: Walk,
+    mode: &mut Walk,
     mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
 ) -> Result<(), ToolError> {
     crate::file::check_cancel(cancel)?;
-    if matches!(mode, Walk::Search) && root.is_file() {
+    if matches!(mode, Walk::Search(_)) && root.metadata()?.is_file() {
         if let Some(name) = root.file_name() {
             visit(root, Path::new(name))?;
         }
@@ -118,7 +170,7 @@ fn traverse(
     }
     let root = root.canonicalize()?;
     let mut rules = ignore::parents(&root);
-    let mut dirs = vec![enter(root.clone(), &mut rules, &mut mode, cancel)?];
+    let mut dirs = vec![enter(root.clone(), &mut rules, mode, cancel)?];
     while let Some(dir) = dirs.last_mut() {
         crate::file::check_cancel(cancel)?;
         let Some((name, meta)) = dir.entries.next() else {
@@ -132,15 +184,28 @@ fn traverse(
         }
         if meta.is_dir() {
             if let Walk::Completion { remaining } = mode
-                && (remaining == 0 || dirs.len() >= 32)
+                && (*remaining == 0 || dirs.len() >= 32)
             {
                 continue;
             }
-            if let Ok(dir) = enter(path, &mut rules, &mut mode, cancel) {
-                dirs.push(dir);
+            match enter(path, &mut rules, mode, cancel) {
+                Ok(dir) => dirs.push(dir),
+                Err(_) => mode.missed(),
             }
-        } else if (meta.is_file()
-            || (matches!(mode, Walk::Search) && meta.is_symlink() && path.is_file()))
+            continue;
+        }
+        let file = if matches!(mode, Walk::Search(_)) && meta.is_symlink() {
+            match path.metadata() {
+                Ok(target) => target.is_file(),
+                Err(_) => {
+                    mode.missed();
+                    continue;
+                }
+            }
+        } else {
+            meta.is_file()
+        };
+        if file
             && let Ok(rel) = path.strip_prefix(&root)
             && !visit(&path, rel)?
         {
@@ -174,6 +239,61 @@ fn enter(
 
 #[cfg(test)]
 #[test]
+fn vanished_subtree_is_disclosed_even_at_the_result_limit() -> Result<(), ToolError> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("a"), "")?;
+    fs::create_dir(root.join("b"))?;
+    let mut out = Output::new(128, Some(1), 1)?;
+    let missed = walk(root, &CancellationToken::new(), |_, rel| {
+        fs::remove_dir(root.join("b"))?;
+        Ok(out.push(&posix(rel)))
+    })?;
+    assert_eq!(missed, 1);
+    assert!(
+        out.finish_search("empty", missed)
+            .model_view
+            .starts_with("a\n[Search incomplete")
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_query_filters_before_the_snapshot_limit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().join("work");
+    fs::create_dir(&cwd)?;
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(outside.join("nested/deeper"))?;
+    for file in [
+        "one",
+        "two",
+        "nested/alpha.ts",
+        "nested/deeper/also-alpha.ts",
+        "nested/deeper/zzz.ts",
+    ] {
+        fs::write(outside.join(file), "")?;
+    }
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        snapshot(&cwd, "../outside/a", &cancel, 2),
+        [
+            "../outside/nested/alpha.ts",
+            "../outside/nested/deeper/also-alpha.ts"
+        ]
+    );
+    assert!(workspace_files(&cwd, "../missing/a", &cancel).is_empty());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, cwd.join("link"))?;
+        assert!(workspace_files(&cwd, "link/a", &cancel).is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn completion_keeps_direct_files_when_a_subtree_fills_the_limit() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -182,9 +302,9 @@ fn completion_keeps_direct_files_when_a_subtree_fills_the_limit() -> io::Result<
         fs::write(root.join(file), "")?;
     }
     let cancel = CancellationToken::new();
-    assert_eq!(snapshot(root, &cancel, 2), ["a/one", "z"]);
+    assert_eq!(snapshot(root, "", &cancel, 2), ["a/one", "z"]);
     cancel.cancel();
-    assert!(workspace_files(root, &cancel).is_empty());
+    assert!(workspace_files(root, "", &cancel).is_empty());
     Ok(())
 }
 
@@ -233,18 +353,49 @@ impl Output {
         self.truncated = true;
     }
 
+    pub(crate) fn finish_search(mut self, empty: &str, skipped: usize) -> ToolOutput {
+        if skipped == 0 {
+            return self.finish(empty);
+        }
+        let kind = if skipped == 1 {
+            "file or directory"
+        } else {
+            "files or directories"
+        };
+        let detail = format!("[Search incomplete: could not scan {skipped} {kind}]");
+        let truncated = "[Search incomplete; results truncated]";
+        let note = if !self.truncated
+            && self.text.len() + detail.len() + usize::from(!self.text.is_empty()) <= self.cap
+        {
+            &detail
+        } else if truncated.len() <= self.cap {
+            truncated
+        } else if self.cap >= "[Search incomplete]".len() {
+            "[Search incomplete]"
+        } else {
+            let short = "[Incomplete]";
+            &short[..short.len().min(self.cap)]
+        };
+        self.footer(note);
+        crate::text(self.text)
+    }
+
+    fn footer(&mut self, note: &str) {
+        if note.len() > self.cap {
+            return;
+        }
+        while self.text.len() + note.len() + 1 > self.cap && !self.text.is_empty() {
+            self.text.truncate(self.text.rfind('\n').unwrap_or(0));
+        }
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        self.text.push_str(note);
+    }
+
     pub(crate) fn finish(mut self, empty: &str) -> ToolOutput {
         if self.truncated {
-            let note = "[Results truncated]";
-            if note.len() <= self.cap {
-                while self.text.len() + note.len() + 1 > self.cap && !self.text.is_empty() {
-                    self.text.truncate(self.text.rfind('\n').unwrap_or(0));
-                }
-                if !self.text.is_empty() {
-                    self.text.push('\n');
-                }
-                self.text.push_str(note);
-            }
+            self.footer("[Results truncated]");
         } else if self.text.is_empty() {
             self.text
                 .push_str(&empty[..empty.floor_char_boundary(self.cap)]);

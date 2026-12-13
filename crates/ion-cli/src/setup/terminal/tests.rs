@@ -219,7 +219,7 @@ fn workspace_files_are_relative_sorted_and_skip_generated_trees() {
         fs::write(dir.path().join(name), "").unwrap();
     }
     assert_eq!(
-        ion_coding::workspace_files(dir.path(), &ion_runtime::CancellationToken::new()),
+        ion_coding::workspace_files(dir.path(), "", &ion_runtime::CancellationToken::new()),
         [
             ".gitignore",
             "README.md",
@@ -620,7 +620,10 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert!(!settings.auto_compact);
     assert!(host.sessions(Some(cwd.clone())).await.unwrap().len() == 0);
     assert_eq!(host.sessions(None).await.unwrap().len(), 1);
-    assert_eq!(host.discover_files(settings.cwd).await, ["old.txt"]);
+    assert_eq!(
+        host.discover_files(settings.cwd, String::new()).await,
+        ["old.txt"]
+    );
     assert_eq!(host.workspace_notice(&reopened).await.unwrap(), None);
     assert!(!reopened.page(Seq(0), 1).await.unwrap().is_empty());
 

@@ -39,7 +39,7 @@ struct Args {
 
 impl Tool for GrepTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:grep:v2", &self.root)
+        crate::root_identity("ion-coding:grep:v3", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -105,7 +105,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
             "limit must be positive and context at most 2000".into(),
         ));
     }
-    walk(&path, &ctx.cancel, |file, rel| {
+    let missed = walk(&path, &ctx.cancel, |file, rel| {
         let rel = posix(rel);
         if glob
             .as_ref()
@@ -155,13 +155,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         }
         Ok(true)
     })?;
-    if skipped != 0 {
-        let suffix = if skipped == 1 { "" } else { "s" };
-        out.push(&format!(
-            "[Search incomplete: could not scan {skipped} file{suffix}]"
-        ));
-    }
-    Ok(out.finish("(no matches)"))
+    Ok(out.finish_search("(no matches)", skipped + missed))
 }
 
 fn source(path: &std::path::Path, ctx: &ToolContext) -> Result<Option<String>, ToolError> {

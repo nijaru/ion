@@ -198,9 +198,10 @@ pub type SessionRows = Box<dyn ExactSizeIterator<Item = PickerRow<SessionTarget>
 
 #[allow(async_fn_in_trait)]
 pub trait TuiHost {
-    /// Return paths relative to the active session's `cwd`. Offload blocking I/O:
+    /// Return cwd-relative paths without a leading "./". A nonempty query
+    /// scopes discovery to its directory and filters by the leaf. Offload blocking I/O:
     /// the terminal polls this future alongside input and drops it on session switch.
-    async fn discover_files(&self, _cwd: PathBuf) -> Vec<String> {
+    async fn discover_files(&self, _cwd: PathBuf, _query: String) -> Vec<String> {
         Vec::new()
     }
 

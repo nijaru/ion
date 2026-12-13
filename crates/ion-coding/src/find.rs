@@ -32,7 +32,7 @@ struct Args {
 
 impl Tool for FindTool {
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:find:v2", &self.root)
+        crate::root_identity("ion-coding:find:v3", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -67,7 +67,7 @@ impl Tool for FindTool {
                 let glob = Glob::find(&posix(pattern))
                     .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
-                walk(&path, &ctx.cancel, |file, rel| {
+                let skipped = walk(&path, &ctx.cancel, |file, rel| {
                     let name = posix(rel);
                     let matched = match &base {
                         Some(base) => {
@@ -78,7 +78,7 @@ impl Tool for FindTool {
                     };
                     Ok(!matched || out.push(&name))
                 })?;
-                Ok(out.finish("(no files found)"))
+                Ok(out.finish_search("(no files found)", skipped))
             })
             .await
         })

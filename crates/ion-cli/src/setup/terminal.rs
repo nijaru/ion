@@ -293,10 +293,10 @@ impl TuiHost for Host<'_> {
         .map_err(|e| e.to_string())
     }
 
-    async fn discover_files(&self, cwd: PathBuf) -> Vec<String> {
+    async fn discover_files(&self, cwd: PathBuf, query: String) -> Vec<String> {
         let cancel = ion_runtime::CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
-        tokio::task::spawn_blocking(move || ion_coding::workspace_files(&cwd, &cancel))
+        tokio::task::spawn_blocking(move || ion_coding::workspace_files(&cwd, &query, &cancel))
             .await
             .unwrap_or_default()
     }

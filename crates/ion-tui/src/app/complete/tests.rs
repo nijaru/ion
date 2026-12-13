@@ -229,6 +229,31 @@ fn file_ranking_prefers_basename_path_substring_then_subsequence() {
 }
 
 #[test]
+fn scoped_file_completion_ignores_stale_scans_and_quotes_the_full_path() {
+    let mut app = file_app();
+    feed(&mut app, b"@../outside/");
+    let (old, _) = app.file_scan().unwrap();
+    feed(&mut app, b"a");
+    let (id, _) = app.file_scan().unwrap();
+    assert_ne!(id, old);
+    assert_eq!(app.file_query(), "../outside/a");
+    app.files_loaded(old, vec!["../outside/aaa".into()]);
+    assert!(app.complete.is_loading());
+    app.files_loaded(
+        id,
+        vec![
+            "../outside/nested/alpha file.ts".into(),
+            "../outside/nested/zzz.ts".into(),
+            "outside/alpha.ts".into(),
+        ],
+    );
+    assert_eq!(app.complete.len(), 1);
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    feed(&mut app, b"\t");
+    assert_eq!(app.composer.text(), "@\"../outside/nested/alpha file.ts\" ");
+}
+
+#[test]
 fn file_completion_keeps_an_explicit_current_directory() {
     for (draft, accepted) in [
         ("@./src/li", "@./src/lib.rs "),

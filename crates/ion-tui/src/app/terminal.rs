@@ -390,8 +390,14 @@ mod local {
             }
             let scan = app.file_scan();
             if files.as_ref().map(|(id, _)| *id) != scan.map(|(id, _)| id) {
-                files =
-                    scan.map(|(id, cwd)| (id, Box::pin(host.discover_files(cwd.to_path_buf()))));
+                files = scan.map(|(id, cwd)| {
+                    (
+                        id,
+                        Box::pin(
+                            host.discover_files(cwd.to_path_buf(), app.file_query().to_owned()),
+                        ),
+                    )
+                });
             }
             if sessions_rest
                 .as_ref()

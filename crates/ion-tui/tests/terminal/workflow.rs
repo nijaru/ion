@@ -22,7 +22,7 @@ struct Host<'a> {
 }
 
 impl TuiHost for Host<'_> {
-    async fn discover_files(&self, cwd: PathBuf) -> Vec<String> {
+    async fn discover_files(&self, cwd: PathBuf, _query: String) -> Vec<String> {
         self.scans.borrow_mut().push(cwd.clone());
         let name = cwd.file_name().unwrap().to_str().unwrap();
         if name == "initial" {

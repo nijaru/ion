@@ -111,6 +111,7 @@ pub(super) struct Complete {
     cwd: Option<PathBuf>,
     cwd_gen: u64,
     files: Option<Vec<String>>,
+    file_query: String,
     scan: Option<u64>,
     scan_id: u64,
     dismissed: bool,
@@ -278,11 +279,15 @@ impl Complete {
                     self.choices.clear();
                     return;
                 };
-                let query = query.strip_prefix("./").unwrap_or(query).to_lowercase();
+                let query = query.strip_prefix("./").unwrap_or(query);
+                let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
+                let leaf = leaf.to_lowercase();
                 let mut hits: Vec<_> = files
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, path)| Some((score(path, &query)?, path, i)))
+                    .filter_map(|(i, path)| {
+                        Some((score(path.strip_prefix(base)?, &leaf)?, path, i))
+                    })
                     .collect();
                 hits.sort_unstable();
                 if let Some(path) = selected {
@@ -342,9 +347,21 @@ impl TuiApp {
             return;
         }
         match &token {
-            Some(Token::File { range, .. }) => {
+            Some(Token::File { range, query }) => {
+                // Plain fuzzy edits reuse the workspace snapshot. Scoped results
+                // are filtered before the host's result cap, so depend on the leaf too.
+                let scope = if query.contains('/') {
+                    query.as_str()
+                } else {
+                    ""
+                };
+                let changed = c.file_query != scope;
+                if changed {
+                    c.file_query = scope.into();
+                    c.files = None;
+                }
                 let same = matches!(&c.token, Some(Token::File { range: old, .. }) if old.start == range.start);
-                if cwd.is_some() && (moved || c.dismissed || !same) {
+                if cwd.is_some() && (moved || changed || c.dismissed || !same) {
                     c.scan_id += 1;
                     c.scan = Some(c.scan_id);
                 }
@@ -372,6 +389,10 @@ impl TuiApp {
             self.complete.rebuild(None);
         }
         self.scheduler.immediate();
+    }
+
+    pub(super) fn file_query(&self) -> &str {
+        &self.complete.file_query
     }
 
     pub(super) fn file_scan(&self) -> Option<(u64, &Path)> {
