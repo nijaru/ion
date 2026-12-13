@@ -236,10 +236,15 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();
     let bash = BashTool::default();
-    for (command, want_tail) in [
-        ("awk 'BEGIN { for (i=1;i<=2500;i++) print i }'", "2500\n"),
+    for (command, notice, want_tail) in [
+        (
+            "awk 'BEGIN { for (i=1;i<=2500;i++) print i }'",
+            "[Showing lines 501-2500 of 2500 (2000 line limit).",
+            "2500\n",
+        ),
         (
             "awk 'BEGIN { for (i=1;i<=200;i++) for (j=0;j<100;j++) printf \"🦀\"; print \"\" }'; printf 'tail\n'",
+            "[Showing lines 2-2 of 2 (50.0KB limit).",
             "tail\n",
         ),
     ] {
@@ -251,7 +256,7 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
         let path = spill(view).unwrap();
         let raw = std::fs::read_to_string(path).unwrap();
         std::fs::remove_file(path).unwrap();
-        assert!(view.contains("[Showing lines") && view.contains("(50.0KB limit)"));
+        assert!(view.starts_with(notice), "{:?}", view.lines().next());
         assert!(view.ends_with(want_tail) && raw.ends_with(want_tail));
         assert!(view.len() <= 50 * 1024 && view.lines().count() <= 2001);
         assert!(!view.contains('\u{fffd}'));

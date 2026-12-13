@@ -215,13 +215,14 @@ impl Preview {
                     } else {
                         format!("{cap} byte")
                     };
-                    let rest = format!(" of {} ({limit} limit). {location}", self.total);
                     let range = format!("[Showing lines {0}-{0}", self.total);
                     let tail = format!("[Showing tail of line {}", self.total);
-                    let reserved = range.len().max(tail.len()) + rest.len();
+                    let bytes = format!(" of {} ({limit} limit). {location}", self.total);
+                    let lines = format!(" of {} ({LINES} line limit). {location}", self.total);
+                    let reserved = range.len().max(tail.len()) + bytes.len().max(lines.len());
                     if reserved <= allowance {
                         n = room - reserved;
-                        detail = Some(rest);
+                        detail = Some((bytes, lines));
                     }
                 }
             }
@@ -250,9 +251,14 @@ impl Preview {
             suffix.push((row.n, row.text.as_str()));
             n -= row.text.len();
         }
-        if let Some(rest) = detail
+        if let Some((bytes, lines)) = detail
             && let Some(&(first, _)) = suffix.last()
         {
+            let rest = if suffix.len() == LINES && first > 1 {
+                lines
+            } else {
+                bytes
+            };
             note = if partial {
                 format!("[Showing tail of line {first}{rest}")
             } else {
