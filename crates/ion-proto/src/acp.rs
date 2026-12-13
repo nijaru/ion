@@ -248,12 +248,13 @@ impl Server {
         Ok(())
     }
 
-    async fn close(&mut self) -> Result<(), ProtoError> {
-        let mut res = Ok(());
-        for bound in self.sessions.drain(..) {
-            res = with_cleanup(res, bound.opened.close().await);
-        }
-        res
+    async fn close(self) -> Result<(), ProtoError> {
+        // An idle session's resources must not delay stopping another session's tools.
+        let closes = self.sessions.into_iter().map(|bound| bound.opened.close());
+        futures_util::future::join_all(closes)
+            .await
+            .into_iter()
+            .fold(Ok(()), with_cleanup)
     }
 }
 

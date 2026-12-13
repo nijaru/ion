@@ -269,6 +269,40 @@ async fn collect(client: &mut Client, id: &str, text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn disconnect_stops_active_work_before_idle_cleanup_finishes() {
+    let (rt, start) = failing_cleanup();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let builds = AtomicUsize::new(0);
+    let joined = Arc::new(tokio::sync::Notify::new());
+    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd| {
+        let first = builds.fetch_add(1, Ordering::Relaxed) == 0;
+        let joined = joined.clone();
+        let runtime = Runtime::new((**rt.profile()).clone().with_cwd(cwd)?);
+        Ok((runtime, move || async move {
+            if first {
+                joined.notified().await;
+            } else {
+                joined.notify_one();
+            }
+            Ok(())
+        }))
+    });
+    let task = tokio::spawn(acp::serve(factory, rx, tx));
+    init(&mut client).await;
+    create(&mut client, &dir).await;
+    let id = create(&mut client, &dir).await;
+    client.send(prompt("p", &id, "start")).await;
+    started(&start).await;
+    client.eof().await;
+    let err = timeout(DEADLINE, task).await.unwrap().unwrap().unwrap_err();
+    assert!(
+        err.to_string().contains("cleanup failed in fixture"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn cancel_returns_interrupt_cleanup_failure() {
     let (rt, start) = failing_cleanup();
     let dir = Dir::new();
