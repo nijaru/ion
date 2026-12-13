@@ -228,7 +228,7 @@ impl Preview {
             }
         }
         let mut partial = false;
-        let mut suffix = Vec::new();
+        let mut suffix: Vec<(usize, &str)> = Vec::new();
         let rows = LINES - ids.iter().filter(|&&id| id != 0).count();
         for row in self
             .last
@@ -239,7 +239,7 @@ impl Preview {
             .take(rows)
         {
             if row.text.len() > n {
-                if suffix.is_empty() {
+                if suffix.iter().all(|(_, s)| s.trim().is_empty()) {
                     let i = row.text.ceil_char_boundary(row.text.len() - n);
                     if i < row.text.len() {
                         partial = true;
@@ -301,10 +301,15 @@ impl Rows {
     fn push(&mut self, row: Row, cap: usize) {
         self.bytes += row.text.len();
         self.rows.push_back(row);
-        while self.rows.len() > LINES || (self.bytes > cap && self.rows.len() > 1) {
-            if let Some(row) = self.rows.pop_front() {
-                self.bytes -= row.text.len();
+        // Keep the row straddling the byte boundary: if only blank lines
+        // follow it, its suffix may be the last useful diagnostic.
+        while let Some(first) = self.rows.front() {
+            let remaining = self.bytes - first.text.len();
+            if self.rows.len() <= LINES && remaining < cap {
+                break;
             }
+            self.rows.pop_front();
+            self.bytes = remaining;
         }
     }
 }

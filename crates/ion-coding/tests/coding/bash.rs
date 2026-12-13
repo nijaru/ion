@@ -265,6 +265,32 @@ async fn bash_spills_full_output_on_line_or_byte_truncation() {
 }
 
 #[tokio::test]
+async fn bash_keeps_the_long_line_before_trailing_blank_lines() {
+    let dir = tempdir().unwrap();
+    for ending in ["\n\n", "\r\n\r\n", "\n \t\n\n"] {
+        let out = BashTool::default()
+            .execute(
+                json!({"command": format!("printf 'first\\n%60000sEND{ending}' x")}),
+                ctx(dir.path(), 50 * 1024),
+            )
+            .await
+            .unwrap();
+        let view = out.model_view;
+        let path = spill(&view).unwrap();
+        let raw = std::fs::read_to_string(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(raw, format!("first\n{:>60000}END{ending}", "x"));
+        assert!(view.len() <= 50 * 1024);
+        assert!(
+            view.ends_with(&format!("xEND{ending}")),
+            "{:?}",
+            view.lines().next()
+        );
+        assert!(view.starts_with("[Showing tail of line 2 of "));
+    }
+}
+
+#[tokio::test]
 async fn bash_preserves_the_end_of_a_single_long_diagnostic() {
     let dir = tempdir().unwrap();
     let bash = BashTool::default();
