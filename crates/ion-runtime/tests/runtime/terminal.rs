@@ -26,6 +26,12 @@ async fn racing_and_late_waits_report_fencing() {
     let turn = session.submit(input("begin")).await.unwrap().turn();
 
     let mut observer = session.observe();
+    let mut live = session.follow(ion_runtime::Seq(0));
+    let mut replay = session.follow(ion_runtime::Seq(0));
+    let rev = session.status().await.unwrap().0;
+    while live.revision() < rev {
+        live.next().await.unwrap();
+    }
     let mut waiter = Box::pin(session.wait(turn));
     assert!(futures_util::poll!(&mut waiter).is_pending());
     let moved = dir.path().join("moved.db");
@@ -60,6 +66,17 @@ async fn racing_and_late_waits_report_fencing() {
         session.close().await,
         Err(RuntimeError::Journal(JournalError::Fenced))
     ));
+    for feed in [&mut live, &mut replay] {
+        let err = loop {
+            if let Err(err) = feed.next().await {
+                break err;
+            }
+        };
+        assert!(
+            matches!(err, RuntimeError::Journal(JournalError::Fenced)),
+            "{err}"
+        );
+    }
 }
 
 #[tokio::test]

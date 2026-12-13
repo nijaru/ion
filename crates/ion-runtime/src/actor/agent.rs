@@ -1,7 +1,10 @@
 use ion_core::{KeyReceipt, MachineError, RecoveryProof, RequestKey, TurnId};
 use ion_wire::{ContentPart, Message, Role};
 use std::{path::PathBuf, sync::Arc};
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{Admission, Command, join_error, store::Port};
@@ -49,9 +52,14 @@ pub struct Agent {
 pub struct Feed {
     port: Port,
     observer: Observer,
+    error: watch::Receiver<Option<RuntimeError>>,
     after: Seq,
     replay: bool,
     page: std::collections::VecDeque<Record>,
+}
+
+fn closed(error: &watch::Receiver<Option<RuntimeError>>) -> RuntimeError {
+    error.borrow().clone().unwrap_or(RuntimeError::Closed)
 }
 
 impl Feed {
@@ -66,17 +74,28 @@ impl Feed {
                 return Ok(Notice::Committed(rec));
             }
             if self.replay {
+                const PAGE: usize = 32;
                 let after = self.after;
                 self.page = self
                     .port
-                    .call(move |s| Ok(s.journal().public_page(after, 32)?.into()))
-                    .await?;
-                self.replay = !self.page.is_empty();
-                if self.replay {
+                    .call(move |s| Ok(s.journal().public_page(after, PAGE)?.into()))
+                    .await
+                    .map_err(|err| match err {
+                        RuntimeError::Closed => closed(&self.error),
+                        other => other,
+                    })?;
+                // We subscribed before reading, so commits after a short page are on the observer.
+                self.replay = self.page.len() == PAGE;
+                if !self.page.is_empty() {
                     continue;
                 }
             }
-            match self.observer.recv().await.ok_or(RuntimeError::Closed)? {
+            match self
+                .observer
+                .recv()
+                .await
+                .ok_or_else(|| closed(&self.error))?
+            {
                 Notice::Lagged { .. } => self.replay = true,
                 Notice::Committed(rec) if rec.seq <= self.after => {}
                 Notice::Committed(rec) if rec.seq.0 == self.after.0.saturating_add(1) => {
@@ -223,6 +242,7 @@ impl Agent {
         text: &str,
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send + use<> {
         let tx = self.session.tx.downgrade();
+        let error = self.session.error.clone();
         // An unpolled future must never acquire a target in a later task.
         // A cancelled guard still permits lookup of an existing receipt.
         let guard = match &self.task {
@@ -240,7 +260,7 @@ impl Agent {
         async move {
             let (reply, rx) = oneshot::channel();
             tx.upgrade()
-                .ok_or(RuntimeError::Closed)?
+                .ok_or_else(|| closed(&error))?
                 .send(Command::Input {
                     target: Some(turn),
                     guard: Some(guard),
@@ -249,8 +269,8 @@ impl Agent {
                     tx: reply,
                 })
                 .await
-                .map_err(|_| RuntimeError::Closed)?;
-            rx.await.map_err(|_| RuntimeError::Closed)??;
+                .map_err(|_| closed(&error))?;
+            rx.await.map_err(|_| closed(&error))??;
             Ok(())
         }
     }
@@ -311,6 +331,7 @@ impl Session {
         Feed {
             port: self.port.clone(),
             observer: self.observe(),
+            error: self.error.clone(),
             after,
             replay: true,
             page: Default::default(),
