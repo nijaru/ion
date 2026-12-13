@@ -192,14 +192,23 @@ impl SessionActor {
                 .await;
                 reply(tx, out)?;
             }
-            Command::ReloadProvider {
-                expected,
-                provider,
-                tools,
+            Command::RefreshProviders {
+                active,
+                summary,
                 tx,
             } => {
                 let out = async {
-                    if self.profile.model != expected {
+                    if active
+                        .as_ref()
+                        .is_some_and(|(_, m)| *m != self.profile.model)
+                        || summary.as_ref().is_some_and(|(_, m)| {
+                            self.profile
+                                .compaction
+                                .summarizer
+                                .as_ref()
+                                .is_none_or(|(_, current)| current != m)
+                        })
+                    {
                         return Err(RuntimeError::InvalidConfig(
                             "model changed before provider reload".into(),
                         ));
@@ -208,10 +217,15 @@ impl SessionActor {
                         Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
                         Err(err) => return Err(err),
                     }
-                    Arc::make_mut(&mut self.profile).provider = provider;
-                    self.update_tools(tools);
-                    self.images_unsupported = None;
-                    self.hint = Default::default();
+                    let profile = Arc::make_mut(&mut self.profile);
+                    if let Some((provider, _)) = active {
+                        profile.provider = provider;
+                        self.images_unsupported = None;
+                        self.hint = Default::default();
+                    }
+                    if summary.is_some() {
+                        profile.compaction.summarizer = summary;
+                    }
                     Ok(())
                 }
                 .await;

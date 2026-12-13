@@ -307,7 +307,15 @@ pub trait TuiHost {
         Err("No model routes available".into())
     }
 
-    fn model_credential_env(&self, _model: &ModelRef) -> Result<Option<String>, String> {
+    async fn auth_route(&self, id: &str, _summary: bool) -> Result<ModelRoute, String> {
+        self.model(id).await
+    }
+
+    fn model_credential_env(
+        &self,
+        _model: &ModelRef,
+        _summary: bool,
+    ) -> Result<Option<String>, String> {
         Ok(None)
     }
 
@@ -315,23 +323,6 @@ pub trait TuiHost {
         let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
         ModelSwitch::apply(session, route, meta, None).await
-    }
-
-    /// Returns a warning if the route changed but resource synchronization was incomplete.
-    async fn reload_model(
-        &self,
-        session: &Session,
-        (client, model): ModelRoute,
-        summary: bool,
-    ) -> Result<Option<String>, RuntimeError> {
-        if summary {
-            session
-                .set_compaction_provider(Some((client, model)), None)
-                .await?;
-        } else {
-            session.reload_provider(model, client, None).await?;
-        }
-        Ok(None)
     }
 
     fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {

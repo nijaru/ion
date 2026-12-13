@@ -683,6 +683,39 @@ async fn manual_compaction_commits_a_cut_without_admitting_a_turn() {
 }
 
 #[tokio::test]
+async fn refreshing_credentials_validates_both_routes_before_replacing_either() {
+    let active = Arc::new(ScriptedProvider::new([say("old")]));
+    let summary = Arc::new(ScriptedProvider::new([say("summary")]));
+    let rt = Runtime::builder(active.clone(), model())
+        .compaction(CompactionPolicy {
+            summarizer: Some((summary.clone(), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let new = Arc::new(ScriptedProvider::new([say("new")]));
+    let mut stale = model();
+    stale.model.0.push_str("-stale");
+    assert!(matches!(
+        session
+            .refresh_providers(Some((new.clone(), model())), Some((new.clone(), stale)))
+            .await,
+        Err(RuntimeError::InvalidConfig(_))
+    ));
+    session.prompt("first").await.unwrap();
+    assert_eq!(active.requests().len(), 1);
+    assert!(new.requests().is_empty());
+    session
+        .refresh_providers(Some((new.clone(), model())), Some((summary, model())))
+        .await
+        .unwrap();
+    session.prompt("second").await.unwrap();
+    assert_eq!(new.requests().len(), 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn in_flight_manual_compaction_cancels_before_cut_and_allows_route_replacement() {
     #[derive(Default)]
     struct Block(tokio::sync::Notify);

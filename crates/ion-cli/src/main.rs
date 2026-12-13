@@ -77,7 +77,7 @@ async fn run(mut cli: Cli, headless: bool) -> Result<u8> {
             let Launch { setup, open, .. } = Launch::prepare(cli, false).await?;
             setup
                 .close_with(async |scope| {
-                    let mcp = scope.borrow().mcp();
+                    let mcp = scope.borrow().current().mcp();
                     ion_proto::rpc::serve_stdio(setup.open(open, mcp.as_ref()).await?).await?;
                     Ok(0)
                 })
@@ -169,7 +169,7 @@ async fn run_session(mut cli: Cli, headless: bool) -> Result<u8> {
     setup
         .close_with(async |scope| {
             let stdout = headless.then(stdio::stdout).transpose()?;
-            let initial = scope.borrow().mcp();
+            let initial = scope.borrow().current().mcp();
             let mut session = setup.open(open, initial.as_ref()).await?;
             if let Some(out) = stdout {
                 return headless::run_to(

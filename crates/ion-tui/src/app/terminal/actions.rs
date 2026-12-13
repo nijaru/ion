@@ -9,15 +9,19 @@ pub(super) async fn save_prefs(
     before: UiPrefs,
     prefs: UiPrefs,
 ) -> Result<(), String> {
+    let changed = prefs.auto_compact != before.auto_compact && !host.auto_compact_locked();
+    let enabled = prefs.auto_compact && !host.auto_compact_locked();
+    if changed && let Err(err) = session.set_auto_compact(enabled).await {
+        app.apply_ui_prefs(before);
+        return Err(notice(err));
+    }
     if let Err(err) = host.save_ui_prefs(before, prefs) {
         app.apply_ui_prefs(before);
+        if changed && let Err(rollback) = session.set_auto_compact(before.auto_compact).await {
+            return Err(format!("{err}; restoring auto-compaction: {rollback}"));
+        }
         return Err(err);
     }
-    if prefs.auto_compact == before.auto_compact {
-        return Ok(());
-    }
-    let enabled = prefs.auto_compact && !host.auto_compact_locked();
-    session.set_auto_compact(enabled).await.map_err(notice)?;
     app.auto_compact = enabled;
     if let Some(s) = &mut app.footer.settings {
         s.auto_compact = enabled;

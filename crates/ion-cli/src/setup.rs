@@ -19,6 +19,7 @@ use ion_coding::{
     auth::{AuthStore, CodexProvider, OAuthEndpoints, codex_endpoint_override},
     config::{Config, ConfigError, IonHome, PROVIDERS, Provider, Route},
     mcp::{McpConfig, McpManager},
+    resources::{ToolScope, credential_names, manager},
     worktree::Worktree,
 };
 use ion_proto::acp::SessionFactory;
@@ -32,30 +33,6 @@ use crate::{
     args::{Cli, RouteArgs},
     setup::profile::Options,
 };
-
-pub struct ToolScope {
-    env: ChildEnv,
-    seen: ChildEnv,
-    cfg: Arc<Config>,
-    mcp_cfg: McpConfig,
-    mcp: Option<Arc<McpManager>>,
-}
-
-impl ToolScope {
-    fn new(setup: &Setup) -> Self {
-        Self {
-            env: setup.env.clone(),
-            seen: setup.env.clone(),
-            cfg: setup.cfg.clone(),
-            mcp_cfg: setup.mcp_cfg.clone(),
-            mcp: setup.mcp(),
-        }
-    }
-
-    pub fn mcp(&self) -> Option<Arc<McpManager>> {
-        self.mcp.clone()
-    }
-}
 
 #[derive(Clone)]
 pub struct Setup {
@@ -186,14 +163,18 @@ impl Setup {
         self.cfg.ui.fullscreen
     }
 
+    fn tool_scope(&self) -> ToolScope {
+        ToolScope::new(self.cfg.clone(), self.env.clone(), self.mcp_cfg.clone())
+    }
+
     pub async fn close_with(
         &self,
         run: impl AsyncFnOnce(&RefCell<ToolScope>) -> Result<u8>,
     ) -> Result<u8> {
-        let scope = RefCell::new(ToolScope::new(self));
+        let scope = RefCell::new(self.tool_scope());
         let out = run(&scope).await;
         // Retire execution resources before relinquishing the worktree handle.
-        let mcp_err = match scope.into_inner().mcp {
+        let mcp_err = match scope.into_inner().current().mcp() {
             Some(mcp) => mcp.close().await.err(),
             None => None,
         };
@@ -341,8 +322,7 @@ impl Setup {
     }
 
     fn mcp(&self) -> Option<Arc<McpManager>> {
-        (!self.mcp_cfg.is_empty())
-            .then(|| Arc::new(McpManager::with_env(self.mcp_cfg.clone(), self.env.clone())))
+        manager(&self.mcp_cfg, &self.env)
     }
 
     fn resolver(&self, allow_unavailable: bool) -> RouteResolver {
@@ -379,17 +359,6 @@ impl Setup {
             }
         })
     }
-}
-
-fn credential_names<'a>(
-    cfg: &'a Config,
-    route: Option<&'a Route>,
-) -> impl Iterator<Item = String> + 'a {
-    cfg.active
-        .iter()
-        .chain(&cfg.routes)
-        .chain(route)
-        .filter_map(|r| r.api_key_env.clone())
 }
 
 pub(crate) fn build_provider(home: &IonHome, route: &Route) -> Result<Arc<dyn ModelProvider>> {

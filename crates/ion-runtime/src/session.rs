@@ -394,17 +394,16 @@ impl Session {
         .await
     }
 
-    /// Replaces credentials/transport without recording a model selection or changing effort.
-    pub async fn reload_provider(
+    /// Refresh credentials for the selected routes together, without changing
+    /// model selection, tools or effort. Omitted routes are left untouched.
+    pub async fn refresh_providers(
         &self,
-        expected: ModelRef,
-        provider: Arc<dyn ModelProvider>,
-        tools: Option<ToolUpdate>,
+        active: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+        summary: Option<(Arc<dyn ModelProvider>, ModelRef)>,
     ) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::ReloadProvider {
-            expected,
-            provider,
-            tools,
+        self.ask(|tx| Command::RefreshProviders {
+            active,
+            summary,
             tx,
         })
         .await

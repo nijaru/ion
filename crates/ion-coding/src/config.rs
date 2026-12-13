@@ -78,7 +78,7 @@ pub struct Route {
     pub default_effort: Option<ion_wire::Effort>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub active: Option<Route>,

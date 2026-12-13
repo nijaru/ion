@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, IsTerminal},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::SystemTime,
 };
 
@@ -11,7 +11,7 @@ use ion_coding::{
     config::{ConfigError, Provider, Route, default_model},
 };
 use ion_core::{Seq, SqliteHistory};
-use ion_runtime::{RuntimeError, Session};
+use ion_runtime::Session;
 use ion_tui::{
     ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
     SessionSwitch, SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost,
@@ -26,7 +26,7 @@ use crate::{
 };
 
 use super::{
-    Open, Setup, Target, ToolScope, build_provider, credential_names, discover, input, model_ref,
+    Open, Setup, Target, ToolScope, build_provider, discover, input, model_ref,
     reopen::{Saved, branch_target, fork_journal, route_id},
 };
 
@@ -42,7 +42,6 @@ pub struct Host<'a> {
     cli: &'a Cli,
     tuning: RefCell<Tuning>,
     prefs: Cell<UiPrefs>,
-    subagents: Cell<Option<bool>>,
     discovered: Mutex<discover::Cache>,
 }
 
@@ -68,14 +67,16 @@ impl<'a> Host<'a> {
             cli,
             tuning: RefCell::new(setup.opts.tuning.clone()),
             prefs: Cell::new(prefs),
-            subagents: Cell::new(None),
             discovered: Mutex::default(),
         }
     }
 
-    fn route(&self, id: &str) -> Option<Route> {
+    fn route(&self, id: &str, summary: bool) -> Option<Route> {
         let (provider, model) = id.split_once('/')?;
-        self.route_in(&self.setup.home.load().ok()?, provider, model)
+        self.scope
+            .borrow()
+            .current()
+            .route(provider, model, summary)
     }
 
     fn route_in(&self, cfg: &super::Config, provider: &str, model: &str) -> Option<Route> {
@@ -105,7 +106,7 @@ impl<'a> Host<'a> {
         let route = id
             .split_once('/')
             .and_then(|(p, m)| self.route_in(&cfg, p, m));
-        self.child_env(&cfg, route.as_ref());
+        self.scope.borrow_mut().observe(&cfg, route.as_ref());
         let route =
             route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")))?;
         Ok((cfg, route))
@@ -185,7 +186,7 @@ impl<'a> Host<'a> {
         let settings = current.settings().await?;
         let mut setup = self.setup.clone();
         setup.opts.tuning = self.tuning.borrow().clone();
-        setup.opts.subagents = self.subagents.get();
+        setup.opts.subagents = self.scope.borrow().subagents;
         let cwd = settings.cwd;
         let (cwd, target) = if let Some(target) = id.cloned() {
             let dir = setup.home.sessions();
@@ -238,19 +239,13 @@ impl<'a> Host<'a> {
             }
         };
         super::check_effort(route.as_ref(), setup.opts.effort)?;
-        setup.env = self.child_env(&cfg, route.as_ref());
-        setup.cfg = Arc::new(cfg);
+        let resources = self.scope.borrow_mut().prepare(cfg, route.as_ref(), None);
+        setup.env = resources.env.clone();
+        setup.cfg = resources.cfg.clone();
         setup
             .opts
             .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
-        let changed = setup.env != self.scope.borrow().env;
-        let mcp = if changed {
-            // Rotating the process environment does not accept new MCP definitions.
-            setup.mcp_cfg = self.scope.borrow().mcp_cfg.clone();
-            setup.mcp()
-        } else {
-            self.scope.borrow().mcp()
-        };
+        let mcp = resources.mcp();
         let next = setup
             .open(
                 Open {
@@ -261,16 +256,11 @@ impl<'a> Host<'a> {
             )
             .await?;
         let mut switch = SessionSwitch::from(next);
-        let mut scope = self.scope.borrow_mut();
-        if changed {
-            scope.env = setup.env;
-            if let Some(prev) = std::mem::replace(&mut scope.mcp, mcp) {
-                switch.retire = Some(Box::pin(async move {
-                    prev.close().await.map_err(|err| err.to_string())
-                }));
-            }
+        if let Some(prev) = self.scope.borrow_mut().finish(resources, true) {
+            switch.retire = Some(Box::pin(async move {
+                prev.close().await.map_err(|err| err.to_string())
+            }));
         }
-        scope.cfg = setup.cfg;
         Ok(switch)
     }
 }
@@ -372,9 +362,14 @@ impl TuiHost for Host<'_> {
     }
 
     async fn logout(&self, provider: &str) -> std::result::Result<String, String> {
-        auth::logout_provider(&self.setup.home, provider)
+        let msg = auth::logout_provider(&self.setup.home, provider)
             .await
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        Ok(if self.setup.home.load().is_err() {
+            format!("Cannot load config.json; tools unchanged · {msg}")
+        } else {
+            msg
+        })
     }
 
     async fn reload(&self, session: &Session) -> std::result::Result<ion_tui::Reload, String> {
@@ -448,11 +443,10 @@ impl TuiHost for Host<'_> {
     }
 
     fn model_meta(&self, model: &ModelRef) -> ModelMeta {
-        let Ok(cfg) = self.setup.home.load() else {
-            return self.meta(&self.setup.cfg, None);
-        };
-        let route = self.route_in(&cfg, &model.provider.0, &model.model.0);
-        self.meta(&cfg, route.as_ref())
+        let scope = self.scope.borrow();
+        let accepted = scope.current();
+        let route = accepted.route(&model.provider.0, &model.model.0, false);
+        self.meta(&accepted.cfg, route.as_ref())
     }
 
     fn default_model_for(&self, provider: &str) -> Option<String> {
@@ -467,57 +461,21 @@ impl TuiHost for Host<'_> {
             .map(models::route_key)
     }
 
-    async fn model(&self, id: &str) -> std::result::Result<ModelRoute, String> {
-        let (_, route) = self.configured(id).map_err(|e| e.to_string())?;
+    async fn auth_route(&self, id: &str, summary: bool) -> std::result::Result<ModelRoute, String> {
+        let route = self
+            .route(id, summary)
+            .ok_or_else(|| format!("unknown route {id}"))?;
         self.client(&route)
-    }
-
-    async fn reload_model(
-        &self,
-        session: &Session,
-        (client, model): ModelRoute,
-        summary: bool,
-    ) -> std::result::Result<Option<String>, RuntimeError> {
-        let (tools, next, warning) = match self.setup.home.load() {
-            Ok(cfg) => {
-                let route = self.route_in(&cfg, &model.provider.0, &model.model.0);
-                let (tools, next) = self.prepare_tools(session, cfg, route.as_ref())?;
-                (tools, next, None)
-            }
-            // Removing a stored key must still disable the live client if config broke.
-            Err(_) if !client.available() => (
-                None,
-                tools::Replacement::Unchanged,
-                Some("Cannot load config.json; tools unchanged".to_owned()),
-            ),
-            Err(err) => return Err(RuntimeError::InvalidConfig(err.to_string())),
-        };
-        let out = if summary {
-            session
-                .set_compaction_provider(Some((client, model)), tools)
-                .await
-        } else {
-            session.reload_provider(model, client, tools).await
-        };
-        let retired = self.retire(next, out.is_ok()).await;
-        match (out, retired) {
-            (Ok(()), Ok(())) => Ok(warning),
-            (Ok(()), Err(err)) => Ok(Some(format!("Could not retire old tools: {err}"))),
-            (Err(err), Ok(())) => Err(err),
-            (Err(err), Err(cleanup)) => Err(ion_runtime::ToolError::Cleanup(format!(
-                "{err}; closing unused tools: {cleanup}"
-            ))
-            .into()),
-        }
     }
 
     fn model_credential_env(
         &self,
         model: &ModelRef,
+        summary: bool,
     ) -> std::result::Result<Option<String>, String> {
         let id = route_id(model);
         let route = self
-            .route(&id)
+            .route(&id, summary)
             .ok_or_else(|| format!("unknown route {id}"))?;
         Ok(self
             .setup
@@ -537,7 +495,7 @@ impl TuiHost for Host<'_> {
         let client = self.client(&route)?;
         let meta = self.meta(&cfg, Some(&route));
         let (tools, next) = self
-            .prepare_tools(session, cfg, Some(&route))
+            .prepare_tools(session, cfg, &route)
             .map_err(|e| e.to_string())?;
         let selected = ModelSwitch::apply(session, client, meta, tools).await;
         let retired = self
@@ -562,18 +520,21 @@ impl TuiHost for Host<'_> {
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
-        self.setup
+        let saved = self
+            .setup
             .home
-            .update_config(|cfg| -> Result<()> {
+            .update_config(|cfg| -> Result<Route> {
                 let mut route = self
                     .route_in(cfg, &model.provider.0, &model.model.0)
                     .ok_or_else(|| super::input(format!("unknown route {}", route_id(model))))?;
                 super::check_effort(Some(&route), effort)?;
                 route.default_effort = effort;
-                cfg.update_route(route);
-                Ok(())
+                cfg.update_route(route.clone());
+                Ok(route)
             })
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        self.scope.borrow_mut().saved_effort(&saved);
+        Ok(())
     }
 
     async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {

@@ -99,7 +99,7 @@ async fn signed_in(
 }
 
 fn login_notice(host: &impl TuiHost, model: &ModelRef, msg: String) -> String {
-    match host.model_credential_env(model) {
+    match host.model_credential_env(model, false) {
         Ok(Some(env)) => format!("{msg} · {env} overrides the saved key"),
         Ok(None) => msg,
         Err(err) => format!("{msg} · Could not check credential source: {err}"),
@@ -115,8 +115,9 @@ async fn reload(
     logout: bool,
 ) -> Result<String, TuiError> {
     let s = session.settings().await?;
-    let confirmation = msg.clone();
-    let mut warnings = Vec::new();
+    let refresh_active = s.model.provider.0 == provider;
+    let mut active = None;
+    let mut summarizer = None;
     for (model, summary) in s
         .compaction_model
         .into_iter()
@@ -131,9 +132,9 @@ async fn reload(
             "Active model"
         };
         let mut env_override = None;
-        let configured = host.model(&id).await;
+        let configured = host.auth_route(&id, summary).await;
         let route = if logout {
-            match host.model_credential_env(&model) {
+            match host.model_credential_env(&model, summary) {
                 Ok(Some(env)) => {
                     env_override = Some(env);
                     configured
@@ -155,7 +156,7 @@ async fn reload(
                 } else if logout {
                     msg = format!("{label} {id} reloaded · {msg}");
                 } else {
-                    match host.model_credential_env(&model) {
+                    match host.model_credential_env(&model, summary) {
                         Ok(Some(env)) => {
                             msg = format!("{msg} · {env} overrides the saved key");
                         }
@@ -169,7 +170,11 @@ async fn reload(
             }
             Err(err) => {
                 if summary {
-                    msg = format!("{label} {id} unavailable · {msg}");
+                    msg = if refresh_active {
+                        format!("{msg} · Compaction model unavailable")
+                    } else {
+                        format!("{label} {id} unavailable · {msg}")
+                    };
                 } else if logout {
                     msg = format!("{msg} · No model configured");
                 } else {
@@ -178,25 +183,20 @@ async fn reload(
                 unavailable_route(Some(model))
             }
         };
-        if let Some(warning) = host
-            .reload_model(session, (client, model.clone()), summary)
-            .await?
-            && !warnings.contains(&warning)
-        {
-            warnings.push(warning);
+        if summary {
+            summarizer = Some((client, model));
+        } else {
+            active = Some((client, model));
         }
-        if !summary {
-            let meta = host.model_meta(&model);
-            app.usage.set_price(model, meta.pricing);
+    }
+    if active.is_some() || summarizer.is_some() {
+        session.refresh_providers(active, summarizer).await?;
+        if refresh_active {
             app.usage.last = None;
         }
     }
     app.footer = Footer::read(session, host, multi_provider(host)).await?;
-    if warnings.is_empty() {
-        Ok(msg)
-    } else {
-        Ok(format!("{} · {confirmation}", warnings.join(" · ")))
-    }
+    Ok(msg)
 }
 
 pub(super) async fn logout(

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use std::fs;
+use std::{fs, sync::Arc};
 
 use clap::Parser;
 use ion_coding::{
@@ -79,7 +79,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     .unwrap();
     let cli = Cli::try_parse_from(["ion", "--tools", "+grep,-subagent"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(ToolScope::new(&setup));
+    let scope = RefCell::new(setup.tool_scope());
     let host = Host::new(&setup, &scope, &cli);
     let session = setup
         .open(
@@ -127,13 +127,13 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     edit("bash", "ION_TEST_SECOND_KEY");
     fs::write(setup.home.path().join("mcp.json"), "{").unwrap();
     assert!(host.reload(&session).await.is_err());
-    host.reload_model(
-        &session,
-        (Arc::new(ScriptedProvider::new([])), model_ref(&alt)),
-        false,
-    )
-    .await
-    .unwrap();
+    session
+        .refresh_providers(
+            Some((Arc::new(ScriptedProvider::new([])), model_ref(&alt))),
+            None,
+        )
+        .await
+        .unwrap();
     assert_eq!(names(), ["find", "grep"]);
     session.close().await.unwrap();
 }
@@ -147,9 +147,9 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
     fs::write(&path, r#"{"servers":{"demo":{"command":"fixture"}}}"#).unwrap();
     let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(ToolScope::new(&setup));
+    let scope = RefCell::new(setup.tool_scope());
     let host = Host::new(&setup, &scope, &cli);
-    let old = scope.borrow().mcp().unwrap();
+    let old = scope.borrow().current().mcp().unwrap();
     let current = setup
         .open(
             Open {
@@ -161,12 +161,17 @@ async fn new_session_rotates_the_environment_without_reloading_mcp() {
         .await
         .unwrap();
     fs::write(path, "{").unwrap();
-    scope
-        .borrow_mut()
-        .seen
-        .deny(["ION_TEST_NEW_KEY".to_owned()]);
+    setup
+        .home
+        .update_config::<_, ConfigError>(|cfg| {
+            let mut route = Provider::find("openai").unwrap().route("demo");
+            route.api_key_env = Some("ION_TEST_NEW_KEY".into());
+            cfg.routes.push(route);
+            Ok(())
+        })
+        .unwrap();
     let next = host.open(&current, None).await.unwrap();
-    let active = scope.borrow().mcp().unwrap();
+    let active = scope.borrow().current().mcp().unwrap();
     assert!(!Arc::ptr_eq(&active, &old));
     assert!(
         next.session
@@ -237,7 +242,7 @@ async fn resume_rejects_a_same_revision_copy_from_another_workspace() {
     let cli =
         Cli::try_parse_from(["ion", "--no-tools", "--no-instructions", "--no-skills"]).unwrap();
     let (setup, _) = Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
-    let scope = RefCell::new(ToolScope::new(&setup));
+    let scope = RefCell::new(setup.tool_scope());
     let host = Host::new(&setup, &scope, &cli);
     let id = SessionId("copied".into());
     let [a, b] = ["a", "b"].map(|name| {
@@ -453,7 +458,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .opts
         .prepare(&setup.cfg.compaction, route.context_window, resolver)
         .unwrap();
-    let scope = RefCell::new(ToolScope::new(&setup));
+    let scope = RefCell::new(setup.tool_scope());
     let host = Host::new(&setup, &scope, &cli);
     assert!(host.read_only());
     assert_eq!(
@@ -471,7 +476,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             .collect::<Vec<_>>(),
         [("desktop/local-model", true), ("desktop/alt-model", true)]
     );
-    let selected = host.route("desktop/alt-model").unwrap();
+    let selected = host.route("desktop/alt-model", false).unwrap();
     let mut stale = selected.clone();
     stale.endpoint = "http://127.0.0.1:1111/v1".into();
     assert!(host.remember(stale).unwrap_err().contains("route changed"));
@@ -518,8 +523,8 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(
         host.model_meta(&model_ref(&alt)),
         ModelMeta {
-            context_window: Some(150_000),
-            pricing: Some(ModelPricing::default()),
+            context_window: Some(128_000),
+            pricing: None,
             default_effort: Some(Effort::Low),
             efforts: Some(alt.supported_efforts()),
         }
@@ -628,6 +633,14 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .unwrap()
         .saved
         .unwrap();
+    assert_eq!(
+        host.model_meta(&model_ref(&alt)).pricing,
+        Some(ModelPricing::default())
+    );
+    assert_eq!(
+        host.model_meta(&model_ref(&alt)).context_window,
+        Some(150_000)
+    );
     host.remember(route.clone()).unwrap();
     let next = reopened.page(rev, 10).await.unwrap();
     assert!(
@@ -637,12 +650,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let client = Arc::new(ScriptedProvider::new([]));
     assert!(
         reopened
-            .reload_provider(model_ref(&route), client.clone(), None)
+            .refresh_providers(Some((client.clone(), model_ref(&route))), None)
             .await
             .is_err()
     );
     reopened
-        .reload_provider(model_ref(&alt), client, None)
+        .refresh_providers(Some((client, model_ref(&alt))), None)
         .await
         .unwrap();
     assert_eq!(reopened.status().await.unwrap().0, rev);
