@@ -49,7 +49,7 @@ impl Tool for GrepTool {
             json!({
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
-                "glob": {"type": "string"},
+                "glob": {"type": "string", "description": "File glob relative to the search path. Prefix with ! to exclude matches."},
                 "literal": {"type": "boolean"},
                 "ignore_case": {"type": "boolean"},
                 "context": {"type": "integer", "minimum": 0, "maximum": 2000},
@@ -88,11 +88,16 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
     let glob = a
         .glob
         .as_deref()
-        .map(Glob::new)
+        .map(|pattern| {
+            let exclude = pattern.starts_with('!');
+            let pattern = pattern.strip_prefix('!').unwrap_or(pattern);
+            Glob::relative(pattern.trim_start_matches("./")).map(|glob| (glob, exclude))
+        })
         .transpose()
         .map_err(invalid)?;
     let mut out = Output::new(ctx.byte_budget, None, usize::MAX)?;
     let mut matches = 0;
+    let mut skipped = 0;
     let limit = a.limit.unwrap_or(100);
     let context = a.context.unwrap_or(0);
     if limit == 0 || context > 2000 {
@@ -100,13 +105,22 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
             "limit must be positive and context at most 2000".into(),
         ));
     }
-    walk(&path, true, &ctx.cancel, |file, rel| {
+    walk(&path, &ctx.cancel, |file, rel| {
         let rel = posix(rel);
-        if glob.as_ref().is_some_and(|glob| !glob.matches(&rel)) {
+        if glob
+            .as_ref()
+            .is_some_and(|(glob, exclude)| glob.matches(&rel) == *exclude)
+        {
             return Ok(true);
         }
-        let Some(src) = source(file, &ctx)? else {
-            return Ok(true);
+        let src = match source(file, &ctx) {
+            Ok(Some(src)) => src,
+            Ok(None) => return Ok(true),
+            Err(err) if file == path || matches!(err, ToolError::Cancelled) => return Err(err),
+            Err(_) => {
+                skipped += 1;
+                return Ok(true);
+            }
         };
         let mut before = VecDeque::new();
         let mut after: usize = 0;
@@ -141,27 +155,27 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         }
         Ok(true)
     })?;
+    if skipped != 0 {
+        let suffix = if skipped == 1 { "" } else { "s" };
+        out.push(&format!(
+            "[Search incomplete: could not scan {skipped} file{suffix}]"
+        ));
+    }
     Ok(out.finish("(no matches)"))
 }
 
 fn source(path: &std::path::Path, ctx: &ToolContext) -> Result<Option<String>, ToolError> {
-    let Ok(mut file) = file::open_regular(path) else {
-        return Ok(None);
-    };
+    let mut file = file::open_regular(path)?;
     let mut buf = Vec::new();
     let mut binary = false;
-    match file::chunks_until(&mut file, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
+    file::chunks_until(&mut file, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         if memchr::memchr(0, chunk).is_some() {
             binary = true;
             return false;
         }
         buf.extend_from_slice(chunk);
         true
-    }) {
-        Err(ToolError::Cancelled) => return Err(ToolError::Cancelled),
-        Err(_) => return Ok(None),
-        Ok(()) => {}
-    }
+    })?;
     Ok(if binary {
         None
     } else {

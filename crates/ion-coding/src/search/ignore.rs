@@ -47,9 +47,7 @@ pub(super) fn read(dir: &Path) -> Vec<Rule> {
             let line = line.strip_prefix('!').unwrap_or(line);
             let directories_only = line.ends_with('/');
             let line = line.strip_suffix('/').unwrap_or(line);
-            let anchored = line.starts_with('/');
-            let line = line.strip_prefix('/').unwrap_or(line);
-            let glob = Glob::compile(line, !anchored && !line.contains('/')).ok()?;
+            let glob = Glob::relative(line).ok()?;
             Some(Rule {
                 dir: dir.into(),
                 glob,

@@ -154,6 +154,83 @@ async fn exploration_tools_accept_encoded_directory_urls() {
     }
 }
 
+#[tokio::test]
+async fn find_uses_smart_case_and_grep_excludes_relative_globs() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for path in ["src/Main.rs", "pkg/src/other.rs"] {
+        fs::create_dir_all(cwd.join(path).parent().unwrap()).unwrap();
+        fs::write(cwd.join(path), "needle").unwrap();
+    }
+    let find = FindTool::default();
+    for (pattern, expected) in [
+        ("././src/main.rs", "src/Main.rs"),
+        ("././main.rs", "src/Main.rs"),
+        ("src/MAIN.rs", "(no files found)"),
+        ("**/src/*.rs", "pkg/src/other.rs\nsrc/Main.rs"),
+    ] {
+        let out = find
+            .execute(json!({"pattern":pattern}), ctx(cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, expected, "{pattern}");
+    }
+    let absolute = cwd.join("src/*.rs");
+    let out = find
+        .execute(json!({"pattern":absolute}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/Main.rs");
+    let grep = GrepTool::default();
+    for (glob, expected) in [
+        ("!././src/**", "pkg/src/other.rs:1:needle"),
+        ("././src/*.rs", "src/Main.rs:1:needle"),
+        ("src/main.rs", "(no matches)"),
+    ] {
+        let out = grep
+            .execute(json!({"pattern":"needle","glob":glob}), ctx(cwd, 1024))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, expected, "{glob}");
+    }
+}
+
+#[tokio::test]
+async fn grep_reports_files_it_could_not_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::File::create(cwd.join("big"))
+        .unwrap()
+        .set_len(65 * 1024 * 1024)
+        .unwrap();
+    let grep = GrepTool::default();
+    let err = grep
+        .execute(json!({"pattern":"needle","path":"big"}), ctx(cwd, 1024))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("file exceeds"), "{err}");
+    fs::write(cwd.join("ok"), "needle").unwrap();
+    let out = grep
+        .execute(json!({"pattern":"needle"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert!(out.model_view.contains("ok:1:needle"));
+    assert!(out.model_view.contains("could not scan 1 file"));
+}
+
+#[tokio::test]
+async fn ls_sorts_names_before_adding_directory_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir(cwd.join("src")).unwrap();
+    fs::write(cwd.join("src.rs"), "").unwrap();
+    let out = LsTool::default()
+        .execute(json!({"limit":1}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "src/\n[Results truncated]");
+}
+
 #[test]
 fn selection_preserves_default_and_read_only_authority() {
     let names = |tools: Vec<std::sync::Arc<dyn Tool>>| {

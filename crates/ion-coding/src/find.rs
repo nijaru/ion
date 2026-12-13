@@ -38,7 +38,7 @@ impl Tool for FindTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "find",
-            "Find files by glob pattern and return relative paths.",
+            "Find files by glob and return relative paths. Lowercase patterns ignore case. A pattern without / matches file names at any depth.",
             json!({
                 "pattern": {"type": "string"},
                 "path": {"type": "string"},
@@ -58,12 +58,25 @@ impl Tool for FindTool {
             let root = self.root.clone();
             spawn_blocking(move || {
                 let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
-                let glob =
-                    Glob::new(&a.pattern).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+                let pattern = std::path::Path::new(&a.pattern);
+                // The walker canonicalizes its root for ignore rules. A glob can
+                // still name the original directory (e.g. /tmp on macOS).
+                let base = pattern
+                    .is_absolute()
+                    .then(|| path.components().collect::<PathBuf>());
+                let glob = Glob::find(&posix(pattern))
+                    .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
-                walk(&path, true, &ctx.cancel, |_, rel| {
-                    let rel = posix(rel);
-                    Ok(!glob.matches(&rel) || out.push(&rel))
+                walk(&path, &ctx.cancel, |file, rel| {
+                    let name = posix(rel);
+                    let matched = match &base {
+                        Some(base) => {
+                            glob.matches(&posix(file))
+                                || (file != path && glob.matches(&posix(&base.join(rel))))
+                        }
+                        None => glob.matches(&name),
+                    };
+                    Ok(!matched || out.push(&name))
                 })?;
                 Ok(out.finish("(no files found)"))
             })

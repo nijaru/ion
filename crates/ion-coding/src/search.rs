@@ -46,7 +46,6 @@ pub(crate) fn posix(path: &Path) -> String {
 
 pub(crate) fn walk(
     root: &Path,
-    gitignore: bool,
     cancel: &CancellationToken,
     mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
 ) -> Result<(), ToolError> {
@@ -57,12 +56,8 @@ pub(crate) fn walk(
         return Ok(());
     }
     let root = root.canonicalize()?;
-    let mut rules = if gitignore {
-        ignore::parents(&root)
-    } else {
-        Vec::new()
-    };
-    let mut dirs = vec![enter(root.clone(), gitignore, &mut rules)?];
+    let mut rules = ignore::parents(&root);
+    let mut dirs = vec![enter(root.clone(), &mut rules)?];
     while let Some(dir) = dirs.last_mut() {
         crate::file::check_cancel(cancel)?;
         let Some((name, meta)) = dir.entries.next() else {
@@ -80,7 +75,7 @@ pub(crate) fn walk(
             continue;
         }
         if meta.is_dir() {
-            if let Ok(dir) = enter(path, gitignore, &mut rules) {
+            if let Ok(dir) = enter(path, &mut rules) {
                 dirs.push(dir);
             }
         } else if (meta.is_file() || (meta.is_symlink() && path.is_file()))
@@ -99,12 +94,10 @@ struct Dir {
     rules: usize,
 }
 
-fn enter(path: PathBuf, gitignore: bool, rules: &mut Vec<ignore::Rule>) -> io::Result<Dir> {
+fn enter(path: PathBuf, rules: &mut Vec<ignore::Rule>) -> io::Result<Dir> {
     let entries = entries(&path)?.into_iter();
     let n = rules.len();
-    if gitignore {
-        rules.extend(ignore::read(&path));
-    }
+    rules.extend(ignore::read(&path));
     Ok(Dir {
         path,
         entries,

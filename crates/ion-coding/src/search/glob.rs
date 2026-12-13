@@ -6,13 +6,24 @@ pub(crate) struct Glob {
 }
 
 impl Glob {
-    pub(crate) fn new(pattern: &str) -> Result<Self, regex::Error> {
-        let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
-        let pattern = pattern.strip_prefix('/').unwrap_or(pattern);
-        Self::compile(pattern, !pattern.contains('/'))
+    pub(crate) fn find(pattern: &str) -> Result<Self, regex::Error> {
+        let pattern = pattern.trim_start_matches("./");
+        Self::build(
+            pattern,
+            !pattern.contains('/'),
+            !pattern.chars().any(char::is_uppercase),
+        )
     }
 
-    pub(super) fn compile(pattern: &str, basename: bool) -> Result<Self, regex::Error> {
+    pub(crate) fn relative(pattern: &str) -> Result<Self, regex::Error> {
+        Self::build(
+            pattern.strip_prefix('/').unwrap_or(pattern),
+            !pattern.contains('/'),
+            false,
+        )
+    }
+
+    fn build(pattern: &str, basename: bool, ignore_case: bool) -> Result<Self, regex::Error> {
         let mut re = String::from(r"\A");
         let mut chars = pattern.chars().peekable();
         let mut braces = 0;
@@ -66,6 +77,7 @@ impl Glob {
         re.push_str(r"\z");
         Ok(Self {
             re: RegexBuilder::new(&re)
+                .case_insensitive(ignore_case)
                 .dot_matches_new_line(true)
                 .size_limit(512 * 1024)
                 .build()?,

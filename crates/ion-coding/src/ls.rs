@@ -58,17 +58,17 @@ impl Tool for LsTool {
                 for entry in fs::read_dir(path)?.filter_map(Result::ok) {
                     file::check_cancel(&ctx.cancel)?;
                     if let Ok(meta) = entry.path().metadata() {
-                        let mut name = entry.file_name().to_string_lossy().into_owned();
-                        if meta.is_dir() {
-                            name.push('/');
-                        }
-                        entries.push((name.to_lowercase(), name));
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        entries.push((name.to_lowercase(), name, meta.is_dir()));
                         if entries.len() > max + 1 {
                             entries.pop();
                         }
                     }
                 }
-                for (_, entry) in entries.into_sorted_vec() {
+                for (_, mut entry, dir) in entries.into_sorted_vec() {
+                    if dir {
+                        entry.push('/');
+                    }
                     if !out.push(&entry) {
                         break;
                     }
