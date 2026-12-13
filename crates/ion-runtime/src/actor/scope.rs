@@ -1,5 +1,7 @@
+mod child;
+
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -8,41 +10,16 @@ use std::{
 
 use ion_core::{CommitPlan, Entry, JournalError, OccurrenceId, SessionId, ToolStatus, TurnId};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 use super::{
-    CloseMode, Disk, SessionActor,
     store::{Lease, Port},
     work,
 };
 use crate::{
-    CatalogHandle, ChildOutcome, ChildSession, PreToolCall, RuntimeError, RuntimeProfile,
-    ToolContext, ToolError, ToolOutput,
+    CatalogHandle, PreToolCall, RuntimeError, RuntimeProfile, ToolContext, ToolError, ToolOutput,
 };
-
-const CHILD_PREFIX: &str = "child-";
-
-impl ChildSession {
-    /// Recognizes generated filenames for session listings, not proof of parentage.
-    pub fn is_journal_path(path: &Path) -> bool {
-        let Some((parent, id)) = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|name| name.strip_prefix(CHILD_PREFIX))
-            .and_then(|name| name.strip_suffix(".db"))
-            .and_then(|name| name.split_once('-'))
-        else {
-            return false;
-        };
-        parent.len() == 64
-            && parent.bytes().all(|b| b.is_ascii_hexdigit())
-            && id.len() == 36
-            && Uuid::parse_str(id).is_ok()
-    }
-}
 
 const MAX_DEPTH: u8 = 8;
 pub(super) const MAX_ACTIVE_CHILDREN: usize = 16;
@@ -358,119 +335,5 @@ impl Scope {
                 err => ToolError::Cleanup(err.to_string()),
             }
         })
-    }
-
-    pub(crate) async fn child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
-        if self.session_depth >= MAX_DEPTH {
-            return Err(RuntimeError::InvalidConfig(
-                "child session depth limit reached".into(),
-            ));
-        }
-        if self.cancel.is_cancelled() {
-            return Err(ToolError::Cancelled.into());
-        }
-        let mut profile = (*self.profile).clone();
-        profile.restorer = None;
-        profile.reserved.clear();
-        let narrowed = if let Some(tools) = spec.tools {
-            let subset = profile.tools.subset(tools)?;
-            let narrowed = subset.specs().len() != profile.tools.specs().len();
-            profile.tools = subset;
-            narrowed
-        } else {
-            false
-        };
-        if narrowed || spec.cwd.is_some() {
-            let path = spec
-                .cwd
-                .map_or_else(|| profile.cwd.clone(), |cwd| profile.cwd.join(cwd));
-            profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
-                .await
-                .map_err(super::join_error)??;
-        }
-        if profile.policy.permissions != crate::HostPermissions::Unsandboxed
-            && !profile.cwd.starts_with(&self.profile.cwd)
-        {
-            return Err(RuntimeError::InvalidConfig(
-                "child workspace exceeds its parent policy".into(),
-            ));
-        }
-        if let Some(prefix) = spec.system_prefix {
-            profile.system.insert(0, prefix);
-        }
-        if let Some((provider, model)) = spec.model {
-            if model.provider.0.is_empty() || model.model.0.is_empty() {
-                return Err(RuntimeError::InvalidConfig("invalid child model".into()));
-            }
-            profile.provider = provider;
-            profile.model = model;
-        }
-        let max = spec.max_steps.map(u64::from).unwrap_or(profile.max_steps);
-        if max == 0 {
-            return Err(RuntimeError::InvalidConfig(
-                "child max_steps must be positive".into(),
-            ));
-        }
-        profile.max_steps = max.min(profile.max_steps);
-        let parent = self.path.as_ref().filter(|_| !spec.memory);
-        let (id, create) = match spec.resume {
-            Some(id) => {
-                if parent.is_none() {
-                    return Err(RuntimeError::InvalidConfig(
-                        "child resume requires a persisted parent and child".into(),
-                    ));
-                }
-                let id = Uuid::parse_str(&id)
-                    .map_err(|_| RuntimeError::InvalidConfig("invalid child resume ID".into()))?;
-                (id.to_string(), false)
-            }
-            None => (Uuid::now_v7().to_string(), true),
-        };
-        let path = parent.map(|path| {
-            let parent = Sha256::digest(self.session.0.as_bytes());
-            let path = path.with_file_name(format!("{CHILD_PREFIX}{parent:x}-{id}.db"));
-            if create {
-                Disk::New(path)
-            } else {
-                Disk::Existing(path)
-            }
-        });
-        let children = self.children.clone();
-        let permit = children.clone().try_acquire_owned().map_err(|_| {
-            RuntimeError::InvalidConfig("active child session limit reached".into())
-        })?;
-        let guard = self.tracker.register()?;
-        let cancel = self.cancel.child_token();
-        let depth = self.session_depth + 1;
-        let signal = cancel.clone();
-        let task = tokio::spawn(async move {
-            let _guard = guard;
-            let _permit = permit;
-            let child =
-                SessionActor::open_scoped(Arc::new(profile), path, cancel, children, depth).await?;
-            let journal = child.history_path().map(PathBuf::from);
-            let result = tokio::select! {
-                biased;
-                () = signal.cancelled() => Err(ToolError::Cancelled.into()),
-                result = async {
-                    if !create && let Some(proof) = child.recovery().await? {
-                        let turn = child.resume(proof, signal.clone()).await?
-                            .ok_or(ion_core::MachineError::NoActiveTurn)?;
-                        child.wait_task(turn).await?;
-                    }
-                    child.prompt(spec.prompt).await
-                } => result,
-            };
-            let report = child.close_with(CloseMode::StopAndJoin).await?;
-            if !report.cleanup_errors.is_empty() {
-                return Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into());
-            }
-            Ok(ChildOutcome {
-                child_id: id,
-                summary: result?,
-                journal,
-            })
-        });
-        task.await.map_err(super::join_error)?
     }
 }

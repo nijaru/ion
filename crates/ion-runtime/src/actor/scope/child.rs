@@ -1,0 +1,192 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{MAX_DEPTH, Scope};
+use crate::{
+    ChildOutcome, ChildSession, ModelRef, RuntimeError, Session, ToolError,
+    actor::{CloseMode, Disk, SessionActor, join_error},
+};
+
+const CHILD_PREFIX: &str = "child-";
+
+impl ChildSession {
+    /// Recognizes generated filenames for session listings, not proof of parentage.
+    pub fn is_journal_path(path: &Path) -> bool {
+        let Some((parent, id)) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|name| name.strip_prefix(CHILD_PREFIX))
+            .and_then(|name| name.strip_suffix(".db"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            return false;
+        };
+        parent.len() == 64
+            && parent.bytes().all(|b| b.is_ascii_hexdigit())
+            && id.len() == 36
+            && Uuid::parse_str(id).is_ok()
+    }
+}
+
+async fn resume_child(
+    child: &Session,
+    inherited_model: Option<&ModelRef>,
+    inherited_cwd: Option<&Path>,
+    cancel: CancellationToken,
+) -> Result<(), RuntimeError> {
+    // Check the leased journal before recovery or admitting a new prompt.
+    if inherited_model.is_some() || inherited_cwd.is_some() {
+        let saved = child.reopen_state().await?;
+        if let Some((model, parent)) = saved.model.zip(inherited_model)
+            && &model != parent
+        {
+            return Err(RuntimeError::InvalidConfig(format!(
+                "child last used {}/{}; specify model explicitly to resume",
+                model.provider.0, model.model.0
+            )));
+        }
+        if let Some((cwd, parent)) = saved.workspace.zip(inherited_cwd)
+            && Path::new(&cwd) != parent
+        {
+            return Err(RuntimeError::InvalidConfig(format!(
+                "child last worked in {cwd}; specify cwd explicitly to resume"
+            )));
+        }
+    }
+    if let Some(proof) = child.recovery().await? {
+        let turn = child
+            .resume(proof, cancel)
+            .await?
+            .ok_or(ion_core::MachineError::NoActiveTurn)?;
+        child.wait_task(turn).await?;
+    }
+    Ok(())
+}
+
+impl Scope {
+    pub(crate) async fn child(&self, spec: ChildSession) -> Result<ChildOutcome, RuntimeError> {
+        if self.session_depth >= MAX_DEPTH {
+            return Err(RuntimeError::InvalidConfig(
+                "child session depth limit reached".into(),
+            ));
+        }
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled.into());
+        }
+        let inherit_model = spec.model.is_none();
+        let inherit_cwd = spec.cwd.is_none();
+        let mut profile = (*self.profile).clone();
+        profile.restorer = None;
+        profile.reserved.clear();
+        let narrowed = if let Some(tools) = spec.tools {
+            let subset = profile.tools.subset(tools)?;
+            let narrowed = subset.specs().len() != profile.tools.specs().len();
+            profile.tools = subset;
+            narrowed
+        } else {
+            false
+        };
+        if narrowed || spec.cwd.is_some() {
+            let path = spec
+                .cwd
+                .map_or_else(|| profile.cwd.clone(), |cwd| profile.cwd.join(cwd));
+            profile = tokio::task::spawn_blocking(move || profile.with_cwd(path))
+                .await
+                .map_err(join_error)??;
+        }
+        if profile.policy.permissions != crate::HostPermissions::Unsandboxed
+            && !profile.cwd.starts_with(&self.profile.cwd)
+        {
+            return Err(RuntimeError::InvalidConfig(
+                "child workspace exceeds its parent policy".into(),
+            ));
+        }
+        if let Some(prefix) = spec.system_prefix {
+            profile.system.insert(0, prefix);
+        }
+        if let Some((provider, model)) = spec.model {
+            if model.provider.0.is_empty() || model.model.0.is_empty() {
+                return Err(RuntimeError::InvalidConfig("invalid child model".into()));
+            }
+            profile.provider = provider;
+            profile.model = model;
+        }
+        let max = spec.max_steps.map(u64::from).unwrap_or(profile.max_steps);
+        if max == 0 {
+            return Err(RuntimeError::InvalidConfig(
+                "child max_steps must be positive".into(),
+            ));
+        }
+        profile.max_steps = max.min(profile.max_steps);
+        let parent = self.path.as_ref().filter(|_| !spec.memory);
+        let (id, create) = match spec.resume {
+            Some(id) => {
+                if parent.is_none() {
+                    return Err(RuntimeError::InvalidConfig(
+                        "child resume requires a persisted parent and child".into(),
+                    ));
+                }
+                let id = Uuid::parse_str(&id)
+                    .map_err(|_| RuntimeError::InvalidConfig("invalid child resume ID".into()))?;
+                (id.to_string(), false)
+            }
+            None => (Uuid::now_v7().to_string(), true),
+        };
+        let path = parent.map(|path| {
+            let parent = Sha256::digest(self.session.0.as_bytes());
+            let path = path.with_file_name(format!("{CHILD_PREFIX}{parent:x}-{id}.db"));
+            if create {
+                Disk::New(path)
+            } else {
+                Disk::Existing(path)
+            }
+        });
+        let children = self.children.clone();
+        let permit = children.clone().try_acquire_owned().map_err(|_| {
+            RuntimeError::InvalidConfig("active child session limit reached".into())
+        })?;
+        let guard = self.tracker.register()?;
+        let cancel = self.cancel.child_token();
+        let depth = self.session_depth + 1;
+        let signal = cancel.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let _permit = permit;
+            let profile = Arc::new(profile);
+            let child =
+                SessionActor::open_scoped(profile.clone(), path, cancel, children, depth).await?;
+            let journal = child.history_path().map(PathBuf::from);
+            let result = tokio::select! {
+                biased;
+                () = signal.cancelled() => Err(ToolError::Cancelled.into()),
+                result = async {
+                    if !create {
+                        resume_child(
+                            &child,
+                            inherit_model.then_some(&profile.model),
+                            inherit_cwd.then_some(profile.cwd()),
+                            signal.clone(),
+                        ).await?;
+                    }
+                    child.prompt(spec.prompt).await
+                } => result,
+            };
+            let report = child.close_with(CloseMode::StopAndJoin).await?;
+            if !report.cleanup_errors.is_empty() {
+                return Err(ToolError::Cleanup(report.cleanup_errors.join(", ")).into());
+            }
+            Ok(ChildOutcome {
+                child_id: id,
+                summary: result?,
+                journal,
+            })
+        });
+        task.await.map_err(join_error)?
+    }
+}

@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test]
+async fn resume_does_not_silently_replace_the_child_model_or_workspace() {
+    let dir = tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    let db = dir.path().join("parent.db");
+    let alternate = Arc::new(ScriptedProvider::new([say("saved"), say("continued")]));
+    let tool = Arc::new(SubagentTool::with_resolver(Arc::new({
+        let p = alternate.clone();
+        move |_| Ok((p.clone(), model("other", "child")))
+    })));
+    let run = |args| {
+        let tool = tool.clone();
+        let db = &db;
+        let root = dir.path();
+        async move {
+            let p = Arc::new(ScriptedProvider::new([delegate(args), say("parent done")]));
+            let s = rt(p.clone())
+                .cwd(root)
+                .tools(vec![tool])
+                .build()
+                .unwrap()
+                .open_or_create(db)
+                .await
+                .unwrap();
+            s.prompt("delegate").await.unwrap();
+            let result = results(&s).await.pop().unwrap();
+            s.close().await.unwrap();
+            assert_eq!(p.requests().len(), 2);
+            result
+        }
+    };
+    let (_, first) = run(json!({"prompt":"start", "model":"other/child", "cwd":"nested"})).await;
+    let first: Value = serde_json::from_str(&first).unwrap();
+    let id = &first["child_id"];
+    let (status, msg) = run(json!({"prompt":"wrong model", "resume":id, "cwd":"nested"})).await;
+    assert_eq!(status, ToolStatus::Error);
+    assert!(msg.contains("other/child"), "{msg}");
+    let (status, msg) =
+        run(json!({"prompt":"wrong cwd", "resume":id, "model":"other/child"})).await;
+    assert_eq!(status, ToolStatus::Error);
+    assert!(msg.contains("cwd"), "{msg}");
+    let (status, _) =
+        run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested"})).await;
+    assert_eq!(status, ToolStatus::Ok);
+    let requests = alternate.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(text_parts(&requests[1], Role::User), ["start", "continue"]);
+}
+
+#[tokio::test]
 async fn resume_reopens_journal_and_seals_full_truncated_output() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("parent.db");

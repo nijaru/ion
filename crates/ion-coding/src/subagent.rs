@@ -102,7 +102,7 @@ impl Tool for SubagentTool {
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Restrict the child to these parent tools."},
                 "cwd": {"type": "string", "description": "Child working directory, relative to the parent if needed."},
                 "model": {"type": "string", "description": "Model route, in provider/model form."},
-                "resume": {"type": "string", "description": "Child ID returned by an earlier delegation."},
+                "resume": {"type": "string", "description": "Child ID returned by an earlier delegation. Repeat model and cwd when they differ from the parent."},
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Cap on child model steps, bounded by the parent cap."}
             }),
             &["prompt"],
