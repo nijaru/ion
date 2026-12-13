@@ -6,7 +6,8 @@ Ion is an unreleased v0 Rust agent engine and coding application. One sans-I/O t
 
 Build with `cargo build --locked --bin ion`. Run `ion` in a terminal to
 sign in and pick a model, or configure a route explicitly with `ion use`.
-`ion models` lists providers, saved routes, and the built-in model catalog.
+`ion models` lists providers, saved routes, and the built-in model catalog offline.
+The TUI picker can also discover models from configured endpoints.
 `ion config` shows saved configuration without credentials. Startup reports
 invalid routes or missing credentials directly. The CLI runs on the host
 without an OS sandbox; tool restrictions and worktrees are not sandboxes.
@@ -22,7 +23,7 @@ ion -p --tools +grep,-bash --thinking high --compaction-hints "Trace the request
 With a terminal on stdout, `ion` opens the TUI and submits any initial
 prompt. Use `-p` or `--print` to print and exit. Redirecting stdout also
 selects print mode. Piped stdin is prepended to the first prompt, or used
-as the prompt on its own. Multiple positional prompts run in order in the
+as the prompt on its own. In print mode, multiple positional prompts run in order in the
 same session and stop at the first unsuccessful turn. Use `--` before a
 prompt that starts with a hyphen or matches a subcommand name.
 
@@ -81,7 +82,7 @@ opens the same picker as `/resume`. It shows the 50 most recent sessions first.
 Select **Load more sessions…** to browse older ones, or type to search by first
 prompt preview, session ID, or journal path. Searches include older sessions
 without having to load them manually. `Tab` switches between this folder and
-all folders; `Ctrl+P` shows the selected journal path. Reopening does not
+all folders; `Ctrl+N` filters to named sessions and `Ctrl+P` shows the selected journal path. Reopening does not
 rerun any work.
 
 While a shell command runs, the TUI shows a short output tail. Once it settles, open
@@ -119,8 +120,9 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
 - `--tools` selects built-ins with a comma-separated allowlist or signed
   deltas. The default is `read,write,edit,bash,compact`; opt into delegation with
   `--tools +subagent` or toggle **Subagents** in `/settings` while idle.
-  Launch flags set the initial selection; the interactive toggle changes only
-  subagent availability and saves the preference. Read-only and no-tools
+  Launch flags set the initial selection. The interactive toggle saves the
+  preference and overrides subagent selection for the rest of this process,
+  including after `/reload` or a session switch. Read-only and no-tools
   sessions cannot enable delegation. With the default loadout, Ion uses
   native tool controls where supported. The model can list, inspect, and
   run other enabled tools through `toolbox`. On OpenAI Responses and Gemini,
@@ -144,7 +146,8 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   `high`, or `xhigh`, subject to the model capabilities. `off` omits the
   reasoning-effort request rather than guaranteeing the provider does no
   reasoning. `--max-steps` limits model steps per turn, `--max-output` limits
-  output tokens per request, and `--timeout` caps print mode in seconds.
+  output tokens per request, and `--timeout SECS` requests cancellation in print mode.
+  Ion waits for work to stop and cleanup to finish, so it may exit later.
 - Automatic compaction and the agent-directed compact tool are enabled by
   default. Context usage reminders are independently opt-in with
   `--compaction-hints`; suppress them with `--no-compaction-hints`.
@@ -157,6 +160,21 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   only, and `ion -p --recover-turn --session PATH` to recover an interrupted
   turn. `ion -p --json` emits JSONL with a final settlement and committed
   token usage for each turn.
+
+## Authentication, worktrees and automation
+
+Use `ion login PROVIDER` to sign in or save a key. `ion logout PROVIDER`
+removes stored credentials, not environment variables. In the TUI use
+`/login` and `/logout` to refresh the running session as well.
+
+Start a fresh session with `ion --worktree` for a separate Git checkout.
+Ion keeps the worktree and reports its path on exit. Reopen its saved
+session without `--worktree` to use that checkout again.
+
+Run `ion rpc` for JSONL RPC on standard input and output, or configure an
+ACP editor to launch `ion acp`. To send a prompt to another ACP agent,
+use `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]`.
+The client cancels permission requests by default.
 
 ## Workspace
 

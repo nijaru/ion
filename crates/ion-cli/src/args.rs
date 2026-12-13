@@ -5,7 +5,10 @@ use ion_wire::http::WireFormat;
 use url::Url;
 
 #[derive(Parser)]
-#[command(version, about = "Ion coding agent")]
+#[command(
+    version,
+    about = "Ion coding agent. Tools run on the host without an OS sandbox."
+)]
 pub struct Cli {
     /// Set the working directory for instructions and coding tools.
     #[arg(long, global = true, value_name = "DIR")]
@@ -28,7 +31,7 @@ pub struct Cli {
     /// Skip workspace and agent-home instructions.
     #[arg(long, global = true)]
     pub no_instructions: bool,
-    /// Keep tool access read-only.
+    /// Select read-only tools. This does not enforce OS isolation.
     #[arg(long, global = true)]
     pub read_only: bool,
     /// Start a new session in a managed git worktree (not available for ACP).
@@ -49,7 +52,7 @@ pub struct Cli {
     /// Prompts to submit. Use -- before a prompt that starts with a hyphen.
     #[arg(value_name = "PROMPT")]
     pub prompts: Vec<String>,
-    /// Limit the wall-clock duration of print mode, in seconds.
+    /// Request cancellation after SECS in print mode. Cleanup can take longer.
     #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=u32::MAX as u64))]
     pub timeout: Option<u64>,
     #[command(flatten)]
@@ -308,7 +311,7 @@ pub enum Command {
         #[arg(value_name = "PATH_OR_ID")]
         path: PathBuf,
     },
-    /// List provider defaults and saved routes.
+    /// List provider defaults, saved routes and built-in models offline.
     Models,
     /// Save a route and make it active.
     Use(RouteArgs),
