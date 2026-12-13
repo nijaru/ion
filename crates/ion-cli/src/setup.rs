@@ -24,7 +24,7 @@ use ion_coding::{
 use ion_proto::acp::SessionFactory;
 use ion_runtime::{HttpProvider, ModelProvider, RuntimeError, Session};
 use ion_tui::unavailable_route;
-use ion_wire::{ModelId, ModelRef, ProviderId, http::WireFormat};
+use ion_wire::{Effort, ModelId, ModelRef, ProviderId, http::WireFormat};
 use uuid::Uuid;
 
 use crate::{
@@ -158,15 +158,7 @@ impl Setup {
         if opts.tuning.thinking.is_none() {
             opts.effort = route.and_then(Route::supported_default_effort);
         }
-        if let Some((route, level)) = route.zip(opts.effort)
-            && !route.supported_efforts().contains(&level)
-        {
-            return Err(input(format!(
-                "Thinking level {} is unsupported by this model",
-                level.label()
-            ))
-            .into());
-        }
+        check_effort(route, opts.effort)?;
         let mut env = ChildEnv::default();
         env.deny(credential_names(&cfg, route));
         let mcp_cfg = if opts.read_only || opts.tuning.no_tools {
@@ -409,6 +401,18 @@ pub(crate) fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
         ));
     }
     Ok(cwd)
+}
+
+fn check_effort(route: Option<&Route>, effort: Option<Effort>) -> io::Result<()> {
+    if let Some((route, level)) = route.zip(effort)
+        && !route.supported_efforts().contains(&level)
+    {
+        return Err(input(format!(
+            "Thinking level {} is unsupported by this model",
+            level.label()
+        )));
+    }
+    Ok(())
 }
 
 fn model_ref(route: &Route) -> ModelRef {

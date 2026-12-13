@@ -233,6 +233,7 @@ impl<'a> Host<'a> {
                 None => route.as_ref().and_then(Route::supported_default_effort),
             }
         };
+        super::check_effort(route.as_ref(), setup.opts.effort)?;
         setup.env = self.child_env(&cfg, route.as_ref());
         setup.cfg = Arc::new(cfg);
         setup
@@ -545,15 +546,7 @@ impl TuiHost for Host<'_> {
                 let mut route = self
                     .route_in(cfg, &model.provider.0, &model.model.0)
                     .ok_or_else(|| super::input(format!("unknown route {}", route_id(model))))?;
-                if let Some(level) = effort
-                    && !route.supported_efforts().contains(&level)
-                {
-                    return Err(super::input(format!(
-                        "Thinking level {} is unsupported by this model",
-                        level.label()
-                    ))
-                    .into());
-                }
+                super::check_effort(Some(&route), effort)?;
                 route.default_effort = effort;
                 cfg.update_route(route);
                 Ok(())

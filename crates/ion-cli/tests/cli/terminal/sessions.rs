@@ -172,6 +172,45 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
 }
 
 #[tokio::test]
+async fn resume_picker_checks_cli_thinking_against_the_saved_model() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", "127.0.0.1:1")]);
+    fs::create_dir_all(home.sessions()).unwrap();
+    let rt = Runtime::builder(
+        ScriptedProvider::new([Response {
+            parts: vec![],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        }]),
+        ModelRef {
+            provider: ProviderId("openai".into()),
+            model: ModelId("gpt-6.3-astra".into()),
+        },
+    )
+    .cwd(cli.path())
+    .build()
+    .unwrap();
+    let saved = rt
+        .open_or_create(home.sessions().join("astra.db"))
+        .await
+        .unwrap();
+    saved.prompt("saved on astra").await.unwrap();
+    saved.close().await.unwrap();
+
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "minimal"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until("saved on astra").await;
+    tty.send("\r").await;
+    tty.until("minimal is unsupported").await;
+    tty.send("/session\r").await;
+    tty.until("local/first").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn initial_cli_and_stdin_prompts_are_literal() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
