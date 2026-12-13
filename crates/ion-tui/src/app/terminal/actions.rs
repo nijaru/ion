@@ -139,16 +139,17 @@ async fn change(
             }
         }
         Action::Reload => {
-            let result = host.reload(session).await;
+            let reload = host.reload(session).await?;
             let mut prefs = host.ui_prefs();
             let settings = session.settings().await.map_err(notice)?;
             prefs.auto_compact = settings.auto_compact;
             prefs.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
             app.apply_ui_prefs(prefs);
-            app.footer.meta = host.model_meta(&settings.model);
-            app.footer.settings = Some(settings);
+            apply_model(app, host, settings, reload.meta);
             app.invalidate_resources();
-            result?;
+            reload
+                .retired
+                .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;
             app.status = Some("Reloaded configuration and resources".into());
         }
         Action::SetSubagents(enabled) => {
@@ -287,6 +288,18 @@ async fn session_info(
     Ok(())
 }
 
+fn apply_model(
+    app: &mut TuiApp,
+    host: &impl TuiHost,
+    settings: ion_runtime::SessionSettings,
+    meta: crate::ModelMeta,
+) {
+    app.usage.set_price(settings.model.clone(), meta.pricing);
+    app.footer.settings = Some(settings);
+    app.footer.meta = meta;
+    app.footer.multi_provider = multi_provider(host);
+}
+
 pub(super) async fn select_model(
     session: &Session,
     host: &impl TuiHost,
@@ -295,12 +308,8 @@ pub(super) async fn select_model(
 ) -> Result<(), String> {
     let selected = host.switch_model(session, id).await?;
     let settings = session.settings().await.map_err(notice)?;
-    app.usage
-        .set_price(settings.model.clone(), selected.meta.pricing);
-    app.footer.settings = Some(settings);
-    app.footer.meta = selected.meta;
+    apply_model(app, host, settings, selected.meta);
     app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
-    app.footer.multi_provider = multi_provider(host);
     app.usage.last = None;
     let errors = [
         selected

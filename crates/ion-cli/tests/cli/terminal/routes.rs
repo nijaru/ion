@@ -4,6 +4,57 @@ use super::{
 };
 
 #[tokio::test]
+async fn reload_applies_new_prices_only_to_subsequent_usage() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let price = |input| {
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.active.as_mut().unwrap().pricing = Some(ion_coding::config::Pricing {
+                input,
+                output: 0.,
+                cache_read: 0.,
+                cache_write: 0.,
+            });
+            Ok(())
+        })
+        .unwrap();
+    };
+    price(1.);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    for (n, cost) in ["$0.001", "$0.004", "$0.007"].into_iter().enumerate() {
+        if n == 1 {
+            price(3.);
+            tty.send("/reload\r").await;
+            tty.until("Reloaded configuration").await;
+        } else if n == 2 {
+            price(9.);
+            fs::write(cli.home().join("mcp.json"), "{").unwrap();
+            tty.send("/reload\r").await;
+            tty.until("mcp.json").await;
+        }
+        tty.send("check pricing\r").await;
+        let (mut conn, _) = request(&sock).await;
+        respond(
+            &mut conn,
+            &[
+                json!({"choices":[{"index":0,"delta":{"content":"priced reply"}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"stop"}]}),
+                super::super::usage(1000, 1, 0, 0),
+            ],
+        )
+        .await;
+        tty.until("priced reply").await;
+        tty.send("/session\r").await;
+        tty.until(&format!("Cost {cost}")).await;
+        tty.send("\x1b[27u").await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
     let cli = Cli::new();
     let home = save(

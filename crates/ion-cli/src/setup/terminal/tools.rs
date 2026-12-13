@@ -43,13 +43,17 @@ impl Host<'_> {
             .map_err(|err| format!("Subagents changed; could not save preference: {err}"))
     }
 
-    pub(super) async fn reload_resources(&self, session: &Session) -> Result<(), String> {
+    pub(super) async fn reload_resources(
+        &self,
+        session: &Session,
+    ) -> Result<ion_tui::Reload, String> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
         let mut setup = self.setup.clone();
         let cfg = setup.home.load().map_err(|err| err.to_string())?;
         let route = self
             .route_in(&cfg, &settings.model.provider.0, &settings.model.model.0)
             .ok_or_else(|| "Current model route is unavailable; choose /model".to_owned())?;
+        let meta = self.meta(&cfg, Some(&route));
         setup.env = self.child_env(&cfg, Some(&route));
         setup.cfg = Arc::new(cfg);
         setup.opts = Options::from(self.cli);
@@ -102,10 +106,10 @@ impl Host<'_> {
         .await;
         let retired = self.retire(Some(next), out.is_ok()).await;
         match (out, retired) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Ok(()), Err(err)) => Err(format!(
-                "Reloaded; could not retire old MCP resources: {err}"
-            )),
+            (Ok(()), retired) => Ok(ion_tui::Reload {
+                meta,
+                retired: retired.map_err(|err| err.to_string()),
+            }),
             (Err(err), Ok(())) => Err(err),
             (Err(err), Err(cleanup)) => Err(format!(
                 "{err}; could not close unused MCP resources: {cleanup}"

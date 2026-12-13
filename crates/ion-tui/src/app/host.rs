@@ -38,6 +38,12 @@ pub struct SessionTarget {
     pub workspace: Option<String>,
 }
 
+pub struct Reload {
+    pub meta: ModelMeta,
+    /// Failure to retire old resources does not undo an accepted profile.
+    pub retired: Result<(), String>,
+}
+
 pub struct ModelSwitch {
     pub meta: ModelMeta,
     /// A save failure does not undo a switch already accepted by the session.
@@ -226,7 +232,7 @@ pub trait TuiHost {
         Err("Logout is unavailable".into())
     }
 
-    async fn reload(&self, _session: &Session) -> Result<(), String> {
+    async fn reload(&self, _session: &Session) -> Result<Reload, String> {
         Err("Resource reload is unavailable".into())
     }
 

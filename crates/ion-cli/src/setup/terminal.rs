@@ -113,15 +113,10 @@ impl<'a> Host<'a> {
         Ok((cfg, route))
     }
 
-    fn meta(&self, route: Option<&Route>) -> ModelMeta {
+    fn meta(&self, cfg: &super::Config, route: Option<&Route>) -> ModelMeta {
         let window = route.and_then(Route::effective_context_window);
-        let s = self.setup;
-        let cfg = s.home.load().ok();
-        let compaction = cfg
-            .as_ref()
-            .map_or(&s.cfg.compaction, |cfg| &cfg.compaction);
         ModelMeta {
-            context_window: s.opts.context_window(compaction, window),
+            context_window: self.setup.opts.context_window(&cfg.compaction, window),
             default_effort: route.and_then(Route::supported_default_effort),
             efforts: route.map(Route::supported_efforts),
             pricing: route
@@ -376,7 +371,7 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
-    async fn reload(&self, session: &Session) -> std::result::Result<(), String> {
+    async fn reload(&self, session: &Session) -> std::result::Result<ion_tui::Reload, String> {
         self.reload_resources(session).await
     }
 
@@ -447,8 +442,11 @@ impl TuiHost for Host<'_> {
     }
 
     fn model_meta(&self, model: &ModelRef) -> ModelMeta {
-        let route = self.route(&route_id(model));
-        self.meta(route.as_ref())
+        let Ok(cfg) = self.setup.home.load() else {
+            return self.meta(&self.setup.cfg, None);
+        };
+        let route = self.route_in(&cfg, &model.provider.0, &model.model.0);
+        self.meta(&cfg, route.as_ref())
     }
 
     fn default_model_for(&self, provider: &str) -> Option<String> {
@@ -518,10 +516,11 @@ impl TuiHost for Host<'_> {
     ) -> std::result::Result<ModelSwitch, String> {
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
         let client = self.client(&route)?;
+        let meta = self.meta(&cfg, Some(&route));
         let (tools, next) = self
             .prepare_tools(session, cfg, Some(&route))
             .map_err(|e| e.to_string())?;
-        let selected = ModelSwitch::apply(session, client, self.meta(Some(&route)), tools).await;
+        let selected = ModelSwitch::apply(session, client, meta, tools).await;
         let retired = self
             .retire(next, selected.is_ok())
             .await
