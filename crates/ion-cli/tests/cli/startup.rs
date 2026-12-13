@@ -53,6 +53,19 @@ async fn startup_failures_leave_session_storage_untouched() {
         assert_eq!(fs::read_dir(&sessions).unwrap().count(), 0);
         assert!(!cli.path().join("missing.db").exists());
     }
+    let mcp = cli.home().join("mcp.json");
+    fs::write(&mcp, "{\n  \"private-value\": 1\n}").unwrap();
+    let out = cli.run(&["-p", "valid prompt"]).await;
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!("{}: invalid MCP configuration", mcp.display())),
+        "{err}"
+    );
+    assert!(err.contains("line 2"), "{err}");
+    assert!(!err.contains("private-value"));
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), 0);
+
     let old = cli.path().join("existing.db");
     fs::write(&old, "existing bytes").unwrap();
     empty(cli.run(&["--session", "existing.db", "-p", ""]).await);

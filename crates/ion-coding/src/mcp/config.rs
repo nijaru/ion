@@ -18,6 +18,10 @@ pub enum McpConfigError {
     Io { path: PathBuf, source: io::Error },
     #[error("invalid MCP configuration: {0}")]
     Invalid(&'static str),
+    #[error(
+        "invalid MCP configuration: invalid JSON or server settings at line {line}, column {column}"
+    )]
+    Json { line: usize, column: usize },
 }
 
 #[derive(Clone, Default)]
@@ -102,20 +106,24 @@ impl McpConfig {
 
     pub fn load(home: &IonHome) -> Result<Self, McpConfigError> {
         let path = home.path().join("mcp.json");
-        match read_regular(&path, CONFIG_LIMIT)
-            .map_err(|source| McpConfigError::Io { path, source })?
-        {
-            Some(buf) => Self::from_json(&buf),
-            None => Ok(Self::default()),
-        }
+        read_regular(&path, CONFIG_LIMIT)
+            .and_then(|buf| match buf {
+                Some(buf) => Self::from_json(&buf)
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+                None => Ok(Self::default()),
+            })
+            .map_err(|source| McpConfigError::Io { path, source })
     }
 
     pub fn from_json(buf: &[u8]) -> Result<Self, McpConfigError> {
         if buf.len() as u64 > CONFIG_LIMIT {
             return Err(invalid("file exceeds 1 MiB"));
         }
-        let File { servers } =
-            serde_json::from_slice(buf).map_err(|_| invalid("invalid JSON or server settings"))?;
+        // Serde's error text can include private header values or environment entries.
+        let File { servers } = serde_json::from_slice(buf).map_err(|err| McpConfigError::Json {
+            line: err.line(),
+            column: err.column(),
+        })?;
         if servers.len() > MAX_SERVERS {
             return Err(invalid("too many servers"));
         }

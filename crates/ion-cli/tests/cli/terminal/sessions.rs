@@ -50,7 +50,7 @@ async fn new_session_keeps_reloaded_prompt_files() {
             write("rejected");
             fs::write(cli.home().join("mcp.json"), "{").unwrap();
             tty.send("/reload\r").await;
-            tty.until("invalid MCP configuration").await;
+            tty.until("mcp.json").await;
         }
         tty.send(input).await;
         let (mut conn, req) = request(&sock).await;
