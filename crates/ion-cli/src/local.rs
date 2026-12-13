@@ -30,6 +30,7 @@ struct Models<'a> {
 pub fn models(json: bool) -> Result<()> {
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
+    home.validate_endpoints(&cfg)?;
     let catalog: Vec<_> = cfg.catalog().collect();
     let list = Models {
         providers: PROVIDERS
@@ -104,6 +105,8 @@ pub fn config(json: bool) -> Result<()> {
         path: &'a Path,
         saved: bool,
         active: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        route_error: Option<String>,
         compaction: CompactionSettings,
         ui: UiSettings,
         enabled_models: &'a [String],
@@ -131,6 +134,10 @@ pub fn config(json: bool) -> Result<()> {
     let report = Report {
         path: &path,
         saved: path.is_file(),
+        route_error: home
+            .validate_endpoints(&cfg)
+            .err()
+            .map(|err| err.to_string()),
         active: cfg
             .active
             .as_ref()
@@ -160,6 +167,9 @@ pub fn config(json: bool) -> Result<()> {
             "Active route: {}",
             report.active.as_deref().unwrap_or("none")
         )?;
+        if let Some(err) = report.route_error {
+            writeln!(out, "Route error: {err}")?;
+        }
         let c = report.compaction;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
         writeln!(

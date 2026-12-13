@@ -369,12 +369,30 @@ impl IonHome {
         Ok(out)
     }
 
+    /// Validate all bindings without resolving credentials. Startup and repair
+    /// load first so an unused broken route can't block recovery.
+    pub fn validate_endpoints(&self, cfg: &Config) -> Result<(), ConfigError> {
+        let invalid = |field: &str, err: ConfigError| {
+            at(
+                &self.0.join("config.json"),
+                io::Error::new(io::ErrorKind::InvalidData, format!("{field}: {err}")),
+            )
+        };
+        if let Some(route) = &cfg.active {
+            route.endpoint().map_err(|err| invalid("active", err))?;
+        }
+        for (i, route) in cfg.routes.iter().enumerate() {
+            route
+                .endpoint()
+                .map_err(|err| invalid(&format!("routes[{i}]"), err))?;
+        }
+        Ok(())
+    }
+
     fn save(&self, cfg: &Config) -> Result<(), ConfigError> {
         let path = self.0.join("config.json");
         cfg.check_routes().map_err(|err| at(&path, err))?;
-        for route in cfg.active.iter().chain(&cfg.routes) {
-            route.endpoint()?;
-        }
+        self.validate_endpoints(cfg)?;
         let dir = self.sessions();
         ion_core::sqlite::create_private_dir_all(&dir).map_err(|err| at(&dir, err))?;
         let mut buf = serde_json::to_vec_pretty(cfg)?;

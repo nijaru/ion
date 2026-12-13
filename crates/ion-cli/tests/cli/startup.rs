@@ -123,6 +123,10 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
     for args in [&["config"][..], &["config", "--json"]] {
         let out = success(run(cli.cmd(args).env("FIXTURE_KEY", "credential-secret")).await);
         assert!(!out.contains("secret") && !out.contains("FIXTURE_KEY"));
+        assert!(
+            out.contains("config.json: active:") && out.contains("query or fragment"),
+            "{out}"
+        );
         assert!(out.contains("local/test"));
         if args.len() == 2 {
             let cfg = decode(&out);

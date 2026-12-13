@@ -155,6 +155,43 @@ async fn startup_rejects_invalid_api_key_header_and_model() {
 }
 
 #[tokio::test]
+async fn inspection_and_save_locate_invalid_routes_without_blocking_repair() {
+    let cli = Cli::new();
+    success(cli.run(&["use", "openai", "first"]).await);
+    success(cli.run(&["use", "openai", "second"]).await);
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["routes"][0]["context_window"] = json!(0);
+    let invalid = cfg.to_string();
+    fs::write(&path, &invalid).unwrap();
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert_eq!(report["active"], "openai/second");
+    assert!(
+        report["route_error"]
+            .as_str()
+            .unwrap()
+            .contains("routes[0]")
+    );
+    for args in [&["models"][..], &["use", "openai", "third"]] {
+        let out = cli.run(args).await;
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
+        assert!(msg.contains(path.to_str().unwrap()), "{msg}");
+        assert!(
+            msg.contains("routes[0]") && msg.contains("context window"),
+            "{msg}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+    }
+    success(
+        cli.run(&["use", "openai", "first", "--context-window", "8192"])
+            .await,
+    );
+    let report = decode(&success(cli.run(&["config", "--json"]).await));
+    assert!(report.get("route_error").is_none());
+}
+
+#[tokio::test]
 async fn concurrent_use_preserves_all_routes_and_models_lists_builtin_routes() {
     let cli = Cli::new();
     let ids = ["first", "second", "third", "fourth"];
