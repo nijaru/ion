@@ -292,6 +292,82 @@ fn active_older_tool_result_is_protected_from_microcompaction() {
 }
 
 #[test]
+fn split_requires_every_sibling_and_replays_the_same_checkpoint_after_recovery() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("never deploy")));
+    let step = run(
+        &mut j,
+        done(
+            first,
+            StopReason::ToolUse,
+            vec![
+                ContentPart::Text("progress ".repeat(1000)),
+                call(),
+                named_call(1),
+            ],
+        ),
+    );
+    run(&mut j, observe(&calls(&step)[1], "second", None));
+    let steer = msg("keep this constraint");
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: steer.clone(),
+            wall_ms: WallMs(115),
+        },
+    );
+    let cfg = config(2000);
+    let target = route("provider");
+    assert!(project_pruned(&j.all_records().unwrap(), first, &target, &cfg, 0).is_none());
+    let next = run(&mut j, observe(&calls(&step)[0], "first", None));
+    let tail = run(&mut j, batch(model(&next), 1));
+    let attempt = model(&run(&mut j, observe(&calls(&tail)[0], "latest", None)));
+    let records = j.all_records().unwrap();
+    let (entry, view) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
+    assert!(!view.needs_compaction);
+    assert_eq!(view.messages[0], msg("never deploy"));
+    assert_eq!(view.messages[2], steer);
+    assert_eq!(view.messages[3].parts, [call()]);
+    assert_eq!(view.messages.len(), 5);
+    let mut missing = records.clone();
+    missing.retain(
+        |r| !matches!(r.entry, Entry::ToolResult { occ, .. } if occ == calls(&step)[0].occ),
+    );
+    assert!(project_pruned(&missing, attempt, &target, &cfg, 0).is_none());
+    let mut unknown = records.clone();
+    for r in &mut unknown {
+        if let Entry::ToolResult { occ, status, .. } = &mut r.entry
+            && *occ == calls(&step)[1].occ
+        {
+            *status = ToolStatus::Unknown;
+        }
+    }
+    assert!(project_pruned(&unknown, attempt, &target, &cfg, 0).is_none());
+    let mut signed = records;
+    for r in &mut signed {
+        if let Entry::AssistantCommitted { msg, .. } = &mut r.entry {
+            msg.parts.push(reasoning());
+            break;
+        }
+    }
+    assert!(project_pruned(&signed, attempt, &target, &cfg, 0).is_none());
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![entry],
+    })
+    .unwrap();
+    let mut j = j.reopen();
+    let resumed = run(&mut j, resume("model"));
+    model(&resumed);
+    assert_eq!(
+        project_messages(&j.all_records().unwrap(), &target, &cfg),
+        view
+    );
+}
+
+#[test]
 fn overflow_projection_prunes_only_older_active_results() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));

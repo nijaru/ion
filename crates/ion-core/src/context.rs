@@ -300,6 +300,13 @@ fn project<'a>(
     if let Some((turn, keep_from)) = pending {
         cuts.insert(turn, (keep_from, signed_through));
     }
+    let splits: BTreeMap<_, _> = cuts
+        .iter()
+        .filter_map(|(&turn, &(keep, signed))| {
+            compact::split(records, turn, keep, signed)
+                .map(|(first, summary)| (turn, (first, keep, summary)))
+        })
+        .collect();
     // Count recent turns at the boundary so later turns cannot change the cached prefix.
     let recent = keep_recent_turns.checked_sub(1).and_then(|n| {
         settled
@@ -374,6 +381,20 @@ fn project<'a>(
                         .drain(..n)
                         .map(|(_, input)| MessageView::for_target(input, target)),
                 );
+                if let Some((first, keep, summary)) = splits.get(turn)
+                    && rec.seq >= *first
+                    && rec.seq < *keep
+                {
+                    if rec.seq == *first {
+                        out.messages.push(MessageView {
+                            role: Role::User,
+                            parts: vec![Part::View(View::Text(summary.clone().into()))],
+                        });
+                    }
+                    out.microcompacted += tool_calls(rec.seq, msg).count();
+                    out.pruned |= pending.is_some_and(|(t, _)| t == *turn);
+                    continue;
+                }
                 let view = MessageView::for_target(msg, target);
                 if !view.parts.is_empty() || msg.parts.is_empty() {
                     out.messages.push(view);

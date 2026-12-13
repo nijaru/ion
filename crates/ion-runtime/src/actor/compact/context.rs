@@ -14,6 +14,7 @@ use std::{borrow::Cow, sync::Arc};
 pub(super) struct Context<'a> {
     pub port: Port,
     pub profile: &'a Arc<RuntimeProfile>,
+    pub hint: crate::actor::hints::Hint,
 }
 
 pub(super) struct Projection {
@@ -24,6 +25,8 @@ pub(super) struct Projection {
     pub tokens: Option<u64>,
     pub pruned: bool,
     pub compact: bool,
+    pub split: bool,
+    pub hint: Option<crate::actor::hints::Receipt>,
 }
 
 impl Context<'_> {
@@ -32,6 +35,7 @@ impl Context<'_> {
         prune: Option<AttemptId>,
     ) -> Result<Option<Projection>, RuntimeError> {
         let cfg = self.profile.clone();
+        let hint = self.hint.clone();
         let desired = cfg.model_context();
         self.port
             .call(move |s| {
@@ -45,7 +49,7 @@ impl Context<'_> {
                     change,
                 } = env;
                 let records = attempt_context(s.context(), a.last_attempt_input_rev);
-                let (out, tokens) = if let Some(attempt) = prune {
+                let (mut out, mut tokens) = if let Some(attempt) = prune {
                     let Some((entry, out)) =
                         project_pruned(&records, attempt, &source, &cfg.context, envelope)
                     else {
@@ -67,6 +71,7 @@ impl Context<'_> {
                         None,
                     )
                 };
+                let receipt = hint.inject(&cfg, &mut out, &mut tokens);
                 let over_tokens = cfg
                     .compaction
                     .input_tokens()
@@ -84,6 +89,11 @@ impl Context<'_> {
                     tokens,
                     pruned: a.context_pruned || prune.is_some(),
                     compact,
+                    split: compact
+                        && !a.context_pruned
+                        && prune.is_none()
+                        && ion_core::select_compaction_cut(s.context(), 0).is_none(),
+                    hint: receipt,
                 }))
             })
             .await

@@ -39,6 +39,7 @@ pub(super) struct Dispatch {
     change: Option<ion_wire::ContextChange>,
     sent_images: bool,
     room: super::batch::Room,
+    hint: Option<super::hints::Receipt>,
 }
 
 pub(super) struct Compacted {
@@ -61,6 +62,7 @@ impl SessionActor {
         Context {
             port: self.store.port(),
             profile: &self.profile,
+            hint: self.hint.clone(),
         }
     }
 
@@ -100,13 +102,16 @@ impl SessionActor {
             ion_core::MachineError::InvalidEvent("missing model projection".into())
         })?;
         self.overflow_retried |= ctx.pruned;
-        if proactive
-            && ctx.compact
-            && self
+        if proactive && ctx.compact {
+            if self
                 .start_compaction(Mode::BeforeModel(turn, attempt), None)
                 .await?
-        {
-            return Ok(());
+            {
+                return Ok(());
+            }
+            if ctx.split && self.retry_pruned(turn, attempt).await? {
+                return Ok(());
+            }
         }
         self.send_request(turn, attempt, ctx).await
     }
@@ -135,6 +140,7 @@ impl SessionActor {
             change,
             estimated_bytes,
             tokens,
+            hint,
             ..
         } = projection;
         let p = self.profile.clone();
@@ -159,14 +165,6 @@ impl SessionActor {
         } else {
             images::present(&req)
         };
-        if p.compaction.hints
-            && let Some(n) = tokens
-            && let Some(note) = self
-                .hint
-                .note(n, window.unwrap_or((p.context.max_input_bytes / 4) as u64))
-        {
-            req.messages.push(note);
-        }
         // Include any ephemeral hint in the sent prefix. Codex always sends full input.
         let previous = self.anchor.take();
         self.sent = scope.map(|scope| ion_wire::ResponsePrefix::begin(&mut req, scope, previous));
@@ -177,6 +175,7 @@ impl SessionActor {
             change,
             sent_images,
             room,
+            hint,
         };
         if p.hooks.is_empty() {
             return self.dispatch_model(job).await;
@@ -199,6 +198,7 @@ impl SessionActor {
             change,
             sent_images,
             room,
+            hint,
         } = job;
         let cancel = self.token()?;
         // A stop may win the actor's select after the hook returned. The stream
@@ -223,13 +223,14 @@ impl SessionActor {
         let p = self.profile.clone();
         let port = self.store.port();
         self.work = Work::Model(tokio::spawn(async move {
-            Done::Model(
-                turn,
-                attempt,
-                sent_images,
-                room,
-                work::attempt(&p, req, &port, turn, &cancel).await,
-            )
+            let result = work::attempt(&p, req, &port, turn, &cancel).await;
+            if result.is_ok()
+                && !cancel.is_cancelled()
+                && let Some(hint) = hint
+            {
+                hint.sent();
+            }
+            Done::Model(turn, attempt, sent_images, room, result)
         }));
         Ok(())
     }

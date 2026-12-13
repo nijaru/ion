@@ -4,6 +4,9 @@ use ion_runtime::*;
 
 use super::{input, model, say};
 
+#[path = "compaction/split.rs"]
+mod split;
+
 #[tokio::test]
 async fn model_dispatch_compacts_saved_turns_and_keeps_recent_context() {
     let dir = tempfile::tempdir().unwrap();

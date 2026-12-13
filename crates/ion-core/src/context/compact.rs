@@ -5,6 +5,8 @@ use ion_wire::{ContentPart, Message, ReplaySource};
 use crate::{Entry, Record, Seq};
 
 mod files;
+mod split;
+pub(super) use split::split;
 
 use super::{ContextConfig, Part, View, latest_compaction, project, size, stub, tool_calls};
 
@@ -262,6 +264,14 @@ fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
     if let Some(seq) = omitted {
         chosen.push((seq, OMITTED.into()));
     }
+    Some(observations(records, chosen, room))
+}
+
+fn observations(
+    records: &[Record],
+    mut chosen: Vec<(Seq, String)>,
+    mut room: usize,
+) -> (Vec<String>, usize) {
     for rec in records.iter().rev() {
         if room < MIN_LINE {
             break;
@@ -316,7 +326,7 @@ fn select(records: &[Record], mut room: usize) -> Option<(Vec<String>, usize)> {
         chosen.push((rec.seq, text.to_owned()));
     }
     chosen.sort_by_key(|(seq, _)| *seq);
-    Some((chosen.into_iter().map(|(_, line)| line).collect(), room))
+    (chosen.into_iter().map(|(_, line)| line).collect(), room)
 }
 
 fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
