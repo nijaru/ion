@@ -66,7 +66,7 @@ impl Terminal {
         };
         // The cursor probe also reads user input. Pasted returns must not submit it.
         tty.enable_input()?;
-        tty.initial_cursor = tty.probe_cursor();
+        tty.initial_cursor = tty.recover_cursor();
         Ok(tty)
     }
 
@@ -108,11 +108,6 @@ impl Terminal {
     }
 
     pub fn recover_cursor(&mut self) -> Option<(u16, u16)> {
-        self.initial_cursor?;
-        self.probe_cursor()
-    }
-
-    fn probe_cursor(&mut self) -> Option<(u16, u16)> {
         const TIMEOUT: Duration = Duration::from_millis(100);
         if self.probe_failed || self.paste.active || self.paste.matched != 0 {
             return None;

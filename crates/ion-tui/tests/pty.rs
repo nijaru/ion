@@ -339,6 +339,25 @@ fn cursor_report_preserves_early_input_and_starts_inline_without_scrolling() {
 }
 
 #[test]
+fn resize_can_recover_after_paste_interrupted_the_startup_probe() {
+    let mut pty = Pty::open("geometry", 80, 24);
+    pty.until("\x1b[2G\x1b[6n\x1b8");
+    pty.send("\x1b[200~draft");
+    pty.until("\x1b[22;3H\x1b[?25h");
+    pty.send("\x1b[201~");
+    pty.until("\x1b[22;8H\x1b[?25h");
+    pty.resize(65, 24);
+    pty.until("\x1b[2G\x1b[6n\x1b8");
+    pty.send("\x1b[12;8R\x1b[12;1R\x1b[12;2R");
+    let out = pty.until("\x1b[11;8H\x1b[?25h");
+    assert!(out.contains("draft"));
+    pty.send("\x03");
+    pty.until("Cleared draft (Ctrl-C again to exit)");
+    pty.send("\x03");
+    pty.done();
+}
+
+#[test]
 fn resize_probe_leaves_cursor_shaped_paste_intact() {
     let mut pty = Pty::open("geometry", 80, 24);
     pty.until("\x1b[6n");
