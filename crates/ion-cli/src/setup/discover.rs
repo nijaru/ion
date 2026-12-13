@@ -222,15 +222,12 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
         buf.extend_from_slice(&bytes);
     }
     let body: Value = serde_json::from_slice(&buf).ok()?;
-    if !body["data"].is_array() && !body["models"].is_array() {
+    let lists = [body["data"].as_array(), body["models"].as_array()];
+    if lists == [None, None] {
         return None;
     }
     let mut models = BTreeMap::<&str, Option<u64>>::new();
-    for row in ["data", "models"]
-        .iter()
-        .filter_map(|key| body[*key].as_array())
-        .flatten()
-    {
+    for row in lists.into_iter().flatten().flatten() {
         let Some(id) = row["id"]
             .as_str()
             .or_else(|| row["model"].as_str())
@@ -244,6 +241,10 @@ async fn probe(client: &Client, ep: Endpoint, url: Url, route: &Route) -> Option
         } else if models.len() < MODEL_LIMIT {
             models.insert(id, window);
         }
+    }
+    // Only an explicitly empty catalog may clear the previous snapshot.
+    if models.is_empty() && lists.into_iter().flatten().any(|rows| !rows.is_empty()) {
+        return None;
     }
     Some(
         models

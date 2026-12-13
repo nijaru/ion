@@ -166,6 +166,19 @@ async fn picker_reports_broken_config_and_reopens_after_repair() {
 
 #[tokio::test]
 async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
+    check_failed_refresh("302 Found", json!({"data":[{"id":"wrong"}]})).await;
+}
+
+#[tokio::test]
+async fn unusable_catalog_does_not_erase_cached_models() {
+    check_failed_refresh(
+        "200 OK",
+        json!({"data":[{"id":" "}, {"error":"fixture-key"}]}),
+    )
+    .await;
+}
+
+async fn check_failed_refresh(status: &str, failure: Value) {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();
     let mut base = route("base", sock.local_addr().unwrap());
@@ -176,17 +189,20 @@ async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
             .env("ION_TEST_LIST_KEY", "fixture-key"),
     );
     tty.ready().await;
-    for (status, model) in [("200 OK", "cached"), ("302 Found", "wrong")] {
+    for (status, body, cached) in [
+        ("200 OK", json!({"data":[{"id":"cached"}]}), false),
+        (status, failure, true),
+    ] {
         tty.send("\x0c").await;
         let mut conn = models_request(&sock).await;
-        if model == "wrong" {
+        if cached {
             tty.until("local/cached").await;
             tty.until("\x1b[?2026l").await;
             tty.send("\x1b[B").await;
             tty.until("›").await;
             tty.until("\x1b[?2026l").await;
         }
-        let body = json!({"data":[{"id":model}]}).to_string();
+        let body = body.to_string();
         conn.write_all(
             format!(
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -196,7 +212,7 @@ async fn picker_keeps_cached_selection_when_catalog_refresh_fails() {
         )
         .await
         .unwrap();
-        if model == "cached" {
+        if !cached {
             tty.until("local/cached").await;
             tty.until("\x1b[?2026l").await;
             tty.send("\x1b[27u").await;
