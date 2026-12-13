@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ProtoError,
     framing::{QUEUE, finish},
-    stdio,
+    stdio, with_cleanup,
 };
 
 use factory::Opened;
@@ -79,16 +79,17 @@ pub async fn serve_until(
             end = &mut run => (None, end, false),
         }
     };
-    server.close().await?;
+    let cleanup = server.close().await;
     drop(tx);
-    disconnected(end)?;
-    if stopped {
-        return Ok(());
-    }
-    disconnected(match outcome {
-        Some(out) => out,
-        None => finish(out).await,
-    })
+    let result = match disconnected(end) {
+        Err(err) => Err(err),
+        Ok(()) if stopped => Ok(()),
+        Ok(()) => disconnected(match outcome {
+            Some(out) => out,
+            None => finish(out).await,
+        }),
+    };
+    with_cleanup(result, cleanup)
 }
 
 struct Server {
@@ -226,10 +227,7 @@ impl Server {
                 self.sessions.push(candidate);
                 Ok(Ok(res))
             }
-            err => {
-                candidate.opened.close().await?;
-                err
-            }
+            err => with_cleanup(err, candidate.opened.close().await),
         }
     }
 
@@ -253,7 +251,7 @@ impl Server {
     async fn close(&mut self) -> Result<(), ProtoError> {
         let mut res = Ok(());
         for bound in self.sessions.drain(..) {
-            res = res.and(bound.opened.close().await);
+            res = with_cleanup(res, bound.opened.close().await);
         }
         res
     }

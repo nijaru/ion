@@ -13,7 +13,7 @@ use std::{
 use ion_core::sqlite::{create_private_dir, create_private_dir_all};
 use ion_runtime::{Runtime, Session};
 
-use crate::ProtoError;
+use crate::{ProtoError, with_cleanup};
 
 type CleanupFuture = Pin<Box<dyn Future<Output = Result<(), ProtoError>> + Send>>;
 type Cleanup = Box<dyn FnOnce() -> CleanupFuture + Send + Sync>;
@@ -28,7 +28,7 @@ impl Opened {
     pub async fn close(self) -> Result<(), ProtoError> {
         let out = crate::stop(self.session).await;
         match self.cleanup {
-            Some(cleanup) => out.and(cleanup().await),
+            Some(cleanup) => with_cleanup(out, cleanup().await),
             None => out,
         }
     }
@@ -158,8 +158,7 @@ impl SessionFactory {
         })
         .await;
         if let Err(err) = verified {
-            opened.close().await?;
-            return Err(err);
+            return with_cleanup(Err(err), opened.close().await);
         }
         Ok((cwd, opened))
     }
@@ -171,12 +170,10 @@ async fn finish_open<T>(
 ) -> Result<(T, Opened), ProtoError> {
     match open.await {
         Ok((out, session)) => Ok((out, Opened { session, cleanup })),
-        Err(err) => {
-            if let Some(cleanup) = cleanup {
-                cleanup().await?;
-            }
-            Err(err)
-        }
+        Err(err) => match cleanup {
+            Some(cleanup) => with_cleanup(Err(err), cleanup().await),
+            None => Err(err),
+        },
     }
 }
 
@@ -323,10 +320,28 @@ fn identity(meta: &fs::Metadata) -> Identity {
     (len, modified, dev, ino)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn failed_open_keeps_the_journal_error_when_cleanup_also_fails() {
+        let cleanup: Cleanup = Box::new(|| Box::pin(async { Err(ProtoError::Timeout("cleanup")) }));
+        let out = finish_open::<()>(Some(cleanup), async {
+            Err(ion_core::JournalError::Fenced.into())
+        })
+        .await;
+        let Err(ProtoError::WithCleanup { primary, cleanup }) = out else {
+            panic!("expected both failures");
+        };
+        assert!(matches!(
+            *primary,
+            ProtoError::Journal(ion_core::JournalError::Fenced)
+        ));
+        assert!(matches!(*cleanup, ProtoError::Timeout("cleanup")));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn workspace_binding_pins_the_directory_and_binding_inode() {
         let root = std::env::temp_dir().join(format!("ion-acp-pin-{}", std::process::id()));

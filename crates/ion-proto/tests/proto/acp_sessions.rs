@@ -291,9 +291,18 @@ async fn cancel_returns_interrupt_cleanup_failure() {
     .unwrap();
     let dir = Dir::new();
     let (mut client, rx, tx) = Client::connect(4096);
-    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    let builds = AtomicUsize::new(0);
+    let factory = SessionFactory::with_runtime_cleanup(Some(dir.0.clone()), move |cwd| {
+        let n = builds.fetch_add(1, Ordering::Relaxed);
+        let runtime = Runtime::new((**rt.profile()).clone().with_cwd(cwd)?);
+        Ok((runtime, move || async move {
+            Err(std::io::Error::other(format!("resource {n} failed to close")).into())
+        }))
+    });
+    let task = tokio::spawn(acp::serve(factory, rx, tx));
     init(&mut client).await;
     let id = create(&mut client, &dir).await;
+    create(&mut client, &dir).await;
     client.send(prompt("p", &id, "start")).await;
     started(&start).await;
     client
@@ -309,5 +318,12 @@ async fn cancel_returns_interrupt_cleanup_failure() {
     );
     client.eof().await;
     let err = timeout(DEADLINE, task).await.unwrap().unwrap().unwrap_err();
-    assert!(err.to_string().contains("cleanup failed in fixture"));
+    let message = err.to_string();
+    assert!(message.contains("cleanup failed in fixture"), "{message}");
+    for n in 0..2 {
+        assert!(
+            message.contains(&format!("resource {n} failed to close")),
+            "{message}"
+        );
+    }
 }

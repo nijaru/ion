@@ -35,6 +35,12 @@ pub enum ProtoError {
     Backpressure,
     #[error("committed history is unavailable at sequence {0}")]
     HistoryGap(u64),
+    #[error("{primary}; cleanup: {cleanup}")]
+    WithCleanup {
+        #[source]
+        primary: Box<Self>,
+        cleanup: Box<Self>,
+    },
 }
 
 impl ProtoError {
@@ -43,6 +49,20 @@ impl ProtoError {
             err.kind(),
             std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
         ))
+    }
+}
+
+fn with_cleanup<T>(
+    result: Result<T, ProtoError>,
+    cleanup: Result<(), ProtoError>,
+) -> Result<T, ProtoError> {
+    match (result, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(err)) => Err(err),
+        (Err(primary), Err(cleanup)) => Err(ProtoError::WithCleanup {
+            primary: Box::new(primary),
+            cleanup: Box::new(cleanup),
+        }),
     }
 }
 
