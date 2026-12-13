@@ -11,6 +11,7 @@ pub(super) struct SessionUsage {
     pub last: Option<Usage>,
     pub cost_usd: f64,
     pub compacted: bool,
+    unpriced: bool,
     model: Option<ModelRef>,
     prices: HashMap<ModelRef, Option<ModelPricing>>,
 }
@@ -27,7 +28,7 @@ impl SessionUsage {
 
     pub fn cost_label(&self) -> Option<String> {
         let cost = self.cost_usd;
-        if cost <= 0.0 || !cost.is_finite() {
+        if self.unpriced || cost <= 0.0 || !cost.is_finite() {
             None
         } else if cost >= 1.0 {
             Some(format!("${cost:.2}"))
@@ -35,6 +36,14 @@ impl SessionUsage {
             Some("<$0.001".into())
         } else {
             Some(format!("${cost:.3}"))
+        }
+    }
+
+    pub fn session_cost(&self) -> String {
+        if self.unpriced || !self.cost_usd.is_finite() {
+            "unpriced".into()
+        } else {
+            self.cost_label().unwrap_or_else(|| "$0.00".into())
         }
     }
 
@@ -58,8 +67,11 @@ impl SessionUsage {
                         .or_insert_with(|| host.model_meta(model).pricing)
                 {
                     self.cost_usd += cost(*u, p);
+                } else if *u != Usage::default() {
+                    self.unpriced = true;
                 }
             }
+            Entry::AssistantCommitted { usage: None, .. } => self.last = None,
             Entry::Compaction { .. } => {
                 self.last = None;
                 self.compacted = true;
@@ -79,8 +91,8 @@ pub(super) fn context(u: Usage) -> u64 {
 }
 
 pub(super) fn cache_hit(u: Usage) -> Option<f64> {
-    (u.input > 0 && (u.cache_read > 0 || u.cache_write > 0))
-        .then(|| (100.0 * u.cache_read as f64 / u.input as f64).min(100.0))
+    let input = u.input.max(u.cache_read.saturating_add(u.cache_write));
+    (input > 0).then(|| 100.0 * u.cache_read as f64 / input as f64)
 }
 
 pub(super) fn count(n: u64) -> String {

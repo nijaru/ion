@@ -54,6 +54,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     let mut app = TuiApp::new(120, 24);
     app.footer = Footer::read(&s, &Host, false).await.unwrap();
     let mut obs = s.observe();
+    let mut unpriced = TuiApp::new(120, 24);
     let stats = |app: &TuiApp| app.footer.stats(&app.usage);
     assert_eq!(stats(&app), "Context 0/262k (0%) · Auto-compaction on");
     let line = |app: &TuiApp| {
@@ -65,12 +66,12 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         (
             "one",
             "1.4k/262k 1% · $0.004",
-            "Context 1.4k/262k (1%) · Tokens ↑1.2k ↓240 · Cache 67% hit · Cost $0.004 · Auto-compaction on",
+            "Context 1.4k/262k (1%) · Session tokens ↑1.2k ↓240 · Cache read 800 · Cache write 100 · Latest request 67% cache hit · Cost $0.004 · Auto-compaction on",
         ),
         (
             "two",
             "3.5k/262k 1% · $0.013",
-            "Context 3.5k/262k (1%) · Tokens ↑4.2k ↓750 · Cache 50% hit · Cost $0.013 · Auto-compaction on",
+            "Context 3.5k/262k (1%) · Session tokens ↑4.2k ↓750 · Cache read 2300 · Cache write 100 · Latest request 50% cache hit · Cost $0.013 · Auto-compaction on",
         ),
     ] {
         s.prompt(prompt).await.unwrap();
@@ -80,6 +81,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
                 .unwrap()
                 .unwrap();
             let done = matches!(n, Notice::TurnSettled { .. });
+            unpriced.observe(n.clone(), &()).unwrap();
             app.observe(n, &Host).unwrap();
             if done {
                 break;
@@ -91,6 +93,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
             line(&app)
         );
         assert_eq!(stats(&app), summary);
+        assert!(stats(&unpriced).contains("Cost unpriced"));
     }
     app.status_options = StatusOptions {
         show_tokens: true,
@@ -133,11 +136,33 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     assert_eq!(
         stats(&app),
         format!(
-            "Context {}/262k ({pct:.0}%) · Tokens ↑4.2k ↓750 · Cost $0.013 · Auto-compaction on",
+            "Context {}/262k ({pct:.0}%) · Session tokens ↑4.2k ↓750 · Cache read 2300 · Cache write 100 · Cost $0.013 · Auto-compaction on",
             super::super::usage::count(estimate)
         )
     );
     s.close().await.unwrap();
+}
+
+#[test]
+fn cache_misses_are_distinct_from_missing_prompt_usage() {
+    use crate::app::usage::cache_hit;
+    for (input, cache_write) in [(500, 0), (500, 200), (0, 200)] {
+        assert_eq!(
+            cache_hit(Usage {
+                input,
+                cache_write,
+                ..Default::default()
+            }),
+            Some(0.0)
+        );
+    }
+    assert_eq!(
+        cache_hit(Usage {
+            output: 100,
+            ..Default::default()
+        }),
+        None
+    );
 }
 
 #[test]

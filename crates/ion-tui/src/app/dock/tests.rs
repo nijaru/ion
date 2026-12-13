@@ -203,7 +203,7 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
     use ion_wire::{Effort, Usage};
 
     let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("project");
+    let cwd = dir.path().join("a-long-parent-that-does-not-fit/project");
     std::fs::create_dir_all(cwd.join(".git")).unwrap();
     std::fs::write(cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let session = Runtime::builder(
@@ -229,6 +229,9 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
         let mut app = TuiApp::new(80, 24);
         app.set_mode(mode);
         app.footer = Footer::read(&session, &(), false).await.unwrap();
+        app.footer.set_branch(crate::app::footer::branch(
+            &app.footer.settings.as_ref().unwrap().cwd,
+        ));
         app.usage.totals = Usage {
             input: 210_000,
             cache_read: 155_400,
@@ -326,8 +329,8 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("project");
-    std::fs::create_dir(&cwd).unwrap();
+    let cwd = dir.path().join("a-long-parent-that-does-not-fit/project");
+    std::fs::create_dir_all(&cwd).unwrap();
     let s = Runtime::builder(
         ScriptedProvider::new([]),
         ModelRef {
@@ -382,6 +385,32 @@ fn activity_gives_up_the_hairline_and_timer_before_the_label_and_escape() {
         let frame = app.frame(&layout);
         assert_eq!(row(&frame, 4).trim_end(), expected);
     }
+}
+
+#[test]
+fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
+    let mut app = TuiApp::new(56, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("one\ntwo".into(), false);
+    let long = "猫".repeat(60);
+    app.queue_prompt(long.clone(), true);
+    for i in 1..=4 {
+        app.queue_prompt(i.to_string(), true);
+    }
+    let rows = app.status_rows(6, true);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].text(), "Steer: one two");
+    assert!(rows[1].text().starts_with("Follow-up: 猫"));
+    assert!(rows[1].text().ends_with('…'));
+    assert_eq!(rows[3].text(), "+3 more");
+    assert!(app.queue_hint(56).unwrap().text().contains("Alt+Up recall"));
+    app.resize(16, 24);
+    assert!(app.status_rows(6, true).is_empty());
+    app.dequeue();
+    assert_eq!(
+        app.composer.text(),
+        format!("one\ntwo\n\n{long}\n\n1\n\n2\n\n3\n\n4")
+    );
 }
 
 #[test]

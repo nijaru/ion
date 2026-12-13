@@ -109,7 +109,7 @@ impl TuiApp {
             let footer_queued = if framed && self.menu.is_none() && self.activity_row(w).is_some() {
                 0
             } else {
-                self.follow_ups.len()
+                self.queued()
             };
             footer_rows.extend(self.footer.lines(
                 w,
@@ -233,11 +233,21 @@ impl TuiApp {
                 }
                 let (above, below) = self.paint_input(frame, input);
                 if let Some(y) = dock.top {
-                    let activity = self.activity_row(w - u16::from(above));
+                    let activity = if self.footer.fresh
+                        && self.transcript.items().is_empty()
+                        && !self.busy()
+                        && self.composer.text().is_empty()
+                        && status.is_empty()
+                    {
+                        self.footer.welcome(w)
+                    } else {
+                        self.activity_row(w - u16::from(above))
+                    };
                     paint_rule(frame, y, activity, above.then_some("↑"));
                 }
                 if let Some(y) = dock.bottom {
-                    paint_rule(frame, y, None, below.then_some("↓"));
+                    let hint = self.queue_hint(w - u16::from(below));
+                    paint_rule(frame, y, hint, below.then_some("↓"));
                 }
                 self.complete.paint(frame, popup.clone());
             }
@@ -351,7 +361,52 @@ impl TuiApp {
             rows.push(Row::plain(format!("{queued} queued"), DIM));
         }
         rows.drain(..rows.len().saturating_sub(usize::from(cap)));
+        let room = usize::from(cap) - rows.len();
+        if room == 0 || !framed || self.size.1 < 9 {
+            return rows;
+        }
+        if w < 18 || self.passive || self.stopping() {
+            return rows;
+        }
+        let slots = room.min(4);
+        let n = if queued > slots && slots > 1 {
+            slots - 1
+        } else {
+            queued.min(slots)
+        };
+        for (mode, text) in self.previews().take(n) {
+            let mut s = format!("{mode}: ");
+            s.extend(
+                text.chars()
+                    .take(usize::from(w) + 1)
+                    .map(|c| if c.is_control() { ' ' } else { c }),
+            );
+            rows.push(Row::plain(clip(&s, w), DIM));
+        }
+        if queued > n && n < slots {
+            rows.push(Row::plain(format!("+{} more", queued - n), DIM));
+        }
         rows
+    }
+
+    fn queue_hint(&self, w: u16) -> Option<Row> {
+        if self.size.1 < 9 || self.passive || self.stopping() {
+            return None;
+        }
+        let steering = self.active.is_some() && !self.operator && !self.compacting;
+        let hints: &[&str] = match (steering, self.queued() > 0) {
+            (true, true) => &[
+                "Enter steer · Alt+Enter follow-up · Alt+Up recall",
+                "Alt+Up recall",
+            ],
+            (true, false) => &["Enter steer · Alt+Enter follow-up"],
+            (false, true) => &["Alt+Up recall"],
+            _ => &[],
+        };
+        hints
+            .iter()
+            .find(|s| width(s, w) <= usize::from(w))
+            .map(|s| Row::plain(*s, DIM))
     }
 }
 

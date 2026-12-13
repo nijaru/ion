@@ -247,6 +247,7 @@ mod local {
         let mut sessions_rest = None;
         let mut models_load = None;
         let mut tree_load = None;
+        let mut branch = None;
         let mut scanned = 0;
         app.viewport.artifacts.enable();
         loop {
@@ -435,6 +436,15 @@ mod local {
                     }
                 }
             }
+            if branch.is_none()
+                && std::mem::take(&mut app.footer.refresh)
+                && let Some(s) = &app.footer.settings
+            {
+                let cwd = s.cwd.clone();
+                branch = Some(tokio::task::spawn_blocking(move || {
+                    crate::app::footer::branch(&cwd)
+                }));
+            }
             match app.render_with_cursor(now, out, || tty.recover_cursor()) {
                 Ok(_) => app.complete.acknowledge(out),
                 Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
@@ -465,6 +475,18 @@ mod local {
             }
             tokio::select! {
                 res = signal.recv(false) => return Err(TuiError::Signal(res?)),
+                result = async {
+                    match &mut branch {
+                        Some(job) => job.await,
+                        None => pending().await,
+                    }
+                } => {
+                    branch = None;
+                    if !app.footer.refresh {
+                        app.footer.set_branch(result.ok().flatten());
+                        app.scheduler.immediate();
+                    }
+                }
                 page = async {
                     match &mut replay {
                         Some(read) => read.await,
@@ -472,6 +494,7 @@ mod local {
                     }
                 } => {
                     let next = replay::apply(app, page?, host);
+                    app.footer.fresh = next.is_none() && app.transcript.items().is_empty();
                     replay = next.map(|snapshot| {
                         Box::pin(replay::read(session, snapshot, app.transcript.rev()))
                     });
@@ -480,6 +503,9 @@ mod local {
                 notice = observer.recv(), if replay.is_none() && app.starting != Admission::InFlight => {
                     let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
                     let lagged = matches!(notice, Notice::Lagged { .. });
+                    if lagged || matches!(notice, Notice::TurnSettled { .. }) {
+                        app.footer.refresh = true;
+                    }
                     app.observe(notice, host)?;
                     if lagged {
                         let (next, status) = session.observe_with_status().await?;

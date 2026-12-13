@@ -22,6 +22,10 @@ pub(super) struct Footer {
     pub settings: Option<SessionSettings>,
     pub meta: ModelMeta,
     dir: String,
+    path: String,
+    pub name: Option<String>,
+    pub refresh: bool,
+    pub fresh: bool,
     ephemeral: bool,
     read_only: bool,
     pub multi_provider: bool,
@@ -35,33 +39,61 @@ impl Footer {
     ) -> Result<Self, ion_runtime::RuntimeError> {
         let settings = session.settings().await?;
         let meta = host.model_meta(&settings.model);
-        let cwd = settings.cwd.clone();
-        let branch = tokio::task::spawn_blocking(move || branch(&cwd))
-            .await
-            .ok()
-            .flatten();
-        let home = env::var_os("HOME");
-        let dir = if home.as_deref().map(Path::new) == Some(settings.cwd.as_path()) {
-            "~".into()
-        } else {
-            settings
-                .cwd
-                .file_name()
-                .unwrap_or(settings.cwd.as_os_str())
-                .to_string_lossy()
-        };
-        let dir = match branch {
-            Some(branch) => format!("{dir} ({branch})"),
-            None => dir.into_owned(),
-        };
-        Ok(Self {
+        let mut footer = Self {
             settings: Some(settings),
             meta,
-            dir: single_line(&dir),
+            name: session.name().await?,
+            refresh: true,
             ephemeral: session.history_path().is_none(),
             read_only: host.read_only(),
             multi_provider,
-        })
+            ..Self::default()
+        };
+        footer.set_branch(None);
+        Ok(footer)
+    }
+
+    pub fn set_branch(&mut self, branch: Option<String>) {
+        let Some(s) = &self.settings else { return };
+        let cwd = &s.cwd;
+        let home = env::var_os("HOME");
+        let path = home
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .and_then(|p| cwd.strip_prefix(p).ok())
+            .map(|p| {
+                if p.as_os_str().is_empty() {
+                    "~".into()
+                } else {
+                    Path::new("~").join(p)
+                }
+            });
+        let path = path.as_deref().unwrap_or(cwd);
+        let dir = path.file_name().unwrap_or(path.as_os_str());
+        let suffix = branch.map_or_else(String::new, |b| format!(" ({b})"));
+        self.dir = single_line(&format!("{}{suffix}", dir.to_string_lossy()));
+        self.path = single_line(&format!("{}{suffix}", path.display()));
+    }
+
+    pub fn welcome(&self, w: u16) -> Option<Row> {
+        let s = self.settings.as_ref()?;
+        let hints = if is_unconfigured(&s.model) || !s.model_available {
+            [
+                "/login · /model choose model · /help shortcuts",
+                "/login · /model",
+                "/login",
+            ]
+        } else {
+            [
+                "/help shortcuts · /model choose model · @ files · Ctrl+O history",
+                "/help · /model · @ files",
+                "/help",
+            ]
+        };
+        hints
+            .into_iter()
+            .find(|s| width(s, w) <= usize::from(w))
+            .map(|s| Row::plain(s, DIM))
     }
 
     pub fn header() -> Row {
@@ -107,16 +139,27 @@ impl Footer {
                 .map(|s| (s, DIM)),
         );
         let badges = badges.into_iter().flatten().map(|s| (s, DIM));
-        let dir = std::iter::once((self.dir.as_str(), DIM));
-        let mut left = Row::default();
-        for (s, style) in dir.clone().chain(stats.clone()).chain(badges.clone()) {
-            append(&mut left, s, style);
-        }
-        if fits(&left, &right, w) {
-            return vec![split(left, &right, w)];
+        let name = self
+            .name
+            .as_deref()
+            .map(single_line)
+            .map(|s| clip(&s, (w / 3).max(1)));
+        let identity = |dir| std::iter::once((dir, DIM)).chain(name.as_deref().map(|s| (s, DIM)));
+        let full = (!self.path.is_empty() && self.path != self.dir).then_some(&self.path);
+        for dir in full.into_iter().chain([&self.dir]) {
+            let mut left = Row::default();
+            for (s, style) in identity(dir.as_str())
+                .chain(stats.clone())
+                .chain(badges.clone())
+            {
+                append(&mut left, s, style);
+            }
+            if fits(&left, &right, w) {
+                return vec![split(left, &right, w)];
+            }
         }
 
-        let workspace = dir.chain(badges);
+        let workspace = identity(self.dir.as_str()).chain(badges);
         if h >= 12 {
             return stack(
                 w,
@@ -165,13 +208,17 @@ impl Footer {
             });
         }
         if let Some(tokens) = u.tokens_label() {
-            out.push(format!("Tokens {tokens}"));
+            out.push(format!("Session tokens {tokens}"));
+            out.push(format!(
+                "Cache read {} · Cache write {}",
+                u.totals.cache_read, u.totals.cache_write
+            ));
         }
         if let Some(pct) = u.last.and_then(usage::cache_hit) {
-            out.push(format!("Cache {pct:.0}% hit"));
+            out.push(format!("Latest request {pct:.0}% cache hit"));
         }
-        if let Some(cost) = u.cost_label() {
-            out.push(format!("Cost {cost}"));
+        if u.totals != Default::default() {
+            out.push(format!("Cost {}", u.session_cost()));
         }
         if let Some(s) = &self.settings {
             let state = if s.auto_compact { "on" } else { "off" };
@@ -465,7 +512,7 @@ fn single_line(s: &str) -> String {
     s.replace(char::is_control, " ")
 }
 
-fn branch(cwd: &Path) -> Option<String> {
+pub(super) fn branch(cwd: &Path) -> Option<String> {
     for dir in cwd.ancestors() {
         let git = dir.join(".git");
         let Ok(meta) = git.metadata() else { continue };

@@ -138,10 +138,12 @@ async fn change(
                     .map_or_else(|| "Session is unnamed".into(), |n| format!("Session: {n}")),
                 "--clear" => {
                     session.set_name(None).await.map_err(notice)?;
+                    app.footer.name = None;
                     "Session name cleared".into()
                 }
                 _ => {
-                    session.set_name(Some(name)).await.map_err(notice)?;
+                    session.set_name(Some(name.clone())).await.map_err(notice)?;
+                    app.footer.name = Some(name);
                     "Session name saved".into()
                 }
             });
@@ -154,6 +156,7 @@ async fn change(
             prefs.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
             app.apply_ui_prefs(prefs);
             apply_model(app, host, settings, reload.meta);
+            app.footer.refresh = true;
             app.invalidate_resources();
             reload
                 .retired

@@ -84,22 +84,25 @@ impl Activity {
 }
 
 impl TuiApp {
+    fn steers(&self) -> impl Iterator<Item = &String> {
+        self.actions.iter().filter_map(|a| match a {
+            super::Action::Submit {
+                intent: super::Intent::Steer(_),
+                text,
+            } => Some(text),
+            _ => None,
+        })
+    }
+
     pub(super) fn queued(&self) -> usize {
-        self.follow_ups.len()
-            + self.pending_steers.len()
-            + self
-                .actions
-                .iter()
-                .filter(|a| {
-                    matches!(
-                        a,
-                        super::Action::Submit {
-                            intent: super::Intent::Steer(_),
-                            ..
-                        }
-                    )
-                })
-                .count()
+        self.follow_ups.len() + self.pending_steers.len() + self.steers().count()
+    }
+
+    pub(super) fn previews(&self) -> impl Iterator<Item = (&'static str, &String)> {
+        self.steers()
+            .chain(&self.pending_steers)
+            .map(|s| ("Steer", s))
+            .chain(self.follow_ups.iter().map(|s| ("Follow-up", s)))
     }
 
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {

@@ -67,6 +67,38 @@ fn footer() -> Footer {
 }
 
 #[test]
+fn identity_and_startup_shortcuts_fit_the_available_width() {
+    let mut f = footer();
+    let cwd = env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
+        .join("work/project");
+    f.settings.as_mut().unwrap().cwd = cwd;
+    f.set_branch(Some("topic".into()));
+    f.name = Some("release\nplan".into());
+    let rows = f.lines(
+        120,
+        24,
+        &SessionUsage::default(),
+        StatusOptions::default(),
+        false,
+        0,
+    );
+    assert!(
+        rows[0]
+            .text()
+            .contains("work/project (topic) · release plan")
+    );
+    if env::var_os("HOME").is_some_and(|p| !p.is_empty()) {
+        assert!(rows[0].text().starts_with("~/"));
+    }
+    assert_eq!(f.welcome(10).unwrap().text(), "/help");
+    f.settings.as_mut().unwrap().model_available = false;
+    assert_eq!(f.welcome(20).unwrap().text(), "/login · /model");
+    assert!(f.welcome(4).is_none());
+}
+
+#[test]
 fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     let mut f = footer();
     f.meta.context_window = Some(262_144);
