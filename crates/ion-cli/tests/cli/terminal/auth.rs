@@ -91,6 +91,38 @@ async fn tui_logout_disables_the_live_route_without_credentials() {
 }
 
 #[tokio::test]
+async fn logout_disables_the_route_even_if_config_broke_after_launch() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let path = home.path().join("config.json");
+    let config = fs::read(&path).unwrap();
+    let store = AuthStore::new(home);
+    store.save_api_key("local", OLD_KEY.into()).await.unwrap();
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--read-only",
+        "--compaction-model",
+        "local/first",
+    ]));
+    tty.ready().await;
+    fs::write(&path, "{").unwrap();
+    tty.send("/logout local\r").await;
+    tty.until("Cannot load config.json").await;
+    tty.until("Removed stored API key for local").await;
+    assert!(store.api_key("local").unwrap().is_none());
+    tty.send("hello\r").await;
+    tty.until("run /login and /model").await;
+    fs::write(path, config).unwrap();
+    tty.send("\x03").await;
+    login_key(&mut tty, "local").await;
+    tty.until("reloaded").await;
+    prompt_with_key(&mut tty, &sock, KEY).await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn tui_auth_reports_env_precedence_and_logout_keeps_the_env_key() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

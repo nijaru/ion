@@ -298,19 +298,21 @@ pub trait TuiHost {
         ModelSwitch::apply(session, route, meta, None).await
     }
 
+    /// Returns a warning if the route changed but resource synchronization was incomplete.
     async fn reload_model(
         &self,
         session: &Session,
         (client, model): ModelRoute,
         summary: bool,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<String>, RuntimeError> {
         if summary {
             session
                 .set_compaction_provider(Some((client, model)), None)
-                .await
+                .await?;
         } else {
-            session.reload_provider(model, client, None).await
+            session.reload_provider(model, client, None).await?;
         }
+        Ok(None)
     }
 
     fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {

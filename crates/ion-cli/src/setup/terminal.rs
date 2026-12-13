@@ -474,14 +474,21 @@ impl TuiHost for Host<'_> {
         session: &Session,
         (client, model): ModelRoute,
         summary: bool,
-    ) -> std::result::Result<(), RuntimeError> {
-        let cfg = self
-            .setup
-            .home
-            .load()
-            .map_err(|err| RuntimeError::InvalidConfig(err.to_string()))?;
-        let route = self.route_in(&cfg, &model.provider.0, &model.model.0);
-        let (tools, next) = self.prepare_tools(session, cfg, route.as_ref())?;
+    ) -> std::result::Result<Option<String>, RuntimeError> {
+        let (tools, next, warning) = match self.setup.home.load() {
+            Ok(cfg) => {
+                let route = self.route_in(&cfg, &model.provider.0, &model.model.0);
+                let (tools, next) = self.prepare_tools(session, cfg, route.as_ref())?;
+                (tools, next, None)
+            }
+            // Removing a stored key must still disable the live client if config broke.
+            Err(_) if !client.available() => (
+                None,
+                None,
+                Some("Cannot load config.json; tools unchanged".to_owned()),
+            ),
+            Err(err) => return Err(RuntimeError::InvalidConfig(err.to_string())),
+        };
         let out = if summary {
             session
                 .set_compaction_provider(Some((client, model)), tools)
@@ -490,9 +497,15 @@ impl TuiHost for Host<'_> {
             session.reload_provider(model, client, tools).await
         };
         let retired = self.retire(next, out.is_ok()).await;
-        out?;
-        retired?;
-        Ok(())
+        match (out, retired) {
+            (Ok(()), Ok(())) => Ok(warning),
+            (Ok(()), Err(err)) => Ok(Some(format!("Could not retire old tools: {err}"))),
+            (Err(err), Ok(())) => Err(err),
+            (Err(err), Err(cleanup)) => Err(ion_runtime::ToolError::Cleanup(format!(
+                "{err}; closing unused tools: {cleanup}"
+            ))
+            .into()),
+        }
     }
 
     fn model_credential_env(

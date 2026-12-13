@@ -115,6 +115,8 @@ async fn reload(
     logout: bool,
 ) -> Result<String, TuiError> {
     let s = session.settings().await?;
+    let confirmation = msg.clone();
+    let mut warnings = Vec::new();
     for (model, summary) in s
         .compaction_model
         .into_iter()
@@ -171,13 +173,18 @@ async fn reload(
                 } else if logout {
                     msg = format!("{msg} · No model configured");
                 } else {
-                    msg = format!("{label} {id} unavailable: {err} · No model configured");
+                    msg = format!("{msg} · {label} {id} unavailable: {err} · No model configured");
                 }
                 unavailable_route(Some(model))
             }
         };
-        host.reload_model(session, (client, model.clone()), summary)
-            .await?;
+        if let Some(warning) = host
+            .reload_model(session, (client, model.clone()), summary)
+            .await?
+            && !warnings.contains(&warning)
+        {
+            warnings.push(warning);
+        }
         if !summary {
             let meta = host.model_meta(&model);
             app.usage.set_price(model, meta.pricing);
@@ -185,7 +192,11 @@ async fn reload(
         }
     }
     app.footer = Footer::read(session, host, multi_provider(host)).await?;
-    Ok(msg)
+    if warnings.is_empty() {
+        Ok(msg)
+    } else {
+        Ok(format!("{} · {confirmation}", warnings.join(" · ")))
+    }
 }
 
 pub(super) async fn logout(
