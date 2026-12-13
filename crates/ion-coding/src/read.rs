@@ -244,28 +244,40 @@ impl Page {
             };
             format!("{digest} lines {}-{end} of {total}", self.start)
         };
-        let range_bytes = prefix(src.len()).len() + 1;
+        let range = prefix(src.len());
+        let range_bytes = range.len() + 1;
         let digest_bytes = digest.len() + 1;
-        if !self.more && !has_next && src.len() <= cap {
-            if digest_bytes + src.len() <= cap {
-                return Ok(text(format!("{digest}\n{src}")));
-            }
-            if digest_bytes >= cap {
-                return Ok(text(src.into()));
-            }
-        }
         let last = self.start + memchr_iter(b'\n', src.as_bytes()).count();
         let next_line = "next_line=".len() + last.ilog10() as usize + 1;
         let pos = self.pos.unwrap_or(0);
         let next_byte =
             " next_byte_offset=".len() + (pos.saturating_add(cap)).max(1).ilog10() as usize + 1;
         let cursor = next_line + next_byte + 1;
-        let digest = if cap >= digest_bytes + cursor + 5 {
-            digest
-        } else {
-            ""
-        };
-        let show_range = !digest.is_empty() && cap >= range_bytes + cursor + 5;
+        // A complete page needs at most a line cursor. Don't split it just
+        // to include a range label or reserve a byte cursor it won't use.
+        let keep_digest = cap >= digest_bytes + cursor + 5;
+        if !self.more {
+            let room = cap - src.len();
+            if has_next {
+                let next = format!("next_line={}", self.end);
+                let needed = next.len() + 1;
+                if room >= range_bytes + needed {
+                    return Ok(text(format!("{range} {next}\n{src}")));
+                }
+                if room >= digest_bytes + needed {
+                    return Ok(text(format!("{digest} {next}\n{src}")));
+                }
+                if !keep_digest && room >= needed {
+                    return Ok(text(format!("{next}\n{src}")));
+                }
+            } else if room >= digest_bytes {
+                return Ok(text(format!("{digest}\n{src}")));
+            } else if !keep_digest {
+                return Ok(text(src.into()));
+            }
+        }
+        let digest = if keep_digest { digest } else { "" };
+        let show_range = cap >= range_bytes + cursor + 5;
         let prefix_bytes = if show_range {
             range_bytes
         } else if digest.is_empty() {
@@ -275,25 +287,6 @@ impl Page {
         };
         let body = cap.saturating_sub(prefix_bytes);
         let max = body.saturating_sub(next_line + 1);
-        if !self.more && src.len() <= max && (!has_next || body > next_line) {
-            let header = if has_next {
-                let prefix = if show_range {
-                    prefix(src.len())
-                } else {
-                    digest.into()
-                };
-                format!("{prefix} next_line={}", self.end)
-                    .trim_start()
-                    .to_owned()
-            } else {
-                digest.into()
-            };
-            return Ok(text(if header.is_empty() {
-                src.into()
-            } else {
-                format!("{header}\n{src}")
-            }));
-        }
         let n = src.floor_char_boundary(max);
         let (n, cursor) = if let Some(i) = memrchr(b'\n', &src.as_bytes()[..n]) {
             let n = i + 1;

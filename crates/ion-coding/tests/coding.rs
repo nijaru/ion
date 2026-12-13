@@ -378,6 +378,32 @@ async fn read_caps_explicit_line_limits_and_resumes_after_the_last_visible_line(
 }
 
 #[tokio::test]
+async fn read_keeps_a_complete_page_before_spending_bytes_on_range_labels() {
+    let dir = tempdir().unwrap();
+    let cwd = dir.path();
+    let line = format!("{}\n", "🦀".repeat(20));
+    let src = format!("{line}last");
+    std::fs::write(cwd.join("file"), &src).unwrap();
+    let read = ReadTool::default();
+    let digest = format!("sha256={:x}", Sha256::digest(&src));
+    for expected in [
+        format!("{digest} next_line=2\n{line}"),
+        format!("next_line=2\n{line}"),
+    ] {
+        let out = read
+            .execute(json!({"path":"file", "limit":1}), ctx(cwd, expected.len()))
+            .await
+            .unwrap();
+        assert_eq!(out.model_view, expected);
+    }
+    let out = read
+        .execute(json!({"path":"file"}), ctx(cwd, src.len()))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, src);
+}
+
+#[tokio::test]
 async fn read_paginates_at_utf8_boundaries_and_hashes_whole_file() {
     let dir = tempdir().unwrap();
     let cwd = dir.path();
