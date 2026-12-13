@@ -467,7 +467,9 @@ impl TuiApp {
         }
         self.usage.record(&rec.entry, host);
         match &rec.entry {
-            Entry::OperatorStarted { .. } if !replaying => self.operator = true,
+            Entry::OperatorStarted { turn, .. } if !replaying && self.active == Some(*turn) => {
+                self.operator = true;
+            }
             Entry::Compaction { .. } if !replaying => {
                 if let Some(s) = &mut self.footer.settings {
                     s.context_tokens = None;

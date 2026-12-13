@@ -360,6 +360,45 @@ fn stopping_restores_all_followups_with_the_original_draft() {
 }
 
 #[test]
+fn prompt_after_interrupt_ack_does_not_steer_the_stopped_turn() {
+    let mut app = TuiApp::new(80, 24);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.queue_prompt("retry".into(), true);
+    app.key(crate::Key::Escape);
+    let action = app.next_action().unwrap();
+    assert_eq!(action, Action::Interrupt);
+    completed(&mut app, action, Ok(None)).unwrap();
+    app.key(crate::Key::Enter);
+    app.notice(Notice::TurnSettled {
+        turn,
+        continuation: None,
+        rev: ion_core::Seq(2),
+        outcome: ion_core::TurnOutcome::Stopped,
+    })
+    .unwrap();
+    commands::joined(
+        &mut app,
+        Ok(ion_runtime::TurnSummary {
+            turn,
+            rev: ion_core::Seq(2),
+            outcome: ion_core::TurnOutcome::Stopped,
+            text: String::new(),
+            usage: Default::default(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "retry".into(),
+        })
+    );
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn cleanup_failure_keeps_the_restored_draft_editable() {
     let mut app = TuiApp::new(80, 24);
     app.activate(TurnId(1));

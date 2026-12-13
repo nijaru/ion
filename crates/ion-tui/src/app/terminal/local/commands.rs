@@ -139,6 +139,10 @@ pub(super) fn completed(
         }
         (_, Ok(Some(turn))) => app.admitted(turn),
         (Action::Interrupt, res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_))))) => {
+            // The actor has joined the task, but its settlement notice can still be queued.
+            if let Some(turn) = app.active {
+                app.settle(turn);
+            }
             app.stop = Stop::Idle;
             let status = app.restore_queue();
             app.status = match res {
