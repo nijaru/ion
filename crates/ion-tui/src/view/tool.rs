@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::{
-    artifact::{Artifacts, Preview, Request},
+    artifact::{Artifacts, Preview, Request, TAIL},
     row::{Row, Rows},
     style::{ACCENT, BOLD, BORDER, DIM, ERR, OK, WARN},
 };
@@ -101,6 +101,19 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
             Detail::Inline(false) | Detail::Branch { diffs: false, .. }
         );
     let clipped = captured.is_some_and(|p| p.clipped);
+    // Past the capture limit the artifact ends in the middle of the
+    // command. Only the committed tool preview still has the observed tail.
+    let tail = if partial
+        && clipped
+        && tool == "bash"
+        && !preview.is_empty()
+        && preview != "[output omitted]"
+    {
+        let start = preview.ceil_char_boundary(preview.len().saturating_sub(TAIL));
+        Some(&preview[start..])
+    } else {
+        captured.and_then(|p| p.tail.as_deref())
+    };
     let changes: Vec<_> = if diff {
         changes(text).collect()
     } else {
@@ -143,7 +156,6 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
     if detail == Detail::Expanded {
         let mut hunk = false;
         let mut at = 1;
-        let tail = captured.and_then(|p| p.tail.as_deref());
         if error
             && captured.is_some()
             && let Some(err) = diagnostic(preview)
@@ -230,31 +242,35 @@ pub(super) fn render(kind: &ItemKind, w: u16, detail: Detail, captured: Option<&
         && *status == ToolStatus::Ok
         && (captured.is_some() || preview != "[output omitted]")
     {
-        let tail_text = captured.and_then(|p| p.tail.as_deref()).unwrap_or(text);
-        let tail = tail_text.lines().filter(|s| !s.trim().is_empty()).rev();
-        let lines: Vec<_> = tail.take(3).collect();
+        let tail_text = tail.unwrap_or(text);
+        let lines: Vec<_> = tail_text
+            .lines()
+            .rev()
+            .filter(|s| !s.trim().is_empty())
+            .take(3)
+            .collect();
+        // A single long line can span both slices. Only count terminated
+        // lines in the head when the middle of the capture is missing.
         let total = tail_text.lines().count()
-            + captured
-                .filter(|p| p.tail.is_some())
-                .map_or(0, |p| p.text.lines().count());
-        let mut clipped = false;
-        for line in lines.into_iter().rev() {
-            clipped |= line_row(&mut out, line, Style::default(), &rail, w);
-        }
-        if total > 3 || captured.is_some_and(|p| p.clipped) {
-            let n = if captured.is_some_and(|p| p.clipped) {
-                "≥"
+            + if tail.is_some() {
+                text.matches('\n').count()
             } else {
-                ""
+                0
             };
+        let mut shortened = false;
+        for line in lines.into_iter().rev() {
+            shortened |= line_row(&mut out, line, Style::default(), &rail, w);
+        }
+        if total > 3 && !partial {
+            let bound = if clipped { "≥" } else { "" };
             line_row(
                 &mut out,
-                &format!("… Ctrl+O: {n}{total} lines total"),
+                &format!("… Ctrl+O: {bound}{total} lines total"),
                 DIM,
                 &rail,
                 w,
             );
-        } else if clipped {
+        } else if shortened || clipped || total > 3 {
             line_row(&mut out, "… Ctrl+O for details", DIM, &rail, w);
         }
     }

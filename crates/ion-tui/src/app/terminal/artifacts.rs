@@ -4,7 +4,7 @@ use ion_runtime::Session;
 use crate::{
     TuiApp,
     app::history::log,
-    view::artifact::{LIMIT, Preview, Request},
+    view::artifact::{LIMIT, Preview, Request, TAIL},
 };
 
 pub(super) fn next(app: &mut TuiApp, scanned: &mut usize) -> Option<Request> {
@@ -33,36 +33,43 @@ pub(super) async fn read(session: &Session, req: Request) -> (Request, Option<Pr
 async fn capture(session: &Session, req: &Request) -> Option<Preview> {
     let a = &req.artifact;
     let clipped = a.bytes > LIMIT as u64;
-    let tail_len = if clipped && req.bash { 8 * 1024 } else { 0 };
-    let buf = session
-        .artifact_slice(a.id.clone(), 0, LIMIT - tail_len)
-        .await
-        .ok()?;
-    let text = OutputText::clean(&buf);
+    let tail_len = if clipped && req.bash { TAIL } else { 0 };
+    let head = LIMIT - tail_len;
+    let (_, buf) = window(session, a, 0, head as u64).await.ok()?;
+    let text = preview_head(&buf, head);
     let tail = if tail_len == 0 {
         None
     } else {
         let start = a.bytes - tail_len as u64;
-        let at = start.saturating_sub(OutputText::LOOKBEHIND as u64);
-        let prefix = (start - at) as usize;
-        let buf = session
-            .artifact_slice(a.id.clone(), at, prefix + tail_len)
-            .await
-            .ok()?;
-        let tail = OutputText::clean_after(&buf, prefix);
-        let suffix = tail.split_once('\n').map(|(_, suffix)| suffix);
-        Some(
-            suffix
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&tail)
-                .to_owned(),
-        )
+        let (at, buf) = window(session, a, start, tail_len as u64).await.ok()?;
+        Some(preview_tail(&buf, (start - at) as usize))
     };
     Some(Preview {
         text,
         tail,
         clipped,
     })
+}
+
+fn preview_head(buf: &[u8], limit: usize) -> String {
+    let mut end = limit.min(buf.len());
+    if boundary(buf, end) > end {
+        while buf[end] & 0xc0 == 0x80 {
+            end -= 1;
+        }
+    }
+    OutputText::clean(&buf[..end])
+}
+
+fn preview_tail(buf: &[u8], prefix: usize) -> String {
+    let mut tail = OutputText::clean_after(buf, boundary(buf, prefix));
+    if !buf[..prefix].ends_with(b"\n")
+        && let Some((first, rest)) = tail.split_once('\n')
+        && !rest.trim().is_empty()
+    {
+        tail.drain(..=first.len());
+    }
+    tail
 }
 
 pub(super) async fn log_page(
@@ -145,6 +152,18 @@ fn boundary(buf: &[u8], at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_clips_only_whole_characters_and_keeps_complete_tail_lines() {
+        let buf = "a🦀z\nnext\n".as_bytes();
+        for cut in 2..5 {
+            assert_eq!(preview_head(buf, cut), "a");
+            assert_eq!(preview_tail(&buf[..6], cut), "z");
+            assert_eq!(preview_tail(buf, cut), "next\n");
+        }
+        assert_eq!(preview_tail(b"old\nfirst\nlast", 4), "first\nlast");
+        assert_eq!(preview_head(b"bad\xff", 4), "bad�");
+    }
+
     #[test]
     fn paging_keeps_a_split_utf8_character_on_the_preceding_page() {
         let text = "a🦀z".as_bytes();

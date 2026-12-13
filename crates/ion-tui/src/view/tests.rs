@@ -205,6 +205,42 @@ fn tools_publish_capped_changes_and_keep_literal_full_detail() {
 }
 
 #[test]
+fn clipped_bash_does_not_count_a_line_spanning_both_slices_twice() {
+    let bash = kind("bash", ToolStatus::Ok, "");
+    let capture = Preview {
+        text: "first\nsecond\nthird\nstart of long line".into(),
+        tail: Some("end of long line".into()),
+        clipped: true,
+    };
+    let rows = tool::render(&bash, 80, Detail::Inline(true), Some(&capture)).rows;
+    line(&rows, "  │ … Ctrl+O: ≥4 lines total");
+}
+
+#[test]
+fn partial_bash_capture_does_not_replace_the_observed_tail_with_a_prefix() {
+    let mut bash = kind("bash", ToolStatus::Ok, "[Partial output]\nfinal result\n");
+    if let ItemKind::Tool { artifact, .. } = &mut bash {
+        *artifact = Some(ion_core::ArtifactRef {
+            id: ion_core::ArtifactId("prefix".into()),
+            bytes: 2 * 1024 * 1024,
+            sha256: [0; 32],
+            complete: false,
+        });
+    }
+    let capture = Preview {
+        text: "beginning".into(),
+        tail: Some("middle".into()),
+        clipped: true,
+    };
+    for detail in [Detail::Inline(true), Detail::Expanded] {
+        let rows = tool::render(&bash, 80, detail, Some(&capture)).rows;
+        line(&rows, "  │ final result");
+        assert!(!rows.iter().any(|r| r.text().contains("middle")));
+        assert!(!rows.iter().any(|r| r.text().contains("lines total")));
+    }
+}
+
+#[test]
 fn compact_bash_discloses_a_clipped_line_only_when_it_does_not_fit() {
     let output = format!("{}suffix", "日".repeat(17));
     let bash = kind("bash", ToolStatus::Ok, &output);
