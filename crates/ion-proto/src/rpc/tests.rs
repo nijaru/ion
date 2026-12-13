@@ -3,6 +3,15 @@ use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
 
 use super::*;
 
+#[tokio::test]
+async fn drain_yields_before_exhausting_ready_input() {
+    let input = b"{}\n".repeat(128);
+    let mut reader = input.as_slice();
+    assert!(futures_util::poll!(Box::pin(eof(&mut reader))).is_pending());
+    assert!(!reader.is_empty() && reader.len() < input.len());
+    eof(&mut reader).await.unwrap();
+}
+
 #[test]
 fn invalid_frames_cannot_claim_an_ambiguous_request_id() {
     for buf in [

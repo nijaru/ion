@@ -286,12 +286,16 @@ async fn dispatch(
 async fn eof(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<(), ProtoError> {
     let mut line = Line::default();
     loop {
-        match line.read(reader).await {
-            Ok(None) => return Ok(()),
-            Ok(Some(_)) => line.buf.clear(),
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => {}
-            Err(err) => return Err(err.into()),
+        // An always-ready peer must not starve the outstanding replies we're draining.
+        for _ in 0..32 {
+            match line.read(reader).await {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) => line.buf.clear(),
+                Err(err) if err.kind() == io::ErrorKind::InvalidData => {}
+                Err(err) => return Err(err.into()),
+            }
         }
+        tokio::task::yield_now().await;
     }
 }
 
