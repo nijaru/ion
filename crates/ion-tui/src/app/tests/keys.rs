@@ -14,7 +14,7 @@ fn feed(app: &mut TuiApp, bytes: &[u8]) {
 #[test]
 fn held_slash_prompt_is_literal_until_the_first_text_edit() {
     let mut app = TuiApp::new(80, 24);
-    app.hold_prompt("/help");
+    app.composer.hold_prompt("/help");
     feed(&mut app, b"\x02\x06\r");
     assert_eq!(
         app.next_action(),
@@ -25,7 +25,7 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
     );
 
     let mut app = TuiApp::new(80, 24);
-    app.hold_prompt("/help");
+    app.composer.hold_prompt("/help");
     feed(&mut app, b"x\x7f\r");
     assert!(app.next_action().is_none());
     assert!(
@@ -35,6 +35,25 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
             .title()
             .starts_with("Keyboard shortcuts")
     );
+}
+
+#[test]
+fn held_slash_prompt_stays_literal_after_cut_or_history_recall() {
+    for keys in [b"\x15\x19".as_slice(), b"\x1b[A\x1b[A\x1b[B", b"\x15\x1a"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.remember("older".into()).unwrap();
+        app.composer.hold_prompt("/quit");
+        feed(&mut app, keys);
+        feed(&mut app, b"\r");
+        assert_eq!(
+            app.next_action(),
+            Some(Action::Submit {
+                intent: Intent::Start,
+                text: "/quit".into(),
+            }),
+            "{keys:?}"
+        );
+    }
 }
 
 #[test]

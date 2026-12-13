@@ -71,7 +71,6 @@ pub(super) async fn edit<W: Write>(
         Ok(text) => {
             if text != app.composer.text() {
                 app.composer.replace(0..app.composer.text().len(), &text);
-                app.check_literal_draft();
                 app.dismiss_complete();
             }
             app.status = None;

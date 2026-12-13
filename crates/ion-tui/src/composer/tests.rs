@@ -75,6 +75,66 @@ fn line_kills_join_at_boundaries_as_one_undoable_edit() {
 }
 
 #[test]
+fn kills_accumulate_in_document_order_and_yanks_rotate_until_motion() {
+    let mut c = Composer::default();
+    c.insert("one two\r\n界");
+    for key in ['w', 'u', 'w', 'u'] {
+        c.key(Key::Ctrl(key));
+    }
+    assert_eq!(c.text(), "");
+    c.insert("a\nb");
+    c.key(Key::Ctrl('a'));
+    c.key(Key::Left);
+    c.key(Key::Ctrl('a'));
+    for _ in 0..3 {
+        c.key(Key::Ctrl('k'));
+    }
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.text(), "a\nb");
+    c.key(Key::AltChar('y'));
+    assert_eq!(c.text(), "one two\r\n界");
+    c.key(Key::Left);
+    c.key(Key::AltChar('y'));
+    assert_eq!(c.text(), "one two\r\n界");
+    c.key(Key::Ctrl('z'));
+    assert_eq!(c.text(), "a\nb");
+    c.take();
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.text(), "one two\r\n界");
+}
+
+#[test]
+fn oversized_kill_sequences_never_yank_a_partial_or_stale_entry() {
+    let mut c = Composer::default();
+    c.insert("older");
+    c.key(Key::Ctrl('u'));
+    c.insert(&"x".repeat(super::PASTE_LIMIT));
+    c.insert("\ny");
+    for _ in 0..3 {
+        c.key(Key::Ctrl('u'));
+    }
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.text(), "");
+    c.key(Key::Ctrl('z'));
+    assert_eq!(c.text().len(), super::PASTE_LIMIT);
+}
+
+#[test]
+fn yank_pop_preserves_a_joined_grapheme_suffix() {
+    let mut c = Composer::default();
+    for s in ["old", "e"] {
+        c.insert(s);
+        c.key(Key::Ctrl('u'));
+    }
+    c.insert("\u{301}!");
+    c.key(Key::Ctrl('a'));
+    c.key(Key::Ctrl('y'));
+    assert_eq!(c.caret(), "e\u{301}".len());
+    c.key(Key::AltChar('y'));
+    assert_eq!(c.text(), "old\u{301}!");
+}
+
+#[test]
 fn wraps_words_but_keeps_every_byte_and_hard_indent() {
     let mut c = Composer::default();
     c.set_wrap_width(8);

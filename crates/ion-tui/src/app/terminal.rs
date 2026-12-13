@@ -106,7 +106,7 @@ mod local {
                 || !session.settings().await?.model_available
                 || session.status_detail().await?.passive()
             {
-                app.hold_prompt(&text);
+                app.composer.hold_prompt(&text);
             } else {
                 app.queue_prompt(text, false);
             }
@@ -139,8 +139,6 @@ mod local {
             next.header_lead_blank = app.header_consumed && app.next_item > 0;
             next.apply_ui_prefs(app.ui_prefs());
             next.composer = std::mem::take(&mut app.composer);
-            next.literal_draft = app.literal_draft.take();
-            next.check_literal_draft();
             next.status = app.status.take();
             app = next;
         }

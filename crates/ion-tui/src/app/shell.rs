@@ -9,7 +9,7 @@ pub(super) fn parse(text: &str) -> Option<(&str, bool)> {
 impl TuiApp {
     pub(super) fn shell_draft(&self) -> Option<(&str, bool)> {
         let text = self.composer.text();
-        (!self.draft_is_literal()).then(|| parse(text)).flatten()
+        (!self.composer.literal()).then(|| parse(text)).flatten()
     }
 
     pub(super) fn restore_shell(&mut self, text: String, reason: &str) {

@@ -81,7 +81,6 @@ impl TuiApp {
             _ => false,
         };
         if changed {
-            self.check_literal_draft();
             if self.menu.is_some() || self.mode != mode {
                 self.complete.invalidate_paint();
             }
@@ -267,7 +266,7 @@ impl TuiApp {
             return;
         }
         let text = self.composer.text();
-        let literal = self.draft_is_literal();
+        let literal = self.composer.literal();
         let start = text.len() - text.trim_start().len();
         let escaped = !literal && text[start..].starts_with("//");
         let skill = !literal && text[start..].starts_with(SKILL);
@@ -291,7 +290,6 @@ impl TuiApp {
         }
         let mut text = self.composer.take();
         self.status = None;
-        self.literal_draft = None;
         if escaped {
             text.remove(start);
         }
@@ -319,24 +317,5 @@ impl TuiApp {
     pub(super) fn restore_prompt(&mut self, text: &str) {
         self.composer.replace(0..self.composer.text().len(), text);
         self.composer.protect_prompt();
-    }
-
-    pub(super) fn hold_prompt(&mut self, text: &str) {
-        self.composer.insert(text);
-        if text.trim_start().starts_with('!') {
-            self.composer.protect_prompt();
-        } else {
-            self.literal_draft = Some(self.composer.text().into());
-        }
-    }
-
-    pub(super) fn draft_is_literal(&self) -> bool {
-        self.composer.literal() || self.literal_draft.as_deref() == Some(self.composer.text())
-    }
-
-    pub(super) fn check_literal_draft(&mut self) {
-        if self.literal_draft.as_deref() != Some(self.composer.text()) {
-            self.literal_draft = None;
-        }
     }
 }

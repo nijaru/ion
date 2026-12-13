@@ -323,7 +323,7 @@ impl TuiApp {
         if self.mode == Mode::Viewer || self.menu.is_some() {
             return;
         }
-        if self.draft_is_literal() {
+        if self.composer.literal() {
             self.dismiss_complete();
             return;
         }

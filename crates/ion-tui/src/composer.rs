@@ -18,12 +18,20 @@ enum RowAffinity {
 const UNDO_LIMIT: usize = 50;
 const UNDO_BYTES: usize = 2 * 1024 * 1024;
 
+#[derive(Clone, Copy, Default)]
+enum Literal {
+    #[default]
+    No,
+    UntilEdit,
+    Prefix(u8),
+}
+
 struct Undo {
     range: Range<usize>,
     text: Box<str>,
     caret: usize,
     affinity: RowAffinity,
-    literal: bool,
+    literal: Literal,
 }
 
 impl Undo {
@@ -43,13 +51,23 @@ pub struct Composer {
     history: VecDeque<HistoryEntry>,
     history_bytes: usize,
     recall: Option<usize>,
-    saved: Option<(String, usize, RowAffinity, bool)>,
-    literal: bool,
+    saved: Option<(String, usize, RowAffinity, Literal)>,
+    literal: Literal,
     rev: u64,
     before_history: Option<(usize, RowAffinity)>,
     undo: VecDeque<Undo>,
     undo_bytes: usize,
-    typing: bool,
+    last: Edit,
+    kills: kill::Ring,
+}
+
+#[derive(Default)]
+enum Edit {
+    #[default]
+    Other,
+    Typing,
+    Kill,
+    Yank(Range<usize>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -91,7 +109,16 @@ impl Composer {
     }
 
     pub(crate) fn literal(&self) -> bool {
-        self.literal
+        !matches!(self.literal, Literal::No)
+    }
+
+    pub(crate) fn hold_prompt(&mut self, text: &str) {
+        self.insert(text);
+        self.literal = match command_prefix(&self.text) {
+            Some(b'/') => Literal::UntilEdit,
+            Some(prefix) => Literal::Prefix(prefix),
+            None => Literal::No,
+        };
     }
 
     pub(crate) fn rev(&self) -> u64 {
@@ -99,7 +126,7 @@ impl Composer {
     }
 
     pub(crate) fn protect_prompt(&mut self) {
-        self.literal = command_prefix(&self.text).is_some();
+        self.literal = command_prefix(&self.text).map_or(Literal::No, Literal::Prefix);
     }
 
     pub(crate) fn remember_prompt(&mut self, text: String) -> Result<(), String> {
@@ -136,7 +163,7 @@ impl Composer {
     pub fn take(&mut self) -> String {
         self.clear_undo();
         self.caret = 0;
-        self.literal = false;
+        self.literal = Literal::No;
         self.rev += 1;
         self.detach();
         std::mem::take(&mut self.text)
@@ -170,7 +197,7 @@ impl Composer {
         let bytes = size_of::<Undo>() + range.len();
         // A space starts the next undo unit. Never absorb a paste, motion or deletion.
         if typing
-            && self.typing
+            && matches!(self.last, Edit::Typing)
             && !text.starts_with(char::is_whitespace)
             && let Some(last) = self.undo.back_mut()
             && last.range.end == range.start
@@ -193,13 +220,16 @@ impl Composer {
             });
             self.undo_bytes += bytes;
         }
-        let prefix = self.literal.then(|| command_prefix(&self.text)).flatten();
         self.rev += 1;
         self.detach();
-        self.typing = typing;
+        if typing {
+            self.last = Edit::Typing;
+        }
         self.text.replace_range(range, text);
         // Editing a recalled prompt must not silently turn it into a command.
-        self.literal = prefix.is_some() && prefix == command_prefix(&self.text);
+        if !matches!(self.literal, Literal::Prefix(p) if command_prefix(&self.text) == Some(p)) {
+            self.literal = Literal::No;
+        }
         self.caret = self.boundary(at);
     }
 
@@ -217,7 +247,7 @@ impl Composer {
         let caret = self.caret + text.len();
         text.push_str(&self.text);
         self.text = text;
-        self.literal = false;
+        self.literal = Literal::No;
         self.rev += 1;
         self.detach();
         self.caret = self.boundary(caret);
@@ -230,11 +260,12 @@ impl Composer {
         if !matches!(key, Key::Up | Key::Down) {
             self.col = None;
         }
-        if !matches!(key, Key::Char(_)) {
-            self.typing = false;
+        if let Key::Char(c) = key {
+            self.edit(self.caret..self.caret, c.encode_utf8(&mut [0; 4]), true);
+            return true;
         }
+        let previous = std::mem::take(&mut self.last);
         match key {
-            Key::Char(c) => self.edit(self.caret..self.caret, c.encode_utf8(&mut [0; 4]), true),
             Key::ShiftEnter | Key::Ctrl('j') => self.insert("\n"),
             Key::Left | Key::Ctrl('b') => {
                 self.caret = self.prev();
@@ -253,10 +284,10 @@ impl Composer {
                 self.affinity = RowAffinity::Leading;
             }
             Key::DeleteWordBack | Key::Ctrl('w') => {
-                self.replace(self.word_left()..self.caret, "");
+                self.kill(self.word_left(), previous);
             }
             Key::DeleteWordForward | Key::AltChar('d') => {
-                self.replace(self.caret..self.word_right(), "");
+                self.kill(self.word_right(), previous);
             }
             Key::Ctrl('a') => {
                 self.caret = self.line_start();
@@ -269,7 +300,7 @@ impl Composer {
             Key::Ctrl('k') => {
                 let end = self.line_end();
                 let end = if end == self.caret { self.next() } else { end };
-                self.replace(self.caret..end, "");
+                self.kill(end, previous);
             }
             Key::Ctrl('u') => {
                 let start = self.line_start();
@@ -278,8 +309,10 @@ impl Composer {
                 } else {
                     start
                 };
-                self.replace(start..self.caret, "");
+                self.kill(start, previous);
             }
+            Key::Ctrl('y') => self.yank(self.caret..self.caret),
+            Key::AltChar('y') => self.cycle_yank(previous),
             Key::Ctrl('-' | 'z') => {
                 let Some(edit) = self.undo.pop_back() else {
                     return false;
@@ -407,7 +440,7 @@ impl Composer {
     }
 
     fn detach(&mut self) {
-        self.typing = false;
+        self.last = Edit::Other;
         self.rows.clear();
         self.affinity = RowAffinity::Leading;
         self.col = None;
@@ -477,7 +510,10 @@ impl Composer {
             self.text.clone_from(&entry.text);
             self.recall = Some(n);
             self.caret = if down { self.text.len() } else { 0 };
-            self.literal = entry.literal;
+            self.literal = Literal::No;
+            if entry.literal {
+                self.protect_prompt();
+            }
             self.rev += 1;
         } else if let Some((s, caret, affinity, literal)) = self.saved.take() {
             self.text = s;
@@ -535,6 +571,7 @@ fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
     }
 }
 
+mod kill;
 mod words;
 
 #[cfg(test)]

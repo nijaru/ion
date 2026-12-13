@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn cycling_cut_prompts_preserves_literal_submission() {
+    let mut app = TuiApp::new(80, 24);
+    app.restore_prompt("!not a shell command");
+    burst(&mut app, b"\x15second\x15\x19\x1by\r");
+    assert_eq!(
+        app.next_action(),
+        Some(submit(Intent::Start, "!not a shell command"))
+    );
+}
+
+#[test]
 fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
     use ion_core::{AttemptId, Entry, Record};
     use ion_wire::{ContentPart, Message, Role, StopReason};
