@@ -1,11 +1,15 @@
 use super::*;
 
 #[tokio::test]
-async fn resume_does_not_silently_replace_the_child_model_or_workspace() {
+async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
     let dir = tempdir().unwrap();
     std::fs::create_dir(dir.path().join("nested")).unwrap();
     let db = dir.path().join("parent.db");
-    let alternate = Arc::new(ScriptedProvider::new([say("saved"), say("continued")]));
+    let alternate = Arc::new(ScriptedProvider::new([
+        say("saved"),
+        say("continued"),
+        say("explicit"),
+    ]));
     let tool = Arc::new(SubagentTool::with_resolver(Arc::new({
         let p = alternate.clone();
         move |_| {
@@ -23,7 +27,7 @@ async fn resume_does_not_silently_replace_the_child_model_or_workspace() {
             let p = Arc::new(ScriptedProvider::new([delegate(args), say("parent done")]));
             let s = rt(p.clone())
                 .cwd(root)
-                .tools(vec![tool])
+                .tools(vec![tool, Arc::new(WriteTool::default())])
                 .build()
                 .unwrap()
                 .open_or_create(db)
@@ -36,7 +40,9 @@ async fn resume_does_not_silently_replace_the_child_model_or_workspace() {
             result
         }
     };
-    let (_, first) = run(json!({"prompt":"start", "model":"other/child", "cwd":"nested"})).await;
+    let (_, first) =
+        run(json!({"prompt":"start", "model":"other/child", "cwd":"nested", "read_only":true}))
+            .await;
     let first: Value = serde_json::from_str(&first).unwrap();
     let id = &first["child_id"];
     let (status, msg) = run(json!({"prompt":"wrong model", "resume":id, "cwd":"nested"})).await;
@@ -46,11 +52,24 @@ async fn resume_does_not_silently_replace_the_child_model_or_workspace() {
         run(json!({"prompt":"wrong cwd", "resume":id, "model":"other/child"})).await;
     assert_eq!(status, ToolStatus::Error);
     assert!(msg.contains("cwd"), "{msg}");
+    let (status, msg) =
+        run(json!({"prompt":"more tools", "resume":id, "model":"other/child", "cwd":"nested"}))
+            .await;
+    assert_eq!(status, ToolStatus::Error);
+    assert!(msg.contains("tools"), "{msg}");
     let (status, _) =
-        run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested"})).await;
+        run(json!({"prompt":"continue", "resume":id, "model":"other/child", "cwd":"nested", "read_only":true})).await;
+    assert_eq!(status, ToolStatus::Ok);
+    let (status, _) = run(json!({
+        "prompt":"explicit", "resume":id, "model":"other/child", "cwd":"nested", "tools":["write"]
+    }))
+    .await;
     assert_eq!(status, ToolStatus::Ok);
     let requests = alternate.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
+    assert!(requests[..2].iter().all(|req| req.tools.is_empty()));
+    assert_eq!(requests[2].tools.len(), 1);
+    assert_eq!(requests[2].tools[0].name, "write");
     assert_eq!(text_parts(&requests[1], Role::User), ["start", "continue"]);
 }
 

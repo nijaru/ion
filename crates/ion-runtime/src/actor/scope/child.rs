@@ -38,10 +38,11 @@ async fn resume_child(
     child: &Session,
     inherited_model: Option<&ModelRef>,
     inherited_cwd: Option<&Path>,
+    inherited_tools: Option<&crate::ToolCatalog>,
     cancel: CancellationToken,
 ) -> Result<(), RuntimeError> {
     // Check the leased journal before recovery or admitting a new prompt.
-    if inherited_model.is_some() || inherited_cwd.is_some() {
+    if inherited_model.is_some() || inherited_cwd.is_some() || inherited_tools.is_some() {
         let saved = child.reopen_state().await?;
         if let Some((model, parent)) = saved.model.zip(inherited_model)
             && &model != parent
@@ -57,6 +58,15 @@ async fn resume_child(
             return Err(RuntimeError::InvalidConfig(format!(
                 "child last worked in {cwd}; specify cwd explicitly to resume"
             )));
+        }
+        if let Some((previous, tools)) = saved.last_authority.zip(inherited_tools)
+            && tools
+                .specs()
+                .any(|spec| previous.tool(&spec.name).is_none())
+        {
+            return Err(RuntimeError::InvalidConfig(
+                "inheriting parent tools would expand child access; specify tools explicitly to resume".into(),
+            ));
         }
     }
     if let Some(proof) = child.recovery().await? {
@@ -91,6 +101,7 @@ impl Scope {
         }
         let inherit_model = spec.model.is_none();
         let inherit_cwd = spec.cwd.is_none();
+        let inherit_tools = spec.tools.is_none();
         let mut profile = (*self.profile).clone();
         profile.restorer = None;
         profile.reserved.clear();
@@ -183,6 +194,7 @@ impl Scope {
                             &child,
                             inherit_model.then_some(&profile.model),
                             inherit_cwd.then_some(profile.cwd()),
+                            inherit_tools.then_some(&profile.tools),
                             signal.clone(),
                         ).await?;
                     }

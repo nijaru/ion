@@ -50,6 +50,8 @@ pub struct ReopenState {
     pub head: JournalHead,
     pub workspace: Option<String>,
     pub model: Option<ion_wire::ModelRef>,
+    /// Last turn's execution scope, even after settlement clears active custody.
+    pub last_authority: Option<crate::Authority>,
 }
 
 pub(super) fn name(db: &Connection) -> Result<Option<String>, JournalError> {
@@ -147,7 +149,7 @@ impl SqliteHistory {
             session: meta.session,
             rev: rev(&tx)?,
             has_turns: uint(meta.last_turn)? != 0,
-            workspace: last_workspace(&tx, meta.last_turn, meta.format)?,
+            workspace: last_binding(&tx, meta.last_turn, meta.format)?.0,
             last_activity_ms: meta.last_activity_ms,
         })
     }
@@ -268,15 +270,21 @@ pub(super) fn reopen_state(
         Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
         _ => last_model(db)?,
     };
-    let workspace = last_workspace(db, super::int(head.next_turn.0 - 1)?, meta(db)?.format)?;
+    let (workspace, last_authority) =
+        last_binding(db, super::int(head.next_turn.0 - 1)?, meta(db)?.format)?;
     Ok(ReopenState {
         head,
         workspace,
         model,
+        last_authority,
     })
 }
 
-fn last_workspace(db: &Connection, turn: i64, format: i64) -> Result<Option<String>, JournalError> {
+fn last_binding(
+    db: &Connection,
+    turn: i64,
+    format: i64,
+) -> Result<(Option<String>, Option<crate::Authority>), JournalError> {
     match latest(
         db,
         "SELECT body FROM entries WHERE turn = ?1 AND kind IN ('authority_updated', 'turn_resumed')
@@ -284,9 +292,9 @@ fn last_workspace(db: &Connection, turn: i64, format: i64) -> Result<Option<Stri
         [turn],
     )? {
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
-            Ok(authority.cwd().map(str::to_owned))
+            Ok((authority.cwd().map(str::to_owned), Some(authority)))
         }
-        None => root_workspace(db, format),
+        None => Ok((root_workspace(db, format)?, None)),
         Some(_) => Err(storage("authority record has the wrong kind")),
     }
 }

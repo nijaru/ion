@@ -53,6 +53,7 @@ impl From<ReopenState> for Saved {
             head,
             workspace,
             model,
+            ..
         }: ReopenState,
     ) -> Self {
         let cut = match head.active.as_deref() {

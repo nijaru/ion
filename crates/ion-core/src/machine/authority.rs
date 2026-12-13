@@ -65,11 +65,11 @@ impl Authority {
                 .all(|pair| pair[0].name < pair[1].name)
     }
 
-    pub(crate) fn policy(&self, name: &str) -> Option<ReplayPolicy> {
+    pub fn tool(&self, name: &str) -> Option<&ToolFingerprint> {
         let i = self
             .tools
             .binary_search_by(|tool| tool.name.as_str().cmp(name))
             .ok()?;
-        Some(self.tools[i].replay)
+        Some(&self.tools[i])
     }
 }

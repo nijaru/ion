@@ -499,7 +499,7 @@ impl ActiveTurnSummary {
     }
 
     pub(crate) fn policy(&self, name: &str) -> Option<ReplayPolicy> {
-        self.authority.as_ref()?.policy(name)
+        Some(self.authority.as_ref()?.tool(name)?.replay)
     }
 }
 
