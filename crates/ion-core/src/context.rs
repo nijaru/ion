@@ -103,17 +103,35 @@ pub fn project_pruned(
         Entry::TurnEnded { .. } => Some(None),
         _ => None,
     })??;
-    let latest = records.iter().rev().find(|rec| {
-        matches!(&rec.entry, Entry::AssistantCommitted { turn, msg, .. }
-            if *turn == active && has_calls(msg))
+    let (keep_from, msg) = records.iter().rev().find_map(|rec| match &rec.entry {
+        Entry::AssistantCommitted { turn, msg, .. } if *turn == active && has_calls(msg) => {
+            Some((rec.seq, msg))
+        }
+        _ => None,
     })?;
-    if records
+    let mut pending: BTreeSet<_> = tool_calls(keep_from, msg).map(|(occ, ..)| occ).collect();
+    for rec in records.iter().rev().take_while(|r| r.seq > keep_from) {
+        if let Entry::ToolResult { occ, .. } = rec.entry {
+            pending.remove(&occ);
+        }
+    }
+    if !pending.is_empty() {
+        return None;
+    }
+    let prev = records
         .iter()
-        .any(|rec| matches!(rec.entry, Entry::ContextPruned { turn, .. } if turn == active))
+        .filter_map(|rec| match rec.entry {
+            Entry::ContextPruned {
+                turn, keep_from, ..
+            } if turn == active => Some(keep_from),
+            _ => None,
+        })
+        .max();
+    if let Some(prev) = prev
+        && (keep_from <= prev || !compact::split::can_advance(records, prev))
     {
         return None;
     }
-    let keep_from = latest.seq;
     let req = project(
         records,
         Some(target),
@@ -292,7 +310,10 @@ fn project<'a>(
                 turn, keep_from, ..
             } => {
                 // Later signatures were made against this cut and must not move it.
-                cuts.insert(*turn, (*keep_from, signed_through));
+                let cut = cuts.entry(*turn).or_insert((*keep_from, signed_through));
+                if *keep_from > cut.0 {
+                    *cut = (*keep_from, signed_through);
+                }
             }
             _ => {}
         }

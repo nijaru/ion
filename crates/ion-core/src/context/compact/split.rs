@@ -20,24 +20,44 @@ pub(crate) fn split(
     if prefix[start].seq <= signed {
         return None;
     }
+    let (batch, bytes) = completed(&prefix[start + 1..])?;
+    // For small call frames prefer the ordinary artifact/excerpt projection.
+    if bytes <= 2 * EXCERPT_BYTES {
+        return None;
+    }
+    // User and steering messages remain in their original roles, outside the summary.
+    let mut summary = String::from("Earlier work this turn:");
+    let (lines, _) = observations(batch, Vec::new(), SUMMARY_BYTES.min(bytes) - summary.len());
+    summary.extend(lines);
+    Some((batch[0].seq, summary))
+}
+
+pub(in crate::context) fn can_advance(records: &[Record], prev: Seq) -> bool {
+    let start = records.partition_point(|r| r.seq < prev);
+    completed(&records[start..]).is_some()
+}
+
+fn completed(prefix: &[Record]) -> Option<(&[Record], usize)> {
     let mut pending = BTreeSet::new();
     let mut first = None;
     let mut last = None;
     let mut bytes = 0usize;
-    for (i, rec) in prefix.iter().enumerate().skip(start + 1) {
+    for (i, rec) in prefix.iter().enumerate() {
         match &rec.entry {
             Entry::AssistantCommitted { msg, .. } => {
                 if !pending.is_empty()
                     || msg.parts.iter().any(|part| {
                         matches!(
                             part,
-                            ContentPart::ToolCall {
-                                replay: Some(_),
-                                ..
-                            } | ContentPart::ResponsesText {
-                                replay: Some(_),
-                                ..
-                            }
+                            ContentPart::Reasoning { sig: Some(_), .. }
+                                | ContentPart::ToolCall {
+                                    replay: Some(_),
+                                    ..
+                                }
+                                | ContentPart::ResponsesText {
+                                    replay: Some(_),
+                                    ..
+                                }
                         )
                     })
                 {
@@ -63,14 +83,7 @@ pub(crate) fn split(
             _ => {}
         }
     }
-    // For small call frames prefer the ordinary artifact/excerpt projection.
-    if !pending.is_empty() || bytes <= 2 * EXCERPT_BYTES {
-        return None;
-    }
-    let batch = &prefix[first?..=last?];
-    // User and steering messages remain in their original roles, outside the summary.
-    let mut summary = String::from("Earlier work this turn:");
-    let (lines, _) = observations(batch, Vec::new(), SUMMARY_BYTES.min(bytes) - summary.len());
-    summary.extend(lines);
-    Some((batch[0].seq, summary))
+    pending
+        .is_empty()
+        .then_some((&prefix[first?..=last?], bytes))
 }

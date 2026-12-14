@@ -5,7 +5,7 @@ use ion_wire::{ContentPart, Message, ReplaySource};
 use crate::{Entry, Record, Seq};
 
 mod files;
-mod split;
+pub(super) mod split;
 pub(super) use split::split;
 
 use super::{ContextConfig, Part, View, latest_compaction, project, size, stub, tool_calls};

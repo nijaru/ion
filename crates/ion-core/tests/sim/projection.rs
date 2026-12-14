@@ -368,6 +368,54 @@ fn split_requires_every_sibling_and_replays_the_same_checkpoint_after_recovery()
 }
 
 #[test]
+fn successive_splits_advance_only_after_completed_batches_and_replay() {
+    let mut j = MemJournal::new(sid());
+    let mut attempt = model(&run(&mut j, submit("never deploy")));
+    let cfg = config(2000);
+    let target = route("provider");
+    let mut prev = Seq(0);
+    for i in 0..3 {
+        let step = run(
+            &mut j,
+            done(
+                attempt,
+                StopReason::ToolUse,
+                vec![
+                    ContentPart::Text(format!("round {i} ").repeat(1000)),
+                    call(),
+                ],
+            ),
+        );
+        assert!(project_pruned(&j.all_records().unwrap(), attempt, &target, &cfg, 0).is_none());
+        attempt = model(&run(&mut j, observe(&calls(&step)[0], "verified", None)));
+        if i == 0 {
+            continue;
+        }
+        let records = j.all_records().unwrap();
+        let (entry, view) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
+        let Entry::ContextPruned { keep_from, .. } = entry else {
+            unreachable!()
+        };
+        assert!(keep_from > prev);
+        prev = keep_from;
+        assert_eq!(view.messages[0], msg("never deploy"));
+        assert_eq!(view.messages.len(), 4);
+        j.commit(CommitPlan {
+            expected_rev: j.head().unwrap().rev,
+            entries: vec![entry],
+        })
+        .unwrap();
+        j = j.reopen();
+        if i == 2 {
+            attempt = model(&run(&mut j, resume("model")));
+        }
+        let records = j.all_records().unwrap();
+        assert_eq!(project_messages(&records, &target, &cfg), view);
+        assert!(project_pruned(&records, attempt, &target, &cfg, 0).is_none());
+    }
+}
+
+#[test]
 fn overflow_projection_prunes_only_older_active_results() {
     let mut j = MemJournal::new(sid());
     let first = model(&run(&mut j, submit("start")));

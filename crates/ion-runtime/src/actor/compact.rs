@@ -101,7 +101,8 @@ impl SessionActor {
         let ctx = self.context().project(None).await?.ok_or_else(|| {
             ion_core::MachineError::InvalidEvent("missing model projection".into())
         })?;
-        self.overflow_retried |= ctx.pruned;
+        // Only fresh model attempts renew the overflow retry budget.
+        self.overflow_retried = ctx.pruned || (!proactive && self.overflow_retried);
         if proactive && ctx.compact {
             if self
                 .start_compaction(Mode::BeforeModel(turn, attempt), None)

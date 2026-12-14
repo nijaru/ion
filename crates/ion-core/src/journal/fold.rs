@@ -414,6 +414,9 @@ pub(crate) fn apply_entry(
                         && !active.stopping
                         && active.after_batch().is_none()
                     {
+                        // Only a completed batch creates a new keep boundary. Recovery
+                        // and model retries must not unlock another cut by themselves.
+                        active.context_pruned = false;
                         active.start_attempt(seq);
                     }
                 }

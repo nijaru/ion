@@ -3,12 +3,12 @@ use super::*;
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn overflow_split_survives_reopen_then_manual_compaction() {
+async fn two_overflow_splits_survive_reopen_then_manual_compaction() {
     active(true).await;
 }
 
 #[tokio::test]
-async fn proactive_split_precedes_agent_checkpoint() {
+async fn two_proactive_splits_precede_agent_checkpoint() {
     active(false).await;
 }
 
@@ -22,8 +22,12 @@ async fn active(overflow: bool) {
     };
     let mut events = vec![
         batch("first", &"old payload ".repeat(1000)),
-        batch("latest", "new"),
+        batch("middle", &"middle payload ".repeat(1000)),
     ];
+    if overflow {
+        events.push(vec![Err(WireError::ContextOverflow("fixture".into()))]);
+    }
+    events.push(batch("latest", "new"));
     if overflow {
         events.push(vec![Err(WireError::ContextOverflow("fixture".into()))]);
         events.push(vec![Ok(StreamEvent::Done(say("done")))]);
@@ -70,21 +74,28 @@ async fn active(overflow: bool) {
     s.close().await.unwrap();
     let s = rt.open_existing(&path).await.unwrap();
     let rows = s.page(Seq(0), 128).await.unwrap();
-    assert!(
-        rows.iter()
-            .any(|r| matches!(r.entry, Entry::ContextPruned { .. }))
-    );
+    let cuts: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r.entry {
+            Entry::ContextPruned {
+                turn, keep_from, ..
+            } => Some((turn, keep_from)),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(cuts.as_slice(), [(a, first), (b, second)] if a == b && first < second));
     assert_eq!(
         rows.iter()
             .filter(|r| matches!(&r.entry,Entry::ToolResult {tool,..} if tool=="work"))
             .count(),
-        2
+        3
     );
     let reqs = script.requests();
     let split = &reqs.last().unwrap().messages;
     assert_eq!(split[0], input("do not publish"));
     let text = serde_json::to_string(split).unwrap();
     assert!(text.contains("verified") && text.contains("latest") && !text.contains("old payload"));
+    assert!(!text.contains("middle payload"));
     if overflow {
         assert_eq!(s.prompt("next").await.unwrap().text, "reopened");
         assert!(
