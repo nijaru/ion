@@ -38,45 +38,46 @@ pub struct SearchPage {
     pub complete: bool,
 }
 
-pub(super) fn run(
-    history: &SqliteHistory,
-    q: &SearchQuery<'_>,
-) -> Result<SearchPage, JournalError> {
-    let mut hits = Vec::new();
-    if q.text.is_empty() {
-        return Ok(SearchPage {
-            hits,
-            next: None,
-            complete: true,
-        });
-    }
-    let query = q.text.to_ascii_lowercase();
-    let mut scanned = 0;
-    let mut after = q.after;
-    loop {
-        let batch = history.page(after, BATCH)?;
-        if batch.is_empty() {
+impl SqliteHistory {
+    /// Bounded, cancellable substring search over the detached snapshot.
+    pub fn search(&self, q: &SearchQuery<'_>) -> Result<SearchPage, JournalError> {
+        let mut hits = Vec::new();
+        if q.text.is_empty() {
             return Ok(SearchPage {
                 hits,
                 next: None,
                 complete: true,
             });
         }
-        for rec in batch {
-            if q.cancel.load(Ordering::Relaxed) || scanned >= q.budget || hits.len() >= MAX_HITS {
+        let query = q.text.to_ascii_lowercase();
+        let mut scanned = 0;
+        let mut after = q.after;
+        loop {
+            let batch = self.page(after, BATCH)?;
+            if batch.is_empty() {
                 return Ok(SearchPage {
                     hits,
-                    next: Some(after),
-                    complete: false,
+                    next: None,
+                    complete: true,
                 });
             }
-            let mut text = String::new();
-            texts(&rec.entry, &mut text);
-            scanned += text.len();
-            if contains(&text, query.as_bytes()) {
-                hits.push(rec.seq);
+            for rec in batch {
+                if q.cancel.load(Ordering::Relaxed) || scanned >= q.budget || hits.len() >= MAX_HITS
+                {
+                    return Ok(SearchPage {
+                        hits,
+                        next: Some(after),
+                        complete: false,
+                    });
+                }
+                let mut text = String::new();
+                texts(&rec.entry, &mut text);
+                scanned += text.len();
+                if contains(&text, query.as_bytes()) {
+                    hits.push(rec.seq);
+                }
+                after = rec.seq;
             }
-            after = rec.seq;
         }
     }
 }

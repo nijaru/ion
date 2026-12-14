@@ -5,8 +5,8 @@ use std::sync::Arc;
 use ion_wire::{ContentPart, Message, Role, StopReason};
 
 use super::{
-    ActiveTurnSummary, Entry, JournalError, JournalHead, PendingIntent, QueuedCall, Record,
-    ReplayPolicy, Scheduled, ToolStatus, TurnOutcome, next_seq, transition,
+    ActiveTurnSummary, Entry, JournalError, JournalHead, QueuedCall, Record, ReplayPolicy,
+    Scheduled, TurnOutcome, next_seq, transition,
 };
 use crate::{AttemptId, OccurrenceId, Seq, SessionId, TurnId};
 
@@ -302,126 +302,11 @@ pub(crate) fn apply_entry(
                     active.authority = Some(authority.clone());
                     head.authority_hash = Some(authority.hash());
                 }
-                Entry::ChildToolIntent { .. } | Entry::ChildToolObserved { .. } => {
-                    custody::apply(active, seq, entry)?;
-                }
-                Entry::ToolIntent {
-                    occ,
-                    call_id,
-                    tool,
-                    args,
-                    replay,
-                    generation,
-                    ..
-                } => {
-                    let policy = active.direct_policy(head.model_context.as_deref(), tool);
-                    if active.stopping
-                        || *generation != active.generation
-                        || policy != Some(*replay)
-                    {
-                        return Err(transition("invalid tool dispatch custody"));
-                    }
-                    if let Some(call) = active.unstarted_calls.remove(occ) {
-                        if call.call_id != *call_id || call.tool != *tool || call.args != *args {
-                            return Err(transition(
-                                "tool intent does not match the assistant call",
-                            ));
-                        }
-                    } else {
-                        let old = active.pending_intents.get(occ).filter(|p| {
-                            p.generation < *generation
-                                && p.replay == ReplayPolicy::Idempotent
-                                && p.call_id == *call_id
-                                && p.tool == *tool
-                                && p.args == *args
-                        });
-                        if old.is_none() || active.nested_roots.contains(occ) {
-                            return Err(transition(
-                                "tool intent does not match queued or recoverable work",
-                            ));
-                        }
-                        active.unrecovered -= 1;
-                    }
-                    active.pending_intents.insert(
-                        *occ,
-                        Arc::new(PendingIntent {
-                            occ: *occ,
-                            call_id: call_id.clone(),
-                            tool: tool.clone(),
-                            args: args.clone(),
-                            replay: *replay,
-                            generation: *generation,
-                        }),
-                    );
-                }
-                Entry::ToolResult {
-                    occ,
-                    call_id,
-                    tool,
-                    status,
-                    artifact,
-                    images,
-                    compact,
-                    ..
-                } => {
-                    if active.children.values().any(|child| child.root == *occ) {
-                        return Err(transition("tool still owns pending child calls"));
-                    }
-                    active.unseen_unknown |= *status == ToolStatus::Unknown;
-                    if let Some(req) = compact {
-                        let intent = active.pending_intents.get(occ);
-                        if active.prompt != Some(crate::PromptOrigin::User)
-                            || active.compact.is_some()
-                            || *status != ToolStatus::Ok
-                            || tool != "compact"
-                            || intent.is_none_or(|p| {
-                                serde_json::from_value::<crate::CompactRequest>(p.args.clone())
-                                    .as_ref()
-                                    .ok()
-                                    != Some(req)
-                            })
-                        {
-                            return Err(transition("invalid compaction request"));
-                        }
-                        active.compact = Some(if active.steer_pending {
-                            Scheduled::AfterTurn(req.instructions.clone())
-                        } else {
-                            Scheduled::AfterBatch(req.clone())
-                        });
-                    }
-                    active.nested_roots.remove(occ);
-                    let valid = if let Some(p) = active.pending_intents.remove(occ) {
-                        let current = p.generation == active.generation;
-                        if !current {
-                            active.unrecovered -= 1;
-                        }
-                        p.call_id == *call_id
-                            && p.tool == *tool
-                            && (current || *status == ToolStatus::Unknown)
-                    } else if let Some(call) = active.unstarted_calls.remove(occ) {
-                        ((active.stopping && *status == ToolStatus::Skipped)
-                            || (!active.stopping
-                                && *status == ToolStatus::Error
-                                && artifact.is_none()
-                                && images.is_empty()))
-                            && call.call_id == *call_id
-                            && call.tool == *tool
-                    } else {
-                        false
-                    };
-                    if !valid {
-                        return Err(transition("tool result does not match dispatched work"));
-                    }
-                    if !active.is_operator()
-                        && active.batch_empty()
-                        && !active.stopping
-                        && active.after_batch().is_none()
-                    {
-                        // Only a completed batch creates a new keep boundary. Recovery
-                        // and model retries must not unlock another cut by themselves.
-                        active.context_pruned = false;
-                        active.start_attempt(seq);
-                    }
+                Entry::ToolIntent { .. }
+                | Entry::ToolResult { .. }
+                | Entry::ChildToolIntent { .. }
+                | Entry::ChildToolObserved { .. } => {
+                    custody::apply(active, seq, head.model_context.as_deref(), entry)?;
                 }
                 Entry::TurnStopRequested { .. } if !active.stopping => active.stopping = true,
                 _ => return Err(transition("unexpected journal entry")),

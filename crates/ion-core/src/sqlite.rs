@@ -24,13 +24,6 @@ use crate::{
 
 pub use read::{ForkCut, Lineage, ReopenState, SessionHeader, SessionPreview, SqliteHistory};
 
-impl SqliteHistory {
-    /// Bounded, cancellable substring search over the detached snapshot.
-    pub fn search(&self, q: &SearchQuery<'_>) -> Result<SearchPage, JournalError> {
-        search::run(self, q)
-    }
-}
-
 // The low byte names the table layout. New entry codecs must fence older
 // readers without pretending legacy tables have workspace or lineage columns.
 const WORKSPACE_FORMAT: i64 = 4;

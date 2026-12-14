@@ -1,3 +1,4 @@
+mod analysis;
 mod compact;
 mod usage;
 
@@ -7,7 +8,7 @@ pub use compact::{
 pub use usage::{ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns};
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use ion_wire::{ContentPart, ImageData, Message, ReplaySource, Role};
@@ -265,82 +266,14 @@ fn project<'a>(
         });
     }
 
-    let mut results = BTreeMap::new();
-    let mut settled = BTreeSet::new();
-    let mut cuts = BTreeMap::new();
-    let mut signed_through = covered;
-    let mut latest: Option<Seq> = None;
-    let mut signed: Option<Seq> = None;
-    let mut local_operator = false;
-    for rec in records.iter().filter(|rec| rec.seq > covered) {
-        match &rec.entry {
-            Entry::OperatorStarted { call, .. } => local_operator = !call.include_in_context,
-            Entry::ToolResult { occ, .. } if !local_operator => {
-                results.insert(*occ, &rec.entry);
-            }
-            Entry::TurnEnded { turn, .. } => {
-                if !local_operator && rec.seq < boundary {
-                    settled.insert(*turn);
-                }
-                local_operator = false;
-            }
-            Entry::AssistantCommitted { msg, .. } => {
-                if msg
-                    .parts
-                    .iter()
-                    .any(|part| matches!(part, ContentPart::Reasoning { sig: Some(_), .. }))
-                {
-                    signed_through = rec.seq;
-                }
-                // Tracked here so projection needs no second reverse scan:
-                // both freeze at the compaction boundary (see below).
-                if rec.seq < boundary {
-                    if has_calls(msg) {
-                        latest = Some(rec.seq);
-                    }
-                    if target.is_some_and(|t| {
-                        msg.parts.iter().any(|part| {
-                            matches!(part, ContentPart::Reasoning { sig: Some(_), .. } if t.accepts(part))
-                        })
-                    }) {
-                        signed = Some(rec.seq);
-                    }
-                }
-            }
-            Entry::ContextPruned {
-                turn,
-                keep_from,
-                summarize,
-                ..
-            } => {
-                // Later signatures were made against this cut and must not move it.
-                let next = (*keep_from, signed_through, *summarize);
-                let cut = cuts.entry(*turn).or_insert(next);
-                if *keep_from > cut.0 {
-                    *cut = next;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some((turn, keep_from)) = pending {
-        cuts.insert(turn, (keep_from, signed_through, true));
-    }
-    let mut splits: BTreeMap<_, _> = cuts
-        .iter()
-        .filter(|(_, (_, _, summarize))| *summarize)
-        .filter_map(|(&turn, &(keep, signed, _))| compact::split(records, turn, keep, signed))
-        .flatten()
-        .collect();
-    // Count recent turns at the boundary so later turns cannot change the cached prefix.
-    let recent = keep_recent_turns.checked_sub(1).and_then(|n| {
-        settled
-            .iter()
-            .rev()
-            .nth(n)
-            .or_else(|| settled.first())
-            .copied()
-    });
+    let mut analysis = analysis::Analysis::new(
+        records,
+        target,
+        keep_recent_turns,
+        covered,
+        boundary,
+        pending,
+    );
     let mut model = None;
     let mut source = None;
     let mut steers: Vec<(Seq, &Message)> = Vec::new();
@@ -362,7 +295,7 @@ fn project<'a>(
                 };
                 if let Some(Entry::ToolResult {
                     model_view, status, ..
-                }) = results.get(&occ)
+                }) = analysis.results.get(&occ)
                 {
                     out.messages.extend(
                         steers
@@ -406,7 +339,7 @@ fn project<'a>(
                         .drain(..n)
                         .map(|(_, input)| MessageView::for_target(input, target)),
                 );
-                if let Some(summary) = splits.remove(&rec.seq) {
+                if let Some(summary) = analysis.splits.remove(&rec.seq) {
                     if let Some(summary) = summary {
                         out.messages.push(MessageView {
                             role: Role::User,
@@ -414,7 +347,7 @@ fn project<'a>(
                         });
                     }
                     out.microcompacted += tool_calls(rec.seq, msg).count();
-                    out.pruned |= pending.is_some_and(|(t, _)| t == *turn);
+                    out.pruned |= analysis.pending == Some(*turn);
                     continue;
                 }
                 let view = MessageView::for_target(msg, target);
@@ -429,26 +362,10 @@ fn project<'a>(
                 {
                     out.usage = Some((rec.seq, out.messages.len(), tokens));
                 }
-                let prune = if cuts
-                    .get(turn)
-                    .is_some_and(|(keep, signed, _)| rec.seq < *keep && rec.seq >= *signed)
-                {
-                    Prune::Active {
-                        pending: pending.is_some_and(|(t, _)| t == *turn),
-                    }
-                } else if rec.seq < boundary
-                    && settled.contains(turn)
-                    && recent.is_none_or(|first| *turn < first)
-                    && latest != Some(rec.seq)
-                    && signed.is_none_or(|seq| rec.seq > seq)
-                {
-                    Prune::Settled
-                } else {
-                    Prune::None
-                };
+                let prune = analysis.prune(turn, rec.seq);
                 // Results must stay adjacent to their calls even when steering lands mid-batch.
                 for (occ, ..) in tool_calls(rec.seq, msg) {
-                    if let Some(entry) = results.get(&occ) {
+                    if let Some(entry) = analysis.results.get(&occ) {
                         out.add_result(entry, prune);
                     }
                 }
