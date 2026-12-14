@@ -43,10 +43,7 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
             }
         };
         assert_eq!(snapshot.text, "discarded");
-        assert!(Arc::ptr_eq(
-            &snapshot,
-            &s.status_detail().await.unwrap().live
-        ));
+        assert_eq!(snapshot, s.status_detail().await.unwrap().live);
         tx.send(()).unwrap();
         assert!(matches!(
             observer.recv().await,
@@ -57,6 +54,7 @@ async fn dropped_stream_retries_without_committing_or_repeating_live_text() {
     .await
     .unwrap();
     assert_eq!(s.wait(turn).await.unwrap().text, "saved");
+    assert_eq!(*s.status_detail().await.unwrap().live, LiveTail::default());
     let req = script.requests();
     assert_eq!(req.len(), 2);
     assert!(

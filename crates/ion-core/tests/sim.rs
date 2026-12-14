@@ -251,7 +251,20 @@ fn idempotent_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
             wall_ms: WallMs(100),
         },
     ));
-    let step = run(&mut j, batch(attempt, 1));
+    let pending = ContentPart::ToolCall {
+        id: "pending".into(),
+        name: "tool".into(),
+        args: json!({"arg": 2}),
+        replay: None,
+    };
+    let step = run(
+        &mut j,
+        done(attempt, StopReason::ToolUse, vec![call(), pending]),
+    );
+    let [first, before] = calls(&step) else {
+        panic!("expected two tool calls")
+    };
+    run(&mut j, observe(first, "already done", None));
     let mut j = reopen(j);
     let rev = j.head().unwrap().rev;
     let mut recovery = resume("model");
@@ -276,10 +289,17 @@ fn idempotent_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
         *authority = initial;
     }
     let resumed = run(&mut j, recovery);
-    let before = &calls(&step)[0];
-    let after = &calls(&resumed)[0];
-    assert_eq!(before.occ, after.occ);
-    assert_eq!(after.generation, 2);
+    let [after] = calls(&resumed) else {
+        panic!("only the pending call should retry")
+    };
+    assert_eq!(
+        after,
+        &DispatchedCall {
+            generation: 2,
+            retry: true,
+            ..before.clone()
+        }
+    );
     assert_eq!(
         plan(&j, observe(before, "late", None)),
         Err(MachineError::StaleGeneration)
@@ -288,7 +308,7 @@ fn idempotent_intent<J: Journal>(mut j: J, reopen: impl Fn(J) -> J) {
         j.head().unwrap().active.unwrap().pending_intents[&after.occ].generation,
         2
     );
-    let follow = run(&mut j, observe(&calls(&resumed)[0], "done", None));
+    let follow = run(&mut j, observe(after, "done", None));
     finish(&mut j, model(&follow));
 }
 

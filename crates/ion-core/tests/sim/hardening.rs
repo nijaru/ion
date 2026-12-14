@@ -204,19 +204,3 @@ fn compaction_keeps_tool_prefix_before_surviving_provider_signature() {
         serde_json::to_vec(&foreign.messages).unwrap().len()
     );
 }
-
-#[test]
-fn observing_a_tool_shares_other_pending_arguments_with_the_previous_head() {
-    let mut j = MemJournal::new(sid());
-    let attempt = model(&run(&mut j, submit("run")));
-    let step = run(&mut j, batch(attempt, 2));
-    let calls = calls(&step);
-    let before = j.head().unwrap().active.unwrap();
-    run(&mut j, observe(&calls[0], "done", None));
-    let after = j.head().unwrap().active.unwrap();
-    let occ = calls[1].occ;
-    assert!(std::sync::Arc::ptr_eq(
-        &before.pending_intents[&occ],
-        &after.pending_intents[&occ]
-    ));
-}
