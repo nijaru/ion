@@ -161,6 +161,7 @@ pub(crate) struct LiveRows {
     tail: (usize, usize),
     line: Option<Line>,
     references: bool,
+    open_definition: bool,
     #[cfg(test)]
     rendered: usize,
     stable: Rows,
@@ -262,15 +263,23 @@ impl LiveRows {
     fn render(&mut self, text: &str, w: u16) {
         let delta = &text[self.stable_len..];
         // Reference definitions can resolve links in already closed blocks.
-        let definition = delta.contains("]:");
-        if definition || self.references && text[self.tail.0..].contains('[') {
-            self.tail = (0, 0);
-            self.line = None;
+        // Definitions emit no rows, but their title or an indented paragraph
+        // continuation can arrive later. A blank line ends that dependency.
+        let mut reparse = self.open_definition;
+        for line in delta.lines() {
+            if line.contains("]:") {
+                self.references = true;
+                self.open_definition = true;
+                reparse = true;
+            } else if line.trim().is_empty() {
+                self.open_definition = false;
+            }
         }
-        self.references |= definition;
         let continuation = self.line.is_some() && self.line == independent(delta);
         let (base, rows) = if continuation {
             (self.stable_len, self.stable.rows.len())
+        } else if reparse || self.references && text[self.tail.0..].contains('[') {
+            (0, 0)
         } else {
             self.tail
         };
@@ -361,6 +370,9 @@ mod tests {
             "- one\n- two\n  - sub\n\n  paragraph\n\nnext\n\n    code\n\n    more\n",
             "before\n\na | b\n--- | ---\na | b\n\nthen\n\n```rust\nlet x = 1;\n```\nafter\n",
             "[later]\n\nother\n\n[later]: https://example.org\n\nmore\n\n[later]\ncontinued\n",
+            "[ref]: https://example.org\n    continuation\n\n",
+            "[ref]:\n  https://example.org\n    continuation\n\n",
+            "[x]: /first\n\n[x]: /second\n    continuation\n\n",
         ] {
             let mut live = LiveTail::default();
             let mut rows = LiveRows::default();
@@ -377,7 +389,10 @@ mod tests {
 
     #[test]
     fn streaming_markdown_matches_one_shot_with_linear_render_work() {
-        let mut live = LiveTail::default();
+        let mut live = LiveTail {
+            text: "[ref]: https://example.org\n".into(),
+            ..LiveTail::default()
+        };
         let mut rows = LiveRows::default();
         for line in [
             "ordinary prose here\n",
