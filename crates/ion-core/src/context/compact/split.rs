@@ -11,7 +11,7 @@ pub(crate) fn split(
     turn: TurnId,
     keep: Seq,
     signed: Seq,
-) -> Option<(Seq, String)> {
+) -> Option<Vec<(Seq, Option<String>)>> {
     let end = records.partition_point(|r| r.seq < keep);
     let prefix = &records[..end];
     let start = prefix
@@ -25,11 +25,37 @@ pub(crate) fn split(
     if bytes <= 2 * EXCERPT_BYTES {
         return None;
     }
-    // User and steering messages remain in their original roles, outside the summary.
-    let mut summary = String::from("Earlier work this turn:");
-    let (lines, _) = observations(batch, Vec::new(), SUMMARY_BYTES.min(bytes) - summary.len());
-    summary.extend(lines);
-    Some((batch[0].seq, summary))
+    // Steering takes effect at the first assistant input revision that includes it,
+    // not necessarily the first assistant committed after admission.
+    let mut steers = prefix[start..]
+        .iter()
+        .filter_map(|r| matches!(r.entry, Entry::SteerAdmitted { .. }).then_some(r.seq))
+        .peekable();
+    let mut spans = Vec::new();
+    let mut calls = Vec::new();
+    for (i, rec) in batch.iter().enumerate() {
+        if let Entry::AssistantCommitted { input_rev, .. } = rec.entry {
+            if i == 0 || steers.peek().is_some_and(|s| *s <= input_rev) {
+                while steers.next_if(|s| *s <= input_rev).is_some() {}
+                spans.push((i, calls.len()));
+            }
+            calls.push((rec.seq, None));
+        }
+    }
+    let budget = SUMMARY_BYTES.min(bytes) / spans.len();
+    let mut end = batch.len();
+    for (i, first) in spans.into_iter().rev() {
+        let mut summary = String::from("Earlier work this turn:");
+        let room = budget.checked_sub(summary.len())?;
+        let (lines, _) = observations(&batch[i..end], Vec::new(), room);
+        if lines.is_empty() {
+            return None;
+        }
+        summary.extend(lines);
+        calls[first].1 = Some(summary);
+        end = i;
+    }
+    Some(calls)
 }
 
 pub(in crate::context) fn can_advance(records: &[Record], prev: Seq) -> bool {

@@ -162,6 +162,9 @@ pub enum Entry {
         turn: TurnId,
         attempt: AttemptId,
         keep_from: Seq,
+        // Legacy retries signed the excerpt-only projection.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        summarize: bool,
     },
     Compaction {
         covered_through: Seq,

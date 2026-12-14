@@ -117,19 +117,44 @@ async fn portable_calls_follow_frozen_authority_not_previous_discovery() {
 
 #[tokio::test]
 async fn toolbox_pages_filtered_names_past_the_first_128() {
-    let p = Arc::new(ScriptedProvider::new([
-        calls(vec![
-            call("first", "toolbox", json!({"query":"ITEM"})),
-            call("last", "toolbox", json!({"query":"ITEM", "offset":128})),
-        ]),
-        say("done"),
-    ]));
-    let tools = (0..130).map(|i| {
-        let name = if i == 0 {
+    let names = (0..130).map(|i| {
+        if i == 0 {
             "mcp__extra".into()
         } else {
             format!("mcp__item{i:03}")
-        };
+        }
+    });
+    let pages = pages(names, 128).await;
+    assert_eq!(pages[0]["next_offset"], 128);
+    assert_eq!(
+        pages[1],
+        json!({"tools":["mcp__item129"],"truncated":false})
+    );
+}
+
+#[tokio::test]
+async fn toolbox_pages_past_an_oversized_name() {
+    let names = [
+        format!("mcp__item_a{}", "x".repeat(25 * 1024)),
+        "mcp__item_b".into(),
+    ];
+    let pages = pages(names, 1).await;
+    assert_eq!(
+        pages[0],
+        json!({"tools":[],"truncated":true,"next_offset":1,"omitted_oversized":1})
+    );
+    assert_eq!(pages[1], json!({"tools":["mcp__item_b"],"truncated":false}));
+}
+
+async fn pages(names: impl IntoIterator<Item = String>, offset: usize) -> Vec<Value> {
+    let p = Arc::new(ScriptedProvider::new([
+        calls(vec![
+            call("first", "toolbox", json!({"query":"ITEM"})),
+            call("last", "toolbox", json!({"query":"ITEM", "offset":offset})),
+        ]),
+        say("done"),
+    ]));
+    let tools = names.into_iter().map(|name| {
         Arc::new(fn_tool(spec(&name), |_: Value, _| async {
             Ok(ToolOutput::default())
         })) as Arc<dyn Tool>
@@ -153,11 +178,7 @@ async fn toolbox_pages_filtered_names_past_the_first_128() {
             _ => None,
         })
         .collect();
-    assert_eq!(pages[0]["next_offset"], 128);
-    assert_eq!(
-        pages[1],
-        json!({"tools":["mcp__item129"],"truncated":false})
-    );
+    pages
 }
 
 #[tokio::test]

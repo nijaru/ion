@@ -368,6 +368,99 @@ fn split_requires_every_sibling_and_replays_the_same_checkpoint_after_recovery()
 }
 
 #[test]
+fn legacy_prune_preserves_the_excerpt_prefix_of_a_signed_reply() {
+    let mut j = MemJournal::new(sid());
+    let first = model(&run(&mut j, submit("start")));
+    let a = run(
+        &mut j,
+        done(
+            first,
+            StopReason::ToolUse,
+            vec![ContentPart::Text("work".repeat(500)), call()],
+        ),
+    );
+    let next = run(&mut j, observe(&calls(&a)[0], &"x".repeat(8000), None));
+    let b = run(&mut j, batch(model(&next), 1));
+    let attempt = model(&run(&mut j, observe(&calls(&b)[0], "latest", None)));
+    let row = json!({"kind":"context_pruned", "turn":TurnId(1), "attempt":attempt, "keep_from":calls(&b)[0].occ.seq});
+    let entry: Entry = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&entry).unwrap(), row);
+    let target = route("provider");
+    let cfg = config(20000);
+    let mut prefix = project_messages(&j.all_records().unwrap(), &target, &cfg).messages;
+    let ContentPart::ToolResult { text, .. } = &mut prefix[2].parts[0] else {
+        panic!()
+    };
+    *text = format!("[Tool output omitted]\n{}", "x".repeat(160));
+    j.commit(CommitPlan {
+        expected_rev: j.head().unwrap().rev,
+        entries: vec![entry],
+    })
+    .unwrap();
+    run(
+        &mut j,
+        done(
+            attempt,
+            StopReason::EndTurn,
+            vec![reasoning(), ContentPart::Text("done".into())],
+        ),
+    );
+    let view = project_messages(&j.reopen().all_records().unwrap(), &target, &cfg);
+    assert_eq!(view.messages[..prefix.len()], prefix);
+    assert_eq!(view.messages[prefix.len()].parts[0], reasoning());
+}
+
+#[test]
+fn split_keeps_steering_between_the_batches_it_separates() {
+    let mut j = MemJournal::new(sid());
+    let mut attempt = model(&run(&mut j, submit("start")));
+    let steer = msg("Change destination to B");
+    for label in ["destination A", "destination B"] {
+        let step = run(
+            &mut j,
+            done(
+                attempt,
+                StopReason::ToolUse,
+                vec![ContentPart::Text(label.repeat(100)), call()],
+            ),
+        );
+        if label == "destination A" {
+            run(
+                &mut j,
+                Event::Steer {
+                    turn: TurnId(1),
+                    key: None,
+                    input: steer.clone(),
+                    wall_ms: WallMs(115),
+                },
+            );
+        }
+        attempt = model(&run(&mut j, observe(&calls(&step)[0], label, None)));
+    }
+    let c = run(&mut j, batch(attempt, 1));
+    attempt = model(&run(&mut j, observe(&calls(&c)[0], "latest", None)));
+    let records = j.all_records().unwrap();
+    let target = route("provider");
+    let cfg = config(2000);
+    let (_, view) = project_pruned(&records, attempt, &target, &cfg, 0).unwrap();
+    let [user, a, instruction, b, latest, result] = view.messages.as_slice() else {
+        panic!("expected two summaries and a retained batch")
+    };
+    assert_eq!(*user, msg("start"));
+    assert_eq!(*instruction, steer);
+    for (summary, own, other) in [
+        (a, "destination A", "destination B"),
+        (b, "destination B", "destination A"),
+    ] {
+        assert!(
+            matches!(&summary.parts[..], [ContentPart::Text(s)] if s.starts_with("Earlier work this turn:") && s.contains(own) && !s.contains(other))
+        );
+    }
+    assert_eq!(latest.parts, [call()]);
+    assert!(matches!(&result.parts[..], [ContentPart::ToolResult {text, ..}] if text == "latest"));
+}
+
+#[test]
 fn successive_splits_replay_and_reject_duplicate_or_regressive_cuts() {
     let mut j = MemJournal::new(sid());
     let mut attempt = model(&run(&mut j, submit("never deploy")));
@@ -408,6 +501,7 @@ fn successive_splits_replay_and_reject_duplicate_or_regressive_cuts() {
                         turn,
                         attempt,
                         keep_from,
+                        summarize: true,
                     }],
                 };
                 assert!(matches!(

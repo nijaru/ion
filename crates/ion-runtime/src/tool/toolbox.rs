@@ -84,8 +84,13 @@ impl Toolbox {
                     page["next_offset"] = json!(offset + tools.len());
                 }
                 let text = page.to_string();
-                if text.len() <= cap || tools.len() <= 1 {
+                if text.len() <= cap || tools.is_empty() {
                     break Ok(text);
+                }
+                if tools.len() == 1 {
+                    page["tools"] = json!([]);
+                    page["omitted_oversized"] = json!(1);
+                    break Ok(page.to_string());
                 }
                 tools.truncate(tools.len() / 2);
                 more = true;
