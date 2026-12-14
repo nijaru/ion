@@ -27,6 +27,11 @@ as the prompt on its own. In print mode, multiple positional prompts run in orde
 same session and stop at the first unsuccessful turn. Use `--` before a
 prompt that starts with a hyphen or matches a subcommand name.
 
+CLI flags override saved route defaults, which take precedence over global
+settings in `$ION_HOME/config.json`. Ion then loads workspace resources
+(instructions, skills, and MCP definitions). It does not merge project-level
+settings.
+
 In the TUI, `Ctrl+L` opens the model picker. Press it again to sign in
 without clearing your draft. If `--model` names a route that needs credentials,
 Ion keeps your initial prompt in the editor. After signing in or switching
@@ -36,15 +41,18 @@ models, press `Enter` to send it. Print mode stops with an error instead.
 In `/thinking`, press `Enter` to apply a level or `Ctrl+S` to also save it
 as the default for that model.
 
-`Ctrl+O` opens History with expanded tool output. `Ctrl+X` requests a
+Ion highlights fenced Markdown code blocks as replies stream and in History.
+`Ctrl+O` opens History with expanded tool output. Press `y` there to copy
+the first visible item. `Ctrl+X` requests a
 clipboard copy of the last assistant reply. `Ctrl+-` undoes a draft edit.
 `Ctrl+Y` restores cut text; `Alt+Y` cycles through earlier cuts.
 
-`Enter` steers during a turn; `Alt+Enter` queues a follow-up. `Esc` stops
+`Enter` steers during a turn; `Alt+Enter` queues a follow-up. Queued messages
+appear above the draft as `Steer:` or `Follow-up:` previews. `Esc` stops
 the turn from the composer. `Ctrl+C` clears the draft; press it twice
 quickly to quit. In a Unix shell with job control, `Ctrl+Z` suspends Ion
-and `fg` resumes it. Use `/settings` for display options and `/hotkeys`
-(or `/help`) for the full shortcut list.
+and `fg` resumes it. Use `/settings` to change display options or set fullscreen
+and compaction hints for future launches. `/hotkeys` (or `/help`) lists shortcuts.
 
 Reopen by full ID or an unambiguous prefix/suffix (at least eight characters)
 with `ion --session ID`; `ion inspect ID` also works. Use `id:ID` to select
@@ -53,28 +61,41 @@ Duplicate IDs require a journal path. Use `/name <name>` to name a saved session
 names are searchable in `/resume`. Use `/session` to inspect session identity, state, model, and usage, and
 `/copy` to request copying the latest committed assistant text through OSC 52.
 
+Use `/fork` to branch from an earlier user message, `/tree` to navigate
+branches, or `/clone` to duplicate the current session. `/compact` summarizes
+older context without removing it from History.
+
 Before moving or copying a saved session, close all readers and writers.
 Keep the SQLite journal and its `-wal` file together if one exists: the WAL
 can contain committed changes. If you rename `a.db` to `b.db`, also rename
 `a.db-wal` to `b.db-wal`.
 
 To switch models, type `/model provider/model` or a unique model ID from
-the current catalog. Partial, ambiguous, and unavailable names open the picker.
+the current catalog. Partial, ambiguous, and unavailable names open the fuzzy
+picker instead. Search with terms like `astra openai`.
 `Ctrl+P` cycles available routes. Switching with `/model`, `Enter` in the
 picker, or `Ctrl+P` changes the session, not the default for future launches.
 Press `Ctrl+S` in the picker to switch and save a new default. Ion saves
 newly discovered routes so you can resume without rediscovering the endpoint.
 Use `--model PROVIDER/MODEL` for a one-launch override. Unqualified model IDs (including slash-bearing IDs such as `vendor/model`)
 or unique substrings also work on the CLI; an explicit known provider prefix
-takes precedence. Ambiguous names require a qualified route. Saved sessions
+takes precedence. Ambiguous names require a qualified route. Ion looks up
+`provider/model:high` as a literal ID. Rather than relying on `model:effort`
+shorthand, use `--model provider/model --thinking high` or `/thinking high`.
+
+Saved sessions
 resolve their recorded route exactly, never by a fuzzy model search. If two local endpoints advertise the
 same provider/model ID, configure the intended endpoint with `ion use` before
-selecting it. Limit cycling with `--models 'openai-codex/*,local/test'` or
+selecting it.
+
+Use `/scoped-models` to choose and order routes for `Ctrl+P`. Press `Space`
+to toggle a route, `[` or `]` to move it, `Enter` to apply, or `Ctrl+S` to save.
+You can also limit cycling with `--models 'openai-codex/*,local/test'` or
 the `enabled_models` array in `$ION_HOME/config.json`. An empty array means
 all models; individual patterns cannot be blank.
 `Ctrl+P` follows pattern order. Each route appears under its first matching
-pattern, sorted by `provider/model` within that group. `Ctrl+L` still opens
-the full picker. Search with terms like `astra openai` or type a qualified ID.
+pattern, sorted by `provider/model` within that group. Cycling limits never
+restrict `/model` or the `Ctrl+L` picker.
 
 Reopening a settled session uses its last explicit model selection or model
 turn, whichever came later, resolved against today’s route configuration. `--model` overrides
@@ -165,14 +186,15 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   default. Context usage reminders are independently opt-in with
   `--compaction-hints`; suppress them with `--no-compaction-hints`.
   Use `--tools -compact` to keep automatic compaction without the tool, or
-  `--no-compaction` to disable both and suppress reminders. Tune automatic
-  compaction with `--compaction-model PROVIDER/MODEL` or `--context-window TOKENS`.
+  `--no-compaction` to disable both and suppress reminders. The latter rejects
+  `--tools +compact` and skips resolving the unused `compaction.model` in
+  `config.json`. Tune automatic compaction with `--compaction-model PROVIDER/MODEL`
+  or `--context-window TOKENS`.
   The compact tool is called directly, not through Code Mode. SDK callers
   explicitly include `CompactTool` in their tool catalog.
 - Use `--session PATH` to choose a journal, `--no-session` for memory
   only, and `ion -p --recover-turn --session PATH` to recover an interrupted
-  turn. `ion -p --json` emits JSONL with a final settlement and committed
-  token usage for each turn.
+  turn.
 
 ## Authentication, worktrees and automation
 
@@ -184,10 +206,23 @@ Start a fresh session with `ion --worktree` for a separate Git checkout.
 Ion keeps the worktree and reports its path on exit. Reopen its saved
 session without `--worktree` to use that checkout again.
 
-Run `ion rpc` for JSONL RPC on standard input and output, or configure an
-ACP editor to launch `ion acp`. To send a prompt to another ACP agent,
-use `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]`.
-The client cancels permission requests by default.
+- `ion -p --json` streams JSONL. Each turn ends with a `turn_settled` event
+  containing `session_id`, the outcome, and committed token usage.
+- `ion rpc` serves JSONL over stdio. `status` returns `session_id`;
+  `follow_up` queues another prompt and `compact` summarizes older context
+  while idle.
+- Configure an ACP editor to launch `ion acp`. Each connection can create or
+  load up to eight distinct sessions. Open another connection for a ninth.
+  Ion rejects editor-provided MCP servers.
+- To prompt another ACP agent, run
+  `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]`.
+  Use `--auth METHOD_ID` to authenticate and `--session-id ID` to load a
+  session if the peer supports it. `--permission` defaults to `cancel`;
+  alternatives are `reject`, `allow-once`, and `allow-always`. `--json` emits
+  `initialized`, `session`, `update`, and `done` events as JSONL.
+
+To embed Ion in Rust, see the [SDK example](crates/ion-runtime/examples/embedded.rs).
+It runs with a scripted provider.
 
 ## Workspace
 

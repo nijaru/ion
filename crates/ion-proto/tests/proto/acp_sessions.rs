@@ -69,17 +69,9 @@ async fn runtime_construction_is_off_worker_for_new_and_load() {
 }
 
 #[tokio::test]
-async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
-    let script = Arc::new(ScriptedProvider::new((0..9).map(|_| say("done"))));
-    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+async fn prompts_validate_blocks_and_forward_text_resources() {
+    let script = Arc::new(ScriptedProvider::new([say("done")]));
     let dir = Dir::new();
-    let (mut client, rx, tx) = Client::connect(4096);
-    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
-    init(&mut client).await;
-    let saved = create(&mut client, &dir).await;
-    client.eof().await;
-    joined(task).await;
-
     let rt = Runtime::builder(script.clone(), model()).build().unwrap();
     let (mut client, rx, tx) = Client::connect(4096);
     let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
@@ -130,24 +122,40 @@ async fn sessions_at_capacity_reject_new_bindings_without_eviction() {
             .any(|p| matches!(p, ContentPart::Text(s) if s == "embedded notes"))
     );
 
-    let mut ids = vec![a.clone()];
-    for _ in 0..7 {
-        ids.push(create(&mut client, &dir).await);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
+async fn ninth_session_is_rejected_without_evicting_the_first_eight() {
+    let script = ScriptedProvider::new((0..8).map(|_| say("done")));
+    let rt = Runtime::builder(script, model()).build().unwrap();
+    let dir = Dir::new();
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt.clone(), &dir.0), rx, tx));
+    init(&mut client).await;
+    let saved = create(&mut client, &dir).await;
+    client.eof().await;
+    joined(task).await;
+
+    let (mut client, rx, tx) = Client::connect(4096);
+    let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
+    init(&mut client).await;
+    let mut ids = Vec::new();
+    for _ in 0..8 {
+        let id = create(&mut client, &dir).await;
+        assert!(!ids.contains(&id), "duplicate session {id}");
+        ids.push(id);
     }
     client.send(req("full", "session/new", setup(&dir))).await;
     let load = |id: &Value| req("full", "session/load", json!({"sessionId":id,"cwd":dir.0}));
     let err = client.reply("full").await["error"].clone();
     assert_eq!(err["code"], -32010);
-    assert!(
-        err["message"]
-            .as_str()
-            .unwrap()
-            .contains("capacity reached")
-    );
+    assert_eq!(err["message"], "ACP session capacity reached (8 sessions)");
     client.send(load(&saved)).await;
     assert_eq!(client.reply("full").await["error"], err);
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 9);
-    client.send(load(&a)).await;
+    client.send(load(&ids[0])).await;
     assert_eq!(client.reply("full").await["result"], json!({}));
     let journal = |id: &Value| dir.0.join(id.as_str().unwrap()).join("journal.db");
     for id in &ids {
