@@ -6,6 +6,19 @@ use ion_coding::config::{
 };
 
 #[test]
+fn cache_retention_defaults_to_short_and_round_trips() {
+    use ion_wire::CacheRetention;
+    let cfg: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(cfg.cache_retention, CacheRetention::Short);
+    for mode in ["none", "short", "long"] {
+        let cfg: Config =
+            serde_json::from_value(serde_json::json!({"cache_retention":mode})).unwrap();
+        assert_eq!(serde_json::to_value(cfg).unwrap()["cache_retention"], mode);
+    }
+    assert!(serde_json::from_str::<Config>(r#"{"cache_retention":"forever"}"#).is_err());
+}
+
+#[test]
 fn curated_catalogs_define_defaults_and_context_windows() {
     let catalogs: [(&str, &[(&str, u64)]); 4] = [
         (

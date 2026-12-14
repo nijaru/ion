@@ -5,7 +5,7 @@ use std::{
 };
 
 use ion_core::{Authority, Clock, ContextConfig};
-use ion_wire::{Effort, ModelContext, ModelRef, ReplaySource};
+use ion_wire::{CacheRetention, Effort, ModelContext, ModelRef, ReplaySource};
 
 use crate::{HookPipeline, ModelProvider, Policy, RuntimeError, SystemClock, Tool, ToolCatalog};
 
@@ -73,6 +73,7 @@ pub struct RuntimeProfile {
     workspace_prompt: Option<WorkspacePrompt>,
     identify_model: bool,
     pub effort: Option<Effort>,
+    pub cache_retention: CacheRetention,
     pub max_output: u32,
     pub context: ContextConfig,
     pub compaction: CompactionPolicy,
@@ -309,6 +310,7 @@ impl RuntimeBuilder {
                 workspace_prompt: None,
                 identify_model: false,
                 effort: None,
+                cache_retention: CacheRetention::default(),
                 max_output: 16_384,
                 compaction: CompactionPolicy::default(),
                 retry: RetryPolicy::default(),
@@ -339,6 +341,11 @@ impl RuntimeBuilder {
     /// Add the selected model's identity to each model-facing request.
     pub fn identify_model(mut self, enabled: bool) -> Self {
         self.profile.identify_model = enabled;
+        self
+    }
+
+    pub fn cache_retention(mut self, retention: CacheRetention) -> Self {
+        self.profile.cache_retention = retention;
         self
     }
 

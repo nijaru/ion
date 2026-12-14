@@ -159,6 +159,7 @@ impl SessionActor {
         let scope = source
             .scope
             .filter(|_| source.api == Some(WireFormat::Responses) && p.provider.store_responses());
+        req.cache_retention = p.cache_retention;
         req.store_responses = scope.is_some();
         let sent_images = if self.images_unsupported.as_ref() == Some(&p.model) {
             images::omit(&mut req);
@@ -412,6 +413,7 @@ pub(super) async fn summarize(
         store_responses: false,
         continuation: None,
         session_id: Some(id),
+        cache_retention: p.cache_retention,
     };
     p.identify(&req.model, &mut req.system);
     work::check_request(p, &req, cancel).await?;

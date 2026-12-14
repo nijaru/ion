@@ -264,7 +264,7 @@ impl Terminal {
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::{Message, ModelId, ModelRef, ProviderId, Request, Role};
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -289,6 +289,40 @@ pub(crate) mod tests {
             store_responses: false,
             continuation: None,
             session_id: None,
+            cache_retention: Default::default(),
+        }
+    }
+
+    #[test]
+    fn cache_retention_controls_provider_fields() {
+        use crate::CacheRetention::{Long, None, Short};
+        let mut req = request("openai");
+        req.session_id = Some("session".into());
+        assert_eq!(req.cache_retention, Short);
+        for mode in [None, Short, Long] {
+            req.cache_retention = mode;
+            let val = anthropic::encode_request(&req).unwrap();
+            let control = match mode {
+                None => Option::None,
+                Short => Some(json!({"type":"ephemeral"})),
+                Long => Some(json!({"type":"ephemeral", "ttl":"1h"})),
+            };
+            for block in [&val["system"][0], &val["messages"][0]["content"][0]] {
+                assert_eq!(block.get("cache_control"), control.as_ref());
+            }
+            let out = responses::encode_request(&req).unwrap();
+            let codex = responses::encode_codex_request(&req);
+            for body in [&out, &codex] {
+                assert_eq!(
+                    body.get("prompt_cache_key"),
+                    (mode != None).then_some(&json!("session"))
+                );
+            }
+            assert_eq!(
+                out.get("prompt_cache_retention"),
+                (mode == Long).then_some(&json!("24h"))
+            );
+            assert!(codex.get("prompt_cache_retention").is_none());
         }
     }
 

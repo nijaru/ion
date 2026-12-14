@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -30,14 +30,86 @@ const OUTPUT_QUEUE: usize = 1024;
 const OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(2);
 
+// Leave room for stdin and JSON framing in ACP's 4 MiB line after base64 expansion.
+const IMAGE_BYTES: usize = 2 * 1024 * 1024;
+
+fn images(paths: &[PathBuf]) -> io::Result<Vec<PromptBlock>> {
+    let mut room = IMAGE_BYTES;
+    let mut blocks = Vec::new();
+    for path in paths {
+        if !path.is_file() {
+            return Err(io::Error::other(format!(
+                "--image {}: expected a regular file",
+                path.display()
+            )));
+        }
+        let mut buf = Vec::new();
+        std::fs::File::open(path)?
+            .take(room as u64 + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() > room {
+            return Err(io::Error::other("--image exceeds 2 MiB total"));
+        }
+        room -= buf.len();
+        let mime = match buf.as_slice() {
+            bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
+            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+            bytes if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => "image/gif",
+            bytes if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
+                "image/webp"
+            }
+            _ => {
+                return Err(io::Error::other(format!(
+                    "--image {}: unsupported image format",
+                    path.display()
+                )));
+            }
+        };
+        blocks.push(PromptBlock::Image {
+            media_type: mime.into(),
+            data_b64: base64(&buf),
+        });
+    }
+    Ok(blocks)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let mut buf = [0; 4];
+        buf[1..=chunk.len()].copy_from_slice(chunk);
+        let n = u32::from_be_bytes(buf);
+        for i in 0..4 {
+            out.push(if i > chunk.len() {
+                '='
+            } else {
+                DIGITS[((n >> (18 - i * 6)) & 63) as usize] as char
+            });
+        }
+    }
+    out
+}
+
 pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> Result<u8> {
     let stop = shutdown(args.timeout)?;
     tokio::pin!(stop);
     let prompts = tokio::select! {
         biased;
         reason = &mut stop => return reason.exit(MODE, Ok(())),
-        res = headless::prompts(std::mem::take(&mut args.prompt), false) => res?,
+        res = headless::prompts(std::mem::take(&mut args.prompt), !args.image.is_empty()) => res?,
     };
+    let mut prompts: Vec<_> = prompts
+        .into_iter()
+        .map(|s| vec![PromptBlock::Text(s)])
+        .collect();
+    if !args.image.is_empty() {
+        if prompts.is_empty() {
+            prompts.push(Vec::new());
+        }
+        let paths = std::mem::take(&mut args.image);
+        prompts[0].extend(tokio::task::spawn_blocking(move || images(&paths)).await??);
+    }
     let cwd = workspace(cwd)?;
     let program = if args.program.is_relative()
         && args
@@ -102,7 +174,7 @@ async fn exchange(
     client: &AcpClient,
     args: AcpConnectArgs,
     cwd: &Path,
-    prompts: Vec<String>,
+    prompts: Vec<Vec<PromptBlock>>,
     tx: mpsc::Sender<Queued>,
     queued_bytes: Arc<AtomicUsize>,
     json: bool,
@@ -111,6 +183,13 @@ async fn exchange(
     let mut updates = Updates::new(tx, queued_bytes, OUTPUT_BYTES, cancel, json);
     let start = async {
         let agent = client.initialize().await?;
+        if !agent.prompt_image
+            && prompts[0]
+                .iter()
+                .any(|b| matches!(b, PromptBlock::Image { .. }))
+        {
+            return Err(io::Error::other("ACP peer does not advertise image prompts").into());
+        }
         let load = agent.load_session;
         if json {
             updates
@@ -153,19 +232,14 @@ async fn exchange(
             })
             .await?;
     }
-    for text in prompts {
+    for blocks in prompts {
         if cancel.is_cancelled() {
             break;
         }
         let res = client
-            .prompt(
-                &id,
-                vec![PromptBlock::Text(text)],
-                cancel.clone(),
-                |update| {
-                    updates.push(&id, update);
-                },
-            )
+            .prompt(&id, blocks, cancel.clone(), |update| {
+                updates.push(&id, update);
+            })
             .await;
         updates.check()?;
         let end = if json {

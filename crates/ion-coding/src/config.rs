@@ -81,6 +81,7 @@ pub struct Route {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub cache_retention: ion_wire::CacheRetention,
     pub active: Option<Route>,
     pub routes: Vec<Route>,
     pub enabled_models: Vec<String>,

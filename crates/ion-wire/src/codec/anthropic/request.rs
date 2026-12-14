@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::{
-    ContentPart, Effort, ImageData, Request, Role, WireError, WireFormat,
+    CacheRetention, ContentPart, Effort, ImageData, Request, Role, WireError, WireFormat,
     codec::{
         effort,
         ids::{IdFormat, Ids},
@@ -76,7 +76,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
             .as_array_mut()
             .and_then(|parts| parts.last_mut())
         {
-            cache(block);
+            cache(block, req.cache_retention);
         }
     }
     let mut out = json!({"model":req.model.model.0,"max_tokens":req.max_output,"stream":true,"messages":msgs});
@@ -95,7 +95,7 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         out["output_config"] = json!({"effort":level});
     }
     if let Some(block) = sys.last_mut() {
-        cache(block);
+        cache(block, req.cache_retention);
         out["system"] = json!(sys);
     }
     if !tools.is_empty() {
@@ -349,8 +349,12 @@ fn adaptive_effort(model: &str, level: Effort) -> Option<&'static str> {
     })
 }
 
-fn cache(block: &mut Value) {
-    block["cache_control"] = json!({"type":"ephemeral"});
+fn cache(block: &mut Value, retention: CacheRetention) {
+    block["cache_control"] = match retention {
+        CacheRetention::None => return,
+        CacheRetention::Short => json!({"type":"ephemeral"}),
+        CacheRetention::Long => json!({"type":"ephemeral", "ttl":"1h"}),
+    };
 }
 
 fn text(s: &str) -> Value {

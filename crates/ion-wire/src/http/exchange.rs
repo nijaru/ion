@@ -73,14 +73,15 @@ where
 
 /// Serialize the request body once so retries resend identical bytes
 /// instead of deep-cloning and re-serializing the `Value` per attempt.
-/// Responses-compatible proxies need not support OpenAI's cache key, so
-/// it is stripped here, where the wire format and URL are known.
+/// Responses-compatible proxies need not support OpenAI's cache fields, so
+/// they are stripped here, where the wire format and URL are known.
 fn bytes_of(wire: WireFormat, url: &Url, mut body: Value) -> Result<Bytes, WireError> {
     if wire == WireFormat::Responses
         && !(url.scheme() == "https" && url.host_str() == Some("api.openai.com"))
         && let Some(obj) = body.as_object_mut()
     {
         obj.remove("prompt_cache_key");
+        obj.remove("prompt_cache_retention");
     }
     serde_json::to_vec(&body)
         .map(Bytes::from)

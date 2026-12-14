@@ -124,6 +124,7 @@ impl ModelContext {
             store_responses: false,
             continuation: None,
             session_id: Some(session_id),
+            cache_retention: Default::default(),
         };
         req.anchor_tools(self.source.api);
         req

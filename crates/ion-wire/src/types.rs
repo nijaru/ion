@@ -266,6 +266,15 @@ pub struct SettingsHistory {
     pub efforts: Vec<(usize, Option<Effort>)>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheRetention {
+    None,
+    #[default]
+    Short,
+    Long,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub model: ModelRef,
@@ -286,6 +295,8 @@ pub struct Request {
     pub settings_history: Option<SettingsHistory>,
     pub max_output: u32,
     pub effort: Option<Effort>,
+    #[serde(default)]
+    pub cache_retention: CacheRetention,
     /// Explicit per-request permission, never inherited from a saved ID.
     #[serde(skip)]
     pub store_responses: bool,

@@ -37,6 +37,7 @@ fn request() -> Request {
         store_responses: false,
         continuation: None,
         session_id: None,
+        cache_retention: Default::default(),
     }
 }
 

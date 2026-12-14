@@ -224,6 +224,9 @@ pub struct Tuning {
         value_name = "LEVEL"
     )]
     pub thinking: Option<Thinking>,
+    /// Set provider prompt cache retention (default: short).
+    #[arg(long, global = true, value_name = "none|short|long", value_parser = cache_retention)]
+    pub cache_retention: Option<ion_wire::CacheRetention>,
     /// Limit model steps per turn.
     #[arg(long, global = true, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     pub max_steps: Option<u64>,
@@ -260,12 +263,13 @@ pub struct Tuning {
 }
 
 impl Tuning {
-    fn flags(&self) -> [(bool, &'static str); 15] {
+    fn flags(&self) -> [(bool, &'static str); 16] {
         [
             (self.tools.is_some(), "--tools"),
             (self.exclude_tools.is_some(), "--exclude-tools"),
             (self.no_tools, "--no-tools"),
             (self.thinking.is_some(), "--thinking"),
+            (self.cache_retention.is_some(), "--cache-retention"),
             (self.max_steps.is_some(), "--max-steps"),
             (self.max_output.is_some(), "--max-output"),
             (self.system_prompt.is_some(), "--system-prompt"),
@@ -351,6 +355,9 @@ pub struct AcpConnectArgs {
     /// Piped stdin is prepended to the first prompt, or sent on its own.
     #[arg(long, value_name = "TEXT")]
     pub prompt: Vec<String>,
+    /// Attach a PNG, JPEG, GIF or WebP to the first prompt. Repeat for multiple images (2 MiB total).
+    #[arg(long, value_name = "PATH")]
+    pub image: Vec<PathBuf>,
     /// Resume this session on the peer.
     #[arg(long, value_name = "ID")]
     pub session_id: Option<String>,
@@ -416,6 +423,10 @@ pub struct RouteArgs {
     pub api_key_env: Option<String>,
     #[arg(long, value_name = "FIELD")]
     pub chat_token_field: Option<String>,
+}
+
+fn cache_retention(s: &str) -> Result<ion_wire::CacheRetention, serde_json::Error> {
+    serde_json::from_value(s.into())
 }
 
 fn endpoint(s: &str) -> Result<String, &'static str> {

@@ -65,6 +65,77 @@ async fn next(rx: &mut BufReader<ChildStdout>) -> Value {
 }
 
 #[tokio::test]
+async fn attaches_images_only_to_the_first_prompt() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let peer = Cli::new();
+    setup(&peer, &sock).await;
+    fs::write(cli.path().join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(cli.path().join("b.gif"), b"GIF89a").unwrap();
+    fs::write(cli.path().join("c.jpg"), b"\xff\xd8\xff\xe0").unwrap();
+    fs::write(cli.path().join("d.webp"), b"RIFF\x04\0\0\0WEBP").unwrap();
+    let serve = tokio::spawn(async move {
+        let req = request(&sock, &[delta("seen"), stop()]).await;
+        assert_eq!(
+            messages(&req).last().unwrap()["content"],
+            json!([
+                {"type":"text", "text":"look"},
+                {"type":"image_url", "image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},
+                {"type":"image_url", "image_url":{"url":"data:image/gif;base64,R0lGODlh"}},
+                {"type":"image_url", "image_url":{"url":"data:image/jpeg;base64,/9j/4A=="}},
+                {"type":"image_url", "image_url":{"url":"data:image/webp;base64,UklGRgQAAABXRUJQ"}}
+            ])
+        );
+        let req = request(&sock, &[delta("done"), stop()]).await;
+        assert_eq!(messages(&req).last().unwrap()["content"], "next");
+    });
+    let mut cmd = connect(
+        &cli,
+        &peer,
+        &[
+            "--image", "a.png", "--image", "b.gif", "--image", "c.jpg", "--image", "d.webp",
+            "--prompt", "look", "--prompt", "next",
+        ],
+        &["--no-session"],
+    );
+    assert_eq!(success(run(&mut cmd).await), "seen\ndone\n");
+    timeout(WAIT, serve).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_unsupported_and_oversized_images_before_spawn() {
+    let cli = Cli::new();
+    let path = cli.path().join("image.png");
+    for (bytes, expected) in [
+        (b"not an image".as_slice(), "unsupported image format"),
+        (b"GIF89a", "exceeds 2 MiB"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        if bytes == b"GIF89a" {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(2 * 1024 * 1024 + 1)
+                .unwrap();
+        }
+        let out = cli
+            .run(&[
+                "acp",
+                "connect",
+                "--image",
+                "image.png",
+                "--",
+                "missing-peer",
+            ])
+            .await;
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expected), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn plain_tool_and_sequential_prompts_without_local_config() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

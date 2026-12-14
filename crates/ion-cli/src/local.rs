@@ -107,6 +107,7 @@ pub fn config(json: bool) -> Result<()> {
         active: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         route_error: Option<String>,
+        cache_retention: ion_wire::CacheRetention,
         compaction: CompactionSettings,
         ui: UiSettings,
         enabled_models: &'a [String],
@@ -146,6 +147,7 @@ pub fn config(json: bool) -> Result<()> {
             context_window: window.or(cfg.compaction.context_window),
             ..cfg.compaction
         },
+        cache_retention: cfg.cache_retention,
         ui: cfg.ui,
         enabled_models: &cfg.enabled_models,
         default_tools: &cfg.default_tools,
@@ -170,6 +172,12 @@ pub fn config(json: bool) -> Result<()> {
         if let Some(err) = report.route_error {
             writeln!(out, "Route error: {err}")?;
         }
+        let retention = match report.cache_retention {
+            ion_wire::CacheRetention::None => "none",
+            ion_wire::CacheRetention::Short => "short",
+            ion_wire::CacheRetention::Long => "long",
+        };
+        writeln!(out, "Cache retention: {retention}")?;
         let c = report.compaction;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
         writeln!(

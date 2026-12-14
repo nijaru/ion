@@ -10,7 +10,9 @@ use super::{
     ids::{IdFormat, Ids},
     *,
 };
-use crate::{ModelId, ModelRef, ProviderId, Request, ResponsesMessage, prefix_hash_of};
+use crate::{
+    CacheRetention, ModelId, ModelRef, ProviderId, Request, ResponsesMessage, prefix_hash_of,
+};
 
 pub fn encode_request(req: &Request) -> Result<Value, WireError> {
     encode(req, req.continuation.as_ref())
@@ -50,6 +52,9 @@ pub fn encode_codex_request(req: &Request) -> Value {
 fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<Value, WireError> {
     let mut changes = Vec::new();
     let mut out = tools::encode(req, &mut changes)?;
+    if req.cache_retention == CacheRetention::Long {
+        out["prompt_cache_retention"] = json!("24h");
+    }
     out["max_output_tokens"] = json!(req.max_output);
     changes.extend(settings::encode(req, &mut out)?);
     changes.sort_by_key(|(through, _)| *through);
@@ -83,7 +88,9 @@ fn reasoning(e: Effort) -> Value {
 
 fn body<'a>(req: &Request, tools: impl IntoIterator<Item = &'a crate::ToolSpec>) -> Value {
     let mut out = json!({"model": req.model.model.0, "store": false, "stream": true});
-    if let Some(id) = &req.session_id {
+    if req.cache_retention != CacheRetention::None
+        && let Some(id) = &req.session_id
+    {
         out["prompt_cache_key"] = json!(id);
     }
     let mut tools = tools.into_iter().peekable();

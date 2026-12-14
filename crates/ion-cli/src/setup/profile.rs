@@ -195,6 +195,7 @@ impl Setup {
         let mut builder = Runtime::builder(self.client.clone(), self.model.clone())
             .cwd(&cwd)
             .identify_model(true)
+            .cache_retention(t.cache_retention.unwrap_or(self.cfg.cache_retention))
             .catalog(tools)
             .compaction(opts.compaction.clone());
         if self.reserve_subagent() {
@@ -354,6 +355,8 @@ mod tests {
             "--skill",
             "guide.md",
             "--compaction-hints",
+            "--cache-retention",
+            "long",
             "--thinking",
             "high",
             "--max-output",
@@ -385,6 +388,7 @@ mod tests {
         let p = rt.profile();
         let names: Vec<_> = p.tools.specs().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, ["compact", "find", "grep", "read"]);
+        assert_eq!(p.cache_retention, ion_wire::CacheRetention::Long);
         assert_eq!(p.effort, Some(ion_wire::Effort::High));
         assert_eq!(p.max_output, 123);
         assert_eq!(p.max_steps, 4);

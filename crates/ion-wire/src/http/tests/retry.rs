@@ -30,6 +30,7 @@ fn serve(sock: TcpListener, replies: Vec<String>) -> (String, thread::JoinHandle
 fn retries_transients_and_falls_back_with_full_input() {
     let mut req = request("openai");
     req.session_id = Some("session-a".into());
+    req.cache_retention = crate::CacheRetention::Long;
     req.store_responses = true;
     req.continuation = Some(crate::Continuation {
         scope: None,
@@ -88,7 +89,8 @@ fn retries_transients_and_falls_back_with_full_input() {
         assert!(
             bodies
                 .iter()
-                .all(|body| body.get("prompt_cache_key").is_none())
+                .all(|body| body.get("prompt_cache_key").is_none()
+                    && body.get("prompt_cache_retention").is_none())
         );
     }
 }
