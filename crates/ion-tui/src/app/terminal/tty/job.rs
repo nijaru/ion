@@ -33,7 +33,7 @@ impl<'a> Job<'a> {
 
     pub fn start(&mut self) -> io::Result<()> {
         if tcgetpgrp(&self.tty.fd) == Ok(getpgrp()) {
-            match foreground(&self.tty.fd, self.group) {
+            match foreground(self.tty.fd.get_ref(), self.group) {
                 Ok(()) => self.foreground = true,
                 Err(Errno::NOTTY | Errno::PERM | Errno::SRCH) => return Ok(()),
                 Err(err) => return Err(err.into()),
@@ -78,7 +78,7 @@ impl Drop for Job<'_> {
             self.stop();
         }
         if self.foreground {
-            let _ = foreground(&self.tty.fd, getpgrp());
+            let _ = foreground(self.tty.fd.get_ref(), getpgrp());
         }
         let _ = self.tty.guard.suspend();
     }

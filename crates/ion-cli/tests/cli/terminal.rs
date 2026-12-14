@@ -68,6 +68,28 @@ fn fullscreen(cli: &Cli, sock: &TcpListener) -> Command {
 }
 
 #[tokio::test]
+async fn paste_spanning_reads_keeps_the_following_keystrokes() {
+    let Some(sock) = listen().await else {
+        return;
+    };
+    let cli = Cli::new();
+    let mut tty = Pty::open(&mut fullscreen(&cli, &sock));
+    tty.ready().await;
+    let text = "pasted line\n".repeat(900);
+    tty.send(&format!("\x1b[200~{text}\x1b[201~suffix\r")).await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        format!("{text}suffix")
+    );
+    respond(&mut conn, &done("paste received")).await;
+    tty.until("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn fullscreen_keeps_draft_during_stream_and_restores_terminal() {
     let Some(sock) = listen().await else {
         return;

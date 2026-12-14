@@ -231,7 +231,12 @@ pub(super) async fn drive<W: Write>(
         }
 
         readers.sync(app, session);
+        #[cfg(unix)]
+        let input = tty.readable();
+        #[cfg(windows)]
+        let input = std::future::pending::<io::Result<()>>();
         tokio::select! {
+            ready = input => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             result = optional(branch.as_mut()) => {
                 branch = None;

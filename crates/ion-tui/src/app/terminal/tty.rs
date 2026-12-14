@@ -10,6 +10,7 @@ use rustix::{
     fs::{Mode, OFlags, open},
     termios::{tcgetattr, tcgetwinsize, ttyname},
 };
+use tokio::io::{Interest, unix::AsyncFd};
 
 use crate::{
     Decoder, FrameScheduler, TermEvent,
@@ -25,7 +26,7 @@ use cursor::{Paste, Reply};
 use restore::Guard;
 
 pub(super) struct Terminal {
-    fd: File,
+    fd: AsyncFd<File>,
     guard: Guard,
     modes: Modes,
     size: (u16, u16),
@@ -53,6 +54,9 @@ impl Terminal {
         let modes = Modes::default();
         let guard = Guard::new(fd.try_clone()?, saved, modes.clone())?;
         guard.enable()?;
+        // SAFETY: The owned File stays open and is never replaced during registration.
+        #[expect(unsafe_code, reason = "AsyncFd requires a stable descriptor")]
+        let fd = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?;
         let mut tty = Self {
             fd,
             guard,
@@ -73,9 +77,13 @@ impl Terminal {
     }
 
     fn enable_input(&self) -> io::Result<()> {
-        write(&self.fd, b"\x1b[?2004h", Duration::from_millis(100))?;
+        write(
+            self.fd.get_ref(),
+            b"\x1b[?2004h",
+            Duration::from_millis(100),
+        )?;
         self.modes.set(Modes::PASTE);
-        write(&self.fd, b"\x1b[>5u", Duration::from_millis(100))?;
+        write(self.fd.get_ref(), b"\x1b[>5u", Duration::from_millis(100))?;
         self.modes.set(Modes::PASTE | Modes::INLINE_KITTY);
         Ok(())
     }
@@ -87,13 +95,13 @@ impl Terminal {
     pub fn resume(&mut self) -> io::Result<Option<(u16, u16)>> {
         self.guard.enable()?;
         self.enable_input()?;
-        self.size = size(&self.fd)?;
+        self.size = size(self.fd.get_ref())?;
         Ok(self.recover_cursor())
     }
 
     pub fn editor_stdio(&self, cmd: &mut tokio::process::Command) -> io::Result<()> {
         // An editor must see a blocking tty even when Ion's stdio was redirected.
-        let path = ttyname(&self.fd, Vec::new())?;
+        let path = ttyname(self.fd.get_ref(), Vec::new())?;
         let fd = File::from(open(
             path.as_c_str(),
             OFlags::RDWR | OFlags::CLOEXEC,
@@ -115,13 +123,13 @@ impl Terminal {
         if self.probe_failed || self.paste.active || self.paste.matched != 0 {
             return None;
         }
-        let geometry = size(&self.fd).ok()?;
+        let geometry = size(self.fd.get_ref()).ok()?;
         if geometry.0 < 2 {
             return None;
         }
         let at = Instant::now() + TIMEOUT;
         self.probe_failed = true;
-        write(&self.fd, cursor::QUERY, TIMEOUT).ok()?;
+        write(self.fd.get_ref(), cursor::QUERY, TIMEOUT).ok()?;
         let mut input = Vec::new();
         let mut buf = [0; 4096];
         let mut cursor = None;
@@ -134,14 +142,17 @@ impl Terminal {
                 tv_sec: 0,
                 tv_nsec: left.subsec_nanos().into(),
             };
-            match poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&timeout)) {
+            match poll(
+                &mut [PollFd::new(self.fd.get_ref(), PollFlags::IN)],
+                Some(&timeout),
+            ) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(_) => break,
             }
             let end = buf.len() - input.len();
-            match self.fd.read(&mut buf[..end]) {
+            match self.fd.get_ref().read(&mut buf[..end]) {
                 Ok(0) => break,
                 Ok(n) => {
                     input.extend_from_slice(&buf[..n]);
@@ -168,11 +179,11 @@ impl Terminal {
             .decoder
             .awaiting_escape()
             .then(|| Instant::now() + Self::ESCAPE);
-        cursor.filter(|_| size(&self.fd).ok() == Some(geometry))
+        cursor.filter(|_| size(self.fd.get_ref()).ok() == Some(geometry))
     }
 
     pub fn output(&self) -> io::Result<File> {
-        self.fd.try_clone()
+        self.fd.get_ref().try_clone()
     }
 
     pub fn probe(fd: &File) -> Option<(u16, u16)> {
@@ -187,11 +198,17 @@ impl Terminal {
         self.size
     }
 
+    pub async fn readable(&self) -> io::Result<()> {
+        // Keep readiness until a bounded input batch actually reaches WouldBlock.
+        self.fd.readable().await?.retain_ready();
+        Ok(())
+    }
+
     pub fn read(&mut self, now: Instant, events: &mut VecDeque<TermEvent>) -> io::Result<bool> {
         if self.eof || !self.guard.active() {
             return Ok(false);
         }
-        let (w, h) = match size(&self.fd) {
+        let (w, h) = match size(self.fd.get_ref()) {
             Ok(size) => size,
             Err(e) if disconnected(&e) => return Ok(self.finish(events)),
             Err(e) => return Err(e),
@@ -204,7 +221,10 @@ impl Terminal {
         events.extend(self.early.drain(..room.min(self.early.len())));
         let mut buf = [0; 4096];
         if events.len() < FrameScheduler::INPUT_BATCH {
-            match self.fd.read(&mut buf) {
+            match self
+                .fd
+                .try_io(Interest::READABLE, |mut fd| fd.read(&mut buf))
+            {
                 Ok(0) => return Ok(self.finish(events)),
                 Ok(n) => {
                     self.paste.feed(&buf[..n]);
