@@ -166,25 +166,69 @@ impl Context<'_> {
 }
 
 pub(super) fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
-    let included = |rec: &Record| {
-        rec.seq <= rev
-            || matches!(
-                rec.entry,
-                Entry::Compaction { .. }
-                    | Entry::AuthorityUpdated { .. }
-                    | Entry::ContextPruned { .. }
-            )
-    };
-    if records.last().is_none_or(|rec| rec.seq <= rev) || records.iter().all(included) {
-        Cow::Borrowed(records)
-    } else {
-        // The journal's input revision stays frozen across attempts to deliver the same request.
-        Cow::Owned(
-            records
-                .iter()
-                .filter(|rec| included(rec))
-                .cloned()
-                .collect(),
-        )
+    if records.last().is_none_or(|rec| rec.seq <= rev) {
+        return Cow::Borrowed(records);
     }
+    // Later steering stays out of the frozen input, but a retry can still
+    // depend on a checkpoint or authority change committed after that steer.
+    let retained = |rec: &Record| {
+        matches!(
+            rec.entry,
+            Entry::Compaction { .. } | Entry::AuthorityUpdated { .. } | Entry::ContextPruned { .. }
+        )
+    };
+    let end = records.partition_point(|rec| rec.seq <= rev);
+    let (prefix, later) = records.split_at(end);
+    let Some(last) = later.iter().rposition(retained) else {
+        return Cow::Borrowed(prefix);
+    };
+    let tail = &later[..=last];
+    if tail.iter().all(retained) {
+        return Cow::Borrowed(&records[..end + tail.len()]);
+    }
+    Cow::Owned(
+        prefix
+            .iter()
+            .chain(tail.iter().filter(|r| retained(r)))
+            .cloned()
+            .collect(),
+    )
+}
+
+#[test]
+fn frozen_input_borrows_a_prefix_but_keeps_interleaved_retry_changes() {
+    use ion_core::{TurnId, WallMs};
+    use ion_wire::{Message, Role};
+
+    let turn = TurnId(1);
+    let steer = |n| Record {
+        seq: Seq(n),
+        entry: Entry::SteerAdmitted {
+            turn,
+            key: None,
+            input: Message {
+                role: Role::User,
+                parts: Vec::new(),
+            },
+            wall_ms: WallMs(n),
+        },
+    };
+    let prune = |n| Record {
+        seq: Seq(n),
+        entry: Entry::ContextPruned {
+            turn,
+            attempt: AttemptId(1),
+            keep_from: Seq(1),
+            summarize: true,
+        },
+    };
+    let records = [steer(1), prune(2), steer(3), prune(4), steer(5)];
+    let prefix = attempt_context(&records[..3], Seq(1));
+    assert!(matches!(prefix, Cow::Borrowed(_)));
+    assert_eq!(&*prefix, &records[..2]);
+    let mixed = attempt_context(&records, Seq(1));
+    assert_eq!(
+        mixed.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [Seq(1), Seq(2), Seq(4)]
+    );
 }
