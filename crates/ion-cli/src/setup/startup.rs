@@ -21,6 +21,7 @@ pub(super) enum Mode {
 
 pub(super) struct Selection {
     pub route: Option<Route>,
+    pub effort: Option<ion_wire::Effort>,
     pub provider: ModelRoute,
     pub notice: Option<String>,
 }
@@ -36,23 +37,24 @@ pub(super) fn resolve(
     let route = match binding {
         Some(binding) => {
             let saved = binding.model();
-            qualified_route(cfg, &saved.provider.0, &saved.model.0)
+            qualified_route(cfg, &saved.provider.0, &saved.model.0).map(|r| (r, None))
         }
         None => select(cfg, model),
     };
     // Keep the selected route's policy even if building its client fails.
-    let (route, err) = match route {
-        Ok(route) => match build_provider(home, &route) {
+    let (route, effort, err) = match route {
+        Ok((route, effort)) => match build_provider(home, &route) {
             Ok(client) => {
                 return Ok(Selection {
                     provider: (client, model_ref(&route)),
                     route: Some(route),
+                    effort,
                     notice: None,
                 });
             }
-            Err(err) => (Some(route), err),
+            Err(err) => (Some(route), effort, err),
         },
-        Err(err) => (None, err),
+        Err(err) => (None, None, err),
     };
     let unavailable = binding
         .map(|b| b.model().clone())
@@ -60,6 +62,7 @@ pub(super) fn resolve(
     if mode == Mode::SettleOperator && (unavailable.is_some() || model.is_none()) {
         return Ok(Selection {
             provider: unavailable_route(unavailable),
+            effort,
             route,
             notice: None,
         });
@@ -96,6 +99,7 @@ pub(super) fn resolve(
         };
         return Ok(Selection {
             provider: unavailable_route(Some(saved)),
+            effort,
             route,
             notice: Some(notice),
         });
@@ -120,6 +124,7 @@ pub(super) fn resolve(
             return Ok(Selection {
                 provider: (client, model_ref(&route)),
                 route: Some(route),
+                effort: None,
                 notice: Some(notice),
             });
         }
@@ -127,6 +132,7 @@ pub(super) fn resolve(
     Ok(Selection {
         provider: unavailable_route(None),
         route: None,
+        effort: None,
         notice: None,
     })
 }

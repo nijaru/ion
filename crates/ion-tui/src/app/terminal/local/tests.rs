@@ -84,9 +84,18 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         ..Default::default()
     };
     assert!(
-        host_action(&s, &Host, &mut app, Action::Model("priced".into()))
-            .await
-            .is_none()
+        host_action(
+            &s,
+            &Host,
+            &mut app,
+            Action::Model {
+                id: "priced".into(),
+                effort: None,
+                save: false
+            }
+        )
+        .await
+        .is_none()
     );
     assert_eq!(app.status.as_deref(), Some("Model: priced"));
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
@@ -104,7 +113,17 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     assert!(row.contains("0/262k · ↑42 ↓0"));
     assert!(!row.contains('$'));
     assert!(row.ends_with("priced · high"));
-    host_action(&s, &Host, &mut app, Action::Model("unknown".into())).await;
+    host_action(
+        &s,
+        &Host,
+        &mut app,
+        Action::Model {
+            id: "unknown".into(),
+            effort: None,
+            save: false,
+        },
+    )
+    .await;
     assert_eq!(s.settings().await.unwrap().context_window, None);
     let row = line(&app);
     assert!(row.contains("↑42 ↓0"));

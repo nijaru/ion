@@ -75,14 +75,23 @@ impl ModelSwitch {
         session: &Session,
         (client, model): ModelRoute,
         meta: ModelMeta,
+        effort: Option<Effort>,
         tools: Option<ToolUpdate>,
     ) -> Result<Self, String> {
+        if let Some(level) = effort
+            && !meta.levels().any(|e| e == Some(level))
+        {
+            return Err(format!(
+                "Thinking level {} is unsupported by this model",
+                level.label()
+            ));
+        }
         session
             .set_model(
                 client,
                 model,
                 meta.context_window,
-                meta.default_effort,
+                effort.or(meta.default_effort),
                 tools,
             )
             .await
@@ -225,13 +234,9 @@ pub trait TuiHost {
         Ok(Vec::new())
     }
 
-    /// A known provider prefix must not silently route through a different provider.
-    fn known_provider(&self, provider: &str, rows: &[PickerRow<String>]) -> bool {
-        rows.iter().any(|row| {
-            row.id
-                .split_once('/')
-                .is_some_and(|(p, _)| p.eq_ignore_ascii_case(provider))
-        })
+    /// Include offline identities for direct lookup without expanding the default picker.
+    fn model_candidates(&self) -> Result<Vec<PickerRow<String>>, String> {
+        self.models()
     }
 
     fn execution_summary(&self) -> Option<&str> {
@@ -352,6 +357,7 @@ pub trait TuiHost {
         &self,
         session: &Session,
         id: &str,
+        effort: Option<Effort>,
         save: bool,
     ) -> Result<ModelSwitch, String> {
         if save {
@@ -359,7 +365,7 @@ pub trait TuiHost {
         }
         let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
-        ModelSwitch::apply(session, route, meta, None).await
+        ModelSwitch::apply(session, route, meta, effort, None).await
     }
 
     fn save_model_effort(&self, _model: &ModelRef, _effort: Option<Effort>) -> Result<(), String> {

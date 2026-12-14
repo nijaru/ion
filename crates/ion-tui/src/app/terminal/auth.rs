@@ -94,7 +94,7 @@ async fn signed_in(
         && session.passive_authority().await?.is_none()
         && let Some(id) = host.default_model_for(provider)
     {
-        msg = match select_model(session, host, app, &id, true).await {
+        msg = match select_model(session, host, app, &id, None, true).await {
             Ok(()) => login_notice(
                 host,
                 &session.settings().await?.model,

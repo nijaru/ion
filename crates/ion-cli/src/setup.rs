@@ -122,12 +122,13 @@ impl Setup {
         let startup::Selection {
             route,
             provider: (client, model),
+            effort,
             notice,
         } = startup::resolve(&home, &cfg, cli.model.as_deref(), binding, mode)?;
         let route = route.as_ref();
         let route_window = route.and_then(Route::effective_context_window);
         if opts.tuning.thinking.is_none() {
-            opts.effort = route.and_then(Route::supported_default_effort);
+            opts.effort = effort.or_else(|| route.and_then(Route::supported_default_effort));
         }
         check_effort(route, opts.effort)?;
         let mut env = ChildEnv::default();
@@ -538,46 +539,35 @@ fn known_provider<'a>(provider: &str, ids: impl Iterator<Item = &'a str>) -> boo
         .any(|id| id.eq_ignore_ascii_case(provider))
 }
 
-pub(crate) fn select(cfg: &Config, model: Option<&str>) -> Result<Route> {
+fn select(cfg: &Config, model: Option<&str>) -> Result<(Route, Option<Effort>)> {
     let Some(spec) = model else {
-        return Ok(cfg.active.clone().ok_or(ConfigError::NoRoute)?);
+        return Ok((cfg.active.clone().ok_or(ConfigError::NoRoute)?, None));
     };
-    if let Some((provider, model)) = spec.split_once('/') {
+    let routes: Vec<_> = cfg.catalog().collect();
+    let ids: Vec<_> = routes
+        .iter()
+        .map(|r| format!("{}/{}", r.provider, r.model))
+        .collect();
+    let query = ion_tui::ModelQuery::resolve(spec, ids.iter().map(String::as_str));
+    let name = query.name;
+    let route = if !query.matches.is_empty() {
+        unique_model(
+            name,
+            query.matches.iter().map(|&i| routes[i].clone()).collect(),
+        )?
+    } else if let Some((provider, model)) = name.split_once('/') {
         if provider.is_empty() || model.is_empty() {
             return Err(input("--model must be PROVIDER/MODEL or a model ID").into());
         }
-        let mut qualified = Vec::new();
-        for route in cfg.catalog() {
-            if route.provider == provider && route.model == model {
-                return Ok(route);
-            }
-            if route.provider.eq_ignore_ascii_case(provider)
-                && route.model.eq_ignore_ascii_case(model)
-            {
-                qualified.push(route);
-            }
-        }
-        if !qualified.is_empty() {
-            return unique_model(spec, qualified);
-        }
-        // A known provider prefix is an explicit route, not a fuzzy model search.
-        if known_provider(provider, cfg.routes().map(|r| r.provider.as_str())) {
-            return qualified_route(cfg, provider, model);
-        }
-    }
-
-    let query = spec.to_ascii_lowercase();
-    let mut exact = Vec::new();
-    let mut partial = Vec::new();
-    for route in cfg.catalog() {
-        let model = route.model.to_ascii_lowercase();
-        if model == query {
-            exact.push(route);
-        } else if !spec.contains('/') && !query.is_empty() && model.contains(&query) {
-            partial.push(route);
-        }
-    }
-    unique_model(spec, if exact.is_empty() { partial } else { exact })
+        qualified_route(cfg, provider, model)?
+    } else {
+        let folded = name.to_ascii_lowercase();
+        let partial = routes
+            .into_iter()
+            .filter(|r| !folded.is_empty() && r.model.to_ascii_lowercase().contains(&folded));
+        unique_model(name, partial.collect())?
+    };
+    Ok((route, query.effort))
 }
 
 fn unique_model(spec: &str, mut matches: Vec<Route>) -> Result<Route> {

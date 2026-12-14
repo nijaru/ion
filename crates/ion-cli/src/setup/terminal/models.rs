@@ -2,16 +2,20 @@ use std::collections::BTreeSet;
 
 use ion_coding::{
     auth::{AuthStore, CODEX_PROVIDER_ID},
-    config::{Config, PROVIDERS, Route, catalog_models},
+    config::{PROVIDERS, Route, catalog_models},
 };
 use ion_tui::{PickerRow, UNCONFIGURED_PROVIDER};
 
 use super::{Host, route_id};
 
 impl Host<'_> {
-    pub(super) fn model_rows(&self, cfg: &Config) -> Result<Vec<PickerRow<String>>, String> {
+    pub(super) fn model_rows(
+        &self,
+        include_offline: bool,
+    ) -> Result<Vec<PickerRow<String>>, String> {
         let mut seen = BTreeSet::new();
         let s = self.setup;
+        let cfg = &s.home.load().map_err(|err| err.to_string())?;
         let mut cached = Vec::new();
         let mut conflicts = Vec::new();
         {
@@ -74,7 +78,7 @@ impl Host<'_> {
                     .flatten()
                     .is_some_and(|c| c.ready())
             };
-            if !ready {
+            if !ready && !include_offline {
                 continue;
             }
             for (model, _) in catalog_models(p.id) {
@@ -83,7 +87,7 @@ impl Host<'_> {
                     rows.push(PickerRow {
                         label: id.clone(),
                         id,
-                        available: true,
+                        available: ready,
                     });
                 }
             }

@@ -22,6 +22,31 @@ impl TuiApp {
             .map(|menu| menu.token)
     }
 
+    pub(in crate::app) fn load_models(
+        &mut self,
+        token: u64,
+        host: &impl crate::TuiHost,
+        refresh: Option<Result<(), String>>,
+    ) {
+        let rows = if let Some(menu) = self.menu.as_ref().filter(|m| !m.query.is_empty()) {
+            host.model_candidates().and_then(|rows| {
+                let found = crate::ModelQuery::resolve(
+                    menu.query.trim(),
+                    rows.iter().map(|r| r.id.as_str()),
+                );
+                // Reveal unavailable catalog entries only when they explain an ambiguity.
+                if found.matches.len() > 1 {
+                    Ok(rows)
+                } else {
+                    host.models()
+                }
+            })
+        } else {
+            host.models()
+        };
+        self.model_rows(token, rows, refresh);
+    }
+
     pub(in crate::app) fn model_rows(
         &mut self,
         token: u64,
@@ -59,8 +84,16 @@ impl TuiApp {
     }
 }
 
+pub(super) fn resolve<'a>(rows: &[PickerRow<Choice>], query: &'a str) -> crate::ModelQuery<'a> {
+    let ids = rows.iter().map(|r| match &r.id {
+        Choice::Model(id) => id.as_str(),
+        _ => "",
+    });
+    crate::ModelQuery::resolve(query, ids)
+}
+
 pub(super) fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
-    let literal = query.trim();
+    let literal = resolve(rows, query.trim()).name;
     let folded = literal.to_lowercase();
     let query = folded.as_str();
     let terms: Vec<_> = query
@@ -195,6 +228,40 @@ mod tests {
         let rows = Choice::rows(["local/a", "local/A"].map(row).to_vec(), Choice::Model);
         for query in ["local/A", "local/a"] {
             assert_eq!(rank(&rows, query)[0].label, query);
+        }
+    }
+
+    #[test]
+    fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
+        for literal in [false, true] {
+            let mut app = TuiApp::new(80, 24);
+            app.start_models("same:low");
+            let token = app.models_request().unwrap();
+            let mut rows = vec![row("local/same"), row("peer/same")];
+            app.model_rows(token, Ok(rows.clone()), None);
+            if literal {
+                rows.push(row("local/same:low"));
+            }
+            app.model_rows(token, Ok(rows), Some(Ok(())));
+            app.render(
+                std::time::Instant::now(),
+                &mut crate::ShadowDiff::new(Vec::new()),
+            )
+            .unwrap();
+            app.key(Key::Enter);
+            assert_eq!(
+                app.next_action(),
+                Some(crate::Action::Model {
+                    id: if literal {
+                        "local/same:low"
+                    } else {
+                        "local/same"
+                    }
+                    .into(),
+                    effort: (!literal).then_some(ion_wire::Effort::Low),
+                    save: false,
+                })
+            );
         }
     }
 

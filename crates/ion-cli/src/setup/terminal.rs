@@ -218,10 +218,13 @@ impl<'a> Host<'a> {
         let cfg = setup.home.load()?;
         let explicit = target.saved().and(self.cli.model.as_deref());
         let binding = target.saved().and_then(|s| s.model.as_ref());
+        let mut suffix = None;
         let model = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
             Some(binding.model().clone())
         } else if let Some(spec) = explicit {
-            Some(model_ref(&super::select(&cfg, Some(spec))?))
+            let (route, effort) = super::select(&cfg, Some(spec))?;
+            suffix = effort;
+            Some(model_ref(&route))
         } else if target.saved().is_none() && !settings.model_available {
             cfg.active.as_ref().map(model_ref)
         } else {
@@ -235,12 +238,12 @@ impl<'a> Host<'a> {
             .and_then(|r| self.client(r).ok())
             .unwrap_or_else(|| unavailable_route(model));
         let window = route.as_ref().and_then(Route::effective_context_window);
-        setup.opts.effort = if setup.model == settings.model {
+        setup.opts.effort = if setup.model == settings.model && suffix.is_none() {
             settings.effort
         } else {
             match self.cli.tuning.thinking {
                 Some(level) => Some(level.effort()),
-                None => route.as_ref().and_then(Route::supported_default_effort),
+                None => suffix.or_else(|| route.as_ref().and_then(Route::supported_default_effort)),
             }
         };
         super::check_effort(route.as_ref(), setup.opts.effort)?;
@@ -309,12 +312,11 @@ impl TuiHost for Host<'_> {
     }
 
     fn models(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
-        let cfg = self.setup.home.load().map_err(|err| err.to_string())?;
-        self.model_rows(&cfg)
+        self.model_rows(false)
     }
 
-    fn known_provider(&self, provider: &str, rows: &[PickerRow<String>]) -> bool {
-        models::known_provider(provider, rows)
+    fn model_candidates(&self) -> std::result::Result<Vec<PickerRow<String>>, String> {
+        self.model_rows(true)
     }
 
     fn execution_summary(&self) -> Option<&str> {
@@ -531,6 +533,7 @@ impl TuiHost for Host<'_> {
         &self,
         session: &Session,
         id: &str,
+        effort: Option<Effort>,
         save: bool,
     ) -> std::result::Result<ModelSwitch, String> {
         let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
@@ -545,7 +548,7 @@ impl TuiHost for Host<'_> {
         let (tools, next) = self
             .prepare_tools(session, cfg, &route)
             .map_err(|e| e.to_string())?;
-        let selected = ModelSwitch::apply(session, client, meta, tools).await;
+        let selected = ModelSwitch::apply(session, client, meta, effort, tools).await;
         let retired = self
             .retire(next, selected.is_ok())
             .await

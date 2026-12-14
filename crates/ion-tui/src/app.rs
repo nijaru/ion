@@ -76,8 +76,11 @@ pub enum Action {
         models: Vec<String>,
     },
     FindModel(String),
-    Model(String),
-    SaveModel(String),
+    Model {
+        id: String,
+        effort: Option<Effort>,
+        save: bool,
+    },
     ShowLogin,
     ShowLogout,
     Login(String),

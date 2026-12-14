@@ -5,6 +5,8 @@ pub mod composer;
 mod display;
 pub mod input;
 mod list;
+mod models;
+pub use models::ModelQuery;
 pub mod picker;
 pub mod screen;
 pub mod view;

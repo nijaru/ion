@@ -192,6 +192,50 @@ async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_overri
 }
 
 #[tokio::test]
+async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    for model in [
+        "vendor/model:free",
+        "vendor/model:high",
+        "vendor/model",
+        "Test",
+        "test",
+    ] {
+        success(
+            cli.run(&["use", "local", model, "--wire", "chat", "--endpoint", &url])
+                .await,
+        );
+    }
+    for (spec, thinking, model, effort) in [
+        ("vendor/model:high", None, "vendor/model:high", None),
+        (
+            "vendor/model:free:high",
+            None,
+            "vendor/model:free",
+            Some("high"),
+        ),
+        ("local/Test:high", Some("low"), "Test", Some("low")),
+        ("local/test:low", Some("off"), "test", None),
+        ("vendor/model:off", None, "vendor/model", None),
+    ] {
+        let mut args = vec!["--no-session", "--model", spec, "-p", "fixture"];
+        if let Some(level) = thinking {
+            args.extend(["--thinking", level]);
+        }
+        let (_, req) = capture(&cli, &sock, &args, "").await;
+        assert_eq!(req["model"], model);
+        assert_eq!(req["reasoning_effort"].as_str(), effort);
+    }
+    for spec in ["test", "LOCAL/TEST:low", "gpt-6.3-astra"] {
+        let out = cli.run(&["--model", spec, "-p", "fixture"]).await;
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous model"));
+    }
+}
+
+#[tokio::test]
 async fn model_selection_accepts_literal_slashes_without_rebinding_saved_routes() {
     let Some(sock) = listen().await else { return };
     let cli = Cli::new();

@@ -545,8 +545,11 @@ impl TuiApp {
                 return true;
             };
             let action = match choice {
-                Choice::Model(id) if save => Action::SaveModel(id),
-                Choice::Model(id) => Action::Model(id),
+                Choice::Model(id) => Action::Model {
+                    id,
+                    effort: models::resolve(&menu.all_rows, menu.query.trim()).effort,
+                    save,
+                },
                 Choice::Thinking(level) if save => Action::SaveThinking(level),
                 Choice::Thinking(level) => Action::Think(level),
                 Choice::Session(id) => Action::Switch(id),

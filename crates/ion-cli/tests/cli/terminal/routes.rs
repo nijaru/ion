@@ -203,6 +203,73 @@ async fn model_cycle_follows_the_first_matching_pattern_in_both_directions() {
 }
 
 #[tokio::test]
+async fn model_suffix_switches_effort_without_overriding_literal_ids_or_defaults() {
+    let Some(sock) = listen().await else { return };
+    let cli = Cli::new();
+    let addr = sock.local_addr().unwrap();
+    let mut base = route("vendor/model", addr);
+    base.default_effort = Some(Effort::Medium);
+    let home = save(&cli, vec![base.clone(), route("vendor/model:high", addr)]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    for (spec, model, effort) in [
+        ("vendor/model:high", "vendor/model:high", None),
+        ("vendor/model:low", "vendor/model", Some("low")),
+        ("local/vendor/model:off", "vendor/model", None),
+    ] {
+        tty.send(&format!("/model {spec}\rcheck\r")).await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(req["model"], model);
+        assert_eq!(req["reasoning_effort"].as_str(), effort);
+        say(&mut conn, "checked").await;
+        tty.until("checked").await;
+    }
+    assert_eq!(active(&home), base);
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn unsupported_suffix_is_rejected_before_switching() {
+    let cli = Cli::new();
+    let first = route("first", "127.0.0.1:1");
+    let mut second = route("gemini-4-argon", "127.0.0.1:1");
+    second.wire = WireFormat::Gemini;
+    save(&cli, vec![first, second]);
+    let spec = "local/gemini-4-argon:xhigh";
+    let out = cli.run(&["--model", spec, "-p", "fixture"]).await;
+    assert!(!out.status.success());
+    let msg = "Thinking level xhigh is unsupported";
+    assert!(String::from_utf8_lossy(&out.stderr).contains(msg));
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send(&format!("/model {spec}\r")).await;
+    tty.until(msg).await;
+    tty.check_model("local/first").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn bare_model_stays_ambiguous_without_catalog_credentials() {
+    let cli = Cli::new();
+    save(
+        &cli,
+        vec![
+            route("first", "127.0.0.1:1"),
+            route("gpt-6.3-astra", "127.0.0.1:1"),
+        ],
+    );
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("/model gpt-6.3-astra:low\r").await;
+    tty.until("Model (").await;
+    tty.until("openai/gpt-6.3-astra").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn qualified_model_preserves_case_when_folded_ids_collide() {
     let cli = Cli::new();
     let home = save(

@@ -57,7 +57,7 @@ pub struct Cli {
     pub timeout: Option<u64>,
     #[command(flatten)]
     pub tuning: Tuning,
-    /// Select a qualified route, unique model ID, or substring for this invocation.
+    /// Select a route, unique model ID, or substring. Optional :effort yields to --thinking.
     #[arg(
         id = "route_override",
         long = "model",

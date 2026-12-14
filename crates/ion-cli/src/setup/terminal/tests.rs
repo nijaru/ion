@@ -119,7 +119,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .unwrap();
     };
     edit("find", "ION_TEST_FIRST_KEY");
-    host.switch_model(&session, "local/second", false)
+    host.switch_model(&session, "local/second", None, false)
         .await
         .unwrap();
     assert_eq!(names(), ["grep", "read", "subagent"]);
@@ -652,6 +652,12 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     );
     assert_eq!(host.model_meta(&setup.model).context_window, Some(262_144));
     let rows = host.models().unwrap();
+    assert!(
+        host.model_candidates()
+            .unwrap()
+            .iter()
+            .any(|r| r.id.starts_with("openai/") && !r.available)
+    );
     assert_eq!(
         rows.iter()
             .map(|r| (r.id.as_str(), r.available))
@@ -817,7 +823,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let path = reopened.history_path().unwrap().to_owned();
     let stale = Saved::read(&path).unwrap();
     let rev = reopened.status().await.unwrap().0;
-    host.switch_model(&reopened, "desktop/alt-model", false)
+    host.switch_model(&reopened, "desktop/alt-model", None, false)
         .await
         .unwrap()
         .saved

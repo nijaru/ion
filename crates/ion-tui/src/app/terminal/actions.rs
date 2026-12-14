@@ -68,29 +68,6 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
     Ok(rows[i].id.clone())
 }
 
-fn exact<'a>(
-    host: &impl TuiHost,
-    rows: &'a [crate::PickerRow<String>],
-    query: &str,
-) -> Option<&'a str> {
-    let qualified = query
-        .split_once('/')
-        .is_some_and(|(p, _)| host.known_provider(p, rows));
-    if qualified && let Some(row) = rows.iter().find(|row| row.id == query) {
-        return row.available.then_some(row.id.as_str());
-    }
-    let mut matches = rows.iter().filter(|row| {
-        let id = if qualified {
-            row.id.as_str()
-        } else {
-            row.id.split_once('/').map_or("", |(_, model)| model)
-        };
-        id.eq_ignore_ascii_case(query)
-    });
-    let row = matches.next()?;
-    (row.available && matches.next().is_none()).then_some(row.id.as_str())
-}
-
 pub(super) async fn host_action(
     session: &Session,
     host: &impl TuiHost,
@@ -116,14 +93,26 @@ async fn change(
 ) -> Result<Option<SessionSwitch>, String> {
     let action = match action {
         Action::FindModel(query) => {
-            if let Some(id) = exact(host, &host.models()?, &query) {
-                Action::Model(id.to_owned())
+            let rows = host.model_candidates()?;
+            let found = crate::ModelQuery::resolve(&query, rows.iter().map(|r| r.id.as_str()));
+            if let [i] = found.matches.as_slice()
+                && rows[*i].available
+            {
+                Action::Model {
+                    id: rows[*i].id.clone(),
+                    effort: found.effort,
+                    save: false,
+                }
             } else {
                 app.start_models(&query);
                 return Ok(None);
             }
         }
-        Action::CycleModel { backward } => Action::Model(cycle(app, host, backward)?),
+        Action::CycleModel { backward } => Action::Model {
+            id: cycle(app, host, backward)?,
+            effort: None,
+            save: false,
+        },
         action => action,
     };
     match action {
@@ -142,8 +131,9 @@ async fn change(
             }
             app.model_scope = Some(models);
         }
-        Action::Model(id) => select_model(session, host, app, &id, false).await?,
-        Action::SaveModel(id) => select_model(session, host, app, &id, true).await?,
+        Action::Model { id, effort, save } => {
+            select_model(session, host, app, &id, effort, save).await?
+        }
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
             app.status = Some(match name.as_str() {
@@ -331,9 +321,10 @@ pub(super) async fn select_model(
     host: &impl TuiHost,
     app: &mut TuiApp,
     id: &str,
+    effort: Option<ion_wire::Effort>,
     save: bool,
 ) -> Result<(), String> {
-    let selected = host.switch_model(session, id, save).await?;
+    let selected = host.switch_model(session, id, effort, save).await?;
     let settings = session.settings().await.map_err(notice)?;
     apply_model(app, host, settings, selected.meta);
     app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");

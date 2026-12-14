@@ -381,7 +381,7 @@ mod local {
             let request = app.models_request();
             if models_load.as_ref().map(|(id, _)| *id) != request {
                 models_load = request.and_then(|id| {
-                    app.model_rows(id, host.models(), None);
+                    app.load_models(id, host, None);
                     app.models_request().map(|id| {
                         let refresh =
                             tokio::time::timeout(Duration::from_secs(15), host.discover_models());
@@ -607,7 +607,7 @@ mod local {
                 } => {
                     models_load = None;
                     let result = refresh.unwrap_or_else(|_| Err("Model refresh timed out; showing saved and cached models".into()));
-                    app.model_rows(id, host.models(), Some(result));
+                    app.load_models(id, host, Some(result));
                 }
                 (req, page) = async {
                     match &mut log_page {

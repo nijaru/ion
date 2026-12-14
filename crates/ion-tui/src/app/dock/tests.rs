@@ -690,6 +690,13 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
     let frame = out.shadow().unwrap();
     assert!(row(frame, 13).contains("Esc close"));
     app.step(TermEvent::Key(Key::Enter), None).unwrap();
-    assert_eq!(app.next_action(), Some(Action::Model("beta/two".into())));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Model {
+            id: "beta/two".into(),
+            effort: None,
+            save: false
+        })
+    );
     assert_eq!(app.composer.text(), "draft stays safe");
 }
