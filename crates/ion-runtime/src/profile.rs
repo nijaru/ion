@@ -194,7 +194,7 @@ impl RuntimeProfile {
         Ok(())
     }
 
-    fn replay_source(&self) -> ReplaySource {
+    pub(crate) fn replay_source(&self) -> ReplaySource {
         ReplaySource {
             model: self.model.clone(),
             api: self.provider.wire_format(),

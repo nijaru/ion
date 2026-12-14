@@ -103,34 +103,28 @@ impl Context<'_> {
         &self,
         mode: &Mode,
         instructions: Option<String>,
-    ) -> Result<Option<(CompactionPlan, Option<Entry>)>, RuntimeError> {
+    ) -> Result<Option<(CompactionPlan, usize)>, RuntimeError> {
         let cfg = self.profile.clone();
-        let desired = cfg.model_context();
         let forced = instructions.is_some() || !matches!(mode, Mode::BeforeModel(..));
-        let overflow = mode.overflow();
         self.port
             .call(move |s| {
-                let budget = Budget::new(s, desired, &cfg, overflow)?;
-                let records = &budget.records;
+                // Only settled turns determine the cut. Budget the retained tail at commit.
+                let records = s.context();
                 let mut context = cfg.context.clone();
-                context.max_input_bytes = budget.limit.saturating_add(context.reply_reserve_bytes);
                 if forced {
                     context.keep_recent_turns = 0;
                 } else if let Some(limit) = cfg.compaction.input_tokens() {
                     let keep = cfg.compaction.keep_recent_tokens.min(limit / 2);
-                    context.keep_recent_turns =
-                        context
-                            .keep_recent_turns
-                            .max(recent_turns(records, &budget.source, keep));
+                    context.keep_recent_turns = context.keep_recent_turns.max(recent_turns(
+                        records,
+                        &cfg.replay_source(),
+                        keep,
+                    ));
                 }
-                let Some(plan) =
+                Ok(
                     prepare_compaction_prefix(records, &context, instructions.as_deref())
-                else {
-                    return Ok(None);
-                };
-                let fallback =
-                    plan_compaction(records, &budget.source, &context, budget.checkpoint);
-                Ok(Some((plan, fallback)))
+                        .map(|plan| (plan, context.keep_recent_turns)),
+                )
             })
             .await
     }
@@ -138,7 +132,7 @@ impl Context<'_> {
     pub async fn save(
         &self,
         summary: Option<Entry>,
-        fallback: Option<Entry>,
+        keep_recent_turns: usize,
         overflow: Option<AttemptId>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let p = self.profile.clone();
@@ -148,10 +142,16 @@ impl Context<'_> {
                 let budget = Budget::new(s, desired, &p, overflow)?;
                 let rev = budget.rev;
                 let item = summary
+                    .filter(|e| budget.fits(e))
                     .map(|e| (e, CompactOutcome::Compacted))
-                    .into_iter()
-                    .chain(fallback.map(|e| (e, CompactOutcome::LocalFallback)))
-                    .find(|(entry, _)| budget.fits(entry));
+                    .or_else(|| {
+                        let mut cfg = p.context.clone();
+                        cfg.keep_recent_turns = keep_recent_turns;
+                        cfg.max_input_bytes = budget.limit.saturating_add(cfg.reply_reserve_bytes);
+                        plan_compaction(&budget.records, &budget.source, &cfg, budget.checkpoint)
+                            .filter(|e| budget.fits(e))
+                            .map(|e| (e, CompactOutcome::LocalFallback))
+                    });
                 let Some((entry, outcome)) = item else {
                     return Ok(None);
                 };

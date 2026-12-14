@@ -101,7 +101,7 @@ pub(super) async fn request(
             Some(_) => return Err(err),
             None => backoff(p.retry.initial_delay, retry),
         };
-        publish(sink, &LiveTail::default()).await?;
+        publish(sink, &LiveTail::default())?;
         cancelled(cancel, sleep(delay)).await?;
     }
     stream(provider, req, sink, cancel).await
@@ -135,7 +135,7 @@ async fn stream(
             let ev = tokio::select! {
                 biased;
                 () = sleep_until(at), if dirty => {
-                    publish(sink, &live).await?;
+                    publish(sink, &live)?;
                     dirty = false;
                     at = Instant::now() + Duration::from_millis(16);
                     continue;
@@ -144,6 +144,11 @@ async fn stream(
             };
             let Some(ev) = ev else { break };
             match ev? {
+                StreamEvent::Done(mut resp) => {
+                    resp.bind_replay(&source);
+                    return Ok(resp);
+                }
+                _ if sink.is_none() => continue,
                 StreamEvent::TextDelta(text) => append(&mut live.text, &text),
                 StreamEvent::ReasoningDelta(text) => append(&mut live.reasoning, &text),
                 StreamEvent::ToolCallDelta {
@@ -157,12 +162,8 @@ async fn stream(
                     }
                 }
                 StreamEvent::ToolCallDelta { .. } => continue,
-                StreamEvent::Done(mut resp) => {
-                    resp.bind_replay(&source);
-                    return Ok(resp);
-                }
             }
-            dirty = sink.is_some();
+            dirty = true;
         }
         Err(WireError::TruncatedStream(
             "model stream ended without Done".into(),
@@ -171,7 +172,7 @@ async fn stream(
     cancelled(cancel, run).await?
 }
 
-async fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), WireError> {
+fn publish(sink: Option<(&Port, TurnId)>, live: &LiveTail) -> Result<(), WireError> {
     if let Some((port, turn)) = sink {
         port.try_live(turn, live.clone())
             .map_err(|err| WireError::Transport(err.to_string()))?;
