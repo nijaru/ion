@@ -227,3 +227,27 @@ fn label(target: &TreeTarget, tip: bool) -> String {
         format!("{short} · (revision {})", target.through.0)
     }
 }
+
+pub(super) fn target(
+    dir: &std::path::Path,
+    point: TreeTarget,
+) -> crate::Result<crate::setup::Target> {
+    use crate::setup::{Target, input, reopen::branch_target};
+    let TreeTarget {
+        journal: src,
+        through,
+        session,
+        sig,
+        ..
+    } = point;
+    let history = SqliteHistory::open(&src)?;
+    let cut = history.fork_cut(through)?;
+    if cut.session != session || cut.digest != sig {
+        return Err(input("Tree point changed; list sessions again").into());
+    }
+    // The picker already prefers an existing journal at this cut.
+    if history.rev()? == through {
+        return Target::listed(dir, branch_target(&src, cut.session, through)?);
+    }
+    Target::fork(src, &history, cut)
+}

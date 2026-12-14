@@ -11,7 +11,7 @@ use ion_core::{
 use ion_tui::SessionTarget;
 use ion_wire::ModelRef;
 
-use super::{input, terminal::sessions::recent, workspace};
+use super::{input, recent, workspace};
 use crate::Result;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -175,7 +175,7 @@ impl Target {
         cwd: PathBuf,
         interactive: bool,
     ) -> Result<(PathBuf, Self, Option<&'static str>)> {
-        if let Some(row) = recent(
+        if let Some(row) = recent::list(
             &home.sessions(),
             Some(&cwd),
             &ion_runtime::CancellationToken::new(),

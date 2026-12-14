@@ -5,7 +5,7 @@ use std::{fs, sync::Arc};
 use clap::Parser;
 use ion_coding::{
     ChildEnv,
-    config::{Config, IonHome, Route, UiSettings},
+    config::{Config, IonHome, Provider, Route, UiSettings},
     mcp::McpConfig,
 };
 use ion_core::Seq;
@@ -13,7 +13,9 @@ use ion_runtime::ScriptedProvider;
 use ion_wire::{ContentPart, Effort, Response, StopReason, http::WireFormat};
 
 use super::*;
+use crate::setup::{Open, Target, model_ref};
 use crate::setup::{profile::Options, reopen::Saved};
+use ion_tui::ModelPricing;
 
 #[tokio::test]
 async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {

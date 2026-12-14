@@ -3,38 +3,31 @@ use std::{
     io::{self, IsTerminal},
     path::PathBuf,
     sync::Mutex,
-    time::SystemTime,
 };
 
 use ion_coding::{
     auth::CODEX_PROVIDER_ID,
-    config::{ConfigError, Provider, Route, default_model},
+    config::{ConfigError, default_model},
 };
-use ion_core::{Seq, SqliteHistory};
 use ion_runtime::Session;
 use ion_tui::{
-    ForkTarget, ModelMeta, ModelPricing, ModelRoute, ModelSwitch, PickerRow, SessionRows,
-    SessionSwitch, SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost,
-    UNCONFIGURED_PROVIDER, UiPrefs, unavailable_route,
+    ForkTarget, ModelMeta, ModelRoute, ModelSwitch, PickerRow, SessionRows, SessionSwitch,
+    SessionTarget, SkillCommand, TreeSource, TreeTarget, TuiHost, UiPrefs, unavailable_route,
 };
 use ion_wire::{Effort, ModelRef};
 
 use crate::{
-    Result,
     args::{Cli, Tuning},
     auth,
 };
 
-use super::{
-    Open, Setup, Target, ToolScope, build_provider, discover, input, model_ref,
-    reopen::{branch_target, route_id},
-};
+use super::{Setup, ToolScope, build_provider, discover, reopen::route_id};
 
 mod models;
-pub(super) mod sessions;
+mod routes;
+mod sessions;
 mod tools;
 mod tree;
-use sessions::recent;
 
 pub struct Host<'a> {
     setup: &'a Setup,
@@ -72,196 +65,6 @@ impl<'a> Host<'a> {
             prefs: Cell::new(prefs),
             discovered: Mutex::default(),
         }
-    }
-
-    fn route(&self, id: &str, summary: bool) -> Option<Route> {
-        let (provider, model) = id.split_once('/')?;
-        self.scope
-            .borrow()
-            .current()
-            .route(provider, model, summary)
-    }
-
-    fn route_in(&self, cfg: &super::Config, provider: &str, model: &str) -> Option<Route> {
-        let cache = self.discovered.lock().ok()?;
-        let configured = cfg.route(provider, model);
-        let found = cache
-            .routes(cfg)
-            .find(|r| r.provider == provider && r.model == model);
-        if let Some(mut route) = configured.cloned() {
-            route.context_window = route
-                .context_window
-                .or(found.and_then(|r| r.context_window));
-            return Some(route);
-        }
-        found
-            .cloned()
-            .or_else(|| Provider::find(provider).map(|p| p.route(model)))
-    }
-
-    fn client(&self, route: &Route) -> std::result::Result<ModelRoute, String> {
-        let client = build_provider(&self.setup.home, route).map_err(|err| err.to_string())?;
-        Ok((client, model_ref(route)))
-    }
-
-    fn configured(&self, id: &str) -> Result<(super::Config, Route)> {
-        let cfg = self.setup.home.load()?;
-        let route = id
-            .split_once('/')
-            .and_then(|(p, m)| self.route_in(&cfg, p, m));
-        self.scope.borrow_mut().observe(&cfg, route.as_ref());
-        let route =
-            route.ok_or_else(|| input(format!("unknown route {id}; configure it with ion use")))?;
-        Ok((cfg, route))
-    }
-
-    fn meta(&self, cfg: &super::Config, route: Option<&Route>) -> ModelMeta {
-        let window = route.and_then(Route::effective_context_window);
-        ModelMeta {
-            context_window: super::profile::context_window(
-                self.setup.opts.tuning.context_window,
-                window,
-                &cfg.compaction,
-            ),
-            default_effort: route.and_then(Route::supported_default_effort),
-            efforts: route.map(Route::supported_efforts),
-            pricing: route
-                .and_then(|r| r.effective_pricing())
-                .map(|p| ModelPricing {
-                    input: p.input,
-                    output: p.output,
-                    cache_read: p.cache_read,
-                    cache_write: p.cache_write,
-                }),
-        }
-    }
-
-    fn remember(&self, selected: Route, save: bool) -> std::result::Result<(), String> {
-        self.setup
-            .home
-            .update_config(|cfg| -> Result<()> {
-                let current = self.route_in(cfg, &selected.provider, &selected.model);
-                if current.as_ref() != Some(&selected) {
-                    return Err(input("route changed during selection").into());
-                }
-                if save {
-                    cfg.select_route(selected);
-                } else {
-                    cfg.update_route(selected);
-                }
-                Ok(())
-            })
-            .map_err(|err| err.to_string())
-    }
-
-    async fn branch(
-        &self,
-        current: &Session,
-        before: Option<Seq>,
-    ) -> std::result::Result<SessionSwitch, String> {
-        let binding = current.history_binding().ok_or_else(|| {
-            let action = if before.is_some() {
-                "Forking"
-            } else {
-                "Cloning"
-            };
-            format!("{action} requires a saved session")
-        })?;
-        let target = tokio::task::spawn_blocking(move || -> Result<_> {
-            let history = binding.open()?;
-            let through = match before {
-                Some(seq) => history
-                    .settled_signatures(Seq(seq.0.saturating_sub(1)))?
-                    .last()
-                    .map_or(Seq(0), |(rev, _)| *rev),
-                None => history.rev()?,
-            };
-            Target::fork(
-                binding.path().to_owned(),
-                &history,
-                history.fork_cut(through)?,
-            )
-        })
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())?;
-        self.open_target(current, target)
-            .await
-            .map_err(|err| err.to_string())
-    }
-
-    async fn open_at(
-        &self,
-        current: &Session,
-        id: Option<&SessionTarget>,
-    ) -> Result<SessionSwitch> {
-        let target = if let Some(target) = id.cloned() {
-            let dir = self.setup.home.sessions();
-            tokio::task::spawn_blocking(move || Target::listed(&dir, target)).await??
-        } else if self.cli.no_session {
-            Target::Memory
-        } else {
-            Target::New(None)
-        };
-        self.open_target(current, target).await
-    }
-
-    async fn open_target(&self, current: &Session, target: Target) -> Result<SessionSwitch> {
-        let settings = current.settings().await?;
-        let mut setup = self.setup.clone();
-        setup.opts.tuning = self.tuning.borrow().clone();
-        setup.opts.subagents = self.scope.borrow().subagents;
-        let cwd = target
-            .saved()
-            .is_none_or(|s| s.cwd.is_none())
-            .then_some(settings.cwd);
-        let cfg = setup.home.load()?;
-        let explicit = target.saved().and(self.cli.model.as_deref());
-        let binding = target.saved().and_then(|s| s.model.as_ref());
-        let mut suffix = None;
-        let model = if let Some(binding) = binding.filter(|b| b.wins(explicit)) {
-            Some(binding.model().clone())
-        } else if let Some(spec) = explicit {
-            let (route, effort) = super::select(&cfg, Some(spec))?;
-            suffix = effort;
-            Some(model_ref(&route))
-        } else if target.saved().is_none() && !settings.model_available {
-            cfg.active.as_ref().map(model_ref)
-        } else {
-            (settings.model.provider.0 != UNCONFIGURED_PROVIDER).then_some(settings.model.clone())
-        };
-        let route = model
-            .as_ref()
-            .and_then(|m| self.route_in(&cfg, &m.provider.0, &m.model.0));
-        (setup.client, setup.model) = route
-            .as_ref()
-            .and_then(|r| self.client(r).ok())
-            .unwrap_or_else(|| unavailable_route(model));
-        let window = route.as_ref().and_then(Route::effective_context_window);
-        setup.opts.effort = if setup.model == settings.model && suffix.is_none() {
-            settings.effort
-        } else {
-            match self.cli.tuning.thinking {
-                Some(level) => Some(level.effort()),
-                None => suffix.or_else(|| route.as_ref().and_then(Route::supported_default_effort)),
-            }
-        };
-        super::check_effort(route.as_ref(), setup.opts.effort)?;
-        let resources = self.scope.borrow_mut().prepare(cfg, route.as_ref(), None);
-        setup.env = resources.env.clone();
-        setup.cfg = resources.cfg.clone();
-        setup
-            .opts
-            .prepare_compaction(&setup.cfg.compaction, window, setup.resolver(true))?;
-        let mcp = resources.mcp();
-        let next = setup.open(Open { cwd, target }, mcp.as_ref()).await?;
-        let mut switch = SessionSwitch::from(next);
-        if let Some(prev) = self.scope.borrow_mut().finish(resources, true) {
-            switch.retire = Some(Box::pin(async move {
-                prev.close().await.map_err(|err| err.to_string())
-            }));
-        }
-        Ok(switch)
     }
 }
 
@@ -536,74 +339,18 @@ impl TuiHost for Host<'_> {
         effort: Option<Effort>,
         save: bool,
     ) -> std::result::Result<ModelSwitch, String> {
-        let (cfg, route) = self.configured(id).map_err(|e| e.to_string())?;
-        let client = self.client(&route)?;
-        let meta = self.meta(&cfg, Some(&route));
-        // A discovered endpoint must be resolvable on resume without rediscovery.
-        let persist = save
-            || super::qualified_route(&cfg, &route.provider, &route.model)
-                .ok()
-                .as_ref()
-                != Some(&route);
-        let (tools, next) = self
-            .prepare_tools(session, cfg, &route)
-            .map_err(|e| e.to_string())?;
-        let selected = ModelSwitch::apply(session, client, meta, effort, tools).await;
-        let retired = self
-            .retire(next, selected.is_ok())
-            .await
-            .map_err(|e| e.to_string());
-        match selected {
-            Ok(mut selected) => {
-                if persist {
-                    selected.saved = self.remember(route, save);
-                }
-                selected.retired = retired;
-                Ok(selected)
-            }
-            Err(err) => Err(match retired {
-                Ok(()) => err,
-                Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
-            }),
-        }
+        self.switch_route(session, id, effort, save).await
     }
-
     fn save_model_effort(
         &self,
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
-        let saved = self
-            .setup
-            .home
-            .update_config(|cfg| -> Result<Route> {
-                let mut route = self
-                    .route_in(cfg, &model.provider.0, &model.model.0)
-                    .ok_or_else(|| super::input(format!("unknown route {}", route_id(model))))?;
-                super::check_effort(Some(&route), effort)?;
-                route.default_effort = effort;
-                cfg.update_route(route.clone());
-                Ok(route)
-            })
-            .map_err(|err| err.to_string())?;
-        self.scope.borrow_mut().saved_effort(&saved);
-        Ok(())
+        self.save_effort(model, effort)
     }
-
     async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {
-        let dir = self.setup.home.sessions();
-        let cancel = ion_runtime::CancellationToken::new();
-        let _guard = cancel.clone().drop_guard();
-        tokio::task::spawn_blocking(move || -> io::Result<SessionRows> {
-            let rows = recent(&dir, cwd.as_deref(), &cancel)?;
-            let now = SystemTime::now();
-            Ok(Box::new(rows.map(move |row| row.row(now))))
-        })
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())
+        self.session_rows(cwd).await
     }
-
     async fn workspace_notice(
         &self,
         session: &Session,
@@ -648,25 +395,11 @@ impl TuiHost for Host<'_> {
         target: &TreeTarget,
     ) -> std::result::Result<SessionSwitch, String> {
         let dir = self.setup.home.sessions();
-        let src = target.journal.clone();
-        let through = target.through;
-        let session = target.session.clone();
-        let sig = target.sig;
-        let row = tokio::task::spawn_blocking(move || -> Result<_> {
-            let history = SqliteHistory::open(&src)?;
-            let cut = history.fork_cut(through)?;
-            if cut.session != session || cut.digest != sig {
-                return Err(input("Tree point changed; list sessions again").into());
-            }
-            // The picker already prefers an existing journal at this cut.
-            if history.rev()? == through {
-                return Target::listed(&dir, branch_target(&src, cut.session, through)?);
-            }
-            Target::fork(src, &history, cut)
-        })
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())?;
+        let point = target.clone();
+        let row = tokio::task::spawn_blocking(move || tree::target(&dir, point))
+            .await
+            .map_err(|err| err.to_string())?
+            .map_err(|err| err.to_string())?;
         self.open_target(current, row)
             .await
             .map_err(|err| err.to_string())
