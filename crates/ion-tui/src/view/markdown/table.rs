@@ -66,7 +66,9 @@ impl Table {
         let mut cols = vec![1; n];
         for (_, cells) in &self.rows {
             for (col, cell) in cols.iter_mut().zip(cells) {
-                *col = (*col).max(width(cell, w).min(room));
+                for line in cell.split('\n') {
+                    *col = (*col).max(width(line, w).min(room));
+                }
             }
         }
         if cols.iter().sum::<usize>() > room {
@@ -96,7 +98,7 @@ impl Table {
                 .map(|(cell, &col)| {
                     let mut cell_rows = Rows::default();
                     cell_rows.wrap(
-                        &[crate::Span::new(cell.trim(), style)],
+                        &[crate::Span::new(cell.trim_matches([' ', '\t']), style)],
                         |_, _| at,
                         (&empty, &empty),
                         col as u16,

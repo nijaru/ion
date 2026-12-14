@@ -519,6 +519,16 @@ fn live_markdown_keeps_open_blocks_literal_and_offsets_in_source_bytes() {
 }
 
 #[test]
+fn table_breaks_wrap_only_html_tags_inside_cells() {
+    let src = "| A | B |\n|---|---|\n| a<br>b<BR/>c<br />d | x |\n\n| A | B |\n|---|---|\n| `<br>` | \\<br> |\n\nplain<br>text";
+    let rows = markdown::render(src, 40).rows;
+    let lines: Vec<_> = rows.iter().map(|r| r.text()).collect();
+    assert_eq!(&lines[2..6], ["a │ x", "b │ ", "c │ ", "d │ "]);
+    assert!(lines.iter().any(|s| s == "<br> │ <br>"));
+    assert_eq!(lines.last().unwrap(), "plain<br>text");
+}
+
+#[test]
 fn tables_align_columns_and_autolinks_are_plain_single_urls() {
     let rows = markdown::render("| Left | Right |\n| :--- | ---: |\n| 猫 | 4 |\n\n<https://example.com>\n\n[https://example.com/A](https://example.com/a)", 80).rows;
     assert_eq!(

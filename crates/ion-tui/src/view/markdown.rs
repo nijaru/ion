@@ -134,6 +134,14 @@ impl Markdown {
         match event {
             Event::Start(tag) => self.start(tag, at),
             Event::End(tag) => self.end(tag, at),
+            Event::InlineHtml(s)
+                if self.table.is_some()
+                    && ["<br>", "<br/>", "<br />"]
+                        .iter()
+                        .any(|tag| s.eq_ignore_ascii_case(tag)) =>
+            {
+                self.add("\n", self.style(), at);
+            }
             Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => {
                 let mut pos = at.start;
                 for part in s.split_inclusive('\n') {
