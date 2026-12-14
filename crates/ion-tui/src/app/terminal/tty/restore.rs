@@ -100,14 +100,16 @@ impl Drop for Guard {
 impl Restore {
     fn run(&self, newline: bool) -> io::Result<()> {
         let mut raw = self.raw.lock().unwrap_or_else(|err| err.into_inner());
-        if !*raw {
-            return Ok(());
-        }
-        let reset = write(
-            &self.fd,
-            &self.modes.reset(newline),
-            Duration::from_millis(500),
-        );
+        // A suspended editor may have changed termios without enabling Ion's modes.
+        let reset = if *raw {
+            write(
+                &self.fd,
+                &self.modes.reset(newline),
+                Duration::from_millis(500),
+            )
+        } else {
+            Ok(())
+        };
         loop {
             match tcsetattr(&self.fd, OptionalActions::Now, &self.saved) {
                 Ok(()) => break,

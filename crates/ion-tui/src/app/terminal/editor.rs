@@ -40,6 +40,31 @@ pub(super) async fn edit<W: Write>(
     }
     suspend(app, tty, out).await?;
     let result = match cmd.kill_on_drop(true).spawn() {
+        #[cfg(unix)]
+        Ok(mut child) => 'wait: {
+            let mut job = super::tty::Job::new(tty, &child)?;
+            let stop = match job.start() {
+                Err(err) => Err(err),
+                Ok(()) => tokio::select! {
+                    biased;
+                    res = signal.recv(true) => res,
+                    err = job.hangup() => Err(err),
+                    result = child.wait() => {
+                        if result.as_ref().is_ok_and(|s| s.success()) {
+                            job.finish();
+                        }
+                        break 'wait result;
+                    }
+                },
+            };
+            job.stop();
+            let status = child.wait().await;
+            match stop? {
+                130 => status,
+                code => return Err(TuiError::Signal(code)),
+            }
+        }
+        #[cfg(windows)]
         Ok(mut child) => tokio::select! {
             biased;
             res = signal.recv(true) => {

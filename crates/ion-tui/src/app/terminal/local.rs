@@ -181,9 +181,10 @@ pub(super) async fn drive<W: Write>(
                     stopped?;
                     app.scheduler.immediate();
                 }
-                Action::EditDraft => {
-                    editor::edit(app, tty, out, signal).await?;
-                }
+                Action::EditDraft => match editor::edit(app, tty, out, signal).await {
+                    Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
+                    result => result?,
+                },
                 Action::ShowLogin => auth::menu(app, host, false),
                 Action::ShowLogout => auth::menu(app, host, true),
                 Action::Login(id) => {

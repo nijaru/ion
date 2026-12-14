@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod cursor;
+mod job;
+pub(super) use job::Job;
 mod restore;
 
 use cursor::{Paste, Reply};
@@ -97,7 +99,8 @@ impl Terminal {
             OFlags::RDWR | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
-        cmd.stdin(fd.try_clone()?)
+        cmd.process_group(0)
+            .stdin(fd.try_clone()?)
             .stdout(fd.try_clone()?)
             .stderr(fd);
         Ok(())
@@ -308,18 +311,13 @@ impl Shutdown {
         })
     }
 
-    pub async fn recv(&mut self, editor: bool) -> io::Result<u8> {
-        loop {
-            tokio::select! {
-                biased;
-                _ = self.term.recv() => return Ok(143),
-                _ = self.hup.recv() => return Ok(129),
-                _ = self.quit.recv() => return Ok(131),
-                res = self.int.recv() => {
-                    res?;
-                    if !editor { return Ok(130); }
-                },
-            }
+    pub async fn recv(&mut self, _editor: bool) -> io::Result<u8> {
+        tokio::select! {
+            biased;
+            _ = self.term.recv() => Ok(143),
+            _ = self.hup.recv() => Ok(129),
+            _ = self.quit.recv() => Ok(131),
+            res = self.int.recv() => res.map(|()| 130),
         }
     }
 

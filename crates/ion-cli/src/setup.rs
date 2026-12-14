@@ -117,6 +117,8 @@ impl Setup {
         saved: Option<&reopen::Saved>,
     ) -> Result<(Self, Option<String>)> {
         let mut opts = Options::from(cli);
+        // Delegated sessions reuse this callback after the TUI owns stderr.
+        opts.warn_instructions &= mode != startup::Mode::Terminal;
         let cfg = home.load()?;
         let binding = saved.and_then(|s| s.model.as_ref());
         let startup::Selection {

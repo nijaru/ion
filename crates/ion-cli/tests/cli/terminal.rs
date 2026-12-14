@@ -17,6 +17,8 @@ use super::*;
 mod auth;
 #[path = "terminal/compaction.rs"]
 mod compaction;
+#[path = "terminal/editor.rs"]
+mod editor;
 #[path = "terminal/find.rs"]
 mod find;
 #[path = "terminal/mcp.rs"]
@@ -35,6 +37,23 @@ mod sessions;
 mod shell;
 #[path = "terminal/skills.rs"]
 mod skills;
+
+#[tokio::test]
+async fn interactive_workspace_prompt_keeps_warnings_off_stderr() {
+    let cli = Cli::new();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    fs::write(cli.path().join("AGENTS.md"), [0xff]).unwrap();
+    let log = cli.path().join("stderr");
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session"])
+            .stderr(File::create(&log).unwrap()),
+    );
+    tty.ready().await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let err = fs::read_to_string(log).unwrap();
+    assert!(!err.contains("AGENTS.md"), "{err}");
+}
 
 fn done(text: &str) -> [Value; 2] {
     [
@@ -183,7 +202,6 @@ impl Pty {
         let child = cmd
             .stdin(stdin.unwrap_or_else(|| slave.try_clone().unwrap().into()))
             .stdout(slave.try_clone().unwrap())
-            .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
         Self {

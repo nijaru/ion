@@ -25,7 +25,7 @@ pub(super) struct Options {
     pub(super) effort: Option<ion_wire::Effort>,
     code_mode: bool,
     no_instructions: bool,
-    json: bool,
+    pub(super) warn_instructions: bool,
     compaction: CompactionPolicy,
 }
 
@@ -42,7 +42,7 @@ impl From<&Cli> for Options {
             effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
             code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
-            json: cli.json,
+            warn_instructions: !cli.json,
             compaction: CompactionPolicy::default(),
         }
     }
@@ -211,7 +211,7 @@ impl Setup {
             builder = builder.max_output(n);
         }
         let prompt = self.workspace_prompt();
-        let json = opts.json;
+        let warn_instructions = opts.warn_instructions;
         let profile = builder
             .build()?
             .profile()
@@ -219,7 +219,7 @@ impl Setup {
             .clone()
             .with_workspace_prompt(move |cwd, tools| {
                 let (text, warnings) = prompt.render(cwd, tools)?;
-                if !json {
+                if warn_instructions {
                     for warn in warnings {
                         eprintln!(
                             "ion: warning: {}",
