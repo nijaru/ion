@@ -21,6 +21,7 @@ mod frame;
 mod history;
 mod host;
 mod inline;
+mod session;
 mod shell;
 mod skill;
 mod terminal;
@@ -167,7 +168,7 @@ pub struct TuiApp {
     startup_notice: Option<String>,
     auto_compact_locked: bool,
     subagents_locked: bool,
-    footer: footer::Footer,
+    session: session::Snapshot,
     usage: usage::SessionUsage,
     menu: Option<commands::Menu>,
     model_scope: Option<Vec<String>>,
@@ -236,7 +237,7 @@ impl TuiApp {
             startup_notice: None,
             auto_compact_locked: false,
             subagents_locked: true,
-            footer: footer::Footer::default(),
+            session: session::Snapshot::default(),
             usage: usage::SessionUsage::default(),
             menu: None,
             model_scope: None,
@@ -361,7 +362,7 @@ impl TuiApp {
             }
             Notice::Compacting(active) => self.set_compacting(active),
             Notice::ContextTokens(tokens) => {
-                if let Some(settings) = &mut self.footer.settings {
+                if let Some(settings) = &mut self.session.settings {
                     settings.context_tokens = Some(tokens);
                     self.scheduler.immediate();
                 }
@@ -510,7 +511,7 @@ impl TuiApp {
                 self.operator = true;
             }
             Entry::Compaction { .. } if !replaying => {
-                if let Some(s) = &mut self.footer.settings {
+                if let Some(s) = &mut self.session.settings {
                     s.context_tokens = None;
                 }
             }

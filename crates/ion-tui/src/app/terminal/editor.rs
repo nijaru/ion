@@ -35,7 +35,7 @@ pub(super) async fn edit<W: Write>(
             return Ok(());
         }
     };
-    if let Some(cwd) = app.footer.settings.as_ref().map(|s| &s.cwd) {
+    if let Some(cwd) = app.session.settings.as_ref().map(|s| &s.cwd) {
         cmd.current_dir(cwd);
     }
     suspend(app, tty, out).await?;

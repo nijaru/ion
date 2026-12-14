@@ -1,3 +1,4 @@
+use super::super::switch_session;
 use super::*;
 use crate::{Intent, app::turns::Stop};
 use ion_core::TurnId;
@@ -78,7 +79,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(100, 24);
-    app.footer = Footer::read(&s, &Host, false).await.unwrap();
+    app.session = Snapshot::read(&s, &Host).await.unwrap();
     app.usage.totals = Usage {
         input: 42,
         ..Default::default()
@@ -105,7 +106,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     );
     app.status_options.show_tokens = true;
     let line = |app: &TuiApp| {
-        app.footer
+        app.session
             .lines(100, 24, &app.usage, app.status_options, false, 0)[0]
             .text()
     };

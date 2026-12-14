@@ -1,4 +1,4 @@
-use std::{future::Future, path::PathBuf, pin::Pin};
+use std::{future::Future, path::PathBuf};
 
 use super::{SkillCommand, TuiApp, TuiHost, commands::SKILL};
 
@@ -74,7 +74,7 @@ impl TuiApp {
 
 type Rows = Result<Vec<SkillCommand>, String>;
 type Read = Result<String, String>;
-type Job<F> = (u64, Pin<Box<F>>);
+use super::terminal::{Job, recv};
 
 pub(super) struct Jobs<L, R> {
     load: Option<Job<L>>,
@@ -132,22 +132,13 @@ where
     pub(super) async fn wait(&mut self) -> Option<(u64, Rows)> {
         tokio::select! {
             rows = recv(&mut self.load) => {
-                self.load = None;
                 Some(rows)
             }
             res = recv(&mut self.read) => {
-                self.read = None;
                 self.ready = Some(res);
                 None
             }
         }
-    }
-}
-
-pub(super) async fn recv<F: Future>(job: &mut Option<Job<F>>) -> (u64, F::Output) {
-    match job {
-        Some((id, work)) => (*id, work.await),
-        None => std::future::pending().await,
     }
 }
 

@@ -2,19 +2,10 @@ use std::{collections::VecDeque, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{
-    Key,
-    display::{glyph, width},
-    input::PASTE_LIMIT,
-};
+use crate::{Key, input::PASTE_LIMIT};
 
-#[derive(Clone, Copy, Default)]
-enum RowAffinity {
-    #[default]
-    Leading,
-    Trailing,
-}
-
+mod layout;
+use layout::{Layout, RowAffinity};
 const UNDO_LIMIT: usize = 50;
 const UNDO_BYTES: usize = 2 * 1024 * 1024;
 
@@ -44,10 +35,8 @@ impl Undo {
 pub struct Composer {
     text: String,
     caret: usize,
-    wrap_width: u16,
-    rows: Vec<Range<usize>>,
+    layout: Layout,
     affinity: RowAffinity,
-    col: Option<usize>,
     history: VecDeque<HistoryEntry>,
     history_bytes: usize,
     recall: Option<usize>,
@@ -79,13 +68,6 @@ struct HistoryEntry {
     literal: bool,
 }
 
-pub(crate) struct EditorRows<'a> {
-    pub text: &'a str,
-    pub ranges: &'a [Range<usize>],
-    pub row: usize,
-    pub col: usize,
-}
-
 impl Composer {
     pub fn text(&self) -> &str {
         &self.text
@@ -93,18 +75,6 @@ impl Composer {
 
     pub fn caret(&self) -> usize {
         self.caret
-    }
-
-    pub fn wrap_width(&self) -> u16 {
-        self.wrap_width
-    }
-
-    pub fn set_wrap_width(&mut self, w: u16) {
-        if self.wrap_width != w.max(1) {
-            self.col = None;
-            self.wrap_width = w.max(1);
-            self.rows.clear();
-        }
     }
 
     pub fn remember(&mut self, text: String) -> Result<(), String> {
@@ -287,7 +257,7 @@ impl Composer {
             self.before_history = None;
         }
         if !matches!(key, Key::Up | Key::Down) {
-            self.col = None;
+            self.layout.reset_column();
         }
         if let Key::Char(c) = key {
             if let Edit::Jump { backward } = self.last {
@@ -370,76 +340,12 @@ impl Composer {
             Key::Delete | Key::Ctrl('d') if self.caret < self.text.len() => {
                 self.replace(self.caret..self.next(), "")
             }
-            Key::Home | Key::End => {
-                let i = self.row();
-                let r = &self.rows[i];
-                (self.caret, self.affinity) = if key == Key::Home || r.is_empty() {
-                    (r.start, RowAffinity::Leading)
-                } else {
-                    let w = self.wrap_width.max(1);
-                    let hidden = width(&self.text[r.clone()], w) > usize::from(w);
-                    (r.end - usize::from(hidden), RowAffinity::Trailing)
-                };
-            }
+            Key::Home | Key::End => self.edge(key == Key::Home),
             Key::Up => self.vertical(false),
             Key::Down => self.vertical(true),
             _ => return false,
         }
         true
-    }
-
-    pub(crate) fn layout(&mut self) -> EditorRows<'_> {
-        let row = self.row();
-        let col = self.column(row);
-        EditorRows {
-            text: &self.text,
-            ranges: &self.rows,
-            row,
-            col,
-        }
-    }
-
-    pub(crate) fn visible_rows(&mut self, h: usize) -> usize {
-        self.wrap().len().min(h)
-    }
-
-    fn wrap(&mut self) -> &[Range<usize>] {
-        if self.rows.is_empty() {
-            let w = self.wrap_width.max(1);
-            let mut start = 0;
-            let mut lines = self.text.split('\n').peekable();
-            while let Some(line) = lines.next() {
-                let text = if lines.peek().is_some() {
-                    line.strip_suffix('\r').unwrap_or(line)
-                } else {
-                    line
-                };
-                wrap_line(text, start, w, &mut self.rows);
-                start += line.len() + 1;
-            }
-        }
-        &self.rows
-    }
-
-    fn row(&mut self) -> usize {
-        self.wrap();
-        let i = self
-            .rows
-            .partition_point(|r| r.start <= self.caret)
-            .saturating_sub(1);
-        if matches!(self.affinity, RowAffinity::Trailing)
-            && i != 0
-            && self.rows[i - 1].end == self.caret
-        {
-            i - 1
-        } else {
-            i
-        }
-    }
-
-    fn column(&self, row: usize) -> usize {
-        let w = self.wrap_width.max(1);
-        width(&self.text[self.rows[row].start..self.caret], w).min(usize::from(w))
     }
 
     fn prev(&self) -> usize {
@@ -482,27 +388,25 @@ impl Composer {
 
     fn detach(&mut self) {
         self.last = Edit::Other;
-        self.rows.clear();
+        self.layout.invalidate();
         self.affinity = RowAffinity::Leading;
-        self.col = None;
         self.recall = None;
         self.saved = None;
         self.before_history = None;
     }
 
     fn vertical(&mut self, down: bool) {
-        let i = self.row();
-        let rows = &self.rows;
-        if down && i + 1 == rows.len() {
+        if self.step(down) {
+            return;
+        }
+        if down {
             if let Some(n) = self.recall {
                 self.recall(n + 1, true);
             } else {
                 self.caret = self.text.len();
                 self.affinity = RowAffinity::Leading;
             }
-            return;
-        }
-        if !down && i == 0 {
+        } else {
             if self.caret != 0 && self.recall.is_none() {
                 self.before_history = Some((self.caret, self.affinity));
                 self.caret = 0;
@@ -521,47 +425,13 @@ impl Composer {
                 }
                 self.recall(n, false);
             }
-            return;
-        }
-        self.move_to_row(i, if down { i + 1 } else { i - 1 });
-    }
-
-    pub(crate) fn page(&mut self, down: bool, rows: usize) {
-        self.last = Edit::Other;
-        self.before_history = None;
-        let i = self.row();
-        let target = if down {
-            (i + rows).min(self.rows.len() - 1)
-        } else {
-            i.saturating_sub(rows)
-        };
-        self.move_to_row(i, target);
-    }
-
-    fn move_to_row(&mut self, from: usize, to: usize) {
-        let col = self.col.unwrap_or_else(|| self.column(from));
-        self.col = Some(col);
-        let r = &self.rows[to];
-        let mut x = 0;
-        let w = self.wrap_width.max(1);
-        self.caret = r.start;
-        self.affinity = RowAffinity::Leading;
-        for (j, g) in self.text[r.clone()].grapheme_indices(true) {
-            x += glyph(g, w, x).1;
-            let end = r.start + j + g.len();
-            if x > col {
-                break;
-            }
-            self.caret = end;
-            self.affinity = RowAffinity::Trailing;
         }
     }
 
     fn recall(&mut self, n: usize, down: bool) {
         self.clear_undo();
-        self.rows.clear();
+        self.layout.invalidate();
         self.affinity = RowAffinity::Leading;
-        self.col = None;
         if let Some(entry) = self.history.get(n) {
             self.text.clone_from(&entry.text);
             self.recall = Some(n);
@@ -587,44 +457,6 @@ fn command_prefix(text: &str) -> Option<u8> {
         .bytes()
         .next()
         .filter(|b| matches!(b, b'/' | b'!'))
-}
-
-fn wrap_line(text: &str, base: usize, w: u16, rows: &mut Vec<Range<usize>>) {
-    let mut start = 0;
-    loop {
-        let mut col = 0;
-        let mut split = None;
-        let mut word = false;
-        let mut space = false;
-        let mut end = text.len();
-        for (i, g) in text[start..].grapheme_indices(true) {
-            let i = start + i;
-            let sep = g
-                .chars()
-                .all(|c| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{202f}'));
-            if word && space && !sep {
-                split = Some(i);
-            }
-            let x = if col == usize::from(w) { 0 } else { col };
-            col += glyph(g, w, x).1;
-            if col > usize::from(w) {
-                end = if g == " " && !space {
-                    // A separating space may hang off the row, but remains editable text.
-                    i + 1
-                } else {
-                    split.unwrap_or(i)
-                };
-                break;
-            }
-            word |= !sep;
-            space = sep;
-        }
-        rows.push(base + start..base + end);
-        if end == text.len() {
-            break;
-        }
-        start = end;
-    }
 }
 
 mod kill;

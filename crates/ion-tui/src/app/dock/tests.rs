@@ -228,9 +228,11 @@ async fn footer_reserves_split_wrapped_and_cramped_rows_on_both_surfaces() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(80, 24);
         app.set_mode(mode);
-        app.footer = Footer::read(&session, &(), false).await.unwrap();
-        app.footer.set_branch(crate::app::footer::branch(
-            &app.footer.settings.as_ref().unwrap().cwd,
+        app.session = crate::app::session::Snapshot::read(&session, &())
+            .await
+            .unwrap();
+        app.session.set_branch(crate::app::session::branch(
+            &app.session.settings.as_ref().unwrap().cwd,
         ));
         app.usage.totals = Usage {
             input: 210_000,
@@ -350,7 +352,9 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     .await
     .unwrap();
     let mut app = TuiApp::new(100, 24);
-    app.footer = Footer::read(&s, &Host, false).await.unwrap();
+    app.session = crate::app::session::Snapshot::read(&s, &Host)
+        .await
+        .unwrap();
     let footer = |app: &mut TuiApp| {
         let layout = app.dock_layout();
         row(&app.frame(&layout), 23)

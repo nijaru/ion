@@ -23,22 +23,10 @@ pub(super) async fn save_prefs(
         return Err(err);
     }
     app.auto_compact = enabled;
-    if let Some(s) = &mut app.footer.settings {
+    if let Some(s) = &mut app.session.settings {
         s.auto_compact = enabled;
     }
     Ok(())
-}
-
-pub(super) fn multi_provider(host: &impl TuiHost) -> bool {
-    let Ok(rows) = host.models() else {
-        return false;
-    };
-    let mut providers = rows
-        .iter()
-        .filter_map(|r| r.id.split_once('/').map(|(p, _)| p));
-    providers
-        .next()
-        .is_some_and(|first| providers.any(|p| p != first))
 }
 
 fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
@@ -51,7 +39,7 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
         .collect();
     let n = rows.len();
     let active = app
-        .footer
+        .session
         .settings
         .as_ref()
         .map(|s| format!("{}/{}", s.model.provider.0, s.model.model.0));
@@ -144,12 +132,12 @@ async fn change(
                     .map_or_else(|| "Session is unnamed".into(), |n| format!("Session: {n}")),
                 "--clear" => {
                     session.set_name(None).await.map_err(notice)?;
-                    app.footer.name = None;
+                    app.session.name = None;
                     "Session name cleared".into()
                 }
                 _ => {
                     session.set_name(Some(name.clone())).await.map_err(notice)?;
-                    app.footer.name = Some(name);
+                    app.session.name = Some(name);
                     "Session name saved".into()
                 }
             });
@@ -162,7 +150,7 @@ async fn change(
             prefs.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
             app.apply_ui_prefs(prefs);
             apply_model(app, host, settings, reload.meta);
-            app.footer.refresh = true;
+            app.session.refresh = true;
             app.invalidate_resources();
             reload
                 .retired
@@ -185,7 +173,7 @@ async fn change(
         Action::Think(effort) | Action::SaveThinking(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
             let settings = app
-                .footer
+                .session
                 .settings
                 .insert(session.settings().await.map_err(notice)?);
             let label = crate::app::commands::effort(effort);
@@ -194,7 +182,7 @@ async fn change(
                     .map_err(|err| {
                         format!("Thinking set to {label}, but could not save the default: {err}")
                     })?;
-                app.footer.meta.default_effort = effort;
+                app.session.meta.default_effort = effort;
                 app.status = Some(format!("Default thinking level: {label}"));
             } else {
                 app.status = Some(format!("Thinking level: {label}"));
@@ -288,7 +276,12 @@ async fn session_info(
     if let Some(summary) = host.execution_summary() {
         rows.push(format!("Execution: {summary}"));
     }
-    rows.extend(app.footer.stats(&app.usage).split(" · ").map(str::to_owned));
+    rows.extend(
+        app.session
+            .stats(&app.usage)
+            .split(" · ")
+            .map(str::to_owned),
+    );
     app.open_menu(
         MenuKind::SessionInfo,
         rows.into_iter()
@@ -311,9 +304,7 @@ fn apply_model(
     meta: crate::ModelMeta,
 ) {
     app.usage.set_price(settings.model.clone(), meta.pricing);
-    app.footer.settings = Some(settings);
-    app.footer.meta = meta;
-    app.footer.multi_provider = multi_provider(host);
+    app.session.replace_model(settings, meta, host);
 }
 
 pub(super) async fn select_model(

@@ -37,7 +37,7 @@ impl TuiHost for Host {
 
 fn app() -> TuiApp {
     let mut app = TuiApp::new(80, 24);
-    app.footer.settings = Some(SessionSettings {
+    app.session.settings = Some(SessionSettings {
         model: ion_wire::ModelRef {
             model: ion_wire::ModelId("model".into()),
             provider: ion_wire::ProviderId("test".into()),
@@ -250,7 +250,7 @@ async fn changing_cwd_invalidates_cached_skills_and_old_scan_results() {
     sync(&mut jobs, &mut app);
     assert!(jobs.wait().now_or_never().is_none());
 
-    app.footer.settings.as_mut().unwrap().cwd = "second".into();
+    app.session.settings.as_mut().unwrap().cwd = "second".into();
     app.update_complete();
     assert!(app.complete.skill("review").is_none());
     app.skills_loaded(old, rows);

@@ -1,7 +1,7 @@
 use ion_runtime::{CompactOutcome, Notice, Runtime, ScriptedProvider};
 use ion_wire::{ContentPart, ModelId, ModelRef, ProviderId, Response, StopReason, Usage};
 
-use crate::app::{TuiApp, footer::Footer};
+use crate::app::{TuiApp, session::Snapshot};
 use crate::{Key, ModelMeta, ModelPricing, StatusOptions, TuiHost};
 
 use super::key;
@@ -52,13 +52,13 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(120, 24);
-    app.footer = Footer::read(&s, &Host, false).await.unwrap();
+    app.session = Snapshot::read(&s, &Host).await.unwrap();
     let mut obs = s.observe();
     let mut unpriced = TuiApp::new(120, 24);
-    let stats = |app: &TuiApp| app.footer.stats(&app.usage);
+    let stats = |app: &TuiApp| app.session.stats(&app.usage);
     assert_eq!(stats(&app), "Context 0/262k (0%) · Auto-compaction on");
     let line = |app: &TuiApp| {
-        app.footer
+        app.session
             .lines(120, 24, &app.usage, app.status_options, false, 0)[0]
             .text()
     };
@@ -124,7 +124,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
     assert!(app.usage.last.is_none());
     let estimate = s.settings().await.unwrap().context_tokens.unwrap();
     assert_eq!(
-        app.footer.settings.as_ref().unwrap().context_tokens,
+        app.session.settings.as_ref().unwrap().context_tokens,
         Some(estimate)
     );
     let pct = 100.0 * estimate as f64 / 262_144.0;

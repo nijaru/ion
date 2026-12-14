@@ -318,7 +318,7 @@ impl TuiApp {
     }
 
     pub(super) fn update_complete(&mut self) {
-        let cwd = self.footer.settings.as_ref().map(|s| s.cwd.as_path());
+        let cwd = self.session.settings.as_ref().map(|s| s.cwd.as_path());
         let c = &mut self.complete;
         let moved = c.cwd.as_deref() != cwd;
         if moved {
@@ -396,7 +396,7 @@ impl TuiApp {
     }
 
     pub(super) fn file_scan(&self) -> Option<(u64, &Path)> {
-        let cwd = self.footer.settings.as_ref()?.cwd.as_path();
+        let cwd = self.session.settings.as_ref()?.cwd.as_path();
         (self.complete.cwd.as_deref() == Some(cwd)).then_some((self.complete.scan?, cwd))
     }
 

@@ -8,8 +8,8 @@ use crate::Style;
 use super::{
     Anchor,
     artifact::Preview,
-    live::{LiveOffset, MarkdownCut},
-    markdown,
+    live::LiveOffset,
+    markdown::{self, cut::MarkdownCut},
     row::{Row, Rows},
     style::{BOLD, BORDER, BRAND, DIM, THINK, WARN},
     tool::{self, Detail},

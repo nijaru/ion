@@ -4,7 +4,7 @@ use crate::{PickerRow, TuiApp};
 impl TuiApp {
     pub(in crate::app) fn start_models(&mut self, query: &str) {
         let active = self
-            .footer
+            .session
             .settings
             .as_ref()
             .map(|s| Choice::Model(format!("{}/{}", s.model.provider.0, s.model.model.0)));

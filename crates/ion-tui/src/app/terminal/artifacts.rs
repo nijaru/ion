@@ -7,7 +7,83 @@ use crate::{
     view::artifact::{LIMIT, Preview, Request, TAIL},
 };
 
-pub(super) fn next(app: &mut TuiApp, scanned: &mut usize) -> Option<Request> {
+use super::{Work, boxed, optional, recv};
+
+type Page = Result<String, String>;
+type Found = Result<log::Matches, String>;
+
+#[derive(Default)]
+pub(super) struct Jobs<'a> {
+    scanned: usize,
+    artifact: Option<Work<'a, (Request, Option<Preview>)>>,
+    log_page: Option<Work<'a, (log::Request, Page)>>,
+    log_find: Option<(log::FindRequest, Work<'a, Found>)>,
+}
+
+impl<'a> Jobs<'a> {
+    pub(super) fn sync(&mut self, app: &mut TuiApp, session: &'a Session) {
+        if self.artifact.is_none() {
+            self.artifact = next(app, &mut self.scanned).map(|req| boxed(read(session, req)));
+        }
+        if self.log_page.is_none() {
+            self.log_page = app
+                .log
+                .as_ref()
+                .and_then(log::Log::request)
+                .cloned()
+                .map(|req| boxed(log_page(session, req)));
+        }
+        let search = app.log.as_ref().and_then(log::Log::find_request);
+        if self.log_find.as_ref().map(|(req, _)| req) != search.as_ref() {
+            self.log_find = search.map(|req| {
+                let query = req.clone();
+                (req, boxed(async move { find(session, &query).await }))
+            });
+        }
+    }
+
+    pub(super) async fn wait(&mut self) -> Loaded {
+        tokio::select! {
+            (req, page) = optional(self.log_page.as_mut()) => {
+                self.log_page = None;
+                Loaded::Page(req, page)
+            }
+            (req, found) = recv(&mut self.log_find) => Loaded::Find(req, found),
+            (req, preview) = optional(self.artifact.as_mut()) => {
+                self.artifact = None;
+                Loaded::Preview(req, preview)
+            }
+        }
+    }
+}
+pub(super) enum Loaded {
+    Page(log::Request, Page),
+    Find(log::FindRequest, Found),
+    Preview(Request, Option<Preview>),
+}
+
+impl Loaded {
+    pub(super) fn apply(self, app: &mut TuiApp) {
+        match self {
+            Self::Page(req, page) => {
+                let Some(log) = &mut app.log else { return };
+                log.loaded(&req, page);
+            }
+            Self::Find(req, found) => {
+                let Some(log) = &mut app.log else { return };
+                log.found(&req, found);
+            }
+            Self::Preview(req, preview) => {
+                app.viewport
+                    .artifact_loaded(req.item, req.artifact.id, preview);
+                app.invalidate_search();
+            }
+        }
+        app.scheduler.immediate();
+    }
+}
+
+fn next(app: &mut TuiApp, scanned: &mut usize) -> Option<Request> {
     let cache = &mut app.viewport.artifacts;
     if let Some(req) = cache.next() {
         cache.start(&req);
@@ -25,7 +101,7 @@ pub(super) fn next(app: &mut TuiApp, scanned: &mut usize) -> Option<Request> {
     None
 }
 
-pub(super) async fn read(session: &Session, req: Request) -> (Request, Option<Preview>) {
+async fn read(session: &Session, req: Request) -> (Request, Option<Preview>) {
     let preview = capture(session, &req).await;
     (req, preview)
 }
@@ -72,20 +148,14 @@ fn preview_tail(buf: &[u8], prefix: usize) -> String {
     tail
 }
 
-pub(super) async fn log_page(
-    session: &Session,
-    req: log::Request,
-) -> (log::Request, Result<String, String>) {
+async fn log_page(session: &Session, req: log::Request) -> (log::Request, Result<String, String>) {
     let out = window(session, &req.artifact, req.start, log::PAGE)
         .await
         .map(|(base, buf)| page_text(base, &buf, req.start));
     (req, out)
 }
 
-pub(super) async fn find(
-    session: &Session,
-    req: &log::FindRequest,
-) -> Result<log::Matches, String> {
+async fn find(session: &Session, req: &log::FindRequest) -> Result<log::Matches, String> {
     const WINDOW: u64 = 8 * log::PAGE;
     let mut scan = log::Scan::new(&req.query);
     let mut at = 0;

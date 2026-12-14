@@ -1,4 +1,4 @@
-use std::fs;
+use ion_runtime::SessionSettings;
 
 use ion_wire::{Effort, ModelId, ModelRef, ProviderId};
 
@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn header_is_just_brand_and_dim_version() {
-    let row = Footer::header();
+    let row = header();
     assert_eq!(row.text(), concat!("ion v", env!("CARGO_PKG_VERSION")));
     assert_eq!(
         row.spans.iter().map(|s| s.style).collect::<Vec<_>>(),
@@ -14,39 +14,8 @@ fn header_is_just_brand_and_dim_version() {
     );
 }
 
-#[test]
-fn git_head_handles_ancestors_worktrees_and_detached_heads() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("repo/src");
-    fs::create_dir_all(&cwd).unwrap();
-    let git = dir.path().join("repo/.git");
-    fs::create_dir(&git).unwrap();
-    fs::write(git.join("HEAD"), "ref: refs/heads/feature/status\n").unwrap();
-    assert_eq!(branch(&cwd).as_deref(), Some("feature/status"));
-
-    let worktree = dir.path().join("worktree");
-    let meta = git.join("worktrees/status");
-    fs::create_dir_all(&meta).unwrap();
-    fs::create_dir(&worktree).unwrap();
-    fs::write(
-        worktree.join(".git"),
-        "gitdir: ../repo/.git/worktrees/status\n",
-    )
-    .unwrap();
-    fs::write(meta.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
-    assert_eq!(branch(&worktree).as_deref(), Some("topic"));
-    fs::write(
-        meta.join("HEAD"),
-        "abcdef1234567890abcdef1234567890abcdef12\n",
-    )
-    .unwrap();
-    assert_eq!(branch(&worktree).as_deref(), Some("abcdef1"));
-    fs::write(meta.join("HEAD"), "ref: invalid\n").unwrap();
-    assert_eq!(branch(&worktree), None);
-}
-
-fn footer() -> Footer {
-    Footer {
+fn footer() -> Snapshot {
+    Snapshot {
         settings: Some(SessionSettings {
             model: ModelRef {
                 provider: ProviderId("desktop".into()),
@@ -62,7 +31,7 @@ fn footer() -> Footer {
             compaction_available: true,
         }),
         dir: "project (main)".into(),
-        ..Footer::default()
+        ..Snapshot::default()
     }
 }
 
@@ -104,7 +73,7 @@ fn context_is_visible_at_startup_and_styles_strict_thresholds() {
     f.meta.context_window = Some(262_144);
     let mut u = SessionUsage::default();
     let opts = StatusOptions::default();
-    let line = |f: &Footer, u: &SessionUsage| f.lines(80, 24, u, opts, false, 0)[0].text();
+    let line = |f: &Snapshot, u: &SessionUsage| f.lines(80, 24, u, opts, false, 0)[0].text();
     f.meta.pricing = Some(Default::default());
     assert!(line(&f, &u).starts_with("project (main) · 0/262k  "));
     u.totals = ion_wire::Usage {

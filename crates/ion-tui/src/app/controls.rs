@@ -330,7 +330,7 @@ impl TuiApp {
         if self.operator && !self.passive && !follow_up {
             self.status = Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
         } else if self
-            .footer
+            .session
             .settings
             .as_ref()
             .is_some_and(|s| !s.model_available)

@@ -156,7 +156,7 @@ fn slash_dismissal_preserves_the_draft_and_active_turn() {
 
 fn file_app() -> TuiApp {
     let mut app = TuiApp::new(80, 24);
-    app.footer.settings = Some(SessionSettings {
+    app.session.settings = Some(SessionSettings {
         model: ion_wire::ModelRef {
             model: ion_wire::ModelId("model".into()),
             provider: ion_wire::ProviderId("test".into()),
@@ -500,7 +500,7 @@ fn cwd_change_rejects_old_results_and_invalidates_the_cache() {
     let (old, _) = app.file_scan().unwrap();
     assert_eq!(app.complete.len(), 1);
 
-    app.footer.settings.as_mut().unwrap().cwd = "other".into();
+    app.session.settings.as_mut().unwrap().cwd = "other".into();
     app.files_loaded(old, vec!["Rejected.rs".into()]);
     app.update_complete();
     assert!(app.complete.is_loading());

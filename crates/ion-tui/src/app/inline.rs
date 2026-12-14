@@ -4,7 +4,7 @@ use ion_core::{Item, ItemKind};
 
 use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_run};
 
-use super::{Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer::Footer};
+use super::{Mode, RowStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
 #[derive(Clone, Copy)]
 pub(super) enum PendingRow {
@@ -89,7 +89,7 @@ impl TuiApp {
             let row = match kind {
                 PendingRow::LeadBlank => Some(&blank),
                 PendingRow::Header => {
-                    startup = Footer::header();
+                    startup = footer::header();
                     Some(&startup)
                 }
                 PendingRow::Item => self.publication.as_ref().and_then(|p| p.rows.row()),

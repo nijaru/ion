@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::{
     Mode, TuiApp,
     commands::{Choice, MenuKind},
-    footer::Footer,
+    footer,
 };
 use crate::{
     Frame, Picker, Style,
@@ -96,7 +96,7 @@ impl TuiApp {
             .menu
             .as_ref()
             .filter(|_| h > 1)
-            .map(|menu| Footer::hints(menu, w, h))
+            .map(|menu| footer::hints(menu, w, h))
             .unwrap_or_default();
         if h > 1
             && (self.menu.is_none()
@@ -111,7 +111,7 @@ impl TuiApp {
             } else {
                 self.queued()
             };
-            footer_rows.extend(self.footer.lines(
+            footer_rows.extend(self.session.lines(
                 w,
                 h,
                 &self.usage,
@@ -233,13 +233,13 @@ impl TuiApp {
                 }
                 let (above, below) = self.paint_input(frame, input);
                 if let Some(y) = dock.top {
-                    let activity = if self.footer.fresh
+                    let activity = if self.session.fresh
                         && self.transcript.items().is_empty()
                         && !self.busy()
                         && self.composer.text().is_empty()
                         && status.is_empty()
                     {
-                        self.footer.welcome(w)
+                        self.session.welcome(w)
                     } else {
                         self.activity_row(w - u16::from(above))
                     };

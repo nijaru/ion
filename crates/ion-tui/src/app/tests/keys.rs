@@ -187,7 +187,7 @@ fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
     use ion_wire::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.footer.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
+    app.session.meta.efforts = Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]);
     feed(&mut app, b"/thinking off\r");
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
     feed(&mut app, b"/thinking XHigh\r");

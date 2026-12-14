@@ -415,7 +415,7 @@ fn sgr_mouse_wheel_scrolls_viewer() {
 }
 
 #[tokio::test]
-async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace() {
+async fn startup_identity_is_published_once_and_footer_shows_model_and_workspace() {
     use ion_runtime::{ModelId, ModelRef, ProviderId, Runtime, ScriptedProvider};
     use ion_wire::Effort;
 
@@ -438,9 +438,7 @@ async fn startup_identity_is_published_once_and_footer_owns_model_and_workspace(
     .await
     .unwrap();
     let mut app = TuiApp::new(80, 24);
-    app.footer = super::footer::Footer::read(&session, &(), false)
-        .await
-        .unwrap();
+    app.session = super::session::Snapshot::read(&session, &()).await.unwrap();
     let now = std::time::Instant::now();
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(now, &mut out).unwrap();
@@ -676,7 +674,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             assert_eq!(row.text(), "  │ **thought**");
             assert_eq!(row.spans[1].style, THINK);
             assert_eq!(
-                app.footer
+                app.session
                     .lines(80, 24, &app.usage, app.status_options, app.thinking, 0)[0]
                     .text(),
                 "thinking"

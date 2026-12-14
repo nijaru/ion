@@ -1,11 +1,8 @@
-use std::{env, fs::File, io::Read, path::Path};
-
-use ion_runtime::{Session, SessionSettings};
-
 use super::{
-    ModelMeta, StatusOptions, TuiHost,
+    StatusOptions,
     commands::{Menu, MenuKind},
     host::is_unconfigured,
+    session::Snapshot,
     usage::{self, SessionUsage, count},
 };
 use crate::{
@@ -16,65 +13,31 @@ use crate::{
         style::{BRAND, DIM, ERR, WARN},
     },
 };
+use std::{env, path::Path};
 
-#[derive(Default)]
-pub(super) struct Footer {
-    pub settings: Option<SessionSettings>,
-    pub meta: ModelMeta,
-    dir: String,
-    path: String,
-    pub name: Option<String>,
-    pub refresh: bool,
-    pub fresh: bool,
-    ephemeral: bool,
-    read_only: bool,
-    pub multi_provider: bool,
+pub(super) fn workspace(cwd: &Path, branch: Option<String>) -> (String, String) {
+    let home = env::var_os("HOME");
+    let path = home
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .and_then(|p| cwd.strip_prefix(p).ok())
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                Path::new("~").join(p)
+            }
+        });
+    let path = path.as_deref().unwrap_or(cwd);
+    let dir = path.file_name().unwrap_or(path.as_os_str());
+    let suffix = branch.map_or_else(String::new, |b| format!(" ({b})"));
+    (
+        single_line(&format!("{}{suffix}", dir.to_string_lossy())),
+        single_line(&format!("{}{suffix}", path.display())),
+    )
 }
 
-impl Footer {
-    pub async fn read(
-        session: &Session,
-        host: &impl TuiHost,
-        multi_provider: bool,
-    ) -> Result<Self, ion_runtime::RuntimeError> {
-        let settings = session.settings().await?;
-        let meta = host.model_meta(&settings.model);
-        let mut footer = Self {
-            settings: Some(settings),
-            meta,
-            name: session.name().await?,
-            refresh: true,
-            ephemeral: session.history_path().is_none(),
-            read_only: host.read_only(),
-            multi_provider,
-            ..Self::default()
-        };
-        footer.set_branch(None);
-        Ok(footer)
-    }
-
-    pub fn set_branch(&mut self, branch: Option<String>) {
-        let Some(s) = &self.settings else { return };
-        let cwd = &s.cwd;
-        let home = env::var_os("HOME");
-        let path = home
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .and_then(|p| cwd.strip_prefix(p).ok())
-            .map(|p| {
-                if p.as_os_str().is_empty() {
-                    "~".into()
-                } else {
-                    Path::new("~").join(p)
-                }
-            });
-        let path = path.as_deref().unwrap_or(cwd);
-        let dir = path.file_name().unwrap_or(path.as_os_str());
-        let suffix = branch.map_or_else(String::new, |b| format!(" ({b})"));
-        self.dir = single_line(&format!("{}{suffix}", dir.to_string_lossy()));
-        self.path = single_line(&format!("{}{suffix}", path.display()));
-    }
-
+impl Snapshot {
     pub fn welcome(&self, w: u16) -> Option<Row> {
         let s = self.settings.as_ref()?;
         let hints = if is_unconfigured(&s.model) || !s.model_available {
@@ -94,12 +57,6 @@ impl Footer {
             .into_iter()
             .find(|s| width(s, w) <= usize::from(w))
             .map(|s| Row::plain(s, DIM))
-    }
-
-    pub fn header() -> Row {
-        let mut row = Row::plain("ion", BRAND);
-        row.push(concat!(" v", env!("CARGO_PKG_VERSION")), DIM);
-        row
     }
 
     pub fn lines(
@@ -271,77 +228,78 @@ impl Footer {
         let right = format!("{model}{suffix}");
         (model, right)
     }
+}
+pub fn header() -> Row {
+    let mut row = Row::plain("ion", BRAND);
+    row.push(concat!(" v", env!("CARGO_PKG_VERSION")), DIM);
+    row
+}
 
-    pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
-        let filtered = !menu.query.is_empty();
-        let tall = h >= 16 && w >= 16;
-        let medium = "↑↓ · Enter · Esc close";
-        let text = match menu.kind {
-            MenuKind::Scoped => {
-                "Space toggle · [ ] reorder · Ctrl+R all · Enter apply · Ctrl+S save · Esc cancel"
-            }
-            MenuKind::Settings => match (w < 22, filtered) {
-                (true, true) => "Enter toggle · Esc clear",
-                (true, false) => "Enter toggle · Esc back",
-                (false, true) => "↑↓ · Enter/←/→/Space toggle · Esc clear",
-                (false, false) => "Tab startup · Enter toggle · Esc back",
-            },
-            MenuKind::Model if let Some(hint) = menu.description() => {
-                if tall && width(hint, w) > usize::from(w) {
-                    return crate::view::flow(hint, w)
-                        .map(|r| Row::plain(&hint[r], DIM))
-                        .collect();
-                }
-                hint
-            }
-            MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L sign in · Esc close",
-            MenuKind::Model if tall && w >= 22 => {
-                "Enter select · Ctrl+S save as default · Ctrl+L sign in · Esc close"
-            }
-            MenuKind::Thinking | MenuKind::Model if !tall => [
-                "Enter select · Ctrl+S save as default · Esc close",
-                "Enter · Ctrl+S save · Esc close",
-                "Ctrl+S save · Esc close",
-                "Ctrl+S · Esc",
-                "Esc",
-            ]
-            .into_iter()
-            .find(|s| width(s, w) <= usize::from(w))
-            .unwrap_or("Esc"),
-            MenuKind::Thinking | MenuKind::Model if w < 22 => {
-                "Enter select · Ctrl+S save · Esc close"
-            }
-            MenuKind::Thinking | MenuKind::Model => {
-                "Enter select · Ctrl+S save as default · Esc close"
-            }
-            MenuKind::Sessions if w < 20 => {
-                "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"
-            }
-            MenuKind::Sessions => {
-                "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
-            }
-            MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
-            _ => {
-                let full = if filtered {
-                    medium
-                } else {
-                    "Type to filter · ↑↓ · Enter · Esc close"
-                };
-                if tall {
-                    full
-                } else {
-                    [full, medium, "Enter · Esc close", "Esc close", "Esc"]
-                        .into_iter()
-                        .find(|s| width(s, w) <= usize::from(w))
-                        .unwrap_or("Esc")
-                }
-            }
-        };
-        if tall && width(text, w) > usize::from(w) {
-            wrap(w, text.split(" · ").map(|s| (s, DIM)))
-        } else {
-            vec![Row::plain(clip(text, w), DIM)]
+pub fn hints(menu: &Menu, w: u16, h: u16) -> Vec<Row> {
+    let filtered = !menu.query.is_empty();
+    let tall = h >= 16 && w >= 16;
+    let medium = "↑↓ · Enter · Esc close";
+    let text = match menu.kind {
+        MenuKind::Scoped => {
+            "Space toggle · [ ] reorder · Ctrl+R all · Enter apply · Ctrl+S save · Esc cancel"
         }
+        MenuKind::Settings => match (w < 22, filtered) {
+            (true, true) => "Enter toggle · Esc clear",
+            (true, false) => "Enter toggle · Esc back",
+            (false, true) => "↑↓ · Enter/←/→/Space toggle · Esc clear",
+            (false, false) => "Tab startup · Enter toggle · Esc back",
+        },
+        MenuKind::Model if let Some(hint) = menu.description() => {
+            if tall && width(hint, w) > usize::from(w) {
+                return crate::view::flow(hint, w)
+                    .map(|r| Row::plain(&hint[r], DIM))
+                    .collect();
+            }
+            hint
+        }
+        MenuKind::Model if menu.picker.selected().is_none() => "Ctrl+L sign in · Esc close",
+        MenuKind::Model if tall && w >= 22 => {
+            "Enter select · Ctrl+S save as default · Ctrl+L sign in · Esc close"
+        }
+        MenuKind::Thinking | MenuKind::Model if !tall => [
+            "Enter select · Ctrl+S save as default · Esc close",
+            "Enter · Ctrl+S save · Esc close",
+            "Ctrl+S save · Esc close",
+            "Ctrl+S · Esc",
+            "Esc",
+        ]
+        .into_iter()
+        .find(|s| width(s, w) <= usize::from(w))
+        .unwrap_or("Esc"),
+        MenuKind::Thinking | MenuKind::Model if w < 22 => "Enter select · Ctrl+S save · Esc close",
+        MenuKind::Thinking | MenuKind::Model => "Enter select · Ctrl+S save as default · Esc close",
+        MenuKind::Sessions if w < 20 => {
+            "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · Enter · Esc"
+        }
+        MenuKind::Sessions => {
+            "Ctrl+S sort · Tab scope · Ctrl+N named · Ctrl+P path · ↑↓ · Enter · Esc close"
+        }
+        MenuKind::Help | MenuKind::SessionInfo => "Type to filter · ↑↓/PgUp/PgDn · Esc close",
+        _ => {
+            let full = if filtered {
+                medium
+            } else {
+                "Type to filter · ↑↓ · Enter · Esc close"
+            };
+            if tall {
+                full
+            } else {
+                [full, medium, "Enter · Esc close", "Esc close", "Esc"]
+                    .into_iter()
+                    .find(|s| width(s, w) <= usize::from(w))
+                    .unwrap_or("Esc")
+            }
+        }
+    };
+    if tall && width(text, w) > usize::from(w) {
+        wrap(w, text.split(" · ").map(|s| (s, DIM)))
+    } else {
+        vec![Row::plain(clip(text, w), DIM)]
     }
 }
 
@@ -517,47 +475,6 @@ fn split(mut left: Row, right: &str, w: u16) -> Row {
 
 fn single_line(s: &str) -> String {
     s.replace(char::is_control, " ")
-}
-
-pub(super) fn branch(cwd: &Path) -> Option<String> {
-    for dir in cwd.ancestors() {
-        let git = dir.join(".git");
-        let Ok(meta) = git.metadata() else { continue };
-        let head = if meta.is_dir() {
-            git.join("HEAD")
-        } else {
-            let link = git_text(&git)?;
-            dir.join(link.trim().strip_prefix("gitdir: ")?).join("HEAD")
-        };
-        let text = git_text(&head)?;
-        let text = text.trim();
-        return if let Some(name) = text
-            .strip_prefix("ref: refs/heads/")
-            .filter(|s| !s.is_empty())
-        {
-            Some(name.into())
-        } else if matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Some(text[..7].into())
-        } else {
-            None
-        };
-    }
-    None
-}
-
-fn git_text(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 8192;
-    let meta = path.metadata().ok()?;
-    if !meta.is_file() || meta.len() > LIMIT {
-        return None;
-    }
-    let mut text = String::new();
-    File::open(path)
-        .ok()?
-        .take(LIMIT + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= LIMIT).then_some(text)
 }
 
 #[cfg(test)]

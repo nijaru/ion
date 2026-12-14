@@ -4,7 +4,7 @@ use ion_runtime::Session;
 use ion_wire::ModelRef;
 
 use super::{
-    actions::{multi_provider, select_model},
+    actions::select_model,
     local::{resume, suspend},
     tty::{Shutdown, Terminal},
 };
@@ -12,8 +12,8 @@ use crate::{
     ShadowDiff, TuiApp, TuiError, TuiHost,
     app::{
         commands::{Choice, MenuKind},
-        footer::Footer,
         host::{is_unconfigured, unavailable_route},
+        session::Snapshot,
     },
 };
 
@@ -40,7 +40,7 @@ pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {
         app.status = None;
         app.open_menu(kind, Choice::rows(rows, choice), None);
         if !logout
-            && let Some(s) = &app.footer.settings
+            && let Some(s) = &app.session.settings
             && !s.model_available
             && !is_unconfigured(&s.model)
             && let Some(menu) = &mut app.menu
@@ -203,7 +203,7 @@ async fn reload(
             app.usage.last = None;
         }
     }
-    app.footer = Footer::read(session, host, multi_provider(host)).await?;
+    app.session = Snapshot::read(session, host).await?;
     Ok(msg)
 }
 

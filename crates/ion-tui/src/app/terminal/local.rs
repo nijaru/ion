@@ -1,0 +1,360 @@
+mod discovery;
+use super::optional;
+use std::{
+    collections::VecDeque,
+    io::{self, Write},
+    time::{Duration, Instant},
+};
+
+use ion_core::MachineError;
+use ion_runtime::{CancellationToken, Notice, RuntimeError, Session};
+use tokio::time::MissedTickBehavior;
+
+use super::tty::{self, Shutdown, Terminal};
+use super::{
+    actions::{compact_status, host_action, save_prefs},
+    artifacts, auth, editor, replay,
+};
+use crate::app::{session::Snapshot, skill, turns::Admission};
+use crate::{Action, SessionSwitch, ShadowDiff, TuiApp, TuiError, TuiHost};
+
+mod commands;
+use commands::{completed, execute, open_status, stop};
+
+pub(super) async fn drive<W: Write>(
+    session: &Session,
+    host: &impl TuiHost,
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<W>,
+    signal: &mut Shutdown,
+    events: &mut VecDeque<crate::TermEvent>,
+) -> Result<Option<SessionSwitch>, TuiError> {
+    app.workspace_notice = host
+        .workspace_notice(session)
+        .await
+        .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
+    // Detached read-only snapshot for full-content transcript Find; never
+    // takes the writer lease, so it cannot block close or handoff.
+    app.history = session
+        .history()
+        .ok()
+        .and_then(crate::app::history::Reader::start);
+    let (mut observer, status) = session.observe_with_status().await?;
+    app.session = Snapshot::read(session, host).await?;
+    app.update_complete();
+    app.auto_compact_locked = host.auto_compact_locked();
+    app.subagents_locked = host.subagents_locked();
+    app.subagents = session.catalog().iter_specs().any(|s| s.name == "subagent");
+    if let Some(s) = &app.session.settings {
+        app.auto_compact = s.auto_compact;
+        if status.passive() && !s.model_available && app.startup_notice.is_none() {
+            app.startup_notice = Some(format!(
+                "Paused turn requires {}/{}; run /login to recover or /new",
+                s.model.provider.0, s.model.model.0
+            ));
+        }
+        if let Some(m) = &s.compaction_model
+            && !s.compaction_available
+        {
+            let msg = format!(
+                "Compaction model {}/{} unavailable; run /login",
+                m.provider.0, m.model.0
+            );
+            let notice = app.startup_notice.get_or_insert_with(String::new);
+            if !notice.is_empty() {
+                notice.push_str(" · ");
+            }
+            notice.push_str(&msg);
+        }
+        app.usage
+            .set_price(s.model.clone(), app.session.meta.pricing);
+    }
+    let mut task = status
+        .running_turn()
+        .map(|turn| Box::pin(session.wait_task(turn)));
+    let mut replay = Some(Box::pin(replay::read(
+        session,
+        replay::Snapshot::new(app, status),
+        app.transcript.rev(),
+    )));
+    let mut poll = tokio::time::interval(Duration::from_millis(8));
+    poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut command = None;
+    let mut recovery: Option<CancellationToken> = None;
+    let mut compact: Option<ion_runtime::Compaction> = None;
+    let mut readers = artifacts::Jobs::default();
+    let mut discovery = discovery::Jobs::default();
+    let mut skills = skill::Jobs::new();
+    // A startup picker has no underlying conversation to fall back to.
+    let picking = app.sessions_scope().is_some();
+    let mut branch = None;
+    app.viewport.artifacts.enable();
+    loop {
+        let now = Instant::now();
+        if !tty.read(now, events)? {
+            // No terminal remains to authorize new input or observe a reply.
+            // Return custody to the session owner; the CLI stops and joins.
+            return Ok(None);
+        }
+        let before = app.ui_prefs();
+        app.input(events)?;
+        if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
+        {
+            clear_dock(app, out, false).await?;
+            return Ok(None);
+        }
+        if matches!(app.actions.front(), Some(Action::Interrupt | Action::Exit))
+            && let Some(cancel) = &recovery
+        {
+            cancel.cancel();
+        }
+        if std::mem::take(&mut app.cancel_compact)
+            && let Some(job) = &compact
+        {
+            job.cancel();
+        }
+        if let Some(msg) = app.startup_notice.take() {
+            app.status = Some(msg);
+        }
+        let exiting = app.actions.front() == Some(&Action::Exit);
+        let save = app
+            .actions
+            .iter()
+            .position(|a| matches!(a, Action::SaveUiPrefs(_)));
+        if let Some(i) = save
+            && let Some(Action::SaveUiPrefs(prefs)) = app.actions.remove(i)
+            && let Err(err) = save_prefs(session, host, app, before, prefs).await
+        {
+            let msg = format!("Could not save settings: {err}");
+            if exiting {
+                stop(session).await?;
+                clear_dock(app, out, false).await?;
+                return Err(io::Error::other(msg).into());
+            }
+            app.status = Some(msg);
+        }
+        if exiting {
+            stop(session).await?;
+            clear_dock(app, out, false).await?;
+            return Ok(None);
+        }
+        let mut drained = events.is_empty();
+        #[cfg(unix)]
+        {
+            drained &= !tty.input_pending();
+        }
+        // Physical settlement can precede a continuation, summary, or stop hook.
+        // Keep control and steering responsive while the actor joins the task.
+        if command.is_none()
+            && (task.is_none() || app.actions.front().is_some_and(|a| !a.admits()))
+            && let Some(action) = app.next_action()
+        {
+            // Host actions may await while newer keystrokes accumulate.
+            drained = false;
+            match action {
+                Action::Submit { .. } | Action::Shell(_) | Action::Interrupt | Action::Resume => {
+                    app.scheduler.immediate();
+                    let cancel = CancellationToken::new();
+                    recovery = (action == Action::Resume).then(|| cancel.clone());
+                    command = Some(Box::pin(execute(session, host, action, cancel)));
+                }
+                Action::Compact(instructions) => {
+                    app.scheduler.immediate();
+                    match session.start_compact(instructions).await {
+                        Ok(job) => {
+                            app.status = None;
+                            compact = Some(job);
+                        }
+                        Err(err) => {
+                            app.manual_compact = Admission::Idle;
+                            app.status = Some(compact_status(Err(err)));
+                        }
+                    }
+                }
+                #[cfg(unix)]
+                Action::Suspend => {
+                    suspend(app, tty, out).await?;
+                    // Only stop Ion, not a parent shell sharing our process group.
+                    let stopped = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
+                    resume(app, tty, out)?;
+                    stopped?;
+                    app.scheduler.immediate();
+                }
+                Action::EditDraft => {
+                    editor::edit(app, tty, out, signal).await?;
+                }
+                Action::ShowLogin => auth::menu(app, host, false),
+                Action::ShowLogout => auth::menu(app, host, true),
+                Action::Login(id) => {
+                    auth::login(session, app, tty, out, host, &id, signal).await?;
+                }
+                Action::Logout(id) => {
+                    auth::logout(session, host, app, &id).await?;
+                }
+                action => {
+                    if let Some(next) = host_action(session, host, app, action).await {
+                        return Ok(Some(next));
+                    }
+                    if picking {
+                        let warning = app.status.take();
+                        app.start_sessions();
+                        if let Some(menu) = &mut app.menu {
+                            menu.warning = warning;
+                        }
+                    }
+                }
+            }
+            app.update_complete();
+        }
+        skills.sync(
+            app,
+            drained,
+            |cwd| host.discover_skills(cwd),
+            |skill, args| skill::expand(host, skill, args),
+        );
+        discovery.sync(app, host, session);
+        if branch.is_none()
+            && std::mem::take(&mut app.session.refresh)
+            && let Some(s) = &app.session.settings
+        {
+            let cwd = s.cwd.clone();
+            branch = Some(tokio::task::spawn_blocking(move || {
+                crate::app::session::branch(&cwd)
+            }));
+        }
+        match app.render_with_cursor(now, out, || tty.recover_cursor()) {
+            Ok(_) => app.complete.acknowledge(out),
+            Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
+            Err(err) => return Err(err),
+        }
+
+        readers.sync(app, session);
+        tokio::select! {
+            res = signal.recv(false) => return Err(TuiError::Signal(res?)),
+            result = optional(branch.as_mut()) => {
+                branch = None;
+                if !app.session.refresh {
+                    app.session.set_branch(result.ok().flatten());
+                    app.scheduler.immediate();
+                }
+            }
+            page = optional(replay.as_mut()) => {
+                let next = replay::apply(app, page?, host);
+                app.session.fresh = next.is_none() && app.transcript.items().is_empty();
+                replay = next.map(|snapshot| {
+                    Box::pin(replay::read(session, snapshot, app.transcript.rev()))
+                });
+            }
+            // A lag snapshot must not resolve an admission whose receipt is still pending.
+            notice = observer.recv(), if replay.is_none() && app.starting != Admission::InFlight => {
+                let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
+                let lagged = matches!(notice, Notice::Lagged { .. });
+                if lagged || matches!(notice, Notice::TurnSettled { .. }) {
+                    app.session.refresh = true;
+                }
+                app.observe(notice, host)?;
+                if lagged {
+                    let (next, status) = session.observe_with_status().await?;
+                    observer = next;
+                    if let Some(s) = &mut app.session.settings {
+                        s.context_tokens = session.settings().await?.context_tokens;
+                    }
+                    replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.transcript.rev())));
+                }
+            }
+            (action, res) = optional(command.as_mut()) => {
+                command = None;
+                recovery = None;
+                if matches!((&action, &res), (Action::Submit { .. }, Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting))) {
+                    // Compaction can acquire the runtime between settlement and admission.
+                    open_status(session, app).await?;
+                }
+                if action.admits() && let Ok(Some(turn)) = &res {
+                    task = Some(Box::pin(session.wait_task(*turn)));
+                }
+                completed(app, action, res)?;
+                app.update_complete();
+            }
+            end = optional(task.as_mut()), if app.active.is_none() && command.is_none() => {
+                task = None;
+                commands::joined(app, end)?;
+            }
+            out = optional(compact.as_mut().map(|job| job.wait())) => {
+                compact = None;
+                app.manual_compact = Admission::Idle;
+                app.status = Some(
+                    if matches!(out, Ok(ion_runtime::CompactOutcome::Cancelled)) {
+                        app.cancelled_compaction().into()
+                    } else {
+                        compact_status(out)
+                    },
+                );
+                app.scheduler.immediate();
+            }
+            loaded = skills.wait() => {
+                if let Some((id, rows)) = loaded {
+                    app.skills_loaded(id, rows);
+                }
+            }
+            result = discovery.wait(app, host, picking) => result?,
+            loaded = readers.wait() => loaded.apply(app),
+            _ = poll.tick() => {}
+        }
+    }
+}
+
+pub(super) async fn suspend<W: Write>(
+    app: &mut TuiApp,
+    tty: &Terminal,
+    out: &mut ShadowDiff<W>,
+) -> Result<(), TuiError> {
+    clear_dock(app, out, true).await?;
+    app.finish_row(out);
+    Ok(tty.suspend()?)
+}
+
+pub(super) fn resume<W: Write>(
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<W>,
+) -> Result<(), TuiError> {
+    out.set_inline_origin(tty.resume()?);
+    let (w, h) = tty.size();
+    app.resize(w, h);
+    Ok(())
+}
+
+async fn clear_dock<W: Write>(
+    app: &TuiApp,
+    out: &mut ShadowDiff<W>,
+    editor: bool,
+) -> Result<(), TuiError> {
+    async fn drain<W: Write>(out: &mut ShadowDiff<W>) -> io::Result<()> {
+        while out.drain()? == crate::WriteStatus::Accepted {
+            out.begin_tick();
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+        Ok(())
+    }
+    out.set_geometry(app.terminal_size);
+    let flush = async {
+        drain(out).await?;
+        if editor {
+            // The inline dock may be hidden underneath the alternate screen.
+            out.leave_alt(None)?;
+            drain(out).await?;
+        }
+        out.clear_inline()?;
+        drain(out).await
+    };
+    match tokio::time::timeout(Duration::from_millis(100), flush).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) if tty::disconnected(&err) => Ok(()),
+        Ok(Err(err)) => Err(err.into()),
+        Err(err) => Err(io::Error::new(io::ErrorKind::TimedOut, err).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;
