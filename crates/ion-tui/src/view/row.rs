@@ -125,7 +125,13 @@ impl Rows {
         prose: bool,
     ) {
         let w = w.max(1);
-        let text: String = runs.iter().map(|s| s.text.as_str()).collect();
+        let joined: String;
+        let text = if let [run] = runs {
+            run.text.as_str()
+        } else {
+            joined = runs.iter().map(|s| s.text.as_str()).collect();
+            &joined
+        };
         let indent = width(&next.text(), w);
         let margin = width(&prefix.text(), w).max(indent);
         let inner = if margin < usize::from(w) {
@@ -135,8 +141,8 @@ impl Rows {
         };
         let mut i = 0;
         let mut start = 0;
-        let mut hard = spans(&text, inner);
-        let mut soft = flow(&text, inner);
+        let mut hard = spans(text, inner);
+        let mut soft = flow(text, inner);
         let ranges = std::iter::from_fn(|| if prose { soft.next() } else { hard.next() });
         let mut prev: Option<Range<usize>> = None;
         for (j, r) in ranges.enumerate() {

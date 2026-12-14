@@ -35,7 +35,7 @@ impl FencePrefix {
         } = block
         else {
             *self = Self::default();
-            *out = held_prose(src, at, w, has_stable);
+            held_prose(out, src, at, w, has_stable);
             return;
         };
         let rail = Row::plain("│ ", BORDER);
@@ -107,28 +107,42 @@ impl FencePrefix {
     }
 }
 
-fn held_prose(src: &str, at: usize, w: u16, has_stable: bool) -> Rows {
-    let mut out = Rows::default();
-    let text = &src[at..];
-    if !text.is_empty() {
-        let empty = Row::default();
-        if has_stable
-            && src[..at]
-                .lines()
-                .next_back()
-                .is_some_and(|line| line.trim().is_empty())
-        {
-            out.push(Row::default(), at.saturating_sub(1));
-        }
-        out.wrap(
-            &[crate::Span::new(text, Default::default())],
-            |_, off| at + off,
-            (&empty, &empty),
-            w,
-            true,
-        );
+fn held_prose(out: &mut Rows, src: &str, at: usize, w: u16, has_stable: bool) {
+    // An appended scalar can change the final grapheme's width and the
+    // preceding word break. Reflow both rows, keeping their incoming gap.
+    let keep = out.rows.len().saturating_sub(2);
+    let (start, incoming) = if keep > 0 && out.starts[keep] > at {
+        let row = &out.rows[keep];
+        (out.starts[keep], Some((row.wrap, row.continuation)))
+    } else {
+        (at, None)
+    };
+    out.rows.truncate(if incoming.is_some() { keep } else { 0 });
+    out.starts.truncate(out.rows.len());
+    if start == src.len() {
+        return;
     }
-    out
+    if incoming.is_none()
+        && has_stable
+        && src[..at]
+            .lines()
+            .next_back()
+            .is_some_and(|line| line.trim().is_empty())
+    {
+        out.push(Row::default(), at.saturating_sub(1));
+    }
+    let empty = Row::default();
+    out.wrap(
+        &[crate::Span::new(&src[start..], Default::default())],
+        |_, off| start + off,
+        (&empty, &empty),
+        w,
+        true,
+    );
+    if let Some((wrap, continuation)) = incoming {
+        out.rows[keep].wrap = wrap;
+        out.rows[keep].continuation = continuation;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -172,14 +186,17 @@ impl LiveRows {
             };
         }
         if self.text_len != live.text.len() {
-            let stable = self.cut.advance(&live.text);
-            if self.stable_len != stable {
-                self.render(&live.text[..stable], w);
+            if live.text[self.text_len..].contains('\n') {
+                let stable = self.cut.advance(&live.text);
+                if self.stable_len != stable {
+                    self.held = Rows::default();
+                    self.render(&live.text[..stable], w);
+                }
             }
             self.fence.update(
                 &mut self.held,
                 &live.text,
-                stable,
+                self.stable_len,
                 &self.cut.block,
                 w,
                 !self.stable.rows.is_empty(),
@@ -436,6 +453,40 @@ mod tests {
             assert_eq!(rows.reasoning.starts, reason.starts);
             if live.text.ends_with("```\n") {
                 assert_eq!(rows.stable.rows, markdown::render(&live.text, w).rows);
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_prose_reuses_completed_rows() {
+        let mut rows = LiveRows::default();
+        let mut live = LiveTail {
+            text: "ordinary words ".repeat(100),
+            ..LiveTail::default()
+        };
+        rows.update(&live, 40, false, true);
+        let first = rows.held.rows[0].spans[0].text.as_ptr();
+        live.text.push_str("next word");
+        rows.update(&live, 40, false, true);
+        assert_eq!(rows.held.rows[0].spans[0].text.as_ptr(), first);
+    }
+
+    #[test]
+    fn streaming_prose_preserves_wrap_boundaries() {
+        for w in [1, 3, 9, 20] {
+            let mut rows = LiveRows::default();
+            let mut live = LiveTail::default();
+            let src = concat!(
+                "intro\n\nlong words     more\ttext 👩🏽‍💻 and e\u{301}   ending\r\n",
+                "a | b\n--- | ---\n1 | 2\n3 | 4\n\n```rs\nfn a() {}\n```\nmore words here",
+            );
+            for ch in src.chars() {
+                live.text.push(ch);
+                rows.update(&live, w, false, true);
+                let mut want = LiveRows::default();
+                want.update(&live, w, false, false);
+                assert_eq!(rows.held.starts, want.held.starts, "{w}: {:?}", live.text);
+                assert_eq!(rows.held.rows, want.held.rows, "{w}: {:?}", live.text);
             }
         }
     }
