@@ -79,9 +79,10 @@ Press `Ctrl+S` in the picker to switch and save a new default. Ion saves
 newly discovered routes so you can resume without rediscovering the endpoint.
 Use `--model PROVIDER/MODEL` for a one-launch override. Unqualified model IDs (including slash-bearing IDs such as `vendor/model`)
 or unique substrings also work on the CLI; an explicit known provider prefix
-takes precedence. Ambiguous names require a qualified route. Ion looks up
-`provider/model:high` as a literal ID. Rather than relying on `model:effort`
-shorthand, use `--model provider/model --thinking high` or `/thinking high`.
+takes precedence. Ambiguous names require a qualified route. Both `--model` and `/model` also
+accept `model:effort` shorthand (for example `provider/model:high`) when the
+full literal ID does not exist; literal colon-bearing IDs win first, and
+explicit `--thinking` takes precedence over the suffix.
 
 Saved sessions
 resolve their recorded route exactly, never by a fuzzy model search. If two local endpoints advertise the
@@ -177,9 +178,9 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   may require `--tools -compact` or `--tools +subagent,-compact` to restore
   its original tool authority.
 - `--thinking` (alias `--effort`) accepts `off`, `minimal`, `low`, `medium`,
-  `high`, or `xhigh`, subject to the model capabilities. `off` omits the
-  reasoning-effort request rather than guaranteeing the provider does no
-  reasoning. `--max-steps` limits model steps per turn, `--max-output` limits
+  `high`, or `xhigh`, subject to the model capabilities. `off` explicitly
+  disables reasoning where the provider wire format supports it (for example
+  Gemini thinking budget `0`) and omits reasoning effort elsewhere. `--max-steps` limits model steps per turn, `--max-output` limits
   output tokens per request, and `--timeout SECS` requests cancellation in print mode.
   Ion waits for work to stop and cleanup to finish, so it may exit later.
 - Automatic compaction and the agent-directed compact tool are enabled by
