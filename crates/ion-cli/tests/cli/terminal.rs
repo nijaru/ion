@@ -209,6 +209,7 @@ struct Pty {
     master: File,
     slave: File,
     saved: LocalModes,
+    parser: vt100::Parser,
     buf: Vec<u8>,
 }
 
@@ -218,7 +219,8 @@ impl Pty {
     }
 
     fn with_stdin(cmd: &mut Command, stdin: Option<Stdio>) -> Self {
-        let (master, slave) = crate::pty::pair(100, 30).unwrap();
+        let (cols, rows) = (100, 30);
+        let (master, slave) = crate::pty::pair(cols, rows).unwrap();
         fcntl_setfl(&master, fcntl_getfl(&master).unwrap() | OFlags::NONBLOCK).unwrap();
         let saved = tcgetattr(&slave).unwrap().local_modes;
         let child = cmd
@@ -231,6 +233,7 @@ impl Pty {
             master,
             slave,
             saved,
+            parser: vt100::Parser::new(rows, cols, 0),
             buf: Vec::new(),
         }
     }
@@ -257,6 +260,25 @@ impl Pty {
         self.until_clean(s, None).await;
     }
 
+    // A diff can skip unchanged cells in the middle of a status message.
+    async fn until_visible(&mut self, s: &str) {
+        timeout(WAIT, async {
+            loop {
+                self.take_until("\x1b[?2026l").await;
+                if self.parser.screen().contents().contains(s) {
+                    return;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for {s:?} on screen: {:?}",
+                self.parser.screen().contents()
+            )
+        });
+    }
+
     async fn until_clean(&mut self, s: &str, secret: Option<&str>) {
         let bytes = self.take_until(s).await;
         if let Some(secret) = secret {
@@ -272,7 +294,9 @@ impl Pty {
             let mut poll = tokio::time::interval(Duration::from_millis(5));
             loop {
                 if let Some(i) = self.buf.windows(s.len()).position(|v| v == s.as_bytes()) {
-                    return self.buf.drain(..i + s.len()).collect();
+                    let bytes: Vec<_> = self.buf.drain(..i + s.len()).collect();
+                    self.parser.process(&bytes);
+                    return bytes;
                 }
                 let mut buf = [0; 8192];
                 match (&self.master).read(&mut buf) {

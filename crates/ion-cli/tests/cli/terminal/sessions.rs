@@ -512,7 +512,7 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
         tty.until("Paused turn requires recorded-local/recorded; run /login to recover or /new")
             .await;
         tty.send("/recover\r").await;
-        tty.until("Paused model unavailable").await;
+        tty.until_visible("Paused model unavailable").await;
         assert_eq!(
             SqliteHistory::open(&path).unwrap().head().unwrap().rev,
             before

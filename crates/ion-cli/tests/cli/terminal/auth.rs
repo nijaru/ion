@@ -504,7 +504,8 @@ async fn tui_login_does_not_suspend_during_a_turn() {
     tty.until("google").await;
     tty.until("\x1b[?2026l").await;
     tty.send("\r").await;
-    tty.until("Wait for the current turn").await;
+    tty.until_visible("Wait for the current turn to finish before signing in")
+        .await;
     assert!(
         !tcgetattr(&tty.slave)
             .unwrap()
