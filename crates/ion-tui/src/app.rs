@@ -120,6 +120,8 @@ pub struct TuiApp {
     transcript: Transcript,
     composer: Composer,
     viewport: Viewport,
+    drag: Option<history::selection::Drag>,
+    copy_notice: Option<&'static str>,
     scheduler: FrameScheduler,
     size: (u16, u16),
     terminal_size: (u16, u16),
@@ -187,6 +189,8 @@ impl TuiApp {
             transcript: Transcript::new(),
             composer: Composer::default(),
             viewport: Viewport::default(),
+            drag: None,
+            copy_notice: None,
             scheduler: FrameScheduler::default(),
             size: geometry(w, h),
             terminal_size: terminal_size(w, h),
@@ -306,6 +310,8 @@ impl TuiApp {
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
+        self.drag = None;
+        self.copy_notice = None;
         if mode != self.mode {
             self.search = None;
             self.log = None;

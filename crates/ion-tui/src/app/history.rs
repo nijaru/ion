@@ -12,6 +12,7 @@ use super::TuiApp;
 
 pub(crate) mod log;
 mod reader;
+pub(super) mod selection;
 pub(super) use reader::Reader;
 
 pub(super) const FIND_KEY: Key = Key::CtrlShift('f');

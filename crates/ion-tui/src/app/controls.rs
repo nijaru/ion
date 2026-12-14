@@ -30,6 +30,12 @@ impl TuiApp {
         if !matches!(event, TermEvent::Key(_)) {
             self.dismiss_feedback();
         }
+        if !matches!(event, TermEvent::Pointer { .. }) {
+            self.drag = None;
+        }
+        if self.copy_notice.take().is_some() {
+            self.scheduler.immediate();
+        }
         let mode = self.mode;
         let pasted =
             self.menu.is_none() && mode != Mode::Viewer && matches!(event, TermEvent::Paste(_));
@@ -38,6 +44,11 @@ impl TuiApp {
             TermEvent::Paste(text) if self.log.is_some() => self.paste_log(&text),
             TermEvent::Pointer { kind, x, y } if let Some(log) = &mut self.log => {
                 log.pointer(kind, x, y, self.size)
+            }
+            TermEvent::Pointer { kind, x, y }
+                if self.mode != Mode::Inline && self.menu.is_none() =>
+            {
+                self.transcript_pointer(kind, x, y)
             }
             TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
                 log.scroll(

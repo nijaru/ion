@@ -139,6 +139,33 @@ impl Frame {
         &self.cells
     }
 
+    pub(crate) fn same_rows(&self, other: &Self, rows: std::ops::Range<u16>) -> bool {
+        let w = usize::from(self.w);
+        let r = usize::from(rows.start) * w..usize::from(rows.end) * w;
+        self.size() == other.size()
+            && self.cells[r.clone()] == other.cells[r.clone()]
+            && self
+                .extra
+                .keys()
+                .chain(other.extra.keys())
+                .filter(|i| r.contains(i))
+                .all(|i| self.extra.get(i) == other.extra.get(i))
+    }
+
+    pub(crate) fn reverse(&mut self, range: std::ops::Range<usize>) {
+        for cell in &mut self.cells[range] {
+            cell.style.reverse = true;
+        }
+    }
+
+    pub(crate) fn push_cell(&self, i: usize, text: &mut String) {
+        if let Some(g) = self.extra.get(&i) {
+            text.push_str(g);
+        } else if self.cells[i].width != 0 {
+            text.push(self.cells[i].ch);
+        }
+    }
+
     pub fn cursor(&self) -> Option<(u16, u16)> {
         self.cursor
     }

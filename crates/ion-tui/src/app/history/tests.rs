@@ -34,6 +34,77 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
     .unwrap();
 }
 
+fn pointer(app: &mut TuiApp, kind: crate::Pointer, x: u16, y: u16) {
+    app.step(crate::TermEvent::Pointer { kind, x, y }, None)
+        .unwrap();
+}
+
+#[test]
+fn transcript_drag_highlights_and_copies_whole_glyphs_on_release() {
+    use crate::Pointer::*;
+    let (_dir, _, records) = text_session(&["a界e\u{301}z".into()]);
+    for mode in [Mode::Viewer, Mode::Fullscreen] {
+        let mut app = TuiApp::new(80, 16);
+        for rec in &records {
+            app.notice(Notice::Committed(rec.clone())).unwrap();
+        }
+        app.set_mode(mode);
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let i = frame.cells().iter().position(|c| c.ch == '界').unwrap();
+        let (x, y) = ((i % 80) as u16, (i / 80) as u16);
+        pointer(&mut app, Down, x + 2, y);
+        pointer(&mut app, Drag, x + 1, y);
+        assert!(
+            app.frame(&layout).cells()[i..i + 3]
+                .iter()
+                .all(|c| c.style.reverse)
+        );
+        assert!(app.copy.is_none());
+        pointer(&mut app, Up, x + 1, y);
+        assert_eq!(app.copy.as_deref(), Some("界e\u{301}"));
+        assert!(app.copy_notice.unwrap().contains("requested"));
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        assert!(String::from_utf8_lossy(&out.into_inner()).contains("\x1b]52;"));
+    }
+}
+
+#[test]
+fn transcript_drag_ignores_inline_header_clicks_and_resize() {
+    use crate::Pointer::*;
+    let mut app = TuiApp::new(80, 12);
+    tool(&mut app, 1, "read", "hello".into());
+    pointer(&mut app, Down, 0, 1);
+    assert!(app.drag.is_none());
+    app.set_mode(Mode::Viewer);
+    pointer(&mut app, Down, 0, 0);
+    assert!(app.drag.is_none());
+    pointer(&mut app, Down, 0, 1);
+    pointer(&mut app, Up, 0, 1);
+    assert!(app.copy.is_none());
+    pointer(&mut app, Down, 0, 1);
+    assert!(app.drag.is_some());
+    app.step(crate::TermEvent::Resize(60, 10), None).unwrap();
+    pointer(&mut app, Up, 10, 2);
+    assert!(app.copy.is_none());
+}
+
+#[test]
+fn transcript_drag_rejects_oversized_selections() {
+    use crate::Pointer::*;
+    let (_dir, _, records) = text_session(&["x".repeat(80000)]);
+    let mut app = TuiApp::new(512, 256);
+    for rec in records {
+        app.notice(Notice::Committed(rec)).unwrap();
+    }
+    app.set_mode(Mode::Viewer);
+    pointer(&mut app, Down, 0, 1);
+    pointer(&mut app, Up, 511, 255);
+    assert!(app.copy.is_none());
+    assert!(app.copy_notice.unwrap().contains("64 KiB"));
+}
+
 #[test]
 fn history_copy_follows_visible_prompt_and_reply() {
     let (_dir, _, records) = text_session(&["**prompt**".into()]);

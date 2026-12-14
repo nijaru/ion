@@ -59,6 +59,22 @@ impl TuiApp {
             for (y, row) in layout.live.clone().zip(rows) {
                 frame.put_spans(0, y, &row.spans, w);
             }
+            if let Some(drag) = &self.drag {
+                if drag.matches(&frame, &layout.live) {
+                    frame.reverse(drag.range());
+                } else {
+                    self.drag = None;
+                }
+            }
+            if let Some(msg) = self.copy_notice {
+                let y = if self.mode == Mode::Viewer {
+                    0
+                } else {
+                    self.size.1 - 1
+                };
+                frame.put_str(0, y, &" ".repeat(w.into()), DIM);
+                frame.put_str(0, y, msg, BRAND);
+            }
         }
         frame
     }
