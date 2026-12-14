@@ -29,6 +29,9 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
             reasoning(out, &req.model.model.0, effort);
         } else {
             let level = match effort.ok_or_else(invalid)? {
+                Effort::Off if super::requires_reasoning(&req.model.model.0) => {
+                    return Err(invalid());
+                }
                 Effort::Off => "none",
                 e => e.label(),
             };

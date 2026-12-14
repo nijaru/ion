@@ -2,7 +2,7 @@ mod complete;
 mod request;
 #[cfg(feature = "http")]
 pub(crate) use request::encode_full;
-pub use request::{encode_codex_request, encode_request};
+pub use request::{encode_codex_request, encode_request, requires_reasoning};
 
 use std::collections::{BTreeMap, HashMap};
 

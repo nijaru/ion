@@ -86,7 +86,13 @@ impl Route {
 
     pub fn supports_effort(&self, level: Effort) -> bool {
         if level == Effort::Off {
-            return self.wire != WireFormat::Gemini || !self.model.contains("2.5-pro");
+            return match self.wire {
+                WireFormat::Gemini => !self.model.contains("2.5-pro"),
+                WireFormat::Responses | WireFormat::CodexResponses => {
+                    !ion_wire::codec::responses::requires_reasoning(&self.model)
+                }
+                _ => true,
+            };
         }
         self.supported_efforts().contains(&level)
     }
@@ -180,6 +186,17 @@ impl Route {
 
 fn family(model: &str, id: &str) -> bool {
     model == id || model.strip_prefix(id).is_some_and(|s| s.starts_with('-'))
+}
+
+#[test]
+fn responses_models_that_require_reasoning_reject_off() {
+    for provider in ["openai", CODEX_PROVIDER_ID] {
+        let p = Provider::find(provider).unwrap();
+        assert!(p.route("gpt-6.1-terra").supports_effort(Effort::Off));
+        for model in ["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"] {
+            assert!(!p.route(model).supports_effort(Effort::Off));
+        }
+    }
 }
 
 #[test]

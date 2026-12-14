@@ -57,7 +57,6 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     if req.cache_retention == CacheRetention::Long {
         out["prompt_cache_retention"] = json!("24h");
     }
-    out["max_output_tokens"] = json!(req.max_output.max(16));
     changes.extend(settings::encode(req, &mut out)?);
     changes.sort_by_key(|(through, _)| *through);
     if req.effort.is_some_and(|e| e != Effort::Off)
@@ -91,11 +90,24 @@ fn gpt_version(model: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+pub fn requires_reasoning(model: &str) -> bool {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    ["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
+        .iter()
+        .any(|id| {
+            name == *id
+                || name
+                    .strip_prefix(id)
+                    .is_some_and(|suffix| suffix.starts_with('-'))
+        })
+}
+
 fn reasoning(out: &mut Value, model: &str, level: Option<Effort>) {
     let Some(e) = level else { return };
     if e != Effort::Off {
         out["reasoning"] = json!({"effort": effort(e), "summary": "auto"});
-    } else if gpt_version(model) >= Some((5, 1))
+    } else if !requires_reasoning(model)
+        && matches!(gpt_version(model), Some((5, 1..) | (6, 0..=1)))
         && !model
             .split('-')
             .any(|s| matches!(s, "pro" | "codex" | "chat"))
@@ -105,7 +117,10 @@ fn reasoning(out: &mut Value, model: &str, level: Option<Effort>) {
 }
 
 fn body<'a>(req: &Request, tools: impl IntoIterator<Item = &'a crate::ToolSpec>) -> Value {
-    let mut out = json!({"model": req.model.model.0, "store": false, "stream": true});
+    let mut out = json!({
+        "model": req.model.model.0, "store": false, "stream": true,
+        "max_output_tokens": req.max_output.max(16),
+    });
     if req.cache_retention != CacheRetention::None
         && let Some(id) = &req.session_id
     {

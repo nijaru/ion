@@ -67,10 +67,9 @@ fn output_limit_respects_the_responses_minimum() {
     let mut req = fixture::request("openai");
     for n in 1..=17 {
         req.max_output = n;
-        assert_eq!(
-            encode_request(&req).unwrap()["max_output_tokens"],
-            n.max(16)
-        );
+        for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
+            assert_eq!(out["max_output_tokens"], n.max(16));
+        }
     }
 }
 
@@ -88,7 +87,7 @@ fn cache_keys_stop_at_64_unicode_characters() {
 fn explicit_off_requires_none_support() {
     let mut req = fixture::request("openai");
     req.effort = Some(Effort::Off);
-    for model in ["gpt-5.1", "gpt-5.4-mini", "gpt-6.2-sol"] {
+    for model in ["gpt-5.1", "gpt-5.4-mini", "gpt-6.1-terra"] {
         req.model.model.0 = model.into();
         for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
             assert_eq!(out["reasoning"], json!({"effort":"none"}));
@@ -96,7 +95,15 @@ fn explicit_off_requires_none_support() {
     }
     req.settings_history = Some(Default::default());
     assert_eq!(encode_request(&req).unwrap()["reasoning"]["effort"], "none");
-    for model in ["o3", "gpt-5-mini", "gpt-5.2-pro", "gpt-5.3-codex"] {
+    for model in [
+        "o3",
+        "gpt-5-mini",
+        "gpt-5.2-pro",
+        "gpt-5.3-codex",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+    ] {
         req.model.model.0 = model.into();
         for out in [encode_request(&req).unwrap(), encode_codex_request(&req)] {
             assert!(out.get("reasoning").is_none());
@@ -177,9 +184,8 @@ fn codex_replays_full_input_without_server_state() {
     assert_eq!(out["instructions"], "first\n\nsecond");
     assert_eq!(out["input"][1]["encrypted_content"], "opaque");
     assert_eq!(array(&full["input"]).len(), 1);
-    for key in ["previous_response_id", "max_output_tokens"] {
-        assert!(out.get(key).is_none(), "{key}");
-    }
+    assert!(out.get("previous_response_id").is_none());
+    assert_eq!(out["max_output_tokens"], full["max_output_tokens"]);
     req.system.clear();
     req.effort = None;
     req.tools.clear();

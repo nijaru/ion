@@ -46,7 +46,12 @@ fn assert_auth(req: &HttpRequest, token: &str) {
     assert_eq!(req.headers["chatgpt-account-id"], ACCOUNT);
     let doc: Value = serde_json::from_str(&req.body).unwrap();
     assert_eq!(doc["model"], "gpt-6.2-sol");
-    assert_eq!(doc["instructions"], "fixture instructions");
+    assert_eq!(doc["max_output_tokens"], 100);
+    assert!(doc.get("instructions").is_none());
+    assert_eq!(
+        doc["input"],
+        json!([{"role":"developer","content":"fixture instructions"}])
+    );
     assert_eq!(doc["store"], false);
 }
 
