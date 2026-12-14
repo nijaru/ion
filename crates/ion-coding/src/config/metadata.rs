@@ -84,9 +84,12 @@ impl Route {
         }
     }
 
+    pub fn supports_effort(&self, level: Effort) -> bool {
+        level == Effort::Off || self.supported_efforts().contains(&level)
+    }
+
     pub fn supported_default_effort(&self) -> Option<Effort> {
-        self.default_effort
-            .filter(|e| self.supported_efforts().contains(e))
+        self.default_effort.filter(|&e| self.supports_effort(e))
     }
 
     pub fn effective_context_window(&self) -> Option<u64> {

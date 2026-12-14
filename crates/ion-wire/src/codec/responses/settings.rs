@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::{Request, Role, WireError};
+use crate::{Effort, Request, Role, WireError};
 
 use super::reasoning;
 
@@ -9,7 +9,7 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
         if !req.system.is_empty() {
             out["instructions"] = json!(req.system.join("\n\n"));
         }
-        if let Some(e) = req.effort {
+        if let Some(e) = req.effort.filter(|e| *e != Effort::Off) {
             out["reasoning"] = reasoning(e);
         }
         return Ok(Vec::new());
@@ -28,14 +28,17 @@ pub(super) fn encode(req: &Request, out: &mut Value) -> Result<Vec<(usize, Value
     }
     for (through, &effort) in crate::codec::periods(&history.efforts, &req.effort)? {
         if through == 0 {
-            if let Some(e) = effort {
+            if let Some(e) = effort.filter(|e| *e != Effort::Off) {
                 out["reasoning"] = reasoning(e);
             }
         } else {
-            let e = effort.ok_or_else(invalid)?;
+            let level = match effort.ok_or_else(invalid)? {
+                Effort::Off => "none",
+                e => e.label(),
+            };
             changes.push((
                 through,
-                json!({"type":"configuration_update","reasoning":{"effort":e.label()}}),
+                json!({"type":"configuration_update","reasoning":{"effort":level}}),
             ));
         }
     }

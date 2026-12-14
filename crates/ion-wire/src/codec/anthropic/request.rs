@@ -86,7 +86,9 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         .filter(|_| inline_effort(req))
         .and_then(|h| h.efforts.first())
         .map_or(req.effort, |(_, e)| *e);
-    if let Some(level) = initial_effort
+    if initial_effort == Some(Effort::Off) {
+        out["thinking"] = json!({"type":"disabled"});
+    } else if let Some(level) = initial_effort
         && let Some(level) = adaptive_effort(&req.model.model.0, level)
     {
         out["thinking"] = json!({"type":"adaptive"});
@@ -234,8 +236,10 @@ pub(crate) fn supports_inline_tools(model: &str) -> bool {
 }
 
 pub(crate) fn inline_effort(req: &Request) -> bool {
-    req.settings_history.is_some()
-        && req.effort.is_some()
+    req.settings_history
+        .as_ref()
+        .is_some_and(|h| h.efforts.iter().all(|(_, e)| *e != Some(Effort::Off)))
+        && req.effort.is_some_and(|e| e != Effort::Off)
         && matches!(
             strip_date(&req.model.model.0),
             "claude-opus-5"

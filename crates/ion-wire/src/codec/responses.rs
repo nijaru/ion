@@ -38,7 +38,7 @@ pub fn encode_codex_request(req: &Request) -> Value {
     out["include"] = json!(["reasoning.encrypted_content"]);
     out["tool_choice"] = json!("auto");
     out["parallel_tool_calls"] = json!(true);
-    if let Some(e) = req.effort {
+    if let Some(e) = req.effort.filter(|e| *e != Effort::Off) {
         let e = if e == Effort::Minimal { Effort::Low } else { e };
         out["reasoning"] = reasoning(e);
     }
@@ -53,7 +53,10 @@ fn encode(req: &Request, continuation: Option<&crate::Continuation>) -> Result<V
     out["max_output_tokens"] = json!(req.max_output);
     changes.extend(settings::encode(req, &mut out)?);
     changes.sort_by_key(|(through, _)| *through);
-    if req.effort.is_some() || reasoning_model(&req.model.model.0) || reasoning_history(req) {
+    if req.effort.is_some_and(|e| e != Effort::Off)
+        || reasoning_model(&req.model.model.0)
+        || reasoning_history(req)
+    {
         out["include"] = json!(["reasoning.encrypted_content"]);
     }
     let ids = Ids::new(&req.messages, IdFormat::Responses);

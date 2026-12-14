@@ -61,9 +61,11 @@ pub enum Effort {
     High,
     XHigh,
     Minimal,
+    Off,
 }
 
 impl Effort {
+    /// Enabled levels, ordered from least to most reasoning.
     pub const ALL: &'static [Self] = &[
         Self::Minimal,
         Self::Low,
@@ -74,6 +76,7 @@ impl Effort {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Off => "off",
             Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",

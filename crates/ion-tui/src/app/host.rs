@@ -115,7 +115,7 @@ pub struct ModelMeta {
 
 impl ModelMeta {
     pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        std::iter::once(None).chain(
+        std::iter::once(Some(Effort::Off)).chain(
             Effort::ALL
                 .iter()
                 .copied()

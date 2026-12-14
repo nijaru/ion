@@ -93,7 +93,7 @@ pub fn encode_request(req: &Request, token_field: &str) -> Result<Value, WireErr
         "model":req.model.model.0,"stream":true,"stream_options":{"include_usage":true},"messages":msgs
     });
     out[token_field] = json!(req.max_output);
-    if let Some(e) = req.effort {
+    if let Some(e) = req.effort.filter(|e| *e != Effort::Off) {
         out["reasoning_effort"] = json!(effort(e));
     }
     if !req.tools.is_empty() {

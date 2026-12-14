@@ -39,7 +39,7 @@ impl From<&Cli> for Options {
             },
             read_only: cli.read_only,
             subagents: None,
-            effort: cli.tuning.thinking.and_then(crate::args::Thinking::effort),
+            effort: cli.tuning.thinking.map(crate::args::Thinking::effort),
             code_mode: cli.code_mode,
             no_instructions: cli.no_instructions,
             json: cli.json,

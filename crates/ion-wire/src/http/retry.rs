@@ -49,14 +49,12 @@ impl Retries {
                 Err(err)
                     if matches!(err, WireError::RateLimit { .. } | WireError::Transport(_)) =>
                 {
-                    let delay = if let Some(ms) = err.retry_after_ms() {
-                        if ms > self.cfg.max_retry_delay_ms {
-                            return Err(err);
-                        }
-                        ms
-                    } else {
-                        500 << self.used.min(4)
-                    };
+                    let delay = err
+                        .retry_after_ms()
+                        .unwrap_or_else(|| 500 << self.used.min(4));
+                    if delay > self.cfg.max_retry_delay_ms {
+                        return Err(err);
+                    }
                     self.used += 1;
                     if delay > 0 {
                         tokio::time::sleep(Duration::from_millis(delay)).await;

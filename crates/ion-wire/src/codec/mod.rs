@@ -292,6 +292,38 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn explicit_off_is_not_a_provider_effort_string() {
+        let mut req = request("test");
+        req.effort = Some(Effort::Off);
+        assert_eq!(serde_json::to_string(&req.effort).unwrap(), "\"Off\"");
+        assert_eq!(
+            serde_json::from_str::<Effort>("\"High\"").unwrap(),
+            Effort::High
+        );
+        assert!(
+            responses::encode_request(&req)
+                .unwrap()
+                .get("reasoning")
+                .is_none()
+        );
+        assert!(
+            responses::encode_codex_request(&req)
+                .get("reasoning")
+                .is_none()
+        );
+        assert!(
+            chat::encode_request(&req, "max_tokens")
+                .unwrap()
+                .get("reasoning_effort")
+                .is_none()
+        );
+        req.model.model.0 = "claude-opus-5".into();
+        let out = anthropic::encode_request(&req).unwrap();
+        assert_eq!(out["thinking"]["type"], "disabled");
+        assert!(out.get("output_config").is_none());
+    }
+
     pub(crate) fn done(mut out: Vec<StreamEvent>) -> Response {
         let Some(StreamEvent::Done(resp)) = out.pop() else {
             panic!("expected terminal response");

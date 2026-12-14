@@ -3,6 +3,29 @@ use crate::codec::tests as fixture;
 use crate::{Message, ToolSpec};
 
 #[test]
+fn off_requests_zero_or_the_lowest_level_while_default_omits_thinking() {
+    let mut req = fixture::request("google");
+    for (model, expected) in [
+        ("gemini-2.5-flash", json!({"thinkingBudget":0})),
+        ("gemini-3-flash-preview", json!({"thinkingLevel":"MINIMAL"})),
+        ("models/gemini-4-neon", json!({"thinkingLevel":"LOW"})),
+    ] {
+        req.model.model.0 = model.into();
+        req.effort = None;
+        assert!(
+            encode_request(&req).unwrap()["generationConfig"]
+                .get("thinkingConfig")
+                .is_none()
+        );
+        req.effort = Some(Effort::Off);
+        assert_eq!(
+            encode_request(&req).unwrap()["generationConfig"]["thinkingConfig"],
+            expected
+        );
+    }
+}
+
+#[test]
 fn effort_choices_match_native_levels_and_budgets() {
     let mut req = fixture::request("google");
     for (model, minimal, highest) in [

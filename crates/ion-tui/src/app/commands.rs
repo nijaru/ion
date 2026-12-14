@@ -365,9 +365,9 @@ impl TuiApp {
         }
         let level = self.footer.settings.as_ref().and_then(|s| s.effort);
         let mut levels = self.footer.meta.levels();
-        levels.position(|l| l == level);
+        levels.position(|l| l == level.or(Some(Effort::Off)));
         self.actions
-            .push_back(Action::Think(levels.next().flatten()));
+            .push_back(Action::Think(levels.next().unwrap_or(Some(Effort::Off))));
     }
 
     fn fork_menu(&mut self) {

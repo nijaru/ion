@@ -239,7 +239,7 @@ impl<'a> Host<'a> {
             settings.effort
         } else {
             match self.cli.tuning.thinking {
-                Some(level) => level.effort(),
+                Some(level) => Some(level.effort()),
                 None => route.as_ref().and_then(Route::supported_default_effort),
             }
         };

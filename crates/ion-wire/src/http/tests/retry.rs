@@ -459,6 +459,30 @@ fn classifies_http_status_and_provider_hints() {
 }
 
 #[test]
+fn stops_before_local_backoff_exceeds_the_cap() {
+    runtime().block_on(async {
+        tokio::time::pause();
+        let mut retries = super::super::retry::Retries::new(HttpRetryConfig {
+            max_retries: 3,
+            max_retry_delay_ms: 500,
+        });
+        let mut attempts = 0;
+        let result = retries
+            .send(
+                &mut |_, _| {
+                    attempts += 1;
+                    std::future::ready(Err(WireError::Transport("busy".into())))
+                },
+                "http://127.0.0.1/".parse().unwrap(),
+                Default::default(),
+            )
+            .await;
+        assert!(matches!(result, Err(WireError::Transport(_))));
+        assert_eq!(attempts, 2);
+    });
+}
+
+#[test]
 fn schedules_exponential_backoff_and_honors_server_delay() {
     runtime().block_on(async {
         tokio::time::pause();

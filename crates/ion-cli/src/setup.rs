@@ -449,7 +449,7 @@ pub(crate) fn workspace(cwd: Option<PathBuf>) -> io::Result<PathBuf> {
 
 fn check_effort(route: Option<&Route>, effort: Option<Effort>) -> io::Result<()> {
     if let Some((route, level)) = route.zip(effort)
-        && !route.supported_efforts().contains(&level)
+        && !route.supports_effort(level)
     {
         return Err(input(format!(
             "Thinking level {} is unsupported by this model",

@@ -79,8 +79,9 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
         out["systemInstruction"] = json!({"parts":sys});
     }
     if let Some(e) = req.effort {
-        out["generationConfig"]["thinkingConfig"] = if legacy {
+        let mut thinking = if legacy {
             let budget = match e {
+                Effort::Off => 0,
                 _ if !model.contains("2.5-pro") && !model.contains("2.5-flash") => -1,
                 Effort::Minimal if model.contains("2.5-flash-lite") => 512,
                 Effort::Minimal => 128,
@@ -89,18 +90,22 @@ pub fn encode_request(req: &Request) -> Result<Value, WireError> {
                 Effort::High | Effort::XHigh if model.contains("2.5-pro") => 32768,
                 Effort::High | Effort::XHigh => 24576,
             };
-            json!({"thinkingBudget":budget,"includeThoughts":true})
+            json!({"thinkingBudget":budget})
         } else {
             let levels = super::supported_efforts(model);
             let level = match e {
-                Effort::Minimal if levels.contains(&e) => "MINIMAL",
-                Effort::Minimal | Effort::Low => "LOW",
+                Effort::Off | Effort::Minimal if levels.contains(&Effort::Minimal) => "MINIMAL",
+                Effort::Minimal | Effort::Low | Effort::Off => "LOW",
                 Effort::Medium => "MEDIUM",
                 Effort::XHigh if levels.contains(&e) => "XHIGH",
                 Effort::High | Effort::XHigh => "HIGH",
             };
-            json!({"thinkingLevel":level,"includeThoughts":true})
+            json!({"thinkingLevel":level})
         };
+        if e != Effort::Off {
+            thinking["includeThoughts"] = json!(true);
+        }
+        out["generationConfig"]["thinkingConfig"] = thinking;
     }
     let declarations = if req.validated_tools {
         let specs = crate::codec::declarations(req)?;

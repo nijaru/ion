@@ -296,16 +296,16 @@ pub enum Thinking {
 }
 
 impl Thinking {
-    pub fn effort(self) -> Option<ion_wire::Effort> {
+    pub fn effort(self) -> ion_wire::Effort {
         use ion_wire::Effort;
 
         match self {
-            Self::Off => None,
-            Self::Minimal => Some(Effort::Minimal),
-            Self::Low => Some(Effort::Low),
-            Self::Medium => Some(Effort::Medium),
-            Self::High => Some(Effort::High),
-            Self::XHigh => Some(Effort::XHigh),
+            Self::Off => Effort::Off,
+            Self::Minimal => Effort::Minimal,
+            Self::Low => Effort::Low,
+            Self::Medium => Effort::Medium,
+            Self::High => Effort::High,
+            Self::XHigh => Effort::XHigh,
         }
     }
 }
