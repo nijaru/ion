@@ -22,25 +22,34 @@ pub fn select_tools(
     if opts.no_tools {
         return Ok(Vec::new());
     }
-    let read_only = read_only_tools();
-    let base = base_tools_with_env(env);
-    let mut selected = if opts.read_only {
-        read_only.clone()
+    let defaults = opts
+        .defaults
+        .filter(|_| !opts.read_only && opts.tools.is_none_or(signed));
+    let custom = defaults.is_some() || opts.tools.is_some() || opts.exclude_tools.is_some();
+    let (mut selected, extra) = if opts.read_only {
+        (read_only_tools(), custom.then(|| base_tools_with_env(env)))
     } else {
-        base.clone()
+        (base_tools_with_env(env), custom.then(read_only_tools))
     };
-    let mut available = read_only;
-    available.extend(base.into_iter().filter(|tool| tool.spec().name != "read"));
     let compact: Arc<dyn Tool> = Arc::new(CompactTool);
     if opts.compact {
         selected.push(compact.clone());
     }
-    available.push(compact);
-    available.extend(optional);
-    if !opts.read_only
-        && opts.tools.is_none_or(signed)
-        && let Some(raw) = opts.defaults
-    {
+    let Some(extra) = extra else {
+        return Ok(selected);
+    };
+
+    // Resolve names once: spec() constructs a full JSON schema. The selected
+    // instance wins for tools shared by both lists.
+    let available: Vec<_> = selected
+        .iter()
+        .cloned()
+        .chain(extra)
+        .chain([compact])
+        .chain(optional)
+        .map(|tool| (tool.spec().name, tool))
+        .collect();
+    if let Some(raw) = defaults {
         apply(&mut selected, &available, raw, false)?;
     }
     if let Some(raw) = opts.tools {
@@ -48,13 +57,22 @@ pub fn select_tools(
     }
     if let Some(raw) = opts.exclude_tools {
         for name in names(raw) {
-            if !available.iter().any(|tool| tool.spec().name == name) {
-                return Err(ToolError::InvalidArgs(format!("tool unavailable: {name}")));
-            }
-            selected.retain(|tool| tool.spec().name != name);
+            let tool = lookup(&available, name)?;
+            selected.retain(|t| !Arc::ptr_eq(t, tool));
         }
     }
     Ok(selected)
+}
+
+fn lookup<'a>(
+    available: &'a [(String, Arc<dyn Tool>)],
+    name: &str,
+) -> Result<&'a Arc<dyn Tool>, ToolError> {
+    available
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, tool)| tool)
+        .ok_or_else(|| ToolError::InvalidArgs(format!("tool unavailable: {name}")))
 }
 
 pub(crate) fn check_defaults(tokens: &[String]) -> std::io::Result<()> {
@@ -89,16 +107,15 @@ fn signed(raw: &str) -> bool {
 
 fn apply(
     selected: &mut Vec<Arc<dyn Tool>>,
-    available: &[Arc<dyn Tool>],
+    available: &[(String, Arc<dyn Tool>)],
     raw: &str,
     read_only: bool,
 ) -> Result<(), ToolError> {
-    let names: Vec<_> = names(raw).collect();
-    let delta = names.iter().any(|s| s.starts_with(['+', '-']));
+    let delta = signed(raw);
     if !delta {
         selected.clear();
     }
-    for name in names {
+    for name in names(raw) {
         let (op, name) = if delta {
             match name.as_bytes() {
                 [op @ (b'+' | b'-'), ..] => (*op, &name[1..]),
@@ -111,17 +128,14 @@ fn apply(
         } else {
             (b'+', name)
         };
-        let tool = available
-            .iter()
-            .find(|tool| tool.spec().name == name)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("tool unavailable: {name}")))?;
+        let tool = lookup(available, name)?;
         if op == b'-' {
-            selected.retain(|tool| tool.spec().name != name);
+            selected.retain(|t| !Arc::ptr_eq(t, tool));
         } else if read_only && name != "compact" && !crate::READ_ONLY.contains(&name) {
             return Err(ToolError::InvalidArgs(format!(
                 "tool unavailable in read-only mode: {name}"
             )));
-        } else if !selected.iter().any(|tool| tool.spec().name == name) {
+        } else if !selected.iter().any(|t| Arc::ptr_eq(t, tool)) {
             selected.push(tool.clone());
         }
     }

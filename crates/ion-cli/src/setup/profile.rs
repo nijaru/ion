@@ -132,6 +132,7 @@ impl Setup {
         let opts = &self.opts;
         let t = &opts.tuning;
         let defaults = self.cfg.default_tools.join(",");
+        let subagent = self.subagent();
         let mut tools = select_tools(
             self.env.clone(),
             ToolSelection {
@@ -142,15 +143,15 @@ impl Setup {
                 read_only: opts.read_only,
                 compact: !t.no_compaction,
             },
-            vec![self.subagent()],
+            vec![subagent.clone()],
         )?;
         if !opts.read_only
             && !t.no_tools
             && let Some(enabled) = opts.subagents
         {
-            tools.retain(|tool| tool.spec().name != "subagent");
+            tools.retain(|tool| !Arc::ptr_eq(tool, &subagent));
             if enabled {
-                tools.push(self.subagent());
+                tools.push(subagent);
             }
         }
         if t.no_compaction {
@@ -198,7 +199,7 @@ impl Setup {
             .catalog(tools)
             .compaction(opts.compaction.clone());
         if self.reserve_subagent() {
-            builder = builder.reserve_tool(self.subagent().spec());
+            builder = builder.reserve_tool(ion_runtime::Tool::spec(&SubagentTool::default()));
         }
         if let Some(level) = opts.effort {
             builder = builder.effort(level);
