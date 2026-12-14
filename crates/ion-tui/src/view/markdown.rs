@@ -33,15 +33,51 @@ pub(super) fn visible(text: &str) -> bool {
 }
 
 pub(super) fn render(text: &str, w: u16) -> Rows {
+    let mut out = Rows::default();
+    append(&mut out, text, 0, w, false);
+    out
+}
+
+// Only the last top-level block can still grow (including lazy continuations).
+pub(super) fn append(
+    out: &mut Rows,
+    text: &str,
+    base: usize,
+    w: u16,
+    continuation: bool,
+) -> (usize, usize) {
     let mut md = Markdown {
         w,
+        blank: !continuation && !out.rows.is_empty(),
+        out: std::mem::take(out),
         ..Markdown::default()
     };
+    let mut last = None;
+    let mut depth = 0;
     for (event, at) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
-        md.event(event, at);
+        if depth == 0 {
+            let closed = match event {
+                Event::Rule | Event::Start(Tag::Heading { .. }) => true,
+                Event::Start(Tag::Paragraph | Tag::BlockQuote(_) | Tag::Table(_)) => {
+                    text[at.end..].contains('\n')
+                }
+                _ => false,
+            };
+            last = (!closed).then(|| {
+                let start = text[..at.start].rfind('\n').map_or(0, |i| i + 1);
+                (base + start, md.out.rows.len())
+            });
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => (),
+        }
+        md.event(event, base + at.start..base + at.end);
     }
     md.flush();
-    md.out
+    *out = md.out;
+    last.unwrap_or((base + text.len(), out.rows.len()))
 }
 
 #[derive(Default)]

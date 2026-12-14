@@ -80,6 +80,33 @@ impl MarkdownCut {
     }
 }
 
+// Soft breaks flush a row, and flat bullets have no numbering state. Keep
+// the block checkpoint in case later syntax (e.g. a setext underline) changes it.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::view) enum Line {
+    Prose,
+    Bullet(char),
+}
+
+pub(in crate::view) fn independent(text: &str) -> Option<Line> {
+    let kind = match text.chars().next()? {
+        mark @ ('-' | '+' | '*') => Line::Bullet(mark),
+        _ => Line::Prose,
+    };
+    for line in text.lines() {
+        let body = match kind {
+            Line::Prose => line,
+            Line::Bullet(mark) => line.strip_prefix(mark)?.strip_prefix(' ')?,
+        };
+        if !body.starts_with(char::is_alphabetic)
+            || body.contains(['*', '_', '~', '`', '[', ']', '<', '\\', '|', '&'])
+        {
+            return None;
+        }
+    }
+    Some(kind)
+}
+
 fn table_body(line: &str) -> bool {
     use pulldown_cmark::{Event, Parser, Tag};
     matches!(Parser::new(line).next(), Some(Event::Start(Tag::Paragraph)))

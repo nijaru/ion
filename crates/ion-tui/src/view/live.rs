@@ -3,7 +3,7 @@ use ion_core::{ActiveTool, LiveTail};
 use super::{
     markdown::{
         self,
-        cut::{Block, MarkdownCut, fence, inside, opening},
+        cut::{Block, Line, MarkdownCut, fence, independent, inside, opening},
     },
     row::{Row, Rows},
     style::{BORDER, CODE, DIM, THINK},
@@ -115,7 +115,7 @@ fn held_prose(src: &str, at: usize, w: u16, has_stable: bool) -> Rows {
         if has_stable
             && src[..at]
                 .lines()
-                .last()
+                .next_back()
                 .is_some_and(|line| line.trim().is_empty())
         {
             out.push(Row::default(), at.saturating_sub(1));
@@ -144,6 +144,11 @@ pub(crate) struct LiveRows {
     reasoning_len: usize,
     cut: MarkdownCut,
     stable_len: usize,
+    tail: (usize, usize),
+    line: Option<Line>,
+    references: bool,
+    #[cfg(test)]
+    rendered: usize,
     stable: Rows,
     held: Rows,
     fence: FencePrefix,
@@ -169,8 +174,7 @@ impl LiveRows {
         if self.text_len != live.text.len() {
             let stable = self.cut.advance(&live.text);
             if self.stable_len != stable {
-                self.stable = markdown::render(&live.text[..stable], w);
-                self.stable_len = stable;
+                self.render(&live.text[..stable], w);
             }
             self.fence.update(
                 &mut self.held,
@@ -238,6 +242,35 @@ impl LiveRows {
         changed
     }
 
+    fn render(&mut self, text: &str, w: u16) {
+        let delta = &text[self.stable_len..];
+        // Reference definitions can resolve links in already closed blocks.
+        let definition = delta.contains("]:");
+        if definition || self.references && text[self.tail.0..].contains('[') {
+            self.tail = (0, 0);
+            self.line = None;
+        }
+        self.references |= definition;
+        let continuation = self.line.is_some() && self.line == independent(delta);
+        let (base, rows) = if continuation {
+            (self.stable_len, self.stable.rows.len())
+        } else {
+            self.tail
+        };
+        self.stable.rows.truncate(rows);
+        self.stable.starts.truncate(rows);
+        let last = markdown::append(&mut self.stable, &text[base..], base, w, continuation);
+        if !continuation {
+            self.tail = last;
+            self.line = independent(&text[last.0..]);
+        }
+        self.stable_len = text.len();
+        #[cfg(test)]
+        {
+            self.rendered += text.len() - base;
+        }
+    }
+
     pub fn has_content(&self) -> bool {
         !self.tool_rows.is_empty()
             || !self.reasoning.rows.is_empty()
@@ -303,6 +336,51 @@ impl LiveRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_block_boundaries_preserve_styles_and_offsets() {
+        for src in [
+            "intro\nsecond\n---\n\n*over\ntwo lines*\n\n# title\n> quote\ncontinued\n\nend\n",
+            "- one\n- two\n  - sub\n\n  paragraph\n\nnext\n\n    code\n\n    more\n",
+            "before\n\na | b\n--- | ---\na | b\n\nthen\n\n```rust\nlet x = 1;\n```\nafter\n",
+            "[later]\n\nother\n\n[later]: https://example.org\n\nmore\n\n[later]\ncontinued\n",
+        ] {
+            let mut live = LiveTail::default();
+            let mut rows = LiveRows::default();
+            for part in src.split_inclusive('\n') {
+                live.text.push_str(part);
+                rows.update(&live, 12, false, true);
+                let prefix = &live.text[..rows.stable_len];
+                let want = markdown::render(prefix, 12);
+                assert_eq!(rows.stable.starts, want.starts, "{prefix:?}");
+                assert_eq!(rows.stable.rows, want.rows, "{prefix:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_markdown_matches_one_shot_with_linear_render_work() {
+        let mut live = LiveTail::default();
+        let mut rows = LiveRows::default();
+        for line in [
+            "ordinary prose here\n",
+            "- next bullet\n",
+            "# Heading\n\n**bold** and α\n\n",
+            "- one\n- two\n\nnext\n\n",
+            "```\ncode\n```\n",
+        ] {
+            for _ in 0..1000 {
+                for part in line.split_inclusive('\n') {
+                    live.text.push_str(part);
+                    rows.update(&live, 18, false, true);
+                }
+            }
+            let want = markdown::render(&live.text, 18);
+            assert_eq!(rows.stable.starts, want.starts);
+            assert_eq!(rows.stable.rows, want.rows);
+            assert!(rows.rendered <= 6 * live.text.len(), "{}", rows.rendered);
+        }
+    }
 
     #[test]
     fn pending_tool_label_clips_to_one_row() {
