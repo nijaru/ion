@@ -117,7 +117,8 @@ opens the same picker as `/resume`. It shows the 50 most recent sessions first.
 Select **Load more sessions…** to browse older ones, or type to search by first
 prompt preview, session ID, or journal path. Searches include older sessions
 without having to load them manually. `Tab` switches between this folder and
-all folders; `Ctrl+N` filters to named sessions and `Ctrl+P` shows the selected journal path. Reopening does not
+all folders; `Ctrl+N` filters to named sessions, `Ctrl+S` toggles recent
+activity vs. newest created order, and `Ctrl+P` shows the selected journal path. Reopening does not
 rerun any work.
 
 While a shell command runs, the TUI shows a short output tail. Once it settles, open
@@ -127,8 +128,9 @@ no tool is there. In History, Fullscreen, or the output viewer,
 `Ctrl+Shift+F` opens Find. `Enter`/`Ctrl+G` moves to the next match;
 `Shift+Enter`/`Ctrl+Shift+G` moves to the previous one. `Esc` closes Find.
 In the output viewer, Find searches beyond the History preview and ignores
-ASCII case. If the count shows `4096+`, narrow the query. Drag over text to
-copy that selection (requires terminal OSC 52 support). Use `←`/`→` to
+ASCII case. If the count shows `4096+`, narrow the query. Drag over text in
+History, Fullscreen, or the output viewer to copy that selection (requires
+terminal OSC 52 support). Use `←`/`→` to
 change output pages and `Esc` to return to History. In History or Fullscreen,
 `Ctrl+Up` / `Ctrl+Down` jumps between conversation messages without recalling
 or changing your draft. `Ctrl+Home` goes to the top; `Ctrl+End` follows new output.
@@ -193,6 +195,9 @@ Use `--no-instructions` to skip instruction files. `--system-prompt` and
   or `--context-window TOKENS`.
   The compact tool is called directly, not through Code Mode. SDK callers
   explicitly include `CompactTool` in their tool catalog.
+- `--cache-retention` (or `cache_retention` in `config.json`) accepts `none`,
+  `short` (default), or `long` to control prompt-cache breakpoints and extended
+  provider TTLs where supported.
 - Use `--session PATH` to choose a journal, `--no-session` for memory
   only, and `ion -p --recover-turn --session PATH` to recover an interrupted
   turn.
@@ -208,17 +213,20 @@ Ion keeps the worktree and reports its path on exit. Reopen its saved
 session without `--worktree` to use that checkout again.
 
 - `ion -p --json` streams JSONL. Each turn ends with a `turn_settled` event
-  containing `session_id`, the outcome, and committed token usage.
-- `ion rpc` serves JSONL over stdio. `status` returns `session_id`;
-  `follow_up` queues another prompt and `compact` summarizes older context
-  while idle.
+  containing `session_id`, the outcome, committed token usage, and `final_text`
+  (the final assistant answer, when present).
+- `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`,
+  `effort`, and `name`; `follow_up` queues another prompt, `compact` summarizes
+  older context while idle, `set_thinking` updates session effort, and
+  `set_name` updates the session name.
 - Configure an ACP editor to launch `ion acp`. Each connection can create or
   load up to eight distinct sessions. Open another connection for a ninth.
   Ion rejects editor-provided MCP servers.
 - To prompt another ACP agent, run
   `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]`.
-  Use `--auth METHOD_ID` to authenticate and `--session-id ID` to load a
-  session if the peer supports it. `--permission` defaults to `cancel`;
+  Use repeatable `--image PATH` to attach PNG, JPEG, GIF, or WebP images to the
+  first prompt, `--auth METHOD_ID` to authenticate, and `--session-id ID` to
+  load a session if the peer supports it. `--permission` defaults to `cancel`;
   alternatives are `reject`, `allow-once`, and `allow-always`. `--json` emits
   `initialized`, `session`, `update`, and `done` events as JSONL.
 
