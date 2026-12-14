@@ -183,6 +183,27 @@ fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
 }
 
 #[test]
+fn mandatory_thinking_never_offers_or_cycles_to_off() {
+    use ion_wire::Effort;
+
+    let mut app = TuiApp::new(80, 24);
+    app.session.meta.efforts = Some(&[Effort::Low, Effort::High]);
+    app.session.meta.requires_thinking = true;
+    feed(&mut app, b"/thinking off\r");
+    assert_eq!(app.next_action(), None);
+    assert!(
+        app.status
+            .as_deref()
+            .unwrap()
+            .ends_with("Available: low, high")
+    );
+    app.key(Key::ShiftTab);
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
+    feed(&mut app, b"/thinking\r");
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
+}
+
+#[test]
 fn reasoning_picker_cycle_and_direct_input_share_route_efforts() {
     use ion_wire::Effort;
 

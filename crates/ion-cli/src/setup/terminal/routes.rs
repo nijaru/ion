@@ -63,6 +63,7 @@ impl Host<'_> {
             ),
             default_effort: route.and_then(Route::supported_default_effort),
             efforts: route.map(Route::supported_efforts),
+            requires_thinking: route.is_some_and(|r| !r.supports_effort(Effort::Off)),
             pricing: route
                 .and_then(|r| r.effective_pricing())
                 .map(|p| ModelPricing {

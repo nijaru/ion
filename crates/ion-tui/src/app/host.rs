@@ -129,17 +129,20 @@ pub struct ModelMeta {
     pub pricing: Option<ModelPricing>,
     pub default_effort: Option<Effort>,
     pub efforts: Option<&'static [Effort]>,
+    pub requires_thinking: bool,
 }
 
 impl ModelMeta {
     pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        std::iter::once(Some(Effort::Off)).chain(
-            Effort::ALL
-                .iter()
-                .copied()
-                .filter(move |level| self.efforts.is_none_or(|levels| levels.contains(level)))
-                .map(Some),
-        )
+        let enabled = Effort::ALL
+            .iter()
+            .copied()
+            .filter(move |level| self.efforts.is_none_or(|levels| levels.contains(level)));
+        (!self.requires_thinking)
+            .then_some(Effort::Off)
+            .into_iter()
+            .chain(enabled)
+            .map(Some)
     }
 }
 

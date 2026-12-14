@@ -363,9 +363,11 @@ impl TuiApp {
         }
         let level = self.session.settings.as_ref().and_then(|s| s.effort);
         let mut levels = self.session.meta.levels();
+        let first = levels.clone().next();
         levels.position(|l| l == level.or(Some(Effort::Off)));
-        self.actions
-            .push_back(Action::Think(levels.next().unwrap_or(Some(Effort::Off))));
+        if let Some(next) = levels.next().or(first) {
+            self.actions.push_back(Action::Think(next));
+        }
     }
 
     fn thinking_menu(&mut self) {
