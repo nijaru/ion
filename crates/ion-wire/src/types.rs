@@ -275,6 +275,12 @@ pub enum CacheRetention {
     Long,
 }
 
+impl CacheRetention {
+    fn is_default(&self) -> bool {
+        *self == Self::Short
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub model: ModelRef,
@@ -295,7 +301,7 @@ pub struct Request {
     pub settings_history: Option<SettingsHistory>,
     pub max_output: u32,
     pub effort: Option<Effort>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "CacheRetention::is_default")]
     pub cache_retention: CacheRetention,
     /// Explicit per-request permission, never inherited from a saved ID.
     #[serde(skip)]
