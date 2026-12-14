@@ -9,7 +9,7 @@ use std::{
 use futures_util::{StreamExt, pin_mut, stream};
 
 use super::{diagnostic::retry_after, *};
-use reqwest::header::RETRY_AFTER;
+use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
 
 mod codex;
 mod hardening;

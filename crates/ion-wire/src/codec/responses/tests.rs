@@ -1,6 +1,7 @@
 use super::*;
 use crate::codec::tests as fixture;
 use crate::{Continuation, Message, Role, StopReason, ToolSpec, Usage, prefix_hash};
+use serde_json::json;
 
 #[test]
 fn empty_mask_disables_every_call_and_never_leaks_into_codex() {
