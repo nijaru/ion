@@ -30,6 +30,14 @@ pub(super) struct Room {
     images: usize,
 }
 
+impl crate::ToolOutput {
+    pub(crate) fn bound_view(&mut self, limit: usize) {
+        let len = self.model_view.len();
+        work::bound(self, limit);
+        self.truncated |= self.model_view.len() < len;
+    }
+}
+
 impl Room {
     pub fn new(bytes: usize) -> Self {
         Self {
@@ -202,7 +210,7 @@ impl SessionActor {
                         work::run_scoped(p, &call, args, turn, ctx).await
                     };
                     let n = done.admit_images(images);
-                    work::bound(&mut done.out, bytes.saturating_sub(n));
+                    done.out.bound_view(bytes.saturating_sub(n));
                     (call, done)
                 }
             })

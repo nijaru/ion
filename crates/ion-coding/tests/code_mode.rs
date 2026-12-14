@@ -207,6 +207,35 @@ fn spec(name: &str) -> ToolSpec {
 }
 
 #[tokio::test]
+async fn nested_tool_reports_runtime_clipping_but_not_an_exact_fit() {
+    for extra in [0, 1] {
+        let probe = fn_tool(spec("probe"), move |_: Value, ctx| async move {
+            Ok(ToolOutput {
+                model_view: "x".repeat(ctx.byte_budget + extra),
+                ..Default::default()
+            })
+        });
+        let script = "call_tool('probe')['truncated']";
+        let rt = Runtime::builder(provider(json!({"code": script})), model())
+            .tools(vec![
+                Arc::new(CodeExecTool::new(
+                    CodeLimits::default().allow_untracked_memory(),
+                )),
+                Arc::new(probe),
+            ])
+            .build()
+            .unwrap();
+        let s = rt.open_memory().await.unwrap();
+        s.prompt("run").await.unwrap();
+        let page = s.page(Seq(0), 64).await.unwrap();
+        let (status, view) = result(&page);
+        assert_eq!(status, ToolStatus::Ok, "{view}");
+        assert_eq!(read_result(view), extra != 0);
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn hook_denial_raises_runtime_error_before_execution() {
     let probe: Arc<dyn Tool> = Arc::new(fn_tool(spec("probe"), |_: Value, _| async {
         panic!("denied tool executed");

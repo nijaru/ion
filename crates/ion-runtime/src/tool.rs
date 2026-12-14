@@ -54,6 +54,8 @@ pub const TOOL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 #[derive(Debug, Default)]
 pub struct ToolOutput {
     pub model_view: String,
+    /// The model view was clipped, independently of raw artifact completeness.
+    pub truncated: bool,
     pub raw: Option<Vec<u8>>,
     pub raw_truncated: bool,
     pub capture: Option<ToolCapture>,
@@ -311,7 +313,17 @@ where
 
     fn execute(&self, args: Value, ctx: ToolContext) -> ToolFuture<'_> {
         match serde_json::from_value(args) {
-            Ok(args) => Box::pin((self.exec)(args, ctx)),
+            Ok(args) => {
+                let budget = ctx.scope.as_ref().map(|_| ctx.byte_budget);
+                let run = (self.exec)(args, ctx);
+                Box::pin(async move {
+                    let mut out = run.await?;
+                    if let Some(limit) = budget {
+                        out.bound_view(limit);
+                    }
+                    Ok(out)
+                })
+            }
             Err(err) => Box::pin(std::future::ready(Err(ToolError::InvalidArgs(format!(
                 "arguments do not match the tool input type: {err}"
             ))))),

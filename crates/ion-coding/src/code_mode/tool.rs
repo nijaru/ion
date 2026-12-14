@@ -178,7 +178,8 @@ impl Tool for CodeExecTool {
 
 fn tool_result(name: &str, out: ToolOutput) -> Value {
     let text = &out.model_view;
-    let truncated = out.raw_truncated
+    let truncated = out.truncated
+        || out.raw_truncated
         || match name {
             "read" => text.lines().next().is_some_and(|line| {
                 line.contains("next_line=") || line.contains("next_byte_offset=")
@@ -236,6 +237,7 @@ fn render(out: CodeOutcome, cap: usize, raw_cap: usize) -> ToolOutput {
     view.truncate(view.floor_char_boundary(raw_cap));
     ToolOutput {
         model_view,
+        truncated: true,
         raw: Some(view.into_bytes()),
         raw_truncated,
         ..ToolOutput::default()
