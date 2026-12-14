@@ -543,17 +543,30 @@ async fn new_moves_queued_follow_ups_into_the_draft_without_sending() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
     tty.ready().await;
     tty.send("keep running\r").await;
-    let (_conn, _) = request(&sock).await;
-    tty.send("queued-one\x1b[13;3uqueued-two\x1b[13;3u/new\r")
-        .await;
-    let frame = tty.take_until("Moved 2 queued prompts to draft").await;
-    let frame = String::from_utf8_lossy(&frame);
-    for text in ["queued-one", "queued-two"] {
-        if !frame.contains(text) {
-            tty.until(text).await;
-        }
+    let (mut conn, _) = request(&sock).await;
+    for i in 0..3 {
+        tty.send(&format!("first-{i}\x1b[13;3usecond-{i}\x1b[13;3u/new\r"))
+            .await;
+        tty.until_visible("Moved 2 queued prompts to draft").await;
+        let frame = tty.parser.screen().contents();
+        assert!(frame.contains(&format!("first-{i}")), "{frame}");
+        assert!(frame.contains(&format!("second-{i}")), "{frame}");
+
+        tty.send(" edited\r").await;
+        let req;
+        (conn, req) = request(&sock).await;
+        let prompts: Vec<_> = req["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(prompts, [format!("first-{i}\n\nsecond-{i} edited")]);
     }
-    tty.send("\x03\x04").await;
+    say(&mut conn, "switch complete").await;
+    tty.until_visible("switch complete").await;
+    tty.send("/quit\r").await;
     tty.done().await;
     assert_eq!(
         sock.into_std().unwrap().accept().unwrap_err().kind(),
